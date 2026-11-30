@@ -168,6 +168,10 @@ def _parse_cursor(cursor: str | None) -> tuple[int, str] | None:
 async def _active_epoch_for(session: AsyncSession | None, tenant_id: UUID) -> int:
     if not isinstance(session, AsyncSession):
         return 1
+    cache: dict[UUID, int] = session.info.setdefault("_fx_active_epoch", {})
+    if tenant_id in cache:
+        return cache[tenant_id]
+    epoch = 1
     try:
         async with session.begin_nested():
             row = (
@@ -177,10 +181,11 @@ async def _active_epoch_for(session: AsyncSession | None, tenant_id: UUID) -> in
                 )
             ).mappings().first()
             if row and row.get("active_epoch") is not None:
-                return max(1, int(row["active_epoch"]))
+                epoch = max(1, int(row["active_epoch"]))
     except SQLAlchemyError:
-        return 1
-    return 1
+        epoch = 1
+    cache[tenant_id] = epoch
+    return epoch
 
 
 class TDengineModelSnapshotProvider:

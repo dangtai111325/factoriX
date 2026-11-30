@@ -3,7 +3,7 @@
  * "Add to selected widget"), Variables (resource variables) and Settings (theme, defaults, grid).
  */
 import React, { useMemo, useState } from 'react';
-import { Pencil, Plus, Trash2 } from 'lucide-react';
+import { Eye, EyeOff, Lock, Pencil, Plus, Shapes, Trash2, Unlock } from 'lucide-react';
 import { Button } from '../../../components/common/Button';
 import { ConfirmDialog } from '../../../components/common/ConfirmDialog';
 import { Dialog } from '../../13_DataModels/ui';
@@ -13,16 +13,19 @@ import { setDraggingWidgetType } from '../../../features/dashboard/components/Da
 import { RefreshSelect, ResourceSelect, TimeRangePicker } from '../../../features/dashboard/components/controls';
 import { SourcePicker } from '../../../features/dashboard/components/SourcePicker';
 import { VARIABLE_ID_RE } from '../../../features/dashboard/document';
-import { CATEGORY_LABEL, CATEGORY_ORDER } from '../../../features/dashboard/registry';
+import { CATEGORY_LABEL, CATEGORY_ORDER, useSymbolTypes } from '../../../features/dashboard/registry';
 import type { CatalogState } from '../../../features/dashboard/sources';
 import { BUILTIN_TOKENS, THEME_PRESET_LABEL, isHexColor, presetTokens } from '../../../features/dashboard/theme';
 import type {
+  CanvasObject,
+  CanvasShapeKind,
   DashboardDocument,
   DashboardSettings,
   DashboardVariable,
   DashboardWidget,
   SourceItem,
   SourceResource,
+  SymbolManifest,
   ThemePreset,
   ThemePresetId,
   ThemeSettings,
@@ -377,7 +380,8 @@ export const SettingsPanel: React.FC<{
   description: string;
   onDescription: (d: string) => void;
   onChange: (s: DashboardSettings, coalesce?: string) => void;
-}> = ({ settings, presets, description, onDescription, onChange }) => {
+  onConvertToCanvas?: () => void;
+}> = ({ settings, presets, description, onDescription, onChange, onConvertToCanvas }) => {
   const t = settings.theme;
   const setTheme = (patch: Partial<ThemeSettings>, coalesce?: string) => onChange({ ...settings, theme: { ...t, ...patch } }, coalesce);
   const presetIds = (presets.length ? presets.map((p) => p.id) : (Object.keys(BUILTIN_TOKENS) as ThemePresetId[])) as ThemePresetId[];
@@ -451,6 +455,169 @@ export const SettingsPanel: React.FC<{
         </div>
         <RangeField label="Row height" value={settings.row_height} min={24} max={96} step={2} unit="px" onChange={(v) => onChange({ ...settings, row_height: v }, 'row_height')} />
       </section>
+      {settings.layout_mode !== 'canvas' && onConvertToCanvas && (
+        <section className="pt-2 border-t border-[#E3EAF3]">
+          <h3 className="text-[12px] font-bold text-[#111B37] mb-1">Process Canvas Mode (v2)</h3>
+          <p className="text-[11px] text-[#657794] mb-2">Upgrade this layout to a Schema v2 free-form Process Canvas to layer industrial symbols, flow pipes, and widgets.</p>
+          <Button size="sm" variant="outline" onClick={onConvertToCanvas}>
+            Upgrade to Process Canvas
+          </Button>
+        </section>
+      )}
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------ Canvas Symbols, Shapes & Layers Panels
+
+export const SymbolsPanel: React.FC<{
+  onAddSymbol: (sym: SymbolManifest) => void;
+}> = ({ onAddSymbol }) => {
+  const { catalog, loading } = useSymbolTypes();
+  const [q, setQ] = useState('');
+  const needle = q.trim().toLowerCase();
+  const groups = useMemo(() => {
+    if (!catalog) return [];
+    const catLabels = new Map(catalog.categories.map((c) => [c.id, c.label]));
+    const out = new Map<string, SymbolManifest[]>();
+    for (const s of catalog.symbol_types) {
+      if (needle && !`${s.display_name} ${s.id} ${s.category} ${s.tags.join(' ')}`.toLowerCase().includes(needle)) continue;
+      const arr = out.get(s.category) || [];
+      arr.push(s);
+      out.set(s.category, arr);
+    }
+    return catalog.categories
+      .filter((c) => out.has(c.id))
+      .map((c) => [catLabels.get(c.id) || c.id, out.get(c.id)!] as const);
+  }, [catalog, needle]);
+
+  return (
+    <div className="flex flex-col min-h-0 h-full">
+      <div className="p-2.5 border-b border-[#E3EAF3] space-y-1">
+        <SearchInput value={q} onChange={setQ} placeholder="Search 61 symbols" ariaLabel="Search industrial symbols" />
+        <p className="text-[10px] text-[#94A3B8]">Click or drag any P&ID / HMI symbol onto the Process Canvas.</p>
+      </div>
+      <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3">
+        {loading && <p className="text-[12px] text-[#657794] p-2">Loading symbols…</p>}
+        {groups.map(([cat, list]) => (
+          <section key={cat}>
+            <h3 className="px-1 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] mb-1">{cat}</h3>
+            <div className="grid grid-cols-2 gap-1.5">
+              {list.map((s) => (
+                <button
+                  key={s.id}
+                  type="button"
+                  draggable
+                  onDragStart={(e) => {
+                    e.dataTransfer.setData('application/fx-symbol', s.id);
+                    e.dataTransfer.effectAllowed = 'copy';
+                  }}
+                  onClick={() => onAddSymbol(s)}
+                  className="flex flex-col items-center gap-1 p-2 rounded-lg border border-[#E3EAF3] bg-white hover:border-[#9FB4D1] hover:bg-[#F9FAFD] cursor-grab active:cursor-grabbing text-center"
+                >
+                  <svg width={32} height={32} viewBox={s.view_box.join(' ')} className="text-[#111B37]">
+                    {s.primitives.map((p, idx) => {
+                      const props = { fill: p.role === 'stroke' ? 'none' : '#EEF5FF', stroke: '#134074', strokeWidth: p.stroke_width ?? 2, strokeLinecap: 'round' as const };
+                      if (p.kind === 'rect') return <rect key={idx} x={p.x} y={p.y} width={p.w} height={p.h} rx={p.rx} {...props} />;
+                      if (p.kind === 'circle') return <circle key={idx} cx={p.cx} cy={p.cy} r={p.r} {...props} />;
+                      if (p.kind === 'ellipse') return <ellipse key={idx} cx={p.cx} cy={p.cy} rx={p.rx} ry={p.ry} {...props} />;
+                      if (p.kind === 'line') return <line key={idx} x1={p.x1} y1={p.y1} x2={p.x2} y2={p.y2} {...props} fill="none" />;
+                      if (p.kind === 'polyline') return <polyline key={idx} points={(p.points || []).map((pt) => pt.join(',')).join(' ')} {...props} fill="none" />;
+                      if (p.kind === 'polygon') return <polygon key={idx} points={(p.points || []).map((pt) => pt.join(',')).join(' ')} {...props} />;
+                      if (p.kind === 'path') return <path key={idx} d={p.d} {...props} />;
+                      return null;
+                    })}
+                  </svg>
+                  <span className="text-[10.5px] font-semibold text-[#111B37] line-clamp-1">{s.display_name}</span>
+                </button>
+              ))}
+            </div>
+          </section>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+const SHAPES: Array<{ id: CanvasShapeKind | 'label'; label: string }> = [
+  { id: 'rect', label: 'Rectangle' },
+  { id: 'rounded_rect', label: 'Rounded Box' },
+  { id: 'ellipse', label: 'Ellipse' },
+  { id: 'diamond', label: 'Decision Diamond' },
+  { id: 'line', label: 'Line' },
+  { id: 'arrow', label: 'Arrow' },
+  { id: 'label', label: 'Text Label' },
+];
+
+export const ShapesPanel: React.FC<{ onAddShape: (kind: CanvasShapeKind | 'label') => void }> = ({ onAddShape }) => (
+  <div className="p-2.5 space-y-2">
+    <p className="text-[10px] text-[#94A3B8]">Click or drag shapes and annotation labels onto the Process Canvas.</p>
+    <div className="grid grid-cols-1 gap-1.5">
+      {SHAPES.map((sh) => (
+        <button
+          key={sh.id}
+          type="button"
+          draggable
+          onDragStart={(e) => {
+            e.dataTransfer.setData('application/fx-shape', sh.id);
+            e.dataTransfer.effectAllowed = 'copy';
+          }}
+          onClick={() => onAddShape(sh.id)}
+          className="flex items-center gap-2 p-2 rounded-lg border border-[#E3EAF3] bg-white hover:border-[#9FB4D1] hover:bg-[#F9FAFD] text-left text-[12px] font-semibold text-[#111B37]"
+        >
+          <Shapes className="w-4 h-4 text-[#134074]" />
+          <span>{sh.label}</span>
+        </button>
+      ))}
+    </div>
+  </div>
+);
+
+export const LayersPanel: React.FC<{
+  objects: CanvasObject[];
+  selectedId: string | null;
+  onSelect: (id: string) => void;
+  onToggleHidden: (id: string) => void;
+  onToggleLock: (id: string) => void;
+}> = ({ objects, selectedId, onSelect, onToggleHidden, onToggleLock }) => {
+  const ordered = useMemo(() => objects.slice().sort((a, b) => b.geometry.z_index - a.geometry.z_index), [objects]);
+  return (
+    <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1">
+      {!ordered.length && <p className="text-[11px] text-[#94A3B8] p-2">No canvas objects yet.</p>}
+      {ordered.map((o) => (
+        <div
+          key={o.id}
+          onClick={() => onSelect(o.id)}
+          className={`flex items-center gap-1.5 px-2 py-1.5 rounded-md border text-[11.5px] cursor-pointer ${
+            selectedId === o.id ? 'border-[#2A82E7] bg-[#EEF5FF]' : 'border-[#E3EAF3] bg-white hover:bg-[#F9FAFD]'
+          }`}
+        >
+          <span className="text-[10px] uppercase font-mono text-[#657794] w-11 shrink-0">{o.kind.slice(0, 5)}</span>
+          <span className="truncate flex-1 font-medium text-[#111B37]">{o.label || o.id}</span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleHidden(o.id);
+            }}
+            className="p-0.5 text-[#657794] hover:text-[#111B37]"
+            title={o.hidden ? 'Show' : 'Hide'}
+          >
+            {o.hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onToggleLock(o.id);
+            }}
+            className="p-0.5 text-[#657794] hover:text-[#111B37]"
+            title={o.locked ? 'Unlock' : 'Lock'}
+          >
+            {o.locked ? <Lock className="w-3.5 h-3.5" /> : <Unlock className="w-3.5 h-3.5" />}
+          </button>
+        </div>
+      ))}
     </div>
   );
 };

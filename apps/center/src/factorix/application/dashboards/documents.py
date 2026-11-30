@@ -17,22 +17,31 @@ Two levels of checks live here (both without database access):
 from __future__ import annotations
 
 import json
+import math
 import re
 from datetime import datetime, timedelta
 from typing import Annotated, Any, Literal, Union
 
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from factorix.application.dashboards import properties as P
 from factorix.application.dashboards import registry as R
+from factorix.application.dashboards import symbols as SY
 from factorix.modules.common import iso_ms
 from factorix.modules.storage_bindings import normalize_field_path
 
 WIDGET_ID_RE = re.compile(r"^[a-z0-9_]{3,40}$")
+OBJECT_ID_RE = re.compile(r"^[a-z0-9_]{3,40}$")
 BINDING_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 VARIABLE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 ROLE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 SOURCE_KINDS = ("signal", "model_field", "signal_key", "role")
 TOP_LEVEL_KEYS = ("schema_version", "settings", "variables", "widgets")
+TOP_LEVEL_KEYS_V2 = ("schema_version", "settings", "variables", "widgets", "objects")
+OBJECT_KINDS = ("widget", "symbol", "shape", "connector", "group", "label", "image")
+SHAPE_KINDS = ("rect", "rounded_rect", "ellipse", "diamond", "line", "arrow")
+MAX_GROUP_DEPTH = 3
+MAX_POLYLINE_POINTS = 64
 
 #: Legacy (pre-v1) widget types that have a direct v1 equivalent; any other legacy type becomes ``text``.
 LEGACY_TYPE_MAP = {
@@ -180,11 +189,29 @@ def _default_range() -> RelativeRange:
     return RelativeRange(kind="relative", last="1h")
 
 
+class CanvasSettings(_Strict):
+    width: int = Field(1920, ge=320, le=8192)
+    height: int = Field(1080, ge=320, le=8192)
+    scale_mode: Literal["fit", "actual", "fill"] = "fit"
+    background: Color | None = None
+    grid_size: int = Field(10, ge=4, le=100)
+    snap: bool = True
+
+
 class Settings(_Strict):
     theme: Theme = Field(default_factory=Theme)
     time_range: TimeRange = Field(default_factory=_default_range)
     refresh: Literal["live", "10s", "30s", "1m", "5m", "off"] = "live"
     row_height: int = Field(40, ge=24, le=96)
+
+
+class SettingsV2(_Strict):
+    theme: Theme = Field(default_factory=Theme)
+    time_range: TimeRange = Field(default_factory=_default_range)
+    refresh: Literal["live", "10s", "30s", "1m", "5m", "off"] = "live"
+    row_height: int = Field(40, ge=24, le=96)
+    layout_mode: Literal["grid", "canvas"] = "grid"
+    canvas: CanvasSettings | None = None
 
 
 class Variable(_Strict):
@@ -273,7 +300,70 @@ class Widget(_Strict):
     hidden: Hidden = Field(default_factory=Hidden)
     time: WidgetTime = Field(default_factory=lambda: DashboardTime(mode="dashboard"))
     bindings: list[dict[str, Any]] = Field(default_factory=list)
+    property_bindings: list[dict[str, Any]] | None = None
     options: dict[str, Any] = Field(default_factory=dict)
+
+
+class ObjectGeometry(_Strict):
+    x: float = Field(0.0, ge=-4096.0, le=16384.0)
+    y: float = Field(0.0, ge=-4096.0, le=16384.0)
+    w: float = Field(100.0, ge=4.0, le=8192.0)
+    h: float = Field(100.0, ge=4.0, le=8192.0)
+    rotation: float = Field(0.0, ge=-360.0, le=360.0)
+    z_index: int = Field(0, ge=-1000, le=10000)
+
+
+class SymbolRef(_Strict):
+    id: str = Field(min_length=1, max_length=64)
+    version: int = 1
+
+
+class CanvasObjectAction(_Strict):
+    kind: Literal["none", "inspect", "trend", "dashboard", "page"] = "none"
+    dashboard_id: Uuid | None = None
+    page: Literal["overview", "factory_structure", "factory_graph", "connections", "signals", "models", "storage", "historian"] | None = None
+    carry_variables: bool = True
+
+
+class CanvasObjectStyle(_Strict):
+    fill: Color | None = None
+    stroke: Color | None = None
+    stroke_width: float = Field(2.0, ge=0.5, le=12.0)
+    dash: str = Field("", max_length=24)
+    opacity: float = Field(1.0, ge=0.0, le=1.0)
+    text_color: Color | None = None
+    font_size: int = Field(14, ge=8, le=72)
+    variant: str = Field("schematic", max_length=24)
+    fill_direction: Literal["bottom_up", "left_right"] = "bottom_up"
+    min: float = 0.0
+    max: float = 100.0
+    show_label: bool = True
+    show_value: bool = True
+    image_data: str | None = None
+
+
+class CanvasObject(_Strict):
+    id: Annotated[str, _pattern(OBJECT_ID_RE, "object id")]
+    kind: Literal["widget", "symbol", "shape", "connector", "group", "label", "image"]
+    label: str = Field("", max_length=120)
+    geometry: ObjectGeometry = Field(default_factory=ObjectGeometry)
+    locked: bool = False
+    hidden: bool = False
+    parent_id: str | None = None
+    symbol_ref: SymbolRef | None = None
+    shape_kind: Literal["rect", "rounded_rect", "ellipse", "diamond", "line", "arrow"] | None = None
+    widget_id: str | None = None
+    text: str = Field("", max_length=500)
+    style: CanvasObjectStyle = Field(default_factory=CanvasObjectStyle)
+    bindings: list[dict[str, Any]] = Field(default_factory=list)
+    property_bindings: list[dict[str, Any]] = Field(default_factory=list)
+    from_endpoint: dict[str, Any] | None = Field(None, alias="from")
+    to_endpoint: dict[str, Any] | None = Field(None, alias="to")
+    route: Literal["straight", "orthogonal"] = "orthogonal"
+    points: list[list[float]] = Field(default_factory=list)
+    action: CanvasObjectAction = Field(default_factory=CanvasObjectAction)
+
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False, populate_by_name=True)
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -567,17 +657,199 @@ def _validate_widget(raw: Any, index: int, variable_ids: set[str], issues: list[
         issues.append(issue(severity, code, message, widget_id=w.id, path=opt_path))
         if severity == "error":
             ok = False
+    if w.property_bindings is not None:
+        prop_bindings, prop_issues = P.validate_property_bindings(
+            w.property_bindings,
+            binding_ids=seen,
+            allowed_targets=wt.property_targets,
+            prefix=prefix,
+            owner_id=w.id,
+        )
+        issues.extend(prop_issues)
+        if prop_issues:
+            ok = False
+    else:
+        prop_bindings = []
+
     if not ok:
         return None
-    return {
+    out_w: dict[str, Any] = {
         "id": w.id, "type": wt.type, "version": wt.version, "title": w.title,
         "layout": w.layout.model_dump(mode="json"), "hidden": w.hidden.model_dump(mode="json"),
         "time": w.time.model_dump(mode="json"), "bindings": bindings, "options": options,
     }
+    if prop_bindings:
+        out_w["property_bindings"] = prop_bindings
+    return out_w
+
+
+def _validate_connector_endpoint(raw: Any, label: str, prefix: str, oid: str, issues: list[dict[str, Any]]) -> dict[str, Any] | None:
+    if raw is None:
+        issues.append(issue("error", "REQUIRED", f"{prefix}.{label}: connector requires '{label}' endpoint.", widget_id=oid, path=f"{prefix}.{label}"))
+        return None
+    if not isinstance(raw, dict):
+        issues.append(issue("error", "INVALID_TYPE", f"{prefix}.{label} must be an object.", widget_id=oid, path=f"{prefix}.{label}"))
+        return None
+    if "object_id" in raw:
+        extra = set(raw) - {"object_id", "port_id"}
+        if extra:
+            issues.append(issue("error", "UNKNOWN_KEY", f"Unknown keys in endpoint: {', '.join(sorted(extra))}.", widget_id=oid, path=f"{prefix}.{label}"))
+            return None
+        ref_id = raw.get("object_id")
+        if not isinstance(ref_id, str) or not OBJECT_ID_RE.match(ref_id):
+            issues.append(issue("error", "INVALID_REF", f"{prefix}.{label}.object_id must be a valid object id.", widget_id=oid, path=f"{prefix}.{label}.object_id"))
+            return None
+        port_id = raw.get("port_id")
+        if port_id is not None and (not isinstance(port_id, str) or len(port_id) > 40):
+            issues.append(issue("error", "INVALID_REF", f"{prefix}.{label}.port_id is invalid.", widget_id=oid, path=f"{prefix}.{label}.port_id"))
+            return None
+        out: dict[str, Any] = {"object_id": ref_id}
+        if port_id is not None:
+            out["port_id"] = port_id
+        return out
+    extra = set(raw) - {"x", "y"}
+    if extra or not (R.is_number(raw.get("x")) and R.is_number(raw.get("y"))):
+        issues.append(issue("error", "INVALID_GEOMETRY", f"{prefix}.{label} needs finite x, y or object_id.", widget_id=oid, path=f"{prefix}.{label}"))
+        return None
+    return {"x": float(raw["x"]), "y": float(raw["y"])}
+
+
+def _validate_object_binding(raw: Any, index: int, oid: str, prefix: str, variable_ids: set[str],
+                             issues: list[dict[str, Any]], allowed_roles: set[str] | None) -> dict[str, Any] | None:
+    path = f"{prefix}.bindings[{index}]"
+    if not isinstance(raw, dict):
+        issues.append(issue("error", "INVALID_TYPE", f"{path}: a binding must be an object.", widget_id=oid, path=path))
+        return None
+    bid = raw.get("id") if isinstance(raw.get("id"), str) else None
+    try:
+        b = Binding.model_validate(raw)
+    except ValidationError as exc:
+        issues.extend(_pydantic_issues(exc, path, widget_id=oid, binding_id=bid))
+        return None
+    source, code, message = normalize_source(b.source)
+    if source is None:
+        issues.append(issue("error", code or "INVALID_REF", message, widget_id=oid, binding_id=b.id, path=f"{path}.source"))
+        return None
+    if source["kind"] == "signal_key" and source["variable"] not in variable_ids:
+        issues.append(issue("error", "VARIABLE_UNKNOWN", f"Variable '{source['variable']}' is not defined in this dashboard.",
+                            widget_id=oid, binding_id=b.id, path=f"{path}.source.variable"))
+        return None
+    if b.role is not None and allowed_roles is not None and b.role not in allowed_roles:
+        issues.append(issue("error", "ROLE_UNKNOWN", f"Role '{b.role}' is not defined on symbol.",
+                            widget_id=oid, binding_id=b.id, path=f"{path}.role"))
+        return None
+    out: dict[str, Any] = {"id": b.id, "source": source, "label": b.label, "color": b.color, "unit": b.unit, "scale": b.scale, "offset": b.offset}
+    if b.role is not None:
+        out["role"] = b.role
+    return out
+
+
+def _validate_canvas_object(raw: Any, index: int, variable_ids: set[str], widget_ids: set[str],
+                            issues: list[dict[str, Any]]) -> dict[str, Any] | None:
+    prefix = f"objects[{index}]"
+    if not isinstance(raw, dict):
+        issues.append(issue("error", "INVALID_TYPE", f"{prefix}: an object must be a JSON object.", path=prefix))
+        return None
+    oid = raw.get("id") if isinstance(raw.get("id"), str) else None
+    try:
+        obj = CanvasObject.model_validate(raw)
+    except ValidationError as exc:
+        issues.extend(_pydantic_issues(exc, prefix, widget_id=oid))
+        return None
+    ok = True
+    allowed_roles: set[str] | None = None
+    allowed_props: tuple[str, ...] = P.SYMBOL_PROPERTY_TARGETS
+
+    if obj.kind == "symbol":
+        if obj.symbol_ref is None:
+            issues.append(issue("error", "REQUIRED", f"{prefix}.symbol_ref is required for symbol objects.", widget_id=obj.id, path=f"{prefix}.symbol_ref"))
+            ok = False
+        else:
+            sym = SY.symbol_type(obj.symbol_ref.id)
+            if sym is None:
+                issues.append(issue("error", "UNKNOWN_SYMBOL_TYPE", f"Unknown symbol '{obj.symbol_ref.id}'.", widget_id=obj.id, path=f"{prefix}.symbol_ref.id"))
+                ok = False
+            elif obj.symbol_ref.version != sym.version:
+                issues.append(issue("error", "UNSUPPORTED_VERSION", f"Unsupported version {obj.symbol_ref.version} for symbol '{sym.id}'.", widget_id=obj.id, path=f"{prefix}.symbol_ref.version"))
+                ok = False
+            else:
+                allowed_roles = {r["id"] for r in sym.roles}
+                allowed_props = sym.properties
+    elif obj.kind == "shape" and obj.shape_kind is None:
+        issues.append(issue("error", "REQUIRED", f"{prefix}.shape_kind is required for shape objects.", widget_id=obj.id, path=f"{prefix}.shape_kind"))
+        ok = False
+    elif obj.kind == "widget":
+        if not obj.widget_id or obj.widget_id not in widget_ids:
+            issues.append(issue("error", "INVALID_REF", f"{prefix}.widget_id must reference an existing widget.", widget_id=obj.id, path=f"{prefix}.widget_id"))
+            ok = False
+    elif obj.kind == "image":
+        if obj.style.image_data is not None:
+            try:
+                R.check_image(obj.style.image_data)
+            except R.OptionError as exc:
+                issues.append(issue("error", exc.code, exc.message, widget_id=obj.id, path=f"{prefix}.style.image_data"))
+                ok = False
+
+    if obj.style.min is not None and obj.style.max is not None and not (math.isfinite(obj.style.min) and math.isfinite(obj.style.max) and obj.style.min < obj.style.max):
+        issues.append(issue("error", "OUT_OF_RANGE", f"{prefix}.style.min must be less than style.max.", widget_id=obj.id, path=f"{prefix}.style.max"))
+        ok = False
+
+    from_ep = to_ep = None
+    clean_pts: list[list[float]] = []
+    if obj.kind == "connector":
+        from_ep = _validate_connector_endpoint(obj.from_endpoint, "from", prefix, obj.id, issues)
+        to_ep = _validate_connector_endpoint(obj.to_endpoint, "to", prefix, obj.id, issues)
+        if from_ep is None or to_ep is None:
+            ok = False
+        if len(obj.points) > MAX_POLYLINE_POINTS:
+            issues.append(issue("error", "INVALID_GEOMETRY", f"Connector may have at most {MAX_POLYLINE_POINTS} points.", widget_id=obj.id, path=f"{prefix}.points"))
+            ok = False
+        for p_idx, pt in enumerate(obj.points):
+            if not isinstance(pt, (list, tuple)) or len(pt) != 2 or not (R.is_number(pt[0]) and R.is_number(pt[1])):
+                issues.append(issue("error", "INVALID_GEOMETRY", f"{prefix}.points[{p_idx}] must be [x, y].", widget_id=obj.id, path=f"{prefix}.points[{p_idx}]"))
+                ok = False
+            else:
+                clean_pts.append([float(pt[0]), float(pt[1])])
+
+    if len(obj.bindings) > 20:
+        issues.append(issue("error", "TOO_MANY_BINDINGS", "Canvas object accepts at most 20 bindings.", widget_id=obj.id, path=f"{prefix}.bindings"))
+        ok = False
+    bindings: list[dict[str, Any]] = []
+    seen_bids: set[str] = set()
+    for j, rb in enumerate(obj.bindings):
+        nb = _validate_object_binding(rb, j, obj.id, prefix, variable_ids, issues, allowed_roles)
+        if nb is None:
+            ok = False
+            continue
+        if nb["id"] in seen_bids:
+            issues.append(issue("error", "DUPLICATE_ID", f"Duplicate binding id '{nb['id']}' on object '{obj.id}'.", widget_id=obj.id, binding_id=nb["id"], path=f"{prefix}.bindings[{j}].id"))
+            ok = False
+        seen_bids.add(nb["id"])
+        bindings.append(nb)
+
+    prop_bindings, prop_issues = P.validate_property_bindings(
+        obj.property_bindings, binding_ids=seen_bids, allowed_targets=allowed_props, prefix=prefix, owner_id=obj.id,
+    )
+    issues.extend(prop_issues)
+    if prop_issues:
+        ok = False
+    if not ok:
+        return None
+    out = obj.model_dump(mode="json", by_alias=True)
+    out["bindings"] = bindings
+    out["property_bindings"] = prop_bindings
+    if obj.kind == "connector":
+        out["from"] = from_ep
+        out["to"] = to_ep
+        out["points"] = clean_pts
+    else:
+        out.pop("from", None)
+        out.pop("to", None)
+    return out
 
 
 def validate_structure(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-    """Structural validation of a dashboard document.
+    """Structural validation of a dashboard document (schema v1 or v2).
 
     Returns ``(normalized document or None, issues)``. A legacy draft is upgraded first (its upgrade notes are
     reported as ``LEGACY_UPGRADED`` warnings). The normalized document is returned only without errors.
@@ -585,21 +857,28 @@ def validate_structure(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, 
     issues: list[dict[str, Any]] = []
     if not isinstance(raw, dict):
         return None, [issue("error", "INVALID_TYPE", "The document must be a JSON object.")]
-    size = document_bytes(raw)
-    if size > R.MAX_DOCUMENT_BYTES:
-        return None, [issue("error", "DOCUMENT_TOO_LARGE", f"The document is {size} bytes; the limit is {R.MAX_DOCUMENT_BYTES} bytes.")]
     doc, notes = upgrade_document(raw)
     issues.extend(issue("warning", "LEGACY_UPGRADED", note) for note in notes)
-    if doc.get("schema_version") != R.SCHEMA_VERSION:
+    sv = doc.get("schema_version")
+    if sv not in R.SUPPORTED_SCHEMA_VERSIONS:
         return None, issues + [issue("error", "UNSUPPORTED_SCHEMA_VERSION",
-                                     f"Unsupported schema_version {doc.get('schema_version')!r} (supported: {R.SCHEMA_VERSION}).",
+                                     f"Unsupported schema_version {sv!r} (supported: {', '.join(map(str, R.SUPPORTED_SCHEMA_VERSIONS))}).",
                                      path="schema_version")]
-    for key in sorted(set(doc) - set(TOP_LEVEL_KEYS), key=str):
+    size = document_bytes(raw)
+    max_bytes = R.MAX_V2_DOCUMENT_BYTES if sv == 2 else R.MAX_DOCUMENT_BYTES
+    if size > max_bytes:
+        return None, issues + [issue("error", "DOCUMENT_TOO_LARGE", f"The document is {size} bytes; the limit is {max_bytes} bytes.")]
+    allowed_top = TOP_LEVEL_KEYS_V2 if sv == 2 else TOP_LEVEL_KEYS
+    for key in sorted(set(doc) - set(allowed_top), key=str):
         issues.append(issue("error", "UNKNOWN_KEY", f"Unknown document key '{key}'.", path=str(key)))
 
-    settings: dict[str, Any] = Settings().model_dump(mode="json")
+    settings_cls = SettingsV2 if sv == 2 else Settings
+    settings: dict[str, Any] = settings_cls().model_dump(mode="json")
     try:
-        settings = Settings.model_validate(doc.get("settings", {}) if doc.get("settings") is not None else {}).model_dump(mode="json")
+        settings_model = settings_cls.model_validate(doc.get("settings", {}) if doc.get("settings") is not None else {})
+        if sv == 2 and getattr(settings_model, "layout_mode", "grid") == "canvas" and getattr(settings_model, "canvas", None) is None:
+            settings_model.canvas = CanvasSettings()
+        settings = settings_model.model_dump(mode="json")
     except ValidationError as exc:
         issues.extend(_pydantic_issues(exc, "settings"))
 
@@ -640,12 +919,62 @@ def validate_structure(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, 
             continue
         widget_ids.add(w["id"])
         widgets.append(w)
-    total = sum(len(w["bindings"]) for w in widgets)
+
+    objects: list[dict[str, Any]] = []
+    object_ids: set[str] = set()
+    if sv == 2:
+        raw_objects = doc.get("objects", [])
+        if not isinstance(raw_objects, list):
+            issues.append(issue("error", "INVALID_TYPE", "objects must be a list.", path="objects"))
+            raw_objects = []
+        if len(raw_objects) > R.MAX_CANVAS_OBJECTS:
+            issues.append(issue("error", "LIMIT", f"At most {R.MAX_CANVAS_OBJECTS} canvas objects per dashboard ({len(raw_objects)} given).", path="objects"))
+        for i, ro in enumerate(raw_objects):
+            obj = _validate_canvas_object(ro, i, variable_ids, widget_ids, issues)
+            if obj is None:
+                continue
+            if obj["id"] in object_ids:
+                issues.append(issue("error", "DUPLICATE_ID", f"Object id '{obj['id']}' is used twice.", widget_id=obj["id"], path=f"objects[{i}].id"))
+                continue
+            object_ids.add(obj["id"])
+            objects.append(obj)
+
+        # Parent cycle & depth checks + dangling connector warnings on draft.
+        by_oid = {o["id"]: o for o in objects}
+        for i, o in enumerate(objects):
+            cur = o.get("parent_id")
+            if cur is not None:
+                seen_anc = {o["id"]}
+                depth = 0
+                while cur is not None:
+                    if cur in seen_anc:
+                        issues.append(issue("error", "TEMPLATE_CYCLE", f"Object '{o['id']}' has a cyclic parent_id chain.", widget_id=o["id"], path=f"objects[{i}].parent_id"))
+                        break
+                    if cur not in by_oid or by_oid[cur].get("kind") != "group":
+                        issues.append(issue("error", "INVALID_REF", f"Parent group '{cur}' does not exist.", widget_id=o["id"], path=f"objects[{i}].parent_id"))
+                        break
+                    seen_anc.add(cur)
+                    depth += 1
+                    if depth > MAX_GROUP_DEPTH:
+                        issues.append(issue("error", "INVALID_GEOMETRY", f"Group nesting exceeds max depth {MAX_GROUP_DEPTH}.", widget_id=o["id"], path=f"objects[{i}].parent_id"))
+                        break
+                    cur = by_oid[cur].get("parent_id")
+            if o.get("kind") == "connector":
+                for ep_name in ("from", "to"):
+                    ep = o.get(ep_name) or {}
+                    ref_id = ep.get("object_id")
+                    if ref_id is not None and ref_id not in by_oid:
+                        issues.append(issue("warning", "DANGLING_CONNECTOR", f"Connector '{o['id']}' endpoint '{ep_name}' references missing object '{ref_id}'.", widget_id=o["id"], path=f"objects[{i}].{ep_name}"))
+
+    total = sum(len(w["bindings"]) for w in widgets) + sum(len(o["bindings"]) for o in objects)
     if total > R.MAX_BINDINGS_PER_DOCUMENT:
         issues.append(issue("error", "LIMIT", f"At most {R.MAX_BINDINGS_PER_DOCUMENT} bindings per dashboard ({total} given).", path="widgets"))
     if has_errors(issues):
         return None, issues
-    return {"schema_version": R.SCHEMA_VERSION, "settings": settings, "variables": variables, "widgets": widgets}, issues
+    out_doc: dict[str, Any] = {"schema_version": sv, "settings": settings, "variables": variables, "widgets": widgets}
+    if sv == 2:
+        out_doc["objects"] = objects
+    return out_doc, issues
 
 
 # ---------------------------------------------------------------------------------------------------------
@@ -654,14 +983,17 @@ def validate_structure(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, 
 
 
 def iter_bindings(document: dict[str, Any]) -> list[tuple[dict[str, Any], dict[str, Any]]]:
-    return [(w, b) for w in document.get("widgets", []) for b in w.get("bindings", [])]
+    items = [(w, b) for w in document.get("widgets", []) for b in w.get("bindings", [])]
+    items.extend((o, b) for o in document.get("objects", []) for b in o.get("bindings", []))
+    return items
 
 
 def completeness_issues(document: dict[str, Any]) -> list[dict[str, Any]]:
     """Issues of a *normalized* document that block publishing but not saving a draft."""
     issues: list[dict[str, Any]] = []
     widgets = document.get("widgets", [])
-    if not widgets:
+    objects = document.get("objects", [])
+    if not widgets and not objects:
         issues.append(issue("error", "EMPTY_DASHBOARD", "The dashboard has no widgets yet."))
     for w in widgets:
         wt = R.WIDGET_TYPES[w["type"]]
@@ -687,4 +1019,17 @@ def completeness_issues(document: dict[str, Any]) -> list[dict[str, Any]]:
             issues.append(issue("error", "LINK_TARGET_MISSING", "Choose the dashboard this link opens.", widget_id=w["id"]))
         if wt.type == "image" and not opts.get("image_data"):
             issues.append(issue("warning", "IMAGE_EMPTY", "The image widget has no image.", widget_id=w["id"]))
+    by_oid = {o["id"]: o for o in objects}
+    for o in objects:
+        for b in o.get("bindings", []):
+            if b["source"]["kind"] == "role":
+                issues.append(issue("error", "UNBOUND", f"Template role '{b['source']['role']}' is not mapped to a source yet.",
+                                    widget_id=o["id"], binding_id=b["id"]))
+        if o.get("kind") == "connector":
+            for ep_name in ("from", "to"):
+                ep = o.get(ep_name) or {}
+                ref_id = ep.get("object_id")
+                if ref_id is not None and ref_id not in by_oid:
+                    issues.append(issue("error", "DANGLING_CONNECTOR", f"Connector '{o['id']}' has unresolved '{ep_name}' endpoint '{ref_id}'.",
+                                        widget_id=o["id"]))
     return issues

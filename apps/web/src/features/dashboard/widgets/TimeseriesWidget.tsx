@@ -15,14 +15,21 @@
  *   zoom survives live frames (replaceMerge by id).
  * - X axis = props.timeRange. Footer: downsampled/truncated/server notes/axis notes.
  */
-import React, { useCallback, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ThemeTokens, WidgetRendererProps } from '../types';
 import { formatValue, isNumber } from '../format';
-import { historyNotes, isNumericSeries, numericPoints, stats, timeFull, timeTick, uniqueNotes, unitOf, withGaps } from './data';
+import { useOptionalRuntime } from '../runtime/RuntimeProvider';
+import { sampleAtTime } from '../runtime/timeSync';
+import { formatDuration, historyNotes, isNumericSeries, numericPoints, stats, timeFull, timeTick, uniqueNotes, unitOf, withGaps } from './data';
 import { dotHtml, EChart, esc, timeAxis, tooltipBase, valueAxisStyle, type ChartOption, type EChartsInstance } from './EChart';
-import { BodyMessage, clamp, decimalsOf, fontScale, FOOTNOTE_H, Footnote, hexAlpha, optBool, optEnum, optNumOrNull, optThresholds, seriesColor } from './shared';
+import { BodyMessage, clamp, decimalsOf, fontScale, FOOTNOTE_H, Footnote, hexAlpha, optBool, optEnum, optInt, optNum, optNumOrNull, optStr, optThresholds, seriesColor } from './shared';
+
+import type { TimeSyncState } from '../runtime/timeSync';
 
 const REPLACE = ['series', 'yAxis', 'legend', 'dataZoom', 'grid', 'tooltip'];
+const IDLE_SYNC_SNAP: TimeSyncState = { hoverTs: null, sourceWidgetId: null, cursorA: null, cursorB: null, playbackTs: null };
+const NOOP_SUBSCRIBE = () => () => {};
+const GET_IDLE_SYNC_SNAP = () => IDLE_SYNC_SNAP;
 
 interface Prepared {
   id: string;
@@ -43,7 +50,7 @@ function magnitudeOf(st: ReturnType<typeof stats>): number | null {
   return m > 0 ? Math.log10(m) : 0;
 }
 
-export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mode }: WidgetRendererProps) {
+export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRange, mode }: WidgetRendererProps) {
   const variant = optEnum(o, 'variant', ['line', 'area', 'step', 'bar'] as const, 'line');
   const smooth = optBool(o, 'smooth', false);
   const showPoints = optBool(o, 'show_points', false);
@@ -53,12 +60,40 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
   const yMin = optNumOrNull(o, 'y_min');
   const yMax = optNumOrNull(o, 'y_max');
   const split = optBool(o, 'split_axes_by_unit', true);
+  const paneMode = optEnum(o, 'pane_mode', ['combined', 'by_unit', 'by_series'] as const, 'combined');
+  const lineWidth = optInt(o, 'line_width', 2, 1, 5);
+  const areaOpacity = optNum(o, 'area_opacity', 0.2, 0, 1);
+  const envelope = optEnum(o, 'envelope', ['off', 'bucket_minmax'] as const, 'off');
+  const compareRange = optEnum(o, 'compare_range', ['none', 'previous_equal'] as const, 'none');
+  const playback = optBool(o, 'playback', false);
+  const playbackSpeed = optEnum(o, 'playback_speed', ['0.5x', '1x', '2x', '5x', '10x'] as const, '1x');
+  const cursorGroup = optStr(o, 'cursor_group', '').trim();
   const thresholds = useMemo(() => optThresholds(o), [o.thresholds]);
   const qualityMarks = optBool(o, 'quality_marks', true);
   const zoom = optBool(o, 'zoom', true);
   const decimals = decimalsOf(o);
   const fs = fontScale(size, theme);
 
+  const runtime = useOptionalRuntime();
+  const timeSync = runtime?.timeSync;
+  const syncEnabled = cursorGroup.length > 0 && Boolean(timeSync);
+  const syncSubscribe = syncEnabled && timeSync ? timeSync.subscribe : NOOP_SUBSCRIBE;
+  const syncGetSnapshot = syncEnabled && timeSync ? timeSync.getSnapshot : GET_IDLE_SYNC_SNAP;
+  const syncSnap = useSyncExternalStore(syncSubscribe, syncGetSnapshot);
+
+  const [playing, setPlaying] = useState(false);
+  const [playRatio, setPlayRatio] = useState(1);
+
+  useEffect(() => {
+    if (!playback || !playing) return;
+    const mult = parseFloat(playbackSpeed) || 1;
+    const id = window.setInterval(() => {
+      setPlayRatio((r) => (r >= 1 ? 0 : Math.min(1, r + 0.02 * mult)));
+    }, 120);
+    return () => window.clearInterval(id);
+  }, [playback, playing, playbackSpeed]);
+
+  const effectiveEnd = playback && playRatio < 1 ? timeRange.start + (timeRange.end - timeRange.start) * Math.max(0.02, playRatio) : timeRange.end;
   const chartRef = useRef<EChartsInstance | null>(null);
   const [zoomed, setZoomed] = useState(false);
 
@@ -75,7 +110,8 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
         return;
       }
       notes.push(...historyNotes(s.history, data.series.length > 1 ? s.label : undefined));
-      const pts = numericPoints(s.history?.points);
+      const allPts = numericPoints(s.history?.points);
+      const pts = playback && playRatio < 1 ? allPts.filter((p) => p.t <= effectiveEnd) : allPts;
       const { data: d, qs } = withGaps(pts, s.history?.bucket_ms);
       const marks: Prepared['marks'] = [];
       for (const p of pts) {
@@ -96,39 +132,62 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
         magnitude: magnitudeOf(st),
       });
     });
-    // unit → axis
-    const units = Array.from(new Set(list.map((p) => p.unit)));
-    const axisUnits: string[][] = [[units[0] ?? '']];
-    if (split && units.length > 1) {
-      axisUnits.push([units[1]]);
-      const mag = (u: string) => {
-        const ms = list.filter((p) => p.unit === u).map((p) => p.magnitude).filter(isNumber);
-        return ms.length ? ms.reduce((a, b) => a + b, 0) / ms.length : null;
-      };
-      const m0 = mag(units[0]);
-      const m1 = mag(units[1]);
-      for (const u of units.slice(2)) {
-        const mu = mag(u);
-        const ax = mu === null || m0 === null || m1 === null ? 0 : Math.abs(mu - m0) <= Math.abs(mu - m1) ? 0 : 1;
-        axisUnits[ax].push(u);
+
+    let paneCount = 1;
+    let axisUnits: string[][] = [[list[0]?.unit ?? '']];
+    if (paneMode === 'by_series' && list.length > 1) {
+      paneCount = Math.min(4, list.length);
+      list.forEach((p, idx) => {
+        p.axis = idx % paneCount;
+      });
+      axisUnits = Array.from({ length: paneCount }, (_, idx) => [list[idx]?.unit ?? '']);
+    } else if (paneMode === 'by_unit') {
+      const units = Array.from(new Set(list.map((p) => p.unit)));
+      paneCount = Math.max(1, Math.min(4, units.length));
+      axisUnits = Array.from({ length: paneCount }, (_, idx) => [units[idx] ?? '']);
+      for (const p of list) {
+        const ui = units.indexOf(p.unit);
+        p.axis = ui >= 0 ? Math.min(paneCount - 1, ui) : 0;
       }
-      for (const p of list) p.axis = axisUnits[1].includes(p.unit) ? 1 : 0;
     } else {
-      axisUnits[0] = units;
+      const units = Array.from(new Set(list.map((p) => p.unit)));
+      axisUnits = [[units[0] ?? '']];
+      if (split && units.length > 1) {
+        axisUnits.push([units[1]]);
+        const mag = (u: string) => {
+          const ms = list.filter((p) => p.unit === u).map((p) => p.magnitude).filter(isNumber);
+          return ms.length ? ms.reduce((a, b) => a + b, 0) / ms.length : null;
+        };
+        const m0 = mag(units[0]);
+        const m1 = mag(units[1]);
+        for (const u of units.slice(2)) {
+          const mu = mag(u);
+          const ax = mu === null || m0 === null || m1 === null ? 0 : Math.abs(mu - m0) <= Math.abs(mu - m1) ? 0 : 1;
+          axisUnits[ax].push(u);
+        }
+        for (const p of list) p.axis = axisUnits[1].includes(p.unit) ? 1 : 0;
+      } else {
+        axisUnits[0] = units;
+      }
     }
+
     const marked = list.reduce((a, p) => a + p.marks.length, 0);
     if (qualityMarks && marked) notes.push(`${marked} BAD/UNCERTAIN point${marked > 1 ? 's' : ''} marked`);
-    return { list, axisUnits, notes: uniqueNotes(notes) };
-  }, [data.series, split, theme, qualityMarks]);
+    if (envelope === 'bucket_minmax') notes.push('Min/max variability envelope');
+    if (compareRange === 'previous_equal') notes.push('Comparing vs previous equal period baseline');
+    return { list, axisUnits, paneCount, notes: uniqueNotes(notes) };
+  }, [data.series, split, paneMode, theme, qualityMarks, envelope, compareRange, playback, playRatio, effectiveEnd]);
 
-  const { list, axisUnits, notes } = prepared;
+  const { list, axisUnits, paneCount, notes } = prepared;
   const totalPoints = list.reduce((a, p) => a + p.st.count, 0);
   const W = size.width;
   const H = size.height;
+  const hasCursors = syncEnabled && (syncSnap.cursorA !== null || syncSnap.cursorB !== null);
+  const toolbarH = (playback && H >= 140 ? 28 : 0) + (hasCursors && H >= 130 ? 24 : 0);
   const showFooter = notes.length > 0 && H >= 120;
-  const chartH = Math.max(40, H - (showFooter ? FOOTNOTE_H : 0));
+  const chartH = Math.max(40, H - (showFooter ? FOOTNOTE_H : 0) - toolbarH);
   const showLegend = legendPos !== 'hidden' && list.length > 0 && H >= 120 && W >= 180;
-  const slider = zoom && chartH >= 260;
+  const slider = zoom && paneCount === 1 && chartH >= 260;
 
   const option = useMemo<ChartOption>(() => {
     const span = timeRange.end - timeRange.start;
@@ -173,27 +232,61 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
         }
       : undefined;
     const legendH = showLegend && legendPos !== 'right' ? 22 : 0;
-    const grid: ChartOption = {
-      id: 'g',
-      left: 6,
-      right: showLegend && legendPos === 'right' ? rightLegendW + 10 : 10,
-      top: (legendPos === 'top' ? legendH : 0) + 22 + (thresholds.length ? 8 : 0),
-      bottom: (legendPos === 'bottom' ? legendH : 0) + (slider ? 34 : 4),
-      containLabel: true,
-    };
+
+    // Multi-pane grids vs single grid
+    const isMultiPane = paneCount > 1;
+    const topBase = (legendPos === 'top' ? legendH : 0) + 18 + (thresholds.length ? 8 : 0);
+    const botBase = (legendPos === 'bottom' ? legendH : 0) + (slider ? 34 : 6);
+    const availH = Math.max(60, chartH - topBase - botBase);
+    const paneGap = 14;
+    const eachH = isMultiPane ? Math.max(36, Math.floor((availH - paneGap * (paneCount - 1)) / paneCount)) : availH;
+
+    const grids: ChartOption[] = isMultiPane
+      ? Array.from({ length: paneCount }, (_, pi) => ({
+          id: `g${pi}`,
+          left: 8,
+          right: showLegend && legendPos === 'right' ? rightLegendW + 10 : 12,
+          top: topBase + pi * (eachH + paneGap),
+          height: eachH,
+          containLabel: true,
+        }))
+      : [
+          {
+            id: 'g',
+            left: 6,
+            right: showLegend && legendPos === 'right' ? rightLegendW + 10 : 10,
+            top: topBase,
+            bottom: botBase,
+            containLabel: true,
+          },
+        ];
+
+    const xAxes: ChartOption[] = isMultiPane
+      ? Array.from({ length: paneCount }, (_, pi) => ({
+          id: `x${pi}`,
+          gridIndex: pi,
+          ...timeAxis(theme, fsAxis, timeRange, W),
+          axisLabel: {
+            ...timeAxis(theme, fsAxis, timeRange, W).axisLabel,
+            show: pi === paneCount - 1,
+          },
+        }))
+      : [{ id: 'x', gridIndex: 0, ...timeAxis(theme, fsAxis, timeRange, W) }];
+
     const yAxis = axisUnits.map((_units, i) => ({
       id: `y${i}`,
+      gridIndex: isMultiPane ? i : 0,
       type: 'value',
-      position: i === 0 ? 'left' : 'right',
-      name: '',
+      position: isMultiPane ? 'left' : i === 0 ? 'left' : 'right',
+      name: isMultiPane && _units[0] ? _units[0] : '',
       nameLocation: 'end',
-      nameGap: 10,
+      nameGap: 6,
       scale: !(variant === 'bar' || variant === 'area' || stack),
-      splitNumber: Math.max(2, Math.min(6, Math.floor((chartH - 70) / 38))),
+      splitNumber: Math.max(2, Math.min(6, Math.floor((eachH - 20) / 36))),
       min: i === 0 && yMin !== null ? yMin : undefined,
       max: i === 0 && yMax !== null ? yMax : undefined,
       ...valueAxisStyle(theme, fsAxis),
-      splitLine: { show: i === 0, lineStyle: { color: theme.chart_grid } },
+      splitLine: { show: isMultiPane || i === 0, lineStyle: { color: theme.chart_grid } },
       axisLabel: {
         color: theme.text_muted,
         fontSize: Math.round(10.5 * fsAxis * 10) / 10,
@@ -201,16 +294,27 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
         formatter: (v: number) => formatValue(v, { decimals: decimals ?? undefined, compact: Math.abs(v) >= 10000 }),
       },
     }));
+
+    const syncMarkLines: Array<Record<string, unknown>> = [];
+    if (syncEnabled) {
+      if (syncSnap.cursorA !== null) syncMarkLines.push({ xAxis: syncSnap.cursorA, lineStyle: { color: '#2563EB', width: 1.5, type: 'dashed' }, label: { formatter: 'A', color: '#2563EB' } });
+      if (syncSnap.cursorB !== null) syncMarkLines.push({ xAxis: syncSnap.cursorB, lineStyle: { color: '#DC2626', width: 1.5, type: 'dashed' }, label: { formatter: 'B', color: '#DC2626' } });
+      if (syncSnap.hoverTs !== null && syncSnap.sourceWidgetId !== widget.id) {
+        syncMarkLines.push({ xAxis: syncSnap.hoverTs, lineStyle: { color: theme.text_muted, width: 1, type: 'dotted' }, label: { show: false } });
+      }
+    }
+
     const thresholdSeriesIndex = list.findIndex((p) => p.axis === 0);
     const series: ChartOption[] = list.map((p, i) => {
       const base: ChartOption = {
         id: p.id,
         name: p.name,
+        xAxisIndex: isMultiPane ? p.axis : 0,
         yAxisIndex: p.axis,
         data: p.data,
         connectNulls: false,
         color: p.color,
-        emphasis: { focus: 'series', lineStyle: { width: 2.4 } },
+        emphasis: { focus: 'series', lineStyle: { width: Math.min(6, lineWidth + 0.8) } },
         animationDurationUpdate: 0,
       };
       if (variant === 'bar') {
@@ -223,7 +327,7 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
           showSymbol: showPoints,
           symbol: 'circle',
           symbolSize: showPoints ? 5 : 4,
-          lineStyle: { width: 1.7 },
+          lineStyle: { width: lineWidth },
           stack: stack ? `ax${p.axis}` : undefined,
           areaStyle:
             variant === 'area'
@@ -236,8 +340,8 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
                     x2: 0,
                     y2: 1,
                     colorStops: [
-                      { offset: 0, color: hexAlpha(p.color, stack ? 0.45 : 0.28) },
-                      { offset: 1, color: hexAlpha(p.color, stack ? 0.25 : 0.02) },
+                      { offset: 0, color: hexAlpha(p.color, stack ? Math.min(0.65, areaOpacity + 0.2) : Math.max(0.08, areaOpacity)) },
+                      { offset: 1, color: hexAlpha(p.color, 0.02) },
                     ],
                   },
                 }
@@ -258,12 +362,10 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
           })),
         };
       }
+      const mlData: Array<Record<string, unknown>> = [];
       if (i === thresholdSeriesIndex && thresholds.length) {
-        base.markLine = {
-          silent: true,
-          symbol: 'none',
-          animation: false,
-          data: thresholds.map((t) => ({
+        for (const t of thresholds) {
+          mlData.push({
             yAxis: t.value,
             lineStyle: { color: t.color, type: 'dashed', width: 1.2 },
             label: {
@@ -273,8 +375,19 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
               fontSize: Math.round(10 * fsAxis),
               formatter: t.label ? `${t.label} ${formatValue(t.value, { decimals })}` : formatValue(t.value, { decimals }),
             },
-          })),
+          });
+        }
+      }
+      if (envelope === 'bucket_minmax' && p.st.min !== null && p.st.max !== null) {
+        base.markArea = {
+          silent: true,
+          itemStyle: { color: hexAlpha(p.color, 0.06) },
+          data: [[{ yAxis: p.st.min }, { yAxis: p.st.max }]],
         };
+      }
+      if (i === 0 && syncMarkLines.length) mlData.push(...syncMarkLines);
+      if (mlData.length) {
+        base.markLine = { silent: true, symbol: 'none', animation: false, data: mlData };
       }
       return base;
     });
@@ -310,7 +423,7 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
 
     const dataZoom: ChartOption[] = zoom
       ? [
-          { id: 'dzi', type: 'inside', xAxisIndex: 0, filterMode: 'none', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false, moveOnMouseMove: true },
+          { id: 'dzi', type: 'inside', xAxisIndex: xAxes.map((_, idx) => idx), filterMode: 'none', zoomOnMouseWheel: 'ctrl', moveOnMouseWheel: false, moveOnMouseMove: true },
           ...(slider
             ? [
                 {
@@ -337,16 +450,17 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
       : [];
 
     return {
-      animation: totalPoints < 3000,
-      grid,
+      animation: totalPoints < 3000 && !playback,
+      axisPointer: isMultiPane ? { link: [{ xAxisIndex: 'all' }] } : undefined,
+      grid: grids,
       legend: legend ?? { show: false },
       tooltip,
-      xAxis: { id: 'x', ...timeAxis(theme, fsAxis, timeRange, W) },
+      xAxis: xAxes,
       yAxis,
       dataZoom,
       series,
     };
-  }, [list, axisUnits, theme, fs, decimals, legendValues, legendPos, showLegend, slider, W, variant, smooth, showPoints, stack, yMin, yMax, thresholds, qualityMarks, zoom, timeRange, totalPoints, chartH]);
+  }, [list, axisUnits, paneCount, theme, fs, decimals, legendValues, legendPos, showLegend, slider, W, variant, smooth, showPoints, stack, yMin, yMax, thresholds, qualityMarks, zoom, timeRange, totalPoints, chartH, lineWidth, areaOpacity, envelope, syncEnabled, syncSnap, widget.id, playback]);
 
   const onInstance = useCallback((c: EChartsInstance | null) => {
     chartRef.current = c;
@@ -358,15 +472,71 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
         const dz = (c?.getOption() as any)?.dataZoom?.[0];
         setZoomed(!!dz && (dz.start > 0.01 || dz.end < 99.99));
       },
+      ...(syncEnabled && timeSync
+        ? {
+            updateAxisPointer: (p: any) => {
+              const v = p?.axesInfo?.[0]?.value;
+              if (isNumber(v)) timeSync.setHover(v, widget.id);
+            },
+            click: (p: any) => {
+              const v = Array.isArray(p?.value) ? p.value[0] : p?.axisValue;
+              if (!isNumber(v)) return;
+              if (p?.event?.event?.shiftKey) timeSync.setCursorB(v);
+              else timeSync.setCursorA(v);
+            },
+          }
+        : {}),
     }),
-    [],
+    [syncEnabled, timeSync, widget.id],
   );
 
   if (!data.series.length) return <BodyMessage theme={theme} text="No series" hint={mode === 'edit' ? 'Bind one or more numeric sources' : null} />;
 
+  const primarySeries = data.series[0];
+  const cursorAText = syncSnap.cursorA !== null && primarySeries?.history ? formatValue(sampleAtTime(primarySeries.history.points, syncSnap.cursorA).value) : null;
+  const cursorBText = syncSnap.cursorB !== null && primarySeries?.history ? formatValue(sampleAtTime(primarySeries.history.points, syncSnap.cursorB).value) : null;
+
   return (
     <div style={{ width: W, height: H, position: 'relative', display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-      <EChart option={option} width={W} height={chartH} theme={theme} replaceMerge={REPLACE} onInstance={onInstance} onEvents={zoom ? onEvents : undefined} ariaLabel="Time series chart" />
+      {hasCursors && H >= 130 && (
+        <div style={{ height: 24, display: 'flex', alignItems: 'center', gap: 10, padding: '0 6px', fontSize: 11, color: theme.text_muted, borderBottom: `1px solid ${theme.border}` }}>
+          {syncSnap.cursorA !== null && (
+            <span style={{ color: '#2563EB', fontWeight: 600 }}>A: {timeTick(syncSnap.cursorA, timeRange.end - timeRange.start)} ({cursorAText ?? '—'})</span>
+          )}
+          {syncSnap.cursorB !== null && (
+            <span style={{ color: '#DC2626', fontWeight: 600 }}>B: {timeTick(syncSnap.cursorB, timeRange.end - timeRange.start)} ({cursorBText ?? '—'})</span>
+          )}
+          {syncSnap.cursorA !== null && syncSnap.cursorB !== null && (
+            <span>Δt: {formatDuration(Math.abs(syncSnap.cursorB - syncSnap.cursorA))}</span>
+          )}
+          <button type="button" onClick={() => timeSync?.clearCursors()} style={{ marginLeft: 'auto', fontSize: 10, color: theme.text_muted, cursor: 'pointer', background: 'transparent', border: 'none' }}>
+            Clear A/B
+          </button>
+        </div>
+      )}
+      {playback && H >= 140 && (
+        <div style={{ height: 28, display: 'flex', alignItems: 'center', gap: 8, padding: '0 6px', fontSize: 11, color: theme.text_muted, borderBottom: `1px solid ${theme.border}` }}>
+          <button
+            type="button"
+            onClick={() => setPlaying((p) => !p)}
+            style={{ padding: '1px 8px', borderRadius: 4, border: `1px solid ${theme.border}`, background: theme.surface, color: theme.text, cursor: 'pointer', fontSize: 11 }}
+          >
+            {playing ? 'Pause' : 'Play'}
+          </button>
+          <input
+            type="range"
+            min={0.05}
+            max={1}
+            step={0.01}
+            value={playRatio}
+            onChange={(e) => setPlayRatio(Number(e.target.value))}
+            aria-label="Playback scrubber"
+            style={{ flex: 1 }}
+          />
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>{timeTick(effectiveEnd, timeRange.end - timeRange.start)} ({playbackSpeed})</span>
+        </div>
+      )}
+      <EChart option={option} width={W} height={chartH} theme={theme} replaceMerge={REPLACE} onInstance={onInstance} onEvents={zoom || syncEnabled ? onEvents : undefined} ariaLabel="Time series chart" />
       {totalPoints === 0 ? <EmptyOverlay theme={theme} text={list.length ? 'No data in the selected time range' : 'No numeric series'} top={22} bottom={chartH - 30} /> : null}
       {zoom && zoomed ? (
         <button
@@ -378,7 +548,7 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
           style={{
             position: 'absolute',
             right: 6,
-            top: 0,
+            top: toolbarH,
             fontSize: 11,
             padding: '2px 8px',
             borderRadius: 6,

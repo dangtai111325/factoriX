@@ -381,6 +381,7 @@ export class DashboardRuntimeStore {
   private collectSources(doc: DashboardDocument): SourceRef[] {
     const seen = new Map<string, SourceRef>();
     for (const w of doc.widgets) for (const b of w.bindings) if (b.source.kind !== 'role') seen.set(sourceKey(b.source), b.source);
+    for (const o of doc.objects || []) for (const b of o.bindings || []) if (b.source.kind !== 'role') seen.set(sourceKey(b.source), b.source);
     return Array.from(seen.values());
   }
 

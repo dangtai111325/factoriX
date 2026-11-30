@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
@@ -42,7 +43,8 @@ from factorix.platform import after_commit
 log = logging.getLogger(__name__)
 
 SNAPSHOT_KEEP = 100
-PRUNE_EVERY = 10
+PRUNE_EVERY = 120
+SIGNAL_META_TTL_S = 5.0
 CYCLE_BUDGET_S = 0.25
 MODELS_PER_TX = 64
 RELOAD_EVERY_S = 5.0
@@ -112,6 +114,7 @@ class _Lru:
 
 
 _value_at_cache = _Lru(4096)
+_signal_meta_cache: dict[tuple[UUID, tuple[UUID, ...]], tuple[float, dict[UUID, dict[str, Any]]]] = {}
 
 
 def _value_at_ttl(at: datetime, now: datetime, found: bool) -> float | None:
@@ -275,55 +278,76 @@ async def load_samples(
         from sqlalchemy import text as _sa_text
         from sqlalchemy.exc import SQLAlchemyError as _SQLAlchemyError
 
+        from factorix.modules.history_repository import _active_epoch_for
+
         active_epoch = 1
         meta_by_id: dict[UUID, dict[str, Any]] = {}
         pg_by_id: dict[UUID, dict[str, Any]] = {}
         now = utcnow()
         if isinstance(session, AsyncSession):
-            try:
-                async with session.begin_nested():
-                    gen_row = (
-                        await session.execute(
-                            _sa_text("SELECT active_epoch FROM telemetry_generations WHERE tenant_id = :tenant_id"),
+            active_epoch = await _active_epoch_for(session, tenant_id)
+
+            use_cache = os.environ.get("FACTORIX_ENVIRONMENT") != "test"
+            cache_key = (tenant_id, tuple(ids))
+            cached_entry = _signal_meta_cache.get(cache_key) if use_cache else None
+            if cached_entry is not None and time.monotonic() - cached_entry[0] < SIGNAL_META_TTL_S:
+                try:
+                    async with session.begin_nested():
+                        conn_res = await session.execute(
+                            _sa_text("SELECT id, status, health FROM connections WHERE tenant_id = :tenant_id"),
                             {"tenant_id": tenant_id},
                         )
-                    ).mappings().first()
-                    if gen_row and gen_row.get("active_epoch") is not None:
-                        active_epoch = max(1, int(gen_row["active_epoch"]))
-            except _SQLAlchemyError:
-                active_epoch = 1
+                        conn_map = {UUID(str(r["id"])): (r["status"], r["health"]) for r in conn_res.mappings().all()}
+                    for sid_u, entry in cached_entry[1].items():
+                        item = dict(entry)
+                        cid = item.get("connection_id")
+                        if cid is not None:
+                            cid_u = cid if isinstance(cid, UUID) else UUID(str(cid))
+                            if cid_u in conn_map:
+                                item["connection_status"], item["connection_health"] = conn_map[cid_u]
+                        meta_by_id[sid_u] = item
+                except _SQLAlchemyError:
+                    meta_by_id = {}
+                    _signal_meta_cache.pop(cache_key, None)
 
-            try:
-                async with session.begin_nested():
-                    meta_res = await session.execute(
-                        _sa_text(
-                            """
-                            SELECT s.id, s.resource_id, s.data_type, s.unit, s.expected_interval_ms, s.status AS signal_status,
-                                   COALESCE(nb.nullable, FALSE) AS nullable,
-                                   COALESCE(nb.enabled, TRUE) AS binding_enabled,
-                                   nb.connection_status, nb.connection_health, nb.connection_id, nb.job_interval_ms
-                            FROM signal_definitions s
-                            LEFT JOIN LATERAL (
-                                SELECT COALESCE((f.address_json->>'nullable') = 'true', FALSE) AS nullable, b.enabled,
-                                       c.status AS connection_status, c.health AS connection_health,
-                                       c.id AS connection_id, j.interval_ms AS job_interval_ms
-                                FROM signal_bindings b
-                                JOIN source_fields f ON f.id = b.source_field_id
-                                LEFT JOIN acquisition_jobs j ON j.id = f.acquisition_job_id
-                                LEFT JOIN connections c ON c.id = j.connection_id
-                                WHERE b.signal_id = s.id AND b.valid_to IS NULL
-                                ORDER BY b.enabled DESC, b.valid_from DESC
-                                LIMIT 1
-                            ) nb ON TRUE
-                            WHERE s.tenant_id = :tenant_id AND s.id = ANY(:ids)
-                            """
-                        ),
-                        {"tenant_id": tenant_id, "ids": ids},
-                    )
-                    for mr in meta_res.mappings().all():
-                        meta_by_id[UUID(str(mr["id"]))] = dict(mr)
-            except _SQLAlchemyError:
-                meta_by_id = {}
+            if not meta_by_id:
+                try:
+                    async with session.begin_nested():
+                        meta_res = await session.execute(
+                            _sa_text(
+                                """
+                                SELECT s.id, s.resource_id, s.data_type, s.unit, s.expected_interval_ms, s.status AS signal_status,
+                                       COALESCE(nb.nullable, FALSE) AS nullable,
+                                       COALESCE(nb.enabled, TRUE) AS binding_enabled,
+                                       nb.connection_status, nb.connection_health, nb.connection_id, nb.job_interval_ms
+                                FROM signal_definitions s
+                                LEFT JOIN (
+                                    SELECT DISTINCT ON (b.signal_id)
+                                           b.signal_id,
+                                           COALESCE((f.address_json->>'nullable') = 'true', FALSE) AS nullable,
+                                           b.enabled,
+                                           c.status AS connection_status, c.health AS connection_health,
+                                           c.id AS connection_id, j.interval_ms AS job_interval_ms
+                                    FROM signal_bindings b
+                                    JOIN source_fields f ON f.id = b.source_field_id
+                                    LEFT JOIN acquisition_jobs j ON j.id = f.acquisition_job_id
+                                    LEFT JOIN connections c ON c.id = j.connection_id
+                                    WHERE b.signal_id = ANY(:ids) AND b.valid_to IS NULL
+                                    ORDER BY b.signal_id, b.enabled DESC, b.valid_from DESC
+                                ) nb ON nb.signal_id = s.id
+                                WHERE s.tenant_id = :tenant_id AND s.id = ANY(:ids)
+                                """
+                            ),
+                            {"tenant_id": tenant_id, "ids": ids},
+                        )
+                        for mr in meta_res.mappings().all():
+                            meta_by_id[UUID(str(mr["id"]))] = dict(mr)
+                    if use_cache and meta_by_id:
+                        if len(_signal_meta_cache) > 256:
+                            _signal_meta_cache.clear()
+                        _signal_meta_cache[cache_key] = (time.monotonic(), {k: dict(v) for k, v in meta_by_id.items()})
+                except _SQLAlchemyError:
+                    meta_by_id = {}
 
             try:
                 async with session.begin_nested():
@@ -424,13 +448,13 @@ async def load_samples(
                c.id AS connection_id, j.interval_ms AS job_interval_ms
         FROM latest_signal_state l
         JOIN signal_definitions s ON s.id = l.signal_id AND s.tenant_id = l.tenant_id
-        LEFT JOIN LATERAL (
-            SELECT sb.enabled, sb.source_field_id
+        LEFT JOIN (
+            SELECT DISTINCT ON (sb.signal_id)
+                   sb.signal_id, sb.enabled, sb.source_field_id
             FROM signal_bindings sb
-            WHERE sb.signal_id = l.signal_id AND sb.valid_to IS NULL
-            ORDER BY sb.enabled DESC, sb.valid_from DESC
-            LIMIT 1
-        ) b ON TRUE
+            WHERE sb.signal_id = ANY(:ids) AND sb.valid_to IS NULL
+            ORDER BY sb.signal_id, sb.enabled DESC, sb.valid_from DESC
+        ) b ON b.signal_id = l.signal_id
         LEFT JOIN source_fields f ON f.id = b.source_field_id
         LEFT JOIN acquisition_jobs j ON j.id = f.acquisition_job_id
         LEFT JOIN connections c ON c.id = j.connection_id
@@ -719,6 +743,7 @@ class ModelEngine:
         """Reload model definitions (and catalogs) at the next cycle."""
         self._reload_at = 0.0
         self._catalogs.clear()
+        _signal_meta_cache.clear()
 
     async def _on_events(self, events: list[dict[str, Any]]) -> None:
         if any(event.get("kind") == CHANGE_EVENT for event in events):

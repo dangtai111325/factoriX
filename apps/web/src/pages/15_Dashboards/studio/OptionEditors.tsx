@@ -131,6 +131,17 @@ function renderEditor(spec: OptionSpec, value: unknown, onChange: (v: unknown) =
           ))}
         </select>
       );
+    case 'enum_list':
+      return <EnumListEditor spec={spec} value={Array.isArray(value) ? (value as string[]) : []} onChange={onChange} />;
+    case 'ranges':
+      return <RangesEditor value={Array.isArray(value) ? (value as Array<{ from?: number | null; to?: number | null; label?: string; color: string }>) : []} onChange={onChange} />;
+    case 'string_list':
+      return <ScalarListEditor mode="string" value={Array.isArray(value) ? value : []} onChange={onChange} />;
+    case 'number_list':
+      return <ScalarListEditor mode="number" value={Array.isArray(value) ? value : []} onChange={onChange} />;
+    case 'columns':
+    case 'regions':
+      return <JsonArrayEditor value={Array.isArray(value) ? value : []} onChange={onChange} />;
     default:
       return <p className="text-[11px] text-[#94A3B8]">This option type is not editable here.</p>;
   }
@@ -615,6 +626,134 @@ const DashboardRefEditor: React.FC<{ id: string; value: string | null; onChange:
           ))}
       </select>
       {error && <p className="text-[11px] text-red-700 mt-0.5">{error}</p>}
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------ Universal EX Option Editors
+
+const EnumListEditor: React.FC<{ spec: OptionSpec; value: string[]; onChange: (v: string[]) => void }> = ({ spec, value, onChange }) => {
+  const choices = spec.choices || [];
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {choices.map((c) => {
+        const active = value.includes(c.value);
+        return (
+          <button
+            key={c.value}
+            type="button"
+            onClick={() => onChange(active ? value.filter((x) => x !== c.value) : [...value, c.value])}
+            className={`px-2 py-0.5 rounded-full text-[11px] font-semibold border transition ${
+              active ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#475569] border-[#D4DFEC] hover:border-[#94A3B8]'
+            }`}
+          >
+            {c.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
+const RangesEditor: React.FC<{
+  value: Array<{ from?: number | null; to?: number | null; label?: string; color: string }>;
+  onChange: (v: Array<{ from?: number | null; to?: number | null; label?: string; color: string }>) => void;
+}> = ({ value, onChange }) => (
+  <div className="space-y-1.5">
+    {value.map((r, idx) => (
+      <div key={idx} className="flex items-center gap-1">
+        <input
+          type="number"
+          className={`${inputCls} w-16`}
+          value={r.from ?? ''}
+          placeholder="From"
+          onChange={(e) => {
+            const next = value.slice();
+            next[idx] = { ...r, from: e.target.value === '' ? null : Number(e.target.value) };
+            onChange(next);
+          }}
+        />
+        <input
+          type="number"
+          className={`${inputCls} w-16`}
+          value={r.to ?? ''}
+          placeholder="To"
+          onChange={(e) => {
+            const next = value.slice();
+            next[idx] = { ...r, to: e.target.value === '' ? null : Number(e.target.value) };
+            onChange(next);
+          }}
+        />
+        <input
+          type="color"
+          className="h-8 w-8 rounded border border-[#D4DFEC] cursor-pointer"
+          value={r.color}
+          onChange={(e) => {
+            const next = value.slice();
+            next[idx] = { ...r, color: e.target.value };
+            onChange(next);
+          }}
+        />
+        <button type="button" onClick={() => onChange(value.filter((_, j) => j !== idx))} className={smallBtn}>
+          <Trash2 className="w-3.5 h-3.5" />
+        </button>
+      </div>
+    ))}
+    <button
+      type="button"
+      onClick={() => onChange([...value, { from: 0, to: 100, color: '#2A82E7', label: 'Band' }])}
+      className="text-[11px] font-semibold text-[#2A82E7] hover:underline inline-flex items-center gap-1"
+    >
+      <Plus className="w-3 h-3" /> Add range
+    </button>
+  </div>
+);
+
+const ScalarListEditor: React.FC<{ mode: 'string' | 'number'; value: unknown[]; onChange: (v: unknown[]) => void }> = ({ mode, value, onChange }) => {
+  const [text, setText] = useState(() => value.join(', '));
+  useEffect(() => {
+    setText(value.join(', '));
+  }, [value]);
+  return (
+    <input
+      className={inputCls}
+      value={text}
+      placeholder={mode === 'number' ? 'Comma-separated numbers…' : 'Comma-separated items…'}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={() => {
+        const parts = text
+          .split(',')
+          .map((s) => s.trim())
+          .filter(Boolean);
+        onChange(mode === 'number' ? parts.map(Number).filter(Number.isFinite) : parts);
+      }}
+    />
+  );
+};
+
+const JsonArrayEditor: React.FC<{ value: unknown[]; onChange: (v: unknown[]) => void }> = ({ value, onChange }) => {
+  const [raw, setRaw] = useState(() => JSON.stringify(value, null, 2));
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <div className="space-y-1">
+      <textarea
+        className={`${inputCls} h-auto min-h-[72px] py-1.5 font-mono text-[11px]`}
+        value={raw}
+        onChange={(e) => setRaw(e.target.value)}
+        onBlur={() => {
+          try {
+            const parsed = JSON.parse(raw);
+            if (!Array.isArray(parsed)) setErr('Must be a JSON array.');
+            else {
+              setErr(null);
+              onChange(parsed);
+            }
+          } catch {
+            setErr('Invalid JSON.');
+          }
+        }}
+      />
+      {err && <p className="text-[10.5px] text-red-600">{err}</p>}
     </div>
   );
 };

@@ -170,7 +170,7 @@ def test_widget_and_binding_ids() -> None:
 def test_widget_type_and_version() -> None:
     assert check(doc(widget(type_="kpi") | {"type": "process_diagram"}))[1] == ["UNKNOWN_WIDGET_TYPE"]
     assert check(doc(widget() | {"version": 2}))[1] == ["UNSUPPORTED_VERSION"]
-    assert check({"schema_version": 2})[1] == ["UNSUPPORTED_SCHEMA_VERSION"]
+    assert check({"schema_version": 3})[1] == ["UNSUPPORTED_SCHEMA_VERSION"]
 
 
 def test_widget_cap_is_40() -> None:

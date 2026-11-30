@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.dashboards import registry as dashboard_registry
 from factorix.application.dashboards import service as dashboard_service
+from factorix.application.dashboards import symbols as dashboard_symbols
 from factorix.application.dashboards.requests import (
     DashboardIn,
     DashboardPatch,
@@ -59,6 +60,12 @@ async def create_dashboard(body: DashboardIn, request: Request, principal: dict[
 async def dashboard_widget_types(principal: dict[str, Any] = Depends(admin)) -> dict[str, Any]:
     del principal
     return dashboard_registry.widget_types_payload()
+
+
+@router.get(f"{_BASE}/symbol-types")
+async def dashboard_symbol_types(principal: dict[str, Any] = Depends(admin)) -> dict[str, Any]:
+    del principal
+    return dashboard_symbols.symbol_types_payload()
 
 
 @router.get(f"{_BASE}/themes")

@@ -35,6 +35,7 @@ POST /api/v1/dashboards
 POST /api/v1/dashboards/import
 POST /api/v1/dashboards/resolve
 GET /api/v1/dashboards/sources
+GET /api/v1/dashboards/symbol-types
 GET /api/v1/dashboards/templates
 POST /api/v1/dashboards/templates
 DELETE /api/v1/dashboards/templates/{template_id}

@@ -13,6 +13,7 @@ import { useNow } from '../13_DataModels/ui';
 import { EmptyState, ErrorBanner, LoadingBlock } from '../historian/hsUi';
 import { errorInfo, getDashboard, getPublished } from '../../features/dashboard/api';
 import { DashboardCanvas } from '../../features/dashboard/components/DashboardCanvas';
+import { PopupTrendDialog } from '../../features/dashboard/components/PopupTrendDialog';
 import { LiveIndicator, RefreshSelect, TimeRangePicker, VariableBar } from '../../features/dashboard/components/controls';
 import { WidgetDataDialog, WidgetFullscreenDialog } from '../../features/dashboard/components/WidgetDialogs';
 import { normalizeDocument } from '../../features/dashboard/document';
@@ -22,7 +23,7 @@ import { DashboardRuntimeProvider, useRuntimeStatus } from '../../features/dashb
 import { useSourceCatalog } from '../../features/dashboard/sources';
 import { resolveTheme } from '../../features/dashboard/theme';
 import { isRefreshPolicy, rangeFromParams, sameRange, writeRangeParams } from '../../features/dashboard/timeRange';
-import type { DashboardDocument, DashboardWidget, NavTarget, PublishedDashboard, RefreshPolicy, SourceResource, TimeRange } from '../../features/dashboard/types';
+import type { DashboardDocument, DashboardWidget, NavTarget, PublishedDashboard, RefreshPolicy, SeriesData, SourceResource, TimeRange } from '../../features/dashboard/types';
 
 type LoadState =
   | { kind: 'loading' }
@@ -202,6 +203,9 @@ const PublishedView: React.FC<{ dashboardId: string; dash: PublishedDashboard; d
     setParams(next, { replace: true });
   };
 
+  const [popupTrend, setPopupTrend] = useState<{ series: SeriesData[]; title?: string } | null>(null);
+  const openPopupTrend = useCallback((series: SeriesData[], title?: string) => setPopupTrend({ series, title }), []);
+
   if (regError && !defs.size)
     return (
       <div className="space-y-4">
@@ -221,6 +225,7 @@ const PublishedView: React.FC<{ dashboardId: string; dash: PublishedDashboard; d
       theme={theme}
       resources={resourcesById}
       mode="view"
+      onPopupTrend={openPopupTrend}
     >
       <ViewBody
         dashboardId={dashboardId}
@@ -239,6 +244,7 @@ const PublishedView: React.FC<{ dashboardId: string; dash: PublishedDashboard; d
         onNavigate={onNavigate}
         canvasBg={theme.canvas}
       />
+      <PopupTrendDialog open={!!popupTrend} series={popupTrend?.series || []} title={popupTrend?.title} onClose={() => setPopupTrend(null)} />
       <ActionToast toast={toast} onDismiss={dismiss} />
     </DashboardRuntimeProvider>
   );
@@ -294,7 +300,10 @@ const ViewBody: React.FC<{
 
   const published = new Date(dash.published_at);
   const meta = `Revision ${dash.revision} · published ${Number.isFinite(published.getTime()) ? published.toLocaleString() : '—'}`;
-  const hasDataBindings = useMemo(() => doc.widgets.some((w) => w.bindings.length > 0), [doc.widgets]);
+  const hasDataBindings = useMemo(
+    () => doc.widgets.some((w) => w.bindings.length > 0) || (doc.objects || []).some((o) => o.bindings.length > 0),
+    [doc.widgets, doc.objects],
+  );
 
   const controls = hasDataBindings ? (
     <div className="flex flex-wrap items-center gap-2">

@@ -9,6 +9,7 @@ is not seeded as GOOD (CT-02).
 from __future__ import annotations
 
 import asyncio
+import os
 import time
 from typing import Any
 from uuid import UUID
@@ -173,9 +174,27 @@ def _seed_live_cache_from_rows(tenant_id: UUID, rows: list[dict[str, Any]]) -> N
             logger.debug("Live cache v2 seed skipped", exc_info=True)
 
 
+def _notify_coalesce_delay_s() -> float:
+    if os.environ.get("FACTORIX_ENVIRONMENT") == "test":
+        return 0.0
+    if hub.channels:
+        raw = os.environ.get("FACTORIX_NOTIFY_COALESCE_S", "0.25")
+        default = 0.25
+    else:
+        raw = os.environ.get("FACTORIX_NOTIFY_IDLE_COALESCE_S", "0.50")
+        default = 0.50
+    try:
+        return max(0.0, float(raw))
+    except (TypeError, ValueError):
+        return default
+
+
 async def _latest_ids_worker(queue: "asyncio.Queue[tuple[str, list[str]]]") -> None:
     while True:
         tenant_id, ids = await queue.get()
+        delay = _notify_coalesce_delay_s()
+        if delay > 0:
+            await asyncio.sleep(delay)
         merged: dict[str, set[str]] = {tenant_id: set(ids)}
         while not queue.empty():  # coalesce a burst of NOTIFYs into one read per tenant
             more_tenant, more_ids = queue.get_nowait()

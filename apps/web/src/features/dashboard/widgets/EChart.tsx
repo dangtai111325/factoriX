@@ -12,8 +12,23 @@
  */
 import React, { useEffect, useRef } from 'react';
 import * as echarts from 'echarts/core';
-import { BarChart, CustomChart, LineChart, PieChart, ScatterChart } from 'echarts/charts';
 import {
+  BarChart,
+  BoxplotChart,
+  CandlestickChart,
+  CustomChart,
+  GraphChart,
+  HeatmapChart,
+  LineChart,
+  ParallelChart,
+  PieChart,
+  RadarChart,
+  SankeyChart,
+  ScatterChart,
+  TreemapChart,
+} from 'echarts/charts';
+import {
+  CalendarComponent,
   DataZoomInsideComponent,
   DataZoomSliderComponent,
   GridComponent,
@@ -21,12 +36,18 @@ import {
   MarkAreaComponent,
   MarkLineComponent,
   MarkPointComponent,
+  ParallelComponent,
+  PolarComponent,
+  RadarComponent,
+  TitleComponent,
   TooltipComponent,
+  VisualMapComponent,
 } from 'echarts/components';
 import { CanvasRenderer } from 'echarts/renderers';
 import type { ThemeTokens } from '../types';
 import { prefersReducedMotion } from './shared';
 import { timeTick } from './data';
+import { useOptionalRuntime } from '../runtime/RuntimeProvider';
 
 echarts.use([
   LineChart,
@@ -34,6 +55,14 @@ echarts.use([
   PieChart,
   ScatterChart,
   CustomChart,
+  HeatmapChart,
+  BoxplotChart,
+  CandlestickChart,
+  RadarChart,
+  ParallelChart,
+  TreemapChart,
+  GraphChart,
+  SankeyChart,
   GridComponent,
   TooltipComponent,
   LegendComponent,
@@ -42,6 +71,12 @@ echarts.use([
   MarkLineComponent,
   MarkAreaComponent,
   MarkPointComponent,
+  VisualMapComponent,
+  CalendarComponent,
+  PolarComponent,
+  RadarComponent,
+  ParallelComponent,
+  TitleComponent,
   CanvasRenderer,
 ]);
 
@@ -121,8 +156,6 @@ export function EChart({ option, width, height, theme, replaceMerge, onEvents, o
 
   return <div ref={el} role="img" aria-label={ariaLabel} style={{ width, height, overflow: 'hidden' }} />;
 }
-
-import { useOptionalRuntime } from '../runtime/RuntimeProvider';
 
 // ------------------------------------------------------------------------------------------ style helpers
 

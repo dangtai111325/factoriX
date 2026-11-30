@@ -25,21 +25,32 @@ from factorix.application.dashboards.documents import (
 
 
 def needs_history(widget: dict[str, Any]) -> bool:
+    if "type" not in widget or widget["type"] not in R.WIDGET_TYPES:
+        return False
     wt = R.WIDGET_TYPES[widget["type"]]
     opts = widget.get("options") or {}
-    return wt.history == "required" or opts.get("value_mode", "latest") != "latest" or bool(opts.get("sparkline"))
+    return (
+        wt.history == "required"
+        or opts.get("value_mode", "latest") != "latest"
+        or opts.get("weight_mode", "latest") != "latest"
+        or bool(opts.get("sparkline"))
+    )
 
 
 def accepted_kinds(widget: dict[str, Any]) -> tuple[str, ...]:
+    if "type" not in widget or widget["type"] not in R.WIDGET_TYPES:
+        return ("any",)
     wt = R.WIDGET_TYPES[widget["type"]]
     opts = widget.get("options") or {}
-    if wt.type == "kpi" and (opts.get("value_mode", "latest") != "latest" or opts.get("sparkline")):
+    if wt.type in ("kpi", "value_grid") and (opts.get("value_mode", "latest") != "latest" or opts.get("sparkline")):
+        return ("number",)
+    if wt.type in ("asset_comparison", "pivot_table") and opts.get("value_mode", opts.get("reducer", "latest")) in ("min", "max", "avg", "sum", "delta"):
         return ("number",)
     return wt.value_kinds
 
 
 def fit_issues(widget: dict[str, Any], binding: dict[str, Any], resolved: dict[str, Any]) -> list[dict[str, Any]]:
-    """Issues of one resolved binding against its widget (value kind, history capability)."""
+    """Issues of one resolved binding against its widget or canvas object (value kind, history capability)."""
     out: list[dict[str, Any]] = []
     wid, bid = widget["id"], binding["id"]
     label = resolved.get("label") or resolved.get("token")
@@ -50,7 +61,8 @@ def fit_issues(widget: dict[str, Any], binding: dict[str, Any], resolved: dict[s
             out.append(issue("warning", "VALUE_KIND_UNKNOWN", f"The value type of '{label}' is not declared; the widget expects "
                              f"{' or '.join(kinds)} values.", widget_id=wid, binding_id=bid))
         elif kind not in kinds:
-            out.append(issue("error", "VALUE_KIND_MISMATCH", f"'{label}' has {kind} values; widget type {widget['type']} needs "
+            wlabel = widget.get("type") or widget.get("kind") or "object"
+            out.append(issue("error", "VALUE_KIND_MISMATCH", f"'{label}' has {kind} values; widget type {wlabel} needs "
                              f"{' or '.join(kinds)} values.", widget_id=wid, binding_id=bid))
     caps = resolved.get("capabilities") or {}
     if needs_history(widget):
@@ -118,16 +130,16 @@ async def binding_issues(session: AsyncSession, tenant_id: UUID, document: dict[
     out: list[dict[str, Any]] = []
     defaults = {v["id"]: v.get("default") for v in document.get("variables", [])}
     pairs: list[tuple[dict[str, Any], dict[str, Any]]] = []
-    for w in document.get("widgets", []):
-        for b in w["bindings"]:
+    for owner in list(document.get("widgets", [])) + list(document.get("objects", [])):
+        for b in owner.get("bindings", []):
             src = b["source"]
             if src["kind"] == "role":
                 continue  # reported as UNBOUND by completeness_issues
             if src["kind"] == "signal_key" and defaults.get(src["variable"]) is None:
                 out.append(issue("warning", "VARIABLE_UNSET", f"Signal key '{src['key']}' is resolved when a resource is selected "
-                                 f"in variable '{src['variable']}' (no default).", widget_id=w["id"], binding_id=b["id"]))
+                                 f"in variable '{src['variable']}' (no default).", widget_id=owner["id"], binding_id=b["id"]))
                 continue
-            pairs.append((w, b))
+            pairs.append((owner, b))
     if not pairs:
         return out
     results = await S.resolve_sources(session, tenant_id, defaults, [b["source"] for _w, b in pairs], resources=resources)

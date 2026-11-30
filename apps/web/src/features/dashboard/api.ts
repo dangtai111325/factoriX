@@ -26,6 +26,7 @@ import type {
   SourceItem,
   SourceRef,
   SourceResource,
+  SymbolCatalogResponse,
   ThemePreset,
   ValidationIssue,
   ValidationResult,
@@ -121,7 +122,7 @@ export function getRevision(id: string, revision: number, signal?: AbortSignal):
 }
 
 export function restoreRevision(id: string, body: { revision: number; version: number }): Promise<DashboardDetail> {
-  return api<DashboardDetail>(`${BASE}/${enc(id)}/restore`, { method: 'POST', body: json(body) });
+  return api<DashboardDetail>(`${BASE}/${enc(id)}/restore`, { method: 'POST', body: json({ revision: body.revision, version: body.version }) });
 }
 
 export function duplicateDashboard(id: string, name: string): Promise<DashboardDetail> {
@@ -153,6 +154,10 @@ export function importDashboard(body: { name?: string; payload: unknown }): Prom
 
 export function getWidgetTypes(signal?: AbortSignal): Promise<WidgetRegistry> {
   return api<WidgetRegistry>(`${BASE}/widget-types`, { signal });
+}
+
+export function getSymbolTypes(signal?: AbortSignal): Promise<SymbolCatalogResponse> {
+  return api<SymbolCatalogResponse>(`${BASE}/symbol-types`, { signal });
 }
 
 export function getThemes(signal?: AbortSignal): Promise<{ items: ThemePreset[] }> {

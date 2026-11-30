@@ -102,6 +102,8 @@ services:
       - FACTORIX_RABBITMQ_MGMT_URL=${FACTORIX_RABBITMQ_MGMT_URL:-http://factorix-rabbitmq:15672}
       - FACTORIX_TDENGINE_DSN=${FACTORIX_TDENGINE_DSN:?FACTORIX_TDENGINE_DSN must be set in .env}
       - FACTORIX_RECORD_OPERATIONAL=true
+      - FACTORIX_INGESTION_FLUSH_MS=${FACTORIX_INGESTION_FLUSH_MS:-250}
+      - FACTORIX_REPLAY_MAX_OBS_S=${FACTORIX_REPLAY_MAX_OBS_S:-300}
     depends_on:
       factorix-postgres:
         condition: service_healthy

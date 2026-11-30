@@ -52,6 +52,17 @@ def _doc(widgets: list[dict[str, Any]], variables: list[dict[str, Any]] | None =
     return doc
 
 
+def _doc_v2(widgets: list[dict[str, Any]], objects: list[dict[str, Any]], variables: list[dict[str, Any]] | None = None, **settings: Any) -> dict[str, Any]:
+    doc = default_document()
+    doc["schema_version"] = 2
+    doc["variables"] = variables or []
+    doc["widgets"] = widgets
+    doc["objects"] = objects
+    doc["settings"].update({"layout_mode": "canvas", "canvas": {"width": 1600, "height": 900, "scale_mode": "fit", "grid_size": 10, "snap": True}})
+    doc["settings"].update(settings)
+    return doc
+
+
 _MACHINE_VAR = {"id": "machine", "label": "Machine", "type": "resource", "resource_type": "machine", "default": None}
 
 BUILTIN: tuple[dict[str, Any], ...] = (
@@ -150,6 +161,110 @@ BUILTIN: tuple[dict[str, Any], ...] = (
             ]),
         ], time_range={"kind": "relative", "last": "24h"}, refresh="1m"),
     },
+    {
+        "id": "multi_asset_comparison", "label": "Multi-asset comparison", "category": "compare",
+        "description": "Cross-context comparison table, sparkline matrix and compact scalar grid.",
+        "roles": [
+            _role("primary_metric", "Primary metric", NUMBER, True),
+            _role("secondary_metric", "Secondary metric", NUMBER, False),
+            _role("unit_state", "State", ANY, False),
+        ],
+        "document": _doc([
+            _w("w_grid", "value_grid", "Live values", 0, 0, 12, 3, [
+                _b("b_1", "primary_metric"), _b("b_2", "secondary_metric"), _b("b_3", "unit_state"),
+            ]),
+            _w("w_comp", "asset_comparison", "Comparison matrix", 0, 3, 12, 5, [
+                _b("b_1", "primary_metric"), _b("b_2", "secondary_metric"), _b("b_3", "unit_state"),
+            ]),
+            _w("w_spark", "sparkline_matrix", "Trends by source", 0, 8, 12, 5, [
+                _b("b_1", "primary_metric"), _b("b_2", "secondary_metric"),
+            ]),
+        ]),
+    },
+    {
+        "id": "historical_analysis", "label": "Historical analysis", "category": "trend",
+        "description": "Multi-pane historical trend with summary statistics, heatmap matrix and status history.",
+        "roles": [
+            _role("series_a", "Primary series", NUMBER, True),
+            _role("series_b", "Secondary series", NUMBER, False),
+            _role("discrete_state", "Discrete state", ANY, False),
+        ],
+        "document": _doc([
+            _w("w_trend", "timeseries", "Multi-pane trend", 0, 0, 12, 6, [
+                _b("b_a", "series_a"), _b("b_b", "series_b"),
+            ], pane_mode="by_unit", legend_values="minmaxavg"),
+            _w("w_summary", "summary_table", "Statistics summary", 0, 6, 6, 5, [
+                _b("b_a", "series_a"), _b("b_b", "series_b"),
+            ]),
+            _w("w_heat", "heatmap_matrix", "Matrix heatmap", 6, 6, 6, 5, [
+                _b("b_a", "series_a"), _b("b_b", "series_b"),
+            ]),
+            _w("w_sh", "status_history", "Status buckets", 0, 11, 12, 4, [
+                _b("b_s", "discrete_state"),
+            ]),
+        ], time_range={"kind": "relative", "last": "6h"}),
+    },
+    {
+        "id": "distribution_quality", "label": "Distribution & ranking", "category": "distribution",
+        "description": "Histogram, box plot, Pareto ranking and target deviation tracking.",
+        "roles": [
+            _role("metric_1", "Metric 1", NUMBER, True),
+            _role("metric_2", "Metric 2", NUMBER, False),
+            _role("metric_3", "Metric 3", NUMBER, False),
+        ],
+        "document": _doc([
+            _w("w_hist", "histogram", "Sample distribution", 0, 0, 6, 5, [_b("b_1", "metric_1")]),
+            _w("w_box", "boxplot", "Quartile box plot", 6, 0, 6, 5, [
+                _b("b_1", "metric_1"), _b("b_2", "metric_2"), _b("b_3", "metric_3"),
+            ]),
+            _w("w_pareto", "pareto", "Pareto ranking", 0, 5, 6, 5, [
+                _b("b_1", "metric_1"), _b("b_2", "metric_2"), _b("b_3", "metric_3"),
+            ]),
+            _w("w_dev", "deviation_chart", "Deviation from reference", 6, 5, 6, 5, [
+                _b("b_a", "metric_1", widget_role="actual"),
+            ]),
+        ]),
+    },
+    {
+        "id": "process_mimic_canvas", "label": "Process mimic canvas", "category": "industrial",
+        "description": "Free-form coordinate mimic board with vessel, pump, valve, instruments and embedded charts.",
+        "roles": [
+            _role("process_level", "Vessel level / primary", NUMBER, True),
+            _role("pump_speed", "Pump / drive metric", NUMBER, False),
+            _role("valve_state", "Valve / line state", ANY, False),
+        ],
+        "document": _doc_v2(
+            [
+                _w("w_trend", "timeseries", "Process trend", 0, 0, 6, 4, [
+                    _b("b_lvl", "process_level"), _b("b_spd", "pump_speed"),
+                ]),
+                _w("w_bullet", "bullet", "Level vs target", 6, 0, 4, 2, [
+                    _b("b_lvl", "process_level", widget_role="actual"),
+                ], target_value=75),
+            ],
+            [
+                {"id": "o_vessel", "kind": "symbol", "label": "Vessel", "symbol_ref": {"id": "vessel_vertical", "version": 1},
+                 "geometry": {"x": 120, "y": 140, "w": 120, "h": 200, "rotation": 0, "z_index": 2},
+                 "bindings": [_b("b_lvl", "process_level", widget_role="level")]},
+                {"id": "o_pump", "kind": "symbol", "label": "Pump", "symbol_ref": {"id": "pump_centrifugal", "version": 1},
+                 "geometry": {"x": 380, "y": 240, "w": 110, "h": 100, "rotation": 0, "z_index": 2},
+                 "bindings": [_b("b_spd", "pump_speed", widget_role="value")]},
+                {"id": "o_valve", "kind": "symbol", "label": "Control valve", "symbol_ref": {"id": "valve_control", "version": 1},
+                 "geometry": {"x": 620, "y": 245, "w": 100, "h": 96, "rotation": 0, "z_index": 2},
+                 "bindings": [_b("b_val", "valve_state", widget_role="state")]},
+                {"id": "o_pipe_1", "kind": "connector", "label": "Suction", "route": "orthogonal",
+                 "from": {"object_id": "o_vessel", "port_id": "right"}, "to": {"object_id": "o_pump", "port_id": "inlet"},
+                 "geometry": {"x": 0, "y": 0, "w": 10, "h": 10, "rotation": 0, "z_index": 1}},
+                {"id": "o_pipe_2", "kind": "connector", "label": "Discharge", "route": "orthogonal",
+                 "from": {"object_id": "o_pump", "port_id": "outlet"}, "to": {"object_id": "o_valve", "port_id": "in"},
+                 "geometry": {"x": 0, "y": 0, "w": 10, "h": 10, "rotation": 0, "z_index": 1}},
+                {"id": "o_w_bullet", "kind": "widget", "label": "Level bullet", "widget_id": "w_bullet",
+                 "geometry": {"x": 860, "y": 80, "w": 620, "h": 180, "rotation": 0, "z_index": 3}},
+                {"id": "o_w_trend", "kind": "widget", "label": "Process trend", "widget_id": "w_trend",
+                 "geometry": {"x": 860, "y": 290, "w": 620, "h": 460, "rotation": 0, "z_index": 3}},
+            ],
+        ),
+    },
 )
 
 BUILTIN_BY_ID = {t["id"]: t for t in BUILTIN}
@@ -223,6 +338,21 @@ def instantiate(template_document: dict[str, Any], roles: list[dict[str, Any]], 
             continue
         widgets.append({**w, "bindings": kept})
     doc["widgets"] = widgets
+    if "objects" in doc:
+        objs = []
+        for o in doc.get("objects") or []:
+            kept_o = []
+            for b in o.get("bindings") or []:
+                src = b.get("source") or {}
+                if src.get("kind") == "role":
+                    role_id = src.get("role")
+                    if role_id in mapped:
+                        b = {**b, "source": dict(mapped[role_id])}
+                    elif not (by_id.get(role_id) or {}).get("required", True):
+                        continue
+                kept_o.append(b)
+            objs.append({**o, "bindings": kept_o})
+        doc["objects"] = objs
     return doc
 
 
@@ -231,10 +361,11 @@ def template_from_document(document: dict[str, Any]) -> tuple[dict[str, Any], li
     doc = copy.deepcopy(document)
     roles: dict[str, dict[str, Any]] = {}
     by_source: dict[str, str] = {}
-    for w in doc.get("widgets") or []:
-        wt = R.WIDGET_TYPES[w["type"]]
-        kinds = list(wt.value_kinds)
-        for b in w.get("bindings") or []:
+    owners = [(w, list(R.WIDGET_TYPES[w["type"]].value_kinds) if w["type"] in R.WIDGET_TYPES else ANY, w.get("title"))
+              for w in doc.get("widgets") or []]
+    owners.extend((o, ANY, o.get("label")) for o in doc.get("objects") or [])
+    for owner, kinds, owner_label in owners:
+        for b in owner.get("bindings") or []:
             src = b["source"]
             if src["kind"] == "role":
                 role_id = src["role"]
@@ -247,7 +378,7 @@ def template_from_document(document: dict[str, Any]) -> tuple[dict[str, Any], li
                     while role_id in roles:
                         role_id += "_"
                     by_source[key] = role_id
-                    label = (b.get("label") or w.get("title") or f"Source {len(by_source)}")[:120]
+                    label = (b.get("label") or owner_label or f"Source {len(by_source)}")[:120]
                     roles[role_id] = _role(role_id, label, ANY, True)
                 b["source"] = {"kind": "role", "role": role_id}
             role = roles[role_id]

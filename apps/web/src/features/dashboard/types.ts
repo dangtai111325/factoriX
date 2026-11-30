@@ -30,11 +30,22 @@ export interface ThemeSettings {
 
 export type RefreshPolicy = 'live' | '10s' | '30s' | '1m' | '5m' | 'off';
 
+export interface CanvasSettings {
+  width: number;
+  height: number;
+  scale_mode: 'fit' | 'actual' | 'fill';
+  background: string | null;
+  grid_size: number;
+  snap: boolean;
+}
+
 export interface DashboardSettings {
   theme: ThemeSettings;
   time_range: TimeRange;
   refresh: RefreshPolicy;
   row_height: number;
+  layout_mode?: 'grid' | 'canvas';
+  canvas?: CanvasSettings | null;
 }
 
 export interface DashboardVariable {
@@ -64,6 +75,177 @@ export interface Binding {
 
 export interface GridRect { x: number; y: number; w: number; h: number }
 
+export interface PropertyRuleWhen {
+  op: 'eq' | 'ne' | 'lt' | 'lte' | 'gt' | 'gte' | 'between' | 'in';
+  value?: unknown;
+  from?: number;
+  to?: number;
+  inclusive?: boolean;
+  values?: unknown[];
+}
+
+export interface PropertyRule {
+  when: PropertyRuleWhen;
+  then: unknown;
+}
+
+export interface PropertyLinearScale {
+  input_min: number;
+  input_max: number;
+  output_min: number;
+  output_max: number;
+  clamp: boolean;
+}
+
+export interface PropertyBinding {
+  id: string;
+  target: string;
+  binding_id: string | null;
+  mode: 'direct' | 'rules' | 'linear_scale' | 'format';
+  enabled: boolean;
+  bad_quality: 'unknown' | 'last_known_marked';
+  default?: unknown;
+  rules?: PropertyRule[];
+  linear_scale?: PropertyLinearScale;
+  format?: string;
+}
+
+export interface PropertySpec {
+  target: string;
+  label: string;
+  value_type: 'color' | 'number' | 'boolean' | 'text' | 'enum';
+  allowed_modes: Array<'direct' | 'rules' | 'linear_scale' | 'format'>;
+  default: unknown;
+  min?: number;
+  max?: number;
+  max_length?: number;
+  choices?: string[];
+}
+
+export interface CanvasGeometry {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  rotation: number;
+  z_index: number;
+}
+
+export type CanvasObjectKind = 'widget' | 'symbol' | 'shape' | 'connector' | 'group' | 'label' | 'image';
+export type CanvasShapeKind = 'rect' | 'rounded_rect' | 'ellipse' | 'diamond' | 'line' | 'arrow';
+export type CanvasActionPage = 'overview' | 'factory_structure' | 'factory_graph' | 'connections' | 'signals' | 'models' | 'storage' | 'historian';
+
+export interface CanvasObjectAction {
+  kind: 'none' | 'inspect' | 'trend' | 'dashboard' | 'page';
+  dashboard_id: string | null;
+  page: CanvasActionPage | null;
+  carry_variables: boolean;
+}
+
+export interface CanvasObjectStyle {
+  fill: string | null;
+  stroke: string | null;
+  stroke_width: number;
+  dash: string;
+  opacity: number;
+  text_color: string | null;
+  font_size: number;
+  variant: string;
+  fill_direction: 'bottom_up' | 'left_right';
+  min: number;
+  max: number;
+  show_label: boolean;
+  show_value: boolean;
+  image_data: string | null;
+}
+
+export interface CanvasEndpoint {
+  object_id?: string | null;
+  port_id?: string | null;
+  x?: number;
+  y?: number;
+}
+
+export interface CanvasObject {
+  id: string;
+  kind: CanvasObjectKind;
+  label: string;
+  geometry: CanvasGeometry;
+  locked: boolean;
+  hidden: boolean;
+  parent_id: string | null;
+  symbol_ref?: { id: string; version: number } | null;
+  shape_kind?: CanvasShapeKind | null;
+  widget_id?: string | null;
+  text: string;
+  style: CanvasObjectStyle;
+  bindings: Binding[];
+  property_bindings: PropertyBinding[];
+  from?: CanvasEndpoint | null;
+  to?: CanvasEndpoint | null;
+  route: 'straight' | 'orthogonal';
+  points: number[][];
+  action: CanvasObjectAction;
+}
+
+export interface SymbolPrimitive {
+  kind: 'rect' | 'circle' | 'ellipse' | 'line' | 'polyline' | 'polygon' | 'path' | 'fill_clip';
+  role?: string;
+  stroke_width?: number;
+  dash?: string;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  rx?: number;
+  ry?: number;
+  cx?: number;
+  cy?: number;
+  r?: number;
+  x1?: number;
+  y1?: number;
+  x2?: number;
+  y2?: number;
+  points?: number[][];
+  d?: string;
+  direction?: 'bottom_up' | 'left_right';
+}
+
+export interface SymbolPort {
+  id: string;
+  x: number;
+  y: number;
+}
+
+export interface SymbolRole {
+  id: string;
+  label: string;
+  kind: ValueKind;
+  required: boolean;
+}
+
+export interface SymbolManifest {
+  id: string;
+  version: number;
+  category: string;
+  display_name: string;
+  tags: string[];
+  view_box: [number, number, number, number];
+  default_size: { w: number; h: number };
+  ports: SymbolPort[];
+  roles: SymbolRole[];
+  properties: string[];
+  variants: string[];
+  license: string;
+  primitives: SymbolPrimitive[];
+}
+
+export interface SymbolCatalogResponse {
+  schema_version: number;
+  categories: Array<{ id: string; label: string }>;
+  symbol_types: SymbolManifest[];
+}
+
 export interface DashboardWidget {
   id: string;
   type: string;
@@ -73,14 +255,16 @@ export interface DashboardWidget {
   hidden: Record<Breakpoint, boolean>;
   time: { mode: 'dashboard' } | { mode: 'custom'; range: TimeRange };
   bindings: Binding[];
+  property_bindings?: PropertyBinding[];
   options: Record<string, unknown>;
 }
 
 export interface DashboardDocument {
-  schema_version: 1;
+  schema_version: 1 | 2;
   settings: DashboardSettings;
   variables: DashboardVariable[];
   widgets: DashboardWidget[];
+  objects?: CanvasObject[];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -167,6 +351,7 @@ export type ValueKind = 'number' | 'boolean' | 'string' | 'any';
 export type OptionGroup = 'general' | 'data' | 'display' | 'thresholds' | 'style';
 export type OptionType =
   | 'boolean' | 'integer' | 'number' | 'string' | 'text' | 'color' | 'enum'
+  | 'enum_list' | 'ranges' | 'string_list' | 'number_list' | 'columns' | 'regions'
   | 'thresholds' | 'mappings' | 'image' | 'dashboard_ref' | 'page_ref' | 'resource_ref' | 'variable_ref';
 
 export interface OptionSpec {
@@ -203,6 +388,9 @@ export interface WidgetTypeDef {
     roles: WidgetRole[] | null;
   };
   options: OptionSpec[];
+  property_targets?: string[];
+  release_tier?: string;
+  capability_gate?: string;
 }
 
 export interface RegistryLimits {
@@ -220,11 +408,14 @@ export interface RegistryLimits {
   max_bindings_per_document?: number;
   max_widget_height?: number;
   max_y?: number;
+  max_canvas_objects?: number;
 }
 
 export interface WidgetRegistry {
   schema_version: number;
+  supported_schema_versions?: number[];
   widget_types: WidgetTypeDef[];
+  property_specs?: PropertySpec[];
   limits: RegistryLimits;
   enums?: Record<string, string[]>;
 }
@@ -316,6 +507,7 @@ export interface WidgetData {
   error: string | null;
   series: SeriesData[];
   warnings: string[];
+  notes?: string[];
   /** Resolved resource for widgets bound to a resource (equipment). */
   resource: { id: string; name: string; code?: string; path: string[] } | null;
 }
@@ -358,6 +550,7 @@ export interface WidgetRendererProps {
   mode: 'view' | 'edit';
   timeRange: { start: number; end: number };
   onNavigate: (target: NavTarget) => void;
+  onPopupTrend?: (series: SeriesData[], title?: string) => void;
 }
 
 // ---------------------------------------------------------------------------------------------

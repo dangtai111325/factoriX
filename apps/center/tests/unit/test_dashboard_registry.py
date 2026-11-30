@@ -41,6 +41,8 @@ def _parse_default(text: str) -> Any:
         return None
     if token == "[]":
         return []
+    if token.startswith("[") and token.endswith("]"):
+        return json.loads(token)
     if re.fullmatch(r"-?\d+", token):
         return int(token)
     if re.fullmatch(r"-?\d+\.\d+", token):

@@ -38,7 +38,7 @@ def test_static_paths_are_registered_before_the_dashboard_id_path() -> None:
 
     paths = [getattr(r, "path", "") for r in app.routes]
     dynamic = paths.index("/api/v1/dashboards/{dashboard_id}")
-    for static in ("widget-types", "themes", "templates", "sources", "resolve", "import"):
+    for static in ("widget-types", "symbol-types", "themes", "templates", "sources", "resolve", "import"):
         assert paths.index(f"/api/v1/dashboards/{static}") < dynamic, static
 
 
@@ -47,7 +47,7 @@ def test_every_dashboard_route_requires_the_admin_principal() -> None:
     from factorix.transport.http.deps import admin
 
     routes = [r for r in app.routes if getattr(r, "path", "").startswith("/api/v1/dashboards")]
-    assert len(routes) == 23
+    assert len(routes) == 24
     for route in routes:
         deps = [d.call for d in route.dependant.dependencies]
         assert admin in deps, route.path

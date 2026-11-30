@@ -73,6 +73,13 @@ const WidgetDataBody: React.FC<{ widget: DashboardWidget }> = ({ widget }) => {
           ))}
         </ul>
       )}
+      {data.notes && data.notes.length > 0 && (
+        <ul className="text-[12px] text-[#475569] bg-slate-50 border border-[#E3EAF3] rounded-lg px-3 py-2 space-y-0.5">
+          {data.notes.map((n) => (
+            <li key={n}>{n}</li>
+          ))}
+        </ul>
+      )}
 
       {current && (
         <div>

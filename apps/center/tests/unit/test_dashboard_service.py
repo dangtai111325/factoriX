@@ -352,7 +352,7 @@ def test_builtin_templates_are_valid_and_generic() -> None:
         text = str(t["document"])
         assert "signal_id" not in text and "model_id" not in text and "signal_key" not in text
         role_ids = {r["id"] for r in t["roles"]}
-        used = {b["source"]["role"] for w in t["document"]["widgets"] for b in w["bindings"]}
+        used = {b["source"]["role"] for owner in (t["document"]["widgets"] + t["document"].get("objects", [])) for b in owner.get("bindings", [])}
         assert used == role_ids, t["id"]
         assert any(r["required"] for r in t["roles"])
     machine = T.BUILTIN_BY_ID["machine_overview"]["document"]

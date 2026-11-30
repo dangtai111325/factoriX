@@ -4,8 +4,8 @@
  * truth for option keys, defaults, sizes and binding rules (contract §4).
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { getThemes, getWidgetTypes } from './api';
-import type { DashboardWidget, OptionSpec, RegistryLimits, ThemePreset, WidgetRegistry, WidgetTypeDef } from './types';
+import { getSymbolTypes, getThemes, getWidgetTypes } from './api';
+import type { DashboardWidget, OptionSpec, RegistryLimits, SymbolCatalogResponse, ThemePreset, WidgetRegistry, WidgetTypeDef } from './types';
 
 export const FALLBACK_LIMITS: RegistryLimits = {
   max_widgets: 40,
@@ -117,6 +117,25 @@ function cached<T>(load: (signal?: AbortSignal) => Promise<T>) {
 
 const registryCache = cached(async () => normalizeRegistry(await getWidgetTypes()));
 const themesCache = cached(async () => (await getThemes()).items || []);
+const symbolsCache = cached(async () => await getSymbolTypes());
+
+export function useSymbolTypes(): { catalog: SymbolCatalogResponse | null; loading: boolean; error: unknown } {
+  const [catalog, setCatalog] = useState<SymbolCatalogResponse | null>(() => symbolsCache.peek());
+  const [error, setError] = useState<unknown>(null);
+  const [loading, setLoading] = useState(!symbolsCache.peek());
+  useEffect(() => {
+    let alive = true;
+    symbolsCache
+      .get()
+      .then((c) => alive && setCatalog(c))
+      .catch((e) => alive && setError(e))
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, []);
+  return { catalog, error, loading };
+}
 
 export interface RegistryState {
   registry: WidgetRegistry | null;
@@ -217,7 +236,9 @@ export function widgetNeedsHistory(def: WidgetTypeDef | undefined, merged: Recor
   if (def.data.history === 'required') return true;
   const mode = merged.value_mode;
   if (typeof mode === 'string' && mode !== 'latest') return true;
-  return merged.sparkline === true;
+  if (merged.sparkline === true || merged.show_sparkline === true || merged.show_delta === true) return true;
+  if (typeof merged.baseline_mode === 'string' && merged.baseline_mode !== 'fixed' && merged.baseline_mode !== 'target') return true;
+  return false;
 }
 
 /** Live points are appended to the history of this widget (timeseries `live_append`, KPI sparkline). */

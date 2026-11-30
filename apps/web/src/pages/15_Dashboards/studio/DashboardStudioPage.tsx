@@ -20,6 +20,7 @@ import {
   FileStack,
   Grid3x3,
   History,
+  Layers,
   LayoutGrid,
   ListChecks,
   Monitor,
@@ -33,6 +34,8 @@ import {
   Save,
   Send,
   Settings2,
+  Shapes,
+  Sparkles,
   Undo2,
   Variable,
   Database,
@@ -61,19 +64,27 @@ import {
   validateDashboard,
 } from '../../../features/dashboard/api';
 import { DashboardCanvas, type CanvasEditProps } from '../../../features/dashboard/components/DashboardCanvas';
+import { type CanvasModeEditProps } from '../../../features/dashboard/canvas/CoordinateCanvas';
+import { PopupTrendDialog } from '../../../features/dashboard/components/PopupTrendDialog';
 import { DashboardStatusChip, LiveIndicator, RefreshSelect, TimeRangePicker, VariableBar } from '../../../features/dashboard/components/controls';
 import { WidgetDataDialog, WidgetFullscreenDialog } from '../../../features/dashboard/components/WidgetDialogs';
 import {
   applyGridLayout,
+  createCanvasShapeObject,
+  createCanvasSymbolObject,
+  createCanvasWidgetObject,
   createWidget,
   documentBytes,
   documentOptionErrors,
   duplicateWidgetIn,
+  gridToCanvasDocument,
   newBinding,
+  newCanvasObjectId,
   normalizeDocument,
   sourceFromToken,
+  structuredCloneSafe,
 } from '../../../features/dashboard/document';
-import { useThemePresets, useWidgetRegistry } from '../../../features/dashboard/registry';
+import { useSymbolTypes, useThemePresets, useWidgetRegistry } from '../../../features/dashboard/registry';
 import { DashboardRuntimeProvider, useRuntimeStatus } from '../../../features/dashboard/runtime/RuntimeProvider';
 import { isUuid } from '../../../features/dashboard/nav';
 import { useSourceCatalog } from '../../../features/dashboard/sources';
@@ -85,14 +96,16 @@ import type {
   DashboardWidget,
   NavTarget,
   RefreshPolicy,
+  SeriesData,
   SourceItem,
   TimeRange,
   ValidationIssue,
   WidgetTypeDef,
 } from '../../../features/dashboard/types';
 import { DuplicateDialog } from '../DashboardListPage';
+import { CanvasObjectInspector } from './CanvasObjectInspector';
 import { EmptyInspector, Inspector, type InspectorTab } from './Inspector';
-import { DataPanel, SettingsPanel, VariablesPanel, WidgetsPanel } from './LeftPanels';
+import { DataPanel, LayersPanel, SettingsPanel, ShapesPanel, SymbolsPanel, VariablesPanel, WidgetsPanel } from './LeftPanels';
 import { ConflictDialog, PublishDialog, RevisionsDialog, SaveTemplateDialog, ValidateDialog } from './StudioDialogs';
 import { useEditorHistory } from './useEditorHistory';
 
@@ -214,7 +227,7 @@ const ArchivedNotice: React.FC<{ detail: DashboardDetail; onUnarchived: () => vo
 
 // ------------------------------------------------------------------ editor
 
-type LeftTab = 'widgets' | 'data' | 'variables' | 'settings';
+type LeftTab = 'widgets' | 'symbols' | 'shapes' | 'layers' | 'data' | 'variables' | 'settings';
 
 interface Meta {
   version: number;
@@ -247,11 +260,16 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   const navigate = useNavigate();
   const dashboardId = initial.id;
   const { defs, limits, registry, error: regError, reload: reloadRegistry } = useWidgetRegistry();
+  const { catalog: symbolCatalog } = useSymbolTypes();
   const { presets } = useThemePresets();
   const catalog = useSourceCatalog(true);
   const history = useEditorHistory({ name: initial.name, description: initial.description || '', document: normalizeDocument(initial.document) });
   const { present, dirty } = history;
   const doc = present.document;
+  const isCanvas = doc.settings.layout_mode === 'canvas';
+  const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
+  const [popupTrend, setPopupTrend] = useState<{ series: SeriesData[]; title?: string } | null>(null);
+  const openPopupTrend = useCallback((series: SeriesData[], title?: string) => setPopupTrend({ series, title }), []);
   const [meta, setMeta] = useState<Meta>(() => metaOf(initial));
   const [upgradeNotes, setUpgradeNotes] = useState<string[]>(() => (Array.isArray(initial.upgrade_notes) ? initial.upgrade_notes : []));
   const { toast, show, dismiss } = useActionToast();
@@ -305,9 +323,13 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
 
   const selected = selectedId ? doc.widgets.find((w) => w.id === selectedId) || null : null;
   const selectedDef = selected ? defs.get(selected.type) : undefined;
+  const selectedObject = selectedObjectId ? (doc.objects || []).find((o) => o.id === selectedObjectId) || null : null;
   useEffect(() => {
     if (selectedId && !doc.widgets.some((w) => w.id === selectedId)) setSelectedId(null);
   }, [doc.widgets, selectedId]);
+  useEffect(() => {
+    if (selectedObjectId && !(doc.objects || []).some((o) => o.id === selectedObjectId)) setSelectedObjectId(null);
+  }, [doc.objects, selectedObjectId]);
 
   // ---------------------------------------------------------------- mutations
 
@@ -321,26 +343,37 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   const atCap = doc.widgets.length >= maxWidgets;
 
   const addWidget = useCallback(
-    (def: WidgetTypeDef, at?: { bp: Breakpoint; x: number; y: number }) => {
+    (def: WidgetTypeDef, at?: { bp: Breakpoint; x: number; y: number; canvasXY?: { x: number; y: number } }) => {
       if (doc.widgets.length >= maxWidgets) {
         show({ message: `A dashboard holds at most ${maxWidgets} widgets.`, tone: 'error' });
         return;
       }
       const w = createWidget(def, doc, defs, at);
-      updateDoc((d) => ({ ...d, widgets: [...d.widgets, w] }));
-      setSelectedId(w.id);
+      if (isCanvas) {
+        const wObj = createCanvasWidgetObject(doc, w, at?.canvasXY);
+        updateDoc((d) => ({ ...d, widgets: [...d.widgets, w], objects: [...(d.objects || []), wObj] }));
+        setSelectedObjectId(wObj.id);
+        setSelectedId(null);
+      } else {
+        updateDoc((d) => ({ ...d, widgets: [...d.widgets, w] }));
+        setSelectedId(w.id);
+      }
       setInspectorTab(def.data.max_bindings > 0 ? 'data' : 'general');
-      if (def.data.max_bindings > 0) setLeftTab('data');
+      if (def.data.max_bindings > 0 && !isCanvas) setLeftTab('data');
       setPanels((p) => ({ ...p, right: true }));
     },
-    [doc, defs, maxWidgets, updateDoc, show],
+    [doc, defs, maxWidgets, isCanvas, updateDoc, show],
   );
 
   const deleteWidget = useCallback(
     (id: string) => {
       const w = doc.widgets.find((x) => x.id === id);
       if (!w) return;
-      updateDoc((d) => ({ ...d, widgets: d.widgets.filter((x) => x.id !== id) }));
+      updateDoc((d) => ({
+        ...d,
+        widgets: d.widgets.filter((x) => x.id !== id),
+        ...(d.objects ? { objects: d.objects.filter((o) => o.widget_id !== id) } : {}),
+      }));
       setSelectedId(null);
       show({ message: `Deleted “${w.title || defs.get(w.type)?.label || 'widget'}”.`, action: { label: 'Undo', run: () => history.undo() } });
     },
@@ -364,10 +397,19 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
 
   const addBinding = useCallback(
     (item: SourceItem, role?: string) => {
-      if (!selected || !selectedDef) return;
-      // The catalog's `source` is stored verbatim (contract §5); the token is only a fallback.
       const src = item.source ?? sourceFromToken(item.token, item.kind);
       if (!src) return;
+      if (!selected && selectedObject && (selectedObject.kind === 'symbol' || selectedObject.kind === 'connector')) {
+        const fakeW = { bindings: selectedObject.bindings } as DashboardWidget;
+        const b = newBinding(fakeW, src, role);
+        updateDoc((d) => ({
+          ...d,
+          objects: (d.objects || []).map((o) => (o.id === selectedObject.id ? { ...o, bindings: [...o.bindings, b] } : o)),
+        }));
+        setPanels((p) => ({ ...p, right: true }));
+        return;
+      }
+      if (!selected || !selectedDef) return;
       const total = doc.widgets.reduce((a, w) => a + w.bindings.length, 0);
       const maxBindings = limits.max_bindings_per_document ?? 400;
       if (total >= maxBindings) {
@@ -382,7 +424,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
       setInspectorTab('data');
       setPanels((p) => ({ ...p, right: true }));
     },
-    [selected, selectedDef, updateWidget, show, doc.widgets, limits.max_bindings_per_document],
+    [selected, selectedDef, selectedObject, updateWidget, updateDoc, show, doc.widgets, limits.max_bindings_per_document],
   );
 
   const chooseData = useCallback((id: string) => {
@@ -596,6 +638,26 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
     [bp, zoom, selectedId, updateDoc, defs, addWidget, duplicateWidget, deleteWidget, chooseData, showGrid],
   );
 
+  const canvasEditProps = useMemo<CanvasModeEditProps>(
+    () => ({
+      selectedObjectId,
+      onSelectObject: (oid) => {
+        setSelectedObjectId(oid);
+        if (oid) {
+          const obj = (doc.objects || []).find((o) => o.id === oid);
+          if (obj?.kind === 'widget' && obj.widget_id) setSelectedId(obj.widget_id);
+          else setSelectedId(null);
+        }
+      },
+      onChangeDocument: (next, coalesce) => updateDoc(() => next, coalesce),
+      onDropWidgetType: (type, x, y) => {
+        const def = defs.get(type);
+        if (def) addWidget(def, { bp: 'lg', x: 0, y: 0, canvasXY: { x, y } });
+      },
+    }),
+    [selectedObjectId, doc.objects, updateDoc, defs, addWidget],
+  );
+
   const hiddenHere = doc.widgets.filter((w) => w.hidden[bp]);
   const defList = useMemo(() => registry?.widget_types || [], [registry]);
 
@@ -611,6 +673,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
       theme={theme}
       resources={catalog.resourcesById}
       mode={preview ? 'view' : 'edit'}
+      onPopupTrend={openPopupTrend}
     >
       <div className="fixed left-0 right-0 bottom-0 z-[41] flex flex-col bg-[#EEF2F7]" style={{ top: 'calc(var(--fx-topbar-height) + var(--fx-banner-height, 0px))' }}>
         {/* ---------------------------------------------------------- toolbar */}
@@ -736,6 +799,13 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                 {(
                   [
                     ['widgets', 'Widgets', LayoutGrid],
+                    ...(isCanvas
+                      ? ([
+                          ['symbols', 'Symbols', Sparkles],
+                          ['shapes', 'Shapes', Shapes],
+                          ['layers', 'Layers', Layers],
+                        ] as const)
+                      : []),
                     ['data', 'Data', Database],
                     ['variables', 'Variables', Variable],
                     ['settings', 'Settings', Settings2],
@@ -771,12 +841,88 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
               </div>
               {panels.left && (
                 <div className="flex-1 min-w-0 flex flex-col min-h-0">
-                  <div className="h-9 shrink-0 px-3 flex items-center border-b border-[#E3EAF3] text-[12px] font-bold text-[#111B37]">
-                    {leftTab === 'widgets' ? 'Widgets' : leftTab === 'data' ? 'Data' : leftTab === 'variables' ? 'Variables' : 'Dashboard settings'}
+                  <div className="h-9 shrink-0 px-3 flex items-center border-b border-[#E3EAF3] text-[12px] font-bold text-[#111B37] capitalize">
+                    {leftTab === 'settings' ? 'Dashboard settings' : leftTab}
                   </div>
                   <div className="flex-1 min-h-0 flex flex-col">
                     {leftTab === 'widgets' && <WidgetsPanel defs={defList} disabled={atCap} limit={maxWidgets} onAdd={(d) => addWidget(d)} />}
-                    {leftTab === 'data' && <DataPanel selected={selected} selectedDef={selectedDef} onAdd={addBinding} />}
+                    {leftTab === 'symbols' && (
+                      <SymbolsPanel
+                        onAddSymbol={(sym) => {
+                          const obj = createCanvasSymbolObject(doc, sym);
+                          updateDoc((d) => ({ ...d, objects: [...(d.objects || []), obj] }));
+                          setSelectedObjectId(obj.id);
+                          setSelectedId(null);
+                          setPanels((p) => ({ ...p, right: true }));
+                        }}
+                      />
+                    )}
+                    {leftTab === 'shapes' && (
+                      <ShapesPanel
+                        onAddShape={(kind) => {
+                          const obj = createCanvasShapeObject(doc, kind);
+                          updateDoc((d) => ({ ...d, objects: [...(d.objects || []), obj] }));
+                          setSelectedObjectId(obj.id);
+                          setSelectedId(null);
+                          setPanels((p) => ({ ...p, right: true }));
+                        }}
+                      />
+                    )}
+                    {leftTab === 'layers' && (
+                      <LayersPanel
+                        objects={doc.objects || []}
+                        selectedId={selectedObjectId}
+                        onSelect={(oid) => {
+                          setSelectedObjectId(oid);
+                          const obj = (doc.objects || []).find((o) => o.id === oid);
+                          setSelectedId(obj?.kind === 'widget' ? obj.widget_id ?? null : null);
+                        }}
+                        onToggleHidden={(oid) =>
+                          updateDoc((d) => ({ ...d, objects: (d.objects || []).map((o) => (o.id === oid ? { ...o, hidden: !o.hidden } : o)) }))
+                        }
+                        onToggleLock={(oid) =>
+                          updateDoc((d) => ({ ...d, objects: (d.objects || []).map((o) => (o.id === oid ? { ...o, locked: !o.locked } : o)) }))
+                        }
+                      />
+                    )}
+                    {leftTab === 'data' && (
+                      <DataPanel
+                        selected={
+                          selected ||
+                          (selectedObject && (selectedObject.kind === 'symbol' || selectedObject.kind === 'connector')
+                            ? ({
+                                id: selectedObject.id,
+                                type: 'symbol',
+                                version: 1,
+                                title: selectedObject.label,
+                                layout: { lg: { x: 0, y: 0, w: 3, h: 3 }, md: null, sm: null },
+                                hidden: { lg: false, md: false, sm: false },
+                                time: { mode: 'dashboard' },
+                                bindings: selectedObject.bindings,
+                                options: {},
+                              } as DashboardWidget)
+                            : null)
+                        }
+                        selectedDef={
+                          selectedDef ||
+                          (selectedObject && (selectedObject.kind === 'symbol' || selectedObject.kind === 'connector')
+                            ? ({
+                                type: 'symbol',
+                                version: 1,
+                                label: selectedObject.label,
+                                category: 'industrial',
+                                description: 'Canvas symbol',
+                                icon: 'factory',
+                                default_size: { w: 2, h: 2 },
+                                min_size: { w: 1, h: 1 },
+                                data: { min_bindings: 0, max_bindings: 4, value_kinds: ['any'], history: 'none', roles: null },
+                                options: [],
+                              } as WidgetTypeDef)
+                            : undefined)
+                        }
+                        onAdd={addBinding}
+                      />
+                    )}
                     {leftTab === 'variables' && (
                       <VariablesPanel doc={doc} catalog={catalog} max={limits.max_variables ?? 10} onChange={(variables) => updateDoc((d) => ({ ...d, variables }))} />
                     )}
@@ -787,6 +933,10 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                         description={present.description}
                         onDescription={(description) => history.apply(() => ({ description }), 'description')}
                         onChange={(settings, coalesce) => updateDoc((d) => ({ ...d, settings }), coalesce)}
+                        onConvertToCanvas={() => {
+                          updateDoc((d) => gridToCanvasDocument(d, defs));
+                          show({ message: 'Upgraded draft to Process Canvas (Schema v2).', tone: 'success' });
+                        }}
                       />
                     )}
                   </div>
@@ -837,6 +987,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                   document={doc}
                   mode="edit"
                   edit={editProps}
+                  canvasEdit={canvasEditProps}
                   onNavigate={onNavigate}
                   empty={
                     <div className="text-center max-w-sm rounded-xl border-2 border-dashed px-6 py-8" style={{ borderColor: 'var(--dash-border)', color: 'var(--dash-text-muted)' }}>
@@ -884,6 +1035,39 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                       }}
                       onDuplicate={() => duplicateWidget(selected.id)}
                       onDelete={() => deleteWidget(selected.id)}
+                    />
+                  ) : selectedObject && selectedObject.kind !== 'widget' ? (
+                    <CanvasObjectInspector
+                      key={selectedObject.id}
+                      object={selectedObject}
+                      doc={doc}
+                      symbolManifest={
+                        selectedObject.symbol_ref
+                          ? symbolCatalog?.symbol_types.find((s) => s.id === selectedObject.symbol_ref?.id)
+                          : undefined
+                      }
+                      propertySpecs={registry?.property_specs}
+                      onChangeObject={(patch, coalesce) =>
+                        updateDoc(
+                          (d) => ({ ...d, objects: (d.objects || []).map((o) => (o.id === selectedObject.id ? patch(o) : o)) }),
+                          coalesce,
+                        )
+                      }
+                      onAddSource={() => {
+                        setLeftTab('data');
+                        setPanels((p) => ({ ...p, left: true }));
+                      }}
+                      onDuplicate={() => {
+                        const copy = structuredCloneSafe(selectedObject);
+                        copy.id = newCanvasObjectId(doc, copy.kind === 'symbol' ? 'sym' : 'obj');
+                        copy.geometry = { ...copy.geometry, x: copy.geometry.x + 24, y: copy.geometry.y + 24 };
+                        updateDoc((d) => ({ ...d, objects: [...(d.objects || []), copy] }));
+                        setSelectedObjectId(copy.id);
+                      }}
+                      onDelete={() => {
+                        updateDoc((d) => ({ ...d, objects: (d.objects || []).filter((o) => o.id !== selectedObject.id) }));
+                        setSelectedObjectId(null);
+                      }}
                     />
                   ) : (
                     <EmptyInspector doc={doc} limit={maxWidgets} />
@@ -1011,6 +1195,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         onCancel={guard.cancel}
         onConfirm={guard.proceed}
       />
+      <PopupTrendDialog open={!!popupTrend} series={popupTrend?.series || []} title={popupTrend?.title} onClose={() => setPopupTrend(null)} />
       <ActionToast toast={toast} onDismiss={dismiss} />
     </DashboardRuntimeProvider>
   );

@@ -7,11 +7,18 @@ import { BREAKPOINT_COLUMNS } from './types';
 import type {
   Binding,
   Breakpoint,
+  CanvasEndpoint,
+  CanvasGeometry,
+  CanvasObject,
+  CanvasObjectStyle,
+  CanvasSettings,
+  CanvasShapeKind,
   DashboardDocument,
   DashboardSettings,
   DashboardWidget,
   GridRect,
   SourceRef,
+  SymbolManifest,
   WidgetTypeDef,
 } from './types';
 
@@ -46,19 +53,98 @@ export function structuredCloneSafe<T>(v: T): T {
   return JSON.parse(JSON.stringify(v)) as T;
 }
 
+export const DEFAULT_CANVAS_SETTINGS: CanvasSettings = {
+  width: 1920,
+  height: 1080,
+  scale_mode: 'fit',
+  background: null,
+  grid_size: 10,
+  snap: true,
+};
+
+export function emptyCanvasDocument(): DashboardDocument {
+  return {
+    schema_version: 2,
+    settings: {
+      ...structuredCloneSafe(DEFAULT_SETTINGS),
+      layout_mode: 'canvas',
+      canvas: { ...DEFAULT_CANVAS_SETTINGS },
+    },
+    variables: [],
+    widgets: [],
+    objects: [],
+  };
+}
+
+export const DEFAULT_OBJECT_STYLE: CanvasObjectStyle = {
+  fill: null,
+  stroke: null,
+  stroke_width: 2,
+  dash: '',
+  opacity: 1,
+  text_color: null,
+  font_size: 14,
+  variant: 'schematic',
+  fill_direction: 'bottom_up',
+  min: 0,
+  max: 100,
+  show_label: true,
+  show_value: true,
+  image_data: null,
+};
+
+export function normalizeCanvasObject(raw: Partial<CanvasObject>): CanvasObject {
+  const g = (raw.geometry || {}) as Partial<CanvasGeometry>;
+  const s = (raw.style || {}) as Partial<CanvasObjectStyle>;
+  return {
+    id: String(raw.id || `obj_${randomSuffix()}`),
+    kind: (raw.kind || 'shape') as CanvasObject['kind'],
+    label: typeof raw.label === 'string' ? raw.label : '',
+    geometry: {
+      x: typeof g.x === 'number' && Number.isFinite(g.x) ? g.x : 0,
+      y: typeof g.y === 'number' && Number.isFinite(g.y) ? g.y : 0,
+      w: typeof g.w === 'number' && Number.isFinite(g.w) ? Math.max(4, g.w) : 100,
+      h: typeof g.h === 'number' && Number.isFinite(g.h) ? Math.max(4, g.h) : 100,
+      rotation: typeof g.rotation === 'number' && Number.isFinite(g.rotation) ? g.rotation : 0,
+      z_index: typeof g.z_index === 'number' && Number.isFinite(g.z_index) ? Math.round(g.z_index) : 0,
+    },
+    locked: !!raw.locked,
+    hidden: !!raw.hidden,
+    parent_id: raw.parent_id ?? null,
+    symbol_ref: raw.symbol_ref ?? null,
+    shape_kind: raw.shape_kind ?? null,
+    widget_id: raw.widget_id ?? null,
+    text: typeof raw.text === 'string' ? raw.text : '',
+    style: { ...DEFAULT_OBJECT_STYLE, ...s },
+    bindings: Array.isArray(raw.bindings) ? raw.bindings : [],
+    property_bindings: Array.isArray(raw.property_bindings) ? raw.property_bindings : [],
+    from: raw.from ?? null,
+    to: raw.to ?? null,
+    route: raw.route === 'straight' ? 'straight' : 'orthogonal',
+    points: Array.isArray(raw.points) ? raw.points : [],
+    action: raw.action ? { kind: raw.action.kind || 'none', dashboard_id: raw.action.dashboard_id ?? null, page: raw.action.page ?? null, carry_variables: raw.action.carry_variables ?? true } : { kind: 'none', dashboard_id: null, page: null, carry_variables: true },
+  };
+}
+
 /** Fill anything a (legacy or partial) document lacks so the UI can rely on the full shape. */
 export function normalizeDocument(raw: unknown): DashboardDocument {
   const d = (raw && typeof raw === 'object' ? raw : {}) as Partial<DashboardDocument>;
   const s = (d.settings || {}) as Partial<DashboardSettings>;
   const theme = { ...DEFAULT_SETTINGS.theme, ...(s.theme || {}) };
-  return {
-    schema_version: 1,
-    settings: {
-      theme,
-      time_range: s.time_range && (s.time_range.kind === 'relative' || s.time_range.kind === 'absolute') ? s.time_range : DEFAULT_SETTINGS.time_range,
-      refresh: s.refresh || DEFAULT_SETTINGS.refresh,
-      row_height: Number.isFinite(s.row_height) ? (s.row_height as number) : DEFAULT_SETTINGS.row_height,
-    },
+  const isV2 = d.schema_version === 2 || s.layout_mode === 'canvas' || Array.isArray(d.objects);
+  const settings: DashboardSettings = {
+    theme,
+    time_range: s.time_range && (s.time_range.kind === 'relative' || s.time_range.kind === 'absolute') ? s.time_range : DEFAULT_SETTINGS.time_range,
+    refresh: s.refresh || DEFAULT_SETTINGS.refresh,
+    row_height: Number.isFinite(s.row_height) ? (s.row_height as number) : DEFAULT_SETTINGS.row_height,
+  };
+  if (isV2) {
+    settings.layout_mode = s.layout_mode === 'canvas' ? 'canvas' : 'grid';
+    settings.canvas = s.canvas ? { ...DEFAULT_CANVAS_SETTINGS, ...s.canvas } : s.layout_mode === 'canvas' ? { ...DEFAULT_CANVAS_SETTINGS } : null;
+  }
+  const out: DashboardDocument = {
+    schema_version: isV2 ? 2 : 1,
+    settings,
     variables: Array.isArray(d.variables) ? d.variables : [],
     widgets: Array.isArray(d.widgets)
       ? d.widgets.map((w) => ({
@@ -67,10 +153,15 @@ export function normalizeDocument(raw: unknown): DashboardDocument {
           hidden: { lg: !!w.hidden?.lg, md: !!w.hidden?.md, sm: !!w.hidden?.sm },
           time: w.time && w.time.mode === 'custom' ? w.time : { mode: 'dashboard' as const },
           bindings: Array.isArray(w.bindings) ? w.bindings : [],
+          ...(Array.isArray(w.property_bindings) ? { property_bindings: w.property_bindings } : {}),
           options: w.options && typeof w.options === 'object' ? w.options : {},
         }))
       : [],
   };
+  if (isV2) {
+    out.objects = Array.isArray(d.objects) ? d.objects.map(normalizeCanvasObject) : [];
+  }
+  return out;
 }
 
 // ------------------------------------------------------------------ ids
@@ -363,4 +454,199 @@ export function documentBytes(doc: DashboardDocument): number {
   } catch {
     return JSON.stringify(doc).length;
   }
+}
+
+// ------------------------------------------------------------------ Schema v2 Coordinate Canvas helpers
+
+export const MAX_GROUP_DEPTH = 3;
+
+export function newCanvasObjectId(doc: DashboardDocument, prefix = 'obj'): string {
+  const used = new Set((doc.objects || []).map((o) => o.id));
+  for (;;) {
+    const id = `${prefix}_${randomSuffix()}`;
+    if (!used.has(id)) return id;
+  }
+}
+
+function nextZIndex(doc: DashboardDocument): number {
+  const zs = (doc.objects || []).map((o) => o.geometry.z_index);
+  return zs.length ? Math.max(...zs) + 1 : 1;
+}
+
+export function createCanvasSymbolObject(
+  doc: DashboardDocument,
+  sym: SymbolManifest,
+  at?: { x: number; y: number },
+): CanvasObject {
+  const snap = doc.settings.canvas?.snap ? (doc.settings.canvas?.grid_size ?? 10) : 1;
+  const x = Math.round(((at?.x ?? 120) - sym.default_size.w / 2) / snap) * snap;
+  const y = Math.round(((at?.y ?? 120) - sym.default_size.h / 2) / snap) * snap;
+  return normalizeCanvasObject({
+    id: newCanvasObjectId(doc, 'sym'),
+    kind: 'symbol',
+    label: sym.display_name,
+    symbol_ref: { id: sym.id, version: sym.version || 1 },
+    geometry: { x: Math.max(0, x), y: Math.max(0, y), w: sym.default_size.w, h: sym.default_size.h, rotation: 0, z_index: nextZIndex(doc) },
+    style: { ...DEFAULT_OBJECT_STYLE, variant: sym.variants[0] || 'schematic' },
+  });
+}
+
+export function createCanvasShapeObject(
+  doc: DashboardDocument,
+  shape: CanvasShapeKind | 'label',
+  at?: { x: number; y: number },
+): CanvasObject {
+  const isLabel = shape === 'label';
+  const w = isLabel ? 180 : shape === 'line' || shape === 'arrow' ? 160 : 120;
+  const h = isLabel ? 40 : shape === 'line' || shape === 'arrow' ? 24 : 80;
+  return normalizeCanvasObject({
+    id: newCanvasObjectId(doc, isLabel ? 'lbl' : 'shp'),
+    kind: isLabel ? 'label' : 'shape',
+    label: isLabel ? 'Text label' : shape.replace(/_/g, ' '),
+    shape_kind: isLabel ? null : shape,
+    text: isLabel ? 'Process Label' : '',
+    geometry: { x: at?.x ?? 140, y: at?.y ?? 140, w, h, rotation: 0, z_index: nextZIndex(doc) },
+  });
+}
+
+export function createCanvasWidgetObject(
+  doc: DashboardDocument,
+  widget: DashboardWidget,
+  at?: { x: number; y: number },
+): CanvasObject {
+  return normalizeCanvasObject({
+    id: newCanvasObjectId(doc, 'wobj'),
+    kind: 'widget',
+    label: widget.title || widget.type,
+    widget_id: widget.id,
+    geometry: {
+      x: at?.x ?? 80,
+      y: at?.y ?? 80,
+      w: Math.max(180, widget.layout.lg.w * 80),
+      h: Math.max(120, widget.layout.lg.h * (doc.settings.row_height || 40)),
+      rotation: 0,
+      z_index: nextZIndex(doc),
+    },
+  });
+}
+
+export function createCanvasConnectorObject(
+  doc: DashboardDocument,
+  from: CanvasEndpoint,
+  to: CanvasEndpoint,
+  route: 'straight' | 'orthogonal' = 'orthogonal',
+): CanvasObject {
+  return normalizeCanvasObject({
+    id: newCanvasObjectId(doc, 'conn'),
+    kind: 'connector',
+    label: 'Pipe / Flow',
+    from,
+    to,
+    route,
+    geometry: { x: 0, y: 0, w: 10, h: 10, rotation: 0, z_index: Math.min(0, nextZIndex(doc)) },
+    style: { ...DEFAULT_OBJECT_STYLE, stroke: '#64748B', stroke_width: 3 },
+  });
+}
+
+/** Convert a v1/v2 Grid document into a Schema v2 Coordinate Canvas copy without losing widgets. */
+export function gridToCanvasDocument(doc: DashboardDocument, defs: Map<string, WidgetTypeDef>): DashboardDocument {
+  const copy = structuredCloneSafe(doc);
+  const canvasW = copy.settings.canvas?.width || 1920;
+  const colW = (canvasW - 48) / BREAKPOINT_COLUMNS.lg;
+  const rowH = copy.settings.row_height || 40;
+  const existing = new Set((copy.objects || []).filter((o) => o.kind === 'widget' && o.widget_id).map((o) => o.widget_id!));
+  const objects: CanvasObject[] = [...(copy.objects || [])];
+  const rects = rectsFor(copy.widgets, defs, 'lg');
+  copy.widgets.forEach((w, idx) => {
+    if (existing.has(w.id)) return;
+    const r = rects.get(w.id) || w.layout.lg;
+    objects.push(
+      normalizeCanvasObject({
+        id: newCanvasObjectId({ ...copy, objects }, 'wobj'),
+        kind: 'widget',
+        label: w.title || defs.get(w.type)?.label || w.type,
+        widget_id: w.id,
+        geometry: {
+          x: Math.round(24 + r.x * colW),
+          y: Math.round(24 + r.y * (rowH + 10)),
+          w: Math.max(120, Math.round(r.w * colW - 12)),
+          h: Math.max(80, Math.round(r.h * rowH + (r.h - 1) * 10)),
+          rotation: 0,
+          z_index: idx + 1,
+        },
+      }),
+    );
+  });
+  return {
+    schema_version: 2,
+    settings: {
+      ...copy.settings,
+      layout_mode: 'canvas',
+      canvas: copy.settings.canvas ? { ...copy.settings.canvas } : { ...DEFAULT_CANVAS_SETTINGS },
+    },
+    variables: copy.variables,
+    widgets: copy.widgets,
+    objects,
+  };
+}
+
+export function objectDepth(objects: CanvasObject[], id: string): number {
+  const byId = new Map(objects.map((o) => [o.id, o]));
+  let depth = 0;
+  const seen = new Set<string>();
+  let cur = byId.get(id)?.parent_id ?? null;
+  while (cur && !seen.has(cur) && depth <= MAX_GROUP_DEPTH + 2) {
+    seen.add(cur);
+    depth++;
+    cur = byId.get(cur)?.parent_id ?? null;
+  }
+  return depth;
+}
+
+export function groupCanvasObjects(doc: DashboardDocument, ids: string[]): DashboardDocument {
+  const objects = doc.objects || [];
+  const selected = objects.filter((o) => ids.includes(o.id) && !o.locked);
+  if (selected.length < 2) return doc;
+  // Grouping increases subtree depth by 1; enforce MAX_GROUP_DEPTH
+  const maxSubDepth = (id: string, curDepth = 0): number => {
+    const children = objects.filter((o) => o.parent_id === id);
+    if (!children.length) return curDepth;
+    return Math.max(...children.map((c) => maxSubDepth(c.id, curDepth + 1)));
+  };
+  const baseDepth = selected[0].parent_id ? objectDepth(objects, selected[0].parent_id) + 1 : 0;
+  if (Math.max(...selected.map((s) => baseDepth + 1 + maxSubDepth(s.id))) > MAX_GROUP_DEPTH) return doc;
+
+  const minX = Math.min(...selected.map((o) => o.geometry.x));
+  const minY = Math.min(...selected.map((o) => o.geometry.y));
+  const maxX = Math.max(...selected.map((o) => o.geometry.x + o.geometry.w));
+  const maxY = Math.max(...selected.map((o) => o.geometry.y + o.geometry.h));
+  const groupId = newCanvasObjectId(doc, 'grp');
+  const commonParent = selected.every((o) => o.parent_id === selected[0].parent_id) ? selected[0].parent_id : null;
+  const groupObj = normalizeCanvasObject({
+    id: groupId,
+    kind: 'group',
+    label: `Group (${selected.length})`,
+    parent_id: commonParent,
+    geometry: { x: minX, y: minY, w: Math.max(20, maxX - minX), h: Math.max(20, maxY - minY), rotation: 0, z_index: Math.min(...selected.map((o) => o.geometry.z_index)) },
+  });
+  const selSet = new Set(ids);
+  return {
+    ...doc,
+    objects: [
+      ...objects.map((o) => (selSet.has(o.id) ? { ...o, parent_id: groupId } : o)),
+      groupObj,
+    ],
+  };
+}
+
+export function ungroupCanvasObject(doc: DashboardDocument, groupId: string): DashboardDocument {
+  const objects = doc.objects || [];
+  const grp = objects.find((o) => o.id === groupId && o.kind === 'group');
+  if (!grp) return doc;
+  return {
+    ...doc,
+    objects: objects
+      .filter((o) => o.id !== groupId)
+      .map((o) => (o.parent_id === groupId ? { ...o, parent_id: grp.parent_id } : o)),
+  };
 }

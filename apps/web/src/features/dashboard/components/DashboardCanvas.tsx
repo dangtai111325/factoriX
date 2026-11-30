@@ -13,7 +13,7 @@ import { Responsive, type Layout } from 'react-grid-layout';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
 import '../dashboard.css';
-import { Copy, Database, EllipsisVertical, Maximize2, Table2, Trash2 } from 'lucide-react';
+import { ChartLine, Copy, Database, EllipsisVertical, Maximize2, Table2, Trash2 } from 'lucide-react';
 import { IconMenu } from '../../../pages/13_DataModels/ui';
 import { BREAKPOINT_WIDTHS, MAX_ROWS_PER_WIDGET, STUDIO_WIDTHS, breakpointForWidth, minSize, rectsFor } from '../document';
 import { mergeOptions } from '../registry';
@@ -22,6 +22,7 @@ import { useRuntime, useWidgetData, type VisibilityGate } from '../runtime/Runti
 import { WIDGET_RENDERERS } from '../widgets';
 import { BREAKPOINT_COLUMNS } from '../types';
 import type { Breakpoint, DashboardDocument, DashboardWidget, NavTarget } from '../types';
+import { CoordinateCanvas, type CanvasModeEditProps } from '../canvas/CoordinateCanvas';
 import { WidgetFrame } from './WidgetFrame';
 
 // The widget type being dragged from the Studio library (HTML5 drag carries no typed payload to RGL).
@@ -54,6 +55,7 @@ interface Props {
   document: DashboardDocument;
   mode: 'view' | 'edit';
   edit?: CanvasEditProps;
+  canvasEdit?: CanvasModeEditProps;
   view?: CanvasViewActions;
   onNavigate: (target: NavTarget) => void;
   /** Fill the viewport height (kiosk). */
@@ -78,7 +80,23 @@ function useWidth<T extends HTMLElement>(): [React.RefObject<T>, number] {
   return [ref, w];
 }
 
-export const DashboardCanvas: React.FC<Props> = ({ document: doc, mode, edit, view, onNavigate, className = '', empty }) => {
+export const DashboardCanvas: React.FC<Props> = (props) => {
+  if (props.document.settings.layout_mode === 'canvas') {
+    return (
+      <CoordinateCanvas
+        document={props.document}
+        mode={props.mode}
+        edit={props.canvasEdit}
+        view={props.view}
+        onNavigate={props.onNavigate}
+        className={props.className}
+      />
+    );
+  }
+  return <GridDashboardCanvas {...props} />;
+};
+
+const GridDashboardCanvas: React.FC<Props> = ({ document: doc, mode, edit, view, onNavigate, className = '', empty }) => {
   const { defs, theme } = useRuntime();
   const [outerRef, outerWidth] = useWidth<HTMLDivElement>();
   const innerRef = useRef<HTMLDivElement>(null);
@@ -238,7 +256,7 @@ export const WidgetCell: React.FC<{
   onNavigate: (target: NavTarget) => void;
   className?: string;
 }> = React.memo(function WidgetCell({ widget, mode, selected, edit, view, onNavigate, className }) {
-  const { defs, theme, timeRange } = useRuntime();
+  const { defs, theme, timeRange, onPopupTrend } = useRuntime();
   const def = defs.get(widget.type);
   const options = useMemo(() => mergeOptions(def, widget.options), [def, widget.options]);
   // Off-screen widgets skip re-renders (a 40-widget dashboard is mostly below the fold).
@@ -283,6 +301,9 @@ export const WidgetCell: React.FC<{
     );
   } else if (view) {
     const items = [
+      ...(def && def.data.max_bindings > 0 && onPopupTrend && data.series.length > 0
+        ? [{ key: 'trend', label: 'Ad Hoc Trend', icon: <ChartLine className="w-3.5 h-3.5" />, onSelect: () => onPopupTrend(data.series, title) }]
+        : []),
       ...(def && def.data.max_bindings > 0
         ? [{ key: 'data', label: 'View data', icon: <Table2 className="w-3.5 h-3.5" />, onSelect: () => view.onViewData(widget) }]
         : []),

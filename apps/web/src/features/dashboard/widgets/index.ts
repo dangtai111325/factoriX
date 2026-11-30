@@ -21,6 +21,19 @@ import { TextWidget } from './TextWidget';
 import { ImageWidget } from './ImageWidget';
 import { DividerWidget } from './DividerWidget';
 import { LinkWidget } from './LinkWidget';
+import {
+  BulletWidget,
+  CollectionWidget,
+  DashboardListWidget,
+  RangeIndicatorWidget,
+  ValueGridWidget,
+} from './ex/R1ValueAndListWidgets';
+import {
+  AssetComparisonWidget,
+  SparklineMatrixWidget,
+  StatusHistoryWidget,
+  SummaryTableWidget,
+} from './ex/R1TableAndCompareWidgets';
 
 type Renderer = ComponentType<WidgetRendererProps>;
 
@@ -49,4 +62,39 @@ export const WIDGET_RENDERERS: Record<string, ComponentType<WidgetRendererProps>
   image: ImageWidget,
   divider: DividerWidget,
   link: LinkWidget,
+  // R1 Universal Core (11)
+  asset_comparison: AssetComparisonWidget,
+  summary_table: SummaryTableWidget,
+  sparkline_matrix: SparklineMatrixWidget,
+  bullet: BulletWidget,
+  range_indicator: RangeIndicatorWidget,
+  value_grid: ValueGridWidget,
+  status_history: StatusHistoryWidget,
+  heatmap_matrix: lazyChart('HeatmapMatrixWidget', () => import('./ex/R1TableAndCompareWidgets').then((m) => m.HeatmapMatrixWidget)),
+  pareto: lazyChart('ParetoWidget', () => import('./ex/R1TableAndCompareWidgets').then((m) => m.ParetoWidget)),
+  dashboard_list: DashboardListWidget,
+  collection: CollectionWidget,
+  // R2 Advanced Generic (12)
+  pivot_table: lazyChart('PivotTableWidget', () => import('./ex/R2AnalyticsWidgets').then((m) => m.PivotTableWidget)),
+  heatmap_distribution: lazyChart('HeatmapDistributionWidget', () => import('./ex/R2AnalyticsWidgets').then((m) => m.HeatmapDistributionWidget)),
+  calendar_heatmap: lazyChart('CalendarHeatmapWidget', () => import('./ex/R2AnalyticsWidgets').then((m) => m.CalendarHeatmapWidget)),
+  boxplot: lazyChart('BoxplotWidget', () => import('./ex/R2AnalyticsWidgets').then((m) => m.BoxplotWidget)),
+  waterfall: lazyChart('WaterfallWidget', () => import('./ex/R2AnalyticsWidgets').then((m) => m.WaterfallWidget)),
+  ohlc: lazyChart('OhlcWidget', () => import('./ex/R2AnalyticsWidgets').then((m) => m.OhlcWidget)),
+  radar: lazyChart('RadarWidget', () => import('./ex/R2MultiAndTopologyWidgets').then((m) => m.RadarWidget)),
+  parallel: lazyChart('ParallelWidget', () => import('./ex/R2MultiAndTopologyWidgets').then((m) => m.ParallelWidget)),
+  treemap: lazyChart('TreemapWidget', () => import('./ex/R2MultiAndTopologyWidgets').then((m) => m.TreemapWidget)),
+  node_graph: lazyChart('NodeGraphWidget', () => import('./ex/R2MultiAndTopologyWidgets').then((m) => m.NodeGraphWidget)),
+  spatial_heatmap: lazyChart('SpatialHeatmapWidget', () => import('./ex/R2MultiAndTopologyWidgets').then((m) => m.SpatialHeatmapWidget)),
+  event_log: lazyChart('EventLogWidget', () => import('./ex/R2MultiAndTopologyWidgets').then((m) => m.EventLogWidget)),
+  // R3 Specialized / Capability-Gated (9)
+  sankey: lazyChart('SankeyWidget', () => import('./ex/R3SpecializedWidgets').then((m) => m.SankeyWidget)),
+  wind_rose: lazyChart('WindRoseWidget', () => import('./ex/R3SpecializedWidgets').then((m) => m.WindRoseWidget)),
+  geomap: lazyChart('GeomapWidget', () => import('./ex/R3SpecializedWidgets').then((m) => m.GeomapWidget)),
+  gantt: lazyChart('GanttWidget', () => import('./ex/R3SpecializedWidgets').then((m) => m.GanttWidget)),
+  deviation_chart: lazyChart('DeviationChartWidget', () => import('./ex/R3SpecializedWidgets').then((m) => m.DeviationChartWidget)),
+  operating_envelope: lazyChart('OperatingEnvelopeWidget', () => import('./ex/R3SpecializedWidgets').then((m) => m.OperatingEnvelopeWidget)),
+  spc: lazyChart('SpcWidget', () => import('./ex/R3SpecializedWidgets').then((m) => m.SpcWidget)),
+  frequency_spectrum: lazyChart('FrequencySpectrumWidget', () => import('./ex/R3SpecializedWidgets').then((m) => m.FrequencySpectrumWidget)),
+  capability_distribution: lazyChart('CapabilityDistributionWidget', () => import('./ex/R3SpecializedWidgets').then((m) => m.CapabilityDistributionWidget)),
 };

@@ -7,6 +7,8 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CircleAlert, Database, Info, RotateCcw } from 'lucide-react';
 import { STATE_LABEL, stateColor } from '../format';
+import { resolveFrameOverrides } from '../properties';
+import { useOptionalRuntime } from '../runtime/RuntimeProvider';
 import { isHexColor, readableOn } from '../theme';
 import { resolveTimeRange } from '../timeRange';
 import { serverNowMs } from '../../../lib/liveStream';
@@ -117,7 +119,8 @@ const Renderer = React.memo(function Renderer({ Comp, props }: { Comp: React.Com
     p.mode === q.mode &&
     p.timeRange.start === q.timeRange.start &&
     p.timeRange.end === q.timeRange.end &&
-    p.onNavigate === q.onNavigate
+    p.onNavigate === q.onNavigate &&
+    p.onPopupTrend === q.onPopupTrend
   );
 });
 
@@ -157,19 +160,29 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
   selected,
   className = '',
 }) => {
+  const runtime = useOptionalRuntime();
   const [bodyRef, size] = useElementSize<HTMLDivElement>();
-  // A one-row widget (link, divider, text at the default 40 px rows) has no room for a title row: the
-  // header would take the whole height and the body would get 0 px (nothing rendered). Such a widget is
-  // "tiny": compact padding, no in-flow header; in the Studio its title and controls float over it on
-  // hover/selection, in view mode the title stays available as the frame's accessible name.
   const [frameRef, frameSize] = useElementSize<HTMLDivElement>();
+  const dyn = useMemo(
+    () => resolveFrameOverrides(widget.property_bindings, data.series, theme),
+    [widget.property_bindings, data.series, theme],
+  );
+  const effectiveTitle = dyn.titleText ?? widget.title;
+  const effectiveOptions = useMemo(
+    () => (dyn.contentText !== undefined ? { ...options, content: dyn.contentText } : options),
+    [options, dyn.contentText],
+  );
   const tiny = frameSize.height > 0 && frameSize.height < 76;
-  const showTitle = options.show_title !== false && Boolean(widget.title);
+  const showTitle = options.show_title !== false && Boolean(effectiveTitle);
   const description = typeof options.description === 'string' ? options.description : '';
   const background =
-    options.background === 'transparent' ? 'transparent' : options.background === 'custom' && isHexColor(options.background_color) ? options.background_color : theme.surface;
-  const textColor = options.background === 'custom' && isHexColor(options.background_color) ? readableOn(options.background_color) : theme.text;
+    dyn.backgroundColor ||
+    (options.background === 'transparent' ? 'transparent' : options.background === 'custom' && isHexColor(options.background_color) ? options.background_color : theme.surface);
+  const textColor =
+    dyn.textColor ||
+    (dyn.backgroundColor ? readableOn(dyn.backgroundColor) : options.background === 'custom' && isHexColor(options.background_color) ? readableOn(options.background_color) : theme.text);
   const accent = isHexColor(options.accent_color) ? options.accent_color : null;
+  const borderColor = dyn.borderColor || theme.border;
   const pad = Math.min(PADDING[String(options.padding)] ?? 12, tiny ? 6 : Infinity);
   const widgetTheme = useMemo<ThemeTokens>(
     () => (accent || textColor !== theme.text ? { ...theme, ...(accent ? { accent } : {}), ...(textColor !== theme.text ? { text: textColor } : {}) } : theme),
@@ -180,8 +193,8 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
   // Relative windows follow the clock; data changes re-render, so live charts move with their data.
   const timeRange = useMemo(() => resolveTimeRange(range, Math.floor(serverNowMs() / 1000) * 1000), [range, data]);
   const rendererProps = useMemo<WidgetRendererProps>(
-    () => ({ widget, def: def!, options, data, theme: widgetTheme, size, mode, timeRange, onNavigate }),
-    [widget, def, options, data, widgetTheme, size, mode, timeRange, onNavigate],
+    () => ({ widget, def: def!, options: effectiveOptions, data, theme: widgetTheme, size, mode, timeRange, onNavigate, onPopupTrend: runtime?.onPopupTrend }),
+    [widget, def, effectiveOptions, data, widgetTheme, size, mode, timeRange, onNavigate, runtime?.onPopupTrend],
   );
 
   const hasAnyData = data.series.some((s) => s.latest || (s.history && s.history.points.length));
@@ -263,7 +276,8 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
         background,
         color: textColor,
         borderRadius: theme.radius,
-        border: options.border === false ? '1px solid transparent' : `1px solid ${theme.border}`,
+        border: options.border === false ? '1px solid transparent' : `1px solid ${borderColor}`,
+        opacity: dyn.seriesVisible === false ? 0.35 : 1,
         boxShadow:
           [accent ? `inset 0 3px 0 ${accent}` : '', options.background === 'transparent' || options.border === false || theme.dark ? '' : '0 1px 2px rgba(16,24,40,0.04)']
             .filter(Boolean)
@@ -278,8 +292,8 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
         >
           <div className={`min-w-0 flex-1 flex items-center gap-1 ${align === 'center' ? 'justify-center' : ''}`}>
             {showTitle ? (
-              <h3 className="truncate font-semibold leading-tight" style={{ fontSize: '1em' }} title={widget.title}>
-                {widget.title}
+              <h3 className="truncate font-semibold leading-tight" style={{ fontSize: '1em' }} title={effectiveTitle}>
+                {effectiveTitle}
               </h3>
             ) : mode === 'edit' ? (
               <span className="truncate text-[11px] italic" style={{ color: theme.text_muted }}>

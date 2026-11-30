@@ -28,6 +28,7 @@ interface Item {
 export function BarWidget({ options: o, data, theme, size, timeRange, mode }: WidgetRendererProps) {
   const valueMode = optEnum<ValueMode>(o, 'value_mode', VALUE_MODES, 'latest');
   const orientation = optEnum(o, 'orientation', ['vertical', 'horizontal'] as const, 'vertical');
+  const groupMode = optEnum(o, 'group_mode', ['single', 'grouped', 'stacked'] as const, 'single');
   const sort = optEnum(o, 'sort', ['none', 'asc', 'desc'] as const, 'none');
   const showLabels = optBool(o, 'show_labels', true);
   const yMin = optNumOrNull(o, 'y_min');
@@ -106,54 +107,88 @@ export function BarWidget({ options: o, data, theme, size, timeRange, mode }: Wi
         rich: { m: { color: theme.text_muted, fontSize: Math.round(10 * fs) } },
       },
     };
+    const isGrouped = groupMode !== 'single' && items.length > 1;
+    const groupedSeries: ChartOption[] = isGrouped
+      ? items.map((it) => ({
+          name: it.name,
+          type: 'bar',
+          barMaxWidth: groupMode === 'stacked' ? 48 : 28,
+          stack: groupMode === 'stacked' ? 'total' : undefined,
+          data: [
+            {
+              value: it.value,
+              itemStyle: isDegraded(it.state)
+                ? { color: hexAlpha(it.color, 0.2), borderColor: hexAlpha(it.color, 0.75), borderWidth: 1, borderType: 'dashed', borderRadius: vertical ? [4, 4, 0, 0] : [0, 4, 4, 0] }
+                : { color: it.color, borderRadius: groupMode === 'stacked' ? 0 : vertical ? [4, 4, 0, 0] : [0, 4, 4, 0] },
+            },
+          ],
+          label: {
+            show: showLabels && it.value !== null,
+            position: groupMode === 'stacked' ? 'inside' : vertical ? 'top' : 'right',
+            color: groupMode === 'stacked' ? '#FFFFFF' : isDegraded(it.state) ? theme.text_muted : theme.text,
+            fontSize: Math.round(10 * fs),
+            formatter: () => `${formatValue(it.value, { decimals, compact: Math.abs(it.value ?? 0) >= 100000 })}`,
+          },
+        }))
+      : [
+          {
+            type: 'bar',
+            barMaxWidth: 44,
+            barCategoryGap: '30%',
+            data: items.map((it) => ({
+              value: it.value,
+              // degraded (stale/bad/no data) values are drawn as a ghost bar: faint fill + dashed outline
+              itemStyle: isDegraded(it.state)
+                ? { color: hexAlpha(it.color, 0.16), borderColor: hexAlpha(it.color, 0.75), borderWidth: 1, borderType: 'dashed', borderRadius: vertical ? [4, 4, 0, 0] : [0, 4, 4, 0] }
+                : { color: it.color, borderRadius: vertical ? [4, 4, 0, 0] : [0, 4, 4, 0] },
+              label: {
+                show: showLabels && it.value !== null,
+                position: vertical ? 'top' : 'right',
+                color: isDegraded(it.state) ? theme.text_muted : theme.text,
+                fontSize: Math.round(10.5 * fs),
+                formatter: () => `${formatValue(it.value, { decimals, compact: Math.abs(it.value ?? 0) >= 100000 })}${suffix(it)}`,
+              },
+            })),
+            markLine: thresholds.length
+              ? {
+                  silent: true,
+                  symbol: 'none',
+                  animation: false,
+                  data: thresholds.map((t) => ({
+                    [vertical ? 'yAxis' : 'xAxis']: t.value,
+                    lineStyle: { color: t.color, type: 'dashed', width: 1.2 },
+                    label: { show: !!t.label && W > 200, formatter: t.label, color: t.color, fontSize: Math.round(10 * fs), position: 'insideEndTop' },
+                  })),
+                }
+              : undefined,
+          },
+        ];
+
+    const groupedCatAxis = isGrouped
+      ? {
+          type: 'category',
+          data: [groupMode === 'stacked' ? (modeLabel || 'Total') : (modeLabel || 'Comparison')],
+          ...categoryAxisStyle(theme, fs),
+        }
+      : catAxis;
+
     return {
-      grid: { left: 6, right: vertical ? 10 : showLabels ? 54 : 14, top: 14, bottom: 4, containLabel: true },
+      grid: { left: 6, right: vertical ? 10 : showLabels ? 54 : 14, top: isGrouped ? 26 : 14, bottom: 4, containLabel: true },
+      ...(isGrouped ? { legend: { top: 0, type: 'scroll', textStyle: { color: theme.text_muted, fontSize: Math.round(10.5 * fs) } } } : {}),
       tooltip: {
         trigger: 'item',
         ...tooltipBase(theme, fs),
         formatter: (p: any) => {
-          const it = items[p.dataIndex];
+          const it = isGrouped ? items[p.seriesIndex] : items[p.dataIndex];
           if (!it) return '';
           return `<div style="display:flex;align-items:center">${dotHtml(it.color)}<b>${esc(it.name)}</b></div><div style="margin-top:3px">${esc(formatValue(it.value, { decimals, unit: null, showUnit: false }))}${modeLabel ? ` <span style="color:${theme.text_muted}">${esc(modeLabel)}</span>` : ''}</div>${it.state !== 'good' ? `<div style="color:${theme.text_muted}">${esc(it.state === 'unknown' ? 'Quality unknown' : STATE_LABEL[it.state])}</div>` : ''}`;
         },
       },
-      xAxis: vertical ? catAxis : valueAxis,
-      yAxis: vertical ? valueAxis : catAxis,
-      series: [
-        {
-          type: 'bar',
-          barMaxWidth: 44,
-          barCategoryGap: '30%',
-          data: items.map((it) => ({
-            value: it.value,
-            // degraded (stale/bad/no data) values are drawn as a ghost bar: faint fill + dashed outline
-            itemStyle: isDegraded(it.state)
-              ? { color: hexAlpha(it.color, 0.16), borderColor: hexAlpha(it.color, 0.75), borderWidth: 1, borderType: 'dashed', borderRadius: vertical ? [4, 4, 0, 0] : [0, 4, 4, 0] }
-              : { color: it.color, borderRadius: vertical ? [4, 4, 0, 0] : [0, 4, 4, 0] },
-            label: {
-              show: showLabels && it.value !== null,
-              position: vertical ? 'top' : 'right',
-              color: isDegraded(it.state) ? theme.text_muted : theme.text,
-              fontSize: Math.round(10.5 * fs),
-              formatter: () => `${formatValue(it.value, { decimals, compact: Math.abs(it.value ?? 0) >= 100000 })}${suffix(it)}`,
-            },
-          })),
-          markLine: thresholds.length
-            ? {
-                silent: true,
-                symbol: 'none',
-                animation: false,
-                data: thresholds.map((t) => ({
-                  [vertical ? 'yAxis' : 'xAxis']: t.value,
-                  lineStyle: { color: t.color, type: 'dashed', width: 1.2 },
-                  label: { show: !!t.label && W > 200, formatter: t.label, color: t.color, fontSize: Math.round(10 * fs), position: 'insideEndTop' },
-                })),
-              }
-            : undefined,
-        },
-      ],
+      xAxis: vertical ? groupedCatAxis : valueAxis,
+      yAxis: vertical ? valueAxis : groupedCatAxis,
+      series: groupedSeries,
     };
-  }, [items, orientation, theme, fs, yMin, yMax, showLabels, thresholds, decimals, W, modeLabel]);
+  }, [items, orientation, groupMode, theme, fs, yMin, yMax, showLabels, thresholds, decimals, W, modeLabel]);
 
   if (!data.series.length) return <BodyMessage theme={theme} text="No series" hint={mode === 'edit' ? 'Bind one or more numeric sources' : null} />;
   if (!items.length) return <BodyMessage theme={theme} text="No numeric series" hint={notes[0]} />;

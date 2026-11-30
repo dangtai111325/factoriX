@@ -5,13 +5,13 @@
  * widgets stay unbound) and nothing is mapped automatically by name.
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Check, CircleAlert, FileStack, LayoutTemplate, Plus, Trash2, X } from 'lucide-react';
+import { ArrowLeft, Check, CircleAlert, FileStack, LayoutDashboard, LayoutTemplate, Plus, Trash2, X } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { Dialog } from '../13_DataModels/ui';
-import { createDashboard, deleteTemplate, errorLine, listTemplates } from '../../features/dashboard/api';
+import { createDashboard, deleteTemplate, errorLine, listTemplates, patchDashboard } from '../../features/dashboard/api';
 import { SourcePicker, CapabilityChip } from '../../features/dashboard/components/SourcePicker';
-import { sourceFromToken } from '../../features/dashboard/document';
+import { emptyCanvasDocument, sourceFromToken } from '../../features/dashboard/document';
 import { useSourceCatalog } from '../../features/dashboard/sources';
 import type { DashboardDetail, DashboardTemplate, SourceItem, SourceRef } from '../../features/dashboard/types';
 
@@ -28,6 +28,7 @@ export const NewDashboardDialog: React.FC<{
   const [templates, setTemplates] = useState<DashboardTemplate[] | null>(null);
   const [tplError, setTplError] = useState<string | null>(null);
   const [templateId, setTemplateId] = useState<string | null>(null);
+  const [blankMode, setBlankMode] = useState<'grid' | 'canvas'>('grid');
   const [roleMap, setRoleMap] = useState<Record<string, SourceItem>>({});
   const [activeRole, setActiveRole] = useState<string | null>(null);
   const [pickerSel, setPickerSel] = useState<SourceItem | null>(null);
@@ -45,6 +46,7 @@ export const NewDashboardDialog: React.FC<{
     setName('');
     setDescription('');
     setTemplateId(null);
+    setBlankMode('grid');
     setRoleMap({});
     setActiveRole(null);
     setPickerSel(null);
@@ -79,11 +81,14 @@ export const NewDashboardDialog: React.FC<{
         const src = item.source ?? sourceFromToken(item.token, item.kind);
         if (src) role_map[rid] = src;
       }
-      const res = await createDashboard({
+      let res = await createDashboard({
         name: name.trim(),
         description: description.trim() || undefined,
         ...(template ? { template_id: template.id, role_map } : {}),
       });
+      if (!template && blankMode === 'canvas') {
+        res = await patchDashboard(res.id, { version: res.version, document: emptyCanvasDocument() });
+      }
       const warnings = (res.warnings || []).map((w) => (typeof w === 'string' ? w : w.message)).filter(Boolean);
       onCreated(res, warnings);
     } catch (e) {
@@ -172,11 +177,24 @@ export const NewDashboardDialog: React.FC<{
               <h4 className="text-[12px] font-bold text-[#111B37] mb-2">Start from</h4>
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3" role="radiogroup" aria-label="Start from">
                 <TemplateCard
-                  selected={templateId === null}
-                  onSelect={() => setTemplateId(null)}
+                  selected={templateId === null && blankMode === 'grid'}
+                  onSelect={() => {
+                    setTemplateId(null);
+                    setBlankMode('grid');
+                  }}
                   icon={<Plus className="w-4 h-4" />}
-                  title="Blank dashboard"
-                  description="An empty canvas. Add widgets and choose their data in the Studio."
+                  title="Blank grid dashboard"
+                  description="Responsive 12-column grid. Drag widgets and bind live telemetry."
+                />
+                <TemplateCard
+                  selected={templateId === null && blankMode === 'canvas'}
+                  onSelect={() => {
+                    setTemplateId(null);
+                    setBlankMode('canvas');
+                  }}
+                  icon={<LayoutDashboard className="w-4 h-4" />}
+                  title="Blank Process Canvas (v2)"
+                  description="Coordinate schematic canvas for P&ID mimics, symbols, pipes, and layered widgets."
                 />
                 {templates === null && <div className="text-[12px] text-[#657794] p-3">Loading templates…</div>}
                 {builtin.map((t) => (

@@ -14,8 +14,9 @@ import { BREAKPOINT_COLUMNS } from '../../../features/dashboard/types';
 import type { Binding, Breakpoint, DashboardDocument, DashboardWidget, OptionGroup, ThemeTokens, WidgetTypeDef } from '../../../features/dashboard/types';
 import { OptionField, Switch, type OptionContext } from './OptionEditors';
 import { BindingsEditor } from './BindingsEditor';
+import { PropertyBindingsEditor } from './PropertyBindingsEditor';
 
-export type InspectorTab = OptionGroup | 'layout';
+export type InspectorTab = OptionGroup | 'dynamic' | 'layout';
 
 const TAB_LABEL: Record<InspectorTab, string> = {
   general: 'General',
@@ -23,9 +24,10 @@ const TAB_LABEL: Record<InspectorTab, string> = {
   display: 'Display',
   thresholds: 'Thresholds',
   style: 'Style',
+  dynamic: 'Dynamic',
   layout: 'Layout',
 };
-const TAB_ORDER: InspectorTab[] = ['general', 'data', 'display', 'thresholds', 'style', 'layout'];
+const TAB_ORDER: InspectorTab[] = ['general', 'data', 'display', 'thresholds', 'style', 'dynamic', 'layout'];
 
 const inputCls = 'w-full h-8 px-2.5 border border-[#D4DFEC] rounded-lg text-[12px] bg-white text-[#111B37] focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100';
 
@@ -33,7 +35,10 @@ export function inspectorTabs(def: WidgetTypeDef | undefined): InspectorTab[] {
   if (!def) return ['general', 'layout'];
   const groups = new Set<InspectorTab>(def.options.map((o) => o.group));
   groups.add('general');
-  if (def.data.max_bindings > 0) groups.add('data');
+  if (def.data.max_bindings > 0) {
+    groups.add('data');
+    groups.add('dynamic');
+  }
   groups.add('layout');
   return TAB_ORDER.filter((t) => groups.has(t));
 }
@@ -151,9 +156,17 @@ export const Inspector: React.FC<{
             {def.data.history !== 'none' && <TimeEditor widget={widget} update={update} />}
           </>
         )}
-        {current !== 'layout' &&
+        {current === 'dynamic' && (
+          <PropertyBindingsEditor
+            value={widget.property_bindings || []}
+            bindings={widget.bindings}
+            allowedTargets={def?.property_targets}
+            onChange={(property_bindings) => update((w) => ({ ...w, property_bindings }), `pb:${widget.id}`)}
+          />
+        )}
+        {current !== 'layout' && current !== 'dynamic' &&
           options.map((spec) => <OptionField key={spec.key} spec={spec} value={merged[spec.key]} onChange={(v) => setOption(spec.key, v)} ctx={ctx} />)}
-        {current !== 'layout' && current !== 'data' && current !== 'general' && options.length === 0 && <p className="text-[12px] text-[#94A3B8]">Nothing to set here for the current choices.</p>}
+        {current !== 'layout' && current !== 'data' && current !== 'general' && current !== 'dynamic' && options.length === 0 && <p className="text-[12px] text-[#94A3B8]">Nothing to set here for the current choices.</p>}
         {current === 'layout' && <LayoutEditor widget={widget} def={def} doc={doc} defs={defs} bp={bp} update={update} />}
       </div>
     </div>

@@ -12,6 +12,7 @@ import { paletteColor } from '../theme';
 import { sourceKey } from '../document';
 import type {
   Binding,
+  CanvasObject,
   DashboardDocument,
   DashboardWidget,
   HistoryData,
@@ -26,10 +27,17 @@ import type {
   WidgetTypeDef,
 } from '../types';
 import { DashboardRuntimeStore, entryKeyOf, type HistoryParams, type RawHistory, type RawLatest } from './store';
+import { TimeSyncStore } from './timeSync';
 import { parseModelToken } from './modelPath';
+
+export interface PopupTrendPayload {
+  series: SeriesData[];
+  title?: string;
+}
 
 export interface RuntimeContextValue {
   store: DashboardRuntimeStore;
+  timeSync: TimeSyncStore;
   defs: Map<string, WidgetTypeDef>;
   limits: RegistryLimits;
   theme: ThemeTokens;
@@ -38,6 +46,7 @@ export interface RuntimeContextValue {
   resources: Map<string, SourceResource>;
   mode: 'view' | 'edit';
   widgetCount: number;
+  onPopupTrend?: (series: SeriesData[], title?: string) => void;
 }
 
 const RuntimeContext = createContext<RuntimeContextValue | null>(null);
@@ -62,9 +71,11 @@ export const DashboardRuntimeProvider: React.FC<{
   theme: ThemeTokens;
   resources: Map<string, SourceResource>;
   mode: 'view' | 'edit';
+  onPopupTrend?: (series: SeriesData[], title?: string) => void;
   children: React.ReactNode;
-}> = ({ document: doc, timeRange, variables, defs, limits, theme, resources, mode, children }) => {
+}> = ({ document: doc, timeRange, variables, defs, limits, theme, resources, mode, onPopupTrend, children }) => {
   const [store] = useState(() => new DashboardRuntimeStore());
+  const [timeSync] = useState(() => new TimeSyncStore());
   useEffect(() => {
     store.start();
     return () => store.stop();
@@ -74,8 +85,8 @@ export const DashboardRuntimeProvider: React.FC<{
   }, [store, doc, variables, limits]);
   const widgetCount = doc.widgets.length;
   const value = useMemo<RuntimeContextValue>(
-    () => ({ store, defs, limits, theme, timeRange, variables, resources, mode, widgetCount }),
-    [store, defs, limits, theme, timeRange, variables, resources, mode, widgetCount],
+    () => ({ store, timeSync, defs, limits, theme, timeRange, variables, resources, mode, widgetCount, onPopupTrend }),
+    [store, timeSync, defs, limits, theme, timeRange, variables, resources, mode, widgetCount, onPopupTrend],
   );
   return <RuntimeContext.Provider value={value}>{children}</RuntimeContext.Provider>;
 };
@@ -283,17 +294,18 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
 
   return useMemo<WidgetData>(() => {
     if (!def) {
-      return { status: 'error', error: `Widget type “${widget.type}” is not available on this server.`, series: [], warnings: [], resource: null };
+      return { status: 'error', error: `Widget type “${widget.type}” is not available on this server.`, series: [], warnings: [], notes: [], resource: null };
     }
     const resource = equipmentResource(widget, merged, variables, resources);
-    if (def.data.max_bindings === 0) return { status: 'ready', error: null, series: [], warnings: [], resource };
+    if (def.data.max_bindings === 0) return { status: 'ready', error: null, series: [], warnings: [], notes: [], resource };
     if (!widget.bindings.length) {
       // A widget that needs no source (equipment: min 0) with a resource shows that resource, not "No data source".
-      if (def.data.min_bindings === 0 && resource) return { status: 'ready', error: null, series: [], warnings: [], resource };
-      return { status: 'unbound', error: null, series: [], warnings: [], resource };
+      if (def.data.min_bindings === 0 && resource) return { status: 'ready', error: null, series: [], warnings: [], notes: [], resource };
+      return { status: 'unbound', error: null, series: [], warnings: [], notes: [], resource };
     }
 
     const warnings: string[] = [];
+    const notes: string[] = [];
     let waiting = false;
     const series: SeriesData[] = widget.bindings.map((b, i) => {
       const resolved = resolvedList[i];
@@ -333,9 +345,17 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
           const h = store.getHistory(entryKeyOf(token, params));
           base.history = toHistory(h?.data ?? null, h?.error ?? null, b);
           if (!h || (!h.data && !h.error)) waiting = true;
-          if (h?.data?.downsampled) warnings.push(`${label}: downsampled to ${h.data.bucket_ms ? `${Math.round(h.data.bucket_ms / 1000)} s` : 'bucket'} averages.`);
-          if (h?.data?.truncated) warnings.push(`${label}: the point limit was reached; older points are not shown.`);
-          for (const n of h?.data?.notes || []) warnings.push(`${label}: ${n}`);
+          if (h?.error) {
+            warnings.push(`${label}: ${h.error}`);
+          } else if (h?.data?.status === 'ERROR' || h?.data?.status === 'UNAVAILABLE') {
+            warnings.push(`${label}: history is ${h.data.status.toLowerCase()}.`);
+          }
+          if (h?.data?.downsampled) notes.push(`${label}: downsampled to ${h.data.bucket_ms ? `${Math.round(h.data.bucket_ms / 1000)} s` : 'bucket'} averages.`);
+          if (h?.data?.truncated) notes.push(`${label}: the point limit was reached; older points are not shown.`);
+          for (const n of h?.data?.notes || []) {
+            if (/failed|not configured|unavailable|error/i.test(n)) warnings.push(`${label}: ${n}`);
+            else notes.push(`${label}: ${n}`);
+          }
           if (params.mode === 'recorded' && resolved.capabilities && !resolved.capabilities.history_modes.includes('recorded')) {
             warnings.push(`${label}: this source is not recorded; the Recorded history may be empty.`);
           }
@@ -351,11 +371,12 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
         error: failed.length === 1 ? failed[0].error!.message : 'None of the data sources could be resolved.',
         series,
         warnings,
+        notes: Array.from(new Set(notes)),
         resource,
       };
     }
     for (const s of failed) warnings.unshift(`${s.label}: ${s.error!.message}`);
-    return { status: waiting ? 'loading' : 'ready', error: null, series, warnings: Array.from(new Set(warnings)), resource };
+    return { status: waiting ? 'loading' : 'ready', error: null, series, warnings: Array.from(new Set(warnings)), notes: Array.from(new Set(notes)), resource };
     // signature captures every store value read above
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [signature, def, widget, merged, theme, variables, resources, needsHistory, params]);
@@ -380,4 +401,71 @@ function equipmentResource(
   const r = resources.get(id);
   if (!r) return { id, name: 'Unknown resource', path: [] };
   return { id, name: r.name, code: r.code, path: resourcePath(r, resources) };
+}
+
+/** Subscribe a canvas object (`symbol` / `shape` / `connector` / `label`) to live latest values from the shared store. */
+export function useCanvasObjectData(obj: CanvasObject): SeriesData[] {
+  const { store, theme } = useRuntime();
+  const bindings = obj.bindings || [];
+  const resolveKeys = useMemo(() => bindings.map((b) => sourceKey(b.source)), [bindings]);
+
+  const keysOf = useCallback(() => {
+    const resolvedList = bindings.map((b) => store.getResolved(b.source));
+    const tokens = resolvedList.map(tokenOf);
+    return { resolvedList, tokens, tokenKey: tokens.map((t) => t ?? '').join(',') };
+  }, [store, bindings]);
+
+  const getSignature = useCallback(() => {
+    const k = keysOf();
+    return store.signature(resolveKeys, k.tokens.filter(Boolean) as string[], []);
+  }, [store, keysOf, resolveKeys]);
+
+  const signature = useSyncExternalStore(store.subscribe, getSignature);
+  const { resolvedList, tokens, tokenKey } = keysOf();
+
+  useEffect(() => {
+    const ts = tokenKey.split(',').filter(Boolean);
+    const unique = Array.from(new Set(ts));
+    const models = new Set<string>();
+    for (const t of unique) {
+      const m = parseModelToken(t);
+      if (m) models.add(m.modelId);
+      else store.retainSignal(t);
+    }
+    models.forEach((id) => store.retainModel(id));
+    return () => {
+      for (const t of unique) if (!parseModelToken(t)) store.releaseSignal(t);
+      models.forEach((id) => store.releaseModel(id));
+    };
+  }, [store, tokenKey]);
+
+  return useMemo<SeriesData[]>(() => {
+    if (!bindings.length) return [];
+    return bindings.map((b, i) => {
+      const resolved = resolvedList[i];
+      const token = tokens[i];
+      const label = b.label || resolved?.label || (b.source.kind === 'signal_key' ? b.source.key : 'Data source');
+      const base: SeriesData = {
+        binding: b,
+        role: b.role ?? null,
+        resolved,
+        error: null,
+        label,
+        unit: b.unit ?? resolved?.unit ?? null,
+        color: b.color || paletteColor(theme, i),
+        value_kind: valueKindOf(resolved?.value_type, resolved?.value_kind),
+        latest: null,
+        history: null,
+      };
+      if (!resolved) return base;
+      if (!resolved.ok || !token) {
+        base.error = resolved.error || { code: 'INVALID_REF', message: 'Invalid data source.' };
+        return base;
+      }
+      const raw = resolved.kind === 'model_field' || token.startsWith('mod:') ? store.modelLatest(token) : store.getLatestSignal(token);
+      base.latest = toLatestValue(raw, b, store.contactLost);
+      return base;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [signature, bindings, theme]);
 }
