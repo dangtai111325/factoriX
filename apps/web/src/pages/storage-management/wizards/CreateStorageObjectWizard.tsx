@@ -166,7 +166,9 @@ export const CreateStorageObjectWizard: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const kind = searchParams.get('kind'); // 'database' | 'stable' | 'subtable'
+  const databaseParam = searchParams.get('database');
   const backTarget = useStorageBackTarget('/historian/storage');
+  const allowLeaveRef = useRef<(() => void) | null>(null);
   const { toast, show: showToast, dismiss: dismissToast } = useActionToast();
 
   // Wizard Step index
@@ -368,6 +370,10 @@ export const CreateStorageObjectWizard: React.FC = () => {
   const [parentStable, setParentStable] = useState<TDStable | null>(null);
   const stableId = subtableDraft.data.stable_id;
   const updateSubtableDraft = subtableDraft.updateData;
+  const subtableIsDirtyRef = useRef(subtableDraft.isDirty);
+  subtableIsDirtyRef.current = subtableDraft.isDirty;
+  const stableIsDirtyRef = useRef(stableDraft.isDirty);
+  stableIsDirtyRef.current = stableDraft.isDirty;
 
   // When subtable parent STable changes, load its full details
   useEffect(() => {
@@ -381,19 +387,24 @@ export const CreateStorageObjectWizard: React.FC = () => {
       .then((stable) => {
         if (!active) return;
         setParentStable(stable);
-        updateSubtableDraft((draft) => {
+        const applyTags = (draft: SubtableWizardData): SubtableWizardData => {
           if (draft.stable_id !== stableId) return draft;
           const previousValues = new Map(draft.tag_values.map((tag) => [tag.tag_name, tag.value]));
           return {
             ...draft,
             tag_values: stable.tags.map((tag) => ({ tag_name: tag.name, value: previousValues.get(tag.name) ?? '' })),
           };
-        });
+        };
+        if (!subtableIsDirtyRef.current) {
+          subtableDraft.rebaseData(applyTags);
+        } else {
+          updateSubtableDraft(applyTags);
+        }
       })
       .catch(() => {});
 
     return () => { active = false; };
-  }, [kind, stableId, updateSubtableDraft]);
+  }, [kind, stableId, updateSubtableDraft, subtableDraft.rebaseData]);
 
   // "Resume" in the Drafts dialog (?resume=1) is an explicit choice: apply that tab draft once.
   const resumeParam = searchParams.get('resume');
@@ -426,7 +437,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
         if (!active) return;
         const o = obj as unknown as Record<string, any>;
         if (kind === 'stable' && Array.isArray(o.columns)) {
-          stableDraft.updateData((d) => ({
+          const applyStableDup = (d: StableWizardData): StableWizardData => ({
             ...d,
             database_name: o.database_name || d.database_name,
             physical_name: `${o.physical_name}_copy`.slice(0, 63),
@@ -438,11 +449,13 @@ export const CreateStorageObjectWizard: React.FC = () => {
             })),
             tags: (o.tags || []).map((t: any) => ({ name: t.name, td_type: t.length ? `${String(t.td_type).toUpperCase()}(${t.length})` : String(t.td_type).toUpperCase() })),
             confirmed: false,
-          }));
+          });
+          if (!stableIsDirtyRef.current) stableDraft.rebaseData(applyStableDup);
+          else stableDraft.updateData(applyStableDup);
         }
         if (kind === 'subtable' && o.stable_name) {
           const stableRef = `${o.database_name}.${o.stable_name}`;
-          subtableDraft.updateData((d) => ({
+          const applySubDup = (d: SubtableWizardData): SubtableWizardData => ({
             ...d,
             stable_id: stableRef,
             stable_name: o.stable_name,
@@ -455,21 +468,35 @@ export const CreateStorageObjectWizard: React.FC = () => {
             no_binding: false,
             recording_mode: (o.recording?.mode as RecordingMode) || 'ON_CHANGE',
             confirmed: false,
-          }));
+          });
+          if (!subtableIsDirtyRef.current) subtableDraft.rebaseData(applySubDup);
+          else subtableDraft.updateData(applySubDup);
         }
       })
       .catch(() => undefined);
     return () => { active = false; };
   }, [duplicateParam, kind]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (kind !== 'stable' || !databaseParam || draftParam || duplicateParam) return;
+    if (!stableIsDirtyRef.current) {
+      stableDraft.rebaseData((draft) =>
+        draft.database_name === databaseParam ? draft : { ...draft, database_name: databaseParam },
+      );
+    }
+  }, [kind, databaseParam, draftParam, duplicateParam]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const stableParam = searchParams.get('stable');
   useEffect(() => {
     if (kind !== 'subtable' || !stableParam || !stableParam.includes('.')) return;
     const [db, st] = stableParam.split('.', 2);
-    updateSubtableDraft((draft) => (draft.stable_id === stableParam ? draft : {
-      ...draft, stable_id: stableParam, stable_name: st, database_name: db, tag_values: [], bindings: [],
-    }));
-  }, [kind, stableParam, updateSubtableDraft]);
+    const applyStableParam = (draft: SubtableWizardData): SubtableWizardData =>
+      draft.stable_id === stableParam
+        ? draft
+        : { ...draft, stable_id: stableParam, stable_name: st, database_name: db, tag_values: [], bindings: [] };
+    if (!subtableIsDirtyRef.current) subtableDraft.rebaseData(applyStableParam);
+    else updateSubtableDraft(applyStableParam);
+  }, [kind, stableParam, updateSubtableDraft, subtableDraft.rebaseData]);
 
   // Clear the stale error banner as soon as the user edits again (R1-27).
   useEffect(() => { setSubmitError(null); }, [currentStep]);
@@ -501,6 +528,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
     try {
       const initialOp = await opPromise;
       if (!initialOp || !initialOp.id) {
+        allowLeaveRef.current?.();
         navigate(backTarget);
         return;
       }
@@ -742,9 +770,13 @@ export const CreateStorageObjectWizard: React.FC = () => {
     if (!validateSubtableStep(4)) return;
 
     executeWithPolling(
-      serverDraft
+      (serverDraft
         ? publishFromDraft('subtable', subtableDraft.data)
         : createSubtable(subtableIntent(subtableDraft.data) as unknown as Parameters<typeof createSubtable>[0])
+      ).then((res) => {
+        subtableDraft.discardPendingDraft();
+        return res;
+      })
     );
   };
 
@@ -837,10 +869,16 @@ export const CreateStorageObjectWizard: React.FC = () => {
       setCurrentStep(0);
       if (kind === 'subtable') {
         // Keep parent, mode and tag values of the same machine/line; clear name, field and binding.
-        subtableDraft.updateData((d) => ({
-          ...d, physical_name: '', display_name: '', description: '', bindings: [], no_binding: false, confirmed: false,
-          tag_values: d.tag_values.map((t) => (t.tag_name === 'field_key' ? { ...t, value: '' } : t)),
-        }));
+        subtableDraft.resetData({
+          ...subtableDraft.data,
+          physical_name: '',
+          display_name: '',
+          description: '',
+          bindings: [],
+          no_binding: false,
+          confirmed: false,
+          tag_values: subtableDraft.data.tag_values.map((t) => (t.tag_name === 'field_key' ? { ...t, value: '' } : t)),
+        });
       } else if (kind === 'stable') {
         stableDraft.clearDraft();
       } else {
@@ -892,6 +930,8 @@ export const CreateStorageObjectWizard: React.FC = () => {
           onNext={handleDbNext}
           onSubmit={handleDbSubmit}
           onSaveDraft={() => void saveDraft()}
+          onDiscard={() => dbDraft.clearDraft()}
+          allowLeaveRef={allowLeaveRef}
           badge={serverDraft ? <DraftChip state="draft" label={`Server draft · revision ${serverDraft.revision}`} /> : undefined}
           isDirty={dbDraft.isDirty}
           lastSavedAt={dbDraft.lastSavedAt}
@@ -952,6 +992,8 @@ export const CreateStorageObjectWizard: React.FC = () => {
           onNext={handleStableNext}
           onSubmit={handleStableSubmit}
           onSaveDraft={() => void saveDraft()}
+          onDiscard={() => stableDraft.clearDraft()}
+          allowLeaveRef={allowLeaveRef}
           badge={serverDraft ? <DraftChip state="draft" label={`Server draft · revision ${serverDraft.revision}`} /> : undefined}
           isDirty={stableDraft.isDirty}
           lastSavedAt={stableDraft.lastSavedAt}
@@ -967,6 +1009,11 @@ export const CreateStorageObjectWizard: React.FC = () => {
               data={stableDraft.data}
               onChange={stableDraft.updateData}
               errors={stepErrors}
+              onInitDefaultDatabase={(db) => {
+                if (!stableIsDirtyRef.current && !databaseParam && !draftParam && !duplicateParam) {
+                  stableDraft.rebaseData((prev) => (prev.database_name ? prev : { ...prev, database_name: db }));
+                }
+              }}
             />
           )}
           {currentStep === 1 && (
@@ -1032,6 +1079,8 @@ export const CreateStorageObjectWizard: React.FC = () => {
         onNext={handleSubtableNext}
         onSubmit={handleSubtableSubmit}
         onSaveDraft={() => void saveDraft()}
+        onDiscard={() => subtableDraft.clearDraft()}
+        allowLeaveRef={allowLeaveRef}
         badge={serverDraft ? <DraftChip state="draft" label={`Server draft · revision ${serverDraft.revision}`} /> : undefined}
         isDirty={subtableDraft.isDirty}
         lastSavedAt={subtableDraft.lastSavedAt}

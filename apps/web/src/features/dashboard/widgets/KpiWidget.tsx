@@ -14,7 +14,7 @@ import React, { useId } from 'react';
 import { Activity, Cpu, Droplet, Factory, Fan, Gauge, Thermometer, Zap, type LucideIcon } from 'lucide-react';
 import type { WidgetRendererProps } from '../types';
 import { formatValue, isNumber, thresholdColor, thresholdLabel, type ValueMode } from '../format';
-import { modeValue, numericPoints, unitOf, VALUE_MODES, withGaps } from './data';
+import { modeValue, numericPoints, VALUE_MODES, withGaps } from './data';
 import {
   BodyMessage,
   clamp,
@@ -55,7 +55,6 @@ export function KpiWidget({ options: o, data, theme, size, mode, timeRange }: Wi
   const valueMode = optEnum<ValueMode>(o, 'value_mode', VALUE_MODES, 'latest');
   const prefix = optStr(o, 'prefix', '');
   const suffix = optStr(o, 'suffix', '');
-  const showUnit = optBool(o, 'show_unit', true);
   const compact = optBool(o, 'compact', false);
   const sparkline = optBool(o, 'sparkline', false);
   const colorMode = optEnum(o, 'color_mode', ['value', 'background', 'none'] as const, 'value');
@@ -72,7 +71,6 @@ export function KpiWidget({ options: o, data, theme, size, mode, timeRange }: Wi
   const mv = modeValue(s, valueMode, timeRange);
   const v = mv.value;
   const degraded = isDegraded(mv.state);
-  const unit = unitOf(s);
   const numeric = isNumber(v);
 
   let body: string;
@@ -83,7 +81,6 @@ export function KpiWidget({ options: o, data, theme, size, mode, timeRange }: Wi
   }
   const hasValue = v !== null && v !== undefined;
   const text = hasValue ? `${prefix}${body}${suffix}` : body;
-  const unitText = hasValue && numeric && showUnit && unit ? unit : '';
 
   const fs = fontScale(size, theme);
   const W = size.width;
@@ -111,7 +108,7 @@ export function KpiWidget({ options: o, data, theme, size, mode, timeRange }: Wi
   const metaH = showMeta ? Math.round(16 * fs) : 0;
   const avail = H - sparkH - metaH * (mv.modeLabel ? 2 : 1) - 8;
   const iconSize = Icon ? Math.round(clamp(avail * 0.45, 14, 44)) : 0;
-  const chars = Math.max(1, text.length + (unitText ? unitText.length * 0.55 + 0.4 : 0));
+  const chars = Math.max(1, text.length);
   const widthFit = (W - 16 - (Icon ? iconSize + 10 : 0)) / (chars * 0.64);
   const valuePx = Math.round(clamp(Math.min(avail * SIZE_FACTOR[fontSize], widthFit, 96 * fs), 11, 120));
 
@@ -159,7 +156,6 @@ export function KpiWidget({ options: o, data, theme, size, mode, timeRange }: Wi
           }}
         >
           <span style={{ fontSize: valuePx, overflow: 'hidden', textOverflow: 'ellipsis' }}>{text}</span>
-          {unitText ? <span style={{ fontSize: Math.max(10, Math.round(valuePx * 0.42)), fontWeight: 500, color: tileBg ? valueColor : theme.text_muted }}>{unitText}</span> : null}
         </div>
         {tiny && showQuality && mv.state !== 'good' ? <StateDot state={mv.state} theme={theme} size={7} title={stateText(mv.state, mv.ts, now)} /> : null}
       </div>

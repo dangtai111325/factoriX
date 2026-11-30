@@ -111,12 +111,10 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
         const mu = mag(u);
         const ax = mu === null || m0 === null || m1 === null ? 0 : Math.abs(mu - m0) <= Math.abs(mu - m1) ? 0 : 1;
         axisUnits[ax].push(u);
-        notes.push(`${u || 'no unit'} shares the ${ax === 0 ? 'left' : 'right'} axis`);
       }
       for (const p of list) p.axis = axisUnits[1].includes(p.unit) ? 1 : 0;
     } else {
       axisUnits[0] = units;
-      if (units.filter(Boolean).length > 1) notes.push(`Mixed units on one axis: ${units.filter(Boolean).join(', ')}`);
     }
     const marked = list.reduce((a, p) => a + p.marks.length, 0);
     if (qualityMarks && marked) notes.push(`${marked} BAD/UNCERTAIN point${marked > 1 ? 's' : ''} marked`);
@@ -135,10 +133,10 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
   const option = useMemo<ChartOption>(() => {
     const span = timeRange.end - timeRange.start;
     const fsAxis = fs;
-    const fmt = (v: number | null, unit: string) => formatValue(v, { decimals, unit: unit || null });
+    const fmt = (v: number | null) => formatValue(v, { decimals, unit: null, showUnit: false });
     const legendText = (p: Prepared) => {
-      if (legendValues === 'last') return `${fmt(p.st.last, p.unit)}`;
-      if (legendValues === 'minmaxavg') return `min ${fmt(p.st.min, '')} · max ${fmt(p.st.max, '')} · avg ${fmt(p.st.avg, p.unit)}`;
+      if (legendValues === 'last') return `${fmt(p.st.last)}`;
+      if (legendValues === 'minmaxavg') return `min ${fmt(p.st.min)} · max ${fmt(p.st.max)} · avg ${fmt(p.st.avg)}`;
       return '';
     };
     const byName = new Map(list.map((p) => [p.name, p]));
@@ -183,11 +181,11 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
       bottom: (legendPos === 'bottom' ? legendH : 0) + (slider ? 34 : 4),
       containLabel: true,
     };
-    const yAxis = axisUnits.map((units, i) => ({
+    const yAxis = axisUnits.map((_units, i) => ({
       id: `y${i}`,
       type: 'value',
       position: i === 0 ? 'left' : 'right',
-      name: units.filter(Boolean).join(', '),
+      name: '',
       nameLocation: 'end',
       nameGap: 10,
       scale: !(variant === 'bar' || variant === 'area' || stack),
@@ -303,7 +301,7 @@ export function TimeseriesWidget({ options: o, data, theme, size, timeRange, mod
           const at = pt && Math.abs(pt[0] - t) > 999 ? ` <span style="color:${theme.text_muted}">at ${esc(timeTick(pt[0], 0))}</span>` : '';
           rows.push(
             `<div style="display:flex;align-items:center;gap:8px;line-height:1.6">${dotHtml(p.color)}<span style="flex:1;color:${theme.text_muted};max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(p.name)}</span>` +
-              `<b style="font-variant-numeric:tabular-nums;color:${theme.text}">${esc(fmt(v, p.unit))}</b>${qText ? `<span style="color:${qColor};font-size:11px">${esc(qText)}</span>` : ''}${at}</div>`,
+              `<b style="font-variant-numeric:tabular-nums;color:${theme.text}">${esc(fmt(v))}</b>${qText ? `<span style="color:${qColor};font-size:11px">${esc(qText)}</span>` : ''}${at}</div>`,
           );
         }
         return `<div style="font-weight:600;margin-bottom:4px">${esc(timeFull(t))}</div>${rows.join('') || `<div style="color:${theme.text_muted}">No value</div>`}`;

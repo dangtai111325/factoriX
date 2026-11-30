@@ -140,6 +140,10 @@ export interface TDStable {
   retention_days?: number | null;
   /** Bulk wizard name prefix proposed by the server (R2-14), e.g. `order_` for `st_production_order_change`. */
   suggested_prefix?: string | null;
+  is_system?: boolean;
+  managed?: boolean;
+  revision?: number | null;
+  recording?: Record<string, unknown>;
 }
 
 export interface TDSubtable {
@@ -151,8 +155,10 @@ export interface TDSubtable {
   physical_name: string;
   display_name?: string | null;
   description?: string | null;
+  parent_name?: string;
   tag_values: TDTag[];
   bindings: SourceBinding[];
+  binding_count?: number;
   row_assembly_policy?: RowAssemblyPolicy | null;
   recording_mode?: RecordingMode | null;
   status: StorageObjectStatus;
@@ -164,6 +170,10 @@ export interface TDSubtable {
   drift_status?: 'OK' | 'OUT_OF_SYNC' | 'UNKNOWN' | null;
   latest_row_at?: string | null;
   row_count_estimate?: number | null;
+  is_system?: boolean;
+  managed?: boolean;
+  revision?: number | null;
+  recording?: { mode?: string; state?: string; failed?: number; last_error?: string | null; last_write_at?: string | null } | null;
 }
 
 // ============================================================================
@@ -570,16 +580,21 @@ export async function createDatabase(intent: CreateDatabaseIntent, idempotencyKe
 
 // --- Stables ---
 
-export async function listStables(params?: {
-  database?: string;
-  cursor?: string;
-  search?: string;
-}): Promise<PaginatedList<TDStable>> {
+export async function listStables(
+  params?: {
+    database?: string;
+    cursor?: string;
+    search?: string;
+    include_system?: boolean;
+  },
+  signal?: AbortSignal,
+): Promise<PaginatedList<TDStable>> {
   const qs = new URLSearchParams();
   if (params?.database) qs.set('database', params.database);
   if (params?.cursor) qs.set('cursor', params.cursor);
   if (params?.search) qs.set('search', params.search);
-  return api(`/api/v1/storage/td/stables${qs.size ? '?' + qs : ''}`);
+  if (params?.include_system != null) qs.set('include_system', String(params.include_system));
+  return api(`/api/v1/storage/td/stables${qs.size ? '?' + qs : ''}`, { signal });
 }
 
 export async function getStable(id: string): Promise<TDStable> {
@@ -603,15 +618,18 @@ export async function validateStable(intent: Partial<CreateStableIntent>): Promi
 
 // --- Subtables ---
 
-export async function listSubtables(params?: {
-  stable?: string;
-  database?: string;
-  cursor?: string;
-  search?: string;
-  status?: StorageObjectStatus;
-  /** Page size (server default 50, max 500). */
-  limit?: number;
-}): Promise<PaginatedList<TDSubtable>> {
+export async function listSubtables(
+  params?: {
+    stable?: string;
+    database?: string;
+    cursor?: string;
+    search?: string;
+    status?: StorageObjectStatus;
+    /** Page size (server default 50, max 500). */
+    limit?: number;
+  },
+  signal?: AbortSignal,
+): Promise<PaginatedList<TDSubtable>> {
   const qs = new URLSearchParams();
   if (params?.limit) qs.set('limit', String(params.limit));
   if (params?.stable) qs.set('stable', params.stable);
@@ -619,7 +637,7 @@ export async function listSubtables(params?: {
   if (params?.cursor) qs.set('cursor', params.cursor);
   if (params?.search) qs.set('search', params.search);
   if (params?.status) qs.set('status', params.status);
-  return api(`/api/v1/storage/td/subtables${qs.size ? '?' + qs : ''}`);
+  return api(`/api/v1/storage/td/subtables${qs.size ? '?' + qs : ''}`, { signal });
 }
 
 export async function getSubtable(id: string): Promise<TDSubtable> {

@@ -184,7 +184,7 @@ flowchart LR
 
 ## 4. Control plane & cấu hình
 
-PostgreSQL là nơi **duy nhất** lưu cấu hình; chỉ API ghi cấu hình, acquisition và ingestion chỉ đọc (ADR-008, ADR-017, `contracts/config-revision.md`). Lược đồ gốc: `infrastructure/postgres/001_schema.sql` (migration `0001`), mở rộng bởi migration `0002`–`0014`.
+PostgreSQL là nơi **duy nhất** lưu cấu hình; chỉ API ghi cấu hình, acquisition và ingestion chỉ đọc (ADR-008, ADR-017, `contracts/config-revision.md`). Lược đồ gốc: `infrastructure/postgres/001_schema.sql` (migration `0001`), mở rộng bởi migration `0002`–`0015`.
 
 ```mermaid
 erDiagram
@@ -440,9 +440,14 @@ flowchart TD
 
 ### 10.1 Triển khai & tài khoản quản trị đầu tiên
 1. Sao chép `.env.example` thành `.env`, thay mọi giá trị `change-me...` / `example...` bằng bí mật riêng của nhà máy (mật khẩu PostgreSQL, RabbitMQ, TDengine DSN, `FACTORIX_DATA_KEY` — khóa Fernet, `FACTORIX_BOOTSTRAP_TOKEN`). Không commit `.env`.
-2. Chạy `./run-appliance.ps1` (hoặc `docker compose up -d --build`). Script chờ `/health/live` rồi in `GET /api/v1/auth/status` (`admin_exists`, `bootstrap_enabled`, `setup_code_required`).
-3. Mở `http://127.0.0.1:8080` → **Initial setup** tạo quản trị viên (mục 9).
-4. Nâng cấp: sao lưu trước (10.3), cập nhật mã, `docker compose up -d --build`; container appliance tự chạy `alembic upgrade head` khi khởi động.
+   - **Docker Compose (mặc định trong `.env.example`)**: giữ nguyên hostname service (`factorix-postgres`, `factorix-rabbitmq`, `factorix-tdengine`) và khai báo bắt buộc `FACTORIX_TDENGINE_DSN` với mật khẩu khớp instance TDengine (không dùng mật khẩu mặc định ở production).
+   - **Host-native (chạy trực tiếp trên máy phát triển ngoài Docker)**: thay các hostname trên thành `127.0.0.1`.
+   - `FACTORIX_ENVIRONMENT` chỉ chấp nhận `development`, `test`, hoặc `production` (mặc định `production`).
+2. Chạy `./run-appliance.ps1` (hoặc `docker compose up -d --build`). Script kiểm tra mã thoát build/up, đối chiếu image container đang chạy, bắt buộc `/health/ready` trả HTTP 200 với `status = "ready"`, rồi in Git SHA, revision Alembic và kết quả `GET /api/v1/auth/status` (`admin_exists`, `bootstrap_enabled`, `setup_code_required`).
+3. Mở `http://127.0.0.1:8080` → **Initial setup** tạo quản trị viên (mục 9). Sau khi đã có quản trị viên, `bootstrap_enabled` trở về `false` và mọi yêu cầu tạo quản trị viên thứ hai bị từ chối với `409 ADMIN_EXISTS`.
+4. Nâng cấp: sao lưu trước (10.3), cập nhật mã, chạy `./run-appliance.ps1`; container appliance tự chạy `alembic upgrade head` khi khởi động.
+
+Xem thêm hướng dẫn vận hành trực ca tại [`docs/operations/shift-operations-runbook.md`](docs/operations/shift-operations-runbook.md).
 
 ### 10.2 Sức khỏe, log & kiểm tra nhanh
 ```powershell
@@ -512,14 +517,14 @@ flowchart TD
 │   │   │   ├── transport/         # FastAPI app, routers HTTP, WebSocket /stream (hub), phục vụ SPA
 │   │   │   ├── adapters/          # legacy_pg_telemetry (đường ghi PostgreSQL cũ)
 │   │   │   └── ingestion/         # Entry point `python -m factorix.ingestion`
-│   │   ├── migrations/versions/   # Alembic 0001 -> 0014
+│   │   ├── migrations/versions/   # Alembic 0001 -> 0015
 │   │   └── tests/                 # unit/, contracts/, integration/
 │   ├── acquisition/               # `factorix_acquisition`: connectors/, jobs, mapping, config_provider,
 │   │                              #   pg_control, publisher, spool, replay, runtime; tests unit/ + integration/
 │   ├── edge/                      # Edge daemon cũ (`factorix_edge`), chỉ khi FACTORIX_COLLECTOR_MODE=edge
 │   ├── shared/src/factorix_core/  # contracts (notify, runtime_status), quy tắc đặt tên TDengine, time
 │   └── web/                       # Web Console: React 18, TypeScript, Vite 5, Tailwind, ECharts (xem apps/web/README.md)
-├── docs/                          # architecture/ (ADR + contracts), baseline/, benchmark/, operations/, storage/, testing/
+├── docs/                          # architecture/ (ADR + contracts), archive/, baseline/, operations/, storage/, testing/
 ├── infrastructure/                # docker/ (entrypoint.sh, bootstrap_db.py, backup.sh, requirements.txt), postgres/001_schema.sql
 ├── tests/                         # load/ (bench_pipeline.py), safety/, simulators/ (5 giao thức OT giả lập)
 ├── .github/workflows/ci.yml       # CI: python-unit, web-build, storage-integration
@@ -534,7 +539,7 @@ flowchart TD
 # Đặt FACTORIX_ENVIRONMENT=test, FACTORIX_DATABASE_URL (driver postgresql+asyncpg, DB tên *_test)
 # và FACTORIX_DATA_KEY (khóa Fernet dùng riêng cho test) như trong .github/workflows/ci.yml.
 $env:PYTHONPATH = ".;apps/center/src;apps/acquisition/src;apps/edge/src;apps/shared/src"
-python -m pytest apps/center/tests/unit apps/acquisition/tests/unit apps/edge/tests tests/safety tests/simulators -q
+python -m pytest apps/center/tests/unit apps/center/tests/contracts apps/acquisition/tests/unit apps/edge/tests tests/safety tests/simulators -q
 
 # web-build
 Push-Location apps/web; npm ci; npm run check; npm run build; Pop-Location
@@ -561,7 +566,7 @@ flowchart LR
 
 ### 11.4 Nhánh & migration
 - Nhánh tích hợp hiện tại là **`Dashboard`**; nhánh tính năng (`dash-*`) được merge vào `Dashboard`, và `Dashboard` vào `main` qua pull request sau khi CI xanh và chủ sở hữu chấp nhận (`RELEASE_READINESS.md`).
-- **Một thay đổi schema = một migration Alembic**; repository luôn chỉ có **một Alembic head** (hiện tại `0014_bulk_jobs_failed_idx`). Migration phải an toàn dữ liệu (chỉ thêm cột nullable/có default khi có thể), có `downgrade`, và được thử `downgrade` → `upgrade head` trước khi merge.
+- **Một thay đổi schema = một migration Alembic**; repository luôn chỉ có **một Alembic head** (hiện tại `0015_explorer_ro_role`). Migration phải an toàn dữ liệu (chỉ thêm cột nullable/có default khi có thể), có `downgrade`, và được thử `downgrade` → `upgrade head` trước khi merge.
 - Thay đổi hợp đồng giữa module (queue, NOTIFY, document dashboard, …) tuân theo ADR-018 (versioning) và cập nhật `docs/architecture/contracts/`.
 
 ---
@@ -581,7 +586,7 @@ Hệ thống kết nối song song qua **5 giao thức công nghiệp**, tất c
 | **PC03 Modbus TCP 502** | `modbus_tcp` | `192.168.2.108:502` | Poll 1000 ms (Holding/Input Registers) | Tọa độ rung 3 trục, lưu lượng dòng chảy, mức dầu, điện áp/dòng điện pha |
 | **PC03 OPC UA 4840** | `opcua` | `opc.tcp://192.168.2.108:4840/simulator/` | Monitored Items (Subscription) | Nhiệt độ máy (temp 1-7), nhiệt độ môi trường, áp suất 1 & 2 |
 | **PC03 MQTT 1883** | `mqtt` | `mqtt://192.168.2.108:1883` | Sub topic `factory/+/+/telemetry` | Công suất tiêu thụ (P, Q, S), hệ số công suất PF, năng lượng tích lũy |
-| **PC03 HTTP 443** | `http` | `http://192.168.2.108:443/` | Concurrent Poll 1000 ms | Thông tin lệnh sản xuất (SO/WO), mã sản phẩm, số lượng Good/Bad, tiến độ |
+| **PC03 HTTP 443** | `http` | `http://192.168.2.108:443/` | Concurrent Poll 5000 ms (đối chiếu live PG ngày 2026-11-27) | Thông tin lệnh sản xuất (SO/WO), mã sản phẩm, số lượng Good/Bad, tiến độ |
 | **PC03 WebSocket live** | `websocket` | `ws://192.168.2.108/ws/live` | Stream thời gian thực | Trạng thái máy (Run/Stop/Idle/Error), tốc độ vòng quay (Speed 1/2), ca làm việc, mã nhân viên |
 
 
@@ -626,7 +631,7 @@ Mỗi máy trong 6 máy sở hữu **6 Data Models** độc lập chạy ở chu
 
 ##### 1. Model: `Condition` (Tình trạng kỹ thuật)
 - **Mục đích**: Giám sát rung chấn 3 trục, nhiệt độ động cơ/bạc đạn, áp suất, lưu lượng và cảnh báo bất thường.
-- **Số trường**: 29 trường.
+- **Số trường**: 30 trường leaf (đối chiếu live PG `output_groups.spec_json` ngày 2026-11-27).
 - **Cấu trúc dữ liệu đầu ra JSON**:
 ```json
 {
@@ -754,6 +759,7 @@ Mỗi máy trong 6 máy sở hữu **6 Data Models** độc lập chạy ở chu
 
 ##### 6. Model: `Order progress` (Tiến độ Đơn hàng)
 - **Mục đích**: Tính toán tỷ lệ phần trăm hoàn thành và tốc độ sản xuất tức thời.
+- **Giới hạn Release 1.0 (chủ đích):** 6 subtable `progress_line_aa10_01..06` (`st_production_order_progress`, gồm 24 binding `ATOMIC_EVENT` trên các trường `lot_serial`, `qty`, `so`, `wo`) hiện được giữ ở trạng thái **tắt (`PAUSED`)** vì nguồn mô phỏng `PC03` chưa phát sự kiện hoàn thành có UID/sequence đồng bộ nguyên tử. Tính năng ghi sự kiện hoàn thành tự động sẽ bật lại khi có nguồn completion event có UID/sequence ở giai đoạn sau.
 - **Số trường**: 11 trường.
 - **Cấu trúc dữ liệu đầu ra JSON**:
 ```json

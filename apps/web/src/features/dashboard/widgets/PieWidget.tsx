@@ -68,15 +68,15 @@ export function PieWidget({ options: o, data, theme, size, timeRange, mode }: Wi
     if (missing.length) notes.push(`No data: ${missing.join(', ')}`);
     // A slice without a unit next to one with a unit is mixed too (the total must not borrow "rpm").
     const units = Array.from(new Set(slices.map((x) => x.unit)));
-    if (units.length > 1) notes.push(`Mixed units: ${units.map((u) => u || 'no unit').join(', ')} — shares are not comparable`);
+    if (units.length > 1) notes.push('Mixed quantities — shares and total are not directly comparable');
     const total = slices.reduce((a, b) => a + b.value, 0);
-    return { slices, notes: uniqueNotes(notes), modeLabel: modeLabel as string | null, total, unit: units.length === 1 ? units[0] : '', zeroCount };
+    return { slices, notes: uniqueNotes(notes), modeLabel: modeLabel as string | null, total, zeroCount };
   }, [data.series, valueMode, timeRange.start, timeRange.end, theme]);
 
-  const { slices, notes, modeLabel, total, unit } = built;
+  const { slices, notes, modeLabel, total } = built;
   const W = size.width;
   const H = size.height;
-  const fmtTotal = formatValue(total, { decimals, unit: unit || null, compact: Math.abs(total) >= 100000 });
+  const fmtTotal = formatValue(total, { decimals, unit: null, showUnit: false, compact: Math.abs(total) >= 100000 });
   const footerItems = [modeLabel ?? '', showTotal && !doughnut && total > 0 ? `Total ${fmtTotal}` : '', ...notes].filter(Boolean);
   const showFooter = footerItems.length > 0 && H >= 100;
   const chartH = Math.max(40, H - (showFooter ? FOOTNOTE_H : 0));
@@ -102,7 +102,7 @@ export function PieWidget({ options: o, data, theme, size, timeRange, mode }: Wi
         formatter: (p: any) => {
           const sl = slices[p.dataIndex];
           if (!sl) return '';
-          return `<div style="display:flex;align-items:center">${dotHtml(sl.color)}<b>${esc(sl.name)}</b></div><div style="margin-top:3px">${esc(formatValue(sl.value, { decimals, unit: sl.unit || null }))} · ${esc(fmtPct(sl.value))}</div>${modeLabel ? `<div style="color:${theme.text_muted}">${esc(modeLabel)}</div>` : ''}${sl.state !== 'good' ? `<div style="color:${theme.text_muted}">${esc(sl.state === 'unknown' ? 'Quality unknown' : STATE_LABEL[sl.state])}</div>` : ''}`;
+          return `<div style="display:flex;align-items:center">${dotHtml(sl.color)}<b>${esc(sl.name)}</b></div><div style="margin-top:3px">${esc(formatValue(sl.value, { decimals, unit: null, showUnit: false }))} · ${esc(fmtPct(sl.value))}</div>${modeLabel ? `<div style="color:${theme.text_muted}">${esc(modeLabel)}</div>` : ''}${sl.state !== 'good' ? `<div style="color:${theme.text_muted}">${esc(sl.state === 'unknown' ? 'Quality unknown' : STATE_LABEL[sl.state])}</div>` : ''}`;
         },
       },
       legend: showLegend
@@ -170,7 +170,6 @@ export function PieWidget({ options: o, data, theme, size, timeRange, mode }: Wi
         <div style={{ position: 'absolute', left: cx - innerR, top: cy - innerR, width: innerR * 2, height: innerR * 2, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none', ...TABULAR }}>
           {innerR >= 34 ? <span style={{ fontSize: Math.max(9, totalPx * 0.42), color: theme.text_muted, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Total</span> : null}
           <span style={{ fontSize: totalPx, fontWeight: 650, color: theme.text, whiteSpace: 'nowrap', maxWidth: innerR * 1.8, overflow: 'hidden', textOverflow: 'ellipsis' }}>{formatValue(total, { decimals, compact: Math.abs(total) >= 10000, showUnit: false })}</span>
-          {unit && innerR >= 34 ? <span style={{ fontSize: Math.max(9, totalPx * 0.45), color: theme.text_muted }}>{unit}</span> : null}
         </div>
       ) : null}
       {showFooter ? <Footnote theme={theme} items={footerItems} height={FOOTNOTE_H} /> : null}

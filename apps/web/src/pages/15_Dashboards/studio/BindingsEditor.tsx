@@ -117,7 +117,6 @@ export const BindingsEditor: React.FC<{
                         <span className="block text-[10px] text-[#94A3B8]">
                           {resolved?.kind === 'model_field' || b.source.kind === 'model_field' ? 'Data Model field' : 'Signal'}
                           {resolved?.value_type ? ` · ${resolved.value_type}` : ''}
-                          {resolved?.unit ? ` · ${resolved.unit}` : ''}
                         </span>
                       </span>
                       {resolved?.capabilities && <CapabilityChip item={{ capabilities: resolved.capabilities }} />}
@@ -155,13 +154,6 @@ export const BindingsEditor: React.FC<{
                       </label>
                       <input id={`${b.id}-label`} className={inputCls} value={b.label ?? ''} maxLength={120} placeholder={resolved?.label || 'Source label'} onChange={(e) => set(i, { label: e.target.value || null }, `${b.id}-label`)} />
                     </div>
-                    <div>
-                      <label className="block text-[11px] font-semibold text-[#334568] mb-0.5" htmlFor={`${b.id}-unit`}>
-                        Unit
-                      </label>
-                      <input id={`${b.id}-unit`} className={inputCls} value={b.unit ?? ''} maxLength={24} placeholder={resolved?.unit || 'none'} onChange={(e) => set(i, { unit: e.target.value || null }, `${b.id}-unit`)} />
-                    </div>
-                    <div />
                     <NumberInput id={`${b.id}-scale`} label="Scale" value={b.scale} onChange={(v) => set(i, { scale: v }, `${b.id}-scale`)} />
                     <NumberInput id={`${b.id}-offset`} label="Offset" value={b.offset} onChange={(v) => set(i, { offset: v }, `${b.id}-offset`)} />
                     <p className="col-span-2 text-[10px] text-[#94A3B8]">Displayed value = value × scale + offset (numbers only).</p>

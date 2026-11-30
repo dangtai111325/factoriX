@@ -383,27 +383,39 @@ function move<T>(arr: T[], i: number, d: number): T[] {
 const ThresholdsEditor: React.FC<{ value: Threshold[]; onChange: (v: Threshold[]) => void; ctx: OptionContext }> = ({ value, onChange, ctx }) => {
   const MAX = 10;
   const set = (i: number, patch: Partial<Threshold>) => onChange(value.map((t, k) => (k === i ? { ...t, ...patch } : t)));
+  const counts = new Map<number, number>();
+  value.forEach((t) => counts.set(t.value, (counts.get(t.value) ?? 0) + 1));
   return (
     <div className="space-y-1.5">
       {value.length === 0 && <p className="text-[11px] text-[#94A3B8]">No thresholds: the base color is used. A value at or above a threshold takes its color (highest wins).</p>}
-      {value.map((t, i) => (
-        <div key={i} className="flex items-center gap-1">
-          <div className="w-[84px] shrink-0">
-            <NumberCell value={t.value} onChange={(v) => v !== null && set(i, { value: v })} label={`Threshold ${i + 1} value`} />
+      {value.map((t, i) => {
+        const dup = (counts.get(t.value) ?? 0) > 1;
+        return (
+          <div key={i} className="space-y-0.5">
+            <div className={`flex items-center gap-1 ${dup ? 'rounded-md ring-1 ring-red-400 p-0.5 bg-red-50/40' : ''}`} aria-invalid={dup || undefined}>
+              <div className="w-[84px] shrink-0">
+                <NumberCell value={t.value} onChange={(v) => v !== null && set(i, { value: v })} label={`Threshold ${i + 1} value`} />
+              </div>
+              <SwatchButton value={t.color} onChange={(c) => set(i, { color: c })} ctx={ctx} label={`Threshold ${i + 1} color`} />
+              <input className={`${inputCls} px-1.5`} value={t.label || ''} maxLength={40} placeholder="Label" aria-label={`Threshold ${i + 1} label`} onChange={(e) => set(i, { label: e.target.value })} />
+              <button type="button" className={smallBtn} onClick={() => onChange(move(value, i, -1))} disabled={i === 0} aria-label="Move up">
+                <ArrowUp className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" className={smallBtn} onClick={() => onChange(move(value, i, 1))} disabled={i === value.length - 1} aria-label="Move down">
+                <ArrowDown className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" className={smallBtn} onClick={() => onChange(value.filter((_, k) => k !== i))} aria-label={`Remove threshold ${i + 1}`}>
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {dup && (
+              <p role="alert" className="text-[10px] font-medium text-red-700">
+                Duplicate threshold value ({t.value}). Each threshold must be unique.
+              </p>
+            )}
           </div>
-          <SwatchButton value={t.color} onChange={(c) => set(i, { color: c })} ctx={ctx} label={`Threshold ${i + 1} color`} />
-          <input className={`${inputCls} px-1.5`} value={t.label || ''} maxLength={40} placeholder="Label" aria-label={`Threshold ${i + 1} label`} onChange={(e) => set(i, { label: e.target.value })} />
-          <button type="button" className={smallBtn} onClick={() => onChange(move(value, i, -1))} disabled={i === 0} aria-label="Move up">
-            <ArrowUp className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" className={smallBtn} onClick={() => onChange(move(value, i, 1))} disabled={i === value.length - 1} aria-label="Move down">
-            <ArrowDown className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" className={smallBtn} onClick={() => onChange(value.filter((_, k) => k !== i))} aria-label={`Remove threshold ${i + 1}`}>
-            <Trash2 className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      ))}
+        );
+      })}
       <button
         type="button"
         disabled={value.length >= MAX}
@@ -426,45 +438,54 @@ const MappingsEditor: React.FC<{ value: Mapping[]; onChange: (v: Mapping[]) => v
   return (
     <div className="space-y-2">
       {value.length === 0 && <p className="text-[11px] text-[#94A3B8]">No mappings: values are shown as they are. Map a value (e.g. “true”, “3”) or a range to a label and a color.</p>}
-      {value.map((m, i) => (
-        <div key={i} className="rounded-lg border border-[#E3EAF3] p-1.5 space-y-1">
-          <div className="flex items-center gap-1">
-            <select
-              aria-label={`Mapping ${i + 1} kind`}
-              className={`${inputCls} w-[84px] px-1`}
-              value={m.kind}
-              onChange={(e) =>
-                set(i, e.target.value === 'range' ? { kind: 'range', from: null, to: null, label: m.label, color: m.color } : { kind: 'value', value: '', label: m.label, color: m.color })
-              }
-            >
-              <option value="value">Value</option>
-              <option value="range">Range</option>
-            </select>
-            {m.kind === 'value' ? (
-              <input className={`${inputCls} px-1.5`} value={m.value} maxLength={80} placeholder="Value, e.g. true or 3" aria-label={`Mapping ${i + 1} value`} onChange={(e) => set(i, { ...m, value: e.target.value })} />
+      {value.map((m, i) => {
+        const rangeInvalid = m.kind === 'range' && m.from !== null && m.to !== null && m.from >= m.to;
+        return (
+          <div key={i} className={`rounded-lg border p-1.5 space-y-1 ${rangeInvalid ? 'border-red-400 bg-red-50/40' : 'border-[#E3EAF3]'}`} aria-invalid={rangeInvalid || undefined}>
+            <div className="flex items-center gap-1">
+              <select
+                aria-label={`Mapping ${i + 1} kind`}
+                className={`${inputCls} w-[84px] px-1`}
+                value={m.kind}
+                onChange={(e) =>
+                  set(i, e.target.value === 'range' ? { kind: 'range', from: null, to: null, label: m.label, color: m.color } : { kind: 'value', value: '', label: m.label, color: m.color })
+                }
+              >
+                <option value="value">Value</option>
+                <option value="range">Range</option>
+              </select>
+              {m.kind === 'value' ? (
+                <input className={`${inputCls} px-1.5`} value={m.value} maxLength={80} placeholder="Value, e.g. true or 3" aria-label={`Mapping ${i + 1} value`} onChange={(e) => set(i, { ...m, value: e.target.value })} />
+              ) : (
+                <>
+                  <NumberCell value={m.from} nullable placeholder="From" onChange={(v) => set(i, { ...m, from: v })} label={`Mapping ${i + 1} from`} />
+                  <NumberCell value={m.to} nullable placeholder="To" onChange={(v) => set(i, { ...m, to: v })} label={`Mapping ${i + 1} to`} />
+                </>
+              )}
+            </div>
+            <div className="flex items-center gap-1">
+              <input className={`${inputCls} px-1.5`} value={m.label} maxLength={40} placeholder="Label shown" aria-label={`Mapping ${i + 1} label`} onChange={(e) => set(i, { ...m, label: e.target.value })} />
+              <SwatchButton value={m.color} onChange={(c) => set(i, { ...m, color: c })} ctx={ctx} label={`Mapping ${i + 1} color`} />
+              <button type="button" className={smallBtn} onClick={() => onChange(move(value, i, -1))} disabled={i === 0} aria-label="Move up">
+                <ArrowUp className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" className={smallBtn} onClick={() => onChange(move(value, i, 1))} disabled={i === value.length - 1} aria-label="Move down">
+                <ArrowDown className="w-3.5 h-3.5" />
+              </button>
+              <button type="button" className={smallBtn} onClick={() => onChange(value.filter((_, k) => k !== i))} aria-label={`Remove mapping ${i + 1}`}>
+                <Trash2 className="w-3.5 h-3.5" />
+              </button>
+            </div>
+            {rangeInvalid ? (
+              <p role="alert" className="text-[10px] font-medium text-red-700">
+                Range &apos;from&apos; must be strictly smaller than &apos;to&apos;.
+              </p>
             ) : (
-              <>
-                <NumberCell value={m.from} nullable placeholder="From" onChange={(v) => set(i, { ...m, from: v })} label={`Mapping ${i + 1} from`} />
-                <NumberCell value={m.to} nullable placeholder="To" onChange={(v) => set(i, { ...m, to: v })} label={`Mapping ${i + 1} to`} />
-              </>
+              m.kind === 'range' && <p className="text-[10px] text-[#94A3B8]">Matches from ≤ value &lt; to; an empty bound is open.</p>
             )}
           </div>
-          <div className="flex items-center gap-1">
-            <input className={`${inputCls} px-1.5`} value={m.label} maxLength={40} placeholder="Label shown" aria-label={`Mapping ${i + 1} label`} onChange={(e) => set(i, { ...m, label: e.target.value })} />
-            <SwatchButton value={m.color} onChange={(c) => set(i, { ...m, color: c })} ctx={ctx} label={`Mapping ${i + 1} color`} />
-            <button type="button" className={smallBtn} onClick={() => onChange(move(value, i, -1))} disabled={i === 0} aria-label="Move up">
-              <ArrowUp className="w-3.5 h-3.5" />
-            </button>
-            <button type="button" className={smallBtn} onClick={() => onChange(move(value, i, 1))} disabled={i === value.length - 1} aria-label="Move down">
-              <ArrowDown className="w-3.5 h-3.5" />
-            </button>
-            <button type="button" className={smallBtn} onClick={() => onChange(value.filter((_, k) => k !== i))} aria-label={`Remove mapping ${i + 1}`}>
-              <Trash2 className="w-3.5 h-3.5" />
-            </button>
-          </div>
-          {m.kind === 'range' && <p className="text-[10px] text-[#94A3B8]">Matches from ≤ value &lt; to; an empty bound is open.</p>}
-        </div>
-      ))}
+        );
+      })}
       <button
         type="button"
         disabled={value.length >= MAX}
@@ -478,7 +499,7 @@ const MappingsEditor: React.FC<{ value: Mapping[]; onChange: (v: Mapping[]) => v
 };
 
 const IMAGE_TYPES = ['image/png', 'image/jpeg', 'image/webp', 'image/gif'];
-const IMAGE_MAX_BYTES = 300 * 1024;
+const MAX_IMAGE_CHARS = 400_000;
 const DATA_URL_RE = /^data:image\/(png|jpeg|webp|gif);base64,[A-Za-z0-9+/=]+$/;
 
 const ImageEditor: React.FC<{ id: string; value: string | null; onChange: (v: string | null) => void }> = ({ id, value, onChange }) => {
@@ -489,10 +510,6 @@ const ImageEditor: React.FC<{ id: string; value: string | null; onChange: (v: st
     if (!file) return;
     if (!IMAGE_TYPES.includes(file.type)) {
       setError('Use a PNG, JPEG, WebP or GIF image (SVG is not allowed).');
-      return;
-    }
-    if (file.size > IMAGE_MAX_BYTES) {
-      setError(`The image is ${Math.round(file.size / 1024)} KB; the limit is 300 KB.`);
       return;
     }
     // The browser derives `type` from the extension: check the file really starts like that image format
@@ -518,8 +535,12 @@ const ImageEditor: React.FC<{ id: string; value: string | null; onChange: (v: st
     const readData = () => reader.readAsDataURL(file);
     reader.onload = () => {
       const url = String(reader.result || '');
-      if (!DATA_URL_RE.test(url) || url.length > 400000) {
+      if (!DATA_URL_RE.test(url)) {
         setError('The image could not be embedded.');
+        return;
+      }
+      if (url.length > MAX_IMAGE_CHARS) {
+        setError(`The embedded image is ${url.length.toLocaleString()} characters; the limit is ${MAX_IMAGE_CHARS.toLocaleString()} (~290 KB binary).`);
         return;
       }
       onChange(url);
@@ -541,7 +562,7 @@ const ImageEditor: React.FC<{ id: string; value: string | null; onChange: (v: st
       <button type="button" onClick={() => ref.current?.click()} className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border border-[#D4DFEC] bg-white text-[12px] font-semibold text-[#334568] hover:bg-[#F9FAFD]">
         <ImagePlus className="w-3.5 h-3.5" aria-hidden="true" /> {safe ? 'Replace image' : 'Upload image'}
       </button>
-      <p className="text-[10px] text-[#94A3B8]">PNG, JPEG, WebP or GIF, up to 300 KB. The image is stored inside the dashboard.</p>
+      <p className="text-[10px] text-[#94A3B8]">PNG, JPEG, WebP or GIF, up to ~290 KB (400,000 data URL chars). Stored inside the dashboard.</p>
       {error && (
         <p role="alert" className="text-[11px] text-red-700">
           {error}

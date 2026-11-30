@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { NavLink, useLocation } from 'react-router-dom';
+import { Link, NavLink, useLocation } from 'react-router-dom';
 import {
   House,
   Box,
@@ -354,7 +354,16 @@ export const Sidebar: React.FC = () => {
         {/* Brand Header: Logo only in red/white tone per user request */}
         <div className="flex-1 min-h-0 flex flex-col">
           <div className="h-[62px] px-5 flex items-center justify-between border-b border-[#E3EAF3] shrink-0">
-            <img src={factorixLogo} alt="FactoriX" className="h-8 w-auto object-contain" />
+            <Link
+              to="/overview"
+              aria-label="FactoriX — Go to Overview"
+              onClick={() => {
+                if (isMobile) setSidebarOpen(false);
+              }}
+              className="inline-flex items-center rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-[#2A82E7]"
+            >
+              <img src={factorixLogo} alt="FactoriX" className="h-8 w-auto object-contain" />
+            </Link>
             {isMobile && (
               <button
                 type="button"

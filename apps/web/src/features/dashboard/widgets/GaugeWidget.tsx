@@ -12,7 +12,6 @@
 import React from 'react';
 import type { Threshold, WidgetRendererProps } from '../types';
 import { formatNumber, formatValue, isNumber, thresholdColor } from '../format';
-import { unitOf } from './data';
 import {
   accentOf,
   BodyMessage,
@@ -85,7 +84,6 @@ export function GaugeWidget({ options: o, data, theme, size, mode }: WidgetRende
 
   const raw = s.latest?.value;
   const state = latestState(s);
-  const unit = unitOf(s);
   const hasValue = raw !== null && raw !== undefined && !(typeof raw === 'number' && !Number.isFinite(raw));
   const notNumeric = hasValue && !isNumber(raw);
   const v = isNumber(raw) ? raw : null;
@@ -104,7 +102,6 @@ export function GaugeWidget({ options: o, data, theme, size, mode }: WidgetRende
       {showValue ? (
         <div style={{ display: 'flex', alignItems: 'baseline', gap: 4, color: degraded ? theme.text_muted : theme.text, opacity: degraded && hasValue ? 0.65 : 1, fontWeight: 650, lineHeight: 1.05, whiteSpace: 'nowrap', ...TABULAR }}>
           <span style={{ fontSize: px }}>{valueText}</span>
-          {unit && v !== null ? <span style={{ fontSize: Math.max(10, px * 0.45), fontWeight: 500, color: theme.text_muted }}>{unit}</span> : null}
         </div>
       ) : null}
       {notNumeric ? <div style={{ fontSize: 11 * fs, color: theme.warning }}>Not numeric</div> : null}
@@ -200,7 +197,7 @@ export function GaugeWidget({ options: o, data, theme, size, mode }: WidgetRende
   const cy = (H - contentH) / 2 + R;
   const fillTo = v === null ? a0 : ang(v);
   const innerW = Math.max(10, 2 * (rt - tw / 2 - 4));
-  const chars = Math.max(2, valueText.length + (unit && v !== null ? unit.length * 0.5 + 0.5 : 0));
+  const chars = Math.max(2, valueText.length);
   const valuePx = clamp(Math.min(R * (radial ? 0.3 : 0.32), innerW / (chars * 0.62)), 11, 52 * fs);
   const [minX, minY] = pt(cx, cy, rt, a0);
   const [maxX] = pt(cx, cy, rt, a1);

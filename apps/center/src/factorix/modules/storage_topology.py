@@ -196,7 +196,7 @@ class StorageTopologyInspector:
                     "supertables": True,
                     "subtables": True,
                     "virtual_tables": False,  # 3.4.3.9: not GA
-                    "composite_key": False,
+                    "composite_key": True,
                     "db_keep_per_stable": False,
                     "tag_indexes": True,
                 },
@@ -591,11 +591,16 @@ class StorageTopologyInspector:
         all_subtables: list[SubtableInfo] = []
         nodes: list[TopologyNode] = []
 
+        from factorix.modules.storage_objects import friendly_system_display_name, is_system_stable
+
         for db in dbs:
+            db_label = label_map.get(db.name) or friendly_system_display_name(
+                "database", db.name, is_tenant_db=db.is_tenant
+            )
             nodes.append(TopologyNode(
                 node_id=f"db:{db.name}",
                 kind="database",
-                label=db.name,
+                label=db_label,
                 parent_id=None,
                 metadata={
                     "precision": db.precision,
@@ -605,21 +610,28 @@ class StorageTopologyInspector:
                     "ntables": db.ntables,
                     "replica": db.replica,
                     "is_tenant": db.is_tenant,
+                    "is_system": db.is_tenant,
+                    "physical_name": db.name,
+                    "display_name": db_label,
                 },
             ))
             if depth >= 1:
                 stables = await self.list_stables(db.name)
                 all_stables.extend(stables)
                 for st in stables:
+                    st_label = label_map.get(st.name) or friendly_system_display_name("stable", st.name)
                     nodes.append(TopologyNode(
                         node_id=f"stable:{db.name}.{st.name}",
                         kind="stable",
-                        label=st.name,
+                        label=st_label,
                         parent_id=f"db:{db.name}",
                         metadata={
                             "column_count": len(st.columns),
                             "tag_count": len(st.tags),
                             "subtable_count": st.subtable_count,
+                            "is_system": is_system_stable(st.name),
+                            "physical_name": st.name,
+                            "display_name": st_label,
                         },
                     ))
                     if depth >= 2:
@@ -658,7 +670,13 @@ class StorageTopologyInspector:
     # ------------------------------------------------------------------
 
     async def _load_storage_labels(self, tenant_id: UUID, session: Any | None) -> dict[str, str]:
-        label_map: dict[str, str] = {}
+        from factorix.modules.storage_objects import SYSTEM_DISPLAY_NAMES, TENANT_DB_DISPLAY_NAME
+        from factorix_core.tdengine.naming import TENANT_DB_PREFIX
+
+        label_map: dict[str, str] = dict(SYSTEM_DISPLAY_NAMES)
+        if tenant_id:
+            prefix = getattr(getattr(self._td, "config", None), "db_prefix", None) or TENANT_DB_PREFIX
+            label_map[f"{prefix}{tenant_id.hex}"] = TENANT_DB_DISPLAY_NAME
         if session is not None and tenant_id:
             from factorix.modules.common import fetch_all
 

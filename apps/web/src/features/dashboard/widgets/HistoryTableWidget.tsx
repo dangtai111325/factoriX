@@ -10,7 +10,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import type { WidgetRendererProps } from '../types';
 import { formatTime, formatValue } from '../format';
-import { historyNotes, uniqueNotes, unitOf } from './data';
+import { historyNotes, uniqueNotes } from './data';
 import { BodyMessage, decimalsOf, FOOTNOTE_H, Footnote, optEnum, optInt, seriesColor, StateDot } from './shared';
 import { fitColumns, TableShell, tableScale, tdStyle, thStyle, type Col } from './tableKit';
 import type { DataState } from '../types';
@@ -134,7 +134,7 @@ export function HistoryTableWidget({ options: o, data, theme, size, mode }: Widg
                 else if (c.key === 'value')
                   content = (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 600, color: r.v === null || r.v === undefined ? theme.text_muted : theme.text }}>
-                      {formatValue(r.v, { decimals, unit: unitOf(s) })}
+                      {formatValue(r.v, { decimals, unit: null, showUnit: false })}
                       {!hasQuality && st !== 'good' ? <StateDot state={st} theme={theme} title={st} /> : null}
                     </span>
                   );

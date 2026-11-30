@@ -14,7 +14,6 @@ import React from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { DataState, SeriesData, WidgetRendererProps } from '../types';
 import { formatAge, formatTime, formatValue, mapValue, STATE_LABEL, stateColor } from '../format';
-import { unitOf } from './data';
 import { BodyMessage, decimalsOf, ensureWidgetStyles, fontScale, hexAlpha, isDegraded, latestState, optBool, optEnum, optMappings, StateDot, TABULAR, useNow } from './shared';
 
 const ORDER: DataState[] = ['bad', 'stale', 'no_data', 'uncertain', 'delayed', 'unknown', 'good'];
@@ -147,7 +146,6 @@ export function EquipmentWidget({ options: o, data, theme, size, mode, onNavigat
               </span>
               <span style={{ fontSize: base * 1.05, fontWeight: 650, color: dg ? theme.text_muted : theme.text, opacity: dg ? 0.6 : 1, whiteSpace: 'nowrap', ...TABULAR }} title={s.error?.message}>
                 {s.error ? 'Error' : m ? m.label : formatValue(v, { decimals, showUnit: false })}
-                {!m && unitOf(s) && v !== null && v !== undefined && typeof v === 'number' ? <span style={{ fontSize: small, fontWeight: 500, color: theme.text_muted, marginLeft: 3 }}>{unitOf(s)}</span> : null}
               </span>
               {showQuality ? <StateDot state={st} theme={theme} title={STATE_LABEL[st]} /> : null}
             </div>

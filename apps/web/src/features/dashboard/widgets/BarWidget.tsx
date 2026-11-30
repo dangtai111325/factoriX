@@ -64,7 +64,7 @@ export function BarWidget({ options: o, data, theme, size, timeRange, mode }: Wi
       });
     }
     const units = Array.from(new Set(items.map((x) => x.unit)));
-    if (units.length > 1) notes.push(`Mixed units: ${units.map((u) => u || 'no unit').join(', ')}`);
+    if (units.length > 1) notes.push('Sources measure different quantities — compare bars by scale');
     return { items, notes: uniqueNotes(notes), modeLabel: modeLabel as string | null };
   }, [data.series, valueMode, timeRange.start, timeRange.end, theme, thresholds, sort]);
 
@@ -73,8 +73,6 @@ export function BarWidget({ options: o, data, theme, size, timeRange, mode }: Wi
   const footerItems = [modeLabel ?? '', ...notes].filter(Boolean);
   const showFooter = footerItems.length > 0 && H >= 90;
   const chartH = Math.max(40, H - (showFooter ? FOOTNOTE_H : 0));
-  const units = Array.from(new Set(items.map((x) => x.unit)));
-  const axisUnit = units.length === 1 ? units[0] : '';
 
   const option = useMemo<ChartOption>(() => {
     const vertical = orientation === 'vertical';
@@ -85,7 +83,7 @@ export function BarWidget({ options: o, data, theme, size, timeRange, mode }: Wi
       type: 'value',
       min: yMin ?? undefined,
       max: yMax ?? undefined,
-      name: axisUnit,
+      name: '',
       nameLocation: 'end',
       ...valueAxisStyle(theme, fs),
       axisLabel: { color: theme.text_muted, fontSize: Math.round(10.5 * fs), hideOverlap: true, formatter: (v: number) => formatValue(v, { compact: Math.abs(v) >= 10000 }) },
@@ -109,14 +107,14 @@ export function BarWidget({ options: o, data, theme, size, timeRange, mode }: Wi
       },
     };
     return {
-      grid: { left: 6, right: vertical ? 10 : showLabels ? 54 : 14, top: axisUnit ? 24 : 14, bottom: 4, containLabel: true },
+      grid: { left: 6, right: vertical ? 10 : showLabels ? 54 : 14, top: 14, bottom: 4, containLabel: true },
       tooltip: {
         trigger: 'item',
         ...tooltipBase(theme, fs),
         formatter: (p: any) => {
           const it = items[p.dataIndex];
           if (!it) return '';
-          return `<div style="display:flex;align-items:center">${dotHtml(it.color)}<b>${esc(it.name)}</b></div><div style="margin-top:3px">${esc(formatValue(it.value, { decimals, unit: it.unit || null }))}${modeLabel ? ` <span style="color:${theme.text_muted}">${esc(modeLabel)}</span>` : ''}</div>${it.state !== 'good' ? `<div style="color:${theme.text_muted}">${esc(it.state === 'unknown' ? 'Quality unknown' : STATE_LABEL[it.state])}</div>` : ''}`;
+          return `<div style="display:flex;align-items:center">${dotHtml(it.color)}<b>${esc(it.name)}</b></div><div style="margin-top:3px">${esc(formatValue(it.value, { decimals, unit: null, showUnit: false }))}${modeLabel ? ` <span style="color:${theme.text_muted}">${esc(modeLabel)}</span>` : ''}</div>${it.state !== 'good' ? `<div style="color:${theme.text_muted}">${esc(it.state === 'unknown' ? 'Quality unknown' : STATE_LABEL[it.state])}</div>` : ''}`;
         },
       },
       xAxis: vertical ? catAxis : valueAxis,
@@ -155,7 +153,7 @@ export function BarWidget({ options: o, data, theme, size, timeRange, mode }: Wi
         },
       ],
     };
-  }, [items, orientation, theme, fs, yMin, yMax, axisUnit, showLabels, thresholds, decimals, W, modeLabel]);
+  }, [items, orientation, theme, fs, yMin, yMax, showLabels, thresholds, decimals, W, modeLabel]);
 
   if (!data.series.length) return <BodyMessage theme={theme} text="No series" hint={mode === 'edit' ? 'Bind one or more numeric sources' : null} />;
   if (!items.length) return <BodyMessage theme={theme} text="No numeric series" hint={notes[0]} />;

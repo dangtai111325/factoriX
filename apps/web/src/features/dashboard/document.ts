@@ -194,10 +194,25 @@ export function bottomOf(doc: DashboardDocument, bp: Breakpoint, defs: Map<strin
   return bottom;
 }
 
+function findDesktopPlacement(doc: DashboardDocument, defs: Map<string, WidgetTypeDef>, w: number, h: number): { x: number; y: number } {
+  const rects = Array.from(rectsFor(doc.widgets, defs, 'lg').values());
+  if (!rects.length) return { x: 0, y: 0 };
+  const cols = BREAKPOINT_COLUMNS.lg;
+  let lastRowY = 0;
+  for (const r of rects) lastRowY = Math.max(lastRowY, r.y);
+  const overlaps = (x: number, y: number) =>
+    rects.some((r) => x < r.x + r.w && x + w > r.x && y < r.y + r.h && y + h > r.y);
+  for (let x = 0; x + w <= cols; x++) {
+    if (!overlaps(x, lastRowY)) return { x, y: lastRowY };
+  }
+  return { x: 0, y: bottomOf(doc, 'lg', defs) };
+}
+
 export function createWidget(def: WidgetTypeDef, doc: DashboardDocument, defs: Map<string, WidgetTypeDef>, at?: { bp: Breakpoint; x: number; y: number }): DashboardWidget {
   const size = def.default_size;
-  const lg = clampRect({ x: at?.bp === 'lg' ? at.x : 0, y: at?.bp === 'lg' ? at.y : bottomOf(doc, 'lg', defs), w: size.w, h: size.h }, 'lg', def);
-  const w: DashboardWidget = {
+  const placed = at?.bp === 'lg' ? { x: at.x, y: at.y } : findDesktopPlacement(doc, defs, size.w, size.h);
+  const lg = clampRect({ x: placed.x, y: placed.y, w: size.w, h: size.h }, 'lg', def);
+  return {
     id: newWidgetId(doc),
     type: def.type,
     version: def.version,
@@ -208,13 +223,6 @@ export function createWidget(def: WidgetTypeDef, doc: DashboardDocument, defs: M
     bindings: [],
     options: {},
   };
-  // Customized tablet/mobile layouts get an explicit place too, so the new widget lands where it was dropped.
-  for (const bp of ['md', 'sm'] as const) {
-    if (!isBreakpointCustomized(doc, bp)) continue;
-    const pos = at?.bp === bp ? { x: at.x, y: at.y } : { x: 0, y: bottomOf(doc, bp, defs) };
-    w.layout[bp] = clampRect({ x: pos.x, y: pos.y, w: bp === 'sm' ? 1 : Math.min(6, Math.ceil(size.w / 2)), h: size.h }, bp, def);
-  }
-  return w;
 }
 
 export function duplicateWidgetIn(doc: DashboardDocument, widget: DashboardWidget, defs: Map<string, WidgetTypeDef>): DashboardWidget {
@@ -309,6 +317,44 @@ export function bindingIssues(widget: DashboardWidget, def: WidgetTypeDef | unde
   }
   if (widget.bindings.some((b) => b.source.kind === 'role')) out.push({ severity: 'error', message: 'A template role is not mapped to a source yet.' });
   return out;
+}
+
+export function optionIssues(widget: DashboardWidget): LocalIssue[] {
+  const out: LocalIssue[] = [];
+  const opts = widget.options || {};
+  const mappings = Array.isArray(opts.mappings) ? opts.mappings : [];
+  mappings.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object') return;
+    const m = raw as { kind?: string; from?: number | null; to?: number | null };
+    if (m.kind === 'range' && typeof m.from === 'number' && typeof m.to === 'number' && m.from >= m.to) {
+      out.push({ severity: 'error', message: `Mapping #${idx + 1}: range 'from' must be strictly smaller than 'to'.` });
+    }
+  });
+  const thresholds = Array.isArray(opts.thresholds) ? opts.thresholds : [];
+  const seen = new Set<number>();
+  thresholds.forEach((raw, idx) => {
+    if (!raw || typeof raw !== 'object') return;
+    const v = (raw as { value?: unknown }).value;
+    if (typeof v === 'number' && Number.isFinite(v)) {
+      if (seen.has(v)) {
+        out.push({ severity: 'error', message: `Threshold #${idx + 1}: duplicate threshold value (${v}).` });
+      }
+      seen.add(v);
+    }
+  });
+  return out;
+}
+
+export function documentOptionErrors(doc: DashboardDocument): string[] {
+  const errors: string[] = [];
+  for (const w of doc.widgets) {
+    for (const iss of optionIssues(w)) {
+      if (iss.severity === 'error') {
+        errors.push(`${w.title || w.type}: ${iss.message}`);
+      }
+    }
+  }
+  return errors;
 }
 
 export function documentBytes(doc: DashboardDocument): number {

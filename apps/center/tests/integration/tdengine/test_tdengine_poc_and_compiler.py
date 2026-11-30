@@ -10,6 +10,7 @@ import tempfile
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import urlparse
 from uuid import uuid4
 
 import asyncpg
@@ -668,6 +669,36 @@ async def test_tdengine_x1_and_x10_batched_benchmark() -> None:
             await td.drop_database(db, confirm=True)
 
 
+def _discover_test_tdengine_container(docker_bin: str) -> str:
+    """Resolve the isolated test/CI TDengine container name without ever targeting production factorix-tdengine."""
+    explicit = os.environ.get("FACTORIX_TEST_TDENGINE_CONTAINER", "").strip()
+    if explicit and explicit != "factorix-tdengine":
+        return explicit
+
+    target_port = str(urlparse(_td_dsn()).port or 6041)
+    ps = subprocess.run(
+        [docker_bin, "ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Ports}}"],
+        capture_output=True,
+        text=True,
+    )
+    if ps.returncode != 0:
+        return ""
+    candidates: list[str] = []
+    for line in ps.stdout.splitlines():
+        parts = line.split("\t")
+        if len(parts) < 3:
+            continue
+        name, image, ports = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        if not name or name == "factorix-tdengine":
+            continue
+        if "tdengine" not in image.lower() and "tdengine" not in name.lower():
+            continue
+        if f":{target_port}->6041" in ports or "tdengine-test" in name.lower():
+            return name
+        candidates.append(name)
+    return candidates[0] if len(candidates) == 1 else ""
+
+
 @pytest.mark.asyncio
 async def test_tdengine_container_taosdump_backup_and_restore() -> None:
     """Verify full taosdump backup -> database drop -> restore inside the isolated TDengine container."""
@@ -675,12 +706,7 @@ async def test_tdengine_container_taosdump_backup_and_restore() -> None:
     if not docker_bin:
         pytest.skip("docker CLI unavailable")
 
-    ps = subprocess.run(
-        [docker_bin, "ps", "--filter", "name=factorix-storage-e2e-tdengine-test-1", "--format", "{{.Names}}"],
-        capture_output=True,
-        text=True,
-    )
-    container = ps.stdout.strip()
+    container = _discover_test_tdengine_container(docker_bin)
     if not container:
         pytest.skip("Isolated test TDengine container not running")
 

@@ -2,9 +2,19 @@
 .venv
 **/__pycache__
 **/*.pyc
+**/tests/
+**/*_test.py
+**/__pytest_cache__/
+.pytest_cache/
+.ruff_cache/
 node_modules
 apps/web/node_modules
 apps/web/dist
+docs/
+review.md
+run_e2e_acceptance.py
+playwright-report/
+test-results/
 .env
 .env.*
 !.env.example
@@ -12,3 +22,5 @@ edge-data
 **/*.sqlite
 **/*.sqlite3
 *.log
+*.tar
+*.dump

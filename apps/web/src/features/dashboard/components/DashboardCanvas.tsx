@@ -84,8 +84,8 @@ export const DashboardCanvas: React.FC<Props> = ({ document: doc, mode, edit, vi
   const innerRef = useRef<HTMLDivElement>(null);
   const [innerHeight, setInnerHeight] = useState(0);
 
-  const bp: Breakpoint = edit ? edit.breakpoint : breakpointForWidth(outerWidth);
-  const logicalWidth = edit ? STUDIO_WIDTHS[bp] : outerWidth;
+  const bp: Breakpoint = edit ? 'lg' : breakpointForWidth(outerWidth);
+  const logicalWidth = edit ? Math.max(STUDIO_WIDTHS.lg, outerWidth || STUDIO_WIDTHS.lg) : outerWidth;
   const scale = edit && edit.zoom === 'fit' && outerWidth > 0 ? Math.min(1, outerWidth / logicalWidth) : 1;
   const gap = theme.gap;
   const rowHeight = Math.max(24, Math.min(96, doc.settings.row_height || 40));

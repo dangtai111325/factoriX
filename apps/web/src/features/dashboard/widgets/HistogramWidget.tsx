@@ -12,7 +12,7 @@
 import React, { useMemo } from 'react';
 import type { WidgetRendererProps } from '../types';
 import { formatNumber, formatValue, isNumber } from '../format';
-import { historyNotes, isNumericSeries, quantile, uniqueNotes, unitOf } from './data';
+import { historyNotes, isNumericSeries, quantile, uniqueNotes } from './data';
 import { EChart, esc, tooltipBase, valueAxisStyle, type ChartOption } from './EChart';
 import { BodyMessage, decimalsOf, fontScale, FOOTNOTE_H, Footnote, hexAlpha, optBool, optColor, optInt, seriesColor } from './shared';
 
@@ -82,12 +82,12 @@ export function HistogramWidget({ options: o, data, theme, size, mode }: WidgetR
     if (k) notes.push(`${k} bin${k === 1 ? '' : 's'}${binCount > 0 ? '' : ' (auto)'}`);
     if (s.history?.downsampled) notes.push('distribution of bucket averages');
     notes.push(...historyNotes(s.history).filter((x) => !x.startsWith('downsampled')));
-    return { n, k, lo, hi, width, counts, mean, median, notes: uniqueNotes(notes), unit: unitOf(s) || '', color: seriesColor(s, 0, theme) };
+    return { n, k, lo, hi, width, counts, mean, median, notes: uniqueNotes(notes), color: seriesColor(s, 0, theme) };
   }, [s, binCount, theme]);
 
   const option = useMemo<ChartOption | null>(() => {
     if (!built || 'error' in built || !built.n) return null;
-    const { lo, hi, width, counts, mean, median, unit, n } = built;
+    const { lo, hi, width, counts, mean, median, n } = built;
     const color = optColor(o, 'accent_color') ?? built.color;
     // precision from the bin width (one digit finer), axis labels without trailing zeros
     const autoD = Math.max(0, Math.min(4, 1 - Math.floor(Math.log10(width || 1))));
@@ -98,7 +98,7 @@ export function HistogramWidget({ options: o, data, theme, size, mode }: WidgetR
     if (showMean && mean !== null) marks.push({ xAxis: mean, name: 'Mean', lineStyle: { color: theme.text, type: 'dashed', width: 1.3 }, label: { formatter: showMedian && close && median !== null ? `Mean ${fmt(mean)} · Median ${fmt(median)}` : `Mean ${fmt(mean)}`, color: theme.text } });
     if (showMedian && median !== null) marks.push({ xAxis: median, name: 'Median', lineStyle: { color: theme.warning, type: 'dotted', width: 1.6 }, label: { show: !(showMean && close), formatter: `Median ${fmt(median)}`, color: theme.warning } });
     return {
-      grid: { left: 6, right: unit ? Math.min(60, 14 + unit.length * 7) : 14, top: marks.length ? 26 : 14, bottom: 4, containLabel: true },
+      grid: { left: 6, right: 14, top: marks.length ? 26 : 14, bottom: 4, containLabel: true },
       tooltip: {
         trigger: 'item',
         ...tooltipBase(theme, fs),
@@ -108,10 +108,10 @@ export function HistogramWidget({ options: o, data, theme, size, mode }: WidgetR
           const a = lo + i * width;
           const b = a + width;
           const c = counts[i];
-          return `<div style="font-weight:600">${esc(fmt(a))} – ${esc(fmt(b))}${unit ? ` ${esc(unit)}` : ''}</div><div>${c.toLocaleString('en-US')} sample${c === 1 ? '' : 's'} <span style="color:${theme.text_muted}">(${formatNumber((c / n) * 100, 1)}%)</span></div>`;
+          return `<div style="font-weight:600">${esc(fmt(a))} – ${esc(fmt(b))}</div><div>${c.toLocaleString('en-US')} sample${c === 1 ? '' : 's'} <span style="color:${theme.text_muted}">(${formatNumber((c / n) * 100, 1)}%)</span></div>`;
         },
       },
-      xAxis: { type: 'value', min: lo, max: hi, name: unit, nameLocation: 'end', ...valueAxisStyle(theme, fs), splitLine: { show: false }, axisLine: { show: true, lineStyle: { color: theme.chart_axis } }, axisLabel: { color: theme.text_muted, fontSize: Math.round(10.5 * fs), hideOverlap: true, showMinLabel: false, showMaxLabel: false, formatter: axisFmt } },
+      xAxis: { type: 'value', min: lo, max: hi, name: '', nameLocation: 'end', ...valueAxisStyle(theme, fs), splitLine: { show: false }, axisLine: { show: true, lineStyle: { color: theme.chart_axis } }, axisLabel: { color: theme.text_muted, fontSize: Math.round(10.5 * fs), hideOverlap: true, showMinLabel: false, showMaxLabel: false, formatter: axisFmt } },
       yAxis: { type: 'value', minInterval: 1, ...valueAxisStyle(theme, fs) },
       series: [
         {

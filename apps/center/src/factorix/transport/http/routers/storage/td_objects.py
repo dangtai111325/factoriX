@@ -17,12 +17,14 @@ from factorix.modules import storage_bulk as SBULK
 from factorix.modules import storage_topology as ST
 from factorix.modules.storage_objects import (
     MAX_DESCRIPTION_LEN,
+    TENANT_DB_DESCRIPTION,
     StorageObjectError,
+    friendly_system_display_name,
     is_system_stable,
     is_system_subtable,
     validate_identifier,
 )
-from factorix.modules.common import execute, fetch_all, fetch_one, iso_ms, utcnow
+from factorix.modules.common import execute, execute_rowcount, fetch_all, fetch_one, iso_ms, utcnow
 from factorix.platform.errors import AppError
 from factorix_core.contracts.notify import Channel, ConfigChanged
 from factorix.platform.tdengine import is_missing_object_error, quote_str
@@ -108,8 +110,8 @@ async def _database_payload(sess: AsyncSession, tenant_id: UUID, d: Any) -> dict
         "object_id": f"db:{d.name}",
         "object_type": "database",
         "physical_name": d.name,
-        "display_name": reg.get("display_name") or d.name,
-        "description": reg.get("description") or "",
+        "display_name": reg.get("display_name") or friendly_system_display_name("database", d.name, is_tenant_db=tenant),
+        "description": reg.get("description") or (TENANT_DB_DESCRIPTION if tenant else ""),
         "precision": d.precision,
         "keep": d.keep,
         "retention_days": _retention_days(d.keep),
@@ -400,8 +402,8 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
                 "id": d.name,
                 "object_id": f"db:{d.name}",
                 "physical_name": d.name,
-                "display_name": reg.get("display_name") or d.name,
-                "description": reg.get("description") or "",
+                "display_name": reg.get("display_name") or friendly_system_display_name("database", d.name, is_tenant_db=d.is_tenant),
+                "description": reg.get("description") or (TENANT_DB_DESCRIPTION if d.is_tenant else ""),
                 "precision": d.precision,
                 "keep": d.keep,
                 "retention_days": retention_days,
@@ -469,17 +471,18 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         for db_name in target_dbs:
             for st in await topology_inspector.list_stables(db_name):
                 system = is_system_stable(st.name)
-                if search and search.lower() not in st.name.lower():
+                r = reg.get((st.database, st.name)) or {}
+                disp = r.get("display_name") or friendly_system_display_name("stable", st.name)
+                if search and search.lower() not in st.name.lower() and search.lower() not in str(disp).lower():
                     continue
                 if system and not include_system:
                     continue
-                r = reg.get((st.database, st.name)) or {}
                 items.append({
                     "id": f"{st.database}.{st.name}",
                     "database_id": st.database,
                     "database_name": st.database,
                     "physical_name": st.name,
-                    "display_name": r.get("display_name") or st.name,
+                    "display_name": disp,
                     "description": r.get("description") or "",
                     "columns": [_column_payload(c) for c in st.columns],
                     "tags": [{"name": t.name, "td_type": t.td_type, "length": t.length} for t in st.tags],
@@ -519,7 +522,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
             "database_id": st.database,
             "database_name": st.database,
             "physical_name": st.name,
-            "display_name": r.get("display_name") or st.name,
+            "display_name": r.get("display_name") or friendly_system_display_name("stable", st.name),
             "description": r.get("description") or "",
             "columns": [_column_payload(c) for c in st.columns],
             "tags": [{"name": t.name, "td_type": t.td_type, "length": t.length} for t in st.tags],
@@ -658,6 +661,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
             {"tenant_id": tenant_id, "db": target_db, "names": [s.name for s in subs]},
         ) if subs else []
         reg = {str(r["physical_name"]): r for r in reg_rows}
+        label_map = await topology_inspector._load_storage_labels(tenant_id, session)
         now_iso = iso_ms(utcnow())
         items = []
         for s in subs:
@@ -672,7 +676,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
                 "database_id": s.database,
                 "database_name": s.database,
                 "physical_name": s.name,
-                "display_name": r.get("display_name") or s.name,
+                "display_name": r.get("display_name") or label_map.get(s.name) or s.name,
                 "tag_values": [{"name": k, "value": None if v is None else str(v)} for k, v in s.tags.items()],
                 "binding_count": int(r.get("binding_count") or 0),
                 "status": st_value,
@@ -703,6 +707,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         if not sub:
             raise AppError(404, "NOT_FOUND", f"Subtable '{subtable_id}' not found")
         r = await _registry(session, tenant_id, "subtable", db_name, tname) or {}
+        label_map = await topology_inspector._load_storage_labels(tenant_id, session)
         bindings = await _bindings_of(session, tenant_id, db_name, tname)
         st_value = str(r.get("status") or "ACTIVE")
         summary = await _recording_summary(session, tenant_id, db_name, tname, r, bindings)
@@ -714,7 +719,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
             "database_id": sub.database,
             "database_name": sub.database,
             "physical_name": sub.name,
-            "display_name": r.get("display_name") or sub.name,
+            "display_name": r.get("display_name") or label_map.get(sub.name) or sub.name,
             "description": r.get("description") or "",
             "tag_values": [{"name": k, "value": None if v is None else str(v)} for k, v in sub.tags.items()],
             "bindings": bindings,
@@ -880,7 +885,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
                     "object_type": "stable",
                     "database_name": st.database,
                     "physical_name": st.name,
-                    "display_name": r.get("display_name") or st.name,
+                    "display_name": r.get("display_name") or friendly_system_display_name("stable", st.name),
                     "description": r.get("description") or "",
                     "columns": [_column_payload(c) for c in st.columns],
                     "tags": [{"name": t.name, "td_type": t.td_type, "length": t.length} for t in st.tags],
@@ -898,6 +903,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         sub = await topology_inspector.get_subtable(target_db, parsed_name)
         if sub:
             r = await _registry(session, tenant_id, "subtable", target_db, parsed_name) or {}
+            label_map = await topology_inspector._load_storage_labels(tenant_id, session)
             bindings = await _bindings_of(session, tenant_id, target_db, parsed_name)
             st_value = str(r.get("status") or "ACTIVE")
             summary = await _recording_summary(session, tenant_id, target_db, parsed_name, r, bindings)
@@ -909,7 +915,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
                 "parent_name": sub.stable_name,
                 "database_name": sub.database,
                 "physical_name": sub.name,
-                "display_name": r.get("display_name") or sub.name,
+                "display_name": r.get("display_name") or label_map.get(sub.name) or sub.name,
                 "description": r.get("description") or "",
                 "tag_values": [{"name": k, "value": None if v is None else str(v)} for k, v in sub.tags.items()],
                 "bindings": bindings,
@@ -1000,12 +1006,14 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
                                    "message": f"Description is limited to {MAX_DESCRIPTION_LEN} characters."}],
                 )
             new_rev = current_rev + 1
-            await execute(
+            expected_rev = int(client_rev) if client_rev is not None else None
+            updated = await execute_rowcount(
                 session,
                 """
                 UPDATE storage_objects
                 SET display_name = :disp, description = :desc, revision = :rev, updated_at = :now
                 WHERE id = :id AND tenant_id = :tenant_id
+                  AND (CAST(:expected_rev AS integer) IS NULL OR revision = CAST(:expected_rev AS integer))
                 """,
                 {
                     "disp": new_disp,
@@ -1014,8 +1022,22 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
                     "now": utcnow(),
                     "id": existing_obj["id"],
                     "tenant_id": tenant_id,
+                    "expected_rev": expected_rev,
                 },
             )
+            if updated != 1:
+                latest_obj = await fetch_one(
+                    session,
+                    "SELECT revision FROM storage_objects WHERE id = :id AND tenant_id = :tenant_id",
+                    {"id": existing_obj["id"], "tenant_id": tenant_id},
+                )
+                srv_rev = int(latest_obj["revision"]) if latest_obj else current_rev
+                raise AppError(
+                    409,
+                    "VERSION_CONFLICT",
+                    f"Object revision conflict: server has revision {srv_rev}, request specified {expected_rev}",
+                    extra={"server_revision": srv_rev, "client_revision": expected_rev},
+                )
             return {
                 "id": object_id,
                 "object_type": existing_obj["object_type"],
@@ -1214,7 +1236,9 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
             await execute(
                 session,
                 "UPDATE storage_bindings SET status = 'RETIRED', updated_at = :now WHERE tenant_id = :tenant_id "
-                "AND physical_db = :db AND physical_subtable = :name",
+                "AND physical_db = :db AND (physical_subtable = :name OR physical_subtable IN ("
+                "SELECT physical_name FROM storage_objects "
+                "WHERE tenant_id = :tenant_id AND physical_db = :db AND parent_name = :name))",
                 params,
             )
             await execute(

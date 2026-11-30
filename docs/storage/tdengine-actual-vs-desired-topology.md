@@ -1,152 +1,63 @@
-# TDengine Actual vs Desired Topology
+# TDengine Actual vs Desired Topology Reconciliation
 
-> **Name corrections (2026-11-25):** the tables `storage_object_specs`, `storage_object_revisions` and `storage_topology_snapshots` named below do not exist. The desired state is read from `storage_objects` (with `storage_physical_registry` and `storage_bindings`); see `apps/center/src/factorix/modules/storage_topology.py` and migration `0009_storage_drafts_lifecycle`.
-
-**Branch:** TDengine-RabbitMQ-Stoorage-Historian  
-**Source baseline:** 400dba192eb13be30806dbacb1568ffff23ae26b  
-**Last updated:** 2026-11-12
+> **Status:** Authoritative for Release 1.0 (`Dashboard` branch, schema migrations `0009`–`0015`). Replaces obsolete drafts that referenced non-existent `storage_object_specs`, `storage_object_revisions`, or `storage_topology_snapshots` tables.
 
 ---
 
-## Purpose
+## 1. Authoritative Control-Plane Tables (PostgreSQL)
 
-This document defines the reconciliation model between:
-- **Desired state**: what FactoriX's PostgreSQL registry (`storage_object_specs`, `storage_object_revisions`) declares as the intended physical schema
-- **Actual state**: what TDengine's `INFORMATION_SCHEMA` and `SHOW` commands return as the runtime reality
+Physical storage metadata and recording configuration live in the following PostgreSQL tables (`apps/center/migrations/versions/0009_storage_drafts_lifecycle.py` & `0010_storage_model_recording.py`):
 
-The Storage Management topology view must always display **actual metadata**, not desired state alone. Drift between desired and actual is flagged explicitly.
-
----
-
-## Topology API Contract
-
-```
-GET /api/v1/storage/td/topology?database=&depth=&cursor=
-```
-
-Response fields per object node:
-
-| Field | Source | Meaning |
-|-------|--------|---------|
-| `name` | TDengine INFORMATION_SCHEMA | Physical name as TDengine sees it |
-| `actual_state` | TDengine SHOW/DESCRIBE | Runtime columns, tags, row count estimate |
-| `desired_state` | PostgreSQL registry | Last published spec hash |
-| `drift_type` | Computed | `NONE`, `OUT_OF_SYNC`, `UNMANAGED`, `MISSING` |
-| `last_verified_at` | Storage topology snapshot | When reconcile last ran |
-| `fingerprint_hash` | Computed from DESCRIBE | Schema fingerprint for change detection |
-
-### Drift Types
-
-| Type | Meaning | UI Display |
-|------|---------|------------|
-| `NONE` | Actual matches desired | Green badge |
-| `OUT_OF_SYNC` | Physical schema differs from registry | Yellow warning; Reconcile CTA |
-| `UNMANAGED` | Object exists in TDengine but not in FactoriX registry | Blue info; Claim or Ignore |
-| `MISSING` | Registry entry has no corresponding physical object | Red error; Re-create or Remove |
+| Table | Role |
+|---|---|
+| `storage_objects` | Managed catalog of TDengine objects (`object_type`: `database`, `stable`, `subtable`), storing `physical_db`, `physical_name`, `parent_id`, `parent_name`, `display_name`, `description`, `status` (`ACTIVE \| PAUSED \| RETIRED \| PURGED \| ERROR`), `schema_json`, `tags_json`, `recording_json`, `binding_revision`, and optimistic-locking `revision`. |
+| `storage_object_drafts` | Uncommitted wizard drafts for creating/editing databases, supertables, and subtables before execution. |
+| `storage_bindings` | Links canonical sources (`source_kind`: `signal \| model_field`) to target subtable columns with `row_assembly_policy` (`INDEPENDENT_EVENTS`, `LATEST_AS_OF_TRIGGER`, `TIME_BUCKET`, `EXACT_TIMESTAMP`, `ATOMIC_EVENT`), `source_data_type`, and `status` (`ACTIVE \| PAUSED \| RETIRED`). |
+| `storage_operations` | Audit & state journal for physical DDL operations, bulk jobs, and Telemetry Reset lifecycle transitions (`RUNNING`, `COMPLETED`, `FAILED_FENCED`, etc.). |
+| `storage_record_outbox` | Durable delivery/retry outbox for model-field writes into managed subtables (`CONFIRMED`, `PENDING`, `FAILED`). |
+| `storage_field_state` | Last recorded per-binding state for `ON_CHANGE` / `INDEPENDENT_EVENTS` suppression (cleared on Telemetry Reset). |
+| `storage_physical_registry` | Legacy compatibility fallback mapping logical items to physical TDengine tables (`tier = 'MANAGED'`). |
 
 ---
 
-## Discovery Rules
+## 2. Physical TDengine Layout & Friendly Naming Layer (`1.2.1`)
 
-### What counts as "actual"
+Every tenant owns one physical database `fx_t_<tenant_hex>` (default `KEEP 30d`, `PRECISION us`) containing:
+- **6 System Supertables (`SYSTEM_STABLES`):** `op_float64`, `op_int64`, `op_bool`, `op_string`, `op_json`, `model_snapshots` plus their system child tables (`op_*`, `ms_*`).
+- **User-Managed Supertables & Subtables:** e.g. 7 MES supertables (`st_energy_value`, `st_machine_condition_value`, `st_machine_other_value`, `st_machine_process_change`, `st_machine_state_change`, `st_production_order_change`, `st_production_order_progress`) and 324 managed subtables.
 
-Actual topology is obtained by:
-1. `SHOW DATABASES` → list all databases visible to service account
-2. For each database: `SHOW STABLES IN <db>` → list supertables with column/tag counts
-3. For selected objects: `DESCRIBE <db>.<stable>` → columns, tags, types
-4. For subtable inspection: `SHOW TABLES IN <db>` filtered by stable membership
-5. Row counts: `SELECT COUNT(*) FROM <db>.<subtable>` — only on demand, not bulk
-
-**Never** infer actual topology from client-side fields, frontend heuristics, or cached plan hashes.
-
-### What counts as "desired"
-
-Desired topology is the highest `published_revision` row in `storage_object_specs` with `state = ACTIVE`. A draft or failed revision is **never** the desired state.
-
-### What is "UNMANAGED"
-
-Any TDengine database, STable, or table whose physical name does not appear in `storage_object_specs` with matching `physical_db`/`physical_name`/`tenant_id`. These objects may have been created:
-- Directly via TDengine CLI or external tooling
-- By a previous version of FactoriX using a different naming convention
-- By operational history auto-provisioning when `FACTORIX_RECORD_OPERATIONAL=true`
-
-UNMANAGED objects are displayed in the topology graph with a distinct border style. The user may `Claim` them (associate with a registry entry) or `Ignore` them. FactoriX will not automatically DROP unmanaged objects.
+### Physical Integrity vs Human-Readable `display_name`
+- Physical identifiers (`fx_t_<hex>`, `op_*`, `ms_*`, `st_*`) are immutable across SQL/DDL, Historian tokens (`subtable:<db>.<table>`), Ingestion workers, and multi-tenant isolation.
+- UI surfaces (Topology Knowledge Graph, 3-level Objects Tree, Object Drawer, Object Detail Page) display `display_name` as the primary label and `physical_name` as a monospace secondary badge.
+- System objects without rows in `storage_objects` resolve friendly `snake_case` display names via `SYSTEM_DISPLAY_NAMES` in `apps/center/src/factorix/modules/storage_objects.py`:
+  - `fx_t_<hex>` -> `factorix_telemetry_main`
+  - `op_float64` -> `signal_numeric_float`
+  - `op_int64` -> `signal_numeric_int`
+  - `op_bool` -> `signal_boolean`
+  - `op_string` -> `signal_text`
+  - `op_json` -> `signal_json_payload`
+  - `model_snapshots` -> `data_model_snapshots`
+  - System child subtables (`op_*`, `ms_*`) resolve dynamically from `signal_definitions` and `output_groups` labels.
 
 ---
 
-## Reconciliation Process
+## 3. Live Reconciliation & Drift Classification
 
-Triggered by: user action (Refresh / Reconcile button), scheduled background job, or post-operation verification.
+Reconciliation is computed live on read by `StorageTopologyService` (`apps/center/src/factorix/modules/storage_topology.py`) and `td_objects.py` (`apps/center/src/factorix/transport/http/routers/storage/td_objects.py`) by joining TDengine `information_schema` (`ins_databases`, `ins_stables`, `ins_tables`, `DESCRIBE`) against PostgreSQL `storage_objects` and `storage_bindings`:
 
-```
-1. Fetch actual topology from TDengine (paginated, timeout-bounded)
-2. Load desired specs from PostgreSQL registry
-3. Compute fingerprint for each actual object
-4. Compare actual fingerprints to desired spec hashes
-5. Categorize each object: NONE / OUT_OF_SYNC / UNMANAGED / MISSING
-6. Write snapshot to storage_topology_snapshots with timestamp
-7. Update object state in storage_object_specs if drift detected
-8. Surface to UI; do NOT auto-remediate drift without user action
-```
-
-### Reconciliation Boundaries
-
-- Reconciliation READS from TDengine; it does NOT apply DDL
-- Auto-reconcile (self-heal) is NOT enabled by default; operator must trigger Reconcile action
-- During active publish operation, reconciliation is deferred to avoid race conditions
+| Drift Status | Source | Meaning |
+|---|---|---|
+| `OK` | `_drift()` | Physical TDengine schema (columns + tags) matches the desired `storage_objects.schema_json` / `tags_json`. |
+| `SCHEMA_MISMATCH` | `_drift()` | Physical TDengine columns or tags diverge from `storage_objects` desired metadata. |
+| `UNMANAGED` | `_drift()` | Physical object exists in TDengine without a matching row in `storage_objects` (non-system). |
+| `SYSTEM` | `_drift()` | Platform-managed tenant database, `SYSTEM_STABLES`, or `op_*`/`ms_*` child subtable (protected from alter/retire/drop via HTTP `403 SYSTEM_OBJECT`). |
+| `MISSING_PHYSICAL` | `DriftStatus` | Desired row exists in PostgreSQL `storage_objects`, but the physical TDengine table is absent. |
+| `UNKNOWN` | `DriftStatus` | TDengine probe unavailable or transient metadata read error. |
 
 ---
 
-## Mermaid: Topology Comparison Flow
+## 4. Concurrency, Deletion & Recording Guarantees
 
-```mermaid
-flowchart TD
-    TDQ["TDengine INFORMATION_SCHEMA"] --> ACT["Actual State Map"]
-    PGR["PostgreSQL storage_object_specs"] --> DES["Desired State Map"]
-    ACT --> CMP{"Fingerprint compare"}
-    DES --> CMP
-    CMP -->|"Match"| NONE["NONE — healthy"]
-    CMP -->|"Actual differs"| OOS["OUT_OF_SYNC"]
-    CMP -->|"Actual only"| UNM["UNMANAGED"]
-    CMP -->|"Desired only"| MIS["MISSING"]
-    NONE --> SNAP["topology_snapshots"]
-    OOS --> SNAP
-    UNM --> SNAP
-    MIS --> SNAP
-    SNAP --> UI["Storage Management UI"]
-```
-
----
-
-## Edge Cases
-
-### TDengine Unavailable
-
-When TDengine is unreachable:
-- API returns `503` with `source: tdengine_unavailable`
-- UI displays `Storage server unavailable` state; existing snapshot with `last_verified_at` shown
-- NO synthetic/cached topology presented as current
-- Operations that require TDengine connectivity are disabled with explicit reason
-
-### PostgreSQL Unavailable
-
-- Topology API returns `503`; no fabricated desired state
-- Acquisition continues with last loaded binding config until PG recovers
-
-### Large Object Counts
-
-For >1000 subtables: pagination via `cursor` parameter; UI renders virtual list, not 1000 DOM nodes.  
-For >100k subtables: graph shows aggregated counts at STable level; drill-down on demand.
-
----
-
-## Related Configuration
-
-| Setting | Location | Default | Impact |
-|---------|----------|---------|--------|
-| `FACTORIX_RECORD_OPERATIONAL` | docker-compose.yml env | `true` (set in Compose); code default `true` when unset, forced `true` when `FACTORIX_ENVIRONMENT=test` | Controls auto-creation of operational history STables |
-| Reconcile interval | storage_topology.py | On-demand only | Scheduled reconcile not enabled by default |
-| Snapshot retention | storage_topology_snapshots | Last 10 per object | Configurable |
-
-> [!WARNING]
-> `docker-compose.yml` sets `FACTORIX_RECORD_OPERATIONAL=true`; only `false`, `0` or `no` turn operational history off (`modules/recording_policy.py`). The effective value must be verified at runtime: `docker exec factorix-appliance env | grep FACTORIX_RECORD_OPERATIONAL`. Changing this setting on a running system without capacity planning may cause unexpected TDengine write amplification.
+1. **Optimistic Locking (`STO-18`):** `PATCH /api/v1/storage/td/objects/{object_id}` performs an atomic SQL `UPDATE storage_objects ... WHERE id = :id AND tenant_id = :tenant_id AND (:expected_rev IS NULL OR revision = :expected_rev)`, returning HTTP `409 VERSION_CONFLICT` when concurrent edits race.
+2. **Forced Supertable Deletion:** Deleting a managed supertable with `force=true` retires both direct bindings and all child subtable rows in `storage_bindings` (`status = 'RETIRED'`), preventing orphan `ACTIVE` bindings.
+3. **Engine Capabilities (`STR-CAP-01`):** `GET /api/v1/storage/engines` reports `tdengine.features.composite_key: true`, matching `TDengineCapabilities.COMPOSITE_KEY`.

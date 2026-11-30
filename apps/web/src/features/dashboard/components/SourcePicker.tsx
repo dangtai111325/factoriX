@@ -144,7 +144,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
     const dot = qualityDot(it.quality, it.freshness);
     const used = usedTokens?.has(it.token);
     const name = it.kind === 'model_field' ? it.field_path || it.key : it.key || it.label;
-    const sub = [String(it.value_type || '').toLowerCase(), it.unit].filter(Boolean).join(' · ');
+    const sub = String(it.value_type || '').toLowerCase();
     return (
       <button
         key={it.token}
@@ -415,7 +415,7 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; a
       </div>
       <div className="flex items-center gap-2 text-[12px]">
         <span className={`w-2 h-2 rounded-full shrink-0 ${dot.cls}`} aria-hidden="true" />
-        <span className="font-mono tabular-nums font-semibold text-[#111B37] truncate">{has ? formatValue(value, { unit: item.unit }) : 'No value yet'}</span>
+        <span className="font-mono tabular-nums font-semibold text-[#111B37] truncate">{has ? formatValue(value, { unit: null, showUnit: false }) : 'No value yet'}</span>
         <span className="text-[10px] text-[#94A3B8] ml-auto whitespace-nowrap">
           {dot.title}
           {at ? ` · ${formatAge(at, now)}` : ''}

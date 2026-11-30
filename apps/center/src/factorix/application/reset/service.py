@@ -222,14 +222,23 @@ class TelemetryResetService:
         run = await stages.stage_r0_preflight(
             session, tid, aid, confirm_phrase=confirm_phrase, password=password, eff_td=eff_td
         )
-        await stages.stage_r1_quiescing(session, run)
-
         try:
+            await stages.stage_r1_quiescing(session, run)
+            # Commit R1 immediately so the epoch-fence NOTIFY emitted in stage_r1_quiescing and
+            # the new active_epoch are visible to Acquisition & Ingestion BEFORE R2/R3 touch broker/TDengine.
+            if hasattr(session, "commit"):
+                await session.commit()
+
             await stages.stage_r2_purge_broker(run, eff_broker)
             await stages.stage_r3_clear_tdengine(session, run, eff_td)
             await stages.stage_r4_clear_pg_runtime_caches(session, run)
             await stages.verify_preservation(session, run)
-            return await stages.stage_r5_resume_and_audit(session, run, eff_live)
+            result = await stages.stage_r5_resume_and_audit(session, run, eff_live)
+            if hasattr(session, "commit"):
+                await session.commit()
+            return result
         except Exception as exc:
             await stages.record_failed_fenced(session, run, exc)
             raise
+        finally:
+            await stages.release_reset_session_lock(session, tid)

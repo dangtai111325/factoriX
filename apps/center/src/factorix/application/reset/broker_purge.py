@@ -22,8 +22,23 @@ def _extract_purged_count(res: Any) -> int:
     return 0
 
 
+def _uses_shared_multi_tenant_queues(broker: Any) -> bool:
+    """Return True when the broker binding patterns are wildcarded across tenants (e.g. ``telemetry.v1.*``).
+
+    Purging a shared queue during a per-tenant reset would drop in-flight messages belonging to
+    other tenants; in shared-queue mode, the per-tenant ``active_epoch`` fence isolates stale data safely.
+    """
+    for attr in ("binding_pattern", "live_binding_pattern"):
+        pattern = str(getattr(broker, attr, "") or "")
+        if "*" in pattern or "#" in pattern:
+            return True
+    return False
+
+
 async def _purge_broker_softly(broker: Any) -> dict[str, Any]:
-    """Purge queued telemetry messages if broker is reachable; non-fatal if offline."""
+    """Purge queued telemetry messages only for dedicated single-scope queues; skip physical purge on shared
+    multi-tenant queues where the per-tenant ``active_epoch`` fence drops stale messages without impacting
+    other tenants (RST-05)."""
     if broker is None:
         return {"attempted": False, "purged": False, "messages_purged": 0, "status": "SKIPPED_NO_BROKER"}
     try:
@@ -52,13 +67,23 @@ async def _purge_broker_softly(broker: Any) -> dict[str, Any]:
                 "status": "PURGED",
             }
         if isinstance(getattr(broker, "amqp_url", None), str) and broker.amqp_url:
+            if _uses_shared_multi_tenant_queues(broker):
+                logger.info(
+                    "Skipping physical broker queue purge for shared multi-tenant queues; tenant active_epoch fence is active."
+                )
+                return {
+                    "attempted": True,
+                    "purged": False,
+                    "messages_purged": 0,
+                    "status": "SKIPPED_SHARED_QUEUE_EPOCH_FENCED",
+                }
             import aio_pika
 
             conn = await aio_pika.connect(broker.amqp_url, timeout=3.0)
             purged_total = 0
             try:
                 channel = await conn.channel()
-                for q_attr in ("queue_name", "dlq_name"):
+                for q_attr in ("queue_name", "live_queue_name", "dlq_name"):
                     q_name = getattr(broker, q_attr, None)
                     if isinstance(q_name, str) and q_name:
                         try:

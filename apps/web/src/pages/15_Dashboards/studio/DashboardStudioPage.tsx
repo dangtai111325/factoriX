@@ -30,12 +30,9 @@ import {
   PanelRightOpen,
   Pencil,
   Redo2,
-  RotateCcw,
   Save,
   Send,
   Settings2,
-  Smartphone,
-  Tablet,
   Undo2,
   Variable,
   Database,
@@ -67,16 +64,13 @@ import { DashboardCanvas, type CanvasEditProps } from '../../../features/dashboa
 import { DashboardStatusChip, LiveIndicator, RefreshSelect, TimeRangePicker, VariableBar } from '../../../features/dashboard/components/controls';
 import { WidgetDataDialog, WidgetFullscreenDialog } from '../../../features/dashboard/components/WidgetDialogs';
 import {
-  BREAKPOINTS,
-  BREAKPOINT_LABEL,
   applyGridLayout,
   createWidget,
   documentBytes,
+  documentOptionErrors,
   duplicateWidgetIn,
-  isBreakpointCustomized,
   newBinding,
   normalizeDocument,
-  resetBreakpoint,
   sourceFromToken,
 } from '../../../features/dashboard/document';
 import { useThemePresets, useWidgetRegistry } from '../../../features/dashboard/registry';
@@ -273,7 +267,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [leftTab, setLeftTab] = useState<LeftTab>('widgets');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('general');
-  const [bp, setBp] = useState<Breakpoint>('lg');
+  const bp: Breakpoint = 'lg';
   const [zoom, setZoom] = useState<'fit' | '100'>('fit');
   const [showGrid, setShowGrid] = useState(true);
   const [preview, setPreview] = useState(false);
@@ -406,6 +400,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   const [conflict, setConflict] = useState(false);
   const [validation, setValidation] = useState<{ open: boolean; loading: boolean; error: string | null; issues: ValidationIssue[] }>({ open: false, loading: false, error: null, issues: [] });
   const nameError = !present.name.trim() ? 'The dashboard needs a name.' : null;
+  const optionErrors = useMemo(() => documentOptionErrors(doc), [doc]);
   const bytes = useMemo(() => documentBytes(doc), [doc]);
   const tooBig = bytes > (limits.max_document_bytes || 1_500_000);
 
@@ -414,6 +409,10 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
       if (savingRef.current) return null;
       if (nameError) {
         show({ message: nameError, tone: 'error' });
+        return null;
+      }
+      if (optionErrors.length > 0) {
+        show({ message: optionErrors[0], tone: 'error' });
         return null;
       }
       if (tooBig) {
@@ -447,7 +446,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         setSaving(false);
       }
     },
-    [history, dashboardId, meta.version, nameError, tooBig, limits.max_document_bytes, show],
+    [history, dashboardId, meta.version, nameError, optionErrors, tooBig, limits.max_document_bytes, show],
   );
 
   const runValidate = useCallback(async (): Promise<ValidationIssue[] | null> => {
@@ -466,6 +465,10 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
 
   const [publishOpen, setPublishOpen] = useState(false);
   const openPublish = () => {
+    if (optionErrors.length > 0) {
+      show({ message: optionErrors[0], tone: 'error' });
+      return;
+    }
     setPublishOpen(true);
     void runValidate();
   };
@@ -652,29 +655,9 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
               <Redo2 className="w-4 h-4" />
             </ToolIcon>
             <span className="w-px h-6 bg-[#E3EAF3] mx-1" aria-hidden="true" />
-            <div role="radiogroup" aria-label="Breakpoint" className="inline-flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
-              {BREAKPOINTS.map((b) => {
-                const Icon = b === 'lg' ? Monitor : b === 'md' ? Tablet : Smartphone;
-                const on = b === bp;
-                const custom = b !== 'lg' && isBreakpointCustomized(doc, b);
-                return (
-                  <button
-                    key={b}
-                    type="button"
-                    role="radio"
-                    aria-checked={on}
-                    disabled={preview}
-                    onClick={() => setBp(b)}
-                    title={`${BREAKPOINT_LABEL[b]}${b === 'lg' ? '' : custom ? ' (own layout)' : ' (derived from Desktop)'}`}
-                    className={`relative inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-semibold disabled:opacity-40 ${on ? 'bg-white text-[#111B37] shadow-xs' : 'text-[#657794] hover:text-[#111B37]'}`}
-                  >
-                    <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span className="hidden 2xl:inline">{BREAKPOINT_LABEL[b]}</span>
-                    {custom && <span className="absolute top-0.5 right-0.5 w-1.5 h-1.5 rounded-full bg-[#2A82E7]" aria-hidden="true" />}
-                  </button>
-                );
-              })}
-            </div>
+            <span className="hidden lg:inline-flex items-center px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-100 text-[#475569] border border-slate-200">
+              12-column grid
+            </span>
             <ToolIcon label={zoom === 'fit' ? 'Zoom: fit (click for 100%)' : 'Zoom: 100% (click to fit)'} onClick={() => setZoom(zoom === 'fit' ? '100' : 'fit')} pressed={zoom === '100'} disabled={preview}>
               <ZoomIn className="w-4 h-4" />
             </ToolIcon>
@@ -698,10 +681,25 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
             >
               <span className="hidden xl:inline">Validate</span>
             </Button>
-            <Button size="sm" variant="outline" icon={<Save className="w-3.5 h-3.5" />} onClick={() => void saveNow()} loading={saving} disabled={!dirty || !!nameError} title="Save the draft (Ctrl+S)">
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<Save className="w-3.5 h-3.5" />}
+              onClick={() => void saveNow()}
+              loading={saving}
+              disabled={!dirty || !!nameError || optionErrors.length > 0}
+              title={optionErrors[0] || 'Save the draft (Ctrl+S)'}
+            >
               Save
             </Button>
-            <Button size="sm" variant="primary" icon={<Send className="w-3.5 h-3.5" />} onClick={openPublish} disabled={!!nameError} title="Publish a new revision">
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Send className="w-3.5 h-3.5" />}
+              onClick={openPublish}
+              disabled={!!nameError || optionErrors.length > 0}
+              title={optionErrors[0] || 'Publish a new revision'}
+            >
               Publish
             </Button>
             <MenuButton
@@ -801,11 +799,9 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
             <CanvasHeader
               preview={preview}
               doc={doc}
-              bp={bp}
               hidden={hiddenHere}
               defs={defs}
-              onShow={(id) => updateWidget(id, (w) => ({ ...w, hidden: { ...w.hidden, [bp]: false } }))}
-              onReset={(b) => updateDoc((d) => resetBreakpoint(d, b))}
+              onShow={(id) => updateWidget(id, (w) => ({ ...w, hidden: { lg: false, md: false, sm: false } }))}
               runVars={runVars}
               setRunVar={(id, value) => setRunVars((p) => ({ ...p, [id]: value }))}
               range={effectiveRange}
@@ -846,10 +842,10 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                     <div className="text-center max-w-sm rounded-xl border-2 border-dashed px-6 py-8" style={{ borderColor: 'var(--dash-border)', color: 'var(--dash-text-muted)' }}>
                       <LayoutGrid className="w-7 h-7 mx-auto mb-2" aria-hidden="true" />
                       <p className="text-[14px] font-semibold" style={{ color: 'var(--dash-text)' }}>
-                        {doc.widgets.length ? `Every widget is hidden on ${BREAKPOINT_LABEL[bp]}` : 'Start with a widget'}
+                        {doc.widgets.length ? 'Every widget is hidden' : 'Start with a widget'}
                       </p>
                       <p className="text-[12px] mt-1">
-                        {doc.widgets.length ? 'Show one from the bar above, or switch the breakpoint.' : 'Drag a widget from the Widgets panel here, or click one to add it. Then choose its data in the Data panel.'}
+                        {doc.widgets.length ? 'Show one from the toolbar above or in the Inspector.' : 'Drag a widget from the Widgets panel here, or click one to add it. Then choose its data in the Data panel.'}
                       </p>
                     </div>
                   }
@@ -1039,11 +1035,9 @@ const ToolIcon: React.FC<{ label: string; onClick: () => void; disabled?: boolea
 const CanvasHeader: React.FC<{
   preview: boolean;
   doc: DashboardDocument;
-  bp: Breakpoint;
   hidden: DashboardWidget[];
   defs: Map<string, WidgetTypeDef>;
   onShow: (id: string) => void;
-  onReset: (bp: 'md' | 'sm') => void;
   runVars: Record<string, string | null>;
   setRunVar: (id: string, v: string | null) => void;
   range: TimeRange;
@@ -1054,40 +1048,45 @@ const CanvasHeader: React.FC<{
   atCap: boolean;
   maxWidgets: number;
   tooBig: boolean;
-}> = ({ preview, doc, bp, hidden, defs, onShow, onReset, runVars, setRunVar, range, setRange, refresh, setRefresh, resources, atCap, maxWidgets, tooBig }) => {
+}> = ({ preview, doc, hidden, defs, onShow, runVars, setRunVar, range, setRange, refresh, setRefresh, resources, atCap, maxWidgets, tooBig }) => {
   const status = useRuntimeStatus();
   const now = useNow(5000);
-  const custom = bp !== 'lg' && isBreakpointCustomized(doc, bp);
+  const hasDataBindings = doc.widgets.some((w) => w.bindings.length > 0);
+  const denseTimeseries = doc.widgets.filter((w) => w.type === 'timeseries').length > 12;
   return (
     <div className="shrink-0 px-3 pt-2.5 space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         {doc.variables.length > 0 && <VariableBar variables={doc.variables} values={runVars} onChange={setRunVar} resources={resources} />}
         <div className="ml-auto flex flex-wrap items-center gap-2">
-          <TimeRangePicker value={range} onChange={setRange} ariaLabel="Preview time range" />
-          <RefreshSelect value={refresh} onChange={setRefresh} onRefreshNow={status.refresh} busy={status.pending > 0} />
-          <LiveIndicator stream={status.stream} lastUpdateAt={status.lastUpdateAt} now={now} />
+          {hasDataBindings ? (
+            <>
+              <TimeRangePicker value={range} onChange={setRange} ariaLabel="Preview time range" />
+              <RefreshSelect value={refresh} onChange={setRefresh} onRefreshNow={status.refresh} busy={status.pending > 0} />
+              <LiveIndicator stream={status.stream} lastUpdateAt={status.lastUpdateAt} now={now} />
+            </>
+          ) : (
+            <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-[#475569] border border-[#D4DFEC]">
+              Static content
+            </span>
+          )}
         </div>
       </div>
       {!preview && (
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#657794]">
           <span className="font-semibold text-[#334568]">
-            {BREAKPOINT_LABEL[bp]} · {bp === 'lg' ? '12' : bp === 'md' ? '6' : '1'} column{bp === 'sm' ? '' : 's'}
+            Desktop canvas · 12 columns
           </span>
-          {bp !== 'lg' && (
-            <span>
-              {custom ? 'Own layout.' : 'Derived from Desktop until you move or resize a widget here.'}
-              {custom && (
-                <button type="button" onClick={() => onReset(bp)} className="ml-1 inline-flex items-center gap-0.5 font-semibold text-[#2A82E7] hover:underline">
-                  <RotateCcw className="w-3 h-3" aria-hidden="true" /> Reset to Desktop order
-                </button>
-              )}
-            </span>
+          {doc.widgets.length > 20 && (
+            <span className="text-[#475569]">Chart animations paused (&gt;20 widgets)</span>
+          )}
+          {denseTimeseries && (
+            <span className="text-amber-700 font-medium">&gt;12 Time Series charts may increase browser load</span>
           )}
           {hidden.length > 0 && (
             <span className="inline-flex flex-wrap items-center gap-1">
-              <EyeOff className="w-3 h-3" aria-hidden="true" /> Hidden here:
+              <EyeOff className="w-3 h-3" aria-hidden="true" /> Hidden:
               {hidden.map((w) => (
-                <button key={w.id} type="button" onClick={() => onShow(w.id)} className="px-1.5 py-0.5 rounded border border-[#D4DFEC] bg-white font-semibold text-[#334568] hover:bg-[#F1F5FA]" title="Show on this breakpoint">
+                <button key={w.id} type="button" onClick={() => onShow(w.id)} className="px-1.5 py-0.5 rounded border border-[#D4DFEC] bg-white font-semibold text-[#334568] hover:bg-[#F1F5FA]" title="Show widget on dashboard">
                   {w.title || defs.get(w.type)?.label || w.type}
                 </button>
               ))}

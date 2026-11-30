@@ -84,6 +84,9 @@ export function EChart({ option, width, height, theme, replaceMerge, onEvents, o
     };
   }, []);
 
+  const runtime = useOptionalRuntime();
+  const denseDashboard = (runtime?.widgetCount ?? 0) > 20;
+
   // option updates
   useEffect(() => {
     const c = chart.current;
@@ -95,11 +98,11 @@ export function EChart({ option, width, height, theme, replaceMerge, onEvents, o
       animationDuration: 350,
       animationDurationUpdate: 220,
       ...option,
-      animation: reduced ? false : option.animation ?? true,
+      animation: reduced || denseDashboard ? false : option.animation ?? true,
     };
     if (replaceMerge?.length) c.setOption(full, { replaceMerge, lazyUpdate: true });
     else c.setOption(full, { notMerge: true, lazyUpdate: true });
-  }, [option, theme, replaceMerge]);
+  }, [option, theme, replaceMerge, denseDashboard]);
 
   // event wiring (handlers read through a ref so changing closures do not rebind)
   const eventKeys = Object.keys(onEvents || {}).sort().join('|');
@@ -118,6 +121,8 @@ export function EChart({ option, width, height, theme, replaceMerge, onEvents, o
 
   return <div ref={el} role="img" aria-label={ariaLabel} style={{ width, height, overflow: 'hidden' }} />;
 }
+
+import { useOptionalRuntime } from '../runtime/RuntimeProvider';
 
 // ------------------------------------------------------------------------------------------ style helpers
 

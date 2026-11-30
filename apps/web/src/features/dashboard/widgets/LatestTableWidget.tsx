@@ -13,7 +13,6 @@
 import React, { useMemo } from 'react';
 import type { SeriesData, WidgetRendererProps } from '../types';
 import { formatAge, formatTime, formatValue, isNumber, mapValue, thresholdColor } from '../format';
-import { unitOf } from './data';
 import { BodyMessage, decimalsOf, isDegraded, latestState, optBool, optEnum, optMappings, optThresholds, QualityBadge, useNow } from './shared';
 import { fitColumns, TableShell, tableScale, tdStyle, thStyle, type Col } from './tableKit';
 
@@ -26,7 +25,6 @@ function freshnessLabel(f: string | null | undefined): string {
 export function LatestTableWidget({ options: o, data, theme, size, mode }: WidgetRendererProps) {
   const now = useNow();
   const showResource = optBool(o, 'show_resource', true);
-  const showUnit = optBool(o, 'show_unit', true);
   const showQuality = optBool(o, 'show_quality', true);
   const showFreshness = optBool(o, 'show_freshness', true);
   const showTime = optBool(o, 'show_time', true);
@@ -62,14 +60,11 @@ export function LatestTableWidget({ options: o, data, theme, size, mode }: Widge
   const all: Col[] = [];
   if (showResource) all.push({ key: 'resource', label: 'Resource', priority: 4, minWidth: 110 });
   all.push({ key: 'label', label: 'Name', priority: 0, minWidth: 110 });
-  all.push({ key: 'value', label: 'Value', align: 'right', priority: 0, minWidth: 84 });
-  if (showUnit) all.push({ key: 'unit', label: 'Unit', priority: 2, minWidth: 52 });
+  all.push({ key: 'value', label: 'Value', align: 'right', priority: 0, minWidth: 96, width: '36%' });
   if (showQuality) all.push({ key: 'quality', label: 'Quality', priority: 1, minWidth: 96 });
   if (showFreshness) all.push({ key: 'freshness', label: 'Freshness', priority: 3, minWidth: 130 });
   if (showTime) all.push({ key: 'time', label: 'Time', priority: 5, minWidth: 160 });
   const cols = fitColumns(all, size.width / fs);
-  const has = (k: string) => cols.some((c) => c.key === k);
-  const unitInValue = showUnit && !has('unit');
 
   const cell = (s: SeriesData, key: string): React.ReactNode => {
     const l = s.latest;
@@ -84,7 +79,6 @@ export function LatestTableWidget({ options: o, data, theme, size, mode }: Widge
         if (s.error) return <span style={{ color: theme.bad }} title={s.error.message}>{s.error.code || 'Error'}</span>;
         const v = l?.value;
         const m = mapValue(v, mappings);
-        const unit = unitInValue ? unitOf(s) : null;
         const style: React.CSSProperties = { fontWeight: 600, opacity: degraded ? 0.55 : 1 };
         if (m) {
           return (
@@ -95,10 +89,8 @@ export function LatestTableWidget({ options: o, data, theme, size, mode }: Widge
           );
         }
         const color = degraded ? theme.text_muted : isNumber(v) ? thresholdColor(v, thresholds, theme.text) : theme.text;
-        return <span style={{ ...style, color }}>{formatValue(v, { decimals, unit })}</span>;
+        return <span style={{ ...style, color }}>{formatValue(v, { decimals, unit: null, showUnit: false })}</span>;
       }
-      case 'unit':
-        return <span style={{ color: theme.text_muted }}>{unitOf(s) ?? ''}</span>;
       case 'quality':
         return <QualityBadge state={state} theme={theme} now={now} always fontSize={Math.max(10, fontSize - 1)} />;
       case 'freshness': {
@@ -124,7 +116,7 @@ export function LatestTableWidget({ options: o, data, theme, size, mode }: Widge
       <thead>
         <tr>
           {cols.map((c) => (
-            <th key={c.key} style={thStyle(theme, fontSize, pad, c.align)}>
+            <th key={c.key} style={{ ...thStyle(theme, fontSize, pad, c.align), width: cols.length === 2 && c.key === 'value' ? '40%' : undefined }}>
               {c.label}
             </th>
           ))}

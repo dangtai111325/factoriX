@@ -54,7 +54,7 @@ const WidgetDataBody: React.FC<{ widget: DashboardWidget }> = ({ widget }) => {
                     </div>
                   </div>
                 </td>
-                <td className="font-mono tabular-nums">{s.error ? <span className="text-red-700 font-sans">{s.error.message}</span> : formatValue(s.latest?.value, { unit: s.unit })}</td>
+                <td className="font-mono tabular-nums">{s.error ? <span className="text-red-700 font-sans">{s.error.message}</span> : formatValue(s.latest?.value, { unit: null, showUnit: false })}</td>
                 <td>{s.latest ? STATE_LABEL[s.latest.state] : '—'}</td>
                 <td className="whitespace-nowrap">{formatTime(s.latest?.ts ?? null)}</td>
                 <td className="text-[12px]">
@@ -113,7 +113,7 @@ const WidgetDataBody: React.FC<{ widget: DashboardWidget }> = ({ widget }) => {
                     {rows.slice(page * PAGE, page * PAGE + PAGE).map((p, i) => (
                       <tr key={`${p.t}-${i}`}>
                         <td className="whitespace-nowrap font-mono text-[12px]">{formatTime(p.t)}</td>
-                        <td className="font-mono tabular-nums">{formatValue(p.v, { unit: current.unit })}</td>
+                        <td className="font-mono tabular-nums">{formatValue(p.v, { unit: null, showUnit: false })}</td>
                         <td>{p.q || '—'}</td>
                       </tr>
                     ))}

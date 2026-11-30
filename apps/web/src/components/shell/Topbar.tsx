@@ -5,7 +5,6 @@ import {
   Bell,
   UserRound,
   ChevronDown,
-  Check,
   Lock,
   Info,
   LogOut,
@@ -67,13 +66,11 @@ export const Topbar: React.FC = () => {
     };
   }, []);
 
-  const [siteDropdownOpen, setSiteDropdownOpen] = useState(false);
   const [userMenuOpen, setUserMenuOpen] = useState(false);
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  const siteDropdownRef = useRef<HTMLDivElement>(null);
   const userMenuRef = useRef<HTMLDivElement>(null);
 
   const operatorName =
@@ -112,53 +109,10 @@ export const Topbar: React.FC = () => {
     return { title: 'FactoriX' };
   }, [location.pathname]);
 
-  // Sites and Scope
+  // Sites (used for offline edge banner label)
   const sites = useMemo(() => {
     return resources.filter((r) => r.type === 'site');
   }, [resources]);
-
-  const [selectedScope, setSelectedScope] = useState<string>(() => {
-    try {
-      return localStorage.getItem('fx.scope') || 'all';
-    } catch {
-      return 'all';
-    }
-  });
-
-  const handleSelectScope = (scopeId: string) => {
-    setSelectedScope(scopeId);
-    try {
-      localStorage.setItem('fx.scope', scopeId);
-    } catch {}
-    setSiteDropdownOpen(false);
-  };
-
-  const selectedSite = useMemo(() => {
-    if (selectedScope === 'all') return null;
-    return sites.find((s) => s.id === selectedScope) || null;
-  }, [selectedScope, sites]);
-
-  // Count resources for current scope
-  const scopedResourceCount = useMemo(() => {
-    if (selectedScope === 'all') {
-      return resources.length;
-    }
-    // Count site and descendants
-    const site = sites.find((s) => s.id === selectedScope);
-    if (!site) return resources.length;
-    const found = new Set<string>([site.id]);
-    let added = true;
-    while (added) {
-      added = false;
-      for (const r of resources) {
-        if (r.parentId && found.has(r.parentId) && !found.has(r.id)) {
-          found.add(r.id);
-          added = true;
-        }
-      }
-    }
-    return found.size;
-  }, [selectedScope, sites, resources]);
 
   // Data collector status (TC-UI-NAV-08): effective edge health, updated by polling and the live stream.
   // Only a collector that had reported before and then stopped raises the red banner.
@@ -176,9 +130,6 @@ export const Topbar: React.FC = () => {
   // Close dropdowns on click outside
   useEffect(() => {
     const handleClickOutside = (e: MouseEvent) => {
-      if (siteDropdownRef.current && !siteDropdownRef.current.contains(e.target as Node)) {
-        setSiteDropdownOpen(false);
-      }
       if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
         setUserMenuOpen(false);
       }
@@ -189,24 +140,17 @@ export const Topbar: React.FC = () => {
 
   // R4-UI-01: Esc closes the open menu and returns focus to its button.
   const userMenuButtonRef = useRef<HTMLButtonElement>(null);
-  const siteButtonRef = useRef<HTMLButtonElement>(null);
   useEffect(() => {
-    if (!userMenuOpen && !siteDropdownOpen) return;
+    if (!userMenuOpen) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
       e.stopPropagation();
-      if (userMenuOpen) {
-        setUserMenuOpen(false);
-        userMenuButtonRef.current?.focus();
-      }
-      if (siteDropdownOpen) {
-        setSiteDropdownOpen(false);
-        siteButtonRef.current?.focus();
-      }
+      setUserMenuOpen(false);
+      userMenuButtonRef.current?.focus();
     };
     document.addEventListener('keydown', onKey);
     return () => document.removeEventListener('keydown', onKey);
-  }, [userMenuOpen, siteDropdownOpen]);
+  }, [userMenuOpen]);
 
   // Toast timer
   useEffect(() => {
@@ -271,80 +215,6 @@ export const Topbar: React.FC = () => {
           </div>
 
           <span className="hidden md:inline text-[#CBD5E1] mx-1">|</span>
-
-          {/* Plant / Scope Selector */}
-          <div className="relative hidden md:block" ref={siteDropdownRef}>
-            <button
-              ref={siteButtonRef}
-              type="button"
-              onClick={() => setSiteDropdownOpen(!siteDropdownOpen)}
-              aria-haspopup="listbox"
-              aria-expanded={siteDropdownOpen}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-[#EEF5FF] text-[#0B2545] hover:bg-[#E1EDFC] text-[12px] font-semibold border border-[#BED7F7] transition-colors shadow-2xs"
-              title="Filter by industrial site or view all sites"
-            >
-              <span className="text-[#64748B] font-normal">Plant:</span>
-              <span className="font-bold">
-                {selectedSite ? `${selectedSite.name}` : 'All sites'}
-              </span>
-              <ChevronDown className="w-3.5 h-3.5 text-[#0B2545]" />
-            </button>
-
-            {/* Scope Dropdown */}
-            {siteDropdownOpen && (
-              <div className="absolute left-0 top-full mt-1.5 w-64 rounded-xl bg-white border border-[#D4DFEC] shadow-xl py-2 z-50 animate-in fade-in slide-in-from-top-1 duration-150">
-                <div className="px-3 pb-2 mb-1 border-b border-[#E3EAF3] flex items-center justify-between">
-                  <span className="text-[11px] font-bold uppercase tracking-wider text-[#94A3B8]">
-                    Scope
-                  </span>
-                  <span className="text-[10px] bg-[#F1F5FA] px-1.5 py-0.5 rounded text-[#657794] font-semibold">
-                    {sites.length} {sites.length === 1 ? 'site' : 'sites'} · {scopedResourceCount}{' '}
-                    {scopedResourceCount === 1 ? 'resource' : 'resources'}
-                  </span>
-                </div>
-
-                <div className="space-y-0.5 px-1">
-                  <button
-                    type="button"
-                    onClick={() => handleSelectScope('all')}
-                    className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${
-                      selectedScope === 'all'
-                        ? 'bg-[#EEF5FF] text-[#0B2545] font-semibold'
-                        : 'hover:bg-[#F9FAFD] text-[#334568]'
-                    }`}
-                  >
-                    <div>
-                      <p className="text-[12px] font-bold">All sites</p>
-                      <p className="text-[10px] text-[#94A3B8]">Entire enterprise model</p>
-                    </div>
-                    {selectedScope === 'all' && <Check className="w-4 h-4 text-[#0B2545]" />}
-                  </button>
-
-                  {sites.map((site) => {
-                    const isSelected = selectedScope === site.id;
-                    return (
-                      <button
-                        key={site.id}
-                        type="button"
-                        onClick={() => handleSelectScope(site.id)}
-                        className={`w-full text-left px-3 py-2 rounded-lg flex items-center justify-between transition-colors ${
-                          isSelected
-                            ? 'bg-[#EEF5FF] text-[#0B2545] font-semibold'
-                            : 'hover:bg-[#F9FAFD] text-[#334568]'
-                        }`}
-                      >
-                        <div>
-                          <p className="text-[12px] font-bold">{site.name}</p>
-                          <p className="text-[10px] text-[#94A3B8]">{site.code}</p>
-                        </div>
-                        {isSelected && <Check className="w-4 h-4 text-[#0B2545]" />}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
 
           {/* Data Collection Status Chip */}
           <button

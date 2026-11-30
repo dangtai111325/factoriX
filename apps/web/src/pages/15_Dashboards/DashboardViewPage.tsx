@@ -294,13 +294,18 @@ const ViewBody: React.FC<{
 
   const published = new Date(dash.published_at);
   const meta = `Revision ${dash.revision} · published ${Number.isFinite(published.getTime()) ? published.toLocaleString() : '—'}`;
+  const hasDataBindings = useMemo(() => doc.widgets.some((w) => w.bindings.length > 0), [doc.widgets]);
 
-  const controls = (
+  const controls = hasDataBindings ? (
     <div className="flex flex-wrap items-center gap-2">
       <TimeRangePicker value={timeRange} onChange={setTimeRange} ariaLabel="Dashboard time range" />
       <RefreshSelect value={refresh} onChange={setRefresh} onRefreshNow={status.refresh} busy={status.pending > 0} />
       <LiveIndicator stream={status.stream} lastUpdateAt={status.lastUpdateAt} now={now} />
     </div>
+  ) : (
+    <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-[#475569] border border-[#D4DFEC]">
+      Static dashboard
+    </span>
   );
 
   const canvas = (
@@ -366,7 +371,9 @@ const ViewBody: React.FC<{
         {doc.variables.length > 0 ? (
           <VariableBar variables={doc.variables} values={variables} onChange={setVariable} resources={resources} loading={resourcesLoading} />
         ) : (
-          <span className="text-[12px] text-[#657794]">Live values update as they arrive; history follows the refresh setting.</span>
+          <span className="text-[12px] text-[#657794]">
+            {hasDataBindings ? 'Live values update as they arrive; history follows the refresh setting.' : 'Static layout — no live data bindings configured.'}
+          </span>
         )}
         {controls}
       </div>

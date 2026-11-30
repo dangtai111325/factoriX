@@ -127,7 +127,7 @@ async def auth_status(request: Request, session: AsyncSession = Depends(db_sessi
             user = None
     return {
         "admin_exists": existing is not None,
-        "bootstrap_enabled": bool(cfg.bootstrap_token) or open_first_run,
+        "bootstrap_enabled": (existing is None) and (bool(cfg.bootstrap_token) or open_first_run),
         "setup_code_required": bool(cfg.bootstrap_token),
         "appliance": cfg.appliance,
         "user": user,

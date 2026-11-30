@@ -6,7 +6,7 @@ pass counts, timings or screenshots: those belong to one tested commit and go st
 ## Verdict
 
 **Not self-accepted.** The engineering team verifies a commit; only the platform owner decides whether that commit is
-released to a production appliance (`review.md` §37, gate G8).
+released to a production appliance.
 
 ## Verification of a commit
 

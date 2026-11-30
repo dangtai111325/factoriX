@@ -16,11 +16,12 @@ export interface Col {
   minWidth: number;
 }
 
-/** Keeps the columns that fit `width`, dropping the highest `priority` first. */
+/** Keeps the columns that fit `width` (reserving padding/scrollbar budget for 390px viewports), dropping the highest `priority` first. */
 export function fitColumns(cols: Col[], width: number): Col[] {
+  const budget = Math.max(140, width - 20);
   const kept = [...cols];
   const total = () => kept.reduce((a, c) => a + c.minWidth, 0);
-  while (kept.length > 2 && total() > width) {
+  while (kept.length > 2 && total() > budget) {
     let idx = 0;
     kept.forEach((c, i) => {
       if (c.priority > kept[idx].priority) idx = i;
@@ -35,8 +36,8 @@ export function TableShell({ theme, fontSize, children, footer }: { theme: Theme
   const vars = { '--fx-w-hover': hexAlpha(theme.accent, theme.dark ? 0.08 : 0.04), '--fx-w-thumb': theme.border } as React.CSSProperties;
   return (
     <div style={{ width: '100%', height: '100%', display: 'flex', flexDirection: 'column', overflow: 'hidden', ...vars }}>
-      <div className="fx-w-scroll" style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
-        <table className="fx-w-table" style={{ width: '100%', borderCollapse: 'separate', borderSpacing: 0, fontSize, color: theme.text, ...TABULAR }}>
+      <div className="fx-w-scroll" style={{ flex: 1, minHeight: 0, overflowY: 'auto', overflowX: 'hidden' }}>
+        <table className="fx-w-table" style={{ width: '100%', tableLayout: 'fixed', borderCollapse: 'separate', borderSpacing: 0, fontSize, color: theme.text, ...TABULAR }}>
           {children}
         </table>
       </div>

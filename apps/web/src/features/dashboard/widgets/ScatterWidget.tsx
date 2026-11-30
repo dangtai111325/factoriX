@@ -11,7 +11,7 @@
 import React, { useMemo } from 'react';
 import type { SeriesData, WidgetRendererProps } from '../types';
 import { formatValue } from '../format';
-import { formatDuration, historyNotes, isNumericSeries, numericPoints, pairByTime, timeFull, uniqueNotes, unitOf } from './data';
+import { formatDuration, historyNotes, isNumericSeries, numericPoints, pairByTime, timeFull, uniqueNotes } from './data';
 import { EChart, esc, tooltipBase, valueAxisStyle, type ChartOption } from './EChart';
 import { BodyMessage, decimalsOf, fontScale, FOOTNOTE_H, Footnote, hexAlpha, optBool, optColor, optInt, optNumOrNull, seriesColor } from './shared';
 
@@ -50,8 +50,6 @@ export function ScatterWidget({ options: o, data, theme, size, mode }: WidgetRen
   const color = optColor(o, 'accent_color') ?? (sy ? seriesColor(sy, 1, theme) : theme.accent);
   const option = useMemo<ChartOption | null>(() => {
     if (!built || 'error' in built || !sx || !sy) return null;
-    const ux = unitOf(sx) || '';
-    const uy = unitOf(sy) || '';
     const qColor = (a: string | null, b: string | null) => {
       const qa = (a || '').toUpperCase();
       const qb = (b || '').toUpperCase();
@@ -70,11 +68,11 @@ export function ScatterWidget({ options: o, data, theme, size, mode }: WidgetRen
           const pr = built.pairs[p.dataIndex];
           if (!pr) return '';
           const dt = Math.abs(pr.ty - pr.tx);
-          return `<div style="font-weight:600;margin-bottom:3px">${esc(timeFull(pr.tx))}</div><div>${esc(sx.label)}: <b>${esc(formatValue(pr.x, { decimals, unit: ux || null }))}</b></div><div>${esc(sy.label)}: <b>${esc(formatValue(pr.y, { decimals, unit: uy || null }))}</b></div>${dt ? `<div style="color:${theme.text_muted}">Δt ${dt < 1000 ? `${dt} ms` : esc(formatDuration(dt))}</div>` : ''}${qColor(pr.qx, pr.qy) ? `<div style="color:${qColor(pr.qx, pr.qy)}">Quality: ${esc([pr.qx, pr.qy].filter((q) => q && q.toUpperCase() !== 'GOOD').join(' / ').toLowerCase())}</div>` : ''}`;
+          return `<div style="font-weight:600;margin-bottom:3px">${esc(timeFull(pr.tx))}</div><div>${esc(sx.label)}: <b>${esc(formatValue(pr.x, { decimals, unit: null, showUnit: false }))}</b></div><div>${esc(sy.label)}: <b>${esc(formatValue(pr.y, { decimals, unit: null, showUnit: false }))}</b></div>${dt ? `<div style="color:${theme.text_muted}">Δt ${dt < 1000 ? `${dt} ms` : esc(formatDuration(dt))}</div>` : ''}${qColor(pr.qx, pr.qy) ? `<div style="color:${qColor(pr.qx, pr.qy)}">Quality: ${esc([pr.qx, pr.qy].filter((q) => q && q.toUpperCase() !== 'GOOD').join(' / ').toLowerCase())}</div>` : ''}`;
         },
       },
-      xAxis: { type: 'value', scale: true, min: xMin ?? undefined, max: xMax ?? undefined, name: `${sx.label}${ux ? ` (${ux})` : ''}`, nameLocation: 'middle', nameGap: 22, ...valueAxisStyle(theme, fs), axisLine: { show: true, lineStyle: { color: theme.chart_axis } }, axisLabel: { color: theme.text_muted, fontSize: Math.round(10.5 * fs), hideOverlap: true, formatter: axisFmt } },
-      yAxis: { type: 'value', scale: true, min: yMin ?? undefined, max: yMax ?? undefined, name: `${sy.label}${uy ? ` (${uy})` : ''}`, nameLocation: 'end', nameGap: 10, ...valueAxisStyle(theme, fs), nameTextStyle: { color: theme.text_muted, fontSize: Math.round(10.5 * fs), align: 'left' }, axisLabel: { color: theme.text_muted, fontSize: Math.round(10.5 * fs), hideOverlap: true, formatter: axisFmt } },
+      xAxis: { type: 'value', scale: true, min: xMin ?? undefined, max: xMax ?? undefined, name: sx.label, nameLocation: 'middle', nameGap: 22, ...valueAxisStyle(theme, fs), axisLine: { show: true, lineStyle: { color: theme.chart_axis } }, axisLabel: { color: theme.text_muted, fontSize: Math.round(10.5 * fs), hideOverlap: true, formatter: axisFmt } },
+      yAxis: { type: 'value', scale: true, min: yMin ?? undefined, max: yMax ?? undefined, name: sy.label, nameLocation: 'end', nameGap: 10, ...valueAxisStyle(theme, fs), nameTextStyle: { color: theme.text_muted, fontSize: Math.round(10.5 * fs), align: 'left' }, axisLabel: { color: theme.text_muted, fontSize: Math.round(10.5 * fs), hideOverlap: true, formatter: axisFmt } },
       series: [
         {
           type: 'scatter',

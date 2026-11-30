@@ -37,6 +37,7 @@ export interface RuntimeContextValue {
   variables: Record<string, string | null>;
   resources: Map<string, SourceResource>;
   mode: 'view' | 'edit';
+  widgetCount: number;
 }
 
 const RuntimeContext = createContext<RuntimeContextValue | null>(null);
@@ -45,6 +46,10 @@ export function useRuntime(): RuntimeContextValue {
   const ctx = useContext(RuntimeContext);
   if (!ctx) throw new Error('useRuntime must be used inside <DashboardRuntimeProvider>');
   return ctx;
+}
+
+export function useOptionalRuntime(): RuntimeContextValue | null {
+  return useContext(RuntimeContext);
 }
 
 export const DashboardRuntimeProvider: React.FC<{
@@ -67,9 +72,10 @@ export const DashboardRuntimeProvider: React.FC<{
   useEffect(() => {
     store.setInputs({ document: doc, variables, refresh: doc.settings.refresh, limits });
   }, [store, doc, variables, limits]);
+  const widgetCount = doc.widgets.length;
   const value = useMemo<RuntimeContextValue>(
-    () => ({ store, defs, limits, theme, timeRange, variables, resources, mode }),
-    [store, defs, limits, theme, timeRange, variables, resources, mode],
+    () => ({ store, defs, limits, theme, timeRange, variables, resources, mode, widgetCount }),
+    [store, defs, limits, theme, timeRange, variables, resources, mode, widgetCount],
   );
   return <RuntimeContext.Provider value={value}>{children}</RuntimeContext.Provider>;
 };

@@ -7,7 +7,7 @@ import React, { useMemo } from 'react';
 import { Copy, Eye, EyeOff, MousePointerClick, Trash2 } from 'lucide-react';
 import { RegistryIcon } from '../../../features/dashboard/icons';
 import { TimeRangePicker } from '../../../features/dashboard/components/controls';
-import { BREAKPOINTS, BREAKPOINT_LABEL, clampRect, isBreakpointCustomized, rectsFor } from '../../../features/dashboard/document';
+import { clampRect, optionIssues, rectsFor } from '../../../features/dashboard/document';
 import { mergeOptions, optionVisible } from '../../../features/dashboard/registry';
 import type { CatalogState } from '../../../features/dashboard/sources';
 import { BREAKPOINT_COLUMNS } from '../../../features/dashboard/types';
@@ -68,7 +68,14 @@ export const Inspector: React.FC<{
       return { ...w, options: next };
     }, `opt:${widget.id}:${key}`);
 
-  const options = (def?.options || []).filter((o) => o.group === current && optionVisible(o, merged));
+  const options = (def?.options || [])
+    .filter((o) => o.key !== 'show_unit' && o.group === current && optionVisible(o, merged))
+    .map((o) =>
+      o.key === 'split_axes_by_unit'
+        ? { ...o, label: 'Split left/right Y axes by series scale', help: 'Use two Y axes when series differ in scale.' }
+        : o,
+    );
+  const widgetOptIssues = useMemo(() => optionIssues(widget), [widget]);
 
   return (
     <div className="flex flex-col min-h-0 h-full">
@@ -106,6 +113,13 @@ export const Inspector: React.FC<{
         </div>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3.5" role="tabpanel" aria-label={TAB_LABEL[current]}>
+        {widgetOptIssues.length > 0 && (
+          <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[11px] text-red-700 space-y-0.5">
+            {widgetOptIssues.map((iss, idx) => (
+              <p key={idx}>{iss.message}</p>
+            ))}
+          </div>
+        )}
         {!def && <p className="text-[12px] text-red-700">This widget type is not available on this server. You can delete the widget or keep it as is.</p>}
         {current === 'general' && (
           <div>
@@ -188,19 +202,18 @@ const LayoutEditor: React.FC<{
   defs: Map<string, WidgetTypeDef>;
   bp: Breakpoint;
   update: (patch: (w: DashboardWidget) => DashboardWidget, coalesce?: string) => void;
-}> = ({ widget, def, doc, defs, bp, update }) => {
-  const rect = useMemo(() => rectsFor(doc.widgets, defs, bp).get(widget.id) || widget.layout.lg, [doc.widgets, defs, bp, widget]);
-  const derived = bp !== 'lg' && !widget.layout[bp];
-  const cols = BREAKPOINT_COLUMNS[bp];
+}> = ({ widget, def, doc, defs, update }) => {
+  const rect = useMemo(() => rectsFor(doc.widgets, defs, 'lg').get(widget.id) || widget.layout.lg, [doc.widgets, defs, widget]);
+  const cols = BREAKPOINT_COLUMNS.lg;
   const setField = (k: 'x' | 'y' | 'w' | 'h', v: number) =>
-    update((w) => ({ ...w, layout: { ...w.layout, [bp]: clampRect({ ...rect, [k]: v }, bp, def) } }), `layout:${widget.id}:${bp}:${k}`);
+    update((w) => ({ ...w, layout: { ...w.layout, lg: clampRect({ ...rect, [k]: v }, 'lg', def) } }), `layout:${widget.id}:lg:${k}`);
+  const isVisible = !widget.hidden.lg;
   return (
     <div className="space-y-3">
       <div>
         <div className="text-[12px] font-semibold text-[#334568]">
-          Position on {BREAKPOINT_LABEL[bp]} <span className="font-normal text-[#94A3B8]">({cols} column{cols === 1 ? '' : 's'})</span>
+          Position <span className="font-normal text-[#94A3B8]">(12-column grid)</span>
         </div>
-        {derived && <p className="text-[10px] text-[#94A3B8] mt-0.5">Derived from the Desktop layout until you change it here or move a widget on this breakpoint.</p>}
         <div className="grid grid-cols-4 gap-1.5 mt-1.5">
           {(['x', 'y', 'w', 'h'] as const).map((k) => (
             <div key={k}>
@@ -228,24 +241,16 @@ const LayoutEditor: React.FC<{
           </p>
         )}
       </div>
-      <div>
-        <div className="text-[12px] font-semibold text-[#334568] mb-1">Visible on</div>
-        <ul className="space-y-1">
-          {BREAKPOINTS.map((b) => (
-            <li key={b} className="flex items-center justify-between gap-2 text-[12px] text-[#334568]">
-              <span className="inline-flex items-center gap-1.5">
-                {widget.hidden[b] ? <EyeOff className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5 text-[#657794]" aria-hidden="true" />}
-                {BREAKPOINT_LABEL[b]}
-                {b !== 'lg' && isBreakpointCustomized(doc, b) && <span className="text-[10px] text-[#94A3B8]">custom layout</span>}
-              </span>
-              <Switch
-                checked={!widget.hidden[b]}
-                onChange={(v) => update((w) => ({ ...w, hidden: { ...w.hidden, [b]: !v } }))}
-                label={`Show on ${BREAKPOINT_LABEL[b]}`}
-              />
-            </li>
-          ))}
-        </ul>
+      <div className="flex items-center justify-between gap-2 text-[12px] text-[#334568]">
+        <span className="inline-flex items-center gap-1.5 font-semibold">
+          {isVisible ? <Eye className="w-3.5 h-3.5 text-[#657794]" aria-hidden="true" /> : <EyeOff className="w-3.5 h-3.5 text-[#94A3B8]" aria-hidden="true" />}
+          Visible on dashboard
+        </span>
+        <Switch
+          checked={isVisible}
+          onChange={(v) => update((w) => ({ ...w, hidden: { lg: !v, md: !v, sm: !v } }))}
+          label="Visible on dashboard"
+        />
       </div>
     </div>
   );

@@ -77,6 +77,14 @@ export function kindOfId(id: string): StorageKind {
 
 export const KIND_LABEL: Record<StorageKind, string> = { database: 'Database', stable: 'Supertable', subtable: 'Subtable' };
 
+/** Unified UI primary label: friendly display_name with fallback to physical_name. */
+export function displayLabelOf(
+  obj: { display_name?: string | null; label?: string | null; physical_name?: string | null } | null | undefined,
+  fallback = '',
+): string {
+  return obj?.display_name?.trim() || obj?.label?.trim() || obj?.physical_name || fallback;
+}
+
 /** 16 px type glyph: DB ink, STable info, Subtable violet (tokens only, icons only). */
 export const StorageTypeIcon: React.FC<{ kind: string; className?: string }> = ({ kind, className = 'w-4 h-4' }) => {
   if (kind === 'database') return <Database className={`${className} text-[#111B37] shrink-0`} aria-hidden="true" />;

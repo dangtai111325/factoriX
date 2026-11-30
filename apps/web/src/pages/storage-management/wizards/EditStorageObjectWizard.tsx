@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import {
   Pencil,
@@ -39,14 +39,15 @@ import {
   getStorageObject,
   getStable,
   getOperation,
+  patchStorageObject,
   TDDatabase,
   TDStable,
   TDSubtable,
   StorageOperation,
   ApiError,
+  isSystemStorageName,
 } from '../../../lib/storagePhysicalApi';
-import { api } from '../../../api/client';
-import { isSystemStorageName } from '../../../lib/storagePhysicalApi';
+import { displayLabelOf } from '../objectViews';
 import { StableSchemaEditor } from './StableSchemaEditor';
 
 // ============================================================================
@@ -74,6 +75,7 @@ export const EditStorageObjectWizard: React.FC = () => {
   const navigate = useNavigate();
   // R1-44: Back returns to where the user came from (topology, objects table or detail page).
   const backTarget = useStorageBackTarget('/historian/storage');
+  const allowLeaveRef = useRef<(() => void) | null>(null);
 
   // Loading & error state
   const [loading, setLoading] = useState(true);
@@ -151,6 +153,7 @@ export const EditStorageObjectWizard: React.FC = () => {
     if (!objectId) return;
     setLoading(true);
     setLoadError(null);
+    setSubmitError(null);
     setVersionConflict(false);
 
     try {
@@ -384,12 +387,12 @@ export const EditStorageObjectWizard: React.FC = () => {
     setVersionConflict(false);
 
     try {
-      const res = await api<StorageOperation | TDDatabase | TDStable | TDSubtable>(
-        `/api/v1/storage/td/objects/${encodeURIComponent(objectId)}`,
-        {
-          method: 'PATCH',
-          body: JSON.stringify(payload),
-        }
+      const expectedRev = (originalObject as { revision?: number | null } | null)?.revision;
+      const bodyPayload = expectedRev != null ? { ...payload, revision: expectedRev } : payload;
+      const res = await patchStorageObject(
+        objectId,
+        bodyPayload,
+        expectedRev != null ? String(expectedRev) : undefined
       );
 
       // Clear draft
@@ -401,6 +404,7 @@ export const EditStorageObjectWizard: React.FC = () => {
       if (res && 'id' in res && 'operation_kind' in res) {
         const op = res as StorageOperation;
         if (op.status === 'APPLIED' || (op.status as any) === 'COMPLETED') {
+          allowLeaveRef.current?.();
           navigate(backTarget);
           return;
         }
@@ -413,6 +417,7 @@ export const EditStorageObjectWizard: React.FC = () => {
           const updated = await getOperation(op.id);
           setActiveOperation(updated);
           if (updated.status === 'APPLIED' || (updated.status as any) === 'COMPLETED') {
+            allowLeaveRef.current?.();
             navigate(backTarget);
             return;
           }
@@ -424,6 +429,7 @@ export const EditStorageObjectWizard: React.FC = () => {
         }
       }
 
+      allowLeaveRef.current?.();
       navigate(backTarget);
     } catch (err: unknown) {
       if (err instanceof ApiError && (err.status === 409 || err.code === 'VERSION_CONFLICT')) {
@@ -462,11 +468,15 @@ export const EditStorageObjectWizard: React.FC = () => {
   // FactoriX system objects (operational history / snapshots / the tenant database) are read-only
   // (R1-16): no wizard, no "creation" review, no fake diff.
   const physicalName = String((originalObject as { physical_name?: string }).physical_name || '');
+  const displayName = displayLabelOf(
+    originalObject as { display_name?: string | null; physical_name?: string | null },
+    physicalName,
+  );
   const isSystemObject = isSystemStorageName(physicalName) || (objectKind === 'database' && physicalName.startsWith('fx_t_'));
   if (isSystemObject) {
     return (
       <div className="space-y-4">
-        <WizardHeader backLabel="Storage Management" onBack={() => navigate(backTarget)} title={physicalName} chip={<DraftChip state="draft" label="Read-only system object" />} />
+        <WizardHeader backLabel="Storage Management" onBack={() => navigate(backTarget)} title={displayName} chip={<DraftChip state="draft" label="Read-only system object" />} />
         <section className="max-w-3xl bg-white border border-[#CBD5E1] rounded-xl p-5 space-y-3">
           <p className="text-[13px] text-[#334568]">
             <span className="font-mono">{physicalName}</span> is managed by FactoriX (operational history). Its schema cannot be edited here.
@@ -510,7 +520,7 @@ export const EditStorageObjectWizard: React.FC = () => {
 
     return (
       <StorageWizardLayout
-        title={`Edit database ${originalObject.physical_name}`}
+        title={`Edit database ${displayName}`}
         subtitle="Modify database metadata, retention periods, and vgroups allocation."
         badge={<DraftChip state="edit" />}
         currentStep={currentStep}
@@ -520,6 +530,8 @@ export const EditStorageObjectWizard: React.FC = () => {
         onNext={handleNext}
         onSubmit={handleSubmit}
         onSaveDraft={dbDraft.saveDraft}
+        onDiscard={() => dbDraft.clearDraft()}
+        allowLeaveRef={allowLeaveRef}
         isDirty={dbDraft.isDirty}
         lastSavedAt={dbDraft.lastSavedAt}
         loading={submitting}
@@ -596,7 +608,7 @@ export const EditStorageObjectWizard: React.FC = () => {
 
     return (
       <StorageWizardLayout
-        title={`Edit supertable ${originalObject.physical_name}`}
+        title={`Edit supertable ${displayName}`}
         subtitle="Update column schemas, tags, and recording policies."
         badge={<DraftChip state="edit" />}
         currentStep={currentStep}
@@ -606,6 +618,8 @@ export const EditStorageObjectWizard: React.FC = () => {
         onNext={handleNext}
         onSubmit={handleSubmit}
         onSaveDraft={stableDraft.saveDraft}
+        onDiscard={() => stableDraft.clearDraft()}
+        allowLeaveRef={allowLeaveRef}
         isDirty={stableDraft.isDirty}
         lastSavedAt={stableDraft.lastSavedAt}
         loading={submitting}
@@ -689,9 +703,9 @@ export const EditStorageObjectWizard: React.FC = () => {
 
   return (
     <StorageWizardLayout
-      title={`Edit subtable ${originalObject.physical_name}`}
+      title={`Edit subtable ${displayName}`}
       subtitle="Modify static tag values, signal bindings, or row assembly policy."
-        badge={<DraftChip state="edit" />}
+      badge={<DraftChip state="edit" />}
       currentStep={currentStep}
       steps={SUBTABLE_STEPS}
       onStepClick={(s) => setCurrentStep(s)}
@@ -699,6 +713,8 @@ export const EditStorageObjectWizard: React.FC = () => {
       onNext={handleSubtableNext}
       onSubmit={handleSubtableSubmit}
       onSaveDraft={subtableDraft.saveDraft}
+      onDiscard={() => subtableDraft.clearDraft()}
+      allowLeaveRef={allowLeaveRef}
       isDirty={subtableDraft.isDirty}
       lastSavedAt={subtableDraft.lastSavedAt}
       loading={submitting}

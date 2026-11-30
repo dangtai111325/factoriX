@@ -11,6 +11,7 @@ import { errorLine, importDashboard } from '../../features/dashboard/api';
 import type { DashboardImportResult } from '../../features/dashboard/types';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
+const MAX_DOCUMENT_BYTES = 1_500_000;
 
 export const ImportDashboardDialog: React.FC<{
   open: boolean;
@@ -68,6 +69,11 @@ export const ImportDashboardDialog: React.FC<{
         }
         if (!Array.isArray(doc.widgets)) {
           setParseError('This file does not contain a dashboard document (no widget list).');
+          return;
+        }
+        const compactDocBytes = new Blob([JSON.stringify(data.document)]).size;
+        if (compactDocBytes > MAX_DOCUMENT_BYTES) {
+          setParseError(`The dashboard document is ${(compactDocBytes / 1_000_000).toFixed(2)} MB (limit is 1.50 MB). Remove embedded images or widgets before importing.`);
           return;
         }
         setPayload(data);

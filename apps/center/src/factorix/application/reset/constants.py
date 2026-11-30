@@ -26,6 +26,8 @@ CLEARED_PG_TABLES: tuple[str, ...] = (
     "model_state",
     "commissioning_jobs",
     "export_jobs",
+    "storage_field_state",
+    "storage_record_outbox",
 )
 
 # Explicit set of control-plane / configuration tables that MUST NEVER be deleted or truncated.
@@ -62,6 +64,12 @@ PROTECTED_CONTROL_PLANE_TABLES: frozenset[str] = frozenset(
         "storage_recording_policies",
         "storage_physical_registry",
         "storage_dependencies",
+        "storage_objects",
+        "storage_object_drafts",
+        "storage_bindings",
+        "dashboards",
+        "dashboard_revisions",
+        "dashboard_templates",
         "saved_queries",
         "alembic_version",
     }

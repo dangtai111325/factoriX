@@ -102,6 +102,7 @@ export interface StableStepProps {
   data: StableWizardData;
   onChange: (patch: Partial<StableWizardData>) => void;
   errors?: Record<string, string>;
+  onInitDefaultDatabase?: (dbName: string) => void;
 }
 
 export const TD_COLUMN_TYPES = [
@@ -151,7 +152,7 @@ export function joinTagType(base: string, length: number | null): string {
 // Step 1: StableTargetStep
 // ============================================================================
 
-export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, errors = {} }) => {
+export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, errors = {}, onInitDefaultDatabase }) => {
   const [databases, setDatabases] = useState<TDDatabase[]>([]);
   const [loadingDbs, setLoadingDbs] = useState(true);
 
@@ -162,9 +163,11 @@ export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, er
         if (active) {
           setDatabases(res.items || []);
           setLoadingDbs(false);
-          // auto-select first if none selected
+          // auto-select first if none selected (via non-dirty rebase callback when provided)
           if (!data.database_name && res.items && res.items.length > 0) {
-            onChange({ database_name: res.items[0].physical_name });
+            const firstDb = res.items[0].physical_name;
+            if (onInitDefaultDatabase) onInitDefaultDatabase(firstDb);
+            else onChange({ database_name: firstDb });
           }
         }
       })

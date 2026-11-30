@@ -13,7 +13,6 @@
 import React from 'react';
 import type { SeriesData, WidgetRendererProps } from '../types';
 import { formatNumber, formatValue, isNumber, thresholdColor } from '../format';
-import { unitOf } from './data';
 import {
   accentOf,
   BodyMessage,
@@ -52,7 +51,6 @@ export function ProgressWidget({ options: o, data, theme, size, mode }: WidgetRe
 
   if (!actualS) return <BodyMessage theme={theme} text="No actual source" hint={mode === 'edit' ? 'Bind the Actual role' : null} />;
 
-  const unit = unitOf(actualS);
   const rawActual = actualS.latest?.value;
   const actual = isNumber(rawActual) ? rawActual : null;
   const actualState = latestState(actualS);
@@ -75,8 +73,8 @@ export function ProgressWidget({ options: o, data, theme, size, mode }: WidgetRe
 
   const fmt = (v: number | null) => formatValue(v, { decimals, showUnit: false });
   const pctText = pctOk ? `${formatNumber(pct, decimals ?? (Math.abs(pct) < 10 ? 1 : 0))}%` : '—';
-  const valuesText = `${fmt(actual)} / ${fmt(target)}${unit ? ` ${unit}` : ''}`;
-  const remaining = actual !== null && target !== null && !reason && actual < target ? `Remaining ${formatValue(target - actual, { decimals, unit })}` : null;
+  const valuesText = `${fmt(actual)} / ${fmt(target)}`;
+  const remaining = actual !== null && target !== null && !reason && actual < target ? `Remaining ${formatValue(target - actual, { decimals, unit: null, showUnit: false })}` : null;
   const sub = overBy !== null ? `Over target +${formatNumber(overBy, decimals ?? (overBy < 10 ? 1 : 0))}%` : remaining;
 
   const W = size.width;

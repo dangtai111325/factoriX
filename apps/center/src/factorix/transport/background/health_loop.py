@@ -275,13 +275,19 @@ async def _prune(session: AsyncSession) -> None:
         {"cutoff": now - AUDIT_NOISE_KEEP, "types": AUDIT_NOISE_TYPES},
     )
     observations = await telemetry.apply_retention_policies(session, now, batch=PRUNE_BATCH, max_batches=PRUNE_MAX_BATCHES)
-    if dedup or quarantine or noise or observations:
+    from factorix.modules import historian_service
+
+    expired_exports = await historian_service.purge_expired_export_payloads(
+        session, now=now, batch=PRUNE_BATCH, max_batches=PRUNE_MAX_BATCHES
+    )
+    if dedup or quarantine or noise or observations or expired_exports:
         logger.info(
-            "Pruned %d dedup keys, %d quarantined samples, %d health audit events, %d observations",
+            "Pruned %d dedup keys, %d quarantined samples, %d health audit events, %d observations, %d expired export payloads",
             dedup,
             quarantine,
             noise,
             observations,
+            expired_exports,
         )
 
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import os
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -55,6 +55,17 @@ class BrokerSettings(BaseSettings):
     rabbitmq_freshness_window_s: float = Field(default=12.0, gt=0.0, le=3600.0)
     ingestion_consumer_concurrency: int = Field(default=128, ge=1, le=2048)
     ingestion_live_consumer_concurrency: int = Field(default=256, ge=1, le=2048)
+    publish_envelope: Literal["batch", "single"] = "batch"
+    publish_batch_max_obs: int = Field(default=500, ge=1)
+    publish_batch_max_bytes: int = Field(default=192 * 1024, ge=4096)
+
+    @field_validator("publish_envelope", mode="before")
+    @classmethod
+    def _publish_envelope(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            return cleaned or "batch"
+        return value
 
     @field_validator("rabbitmq_url")
     @classmethod
