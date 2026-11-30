@@ -139,7 +139,10 @@ async def test_background_replay_never_delays_the_live_lane(tmp_path: Path) -> N
     assert spool.pending_count() == 300
     pub.set_broker(broker)
     try:
-        broker.delay_s = 0.3  # every publish (live or replay) takes 300 ms to confirm
+        # Every publish (live or replay) takes 500 ms to confirm. A live publish that queued behind the replay
+        # slice in flight would need >= 1.0 s; on its own it needs one confirm. The 0.9 s bound separates the two
+        # cases with room for a slow CI runner (a 0.3 s / 0.55 s pair flaked at 0.568 s on a 1.5-CPU container).
+        broker.delay_s = 0.5
         pub.replay.controller.tokens = 1000.0
         await pub.flush_once(budget_s=0.01)  # starts the replay task
         await asyncio.sleep(0.05)  # replay slice now in flight, waiting for its confirm
@@ -147,13 +150,59 @@ async def test_background_replay_never_delays_the_live_lane(tmp_path: Path) -> N
         started = time.monotonic()
         sent, failed = await pub.flush_once(budget_s=0.01)
         # Live publish costs one confirm, it never waits behind the replay slice in flight.
-        assert (sent, failed) == (1, False) and time.monotonic() - started < 0.55
+        assert (sent, failed) == (1, False) and time.monotonic() - started < 0.9
         for _ in range(100):
             if spool.pending_count() == 0:
                 break
             pub.replay.controller.tokens = 1000.0
             await asyncio.sleep(0.05)
         assert spool.pending_count() == 0 and pub.published_replay == 300
+    finally:
+        await pub.replay.stop()
+        spool.close()
+
+
+@pytest.mark.asyncio
+async def test_slow_to_down_escalation_recovers_via_background_replay_probe(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec = _spec()
+    field = spec.fields[0]["id"]
+    spool = AcquisitionSpool(tmp_path / "spool.sqlite")
+    broker = ScriptedBroker()
+    pub = ObservationPublisher(broker, spool, background_replay=True)
+    try:
+        # Escalate SLOW_TO_DOWN_S to _broker_down = True while live congestion indicators are high.
+        monkeypatch.setattr("factorix_acquisition.publisher.SLOW_TO_DOWN_S", 0.0)
+        await pub.emit(spec, [Sample(field, 1.0, "GOOD")])
+        broker.timeout_next = 1
+        assert await pub.flush_once(budget_s=0) == (0, True)
+        assert pub._broker_down is True
+        assert pub.broker_ok is False
+        assert spool.pending_count() == 1
+
+        # Simulate high pre-outage confirm EWMA and cooldown that would deadlock replay_once().
+        pub.broker_slow = True
+        pub.replay.controller.live_confirm_ewma_s = 5.0
+        pub.replay.controller.paused_until = time.monotonic() + 60.0
+
+        # Background ReplayPump starts and probes recovery bypassing live-congestion gates.
+        pub.replay.start()
+        for _ in range(100):
+            if not pub._broker_down and spool.pending_count() == 0:
+                break
+            await asyncio.sleep(0.05)
+
+        assert pub._broker_down is False
+        assert pub.broker_ok is True
+        assert pub.broker_slow is False
+        assert spool.pending_count() == 0
+        assert pub.published_replay == 1
+
+        # Live lane accepts and publishes new observations immediately after recovery.
+        await pub.emit(spec, [Sample(field, 2.0, "GOOD")])
+        sent, failed = await pub.flush_once(budget_s=0)
+        assert (sent, failed) == (1, False)
     finally:
         await pub.replay.stop()
         spool.close()

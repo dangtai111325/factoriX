@@ -31,6 +31,20 @@ ROW_OVERHEAD_BYTES = 320
 # (event_uid, tenant_id, data_epoch, observed_at, payload, config_revision, created_at, signal_id)
 SpoolRow = tuple[str, str, int, str, bytes, int, str, str | None]
 
+# C-06/C-07: safe forward-only schema upgrade definitions for pre-existing spool.sqlite files.
+# Every column added via ALTER TABLE must have a constant DEFAULT compatible with SQLite.
+_SPOOL_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("tenant_id", "TEXT NOT NULL DEFAULT ''"),
+    ("data_epoch", "INTEGER NOT NULL DEFAULT 1"),
+    ("observed_at", "TEXT NOT NULL DEFAULT ''"),
+    ("payload", "BLOB NOT NULL DEFAULT X''"),
+    ("config_revision", "INTEGER NOT NULL DEFAULT 0"),
+    ("state", "TEXT NOT NULL DEFAULT 'PENDING'"),
+    ("attempts", "INTEGER NOT NULL DEFAULT 0"),
+    ("created_at", "TEXT NOT NULL DEFAULT ''"),
+    ("signal_id", "TEXT"),
+)
+
 
 class AcquisitionSpool:
     def __init__(self, path: Path) -> None:
@@ -59,6 +73,7 @@ class AcquisitionSpool:
             )
             """
         )
+        self._ensure_schema_columns()
         self.connection.execute("CREATE INDEX IF NOT EXISTS spool_pending_seq_idx ON spool(seq) WHERE state = 'PENDING'")
         self.connection.execute(
             "CREATE INDEX IF NOT EXISTS spool_pending_created_idx ON spool(created_at) WHERE state = 'PENDING'"
@@ -80,6 +95,20 @@ class AcquisitionSpool:
         self.refresh_occupancy()
         self.expire_stale()
         self._compact_if_bloated()
+
+    def _ensure_schema_columns(self) -> list[str]:
+        """Idempotently add any missing spool columns before index creation (C-06/C-07)."""
+        existing = {
+            str(row["name"])
+            for row in self.connection.execute("PRAGMA table_info(spool)").fetchall()
+        }
+        added: list[str] = []
+        for col_name, col_def in _SPOOL_MIGRATION_COLUMNS:
+            if col_name not in existing:
+                self.connection.execute(f"ALTER TABLE spool ADD COLUMN {col_name} {col_def}")
+                added.append(col_name)
+                logger.info("Upgraded spool.sqlite schema: added column %s", col_name)
+        return added
 
     def expire_stale(self, max_age_hours: float | None = None) -> int:
         """Mark pending observations older than max_age_hours as DEAD to prevent backlog from starving live data."""

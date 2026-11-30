@@ -858,6 +858,9 @@ class ObservationPublisher:
                 # unattempted RAM queue available for the next live flush.
                 self.broker_ok = bool(confirmed)
                 self._broker_down = not self.broker_ok
+                if self._broker_down:
+                    self._clear_slow()
+                    self._clear_backpressure()
             await self._spill_or_restore(unavailable)
         return len(confirmed), True
 

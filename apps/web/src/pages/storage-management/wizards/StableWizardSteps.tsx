@@ -38,6 +38,7 @@ import {
   listStableTemplates,
   planStorageObject,
 } from '../../../lib/storagePhysicalApi';
+import { DESCRIPTION_MAX_LENGTH } from './useServerNameCheck';
 
 /** Variable-length TDengine types: a length is mandatory and is always sent (R1-17c). */
 export const VAR_LENGTH_TYPES = ['VARCHAR', 'NCHAR', 'BINARY', 'VARBINARY'];
@@ -101,6 +102,7 @@ export interface StableStepProps {
   data: StableWizardData;
   onChange: (patch: Partial<StableWizardData>) => void;
   errors?: Record<string, string>;
+  onInitDefaultDatabase?: (dbName: string) => void;
 }
 
 export const TD_COLUMN_TYPES = [
@@ -150,7 +152,7 @@ export function joinTagType(base: string, length: number | null): string {
 // Step 1: StableTargetStep
 // ============================================================================
 
-export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, errors = {} }) => {
+export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, errors = {}, onInitDefaultDatabase }) => {
   const [databases, setDatabases] = useState<TDDatabase[]>([]);
   const [loadingDbs, setLoadingDbs] = useState(true);
 
@@ -161,9 +163,11 @@ export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, er
         if (active) {
           setDatabases(res.items || []);
           setLoadingDbs(false);
-          // auto-select first if none selected
+          // auto-select first if none selected (via non-dirty rebase callback when provided)
           if (!data.database_name && res.items && res.items.length > 0) {
-            onChange({ database_name: res.items[0].physical_name });
+            const firstDb = res.items[0].physical_name;
+            if (onInitDefaultDatabase) onInitDefaultDatabase(firstDb);
+            else onChange({ database_name: firstDb });
           }
         }
       })
@@ -201,7 +205,7 @@ export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, er
               }`}
             >
               <option value="" disabled>
-                {loadingDbs ? 'Loading databases...' : 'Select a database...'}
+                {loadingDbs ? 'Loading databases…' : 'Select a database…'}
               </option>
               {databases.map((db) => (
                 <option key={db.id} value={db.physical_name}>
@@ -268,11 +272,24 @@ export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, er
           </label>
           <textarea
             value={data.description}
+            maxLength={DESCRIPTION_MAX_LENGTH}
             onChange={(e) => onChange({ description: e.target.value })}
             rows={3}
-            placeholder="Describe the machinery family, sensor payload, or telemetry archetype..."
-            className="w-full p-3 rounded-lg border border-[#D4DFEC] text-[13px] transition-colors focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 resize-none"
+            placeholder="Describe the machinery family, sensor payload, or telemetry archetype…"
+            className={`w-full p-3 rounded-lg border text-[13px] transition-colors focus:outline-none focus:ring-2 resize-none ${
+              errors.description ? 'border-[#EF1B24] focus:ring-red-100' : 'border-[#D4DFEC] focus:border-blue-500 focus:ring-blue-100'
+            }`}
           />
+          {errors.description ? (
+            <p className="text-[11px] text-red-700 mt-1 flex items-center gap-1">
+              <AlertTriangle className="w-3.5 h-3.5" />
+              <span>{errors.description}</span>
+            </p>
+          ) : (
+            <p className="text-[11px] text-[#657794] mt-1 text-right tabular-nums">
+              {(data.description || '').length}/{DESCRIPTION_MAX_LENGTH}
+            </p>
+          )}
         </div>
       </div>
 
@@ -385,7 +402,7 @@ export const StableColumnsStep: React.FC<StableStepProps> = ({ data, onChange, e
             className="flex items-center gap-1.5 h-9 px-3 bg-white border border-[#D4DFEC] hover:bg-[#F9FAFD] text-[#111B37] rounded-lg text-[13px] font-semibold transition-colors"
           >
             <Plus className="w-4 h-4" />
-            <span>Add Column</span>
+            <span>Add column</span>
           </button>
         </div>
       </div>
@@ -618,7 +635,7 @@ export const StableTagsStep: React.FC<StableStepProps> = ({ data, onChange, erro
           className="flex items-center gap-1.5 px-3 py-1.5 bg-white border border-[#D4DFEC] hover:bg-[#F9FAFD] text-[#111B37] rounded-lg text-[13px] font-semibold transition-colors shadow-2xs"
         >
           <Plus className="w-4 h-4 text-[#EF1B24]" />
-          <span>Add Tag</span>
+          <span>Add tag</span>
         </button>
       </div>
 
@@ -874,7 +891,7 @@ export const StableSourceMappingStep: React.FC<StableStepProps> = ({ data, onCha
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Filter available signals..."
+                  placeholder="Filter available signals…"
                   className="w-full h-8 pl-8 pr-3 rounded-lg border border-[#D4DFEC] text-[12px] focus:outline-none focus:border-blue-500"
                 />
               </div>
@@ -883,7 +900,7 @@ export const StableSourceMappingStep: React.FC<StableStepProps> = ({ data, onCha
             {/* List of sources */}
             <div className="p-2 overflow-y-auto max-h-72 divide-y divide-[#F1F5FA]">
               {loadingSources ? (
-                <div className="py-8 text-center text-[#657794] text-[12px]">Loading sources...</div>
+                <div className="py-8 text-center text-[#657794] text-[12px]">Loading sources…</div>
               ) : groupedSources.length === 0 ? (
                 <div className="py-8 text-center text-[#657794] text-[12px]">No source found for this view.</div>
               ) : (
@@ -1325,7 +1342,7 @@ export const StableReviewStep: React.FC<StableStepProps> = ({ data, onChange, er
           />
           <div className="text-[12px] text-[#334568] leading-relaxed">
             <span className="font-semibold text-[#111B37]">
-              I confirm the creation of Supertable "{data.physical_name || '...'}"
+              I confirm the creation of Supertable "{data.physical_name || '…'}"
             </span>{' '}
             in database "{data.database_name}".
           </div>

@@ -1,0 +1,185 @@
+/* Dashboard canvas: grid placeholder, resize handles and view menu, themed through --dash-* variables. */
+
+.dash-canvas .react-grid-item.react-grid-placeholder {
+  background: var(--dash-accent, #2a82e7);
+  opacity: 0.15;
+  border-radius: var(--dash-radius, 12px);
+  transition-duration: 100ms;
+}
+
+.dash-canvas .react-grid-item {
+  transition-property: transform, width, height;
+}
+
+.dash-canvas .react-grid-item.cssTransforms {
+  transition-property: transform, width, height;
+}
+
+.dash-canvas .react-grid-item.resizing,
+.dash-canvas .react-grid-item.react-draggable-dragging {
+  z-index: 5;
+  transition: none;
+}
+
+.dash-canvas .react-grid-item > .react-resizable-handle {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.dash-canvas.dash-editing .react-grid-item:hover > .react-resizable-handle,
+.dash-canvas.dash-editing .react-grid-item:focus-within > .react-resizable-handle {
+  opacity: 1;
+}
+
+.dash-canvas .react-grid-item > .react-resizable-handle::after {
+  border-color: var(--dash-text-muted, #94a3b8);
+}
+
+.dash-canvas .react-grid-item > .react-resizable-handle.react-resizable-handle-e,
+.dash-canvas .react-grid-item > .react-resizable-handle.react-resizable-handle-s {
+  background-image: none;
+}
+
+.dash-canvas .react-grid-item > .react-resizable-handle.react-resizable-handle-e::after,
+.dash-canvas .react-grid-item > .react-resizable-handle.react-resizable-handle-s::after {
+  display: none;
+}
+
+/* View mode: the widget menu appears on hover / keyboard focus, always on touch screens. */
+.dash-widget-menu {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.dash-widget:hover .dash-widget-menu,
+.dash-widget:focus-within .dash-widget-menu {
+  opacity: 1;
+}
+@media (hover: none) {
+  .dash-widget-menu {
+    opacity: 1;
+  }
+}
+
+/* Edit mode: toolbar buttons fade in on hover or when the widget is selected. */
+.dash-editing .dash-widget .dash-drag-handle > div:last-child {
+  opacity: 0.55;
+}
+.dash-editing .dash-widget:hover .dash-drag-handle > div:last-child,
+.dash-editing .dash-widget[data-selected='true'] .dash-drag-handle > div:last-child {
+  opacity: 1;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dash-canvas .react-grid-item,
+  .dash-canvas .react-grid-item.cssTransforms {
+    transition: none;
+  }
+}
+
+/* The Studio covers the main navigation; the top bar (and its menus) and banners stay above it. */
+html.fx-studio-open .fx-topbar,
+html.fx-studio-open .fx-banner-stack {
+  z-index: 42;
+}
+/* Banners span the full width over the Studio (the navigation under them is covered). */
+html.fx-studio-open .fx-banner-stack {
+  left: 0;
+}
+
+/* One-row widgets: the Studio header floats over the body and shows on hover (or keyboard focus inside it),
+   so a selected link/divider still shows its content; the Inspector has the widget actions. */
+.dash-widget.dash-tiny .dash-tiny-head {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.dash-widget.dash-tiny:hover .dash-tiny-head,
+.dash-widget.dash-tiny .dash-tiny-head:focus-within {
+  opacity: 1;
+}
+
+/* Widget rules (formerly injected at runtime, which the appliance CSP blocks). */
+@keyframes fx-w-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.25;
+  }
+}
+
+@keyframes fx-w-pulse {
+  0%,
+  100% {
+    opacity: 0.55;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+.fx-w-blink {
+  animation: fx-w-blink 1.6s ease-in-out infinite;
+}
+
+.fx-w-skeleton {
+  animation: fx-w-pulse 1.4s ease-in-out infinite;
+}
+
+.fx-w-table tbody tr:hover td {
+  background: var(--fx-w-hover);
+}
+
+.fx-w-link:focus-visible {
+  outline: 2px solid var(--fx-w-focus);
+  outline-offset: 2px;
+}
+
+.fx-w-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.fx-w-scroll::-webkit-scrollbar-thumb {
+  background: var(--fx-w-thumb, #d4dfec);
+  border-radius: 4px;
+}
+
+@keyframes fx-sym-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fx-sym-flow {
+  from {
+    stroke-dashoffset: 24;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+.fx-sym-rotate {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: fx-sym-spin 2.4s linear infinite;
+}
+
+.fx-sym-flow {
+  stroke-dasharray: 8 4;
+  animation: fx-sym-flow 1s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fx-w-blink,
+  .fx-w-skeleton,
+  .fx-sym-rotate,
+  .fx-sym-flow {
+    animation: none;
+  }
+}

@@ -35,10 +35,20 @@ def _tenant_advisory_lock_key(tenant_id: UUID) -> int:
     return int.from_bytes(digest[:8], byteorder="big", signed=True)
 
 
+def _stable_json_digest(value: Any) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        raw = value
+    else:
+        raw = json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
 async def _collect_structural_fingerprint(session: AsyncSession, tenant_id: UUID) -> str:
-    """Deterministic fingerprint of the protected configuration (connections, signals, models,
-    storage objects, resources, formulas). Any query error propagates: a fingerprint that silently
-    skips a part would let a preview hash match a changed configuration."""
+    """Deterministic non-reflective fingerprint of protected configuration (connections, signals, models,
+    storage objects/drafts/bindings, dashboards/revisions/templates, resources, formulas). Any query error
+    propagates: a fingerprint that silently skips a part would let a preview hash match a changed configuration."""
     p = {"tenant_id": tenant_id}
     parts: list[str] = []
     for sql, fmt in (
@@ -51,6 +61,21 @@ async def _collect_structural_fingerprint(session: AsyncSession, tenant_id: UUID
         ("SELECT id, physical_name, object_type FROM storage_objects "
          "WHERE tenant_id = CAST(:tenant_id AS uuid) AND status != 'PURGED' ORDER BY id",
          lambda r: f"{r['id']}:{r['physical_name']}:{r['object_type']}"),
+        ("SELECT id, object_kind, name, revision, state, spec_hash FROM storage_object_drafts "
+         "WHERE tenant_id = CAST(:tenant_id AS uuid) ORDER BY id",
+         lambda r: f"{r['id']}:{r['object_kind']}:{r['name']}:{r['revision']}:{r['state']}:{r.get('spec_hash') or ''}"),
+        ("SELECT id, physical_db, physical_subtable, canonical_source_id, target_column, status FROM storage_bindings "
+         "WHERE tenant_id = CAST(:tenant_id AS uuid) ORDER BY id",
+         lambda r: f"{r['id']}:{r['physical_db']}.{r['physical_subtable']}:{r['canonical_source_id']}->{r['target_column']}:{r['status']}"),
+        ("SELECT id, name, draft_revision, published_revision, draft_json, archived_at, version FROM dashboards "
+         "WHERE tenant_id = CAST(:tenant_id AS uuid) ORDER BY id",
+         lambda r: f"{r['id']}:{r['name']}:{r['draft_revision']}:{r.get('published_revision')}:{r.get('archived_at')}:{r.get('version')}:{_stable_json_digest(r.get('draft_json'))}"),
+        ("SELECT id, dashboard_id, revision, document_json FROM dashboard_revisions "
+         "WHERE dashboard_id IN (SELECT id FROM dashboards WHERE tenant_id = CAST(:tenant_id AS uuid)) ORDER BY id",
+         lambda r: f"{r['id']}:{r['dashboard_id']}:{r['revision']}:{_stable_json_digest(r.get('document_json'))}"),
+        ("SELECT id, name, document_json, roles_json FROM dashboard_templates "
+         "WHERE tenant_id = CAST(:tenant_id AS uuid) ORDER BY id",
+         lambda r: f"{r['id']}:{r['name']}:{_stable_json_digest(r.get('document_json'))}:{_stable_json_digest(r.get('roles_json'))}"),
         ("SELECT id, code FROM resources WHERE tenant_id = CAST(:tenant_id AS uuid) ORDER BY id",
          lambda r: f"{r['id']}:{r['code']}"),
         ("SELECT f.id, f.expression_source, f.revision FROM formula_definitions f "
@@ -124,6 +149,12 @@ async def _collect_pg_cleared_counts(session: AsyncSession, tenant_id: UUID) -> 
         "export_jobs": await _safe_count(
             session, "SELECT COUNT(*) AS cnt FROM export_jobs WHERE tenant_id = CAST(:tenant_id AS uuid)", p
         ),
+        "storage_field_state": await _safe_count(
+            session, "SELECT COUNT(*) AS cnt FROM storage_field_state WHERE tenant_id = CAST(:tenant_id AS uuid)", p
+        ),
+        "storage_record_outbox": await _safe_count(
+            session, "SELECT COUNT(*) AS cnt FROM storage_record_outbox WHERE tenant_id = CAST(:tenant_id AS uuid)", p
+        ),
     }
 
 
@@ -195,6 +226,36 @@ async def _collect_preserved_counts(session: AsyncSession, tenant_id: UUID) -> d
         """,
         p,
     )
+    storage_objects = await _safe_count(
+        session,
+        "SELECT COUNT(*) AS cnt FROM storage_objects WHERE tenant_id = CAST(:tenant_id AS uuid) AND status <> 'PURGED'",
+        p,
+    )
+    storage_bindings = await _safe_count(
+        session,
+        "SELECT COUNT(*) AS cnt FROM storage_bindings WHERE tenant_id = CAST(:tenant_id AS uuid)",
+        p,
+    )
+    dashboards_cnt = await _safe_count(
+        session,
+        "SELECT COUNT(*) AS cnt FROM dashboards WHERE tenant_id = CAST(:tenant_id AS uuid)",
+        p,
+    )
+    dashboard_revisions = await _safe_count(
+        session,
+        """
+        SELECT COUNT(*) AS cnt
+        FROM dashboard_revisions r
+        JOIN dashboards d ON d.id = r.dashboard_id
+        WHERE d.tenant_id = CAST(:tenant_id AS uuid)
+        """,
+        p,
+    )
+    dashboard_templates = await _safe_count(
+        session,
+        "SELECT COUNT(*) AS cnt FROM dashboard_templates WHERE tenant_id = CAST(:tenant_id AS uuid)",
+        p,
+    )
     return {
         "connections": connections,
         "signals_active": signals_active,
@@ -202,6 +263,11 @@ async def _collect_preserved_counts(session: AsyncSession, tenant_id: UUID) -> d
         "data_models": data_models,
         "data_models_archived": data_models_archived,
         "storage_designs": storage_designs,
+        "storage_objects": storage_objects,
+        "storage_bindings": storage_bindings,
+        "dashboards": dashboards_cnt,
+        "dashboard_revisions": dashboard_revisions,
+        "dashboard_templates": dashboard_templates,
         "resources": resources_cnt,
         "resources_archived": resources_archived,
         "admin_accounts": admin_accounts,

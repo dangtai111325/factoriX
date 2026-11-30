@@ -17,14 +17,19 @@ RUN apt-get update \
 COPY infrastructure/docker/requirements.txt /tmp/requirements.txt
 RUN pip install --no-cache-dir -r /tmp/requirements.txt && rm /tmp/requirements.txt
 WORKDIR /opt/factorix
-COPY apps/center /opt/factorix/apps/center
-COPY apps/acquisition /opt/factorix/apps/acquisition
-COPY apps/shared /opt/factorix/apps/shared
-COPY apps/edge /opt/factorix/apps/edge
+COPY apps/center/src /opt/factorix/apps/center/src
+COPY apps/center/migrations /opt/factorix/apps/center/migrations
+COPY apps/center/alembic.ini /opt/factorix/apps/center/alembic.ini
+COPY apps/center/pyproject.toml /opt/factorix/apps/center/pyproject.toml
+COPY apps/acquisition/src /opt/factorix/apps/acquisition/src
+COPY apps/acquisition/pyproject.toml /opt/factorix/apps/acquisition/pyproject.toml
+COPY apps/shared/src /opt/factorix/apps/shared/src
+COPY apps/edge/src /opt/factorix/apps/edge/src
 COPY infrastructure/postgres /opt/factorix/infrastructure/postgres
 COPY infrastructure/docker /opt/factorix/infrastructure/docker
 COPY --from=web /src/dist /opt/factorix/apps/web/dist
-RUN sed -i 's/\r$//' /opt/factorix/infrastructure/docker/entrypoint.sh && chmod +x /opt/factorix/infrastructure/docker/entrypoint.sh
+RUN sed -i 's/\r$//' /opt/factorix/infrastructure/docker/entrypoint.sh /opt/factorix/infrastructure/docker/backup.sh \
+    && chmod +x /opt/factorix/infrastructure/docker/entrypoint.sh /opt/factorix/infrastructure/docker/backup.sh
 ENV PATH="/usr/lib/postgresql/17/bin:${PATH}" \
     LANG=C.UTF-8 \
     PYTHONPATH=/opt/factorix/apps/center/src:/opt/factorix/apps/acquisition/src:/opt/factorix/apps/edge/src:/opt/factorix/apps/shared/src \

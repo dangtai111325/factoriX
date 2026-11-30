@@ -143,6 +143,16 @@ async def stage_r0_preflight(
     if lock_row is not None and lock_row.get("acquired") is False:
         raise AppError(409, "RESET_IN_PROGRESS", "A telemetry reset is already in progress for this tenant.")
 
+    # Also acquire a session-level advisory lock that survives the R1 commit across R2..R5
+    # and automatically releases if the worker crashes mid-reset (enabling RST-06 crash recovery).
+    sess_lock_row = await fetch_one(
+        session,
+        "SELECT pg_try_advisory_lock(CAST(:lock_key AS bigint)) AS acquired",
+        {"lock_key": lock_key},
+    )
+    if sess_lock_row is not None and sess_lock_row.get("acquired") is False:
+        raise AppError(409, "RESET_IN_PROGRESS", "A telemetry reset is already in progress for this tenant.")
+
     now = utcnow()
     await execute(
         session,
@@ -157,7 +167,7 @@ async def stage_r0_preflight(
     gen_row = await fetch_one(
         session,
         """
-        SELECT active_epoch, lifecycle_state
+        SELECT active_epoch, lifecycle_state, reset_operation_id
         FROM telemetry_generations
         WHERE tenant_id = CAST(:tenant_id AS uuid)
         FOR UPDATE
@@ -165,7 +175,58 @@ async def stage_r0_preflight(
         {"tenant_id": tid},
     )
     if gen_row and str(gen_row.get("lifecycle_state") or "").upper() == "RESETTING":
-        raise AppError(409, "RESET_IN_PROGRESS", "A telemetry reset is already in progress for this tenant.")
+        # RST-06 crash recovery: if a previous worker crashed after committing R1, its PostgreSQL
+        # session advisory lock has already been released. Check whether the recorded operation is
+        # an orphaned RUNNING saga; if we actually hold the PG session advisory lock (sess_lock_row
+        # explicitly returned acquired=True) and the prior op is still RUNNING, mark it FAILED and
+        # recover cleanly instead of deadlocking forever on 409 RESET_IN_PROGRESS.
+        stale_op_id = gen_row.get("reset_operation_id")
+        can_recover = bool(sess_lock_row is not None and sess_lock_row.get("acquired") is True and stale_op_id)
+        stale_op = None
+        if can_recover:
+            stale_op = await fetch_one(
+                session,
+                """
+                SELECT id, status, started_at
+                FROM storage_operations
+                WHERE tenant_id = CAST(:tenant_id AS uuid)
+                  AND id = CAST(:op_id AS uuid)
+                  AND operation_type = CAST(:op_type AS text)
+                  AND status = 'RUNNING'
+                """,
+                {"tenant_id": tid, "op_id": stale_op_id, "op_type": OPERATION_KIND},
+            )
+        if stale_op is not None:
+            logger.warning(
+                "Recovering tenant %s from orphaned RESETTING operation %s (prior worker crashed after R1 commit)",
+                tid,
+                stale_op["id"],
+            )
+            await execute(
+                session,
+                """
+                UPDATE storage_operations
+                SET status = 'FAILED',
+                    completed_at = CAST(:now AS timestamptz),
+                    error_code = 'RESET_INTERRUPTED_RECOVERY',
+                    error_message = 'Previous reset worker exited after R1 commit; recovered by subsequent reset.'
+                WHERE id = CAST(:id AS uuid) AND tenant_id = CAST(:tenant_id AS uuid)
+                """,
+                {"now": now, "id": stale_op["id"], "tenant_id": tid},
+            )
+            await execute(
+                session,
+                """
+                UPDATE telemetry_generations
+                SET lifecycle_state = 'FAILED_FENCED',
+                    updated_at = CAST(:now AS timestamptz)
+                WHERE tenant_id = CAST(:tenant_id AS uuid)
+                """,
+                {"now": now, "tenant_id": tid},
+            )
+        else:
+            await release_reset_session_lock(session, tid)
+            raise AppError(409, "RESET_IN_PROGRESS", "A telemetry reset is already in progress for this tenant.")
 
     previous_epoch = max(1, int((gen_row or {}).get("active_epoch") or 1))
     new_epoch = previous_epoch + 1
@@ -540,6 +601,7 @@ async def stage_r4_clear_pg_runtime_caches(session: AsyncSession, run: ResetRun)
         **{k: int(pg_before.get(k) or 0) for k in (
             "observations", "ingest_dedup", "latest_signal_state", "observation_quarantine",
             "model_snapshots", "model_state", "commissioning_jobs", "export_jobs",
+            "storage_field_state", "storage_record_outbox",
         )},
         "tdengine_operational_subtables": len(op_subs_before),
         "tdengine_managed_subtables": len(managed_subs_before),
@@ -729,8 +791,22 @@ async def stage_r5_resume_and_audit(session: AsyncSession, run: ResetRun, eff_li
     }
 
 
+async def release_reset_session_lock(session: AsyncSession, tid: UUID) -> None:
+    """Best-effort release of the tenant session-level advisory lock acquired in R0."""
+    lock_key = _tenant_advisory_lock_key(tid)
+    try:
+        await fetch_one(
+            session,
+            "SELECT pg_advisory_unlock(CAST(:lock_key AS bigint)) AS released",
+            {"lock_key": lock_key},
+        )
+    except Exception:  # noqa: BLE001
+        logger.debug("Could not release reset session advisory lock for %s", tid, exc_info=True)
+
+
 async def record_failed_fenced(session: AsyncSession, run: ResetRun, exc: Exception) -> None:
-    """A stage of R2..R5 raised: tenant ``FAILED_FENCED`` + saga row ``FAILED`` (best effort); the caller re-raises."""
+    """A stage of R2..R5 raised: rollback any failed in-flight tx, persist tenant ``FAILED_FENCED`` + saga row
+    ``FAILED`` in a clean committed transaction so the caller's rollback cannot erase it, then return for re-raise."""
     tid, operation_id, stage_details = run.tid, run.operation_id, run.stage_details
 
     fail_now = utcnow()
@@ -738,6 +814,8 @@ async def record_failed_fenced(session: AsyncSession, run: ResetRun, exc: Except
     stage_details["result_status"] = "FAILED"
     stage_details["error"] = {"code": err_code, "message": str(exc), "at": iso_ms(fail_now)}
     try:
+        if hasattr(session, "rollback"):
+            await session.rollback()
         await execute(
             session,
             """
@@ -768,5 +846,7 @@ async def record_failed_fenced(session: AsyncSession, run: ResetRun, exc: Except
                 "tenant_id": tid,
             },
         )
+        if hasattr(session, "commit"):
+            await session.commit()
     except Exception:  # noqa: BLE001
         logger.debug("Could not persist FAILED_FENCED state after reset exception", exc_info=True)

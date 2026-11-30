@@ -14,7 +14,6 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.live.freshness_service import FreshnessService, freshness_service
-from factorix.domain.signal_state import evaluate_signal_state  # noqa: F401 - re-exported by modules.telemetry
 from factorix.modules.live_state import (
     compute_health_dimensions,
     extract_runtime_health,
@@ -170,8 +169,10 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
                s.status AS nb_signal_status
         FROM latest_signal_state l
         JOIN signal_definitions s ON s.id = l.signal_id
-        LEFT JOIN LATERAL (
-            SELECT COALESCE((f.address_json->>'nullable') = 'true', FALSE) AS nullable,
+        LEFT JOIN (
+            SELECT DISTINCT ON (b.signal_id)
+                   b.signal_id,
+                   COALESCE((f.address_json->>'nullable') = 'true', FALSE) AS nullable,
                    b.enabled AS binding_enabled,
                    c.id AS connection_id,
                    c.health AS connection_health,
@@ -181,9 +182,9 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
             JOIN source_fields f ON f.id = b.source_field_id
             LEFT JOIN acquisition_jobs j ON j.id = f.acquisition_job_id
             LEFT JOIN connections c ON c.id = j.connection_id
-            WHERE b.signal_id = l.signal_id AND b.enabled = TRUE AND b.valid_to IS NULL
-            LIMIT 1
-        ) nb ON TRUE
+            WHERE b.signal_id = ANY(:ids) AND b.enabled = TRUE AND b.valid_to IS NULL
+            ORDER BY b.signal_id
+        ) nb ON nb.signal_id = l.signal_id
         WHERE l.tenant_id = :tenant_id AND l.signal_id = ANY(:ids)
         """,
         {"tenant_id": tenant_id, "ids": signal_ids},
@@ -197,17 +198,9 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
     sig_meta_by_id: dict[UUID, dict[str, Any]] = {}
 
     if isinstance(session, AsyncSession):
-        try:
-            async with session.begin_nested():
-                gen_res = await session.execute(
-                    text("SELECT active_epoch FROM telemetry_generations WHERE tenant_id = :tenant_id"),
-                    {"tenant_id": tenant_id},
-                )
-                gen_row = gen_res.mappings().first()
-                if gen_row is not None and gen_row.get("active_epoch") is not None:
-                    active_epoch = max(1, int(gen_row["active_epoch"]))
-        except SQLAlchemyError:
-            active_epoch = 1
+        from factorix.modules.history_repository import _active_epoch_for
+
+        active_epoch = await _active_epoch_for(session, tenant_id)
 
         try:
             async with session.begin_nested():
@@ -231,57 +224,60 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
 
         if live_provider is not None:
             live_provider.set_active_epoch(tenant_id, active_epoch)
-            try:
-                async with session.begin_nested():
-                    meta_res = await session.execute(
-                        text(
-                            """
-                            SELECT s.id, s.resource_id, s.key, s.display_name, s.data_type, s.unit,
-                                   s.expected_interval_ms, s.status AS signal_status,
-                                   COALESCE(nb.nullable, FALSE) AS nullable,
-                                   COALESCE(nb.binding_enabled, FALSE) AS binding_enabled,
-                                   nb.connection_id, nb.connection_health, nb.connection_status,
-                                   nb.job_interval_ms
-                            FROM signal_definitions s
-                            LEFT JOIN LATERAL (
-                                SELECT COALESCE((f.address_json->>'nullable') = 'true', FALSE) AS nullable,
-                                       b.enabled AS binding_enabled,
-                                       c.id AS connection_id,
-                                       c.health AS connection_health,
-                                       c.status AS connection_status,
-                                       j.interval_ms AS job_interval_ms
-                                FROM signal_bindings b
-                                JOIN source_fields f ON f.id = b.source_field_id
-                                LEFT JOIN acquisition_jobs j ON j.id = f.acquisition_job_id
-                                LEFT JOIN connections c ON c.id = j.connection_id
-                                WHERE b.signal_id = s.id AND b.valid_to IS NULL
-                                ORDER BY b.enabled DESC, b.valid_from DESC
-                                LIMIT 1
-                            ) nb ON TRUE
-                            WHERE s.tenant_id = :tenant_id AND s.id = ANY(:ids)
-                            """
-                        ),
-                        {"tenant_id": tenant_id, "ids": signal_ids},
-                    )
-                    for mr in meta_res.mappings().all():
-                        sid_u = as_uuid(mr["id"])
-                        sig_meta_by_id[sid_u] = dict(mr)
-            except SQLAlchemyError:
-                sig_meta_by_id = {}
+            pg_ids = {as_uuid(r["signal_id"]) for r in rows}
+            missing_ids = [sid for sid in signal_ids if as_uuid(sid) not in pg_ids]
+            if missing_ids:
+                try:
+                    async with session.begin_nested():
+                        meta_res = await session.execute(
+                            text(
+                                """
+                                SELECT s.id, s.resource_id, s.key, s.display_name, s.data_type, s.unit,
+                                       s.expected_interval_ms, s.status AS signal_status,
+                                       COALESCE(nb.nullable, FALSE) AS nullable,
+                                       COALESCE(nb.binding_enabled, FALSE) AS binding_enabled,
+                                       nb.connection_id, nb.connection_health, nb.connection_status,
+                                       nb.job_interval_ms
+                                FROM signal_definitions s
+                                LEFT JOIN (
+                                    SELECT DISTINCT ON (b.signal_id)
+                                           b.signal_id,
+                                           COALESCE((f.address_json->>'nullable') = 'true', FALSE) AS nullable,
+                                           b.enabled AS binding_enabled,
+                                           c.id AS connection_id,
+                                           c.health AS connection_health,
+                                           c.status AS connection_status,
+                                           j.interval_ms AS job_interval_ms
+                                    FROM signal_bindings b
+                                    JOIN source_fields f ON f.id = b.source_field_id
+                                    LEFT JOIN acquisition_jobs j ON j.id = f.acquisition_job_id
+                                    LEFT JOIN connections c ON c.id = j.connection_id
+                                    WHERE b.signal_id = ANY(:ids) AND b.valid_to IS NULL
+                                    ORDER BY b.signal_id, b.enabled DESC, b.valid_from DESC
+                                ) nb ON nb.signal_id = s.id
+                                WHERE s.tenant_id = :tenant_id AND s.id = ANY(:ids)
+                                """
+                            ),
+                            {"tenant_id": tenant_id, "ids": missing_ids},
+                        )
+                        for mr in meta_res.mappings().all():
+                            sid_u = as_uuid(mr["id"])
+                            sig_meta_by_id[sid_u] = dict(mr)
+                except SQLAlchemyError:
+                    sig_meta_by_id = {}
 
-            if sig_meta_by_id:
-                # Only signals with neither a cached entry nor a PostgreSQL latest row need TDengine
-                # cold recovery (the PG rows are seeded just below).
-                pg_ids = {as_uuid(r["signal_id"]) for r in rows}
-                missing_specs = {
-                    sid_u: meta
-                    for sid_u, meta in sig_meta_by_id.items()
-                    if sid_u not in pg_ids and live_provider.get_entry(tenant_id, sid_u) is None
-                }
-                if missing_specs:
-                    await live_provider.warm_from_tdengine(
-                        tenant_id, missing_specs, active_epoch=active_epoch, mark_unverified=True
-                    )
+                if sig_meta_by_id:
+                    # Only signals with neither a cached entry nor a PostgreSQL latest row need TDengine
+                    # cold recovery (the PG rows are seeded just below).
+                    missing_specs = {
+                        sid_u: meta
+                        for sid_u, meta in sig_meta_by_id.items()
+                        if sid_u not in pg_ids and live_provider.get_entry(tenant_id, sid_u) is None
+                    }
+                    if missing_specs:
+                        await live_provider.warm_from_tdengine(
+                            tenant_id, missing_specs, active_epoch=active_epoch, mark_unverified=True
+                        )
 
     out_rows: list[dict[str, Any]] = []
     seen_sids: set[UUID] = set()

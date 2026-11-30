@@ -14,7 +14,7 @@ import {
   Radio,
   FileCode,
 } from 'lucide-react';
-import { StorageWizardLayout, useWizardDraft, useStorageBackTarget, PendingDraftBanner } from './WizardShared';
+import { StorageWizardLayout, useWizardDraft, useStorageBackTarget, useStepHistory, PendingDraftBanner } from './WizardShared';
 import { Button } from '../../../components/common/Button';
 import { ActionToast, useActionToast } from '../../../components/common/ActionToast';
 import { WizardHeader, DraftChip, Banner } from '../../historian/hsUi';
@@ -46,6 +46,7 @@ import {
   SubtableWizardData,
 } from './SubtableWizardSteps';
 import { ApiError } from '../../../api/client';
+import { descriptionLengthError, nameLengthError, NameCheckResult, useServerNameCheck } from './useServerNameCheck';
 import {
   createDatabase,
   createStable,
@@ -165,7 +166,9 @@ export const CreateStorageObjectWizard: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const kind = searchParams.get('kind'); // 'database' | 'stable' | 'subtable'
+  const databaseParam = searchParams.get('database');
   const backTarget = useStorageBackTarget('/historian/storage');
+  const allowLeaveRef = useRef<(() => void) | null>(null);
   const { toast, show: showToast, dismiss: dismissToast } = useActionToast();
 
   // Wizard Step index
@@ -186,12 +189,83 @@ export const CreateStorageObjectWizard: React.FC = () => {
 
   // Subtable wizard state
   const subtableDraft = useWizardDraft<SubtableWizardData>('fx_wizard_draft_subtable', INITIAL_SUBTABLE_DATA);
+
+  // Step 1 name check on the server (R1-17a / R1-29): reserved names, length, prefixes, conflicts.
+  const dbNameCheck = useServerNameCheck(
+    { kind: 'database', name: dbDraft.data.physical_name, description: dbDraft.data.description },
+    kind === 'database' && currentStep === 0,
+  );
+  const stableNameCheck = useServerNameCheck(
+    { kind: 'stable', name: stableDraft.data.physical_name, database: stableDraft.data.database_name, description: stableDraft.data.description },
+    kind === 'stable' && currentStep === 0 && !!stableDraft.data.database_name,
+  );
+  const subtableNameCheck = useServerNameCheck(
+    {
+      kind: 'subtable',
+      name: subtableDraft.data.physical_name,
+      database: subtableDraft.data.database_name,
+      stable: subtableDraft.data.stable_name,
+      description: subtableDraft.data.description,
+    },
+    kind === 'subtable' && currentStep === 0 && !!subtableDraft.data.stable_id,
+  );
+  const nameCheck = kind === 'database' ? dbNameCheck : kind === 'stable' ? stableNameCheck : subtableNameCheck;
+  /** Step 1 field errors: what "Next" found, else what the live server check found. */
+  const stepErrors = currentStep === 0 ? { ...nameCheck.result.errors, ...errors } : errors;
+  /** "Next" on step 1: block on the server's verdict (an older server without the route never blocks). */
+  const passServerNameCheck = async (check: () => Promise<NameCheckResult>): Promise<boolean> => {
+    const r = await check();
+    if (Object.keys(r.errors).length === 0) return true;
+    setErrors(r.errors);
+    return false;
+  };
+  const conflict = currentStep === 0 ? nameCheck.result.conflict : null;
+  const nameConflictBanner = conflict ? (
+    <div className="mb-4">
+      <Banner
+        tone="error"
+        action={
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => {
+              const id = conflict.kind === 'database' ? `db:${conflict.name}` : `${conflict.kind}:${conflict.database}.${conflict.name}`;
+              navigate(`/historian/storage/object/${encodeURIComponent(id)}`, { state: { from: backTarget } });
+            }}
+          >
+            Open it
+          </Button>
+        }
+      >
+        {nameCheck.result.errors.physical_name}
+      </Banner>
+    </div>
+  ) : null;
   // ---- server draft (D5 / H14): ?draft=<id> reopens it; "Save draft" keeps it on the server
   const location = useLocation();
   const draftParam = searchParams.get('draft');
   const [serverDraft, setServerDraft] = useState<ServerDraftRef | null>(null);
   const [draftState, setDraftState] = useState<{ loading: boolean; error: string | null; opened: string | null }>({ loading: false, error: null, opened: null });
   const wizardFor = (k: string | null) => (k === 'database' ? dbDraft : k === 'stable' ? stableDraft : subtableDraft);
+  // Steps live in the browser history: Back = previous step, not out of the wizard (R1-28 / B-07). A step in the
+  // URL (reload, deep link, browser Forward) is shown only when every earlier step passes the same checks as "Next"
+  // (the step 1 name check on the server included); otherwise the wizard starts at step 1.
+  const stepErrorsOf = (step: number): Record<string, string> =>
+    kind === 'database' ? dbStepErrors(step) : kind === 'stable' ? stableStepErrors(step) : subtableStepErrors(step);
+  useStepHistory(currentStep, setCurrentStep, {
+    enabled: (kind === 'database' || kind === 'stable' || kind === 'subtable') && !created,
+    // A reopened server draft (?draft=) is loaded before a ?step in the URL is judged.
+    ready: !draftState.loading && (!draftParam || !!serverDraft || !!draftState.error),
+    reachable: async (target) => {
+      for (let s = 0; s < target; s++) if (Object.keys(stepErrorsOf(s)).length > 0) return s;
+      const serverName = await nameCheck.check();
+      return Object.keys(serverName.errors).length > 0 ? 0 : target;
+    },
+    onRefused: (step) => {
+      setErrors(stepErrorsOf(step));
+    },
+  });
   useEffect(() => {
     if (!draftParam) {
       setServerDraft(null);
@@ -247,7 +321,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
       if (!draftParam) {
         const next = new URLSearchParams(searchParams);
         next.set('draft', saved.id);
-        setSearchParams(next, { replace: true });
+        setSearchParams(next, { replace: true, state: location.state });
       }
     } catch (err: unknown) {
       const status = (err as { status?: number }).status;
@@ -296,6 +370,10 @@ export const CreateStorageObjectWizard: React.FC = () => {
   const [parentStable, setParentStable] = useState<TDStable | null>(null);
   const stableId = subtableDraft.data.stable_id;
   const updateSubtableDraft = subtableDraft.updateData;
+  const subtableIsDirtyRef = useRef(subtableDraft.isDirty);
+  subtableIsDirtyRef.current = subtableDraft.isDirty;
+  const stableIsDirtyRef = useRef(stableDraft.isDirty);
+  stableIsDirtyRef.current = stableDraft.isDirty;
 
   // When subtable parent STable changes, load its full details
   useEffect(() => {
@@ -309,19 +387,24 @@ export const CreateStorageObjectWizard: React.FC = () => {
       .then((stable) => {
         if (!active) return;
         setParentStable(stable);
-        updateSubtableDraft((draft) => {
+        const applyTags = (draft: SubtableWizardData): SubtableWizardData => {
           if (draft.stable_id !== stableId) return draft;
           const previousValues = new Map(draft.tag_values.map((tag) => [tag.tag_name, tag.value]));
           return {
             ...draft,
             tag_values: stable.tags.map((tag) => ({ tag_name: tag.name, value: previousValues.get(tag.name) ?? '' })),
           };
-        });
+        };
+        if (!subtableIsDirtyRef.current) {
+          subtableDraft.rebaseData(applyTags);
+        } else {
+          updateSubtableDraft(applyTags);
+        }
       })
       .catch(() => {});
 
     return () => { active = false; };
-  }, [kind, stableId, updateSubtableDraft]);
+  }, [kind, stableId, updateSubtableDraft, subtableDraft.rebaseData]);
 
   // "Resume" in the Drafts dialog (?resume=1) is an explicit choice: apply that tab draft once.
   const resumeParam = searchParams.get('resume');
@@ -354,7 +437,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
         if (!active) return;
         const o = obj as unknown as Record<string, any>;
         if (kind === 'stable' && Array.isArray(o.columns)) {
-          stableDraft.updateData((d) => ({
+          const applyStableDup = (d: StableWizardData): StableWizardData => ({
             ...d,
             database_name: o.database_name || d.database_name,
             physical_name: `${o.physical_name}_copy`.slice(0, 63),
@@ -366,11 +449,13 @@ export const CreateStorageObjectWizard: React.FC = () => {
             })),
             tags: (o.tags || []).map((t: any) => ({ name: t.name, td_type: t.length ? `${String(t.td_type).toUpperCase()}(${t.length})` : String(t.td_type).toUpperCase() })),
             confirmed: false,
-          }));
+          });
+          if (!stableIsDirtyRef.current) stableDraft.rebaseData(applyStableDup);
+          else stableDraft.updateData(applyStableDup);
         }
         if (kind === 'subtable' && o.stable_name) {
           const stableRef = `${o.database_name}.${o.stable_name}`;
-          subtableDraft.updateData((d) => ({
+          const applySubDup = (d: SubtableWizardData): SubtableWizardData => ({
             ...d,
             stable_id: stableRef,
             stable_name: o.stable_name,
@@ -383,21 +468,35 @@ export const CreateStorageObjectWizard: React.FC = () => {
             no_binding: false,
             recording_mode: (o.recording?.mode as RecordingMode) || 'ON_CHANGE',
             confirmed: false,
-          }));
+          });
+          if (!subtableIsDirtyRef.current) subtableDraft.rebaseData(applySubDup);
+          else subtableDraft.updateData(applySubDup);
         }
       })
       .catch(() => undefined);
     return () => { active = false; };
   }, [duplicateParam, kind]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  useEffect(() => {
+    if (kind !== 'stable' || !databaseParam || draftParam || duplicateParam) return;
+    if (!stableIsDirtyRef.current) {
+      stableDraft.rebaseData((draft) =>
+        draft.database_name === databaseParam ? draft : { ...draft, database_name: databaseParam },
+      );
+    }
+  }, [kind, databaseParam, draftParam, duplicateParam]); // eslint-disable-line react-hooks/exhaustive-deps
+
   const stableParam = searchParams.get('stable');
   useEffect(() => {
     if (kind !== 'subtable' || !stableParam || !stableParam.includes('.')) return;
     const [db, st] = stableParam.split('.', 2);
-    updateSubtableDraft((draft) => (draft.stable_id === stableParam ? draft : {
-      ...draft, stable_id: stableParam, stable_name: st, database_name: db, tag_values: [], bindings: [],
-    }));
-  }, [kind, stableParam, updateSubtableDraft]);
+    const applyStableParam = (draft: SubtableWizardData): SubtableWizardData =>
+      draft.stable_id === stableParam
+        ? draft
+        : { ...draft, stable_id: stableParam, stable_name: st, database_name: db, tag_values: [], bindings: [] };
+    if (!subtableIsDirtyRef.current) subtableDraft.rebaseData(applyStableParam);
+    else updateSubtableDraft(applyStableParam);
+  }, [kind, stableParam, updateSubtableDraft, subtableDraft.rebaseData]);
 
   // Clear the stale error banner as soon as the user edits again (R1-27).
   useEffect(() => { setSubmitError(null); }, [currentStep]);
@@ -415,7 +514,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
       if (draftParam) {
         const next = new URLSearchParams(searchParams);
         next.delete('draft');
-        setSearchParams(next, { replace: true });
+        setSearchParams(next, { replace: true, state: location.state });
       }
       const noun = kind === 'stable' ? 'supertable' : kind || 'object';
       showToast({
@@ -429,6 +528,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
     try {
       const initialOp = await opPromise;
       if (!initialOp || !initialOp.id) {
+        allowLeaveRef.current?.();
         navigate(backTarget);
         return;
       }
@@ -469,17 +569,26 @@ export const CreateStorageObjectWizard: React.FC = () => {
   // Database Wizard Handlers
   // ==========================================================================
 
+  /** Show a step's field errors; true when there are none. */
+  const showStepErrors = (errs: Record<string, string>): boolean => {
+    setErrors(errs);
+    return Object.keys(errs).length === 0;
+  };
+
   const DB_STEPS = ['Name', 'Settings', 'Review'];
 
-  const validateDbStep = (step: number): boolean => {
+  const dbStepErrors = (step: number): Record<string, string> => {
     const errs: Record<string, string> = {};
     if (step === 0) {
       if (!dbDraft.data.physical_name) {
         errs.physical_name = 'Database name is required.';
+      } else if (nameLengthError(dbDraft.data.physical_name)) {
+        errs.physical_name = nameLengthError(dbDraft.data.physical_name)!;
       } else if (!DB_NAME_REGEX.test(dbDraft.data.physical_name)) {
-        errs.physical_name =
-          'Must start with a letter and contain only lowercase letters, digits, and underscores (max 63 chars).';
+        errs.physical_name = 'Must start with a letter and contain only lowercase letters, digits, and underscores.';
       }
+      const descErr = descriptionLengthError(dbDraft.data.description);
+      if (descErr) errs.description = descErr;
     } else if (step === 1) {
       if (!dbDraft.data.precision) {
         errs.precision = 'Timestamp precision is required.';
@@ -497,14 +606,14 @@ export const CreateStorageObjectWizard: React.FC = () => {
         errs.confirmed = 'You must confirm before creating the physical database.';
       }
     }
-    setErrors(errs);
-    return Object.keys(errs).length === 0;
+    return errs;
   };
+  const validateDbStep = (step: number): boolean => showStepErrors(dbStepErrors(step));
 
-  const handleDbNext = () => {
-    if (validateDbStep(currentStep)) {
-      setCurrentStep((prev) => Math.min(prev + 1, DB_STEPS.length - 1));
-    }
+  const handleDbNext = async () => {
+    if (!validateDbStep(currentStep)) return;
+    if (currentStep === 0 && !(await passServerNameCheck(dbNameCheck.check))) return;
+    setCurrentStep((prev) => Math.min(prev + 1, DB_STEPS.length - 1));
   };
 
   const handleDbSubmit = () => {
@@ -524,7 +633,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
 
   const STABLE_STEPS = ['Name', 'Columns', 'Tags', 'Source mapping', 'Recording', 'Review'];
 
-  const validateStableStep = (step: number): boolean => {
+  const stableStepErrors = (step: number): Record<string, string> => {
     const errs: Record<string, string> = {};
     if (step === 0) {
       if (!stableDraft.data.database_name) {
@@ -532,10 +641,14 @@ export const CreateStorageObjectWizard: React.FC = () => {
       }
       if (!stableDraft.data.physical_name) {
         errs.physical_name = 'Supertable name is required.';
+      } else if (nameLengthError(stableDraft.data.physical_name)) {
+        errs.physical_name = nameLengthError(stableDraft.data.physical_name)!;
       } else if (!DB_NAME_REGEX.test(stableDraft.data.physical_name)) {
         errs.physical_name =
           'Must start with a letter and contain only lowercase letters, digits, and underscores.';
       }
+      const descErr = descriptionLengthError(stableDraft.data.description);
+      if (descErr) errs.description = descErr;
     } else if (step === 1) {
       if (!stableDraft.data.columns || stableDraft.data.columns.length === 0) {
         errs.columns = 'At least one column is required.';
@@ -580,14 +693,14 @@ export const CreateStorageObjectWizard: React.FC = () => {
         errs.confirmed = 'You must confirm before deploying the Supertable.';
       }
     }
-    setErrors(errs);
-    return Object.keys(errs).length === 0;
+    return errs;
   };
+  const validateStableStep = (step: number): boolean => showStepErrors(stableStepErrors(step));
 
-  const handleStableNext = () => {
-    if (validateStableStep(currentStep)) {
-      setCurrentStep((prev) => Math.min(prev + 1, STABLE_STEPS.length - 1));
-    }
+  const handleStableNext = async () => {
+    if (!validateStableStep(currentStep)) return;
+    if (currentStep === 0 && !(await passServerNameCheck(stableNameCheck.check))) return;
+    setCurrentStep((prev) => Math.min(prev + 1, STABLE_STEPS.length - 1));
   };
 
   const handleStableSubmit = () => {
@@ -607,7 +720,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
 
   const SUBTABLE_STEPS = ['Name', 'Tag values', 'Bind field', 'How rows are written', 'Review'];
 
-  const validateSubtableStep = (step: number): boolean => {
+  const subtableStepErrors = (step: number): Record<string, string> => {
     const errs: Record<string, string> = {};
     if (step === 0) {
       if (!subtableDraft.data.stable_id) {
@@ -615,10 +728,14 @@ export const CreateStorageObjectWizard: React.FC = () => {
       }
       if (!subtableDraft.data.physical_name) {
         errs.physical_name = 'Subtable name is required.';
+      } else if (nameLengthError(subtableDraft.data.physical_name)) {
+        errs.physical_name = nameLengthError(subtableDraft.data.physical_name)!;
       } else if (!DB_NAME_REGEX.test(subtableDraft.data.physical_name)) {
         errs.physical_name =
           'Must start with a letter and contain only lowercase letters, digits, and underscores.';
       }
+      const descErr = descriptionLengthError(subtableDraft.data.description);
+      if (descErr) errs.description = descErr;
     } else if (step === 1) {
       // Check if all tags have values
       if (parentStable?.tags) {
@@ -639,23 +756,27 @@ export const CreateStorageObjectWizard: React.FC = () => {
         errs.confirmed = 'You must confirm before creating the subtable.';
       }
     }
-    setErrors(errs);
-    return Object.keys(errs).length === 0;
+    return errs;
   };
+  const validateSubtableStep = (step: number): boolean => showStepErrors(subtableStepErrors(step));
 
-  const handleSubtableNext = () => {
-    if (validateSubtableStep(currentStep)) {
-      setCurrentStep((prev) => Math.min(prev + 1, SUBTABLE_STEPS.length - 1));
-    }
+  const handleSubtableNext = async () => {
+    if (!validateSubtableStep(currentStep)) return;
+    if (currentStep === 0 && !(await passServerNameCheck(subtableNameCheck.check))) return;
+    setCurrentStep((prev) => Math.min(prev + 1, SUBTABLE_STEPS.length - 1));
   };
 
   const handleSubtableSubmit = () => {
     if (!validateSubtableStep(4)) return;
 
     executeWithPolling(
-      serverDraft
+      (serverDraft
         ? publishFromDraft('subtable', subtableDraft.data)
         : createSubtable(subtableIntent(subtableDraft.data) as unknown as Parameters<typeof createSubtable>[0])
+      ).then((res) => {
+        subtableDraft.discardPendingDraft();
+        return res;
+      })
     );
   };
 
@@ -748,10 +869,16 @@ export const CreateStorageObjectWizard: React.FC = () => {
       setCurrentStep(0);
       if (kind === 'subtable') {
         // Keep parent, mode and tag values of the same machine/line; clear name, field and binding.
-        subtableDraft.updateData((d) => ({
-          ...d, physical_name: '', display_name: '', description: '', bindings: [], no_binding: false, confirmed: false,
-          tag_values: d.tag_values.map((t) => (t.tag_name === 'field_key' ? { ...t, value: '' } : t)),
-        }));
+        subtableDraft.resetData({
+          ...subtableDraft.data,
+          physical_name: '',
+          display_name: '',
+          description: '',
+          bindings: [],
+          no_binding: false,
+          confirmed: false,
+          tag_values: subtableDraft.data.tag_values.map((t) => (t.tag_name === 'field_key' ? { ...t, value: '' } : t)),
+        });
       } else if (kind === 'stable') {
         stableDraft.clearDraft();
       } else {
@@ -803,6 +930,8 @@ export const CreateStorageObjectWizard: React.FC = () => {
           onNext={handleDbNext}
           onSubmit={handleDbSubmit}
           onSaveDraft={() => void saveDraft()}
+          onDiscard={() => dbDraft.clearDraft()}
+          allowLeaveRef={allowLeaveRef}
           badge={serverDraft ? <DraftChip state="draft" label={`Server draft · revision ${serverDraft.revision}`} /> : undefined}
           isDirty={dbDraft.isDirty}
           lastSavedAt={dbDraft.lastSavedAt}
@@ -812,11 +941,12 @@ export const CreateStorageObjectWizard: React.FC = () => {
         >
           {draftNotice}
           {!draftParam && <PendingDraftBanner draft={dbDraft.pendingDraft} onResume={dbDraft.resumeDraft} onDiscard={dbDraft.discardPendingDraft} />}
+          {nameConflictBanner}
           {currentStep === 0 && (
             <DatabaseBasicsStep
               data={dbDraft.data}
               onChange={dbDraft.updateData}
-              errors={errors}
+              errors={stepErrors}
             />
           )}
           {currentStep === 1 && (
@@ -862,6 +992,8 @@ export const CreateStorageObjectWizard: React.FC = () => {
           onNext={handleStableNext}
           onSubmit={handleStableSubmit}
           onSaveDraft={() => void saveDraft()}
+          onDiscard={() => stableDraft.clearDraft()}
+          allowLeaveRef={allowLeaveRef}
           badge={serverDraft ? <DraftChip state="draft" label={`Server draft · revision ${serverDraft.revision}`} /> : undefined}
           isDirty={stableDraft.isDirty}
           lastSavedAt={stableDraft.lastSavedAt}
@@ -871,11 +1003,17 @@ export const CreateStorageObjectWizard: React.FC = () => {
         >
           {draftNotice}
           {!draftParam && <PendingDraftBanner draft={stableDraft.pendingDraft} onResume={stableDraft.resumeDraft} onDiscard={stableDraft.discardPendingDraft} />}
+          {nameConflictBanner}
           {currentStep === 0 && (
             <StableTargetStep
               data={stableDraft.data}
               onChange={stableDraft.updateData}
-              errors={errors}
+              errors={stepErrors}
+              onInitDefaultDatabase={(db) => {
+                if (!stableIsDirtyRef.current && !databaseParam && !draftParam && !duplicateParam) {
+                  stableDraft.rebaseData((prev) => (prev.database_name ? prev : { ...prev, database_name: db }));
+                }
+              }}
             />
           )}
           {currentStep === 1 && (
@@ -941,6 +1079,8 @@ export const CreateStorageObjectWizard: React.FC = () => {
         onNext={handleSubtableNext}
         onSubmit={handleSubtableSubmit}
         onSaveDraft={() => void saveDraft()}
+        onDiscard={() => subtableDraft.clearDraft()}
+        allowLeaveRef={allowLeaveRef}
         badge={serverDraft ? <DraftChip state="draft" label={`Server draft · revision ${serverDraft.revision}`} /> : undefined}
         isDirty={subtableDraft.isDirty}
         lastSavedAt={subtableDraft.lastSavedAt}
@@ -950,11 +1090,12 @@ export const CreateStorageObjectWizard: React.FC = () => {
       >
         {draftNotice}
         {!draftParam && <PendingDraftBanner draft={subtableDraft.pendingDraft} onResume={subtableDraft.resumeDraft} onDiscard={subtableDraft.discardPendingDraft} />}
+        {nameConflictBanner}
         {currentStep === 0 && (
           <SubtableIdentityStep
             data={subtableDraft.data}
             onChange={subtableDraft.updateData}
-            errors={errors}
+            errors={stepErrors}
             parentStable={parentStable}
             onSelectStable={(st) => setParentStable(st)}
           />

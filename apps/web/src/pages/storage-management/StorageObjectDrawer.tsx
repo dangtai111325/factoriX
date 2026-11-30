@@ -15,6 +15,7 @@ import {
   StorageObjectData,
   StorageTypeIcon,
   TagsTable,
+  displayLabelOf,
   historianLinkFor,
   kindOfId,
   propItems,
@@ -46,7 +47,8 @@ export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ object
   const target = lifecycleTargetOf(objectId, object?.status);
   const locked = isProtectedTarget(target);
   const ref = objectId.replace(/^(db|stable|subtable):/, '');
-  const name = object?.physical_name || target.name;
+  const physicalName = object?.physical_name || target.name;
+  const displayName = displayLabelOf(object, physicalName);
   const stableObj = kind === 'stable' && object ? (object as unknown as TDStable) : null;
   const subObj = kind === 'subtable' && object ? (object as unknown as TDSubtable) : null;
 
@@ -62,7 +64,7 @@ export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ object
       <SideDrawer
         open
         onClose={onClose}
-        ariaLabel={`${KIND_LABEL[kind]} ${name}`}
+        ariaLabel={`${KIND_LABEL[kind]} ${displayName}`}
         eyebrow={
           <>
             <StorageTypeIcon kind={kind} />
@@ -70,8 +72,25 @@ export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ object
             {locked && <span className="text-[10px] px-2 py-0.5 rounded bg-[#F1F5FA] text-[#657794] font-bold whitespace-nowrap">System · read-only</span>}
           </>
         }
-        title={<span className="font-mono break-all">{name}</span>}
-        subtitle={object && 'database_name' in object && kind !== 'database' ? <span className="break-all">{(object as TDStable).database_name}</span> : undefined}
+        title={<span className="break-words">{displayName}</span>}
+        subtitle={
+          <div className="flex flex-wrap items-center gap-1.5 mt-0.5">
+            <span className="font-mono text-[11px] px-1.5 py-0.5 rounded bg-[#EEF2F6] text-[#334568] break-all" title={physicalName}>
+              {physicalName}
+            </span>
+            {object && 'database_name' in object && kind !== 'database' && (
+              <span className="text-[11px] text-[#657794] break-all">
+                in <span className="font-mono">{(object as TDStable).database_name}</span>
+                {subObj?.stable_name ? (
+                  <>
+                    {' / '}
+                    <span className="font-mono">{subObj.stable_name}</span>
+                  </>
+                ) : null}
+              </span>
+            )}
+          </div>
+        }
         actions={
           <>
             <Button size="sm" variant="outline" icon={<ExternalLink className="w-3.5 h-3.5" />} onClick={() => navigate(`/historian/storage/object/${encodeURIComponent(objectId)}`, { state: { from } })}>
@@ -98,7 +117,7 @@ export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ object
               </Button>
             )}
             {kind === 'database' && (
-              <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => navigate(`/historian/storage/create?kind=stable&database=${encodeURIComponent(name)}`, { state: { from } })}>
+              <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => navigate(`/historian/storage/create?kind=stable&database=${encodeURIComponent(physicalName)}`, { state: { from } })}>
                 Create supertable
               </Button>
             )}
@@ -107,10 +126,10 @@ export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ object
       >
         {error ? (
           <div className="p-4">
-            <ErrorBanner error={error} subject={name} onRetry={onRetry} />
+            <ErrorBanner error={error} subject={displayName} onRetry={onRetry} />
           </div>
         ) : !object ? (
-          <LoadingBlock label={`Loading ${name}…`} />
+          <LoadingBlock label={`Loading ${displayName}…`} />
         ) : (
           <div className="p-4 space-y-4">
             <Tabs tabs={tabs} activeTab={tab} onChange={(id) => setTab(id as DrawerTab)} />

@@ -2,13 +2,25 @@
 
 from __future__ import annotations
 
+import logging
+import os
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PLACEHOLDERS = {"", "change-me", "changeme", "password", "postgres", "secret"}
+
+logger = logging.getLogger(__name__)
+
+# C-05: settings that were declared here but never read by any process. Setting the variable has never had an
+# effect (the acquisition spool reads FACTORIX_SPOOL_PATH / FACTORIX_SPOOL_MAX_BYTES in
+# ``factorix_acquisition.__main__``); the field is gone and a leftover variable only logs this warning.
+REMOVED_ENV_VARS: dict[str, str] = {
+    "FACTORIX_ACQUISITION_SPOOL_PATH": "FACTORIX_SPOOL_PATH",
+    "FACTORIX_ACQUISITION_SPOOL_MAX_BYTES": "FACTORIX_SPOOL_MAX_BYTES",
+}
 
 
 class BrokerSettings(BaseSettings):
@@ -35,13 +47,25 @@ class BrokerSettings(BaseSettings):
     rabbitmq_max_length_bytes: int = Field(default=512 * 1024 * 1024, ge=65536)
     rabbitmq_live_max_length_bytes: int = Field(default=256 * 1024 * 1024, ge=65536)
     rabbitmq_delivery_limit: int = Field(default=5, ge=1, le=100)
-    rabbitmq_prefetch: int = Field(default=128, ge=1, le=4096)
-    rabbitmq_live_prefetch: int = Field(default=256, ge=1, le=4096)
+    # Small on purpose: Center's backlog must stay visible (ready) to the replay depth probe.
+    rabbitmq_prefetch: int = Field(default=8, ge=1, le=4096)
+    rabbitmq_live_prefetch: int = Field(default=32, ge=1, le=4096)
     rabbitmq_publisher_max_inflight: int = Field(default=64, ge=1, le=2048)
     rabbitmq_confirm_timeout_s: float = Field(default=10.0, ge=0.5, le=120.0)
     rabbitmq_freshness_window_s: float = Field(default=12.0, gt=0.0, le=3600.0)
     ingestion_consumer_concurrency: int = Field(default=128, ge=1, le=2048)
     ingestion_live_consumer_concurrency: int = Field(default=256, ge=1, le=2048)
+    publish_envelope: Literal["batch", "single"] = "batch"
+    publish_batch_max_obs: int = Field(default=500, ge=1)
+    publish_batch_max_bytes: int = Field(default=192 * 1024, ge=4096)
+
+    @field_validator("publish_envelope", mode="before")
+    @classmethod
+    def _publish_envelope(cls, value: Any) -> Any:
+        if isinstance(value, str):
+            cleaned = value.strip().lower()
+            return cleaned or "batch"
+        return value
 
     @field_validator("rabbitmq_url")
     @classmethod
@@ -97,10 +121,9 @@ class Settings(BrokerSettings):
     # Read the legacy PostgreSQL ``observations`` table as a history fallback (R2-E C3). Unset = only in
     # Edge mode (which still writes it); the appliance (acquisition mode) no longer writes that table.
     pg_telemetry_fallback: bool | None = None
-    collector_mode: str = "edge"
+    # CT-14: the appliance default (Dockerfile / compose / entrypoint agree); FACTORIX_COLLECTOR_MODE=edge overrides.
+    collector_mode: str = "acquisition"
     ot_allowlist: str = ""
-    acquisition_spool_path: str = ""
-    acquisition_spool_max_bytes: int = Field(default=128 * 1024 * 1024, ge=1_048_576)
     enable_destructive_tests: str = ""
 
     @field_validator("database_url")
@@ -134,6 +157,20 @@ class Settings(BrokerSettings):
         return self.environment == "production"
 
 
+def warn_removed_env_vars(environ: dict[str, str] | None = None) -> list[str]:
+    """Log one warning per removed variable that is still set (it never configured anything); returns them."""
+    env = os.environ if environ is None else environ
+    found = [name for name in REMOVED_ENV_VARS if name in env]
+    for name in found:
+        logger.warning(
+            "%s is not used by FactoriX and is ignored; the acquisition spool is configured by %s.",
+            name,
+            REMOVED_ENV_VARS[name],
+        )
+    return found
+
+
 @lru_cache
 def get_settings() -> Settings:
+    warn_removed_env_vars()
     return Settings()

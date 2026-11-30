@@ -10,7 +10,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import random
 import re
 import time
@@ -46,13 +45,6 @@ def scrub_secrets(text: Any) -> str:
     return _URL_CREDENTIALS_RE.sub(r"\1***:***@", str(text))
 
 
-def _env_int(name: str, default: int, *, minimum: int = 1) -> int:
-    try:
-        return max(minimum, int(os.environ.get(name, default)))
-    except (TypeError, ValueError):
-        return default
-
-
 class BrokerError(RuntimeError):
     """Base error raised by the RabbitMQ transport layer."""
 
@@ -84,7 +76,7 @@ def derive_live_queue_name(queue_name: str) -> str:
     """Live-lane queue name of the topology whose ingest (legacy lane) queue is ``queue_name``.
 
     ``factorix.telemetry.ingest.q`` -> ``factorix.telemetry.live.q`` (production name, unchanged);
-    ``factorix.s06.ingest.q.<suffix>`` -> ``factorix.s06.live.q.<suffix>``; any other name gets ``.live``.
+    ``fxtest.s06.ingest.q.<suffix>`` -> ``fxtest.s06.live.q.<suffix>``; any other name gets ``.live``.
     """
     if ".ingest.q" in queue_name:
         return queue_name.replace(".ingest.q", ".live.q", 1)
@@ -110,8 +102,12 @@ class BrokerConfig:
     dlq_max_length_bytes: int = 256 * 1024 * 1024
     max_length: int | None = None
     delivery_limit: int = 5
-    prefetch_count: int = 128
-    live_prefetch_count: int = 256
+    # Unacknowledged deliveries per consumer. Kept small on purpose: RabbitMQ reports only *ready*
+    # messages to the passive-declare depth probe that clocks acquisition replay, so a large
+    # prefetch hides Center's backlog inside the consumer and replay keeps pushing while live
+    # freshness degrades (2026-11-25: 128 x 500-obs replay envelopes invisible, live 5-17 s late).
+    prefetch_count: int = 8
+    live_prefetch_count: int = 32
     freshness_window_s: float = 12.0
     max_inflight_publishes: int = 64
     confirm_timeout_s: float = 10.0
@@ -119,9 +115,9 @@ class BrokerConfig:
     live_consumer_concurrency: int = 256
     reconnect_interval_s: float = 2.0
     # Wire format of the publisher: "batch" = v2 envelopes (default), "single" = legacy one-message-per-observation.
-    envelope_mode: str = field(default_factory=lambda: os.environ.get("FACTORIX_PUBLISH_ENVELOPE", "batch").strip().lower() or "batch")
-    batch_max_obs: int = field(default_factory=lambda: _env_int("FACTORIX_PUBLISH_BATCH_MAX_OBS", 500))
-    batch_max_bytes: int = field(default_factory=lambda: _env_int("FACTORIX_PUBLISH_BATCH_MAX_BYTES", 192 * 1024, minimum=4096))
+    envelope_mode: str = "batch"
+    batch_max_obs: int = 500
+    batch_max_bytes: int = 192 * 1024
     # R2-E C9: the ingestion consumer owns the topology (declares exchanges/queues/bindings with their
     # arguments); a publisher built with ``declare_topology=False`` (acquisition) only checks passively
     # that the ingress exchange exists, so the two sides can never declare different queue arguments.
@@ -158,6 +154,9 @@ class BrokerConfig:
             confirm_timeout_s=float(settings.rabbitmq_confirm_timeout_s),
             consumer_concurrency=int(settings.ingestion_consumer_concurrency),
             live_consumer_concurrency=int(settings.ingestion_live_consumer_concurrency),
+            envelope_mode=str(settings.publish_envelope),
+            batch_max_obs=int(settings.publish_batch_max_obs),
+            batch_max_bytes=int(settings.publish_batch_max_bytes),
         )
         values.update(overrides)
         return cls(**values)

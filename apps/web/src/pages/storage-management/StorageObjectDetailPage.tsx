@@ -19,6 +19,7 @@ import {
   StorageStatusBadge,
   StorageTypeIcon,
   TagsTable,
+  displayLabelOf,
   historianLinkFor,
   kindOfId,
   propItems,
@@ -62,7 +63,8 @@ export const StorageObjectDetailPage: React.FC = () => {
   const target = lifecycleTargetOf(objectId, objectData?.status);
   const locked = isProtectedTarget(target);
   const ref = objectId.replace(/^(db|stable|subtable):/, '');
-  const name = objectData?.physical_name || target.name;
+  const physicalName = objectData?.physical_name || target.name;
+  const displayName = displayLabelOf(objectData, physicalName);
   const go = (to: string) => navigate(to, { state: { from: here } });
 
   const header = (
@@ -72,12 +74,15 @@ export const StorageObjectDetailPage: React.FC = () => {
       title={
         <span className="inline-flex items-center gap-2 min-w-0">
           <StorageTypeIcon kind={kind} className="w-5 h-5" />
-          <span className="font-mono truncate">{name}</span>
+          <span className="truncate" title={displayName}>{displayName}</span>
         </span>
       }
       chip={
         <>
           <span className="text-[10px] px-2 py-0.5 rounded bg-[#EFF6FF] text-[#134074] font-bold">{KIND_LABEL[kind]}</span>
+          <span className="font-mono text-[11px] px-2 py-0.5 rounded bg-[#F1F5FA] text-[#334568]" title={physicalName}>
+            {physicalName}
+          </span>
           {objectData && <StorageStatusBadge status={objectData.status} />}
           {locked && <span className="text-[11px] text-[#657794]">FactoriX system object · read-only</span>}
         </>
@@ -101,7 +106,7 @@ export const StorageObjectDetailPage: React.FC = () => {
               </Button>
             )}
             {kind === 'database' && (
-              <Button variant="primary" size="md" icon={<Plus className="w-4 h-4" />} onClick={() => go(`/historian/storage/create?kind=stable&database=${encodeURIComponent(name)}`)}>
+              <Button variant="primary" size="md" icon={<Plus className="w-4 h-4" />} onClick={() => go(`/historian/storage/create?kind=stable&database=${encodeURIComponent(physicalName)}`)}>
                 Create supertable
               </Button>
             )}
@@ -131,7 +136,7 @@ export const StorageObjectDetailPage: React.FC = () => {
     return (
       <div className="space-y-4">
         {header}
-        <LoadingBlock label={`Loading ${name}…`} />
+        <LoadingBlock label={`Loading ${displayName}…`} />
       </div>
     );
   }
@@ -140,7 +145,7 @@ export const StorageObjectDetailPage: React.FC = () => {
     return (
       <div className="space-y-4">
         {header}
-        <ErrorBanner error={error || new Error('Storage object not found')} subject={name} onRetry={fetchObject} />
+        <ErrorBanner error={error || new Error('Storage object not found')} subject={displayName} onRetry={fetchObject} />
       </div>
     );
   }

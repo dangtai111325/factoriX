@@ -1486,3 +1486,61 @@ async def download_export_csv(
     csv_text = str(r.get("csv_text") or r.get("csv_content") or "")
     file_name = str(r.get("file_name") or f"export-{str(export_id)[:8]}.csv")
     return csv_text, file_name
+
+
+async def purge_expired_export_payloads(
+    session: AsyncSession,
+    *,
+    now: datetime | None = None,
+    tenant_id: UUID | None = None,
+    batch: int = 200,
+    max_batches: int = 10,
+) -> int:
+    """Periodically clear ``csv_text`` on expired ``export_jobs`` rows in bounded batches.
+
+    Preserves row metadata (including ``byte_size`` from migration 0008) for audit history while
+    reclaiming PostgreSQL TOAST storage independently of whether new export requests arrive.
+    """
+    from factorix.modules.common import execute_rowcount
+
+    cutoff = now or utcnow()
+    total = 0
+    for _ in range(max(1, int(max_batches))):
+        if tenant_id is not None:
+            sql = """
+                UPDATE export_jobs
+                SET csv_text = NULL,
+                    status = 'EXPIRED'
+                WHERE id IN (
+                    SELECT id
+                    FROM export_jobs
+                    WHERE tenant_id = CAST(:tenant_id AS uuid)
+                      AND expires_at <= CAST(:now AS timestamptz)
+                      AND csv_text IS NOT NULL
+                    ORDER BY expires_at ASC
+                    LIMIT :batch
+                )
+            """
+            params: dict[str, Any] = {"tenant_id": tenant_id, "now": cutoff, "batch": int(batch)}
+        else:
+            sql = """
+                UPDATE export_jobs
+                SET csv_text = NULL,
+                    status = 'EXPIRED'
+                WHERE id IN (
+                    SELECT id
+                    FROM export_jobs
+                    WHERE expires_at <= CAST(:now AS timestamptz)
+                      AND csv_text IS NOT NULL
+                    ORDER BY expires_at ASC
+                    LIMIT :batch
+                )
+            """
+            params = {"now": cutoff, "batch": int(batch)}
+        purged = await execute_rowcount(session, sql, params)
+        if hasattr(session, "commit"):
+            await session.commit()
+        total += purged
+        if purged < int(batch):
+            break
+    return total

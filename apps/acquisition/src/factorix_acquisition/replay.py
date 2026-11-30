@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -69,11 +70,14 @@ class ReplayController:
     reason: str = "start"
     decreases: int = 0
     pauses: int = 0
+    # Monotonic clock of every rate / pause decision; tests inject a fake one (B-15: the token bucket
+    # refilled with real elapsed time between two calls, so a slow CI host saw one replay row too many).
+    clock: Callable[[], float] = field(default=time.monotonic, repr=False)
 
     def __post_init__(self) -> None:
         self.rate = min(self.limits.max_rate, max(self.limits.min_rate, self.limits.initial_rate))
         self.tokens = self.capacity()
-        self.last_tick = time.monotonic()
+        self.last_tick = self.clock()
 
     def capacity(self) -> float:
         # Bucket holds about one second of the current rate (at least a few envelopes' worth).
@@ -89,7 +93,7 @@ class ReplayController:
 
     def note_live_failure(self, reason: str) -> None:
         """A live publish failed or timed out: replay stops for a cooldown and restarts slowly."""
-        now = time.monotonic()
+        now = self.clock()
         self.paused_until = max(self.paused_until, now + self.limits.failure_pause_s)
         self.rate = max(self.limits.min_rate, self.rate * self.limits.decrease_factor)
         self.tokens = 0.0
@@ -117,7 +121,7 @@ class ReplayController:
 
     async def refresh_queue_depths(self, broker: Any) -> None:
         probe = getattr(broker, "queue_depths", None)
-        now = time.monotonic()
+        now = self.clock()
         if probe is None or now - self.depths_at < self.limits.depth_probe_interval_s:
             return
         self.depths_at = now
@@ -130,7 +134,7 @@ class ReplayController:
 
     def allowance(self, publisher: "ObservationPublisher", wanted: int) -> int:
         """How many rows replay may send now (0 = wait). Updates the AIMD rate."""
-        now = time.monotonic()
+        now = self.clock()
         elapsed = max(0.0, now - self.last_tick)
         self.last_tick = now
         if now < self.paused_until:
@@ -154,14 +158,14 @@ class ReplayController:
         self.tokens = max(0.0, self.tokens - rows)
 
     def seconds_until(self, rows: float) -> float:
-        now = time.monotonic()
+        now = self.clock()
         if now < self.paused_until:
             return self.paused_until - now
         missing = max(0.0, rows - self.tokens)
         return missing / max(1.0, self.rate)
 
     def snapshot(self) -> dict[str, Any]:
-        now = time.monotonic()
+        now = self.clock()
         return {
             "rate_obs_s": round(self.rate, 1),
             "paused_s": round(max(0.0, self.paused_until - now), 2),
@@ -222,6 +226,19 @@ class ReplayPump:
                 return published, False, True
         return published, True, bool(lanes)
 
+    async def probe_recovery(self, max_rows: int) -> tuple[int, bool]:
+        """Probe broker recovery with a small spool slice, bypassing live congestion gates."""
+        owner = self.owner
+        spool = owner.spool
+        if owner.broker is None or spool.pending_count() <= 0:
+            return 0, False
+        read_started = time.monotonic()
+        rows = await asyncio.to_thread(spool.latest_pending, max(1, int(max_rows)))
+        owner._record_stage("spool_read", read_started)
+        if not rows:
+            return 0, False
+        return await self.replay_rows(rows)
+
     async def replay_rows(self, rows: list[Any]) -> tuple[int, bool]:
         owner = self.owner
         broker = owner.broker
@@ -269,9 +286,14 @@ class ReplayPump:
         same_gen = gen == owner._broker_gen
         if not failed:
             if same_gen:
+                was_down = owner._broker_down
                 owner._broker_down = False
                 owner.broker_ok = True
                 owner._clear_backpressure()
+                owner._clear_slow()
+                if was_down:
+                    self.controller.live_confirm_ewma_s = 0.0
+                    self.controller.paused_until = 0.0
             return len(confirmed), (same_gen or owner.broker is not None)
 
         backpressure_uids = [obs.event_uid for obs, err in failed if isinstance(err, BrokerBackpressureError)]
@@ -326,11 +348,12 @@ class ReplayPump:
                     await self._sleep(5.0)
                     continue
                 if owner.broker is None or owner._broker_down:
-                    # The live path owns outage detection; probe slowly with replay.
+                    # The live path owns outage detection; probe slowly with replay, bypassing
+                    # live-congestion gates so an escalated SLOW_TO_DOWN_S outage can recover.
                     await self._sleep(min(30.0, backoff))
                     backoff = min(30.0, backoff * 2)
-                    _published, ok, _attempted = await self.replay_once(min(BATCH_ROWS, 50))
-                    if ok:
+                    _published, ok = await self.probe_recovery(min(BATCH_ROWS, 50))
+                    if ok and not owner._broker_down:
                         backoff = 0.5
                     continue
                 await owner._maybe_expire()

@@ -402,6 +402,11 @@ async def test_preview_returns_exact_cleared_and_preserved_inventories() -> None
         "data_models": 36,  # R2-08: active only; archived reported separately
         "data_models_archived": 2,
         "storage_designs": 4,
+        "storage_objects": 0,
+        "storage_bindings": 0,
+        "dashboards": 0,
+        "dashboard_revisions": 0,
+        "dashboard_templates": 0,
         "resources": 42,
         "resources_archived": 3,
         "admin_accounts": 1,

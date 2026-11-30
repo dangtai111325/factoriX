@@ -67,6 +67,7 @@ export interface StorageWizardLayoutProps {
   error?: string | null;
   submitLabel?: string;
   onDiscard?: () => void;
+  allowLeaveRef?: React.MutableRefObject<(() => void) | null>;
   /** Wider card for table-heavy steps (columns, bindings, bulk matrix). */
   wide?: boolean;
 }
@@ -119,6 +120,8 @@ export function useWizardDraft<T extends object>(
   const [initialSnapshot, setInitialSnapshot] = React.useState<T>(() => initialData);
   const [isDirty, setIsDirty] = React.useState(false);
   const [lastSavedAt, setLastSavedAt] = React.useState<string | null>(null);
+  const latestDataRef = React.useRef<T>(data);
+  latestDataRef.current = data;
 
   React.useEffect(() => {
     try {
@@ -162,8 +165,19 @@ export function useWizardDraft<T extends object>(
 
   const resetData = React.useCallback((newData: T) => {
     const clean = withoutConfirm(newData);
+    latestDataRef.current = clean;
     setData(clean);
     setInitialSnapshot(clean);
+    setIsDirty(false);
+  }, []);
+
+  /** Apply mount-time defaults/hydration without marking the untouched form dirty. */
+  const rebaseData = React.useCallback((patch: Partial<T> | ((prev: T) => T)) => {
+    const prev = latestDataRef.current;
+    const next = withoutConfirm(typeof patch === 'function' ? patch(prev) : { ...prev, ...patch });
+    latestDataRef.current = next;
+    setData(next);
+    setInitialSnapshot(next);
     setIsDirty(false);
   }, []);
 
@@ -199,6 +213,7 @@ export function useWizardDraft<T extends object>(
     clearDraft,
     setLastSavedAt,
     resetData,
+    rebaseData,
     lastSavedAt,
     pendingDraft,
     resumeDraft,
@@ -243,15 +258,24 @@ export const PendingDraftBanner: React.FC<{
 export const DirtyLeaveGuard: React.FC<{
   isDirty: boolean;
   onDiscard?: () => void;
-}> = ({ isDirty, onDiscard }) => {
-  const { pending, proceed, cancel } = useLeaveGuard(isDirty);
+  allowLeaveRef?: React.MutableRefObject<(() => void) | null>;
+}> = ({ isDirty, onDiscard, allowLeaveRef }) => {
+  const { pending, proceed, cancel, allowNext } = useLeaveGuard(isDirty);
+
+  React.useEffect(() => {
+    if (!allowLeaveRef) return;
+    allowLeaveRef.current = allowNext;
+    return () => {
+      allowLeaveRef.current = null;
+    };
+  }, [allowLeaveRef, allowNext]);
 
   return (
     <ConfirmDialog
       isOpen={!!pending}
       title="Leave without saving?"
       message="You have unsaved changes in this wizard. Are you sure you want to leave? Your changes may be lost unless saved as a draft."
-      confirmLabel="Discard & leave"
+      confirmLabel="Discard"
       cancelLabel="Stay"
       variant="danger"
       onConfirm={() => {
@@ -341,6 +365,13 @@ export const WizardFooter: React.FC<WizardFooterProps> = ({
   );
 };
 
+// ============================================================================
+// Hook: useStepHistory — wizard steps in the browser history (R1-28 / OP-08), shared with the Add Data wizard
+// ============================================================================
+
+export { useStepHistory } from '../../../lib/useStepHistory';
+export type { StepHistoryOptions } from '../../../lib/useStepHistory';
+
 /** Where "Storage Management" back returns: the page the user came from (router state `from`), else `fallback`. */
 export function useStorageBackTarget(fallback = '/historian/storage'): string {
   const location = useLocation();
@@ -378,6 +409,7 @@ export const StorageWizardLayout: React.FC<StorageWizardLayoutProps> = ({
   error,
   submitLabel,
   onDiscard,
+  allowLeaveRef,
   wide = false,
 }) => {
   const navigate = useNavigate();
@@ -401,7 +433,7 @@ export const StorageWizardLayout: React.FC<StorageWizardLayoutProps> = ({
 
   return (
     <div className="space-y-4">
-      <DirtyLeaveGuard isDirty={isDirty} onDiscard={onDiscard} />
+      <DirtyLeaveGuard isDirty={isDirty} onDiscard={onDiscard} allowLeaveRef={allowLeaveRef} />
       <WizardHeader
         backLabel="Storage Management"
         onBack={() => (onBackClick ? onBackClick() : navigate(target))}

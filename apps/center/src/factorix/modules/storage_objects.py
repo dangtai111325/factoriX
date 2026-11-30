@@ -35,6 +35,28 @@ MAX_DISPLAY_NAME_LEN = 200
 #: the Storage UI: never a parent of a user subtable, never altered, retired or dropped by a user.
 SYSTEM_STABLES = frozenset({"op_bool", "op_float64", "op_int64", "op_string", "op_json", "model_snapshots"})
 SYSTEM_SUBTABLE_PREFIXES = ("op_", "ms_")
+TENANT_DB_DISPLAY_NAME = "factorix_telemetry_main"
+TENANT_DB_DESCRIPTION = "Primary tenant time-series database"
+SYSTEM_DISPLAY_NAMES: dict[str, str] = {
+    "op_float64": "signal_numeric_float",
+    "op_int64": "signal_numeric_int",
+    "op_bool": "signal_boolean",
+    "op_string": "signal_text",
+    "op_json": "signal_json_payload",
+    "model_snapshots": "data_model_snapshots",
+}
+
+
+def friendly_system_display_name(kind: str, physical_name: str, *, is_tenant_db: bool = False) -> str:
+    """Return a human-readable snake_case display_name for tenant/system TDengine objects while leaving
+    physical_name untouched for SQL/DDL/Historian tokens."""
+    if kind == "database":
+        if is_tenant_db or physical_name.startswith(TENANT_DB_PREFIX):
+            return TENANT_DB_DISPLAY_NAME
+        return physical_name
+    if kind == "stable":
+        return SYSTEM_DISPLAY_NAMES.get(physical_name, physical_name)
+    return physical_name
 #: Column types TDengine accepts for the composite (second) primary key column (3.4.3.9 verified).
 COMPOSITE_KEY_TYPES = frozenset({"INT", "INT UNSIGNED", "BIGINT", "BIGINT UNSIGNED", "VARCHAR", "BINARY", "VARBINARY"})
 _DB_PREFIX_RE = DB_PREFIX_RE  # B-18
@@ -479,6 +501,11 @@ def validate_subtable_spec(spec: SubtableSpec, stable_tags: list[TagSpec]) -> Va
         errors.append({
             "field": "name", "code": "RESERVED_PREFIX",
             "message": "Subtable names starting with 'op_' or 'ms_' are reserved for FactoriX.",
+        })
+    if len(spec.description or "") > MAX_DESCRIPTION_LEN:
+        errors.append({
+            "field": "description", "code": "DESCRIPTION_TOO_LONG",
+            "message": f"Description is limited to {MAX_DESCRIPTION_LEN} characters.",
         })
     if not stable_tags:
         errors.append({
