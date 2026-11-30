@@ -226,6 +226,19 @@ class ReplayPump:
                 return published, False, True
         return published, True, bool(lanes)
 
+    async def probe_recovery(self, max_rows: int) -> tuple[int, bool]:
+        """Probe broker recovery with a small spool slice, bypassing live congestion gates."""
+        owner = self.owner
+        spool = owner.spool
+        if owner.broker is None or spool.pending_count() <= 0:
+            return 0, False
+        read_started = time.monotonic()
+        rows = await asyncio.to_thread(spool.latest_pending, max(1, int(max_rows)))
+        owner._record_stage("spool_read", read_started)
+        if not rows:
+            return 0, False
+        return await self.replay_rows(rows)
+
     async def replay_rows(self, rows: list[Any]) -> tuple[int, bool]:
         owner = self.owner
         broker = owner.broker
@@ -273,9 +286,14 @@ class ReplayPump:
         same_gen = gen == owner._broker_gen
         if not failed:
             if same_gen:
+                was_down = owner._broker_down
                 owner._broker_down = False
                 owner.broker_ok = True
                 owner._clear_backpressure()
+                owner._clear_slow()
+                if was_down:
+                    self.controller.live_confirm_ewma_s = 0.0
+                    self.controller.paused_until = 0.0
             return len(confirmed), (same_gen or owner.broker is not None)
 
         backpressure_uids = [obs.event_uid for obs, err in failed if isinstance(err, BrokerBackpressureError)]
@@ -330,11 +348,12 @@ class ReplayPump:
                     await self._sleep(5.0)
                     continue
                 if owner.broker is None or owner._broker_down:
-                    # The live path owns outage detection; probe slowly with replay.
+                    # The live path owns outage detection; probe slowly with replay, bypassing
+                    # live-congestion gates so an escalated SLOW_TO_DOWN_S outage can recover.
                     await self._sleep(min(30.0, backoff))
                     backoff = min(30.0, backoff * 2)
-                    _published, ok, _attempted = await self.replay_once(min(BATCH_ROWS, 50))
-                    if ok:
+                    _published, ok = await self.probe_recovery(min(BATCH_ROWS, 50))
+                    if ok and not owner._broker_down:
                         backoff = 0.5
                     continue
                 await owner._maybe_expire()
