@@ -194,7 +194,7 @@ async def test_dashboard_studio_end_to_end() -> None:
 
         # ---- registry, themes, templates, sources
         types = (await client.get(f"{BASE}/widget-types")).json()
-        assert len(types["widget_types"]) == 17 and types["limits"]["max_widgets"] == 40
+        assert len(types["widget_types"]) == 49 and types["limits"]["max_widgets"] == 40
         assert len((await client.get(f"{BASE}/themes")).json()["items"]) == 3
         templates = (await client.get(f"{BASE}/templates")).json()["items"]
         assert all(t["builtin"] for t in templates)  # the other tenant's template is not visible
