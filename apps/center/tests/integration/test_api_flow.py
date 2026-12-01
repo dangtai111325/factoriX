@@ -189,15 +189,20 @@ async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.Monkey
         assert renamed.status_code == 200, renamed.text
         assert renamed.json()["id"] == machine.json()["id"]
 
-        edge = await client.post("/api/v1/edges", headers=headers, json={"name": "edge-01", "site_id": site_id})
-        assert edge.status_code == 201, edge.text
+        # Legacy /api/v1/edges mutations & /api/v1/edge-sync/* are permanently retired (410, P0.03).
+        legacy_edge = await client.post("/api/v1/edges", headers=headers, json={"name": "edge-01", "site_id": site_id})
+        assert legacy_edge.status_code == 410 and legacy_edge.json()["error"]["code"] == "LEGACY_EDGE_RETIRED"
+        refused = await client.post("/api/v1/edge-sync/enroll", json={"enrollment_token": "tok"})
+        assert refused.status_code == 410 and refused.json()["error"]["code"] == "EDGE_SYNC_DISABLED", refused.text
+        monkeypatch.setattr(get_settings(), "collector_mode", "edge")
+        assert (await client.post("/api/v1/edge-sync/enroll", json={"enrollment_token": "tok"})).status_code == 410
+
         connection = await client.post(
             "/api/v1/connections",
             headers=headers,
             json={
                 "name": "PLC AA10",
                 "site_id": site_id,
-                "edge_id": edge.json()["id"],
                 "protocol": "modbus_tcp",
                 "config": {"host": "192.168.2.108", "port": 1502, "unit_id": 1, "timeout_ms": 3000, "retries": 1},
             },
@@ -227,84 +232,37 @@ async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.Monkey
         )
         assert bulk.status_code == 201, bulk.text
         signal_id = bulk.json()["created"][0]
-        token = await client.post(f"/api/v1/edges/{edge.json()['id']}/enrollment-token", headers=headers)
-        assert token.status_code == 201, token.text
-        # The default collector mode is ``acquisition`` (CT-14 / B-10): the legacy Edge M2M API (it serves
-        # decrypted secrets) answers 410 there (A4(b)). This flow exercises the Edge collector, so it selects
-        # Edge mode explicitly (FACTORIX_COLLECTOR_MODE=edge) after checking the guard.
-        refused = await client.post("/api/v1/edge-sync/enroll", json={"enrollment_token": token.json()["enrollment_token"]})
-        assert refused.status_code == 410 and refused.json()["error"]["code"] == "EDGE_SYNC_DISABLED", refused.text
-        monkeypatch.setattr(get_settings(), "collector_mode", "edge")
-        enrolled = await client.post("/api/v1/edge-sync/enroll", json={"enrollment_token": token.json()["enrollment_token"]})
-        assert enrolled.status_code == 200, enrolled.text
-        edge_headers = {"Authorization": f"Bearer {enrolled.json()['credential']}"}
-        release = await client.post("/api/v1/config-releases/publish", headers=headers, json={"edge_id": edge.json()["id"]})
-        assert release.status_code == 201, release.text
-        assert release.json()["active_revision"] == 0
-        ack = await client.post(
-            "/api/v1/edge-sync/ack",
-            headers=edge_headers,
-            json={"revision": release.json()["revision"], "state": "ACTIVE", "diagnostic": ""},
-        )
-        assert ack.status_code == 200, ack.text
         moment = datetime.now(timezone.utc)
         newer = _stamp(moment)
         older = _stamp(moment - timedelta(seconds=30))
-        payload = {
-            "resource_id": machine.json()["id"],
-            "signal_id": signal_id,
-            "data_type": "float64",
-            "unit": "Cel",
-            "quality": "GOOD",
-            "origin": "LIVE",
-            "config_revision": release.json()["revision"],
-        }
-        first = await client.post(
-            "/api/v1/edge-sync/observations",
-            headers=edge_headers,
-            json={"observations": [{**payload, "event_uid": "edge-01:temp:1", "event_time": newer, "received_time": newer, "value": 49.5}]},
-        )
-        assert first.status_code == 200, first.text
-        assert first.json()["results"][0]["status"] == "committed"
-        foreign = await client.post(
-            "/api/v1/edge-sync/observations",
-            headers=edge_headers,
-            json={
-                "observations": [
-                    {
-                        **payload,
-                        "resource_id": str(uuid4()),
-                        "event_uid": "edge-01:temp:foreign",
-                        "event_time": newer,
-                        "received_time": newer,
-                        "value": 1,
-                    }
-                ]
-            },
-        )
-        assert foreign.status_code == 200, foreign.text
-        assert foreign.json()["results"][0]["status"] == "quarantined"
-        replay = await client.post(
-            "/api/v1/edge-sync/observations",
-            headers=edge_headers,
-            json={
-                "observations": [
-                    {**payload, "event_uid": "edge-01:temp:1", "event_time": newer, "received_time": newer, "value": 1, "origin": "REPLAYED"},
-                    # Latest is ordered by acquisition time (received_time): an older acquisition never wins.
-                    {**payload, "event_uid": "edge-01:temp:0", "event_time": older, "received_time": older, "value": 10, "origin": "REPLAYED"},
-                ]
-            },
-        )
-        assert replay.status_code == 200, replay.text
-        latest = await client.get(f"/api/v1/signals/{signal_id}/latest")
-        assert latest.json()["value"] == 49.5
-        zero_time = _stamp(moment + timedelta(seconds=1))
-        zero = await client.post(
-            "/api/v1/edge-sync/observations",
-            headers=edge_headers,
-            json={"observations": [{**payload, "event_uid": "edge-01:temp:zero", "event_time": zero_time, "received_time": zero_time, "value": 0}]},
-        )
-        assert zero.status_code == 200, zero.text
+        older_dt = datetime.fromisoformat(older.replace("Z", "+00:00"))
+        newer_dt = datetime.fromisoformat(newer.replace("Z", "+00:00"))
+        zero_dt = moment + timedelta(seconds=1)
+        async with session_factory()() as db:
+            tenant_id_row = (await db.execute(text("SELECT tenant_id FROM resources WHERE id = :id"), {"id": machine.json()["id"]})).scalar_one()
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO observations (tenant_id, resource_id, signal_id, event_time, source_time, received_time, quality, value_json, event_uid, origin, data_epoch)
+                    VALUES
+                      (:t, :r, :s, :t1, :t1, :t1, 'GOOD', '{"v": 49.5}'::jsonb, 'acq:temp:1', 'LIVE', 1),
+                      (:t, :r, :s, :t0, :t0, :t0, 'GOOD', '{"v": 10}'::jsonb, 'acq:temp:0', 'REPLAYED', 1),
+                      (:t, :r, :s, :t2, :t2, :t2, 'GOOD', '{"v": 0}'::jsonb, 'acq:temp:zero', 'LIVE', 1)
+                    """
+                ),
+                {"t": tenant_id_row, "r": machine.json()["id"], "s": signal_id, "t1": newer_dt, "t0": older_dt, "t2": zero_dt},
+            )
+            await db.execute(
+                text(
+                    """
+                    INSERT INTO latest_signal_state (tenant_id, signal_id, value_json, quality, event_time, received_time, source_time, origin, data_epoch, updated_at)
+                    VALUES (:t, :s, '{"v": 0}'::jsonb, 'GOOD', :t2, :t2, :t2, 'LIVE', 1, :t2)
+                    ON CONFLICT (signal_id) DO UPDATE SET value_json = EXCLUDED.value_json, event_time = EXCLUDED.event_time, received_time = EXCLUDED.received_time
+                    """
+                ),
+                {"t": tenant_id_row, "s": signal_id, "t2": zero_dt},
+            )
+            await db.commit()
         assert (await client.get(f"/api/v1/signals/{signal_id}/latest")).json()["value"] == 0
         formula = await client.post(
             "/api/v1/formulas",

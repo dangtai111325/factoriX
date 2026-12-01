@@ -570,11 +570,14 @@ async def stage_r4_clear_pg_runtime_caches(session: AsyncSession, run: ResetRun)
         del_record_outbox = await execute_rowcount(
             session, "DELETE FROM storage_record_outbox WHERE tenant_id = CAST(:tenant_id AS uuid)", p
         )
-    outbox_reset = await execute_rowcount(
-        session,
-        "UPDATE edge_nodes SET outbox_pending = 0 WHERE tenant_id = CAST(:tenant_id AS uuid) AND outbox_pending <> 0",
-        p,
-    )
+    outbox_reset = 0
+    has_edge = await fetch_one(session, "SELECT to_regclass('public.edge_nodes') IS NOT NULL AS has_edge", {})
+    if has_edge and has_edge.get("has_edge"):
+        outbox_reset = await execute_rowcount(
+            session,
+            "UPDATE edge_nodes SET outbox_pending = 0 WHERE tenant_id = CAST(:tenant_id AS uuid) AND outbox_pending <> 0",
+            p,
+        )
 
     # B-17: report what was really deleted (DELETE rowcount / subtables enumerated in R3), not
     # max(deleted, preflight count) which hid a short delete. The preflight counts are reported next

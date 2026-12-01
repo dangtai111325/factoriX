@@ -30,7 +30,7 @@ from fastapi.responses import FileResponse, JSONResponse  # noqa: F401
 from pydantic import BaseModel  # noqa: F401
 from sqlalchemy.exc import SQLAlchemyError  # noqa: F401
 from sqlalchemy.ext.asyncio import AsyncSession  # noqa: F401
-from factorix.modules import collect, edge_sync, identity, resources, telemetry  # noqa: F401
+from factorix.modules import collect, identity, resources, telemetry  # noqa: F401
 from factorix.modules import models_engine  # noqa: F401
 from factorix.modules import telemetry_reset  # noqa: F401
 from factorix.modules.live_state import (  # noqa: F401
@@ -49,12 +49,9 @@ from factorix.modules.collect import (  # noqa: F401
     CaptureIn,
     ConnectionIn,
     ConnectionPatch,
-    EdgeIn,
-    EdgePatch,
     FormulaIn,
     MappingPreviewIn,
     PreviewIn,
-    ReleaseIn,
     SignalBulkActionIn,
     SignalBulkIn,
     SignalPatch,
@@ -152,14 +149,6 @@ from factorix.transport.background.notify_bridge import (  # noqa: F401
     _pg_notify_bridge_loop,
     _seed_live_cache,
     notify_bridge_status,
-)
-from factorix.transport.background.appliance_enroll import (  # noqa: F401
-    _appliance_auto_enroll,
-    _appliance_paths,
-    _ensure_appliance_enrollment,
-    _ensure_initial_release,
-    _file_text,
-    _write_private,
 )
 from factorix.transport.background.health_loop import (  # noqa: F401
     AUDIT_NOISE_KEEP,
@@ -312,10 +301,6 @@ from factorix.transport.http.routers.search import (  # noqa: F401
     search,
 )
 from factorix.transport.http.routers.edge_legacy import (  # noqa: F401
-    EdgeAckIn,
-    EdgeBatchIn,
-    EdgeEnrollIn,
-    _bearer,
     _legacy_edge_sync_enabled,
     edge_ack,
     edge_command_result,
@@ -352,11 +337,6 @@ __all__ = [
     "Depends",
     "EDGE_OFFLINE_AFTER_S",
     "EVIDENCE_MAPPING_EVERY_TICKS",
-    "EdgeAckIn",
-    "EdgeBatchIn",
-    "EdgeEnrollIn",
-    "EdgeIn",
-    "EdgePatch",
     "FastAPI",
     "FileResponse",
     "ForgotIn",
@@ -382,7 +362,6 @@ __all__ = [
     "QUARANTINE_KEEP",
     "Query",
     "RelationIn",
-    "ReleaseIn",
     "Request",
     "ResetIn",
     "ResetLinkIn",
@@ -416,19 +395,13 @@ __all__ = [
     "_NOTIFY_FETCH_CHUNK",
     "_Sites",
     "_acquisition_runtime_info",
-    "_appliance_auto_enroll",
-    "_appliance_paths",
     "_background_health_loop",
-    "_bearer",
     "_bridge_state",
     "_commit_now",
     "_delete_in_batches",
     "_dispatch_latest_ids",
-    "_ensure_appliance_enrollment",
-    "_ensure_initial_release",
     "_evaluate_connections",
     "_evaluate_edges",
-    "_file_text",
     "_flush_events",
     "_gzipped",
     "_ids",
@@ -453,7 +426,6 @@ __all__ = [
     "_stream_subscribe_signals",
     "_time",
     "_wire_hub_freshness",
-    "_write_private",
     "admin",
     "aggregate",
     "appliance_enrollment",
@@ -519,7 +491,6 @@ __all__ = [
     "edge_heartbeat",
     "edge_observations",
     "edge_secret",
-    "edge_sync",
     "edges",
     "effective_edge_health",
     "enrollment",

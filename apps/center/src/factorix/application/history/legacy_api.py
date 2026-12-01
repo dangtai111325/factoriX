@@ -262,12 +262,7 @@ async def storage_overview(session: AsyncSession, tenant_id: UUID) -> dict[str, 
     )
     quarantine = {"count": totals.get("quarantine", 0)}
     dedup = {"count": totals.get("dedup_keys", 0)}
-    backlog_row = await fetch_one(
-        session,
-        "SELECT COALESCE(sum(outbox_pending), 0) AS pending FROM edge_nodes WHERE tenant_id = :tenant_id",
-        {"tenant_id": tenant_id},
-    )
-    backlog = int(backlog_row["pending"]) if backlog_row else 0
+    backlog = 0
     if hasattr(session, "begin_nested"):
         try:
             async with session.begin_nested():

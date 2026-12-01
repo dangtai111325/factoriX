@@ -1,0 +1,13 @@
+{
+  "branch": "edge",
+  "baseline_sha": "e0eb2cc7a345b83bdf8455997f0ecef7fcdc10ed",
+  "started_at": "2026-12-01T10:49:32+07:00",
+  "baseline_tests": {
+    "command": "python -m pytest apps/center/tests/unit apps/center/tests/contracts apps/acquisition/tests/unit apps/edge/tests tests/safety tests/simulators -q",
+    "passed": 1506,
+    "failed": 0,
+    "skipped": 0
+  },
+  "backup_location": "outside repo scratch/pre_edge_factorix_pg.sql (not committed)",
+  "notes": "P0-P6 Edge-Center architecture implementation on branch edge following plan_edge.md decisions D01-D14 and X01-X15."
+}

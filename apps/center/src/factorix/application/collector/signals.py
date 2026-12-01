@@ -24,7 +24,7 @@ from factorix.modules.protocols import public_protocol, validate_mqtt_topic
 from factorix.platform.errors import AppError
 
 from factorix.application.collector.schemas import SignalPatch
-from factorix.application.legacy_edge.fleet import _edges_of_signals, _notify_config_changed, bump_edge_release
+from factorix.application.collector.config_notify import notify_config_changed as _notify_config_changed
 
 
 async def _set_binding_enabled(session: AsyncSession, signal_ids: list[UUID], enabled: bool) -> None:
@@ -286,18 +286,13 @@ async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sign
     if address_check is not None and source is not None:
         new_field_id = await _readdress(session, signal_id, source, address_check)
         config_changed = True
-        if source.get("edge_id"):
-            edges.add(as_uuid(source["edge_id"]))
     if body.connection_id:
         config_changed = True
-        edges |= await _rebind_signal(session, tenant_id, signal_id, parse_uuid(body.connection_id))
+        await _rebind_signal(session, tenant_id, signal_id, parse_uuid(body.connection_id))
     if body.enabled is not None:
         config_changed = True
-        edges |= await _edges_of_signals(session, [signal_id])
         await _set_binding_enabled(session, [signal_id], body.enabled)
-    for edge_id in sorted(edges, key=str):
-        await bump_edge_release(session, tenant_id, actor, correlation_id, edge_id=edge_id)
-    if config_changed and not edges:
+    if config_changed:
         await _notify_config_changed(session, tenant_id)
 
     await audit(
@@ -340,13 +335,9 @@ async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sign
 async def delete_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, signal_id: UUID, correlation_id: str) -> dict[str, Any]:
     sig = await _signal(session, tenant_id, signal_id)
     now = utcnow()
-    edges = await _edges_of_signals(session, [signal_id])
     await execute(session, "UPDATE signal_definitions SET status = 'ARCHIVED', version = version + 1, updated_at = :now WHERE id = :id AND tenant_id = :tenant_id", {"now": now, "id": signal_id, "tenant_id": tenant_id})
     await _set_binding_enabled(session, [signal_id], False)
-    for edge_id in sorted(edges, key=str):
-        await bump_edge_release(session, tenant_id, actor, correlation_id, edge_id=edge_id)
-    if not edges:
-        await _notify_config_changed(session, tenant_id)
+    await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="SIGNAL_DELETE", actor_id=actor, entity_type="signal", entity_id=signal_id, before={"status": sig["status"]}, after={"status": "ARCHIVED"}, correlation_id=correlation_id)
     return {"id": str(signal_id), "status": "ARCHIVED"}
 
@@ -377,7 +368,7 @@ async def list_signals(session: AsyncSession, tenant_id: UUID, *, resource_id: s
         SELECT s.id, s.key, s.display_name, s.data_type, s.unit, s.category, s.resource_id, s.version, s.expected_interval_ms,
                r.code AS resource_code, r.name AS resource_name, r.path_code,
                c.id AS connection_id, c.name AS connection_name, c.protocol AS connection_protocol, c.status AS connection_status,
-               e.id AS edge_id, e.name AS edge_name,
+               c.edge_id AS edge_id, NULL::text AS edge_name,
                f.address_kind, f.address_json, COALESCE(f.ordinal, 0) AS source_ordinal, j.id AS job_id, b.enabled AS binding_enabled,
                j.interval_ms AS job_interval_ms
         FROM signal_definitions s
@@ -394,7 +385,6 @@ async def list_signals(session: AsyncSession, tenant_id: UUID, *, resource_id: s
         LEFT JOIN source_fields f ON f.id = b.source_field_id
         LEFT JOIN acquisition_jobs j ON j.id = f.acquisition_job_id
         LEFT JOIN connections c ON c.id = j.connection_id
-        LEFT JOIN edge_nodes e ON e.id = c.edge_id
         WHERE {' AND '.join(where)}
         ORDER BY r.code, s.created_at, COALESCE(f.ordinal, 0), s.key
         LIMIT :limit

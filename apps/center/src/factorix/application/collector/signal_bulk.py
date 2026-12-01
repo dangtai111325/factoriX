@@ -17,7 +17,7 @@ from factorix.application.collector.schemas import (
     SignalBulkIn,
     SignalBulkPropertiesIn,
 )
-from factorix.application.legacy_edge.fleet import _edges_of_signals, _notify_config_changed, bump_edge_release
+from factorix.application.collector.config_notify import notify_config_changed as _notify_config_changed
 from factorix.application.collector.connections import _signal_type
 from factorix.application.collector.signals import (
     _current_sources,
@@ -266,15 +266,10 @@ async def bulk_address_signals(session: AsyncSession, tenant_id: UUID, actor: UU
         if bumped is None:
             raise AppError(409, "RESOURCE_VERSION_CONFLICT", "A signal was modified elsewhere during the update. Nothing was changed; reload and try again.", extra={"signal_id": str(signal_id)})
         field_id = await _readdress(session, signal_id, source, check)
-        if source.get("edge_id"):
-            edges.add(as_uuid(source["edge_id"]))
-        else:
-            local_changed = True
+        local_changed = True
         await audit(session, tenant_id=tenant_id, event_type="SIGNAL_ADDRESS_UPDATE", actor_id=actor, entity_type="signal", entity_id=signal_id, before={"address": before, "version": int(signal["version"])}, after={"address": check.address, "version": int(bumped["version"]), "bulk": True}, correlation_id=correlation_id)
         updated.append({"signal_id": str(signal_id), "version": int(bumped["version"]), "source": _source_view(source, address=check.address, field_id=field_id)})
-    for edge_id in sorted(edges, key=str):
-        await bump_edge_release(session, tenant_id, actor, correlation_id, edge_id=edge_id)
-    if local_changed and not edges:
+    if local_changed:
         await _notify_config_changed(session, tenant_id)
     return {"updated": updated, "unchanged": unchanged, "count": len(updated)}
 
@@ -405,16 +400,11 @@ async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor:
             raise AppError(409, "RESOURCE_VERSION_CONFLICT", "A signal was modified elsewhere during the update. Nothing was changed; reload and try again.", extra={"signal_id": str(signal_id)})
         if check is not None:
             await _readdress(session, signal_id, sources[signal_id], check)
-            if sources[signal_id].get("edge_id"):
-                edges.add(as_uuid(sources[signal_id]["edge_id"]))
-            else:
-                local_changed = True
+            local_changed = True
         before["version"], after["version"] = int(signal["version"]), int(bumped["version"])
         await audit(session, tenant_id=tenant_id, event_type="SIGNAL_UPDATE", actor_id=actor, entity_type="signal", entity_id=signal_id, before=before, after={**after, "bulk": True}, correlation_id=correlation_id)
         updated.append({"signal_id": str(signal_id), "version": int(bumped["version"]), "changed": sorted(k for k in after if k != "version")})
-    for edge_id in sorted(edges, key=str):
-        await bump_edge_release(session, tenant_id, actor, correlation_id, edge_id=edge_id)
-    if local_changed and not edges:
+    if local_changed:
         await _notify_config_changed(session, tenant_id)
     return {"updated": updated, "unchanged": unchanged, "count": len(updated)}
 
@@ -437,7 +427,6 @@ async def bulk_action_signals(session: AsyncSession, tenant_id: UUID, actor: UUI
     if not ids:
         return {"affected": 0, "action": action}
     now = utcnow()
-    edges = await _edges_of_signals(session, ids)
     if action == "enable":
         await _set_binding_enabled(session, ids, True)
         await execute(session, "UPDATE signal_definitions SET version = version + 1, updated_at = :now WHERE id = ANY(:ids) AND tenant_id = :tenant_id", {"now": now, "ids": ids, "tenant_id": tenant_id})
@@ -447,9 +436,6 @@ async def bulk_action_signals(session: AsyncSession, tenant_id: UUID, actor: UUI
     else:
         await execute(session, "UPDATE signal_definitions SET status = 'ARCHIVED', version = version + 1, updated_at = :now WHERE id = ANY(:ids) AND tenant_id = :tenant_id", {"now": now, "ids": ids, "tenant_id": tenant_id})
         await _set_binding_enabled(session, ids, False)
-    for edge_id in sorted(edges, key=str):
-        await bump_edge_release(session, tenant_id, actor, correlation_id, edge_id=edge_id)
-    if not edges:
-        await _notify_config_changed(session, tenant_id)
+    await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type=f"SIGNAL_BULK_{action.upper()}", actor_id=actor, entity_type="signal", entity_id=ids[0], before=None, after={"action": action, "count": len(ids), "ids": [str(item) for item in ids]}, correlation_id=correlation_id)
     return {"affected": len(ids), "action": action}

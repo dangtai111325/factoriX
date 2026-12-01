@@ -44,8 +44,6 @@ def app_in_mode(monkeypatch: pytest.MonkeyPatch):
         return A
 
     monkeypatch.setitem(A.app.dependency_overrides, A.db_session, no_db)
-    monkeypatch.setattr(A.edge_sync, "edge_principal", edge_principal)
-    monkeypatch.setattr(A.edge_sync, "enroll", edge_principal)
     yield set_mode, touched
 
 
@@ -60,13 +58,16 @@ async def test_edge_sync_is_gone_in_acquisition_mode(app_in_mode, method: str, p
     assert touched == [], "the guard must answer before a database session is opened"
 
 
-@pytest.mark.parametrize(("method", "path", "body"), EDGE_SYNC_CALLS[1:], ids=[c[1] for c in EDGE_SYNC_CALLS[1:]])
-async def test_edge_sync_still_served_in_edge_mode(app_in_mode, method: str, path: str, body: Any) -> None:
-    set_mode, _touched = app_in_mode
+@pytest.mark.parametrize(("method", "path", "body"), EDGE_SYNC_CALLS, ids=[c[1] for c in EDGE_SYNC_CALLS])
+async def test_edge_sync_is_gone_even_with_legacy_edge_flag(app_in_mode, method: str, path: str, body: Any) -> None:
+    """P0.03: setting legacy FACTORIX_COLLECTOR_MODE=edge must NEVER re-enable /api/v1/edge-sync/*."""
+    set_mode, touched = app_in_mode
     A = set_mode("edge")
     async with AsyncClient(transport=ASGITransport(app=A.app), base_url="http://test") as client:
         response = await client.request(method, path, json=body)
-    assert response.status_code == 401  # reached the handler: normal Edge authentication applies
+    assert response.status_code == 410
+    assert response.json()["error"]["code"] == "EDGE_SYNC_DISABLED"
+    assert touched == []
 
 
 async def test_revert_to_zero_raises_before_touching_the_database() -> None:
@@ -102,6 +103,7 @@ def test_entrypoint_and_settings_default_to_acquisition_mode(monkeypatch: pytest
     entrypoint = (REPO / "infrastructure" / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
     assert 'MODE="${FACTORIX_COLLECTOR_MODE:-acquisition}"' in entrypoint
     assert ":-edge}" not in entrypoint
+    assert "factorix_edge daemon is retired" in entrypoint
     # Acquisition without its broker / time-series DSN refuses to start (no silent fallback to Edge).
     assert "refusing unsafe startup" in entrypoint
     assert Settings.model_fields["collector_mode"].default == "acquisition"

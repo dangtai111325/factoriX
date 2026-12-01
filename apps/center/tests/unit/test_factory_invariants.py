@@ -111,7 +111,7 @@ async def test_archive_resource_stores_prior_archive_state() -> None:
          patch("factorix.modules.resources.audit", AsyncMock()), \
          patch("factorix.modules.resources.get_resource", AsyncMock(return_value={"id": str(resource_id), "status": "ARCHIVED"})), \
          patch("factorix.modules.usage.models_using_resource", AsyncMock(return_value=[])), \
-         patch("factorix.modules.collect.bump_edge_release", AsyncMock()):
+         patch("factorix.modules.collect._notify_config_changed", AsyncMock()):
 
         res = await archive_resource(session, tenant_id, actor_id, resource_id, "corr-1")
         assert res["status"] == "ARCHIVED"
@@ -159,7 +159,7 @@ async def test_restore_resource_restores_only_previously_enabled_bindings() -> N
          patch("factorix.modules.resources.execute", AsyncMock()) as mock_exec, \
          patch("factorix.modules.resources.audit", AsyncMock()), \
          patch("factorix.modules.resources.get_resource", AsyncMock(return_value={"id": str(resource_id), "status": "ACTIVE"})), \
-         patch("factorix.modules.collect.bump_edge_release", AsyncMock()):
+         patch("factorix.modules.collect._notify_config_changed", AsyncMock()):
 
         res = await restore_resource(session, tenant_id, actor_id, resource_id, "corr-2")
         assert res["status"] == "ACTIVE"

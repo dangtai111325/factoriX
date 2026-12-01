@@ -18,7 +18,6 @@ from factorix.platform.http import correlation_id
 from factorix.transport.http.routing import RouteTable
 
 from factorix.transport.http.deps import _commit_now, _ids, _run_step, _settings, admin, db_session
-from factorix.transport.background.appliance_enroll import _ensure_appliance_enrollment
 
 router = RouteTable()
 
@@ -47,12 +46,7 @@ async def connections(protocol: str | None = None, site_id: str | None = None, s
 async def create_connection(body: ConnectionIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     cfg = _settings()
-    created = await collect.create_connection(session, tenant_id, actor, body, data_key=cfg.data_key, correlation_id=correlation_id(request))
-    if cfg.appliance and cfg.collector_mode != "acquisition":
-        # A first connection may have created the local edge: hand it an enrollment token now.
-        await _commit_now(session)
-        await _run_step("appliance_enrollment", _ensure_appliance_enrollment)
-    return created
+    return await collect.create_connection(session, tenant_id, actor, body, data_key=cfg.data_key, correlation_id=correlation_id(request))
 
 
 @router.get("/api/v1/connections/{connection_id}")

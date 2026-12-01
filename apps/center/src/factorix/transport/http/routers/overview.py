@@ -16,7 +16,6 @@ from factorix.modules.common import fetch_all, fetch_one, iso_ms, utcnow
 from factorix.transport.http.routing import RouteTable
 
 from factorix.transport.http.deps import _ids, _settings, admin, db_session
-from factorix.transport.http.routers.collector_status import _normalize_edge
 
 router = RouteTable()
 
@@ -27,20 +26,14 @@ async def overview(principal: dict[str, Any] = Depends(admin), session: AsyncSes
     now = utcnow()
     resources_count = await fetch_one(session, "SELECT count(*) AS count FROM resources WHERE tenant_id = :tenant_id AND archived_at IS NULL", {"tenant_id": tenant_id})
     machines = await fetch_one(session, "SELECT count(*) AS count FROM resources r JOIN resource_types t ON t.id = r.type_id WHERE r.tenant_id = :tenant_id AND t.key = 'machine' AND r.archived_at IS NULL", {"tenant_id": tenant_id})
-    edge_rows = await fetch_all(
-        session,
-        "SELECT id, name, health, enrollment_status, active_revision, desired_revision, last_heartbeat, outbox_pending FROM edge_nodes WHERE tenant_id = :tenant_id ORDER BY name",
-        {"tenant_id": tenant_id},
-    )
-    edges = [_normalize_edge(edge, now) for edge in edge_rows]
+    edges: list[dict[str, Any]] = []
     connection_items = await collect.list_connections(session, tenant_id, protocol=None, site_id=None, status=None)
     connection_states = [str(item["effective_health"]) for item in connection_items]
     health_counts: dict[str, int] = {}
     for state in connection_states:
         health_counts[state] = health_counts.get(state, 0) + 1
-    online_edges = sum(1 for edge in edges if edge["effective_health"] == "ONLINE")
-    edge_states = [edge["effective_health"] for edge in edges]
-    overall_collector_status = collector_status(edge_states)
+    online_edges = 0
+    overall_collector_status = "IDLE"
     runtime_rows: list[dict[str, Any]] = []
     try:
         async with session.begin_nested():

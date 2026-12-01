@@ -108,7 +108,7 @@ async def test_bulk_address_is_all_or_nothing_with_per_item_errors() -> None:
         ]
     )
     bump = AsyncMock()
-    with patch.object(collect, "fetch_all", db.fetch_all), patch.object(collect, "fetch_one", db.fetch_one), patch.object(collect, "execute", db.execute), patch.object(collect, "bump_edge_release", bump), patch.object(collect, "audit", AsyncMock()):
+    with patch.object(collect, "fetch_all", db.fetch_all), patch.object(collect, "fetch_one", db.fetch_one), patch.object(collect, "execute", db.execute), patch.object(collect, "_notify_config_changed", bump), patch.object(collect, "audit", AsyncMock()):
         with pytest.raises(AppError) as exc:
             await collect.bulk_address_signals(None, uuid4(), uuid4(), body, "c")
         assert exc.value.status == 422 and exc.value.code == "BULK_ADDRESS_REJECTED"
@@ -131,32 +131,31 @@ async def test_bulk_address_is_all_or_nothing_with_per_item_errors() -> None:
     assert any(sql.startswith("UPDATE signal_bindings SET valid_to") for sql in statements)
     new_binding = next(params for sql, params in db.executed if sql.startswith("INSERT INTO signal_bindings"))
     assert new_binding["signal_id"] == good and new_binding["revision"] == 2  # same signal id, next revision
-    assert bump.await_count == 1 and bump.await_args.kwargs["edge_id"] == edge
+    assert bump.await_count == 1
 
 
 # ---------------------------------------------------------------------------------------- R2-CN-02
 
 
 class _Settings:
-    def __init__(self, appliance: bool) -> None:
+    def __init__(self, appliance: bool, collector_mode: str = "edge") -> None:
         self.appliance = appliance
+        self.collector_mode = collector_mode
 
 
 @pytest.mark.asyncio
-async def test_test_command_is_accepted_while_the_collector_enrolls() -> None:
-    edge = {"id": uuid4(), "enrollment_status": "UNENROLLED"}
-    with patch("factorix.platform.settings.get_settings", return_value=_Settings(True)):
-        await collect._assert_edge_can_run(None, edge)  # appliance: the built-in collector is enrolling
-    with patch("factorix.platform.settings.get_settings", return_value=_Settings(False)):
-        with patch.object(collect, "fetch_one", AsyncMock(return_value={"ok": 1})):
-            await collect._assert_edge_can_run(None, edge)  # unused token issued: enrollment pending
+async def test_test_command_is_accepted_while_local_acquisition_runs() -> None:
+    from datetime import datetime, timezone
+
+    with patch("factorix.platform.settings.get_settings", return_value=_Settings(True, "acquisition")):
+        await collect._assert_local_acquisition_can_run(None)
+    with patch("factorix.platform.settings.get_settings", return_value=_Settings(False, "edge")):
+        with patch.object(collect, "fetch_one", AsyncMock(return_value={"last_heartbeat": datetime.now(timezone.utc), "health": "HEALTHY"})):
+            await collect._assert_local_acquisition_can_run(None)
         with patch.object(collect, "fetch_one", AsyncMock(return_value=None)):
             with pytest.raises(AppError) as exc:
-                await collect._assert_edge_can_run(None, edge)
+                await collect._assert_local_acquisition_can_run(None)
         assert exc.value.code == "EDGE_NOT_ENROLLED"
-    with patch("factorix.platform.settings.get_settings", return_value=_Settings(True)):
-        with pytest.raises(AppError):
-            await collect._assert_edge_can_run(None, {"id": uuid4(), "enrollment_status": "REVOKED"})
 
 
 def test_reaper_says_collector_did_not_start_for_pending_tests() -> None:
@@ -194,7 +193,7 @@ async def test_move_rewrites_descendant_paths_with_typed_exact_prefix() -> None:
         executed.append((" ".join(sql.split()), params))
 
     fetch_one = AsyncMock(side_effect=[{"hierarchy_mode": "guided"}, None, None, {"id": uuid4()}])
-    with patch.object(resources, "_resource", AsyncMock(side_effect=[current, target])), patch.object(resources, "fetch_one", fetch_one), patch.object(resources, "fetch_all", AsyncMock(return_value=[])), patch.object(resources, "execute", execute), patch.object(resources, "_link", AsyncMock()), patch.object(resources, "audit", AsyncMock()), patch.object(resources, "get_resource", AsyncMock(return_value={"id": str(node)})), patch("factorix.modules.collect.bump_edge_release", AsyncMock()):
+    with patch.object(resources, "_resource", AsyncMock(side_effect=[current, target])), patch.object(resources, "fetch_one", fetch_one), patch.object(resources, "fetch_all", AsyncMock(return_value=[])), patch.object(resources, "execute", execute), patch.object(resources, "_link", AsyncMock()), patch.object(resources, "audit", AsyncMock()), patch.object(resources, "get_resource", AsyncMock(return_value={"id": str(node)})), patch("factorix.modules.collect._notify_config_changed", AsyncMock()):
         await resources.move_resource(None, tenant, actor, node, resources.MoveIn(version=2, parent_id=str(parent)), "c")
     sql, params = next((sql, params) for sql, params in executed if "SUBSTRING" in sql)
     assert "SUBSTRING(path_code FROM CAST(:pos AS integer))" in sql and "LIKE" not in sql

@@ -14,7 +14,7 @@ from factorix.modules.protocols import accept_connection, parse_config, public_p
 from factorix.platform.errors import AppError
 
 from factorix.application.collector.schemas import CaptureIn, SUBSCRIBE_PROTOCOLS
-from factorix.application.legacy_edge.fleet import _assert_edge_can_run, _assert_local_acquisition_can_run, _owned_edge
+from factorix.application.collector.config_notify import assert_local_acquisition_can_run as _assert_local_acquisition_can_run
 from factorix.application.collector.connections import _connection_row, get_connection
 
 
@@ -27,11 +27,7 @@ async def capture_connection(
     correlation_id: str,
 ) -> dict[str, Any]:
     conn = await get_connection(session, tenant_id, connection_id)
-    if conn.get("edge_id"):
-        edge = await _owned_edge(session, tenant_id, as_uuid(conn["edge_id"]))
-        await _assert_edge_can_run(session, edge)
-    else:
-        await _assert_local_acquisition_can_run(session)
+    await _assert_local_acquisition_can_run(session)
 
     topic_filter = body.topic_filter or (body.topics[0] if body.topics else "#")
     meta = {
@@ -99,11 +95,7 @@ async def request_commission(
     connection = await _connection_row(session, tenant_id, connection_id)
     if connection["status"] == "ARCHIVED":
         raise AppError(409, "ARCHIVED", "Archived connections cannot be tested.")
-    if connection.get("edge_id"):
-        edge = await _owned_edge(session, tenant_id, as_uuid(connection["edge_id"]))
-        await _assert_edge_can_run(session, edge)
-    else:
-        await _assert_local_acquisition_can_run(session)
+    await _assert_local_acquisition_can_run(session)
     probe_path = (test_path or "").strip() or None
     if probe_path is not None and ("://" in probe_path or probe_path.startswith("//")):
         raise AppError(422, "TEST_PATH", "The test path must be relative to the base URL, for example /api/v1/status.", field_errors=[{"path": "test_path", "code": "INVALID"}])

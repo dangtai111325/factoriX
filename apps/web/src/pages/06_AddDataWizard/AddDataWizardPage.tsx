@@ -795,9 +795,6 @@ export const AddDataWizardPage: React.FC = () => {
           results.push({ resourceId: target.resourceId, name: target.name, ok: false, message: error instanceof Error ? error.message : 'Request failed' });
         }
       }
-      if (results.some((r) => r.ok) && connDetail.edge_id) {
-        await api('/api/v1/config-releases/publish', { method: 'POST', body: JSON.stringify({ edge_id: connDetail.edge_id }) });
-      }
       await refresh().catch((error) => console.warn('Refresh after Start collecting failed', error));
       setOutcomes(results);
       if (results.every((r) => r.ok)) {

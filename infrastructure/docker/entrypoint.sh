@@ -85,24 +85,21 @@ supervise_process() {
   done
 }
 
-# Supervise strictly one acquisition path (never edge + acquisition simultaneously to prevent double polling).
+# Supervise strictly local acquisition + ingestion (legacy factorix_edge daemon is retired, P0.03).
 WORKERS=()
-# Default = the appliance path (CT-14); FACTORIX_COLLECTOR_MODE=edge stays available for a deliberate rollback.
 MODE="${FACTORIX_COLLECTOR_MODE:-acquisition}"
-if [ "$MODE" = "acquisition" ]; then
-  if [ -z "${FACTORIX_RABBITMQ_URL:-}" ] || [ -z "${FACTORIX_TDENGINE_DSN:-}" ]; then
-    echo "FACTORIX_COLLECTOR_MODE=acquisition requires FACTORIX_RABBITMQ_URL and FACTORIX_TDENGINE_DSN; refusing unsafe startup." >&2
-    exit 1
-  fi
-  mkdir -p "${FACTORIX_ACQUISITION_DIR:-/data/acquisition}" "${FACTORIX_STORAGE_EXPORT_DIR:-/data/exports}"
-  supervise_process "factorix_acquisition" &
-  WORKERS+=($!)
-  supervise_process "factorix.ingestion" &
-  WORKERS+=($!)
-else
-  supervise_process "factorix_edge" &
-  WORKERS+=($!)
+if [ "$MODE" = "edge" ]; then
+  echo "WARNING: FACTORIX_COLLECTOR_MODE=edge is deprecated and ignored; legacy factorix_edge daemon is retired." >&2
 fi
+if [ -z "${FACTORIX_RABBITMQ_URL:-}" ] || [ -z "${FACTORIX_TDENGINE_DSN:-}" ]; then
+  echo "Local acquisition requires FACTORIX_RABBITMQ_URL and FACTORIX_TDENGINE_DSN; refusing unsafe startup." >&2
+  exit 1
+fi
+mkdir -p "${FACTORIX_ACQUISITION_DIR:-/data/acquisition}" "${FACTORIX_STORAGE_EXPORT_DIR:-/data/exports}"
+supervise_process "factorix_acquisition" &
+WORKERS+=($!)
+supervise_process "factorix.ingestion" &
+WORKERS+=($!)
 
 python -m uvicorn factorix.transport.app:app --host 0.0.0.0 --port 8080 &
 APP_PID=$!

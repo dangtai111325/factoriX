@@ -147,14 +147,12 @@ async def test_tdengine_history_aggregate_value_at_and_reconstructed_http_e2e() 
                 json={"type_key": "machine", "code": "M1", "name": "Machine 1", "site_id": site_id},
             )
             machine_id = UUID(machine.json()["id"])
-            edge = await client.post("/api/v1/edges", headers=headers, json={"name": "edge-01", "site_id": site_id})
             conn = await client.post(
                 "/api/v1/connections",
                 headers=headers,
                 json={
                     "name": "PLC 1",
                     "site_id": site_id,
-                    "edge_id": edge.json()["id"],
                     "protocol": "modbus_tcp",
                     "config": {"host": "127.0.0.1", "port": 1502, "unit_id": 1, "timeout_ms": 3000, "retries": 1},
                 },

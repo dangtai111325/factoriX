@@ -71,7 +71,6 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.model_snapshot_provider = snapshot_provider
 
     task = asyncio.create_task(_background_health_loop(), name="health-loop")
-    enroll_task = asyncio.create_task(_appliance_auto_enroll(), name="appliance-enroll")
     notify_task = asyncio.create_task(_pg_notify_bridge_loop(), name="pg-notify-bridge")
     _wire_hub_freshness()
     stream_heartbeat_task = asyncio.create_task(hub.heartbeat_loop(lambda: iso_ms(utcnow())), name="stream-heartbeat")
@@ -82,13 +81,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     if td_client is not None:
         storage_model_recorder.DISPATCHER.start(td_client)
-    app.state.background_tasks = (task, enroll_task, notify_task, stream_heartbeat_task)
+    app.state.background_tasks = (task, notify_task, stream_heartbeat_task)
     try:
         yield
     finally:
         await _stop(stream_heartbeat_task)
         await _stop(notify_task)
-        await _stop(enroll_task)
         await models_engine.ENGINE.stop()
         await storage_model_recorder.DISPATCHER.stop()
         await _stop(task)
@@ -229,7 +227,6 @@ _shims.forward_patches(
     "factorix.transport.http.deps",
     "factorix.transport.ws.stream",
     "factorix.transport.background.notify_bridge",
-    "factorix.transport.background.appliance_enroll",
     "factorix.transport.background.health_loop",
     "factorix.transport.http.routers.probes",
     "factorix.transport.http.routers.auth",

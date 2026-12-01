@@ -104,8 +104,7 @@ async def test_acquisition_runtime_collects_all_5_protocols_to_rabbitmq(pg_pool,
                     seeded["tenant_id"],
                 )
                 edge_row = await conn.fetchrow(
-                    "SELECT health, last_heartbeat, software_version FROM edge_nodes WHERE id = $1",
-                    seeded["edge_id"],
+                    "SELECT health, last_heartbeat, software_version FROM collector_runtime_status WHERE role = 'acquisition' ORDER BY last_heartbeat DESC LIMIT 1"
                 )
             if (
                 len(conn_rows) == 5
@@ -129,7 +128,7 @@ async def test_acquisition_runtime_collects_all_5_protocols_to_rabbitmq(pg_pool,
             assert r["last_success_at"] is not None, f"Protocol {r['protocol']} missing last_success_at | diag={diag}"
             assert r["last_error"] is None, f"Protocol {r['protocol']} unexpected error | diag={diag}"
         assert edge_row is not None
-        assert edge_row["health"] == "CONFIG_VALIDATED"
+        assert edge_row["health"] in ("HEALTHY", "DEGRADED")
         assert edge_row["last_heartbeat"] is not None
 
         # 3. Inject OPC UA Bad StatusCode fault -> BAD arrives cleanly, recovers when cleared -> GOOD
