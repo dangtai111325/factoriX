@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
+from uuid import uuid4
 
 from fastapi import Depends
 from pydantic import BaseModel, ConfigDict
@@ -18,8 +20,22 @@ from factorix.application.fleet import (
     test_center_connection_from_edge,
     update_edge_sharing_scope,
 )
-from factorix.application.installation import require_capability
-from factorix.application.replication import push_catalog_snapshot_from_edge
+from factorix.application.installation import get_profile, require_capability
+from factorix.application.replication import (
+    cancel_backfill_job,
+    capture_baseline_latest_snapshot,
+    create_backfill_job,
+    list_gaps,
+    list_quarantine,
+    list_sync_progress,
+    push_catalog_snapshot_from_edge,
+    retry_quarantine_item,
+    run_backfill_job_on_edge,
+    run_center_materializer_cycle,
+    run_edge_sender_cycle,
+)
+from factorix.modules.common import as_uuid, fetch_all, parse_uuid
+from factorix.modules.history_repository import get_history_provider
 from factorix.transport.http.deps import _commit_now, _ids, admin, db_session
 from factorix.transport.http.routing import RouteTable
 
@@ -167,3 +183,121 @@ async def sync_push_catalog(
 ) -> dict[str, Any]:
     del principal
     return await push_catalog_snapshot_from_edge(session)
+
+
+class BackfillIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    origin_installation_id: str | None = None
+    client_request_id: str | None = None
+    selector: dict[str, Any] = {}
+    history_mode: str = "signal_operational"
+    from_ts: datetime
+    to_ts: datetime
+
+
+@router.get("/api/v1/sync/progress")
+async def sync_progress(
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    tenant_id, _ = _ids(principal)
+    return await list_sync_progress(session, tenant_id=tenant_id)
+
+
+@router.get("/api/v1/sync/gaps")
+async def sync_gaps(
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    tenant_id, _ = _ids(principal)
+    return {"items": await list_gaps(session, tenant_id=tenant_id)}
+
+
+@router.get("/api/v1/sync/quarantine")
+async def sync_quarantine(
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    tenant_id, _ = _ids(principal)
+    return {"items": await list_quarantine(session, tenant_id=tenant_id)}
+
+
+@router.post("/api/v1/sync/quarantine/{item_id}/retry")
+async def sync_quarantine_retry(
+    item_id: str,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    tenant_id, _ = _ids(principal)
+    return await retry_quarantine_item(session, tenant_id=tenant_id, item_id=parse_uuid(item_id))
+
+
+@router.get("/api/v1/sync/backfill")
+async def sync_backfill_list(
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    tenant_id, _ = _ids(principal)
+    rows = await fetch_all(
+        session,
+        "SELECT * FROM replication_backfill_jobs WHERE tenant_id = :tid ORDER BY created_at DESC LIMIT 100",
+        {"tid": tenant_id},
+    )
+    return {"items": [{**r, "id": str(r["id"]), "origin_installation_id": str(r["origin_installation_id"])} for r in rows]}
+
+
+@router.post("/api/v1/sync/backfill", status_code=201)
+async def sync_backfill_create(
+    body: BackfillIn,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    tenant_id, actor_id = _ids(principal)
+    prof = await get_profile(session)
+    oiid = parse_uuid(body.origin_installation_id) if body.origin_installation_id else as_uuid(prof["installation_id"])
+    job = await create_backfill_job(
+        session,
+        tenant_id=tenant_id,
+        actor_id=actor_id,
+        origin_installation_id=oiid,
+        client_request_id=body.client_request_id or uuid4().hex,
+        selector=body.selector,
+        history_mode=body.history_mode,
+        from_ts=body.from_ts,
+        to_ts=body.to_ts,
+    )
+    if prof and str(prof["role"]).upper() == "EDGE":
+        job = await run_backfill_job_on_edge(session, tenant_id=tenant_id, job_id=parse_uuid(job["id"]))
+    await _commit_now(session)
+    return job
+
+
+@router.post("/api/v1/sync/backfill/{job_id}/cancel")
+async def sync_backfill_cancel(
+    job_id: str,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    tenant_id, _ = _ids(principal)
+    return await cancel_backfill_job(session, tenant_id=tenant_id, job_id=parse_uuid(job_id))
+
+
+@router.post("/api/v1/sync/run-once")
+async def sync_run_once(
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    """Trigger immediate local capture baseline/sender/materializer cycle cleanly."""
+    tenant_id, _ = _ids(principal)
+    prof = await get_profile(session)
+    role = str((prof or {}).get("role") or "EDGE").upper()
+    if role == "EDGE":
+        captured = await capture_baseline_latest_snapshot(session, tenant_id=tenant_id)
+        await session.commit()
+        sent_res = await run_edge_sender_cycle(session)
+        return {"role": role, "baseline_captured": captured, **sent_res}
+    hp = get_history_provider()
+    td_client = getattr(hp, "td", None)
+    mat_res = await run_center_materializer_cycle(session, td_client=td_client)
+    await _commit_now(session)
+    return {"role": role, **mat_res}

@@ -906,6 +906,9 @@ class ModelEngine:
                     prune.append(model.id)
                 await asyncio.sleep(0)  # yield between models
         await write_samples(session, rows)
+        from factorix.application.replication.capture import capture_model_samples_safely
+
+        await capture_model_samples_safely(session, rows)
         # Bound Data Model fields -> durable outbox, in the same transaction as model_state (G-05).
         for tenant, results in recorded.items():
             await storage_model_recorder.capture_safely(session, tenant, results)

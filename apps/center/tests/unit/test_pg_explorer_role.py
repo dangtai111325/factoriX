@@ -174,7 +174,8 @@ def test_migration_0015_is_the_single_head_with_short_revision_ids() -> None:
     assert all(len(rev) <= 32 for rev in migrations)  # alembic_version.version_num is varchar(32)
     parents = {m["down_revision"] for m in migrations.values()}
     heads = [rev for rev in migrations if rev not in parents]
-    assert heads == ["0018_replica_catalog"]
+    assert heads == ["0019_replication_engine"]
+    assert migrations["0019_replication_engine"]["down_revision"] == "0018_replica_catalog"
     assert migrations["0018_replica_catalog"]["down_revision"] == "0017_fleet_trust_and_pairing"
     assert migrations["0017_fleet_trust_and_pairing"]["down_revision"] == "0016_installation_profile"
     assert migrations["0016_installation_profile"]["down_revision"] == "0015_explorer_ro_role"

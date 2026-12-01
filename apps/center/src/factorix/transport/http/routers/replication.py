@@ -17,10 +17,15 @@ from factorix.application.fleet import (
     require_machine_peer,
 )
 from factorix.application.replication import (
+    apply_policy_ack_from_edge,
     get_checkpoints,
+    handle_epoch_transition,
     ingest_catalog_deltas,
     ingest_catalog_snapshot_chunk,
+    ingest_replication_batch,
+    query_ingest_acks,
 )
+from factorix.application.replication.policy import get_edge_policy
 from factorix.transport.http.deps import _commit_now, db_session
 from factorix.transport.http.routing import RouteTable
 
@@ -100,3 +105,53 @@ async def replication_checkpoints(
     session: AsyncSession = Depends(db_session),
 ) -> dict[str, Any]:
     return await get_checkpoints(session, peer=peer)
+
+
+@router.post("/api/v1/replication/ingest/batch")
+async def replication_ingest_batch(
+    body: dict[str, Any],
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    res = await ingest_replication_batch(session, peer=peer, body=body)
+    await _commit_now(session)
+    return res
+
+
+@router.get("/api/v1/replication/ingest/acks")
+async def replication_ingest_acks(
+    keys: str = "",
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    return await query_ingest_acks(session, peer=peer, keys=keys)
+
+
+@router.post("/api/v1/replication/epoch-transition")
+async def replication_epoch_transition(
+    body: dict[str, Any],
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    res = await handle_epoch_transition(session, peer=peer, body=body)
+    await _commit_now(session)
+    return res
+
+
+@router.get("/api/v1/replication/policy")
+async def replication_get_policy(
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    return await get_edge_policy(session, tenant_id=peer["tenant_id"], fleet_id=peer["fleet_installation_id"])
+
+
+@router.post("/api/v1/replication/policy/ack")
+async def replication_ack_policy(
+    body: dict[str, Any],
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    res = await apply_policy_ack_from_edge(session, peer=peer, body=body)
+    await _commit_now(session)
+    return res

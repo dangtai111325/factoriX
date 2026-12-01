@@ -415,6 +415,11 @@ class _PersistStage:
             return
         self.hist.record_batch_stage("postgres_metadata_commit", metadata_started_at)
 
+        if getattr(self.pg, "_pool", None) is not None and (latest_list or td_records):
+            from factorix.application.replication.capture import capture_ingestion_batch_safely
+
+            await capture_ingestion_batch_safely(tenant_id, latest_list, td_records)
+
         t_cache = self._live_cache.setdefault(tenant_id, {})
         for sig_id, row in newest_map.items():
             if sig_id not in replaced_signals and sig_id in t_cache:

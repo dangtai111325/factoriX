@@ -28,8 +28,10 @@ from factorix.application.replication import (
     attach_or_move_mount,
     detach_mount,
     get_edge_mirror_tabs,
+    get_edge_policy,
     get_mounted_factory_tree,
     list_mounts,
+    save_desired_policy,
 )
 from factorix.modules.common import parse_uuid
 from factorix.transport.http.deps import _commit_now, _ids, admin, db_session
@@ -75,6 +77,13 @@ class MountIn(BaseModel):
 class DetachIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     expected_version: int | None = Field(default=None, ge=1)
+
+
+class PolicySaveIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    expected_revision: int = Field(ge=1)
+    default_mode: str = "LATEST"
+    rules: list[dict[str, Any]] = Field(default_factory=list)
 
 
 @router.get("/api/v1/fleet/edges")
@@ -324,3 +333,36 @@ async def fleet_mount_detach(
         fleet_id=parse_uuid(edge_id),
         expected_version=body.expected_version if body else None,
     )
+
+
+@router.get("/api/v1/fleet/edges/{edge_id}/policy")
+async def fleet_edge_policy_get(
+    edge_id: str,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+    _cap: dict[str, Any] = Depends(_require_fleet),
+) -> dict[str, Any]:
+    tenant_id, _ = _ids(principal)
+    return await get_edge_policy(session, tenant_id=tenant_id, fleet_id=parse_uuid(edge_id))
+
+
+@router.put("/api/v1/fleet/edges/{edge_id}/policy")
+async def fleet_edge_policy_put(
+    edge_id: str,
+    body: PolicySaveIn,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+    _cap: dict[str, Any] = Depends(_require_fleet),
+) -> dict[str, Any]:
+    tenant_id, actor_id = _ids(principal)
+    res = await save_desired_policy(
+        session,
+        tenant_id=tenant_id,
+        actor_id=actor_id,
+        fleet_id=parse_uuid(edge_id),
+        expected_revision=body.expected_revision,
+        default_mode=body.default_mode,
+        rules=body.rules,
+    )
+    await _commit_now(session)
+    return res

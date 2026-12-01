@@ -50,8 +50,10 @@ AUDIT_NOISE_TYPES = ["INGEST_REJECTED", "CONNECTION_DEGRADED", "CONNECTION_RECOV
 
 
 async def _evaluate_edges(session: AsyncSession) -> None:
-    """Edge/Center fleet heartbeat & offline watchdog (P2.05)."""
+    """Edge/Center fleet heartbeat, offline watchdog, sender, and materializer (P2.05 / P4)."""
     from factorix.application.fleet.service import mark_stale_edges_offline, send_edge_heartbeat_once
+    from factorix.application.replication.delivery import run_center_materializer_cycle, run_edge_sender_cycle
+    from factorix.modules.history_repository import get_history_provider
 
     try:
         async with session.begin_nested():
@@ -63,6 +65,15 @@ async def _evaluate_edges(session: AsyncSession) -> None:
             await send_edge_heartbeat_once(session)
     except Exception:
         logger.debug("Edge heartbeat tick skipped or failed", exc_info=True)
+    try:
+        await run_edge_sender_cycle(session)
+    except Exception:
+        logger.debug("Edge sender tick skipped or failed", exc_info=True)
+    try:
+        hp = get_history_provider()
+        await run_center_materializer_cycle(session, td_client=getattr(hp, "td", None))
+    except Exception:
+        logger.debug("Center materializer tick skipped or failed", exc_info=True)
 
 
 async def _evaluate_connections(session: AsyncSession) -> None:
