@@ -58,6 +58,7 @@ async def _evaluate_edges(session: AsyncSession) -> None:
     try:
         async with session.begin_nested():
             await mark_stale_edges_offline(session)
+        await session.commit()
     except Exception:
         pass
     try:

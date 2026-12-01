@@ -57,7 +57,7 @@ async def test_catalog_export_redacts_secrets_drafts_and_enforces_scope(monkeypa
                 {"id": sig_ok, "resource_id": res_allowed, "key": "temp", "display_name": "Temperature", "data_type": "float64", "unit": "C", "expected_interval_ms": 1000, "status": "ACTIVE", "version": 1},
                 {"id": sig_denied, "resource_id": res_allowed, "key": "pin", "display_name": "SecretPin", "data_type": "string", "unit": None, "expected_interval_ms": 1000, "status": "ACTIVE", "version": 1},
             ]
-        if "FROM model_refs" in sql:
+        if "FROM output_groups" in sql:
             return [
                 {
                     "id": mod_id,

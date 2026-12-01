@@ -183,7 +183,7 @@ async def bulk_signals(
             )
         created.append(str(signal_id))
     if created:
-        await bump_edge_release(session, tenant_id, actor, correlation_id)
+        await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="SIGNAL_BULK", actor_id=actor, entity_type="resource", entity_id=resource_id, before=None, after={"created": len(created)}, correlation_id=correlation_id)
     return {"created": created, "count": len(created)}
 

@@ -118,7 +118,7 @@ async def build_catalog_snapshot(
     resources = await fetch_all(
         session,
         """
-        SELECT id, type_id, code, name, description, status, version
+        SELECT id, type_id, parent_id, code, name, description, status, version
         FROM resources
         WHERE tenant_id = :tid AND status <> 'ARCHIVED'
         ORDER BY code ASC, id ASC
@@ -128,16 +128,22 @@ async def build_catalog_snapshot(
     relations = await fetch_all(
         session,
         """
-        SELECT id, from_id, to_id, relation_code, valid_from, valid_to
-        FROM resource_relations
-        WHERE tenant_id = :tid AND valid_to IS NULL
-        ORDER BY id ASC
+        SELECT rr.id, rr.from_id, rr.to_id, rt.code AS relation_code, rr.valid_from, rr.valid_to
+        FROM resource_relations rr
+        JOIN relation_types rt ON rt.id = rr.relation_type_id
+        WHERE rr.tenant_id = :tid AND rr.valid_to IS NULL
+        ORDER BY rr.id ASC
         """,
         {"tid": tenant_id},
     )
 
     allowed_res = _allowed_resource_set(resources, relations, scope)
     parent_by_child: dict[str, str] = {}
+    for r in resources:
+        if r.get("parent_id"):
+            f_id, t_id = str(r["parent_id"]), str(r["id"])
+            if f_id in allowed_res and t_id in allowed_res:
+                parent_by_child[t_id] = f_id
     for rel in relations:
         if str(rel["relation_code"]) == "CONTAINS":
             f_id, t_id = str(rel["from_id"]), str(rel["to_id"])
@@ -233,10 +239,10 @@ async def build_catalog_snapshot(
     models = await fetch_all(
         session,
         """
-        SELECT id, resource_id, name, status, version, spec_json
-        FROM model_refs
+        SELECT id, resource_id, display_name AS name, status, version, spec_json
+        FROM output_groups
         WHERE tenant_id = :tid AND status <> 'ARCHIVED'
-        ORDER BY name ASC, id ASC
+        ORDER BY display_name ASC, id ASC
         """,
         {"tid": tenant_id},
     )
@@ -245,8 +251,21 @@ async def build_catalog_snapshot(
         res_id = str(m.get("resource_id") or "")
         if res_id and res_id not in allowed_res:
             continue
-        spec = m.get("spec_json") if isinstance(m.get("spec_json"), dict) else {}
+        spec = m.get("spec_json")
+        if isinstance(spec, str):
+            try:
+                spec = json.loads(spec)
+            except ValueError:
+                spec = {}
+        spec = spec if isinstance(spec, dict) else {}
         raw_fields = spec.get("fields") if isinstance(spec.get("fields"), list) else []
+        if not raw_fields and isinstance(spec.get("root"), dict):
+            from factorix.modules import storage_bindings as SB
+
+            raw_fields = [
+                {"path": lf["path"], "data_type": lf.get("data_type") or lf.get("value_type") or "float64", "unit": lf.get("unit")}
+                for lf in SB.model_leaf_fields(spec)
+            ]
         filtered_fields = [
             {"path": str(f.get("path") or ""), "data_type": str(f.get("data_type") or "float64"), "unit": f.get("unit")}
             for f in raw_fields
@@ -289,13 +308,13 @@ async def build_catalog_snapshot(
         for d in dashboards
     ]
 
-    # Storage inventory: logical names & retention only (zero DSNs/passwords)
+    # Storage inventory: logical names only (zero DSNs/passwords)
     storage_ds = await fetch_all(
         session,
         """
-        SELECT id, name, kind, retention_days
-        FROM storage_datasets
-        WHERE tenant_id = :tid
+        SELECT id, COALESCE(display_name, physical_name) AS name, object_type AS kind, NULL::integer AS retention_days
+        FROM storage_objects
+        WHERE tenant_id = :tid AND status <> 'PURGED'
         ORDER BY name ASC, id ASC
         """,
         {"tid": tenant_id},

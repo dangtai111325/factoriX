@@ -78,13 +78,30 @@ def replica_capabilities_for(
     }
 
 
+_HEARTBEAT_OFFLINE_AFTER_S = 20
+
+
+def _effective_link(row: dict[str, Any], *, now: datetime | None = None) -> str:
+    """Compute effective Edge link status synchronously with ``fleet.service._effective_link_status``."""
+    st = str(row.get("link_status") or "OFFLINE").upper()
+    if st in {"REVOKED", "AUTH_ERROR", "INCOMPATIBLE", "PAIRING", "UNPAIRED"}:
+        return st
+    if "last_seen_at" in row:
+        last_seen = row.get("last_seen_at")
+        if last_seen is None:
+            return "OFFLINE"
+        if ((now or utcnow()) - last_seen).total_seconds() > _HEARTBEAT_OFFLINE_AFTER_S:
+            return "OFFLINE"
+    return st
+
+
 def _provenance(row: dict[str, Any], *, effective_mode: str | None = None, fidelity: str | None = None) -> dict[str, Any]:
     return {
         "owner_kind": "EDGE_MIRROR",
         "origin_installation_id": str(row["origin_installation_id"]),
         "origin_label": str(row.get("origin_label") or ""),
         "fleet_installation_id": str(row["fleet_installation_id"]) if row.get("fleet_installation_id") else None,
-        "link_status": str(row.get("link_status") or "OFFLINE"),
+        "link_status": _effective_link(row),
         "effective_mode": str(effective_mode or row.get("effective_mode") or "LATEST").upper(),
         "fidelity": str(fidelity or row.get("fidelity") or "latest_only"),
     }
@@ -125,7 +142,7 @@ async def load_replica_resource_index(session: AsyncSession, tenant_id: UUID) ->
         session,
         """
         SELECT rr.center_id, rr.origin_id, rr.mapped_parent_id, rr.type_key, rr.code, rr.name, rr.status,
-               rr.origin_installation_id, fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status,
+               rr.origin_installation_id, fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
                em.center_parent_id AS mount_parent_id, em.origin_root_id, em.status AS mount_status
         FROM replica_resources rr
         JOIN fleet_installations fi
@@ -157,7 +174,7 @@ async def load_replica_resource_index(session: AsyncSession, tenant_id: UUID) ->
             "read_only": True,
             "origin_installation_id": str(r["origin_installation_id"]),
             "origin_label": str(r.get("origin_label") or ""),
-            "link_status": str(r.get("link_status") or "OFFLINE"),
+            "link_status": _effective_link(r),
         }
     return out
 
@@ -226,7 +243,7 @@ async def load_replica_catalog_groups(
             """
             SELECT rs.center_id, rs.origin_installation_id, rs.mapped_resource_id, rs.key, rs.display_name,
                    rs.data_type, rs.unit, rs.expected_interval_ms, rs.history_capable,
-                   fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status,
+                   fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
                    rl.value_json, rl.source_quality, rl.event_time,
                    rc.effective_mode, rc.fidelity
             FROM replica_signals rs
@@ -248,7 +265,7 @@ async def load_replica_catalog_groups(
             rid = str(r["mapped_resource_id"]).lower() if r.get("mapped_resource_id") else None
             origin_id = str(r["origin_installation_id"])
             origin_label = str(r.get("origin_label") or origin_id)
-            link_status = str(r.get("link_status") or "OFFLINE")
+            link_status = _effective_link(r, now=now_dt)
             g = group_of(rid, origin_label, origin_id, link_status)
             if not match(r["key"], r.get("display_name"), g["resource"]["name"], g["resource"]["code"], origin_label):
                 continue
@@ -288,7 +305,7 @@ async def load_replica_catalog_groups(
             """
             SELECT rm.center_id, rm.origin_installation_id, rm.mapped_resource_id, rm.name, rm.status,
                    rm.fields_json, rm.safe_spec_json,
-                   fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status,
+                   fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
                    rl.value_json, rl.source_quality, rl.event_time,
                    rc.effective_mode, rc.fidelity
             FROM replica_models rm
@@ -310,7 +327,7 @@ async def load_replica_catalog_groups(
             rid = str(m["mapped_resource_id"]).lower() if m.get("mapped_resource_id") else None
             origin_id = str(m["origin_installation_id"])
             origin_label = str(m.get("origin_label") or origin_id)
-            link_status = str(m.get("link_status") or "OFFLINE")
+            link_status = _effective_link(m, now=now_dt)
             g = group_of(rid, origin_label, origin_id, link_status)
             body = _unwrap_v(m.get("value_json"))
             body_dict = body if isinstance(body, dict) else None
@@ -374,7 +391,7 @@ async def resolve_replica_signals_by_id(
         """
         SELECT rs.center_id AS id, rs.key, rs.display_name, rs.data_type, rs.unit, rs.status,
                rs.mapped_resource_id AS resource_id, rs.origin_installation_id,
-               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status,
+               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
                rc.effective_mode, rc.fidelity
         FROM replica_signals rs
         JOIN fleet_installations fi
@@ -416,7 +433,7 @@ async def resolve_replica_signals_by_key(
         """
         SELECT rs.center_id AS id, rs.key, rs.display_name, rs.data_type, rs.unit, rs.status,
                rs.mapped_resource_id AS resource_id, rs.origin_installation_id,
-               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status,
+               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
                rc.effective_mode, rc.fidelity
         FROM replica_signals rs
         JOIN fleet_installations fi
@@ -458,7 +475,7 @@ async def resolve_replica_models(
         """
         SELECT rm.center_id AS id, rm.name AS display_name, rm.status, rm.mapped_resource_id AS resource_id,
                rm.fields_json, rm.safe_spec_json AS spec_json, rm.origin_installation_id,
-               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status,
+               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
                rc.effective_mode, rc.fidelity
         FROM replica_models rm
         JOIN fleet_installations fi
@@ -506,7 +523,7 @@ async def load_replica_latest_states(
         """
         SELECT rs.center_id AS signal_id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name,
                rs.data_type, rs.unit, rs.expected_interval_ms, rs.origin_installation_id,
-               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status,
+               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
                rl.value_type, rl.value_json, rl.unit AS latest_unit, rl.source_quality,
                rl.event_time, rl.source_time, rl.edge_received_time, rl.center_received_at, rl.center_applied_at,
                rl.origin_epoch
@@ -528,7 +545,7 @@ async def load_replica_latest_states(
         has_obs = r.get("event_time") is not None
         val = _unwrap_v(r.get("value_json")) if has_obs else None
         raw_quality = str(r.get("source_quality") or "UNKNOWN").upper() if has_obs else None
-        link = str(r.get("link_status") or "OFFLINE").upper()
+        link = _effective_link(r, now=now_dt)
         sid = as_uuid(r["signal_id"])
         expected_ms = r.get("expected_interval_ms") or 1000
 
@@ -628,7 +645,7 @@ async def enrich_replica_historian_sources(
             replica_meta[src.key] = {
                 "kind": "signal",
                 "mapped_source_id": as_uuid(m["id"]),
-                "origin_installation_id": UUID(m["origin_installation_id"]),
+                "origin_installation_id": as_uuid(m["origin_installation_id"]),
                 "provenance": m["provenance"],
                 "capabilities": m["replica_capabilities"],
                 "field_path": None,
@@ -654,7 +671,7 @@ async def enrich_replica_historian_sources(
             replica_meta[src.key] = {
                 "kind": "model_field",
                 "mapped_source_id": as_uuid(m["id"]),
-                "origin_installation_id": UUID(m["origin_installation_id"]),
+                "origin_installation_id": as_uuid(m["origin_installation_id"]),
                 "provenance": m["provenance"],
                 "capabilities": m["replica_capabilities"],
                 "field_path": src.field_path or "",
@@ -801,7 +818,7 @@ async def list_replica_signals(
         SELECT rs.center_id AS id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name,
                rs.data_type, rs.unit, rs.expected_interval_ms, rs.status, rs.version, rs.updated_at,
                rs.origin_installation_id, rr.name AS resource_name, rr.code AS resource_code,
-               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status,
+               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
                rl.value_json, rl.source_quality, rl.event_time
         FROM replica_signals rs
         JOIN fleet_installations fi
@@ -853,7 +870,7 @@ async def list_replica_signals(
                 "owner_kind": "EDGE_MIRROR",
                 "origin_installation_id": str(r["origin_installation_id"]),
                 "origin_label": str(r.get("origin_label") or ""),
-                "link_status": str(r.get("link_status") or "OFFLINE"),
+                "link_status": _effective_link(r),
             }
         )
     return out
@@ -872,7 +889,7 @@ async def list_replica_connections(
         """
         SELECT rc.center_id AS id, rc.origin_installation_id, rc.name, rc.protocol, rc.status, rc.health,
                rc.last_success_at, rc.version,
-               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status
+               fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at
         FROM replica_connections rc
         JOIN fleet_installations fi
           ON fi.tenant_id = rc.tenant_id AND fi.origin_installation_id = rc.origin_installation_id
@@ -913,7 +930,7 @@ async def list_replica_connections(
                 "owner_kind": "EDGE_MIRROR",
                 "origin_installation_id": str(r["origin_installation_id"]),
                 "origin_label": str(r.get("origin_label") or ""),
-                "link_status": str(r.get("link_status") or "OFFLINE"),
+                "link_status": _effective_link(r),
             }
         )
     return out
@@ -951,11 +968,13 @@ async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[
         "SELECT count(*) AS cnt FROM replication_inbox WHERE tenant_id = :tid AND state IN ('RECEIVED', 'WAITING_METADATA')",
         {"tid": tenant_id},
     )
-    online = sum(1 for e in edges if str(e.get("link_status")).upper() == "ONLINE")
-    offline = sum(1 for e in edges if str(e.get("link_status")).upper() == "OFFLINE")
-    catching_up = sum(1 for e in edges if str(e.get("sync_state")).upper() in {"INITIAL_SYNC", "CATCHING_UP"})
+    now_dt = utcnow()
+    eff_edges = [{**e, "link_status": _effective_link(e, now=now_dt)} for e in edges]
+    online = sum(1 for e in eff_edges if e["link_status"] == "ONLINE")
+    offline = sum(1 for e in eff_edges if e["link_status"] == "OFFLINE")
+    catching_up = sum(1 for e in eff_edges if str(e.get("sync_state")).upper() in {"INITIAL_SYNC", "CATCHING_UP"})
     return {
-        "total": len(edges),
+        "total": len(eff_edges),
         "online": online,
         "offline": offline,
         "catching_up": catching_up,
@@ -968,7 +987,7 @@ async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[
                 "id": str(e["id"]),
                 "origin_installation_id": str(e["origin_installation_id"]),
                 "label": str(e["label"]),
-                "link_status": str(e["link_status"]),
+                "link_status": e["link_status"],
                 "sync_state": str(e["sync_state"]),
                 "runtime_health": str(e["runtime_health"]),
                 "last_seen_at": iso_ms(e.get("last_seen_at")),

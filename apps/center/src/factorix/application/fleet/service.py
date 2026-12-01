@@ -1561,7 +1561,7 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
         "acquisition_ok": acq_ok,
         "ingestion_ok": ing_ok,
     }
-    status_code, _, _ = await fetch_peer_json(
+    status_code, hb_body, _ = await fetch_peer_json(
         str(trust["peer_endpoint"]),
         "/api/v1/replication/heartbeat",
         method="POST",
@@ -1571,7 +1571,67 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
         timeout_s=5.0,
     )
     if status_code == 200:
-        await execute(session, "UPDATE peer_trust SET last_heartbeat_at = :now WHERE id = :id", {"now": utcnow(), "id": trust["id"]})
+        now = utcnow()
+        desired_paused = bool(hb_body.get("desired_paused"))
+        if desired_paused != bool(trust.get("sync_paused")):
+            await execute(session, "UPDATE peer_trust SET sync_paused = :p, last_heartbeat_at = :now WHERE id = :id", {"p": desired_paused, "now": now, "id": trust["id"]})
+        else:
+            await execute(session, "UPDATE peer_trust SET last_heartbeat_at = :now WHERE id = :id", {"now": now, "id": trust["id"]})
+
+        desired_rev = int(hb_body.get("desired_policy_revision") or 0)
+        local_pol = await fetch_one(
+            session,
+            "SELECT revision FROM sync_policies WHERE tenant_id = :tid AND origin_installation_id = :oid",
+            {"tid": local_tenant, "oid": as_uuid(profile["installation_id"])},
+        )
+        local_rev = int((local_pol or {}).get("revision") or 0)
+        if desired_rev > local_rev:
+            pst, pbody, _ = await fetch_peer_json(
+                str(trust["peer_endpoint"]),
+                "/api/v1/replication/policy",
+                method="GET",
+                headers={"Authorization": f"Bearer {token}"},
+                expected_fingerprint=str(trust["peer_tls_fingerprint"]),
+                timeout_s=5.0,
+            )
+            if pst == 200 and isinstance(pbody, dict):
+                prev = int(pbody.get("revision") or desired_rev)
+                pmode = str(pbody.get("default_mode") or "LATEST").upper()
+                prules = list(pbody.get("rules") or [])
+                phash = str(pbody.get("policy_hash") or "")
+                oiid = as_uuid(profile["installation_id"])
+                if local_pol is None:
+                    await execute(
+                        session,
+                        """
+                        INSERT INTO sync_policies (
+                            id, tenant_id, fleet_installation_id, origin_installation_id,
+                            revision, scope_revision, default_mode, rules_json, policy_hash, created_at, updated_at
+                        )
+                        VALUES (:id, :tid, NULL, :oid, :rev, 1, :mode, CAST(:rules AS jsonb), :phash, :now, :now)
+                        """,
+                        {"id": uuid4(), "tid": local_tenant, "oid": oiid, "rev": prev, "mode": pmode, "rules": json.dumps(prules), "phash": phash, "now": now},
+                    )
+                else:
+                    await execute(
+                        session,
+                        """
+                        UPDATE sync_policies
+                        SET revision = :rev, default_mode = :mode, rules_json = CAST(:rules AS jsonb),
+                            policy_hash = :phash, updated_at = :now
+                        WHERE tenant_id = :tid AND origin_installation_id = :oid
+                        """,
+                        {"tid": local_tenant, "oid": oiid, "rev": prev, "mode": pmode, "rules": json.dumps(prules), "phash": phash, "now": now},
+                    )
+                await fetch_peer_json(
+                    str(trust["peer_endpoint"]),
+                    "/api/v1/replication/policy/ack",
+                    method="POST",
+                    json_body={"applied_revision": prev, "rejected_rules": []},
+                    headers={"Authorization": f"Bearer {token}"},
+                    expected_fingerprint=str(trust["peer_tls_fingerprint"]),
+                    timeout_s=5.0,
+                )
         return True
     return False
 

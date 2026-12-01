@@ -10,4 +10,4 @@
 | P3 | Metadata & Resource/Signal/Model catalog replication + mounts (`0018`, allowlist/redaction, immutable IDs) | Done | `0018_replica_catalog (head)`; `test_catalog_and_mounts.py` + `tsc --noEmit` & Vite build 0 errors (`1422 passed`) |
 | P4 | Durable journal/outbox, live+historical delivery & dual ACK (`0019`, policy precedence, quota/backfill, epoch fence) | Done | `0019_replication_engine (head)`; `test_sync_engine_and_ack.py` + full suite `1426 passed` |
 | P5 | Center source resolvers, historical/live read adapters & Fleet UI | Done | `test_center_adapters.py` + full unit/contracts/acq/safety/simulators `1431 passed`; `tsc --noEmit` & Vite build 0 errors |
-| P6 | Isolated 1C+2E multi-node E2E, fault injection, 10-Edge sim & live upgrade | Pending | — |
+| P6 | Isolated 1C+2E multi-node E2E, fault injection, 10-Edge sim & live upgrade | E2E Verified | Multi-node E2E + WAN 50/50 parity + restart recovery + 10-Edge benchmark (`1750/1750`, `88.0 ev/s`, `401` revoke, `EPOCH_FENCED`) in [benchmark-and-e2e-report.md](evidence/benchmark-and-e2e-report.md); full Python suite `1431 passed` (browser full walkthrough & live `:8080` upgrade pending user approval) |

@@ -568,6 +568,7 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
     if profile is None or str(profile["role"]).upper() != "CENTER":
         return {"applied": 0, "waiting_metadata": 0, "fenced": 0}
 
+    await _sync_tx(session, lock_key=74200403)
     rows = await fetch_all(
         session,
         """
@@ -581,13 +582,14 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
     if not rows:
         return {"applied": 0, "waiting_metadata": 0, "fenced": 0}
 
-    await _sync_tx(session, lock_key=74200403)
     now = utcnow()
     applied = 0
     waiting_meta = 0
     fenced = 0
     touched: set[tuple[UUID, UUID, str, UUID]] = set()
     td_batches: list[dict[str, Any]] = []
+    epoch_cache: dict[tuple[UUID, UUID, UUID], int] = {}
+    id_cache: dict[tuple[UUID, UUID, UUID, str, UUID], UUID | None] = {}
 
     for r in rows:
         tid = as_uuid(r["tenant_id"])
@@ -600,15 +602,18 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
         src_epoch = int(r["source_epoch"])
         touched.add((tid, oiid, skind, sgen))
 
-        epoch_row = await fetch_one(
-            session,
-            """
-            SELECT current_epoch FROM replica_origin_epochs
-            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id = :otid
-            """,
-            {"tid": tid, "oiid": oiid, "otid": otid},
-        )
-        active_epoch = int((epoch_row or {}).get("current_epoch") or 1)
+        ep_key = (tid, oiid, otid)
+        if ep_key not in epoch_cache:
+            epoch_row = await fetch_one(
+                session,
+                """
+                SELECT current_epoch FROM replica_origin_epochs
+                WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id = :otid
+                """,
+                {"tid": tid, "oiid": oiid, "otid": otid},
+            )
+            epoch_cache[ep_key] = int((epoch_row or {}).get("current_epoch") or 1)
+        active_epoch = epoch_cache[ep_key]
         if src_epoch < active_epoch:
             await execute(
                 session,
@@ -618,16 +623,20 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
             fenced += 1
             continue
 
-        id_row = await fetch_one(
-            session,
-            """
-            SELECT center_id FROM replica_identity_map
-            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id = :otid
-              AND kind = :kind AND origin_id = :oid
-            """,
-            {"tid": tid, "oiid": oiid, "otid": otid, "kind": src_kind, "oid": osrc_id},
-        )
-        if id_row is None:
+        map_key = (tid, oiid, otid, src_kind, osrc_id)
+        if map_key not in id_cache:
+            id_row = await fetch_one(
+                session,
+                """
+                SELECT center_id FROM replica_identity_map
+                WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id = :otid
+                  AND kind = :kind AND origin_id = :oid
+                """,
+                {"tid": tid, "oiid": oiid, "otid": otid, "kind": src_kind, "oid": osrc_id},
+            )
+            id_cache[map_key] = as_uuid(id_row["center_id"]) if id_row is not None else None
+        mapped_id = id_cache[map_key]
+        if mapped_id is None:
             await execute(
                 session,
                 "UPDATE replication_inbox SET state = 'WAITING_METADATA', reason_code = 'UNKNOWN_SOURCE_METADATA' WHERE id = :id",
@@ -635,8 +644,6 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
             )
             waiting_meta += 1
             continue
-
-        mapped_id = as_uuid(id_row["center_id"])
         payload = r.get("payload_json") or {}
         et = _parse_iso_dt(payload.get("event_time") or now)
         st_time = _parse_iso_dt(payload["source_time"]) if payload.get("source_time") else None
@@ -788,8 +795,8 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
         except Exception:
             logger.exception("Replica TDengine write failed (PG durable replica_history_records retained)")
 
-    # Advance contiguous_applied checkpoints per stream
-    for tid, oiid, skind, sgen in touched:
+    # Advance contiguous_applied checkpoints per stream in deterministic order
+    for tid, oiid, skind, sgen in sorted(touched, key=lambda x: (str(x[0]), str(x[1]), x[2], str(x[3]))):
         done_rows = await fetch_all(
             session,
             """
@@ -817,6 +824,7 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
             """,
             {"ca": contig, "now": now, "tid": tid, "oiid": oiid, "skind": skind, "sgen": sgen},
         )
+    for tid, oiid in sorted({(t, o) for t, o, _, _ in touched}, key=lambda x: (str(x[0]), str(x[1]))):
         await execute(
             session,
             """
@@ -898,10 +906,10 @@ async def handle_epoch_transition(session: AsyncSession, *, peer: dict[str, Any]
         session,
         """
         UPDATE replica_latest
-        SET source_quality = 'STALE', source_evidence_json = '{"epoch_fenced":true}'::jsonb, updated_at = :now
+        SET source_quality = 'STALE', source_evidence_json = CAST(:evidence AS jsonb), updated_at = :now
         WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_epoch < :ep
         """,
-        {"tid": tid, "oiid": oiid, "ep": new_epoch, "now": now},
+        {"evidence": '{"epoch_fenced":true}', "tid": tid, "oiid": oiid, "ep": new_epoch, "now": now},
     )
     return {"status": "FENCED", "origin_installation_id": str(oiid), "current_epoch": new_epoch}
 
