@@ -1,0 +1,291 @@
+"""Phase 3 Gate G3 tests: export allowlists/redaction, immutable identity mapping, delta gap handling, mounts & read-only guard."""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from types import SimpleNamespace
+from typing import Any
+from uuid import UUID, uuid4
+
+import pytest
+
+from factorix.application.replication import (
+    assert_not_mirrored_id,
+    attach_or_move_mount,
+    build_catalog_snapshot,
+    detach_mount,
+    ingest_catalog_deltas,
+    ingest_catalog_snapshot_chunk,
+)
+from factorix.application.replication import catalog_export as ce
+from factorix.application.replication import catalog_import as ci
+from factorix.application.replication import mounts as mnt
+from factorix.platform.errors import AppError
+
+
+async def _val(v: Any) -> Any:
+    return v
+
+
+async def test_catalog_export_redacts_secrets_drafts_and_enforces_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    tenant_id = uuid4()
+    inst_id = uuid4()
+    rt_id = uuid4()
+    res_allowed = uuid4()
+    res_denied = uuid4()
+    sig_ok = uuid4()
+    sig_denied = uuid4()
+    mod_id = uuid4()
+
+    async def fake_fetch_one(_s: Any, _sql: str, _p: Any) -> dict[str, Any]:
+        return {"max_rev": 3, "high_water": 10}
+
+    async def fake_fetch_all(_s: Any, sql: str, _p: Any) -> list[dict[str, Any]]:
+        if "FROM resource_types" in sql:
+            return [{"id": rt_id, "key": "MACHINE", "name": "Machine", "category": "ASSET", "schema_json": {}, "revision": 1}]
+        if "FROM resources" in sql:
+            return [
+                {"id": res_allowed, "type_id": rt_id, "code": "M1", "name": "CNC-01", "description": "Visible", "status": "ACTIVE", "version": 1},
+                {"id": res_denied, "type_id": rt_id, "code": "M2", "name": "Private Area", "description": "Secret", "status": "ACTIVE", "version": 1},
+            ]
+        if "FROM resource_relations" in sql:
+            return [{"id": uuid4(), "from_id": res_allowed, "to_id": res_denied, "relation_code": "CONTAINS", "valid_from": None, "valid_to": None}]
+        if "FROM connections" in sql:
+            return [{"id": uuid4(), "name": "PLC-1", "protocol": "modbus", "status": "ACTIVE", "health": "HEALTHY", "last_success_at": None, "version": 1}]
+        if "FROM signal_definitions" in sql:
+            return [
+                {"id": sig_ok, "resource_id": res_allowed, "key": "temp", "display_name": "Temperature", "data_type": "float64", "unit": "C", "expected_interval_ms": 1000, "status": "ACTIVE", "version": 1},
+                {"id": sig_denied, "resource_id": res_allowed, "key": "pin", "display_name": "SecretPin", "data_type": "string", "unit": None, "expected_interval_ms": 1000, "status": "ACTIVE", "version": 1},
+            ]
+        if "FROM model_refs" in sql:
+            return [
+                {
+                    "id": mod_id,
+                    "resource_id": res_allowed,
+                    "name": "TelemetryModel",
+                    "status": "ACTIVE",
+                    "version": 1,
+                    "spec_json": {
+                        "schema_version": 2,
+                        "constants": {"api_secret": "do-not-export"},
+                        "fields": [
+                            {"path": "state", "data_type": "bool"},
+                            {"path": "inspection.private", "data_type": "string"},
+                        ],
+                    },
+                }
+            ]
+        if "FROM dashboards" in sql:
+            return [{"id": uuid4(), "name": "Shopfloor", "description": "", "published_revision": 2, "document_json": {"assets": [{"url": "/local/ok.png"}, {"url": "https://evil.example/x.js"}]}}]
+        return []
+
+    monkeypatch.setattr(ce, "fetch_one", fake_fetch_one)
+    monkeypatch.setattr(ce, "fetch_all", fake_fetch_all)
+
+    snap = await build_catalog_snapshot(
+        SimpleNamespace(),  # type: ignore[arg-type]
+        tenant_id=tenant_id,
+        origin_installation_id=inst_id,
+        export_scope={
+            "mode": "ALL",
+            "denied_resource_ids": [str(res_denied)],
+            "denied_signal_ids": [str(sig_denied)],
+            "denied_field_paths": ["inspection.private"],
+        },
+    )
+    chunk = snap["chunks"][0]["payload"]
+    raw_text = ce.canonical_json(snap)
+    assert "Private Area" not in raw_text
+    assert "SecretPin" not in raw_text
+    assert "do-not-export" not in raw_text
+    assert "inspection.private" not in raw_text
+    assert "evil.example" not in raw_text
+    assert len(chunk["resources"]) == 1 and chunk["resources"][0]["code"] == "M1"
+    assert len(chunk["signals"]) == 1 and chunk["signals"][0]["key"] == "temp"
+    assert chunk["omitted_relations_count"] == 1
+    assert len(chunk["models"][0]["fields"]) == 1
+
+
+async def test_snapshot_activation_dual_origins_duplicate_codes_and_delta_gaps(monkeypatch: pytest.MonkeyPatch) -> None:
+    center_tenant = uuid4()
+    edge_a_inst = uuid4()
+    edge_a_tenant = uuid4()
+    edge_b_inst = uuid4()
+    edge_b_tenant = uuid4()
+
+    state: dict[str, Any] = {
+        "id_map": {},
+        "staging": {},
+        "cat_state": {},
+        "resources": {},
+        "signals": {},
+        "tables": [],
+    }
+
+    async def fake_fetch_one(_s: Any, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        if "FROM replica_catalog_staging" in sql:
+            k = (str(params["oiid"]), str(params["sid"]), params["cidx"])
+            return state["staging"].get(k)
+        if "FROM replica_identity_map" in sql and "kind = :kind" in sql:
+            k = (str(params["oiid"]), params["kind"], str(params["oid"]))
+            cid = state["id_map"].get(k)
+            return {"center_id": cid} if cid else None
+        if "FROM replica_identity_map" in sql and "center_id = :cid" in sql:
+            for (oiid, kind, _), cid in state["id_map"].items():
+                if str(cid) == str(params["cid"]):
+                    return {"kind": kind, "origin_installation_id": oiid}
+            return None
+        if "FROM replica_catalog_state" in sql:
+            return state["cat_state"].get(str(params["oiid"]))
+        return None
+
+    async def fake_fetch_all(_s: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "FROM replica_catalog_staging" in sql:
+            import json
+
+            rows = [
+                {"chunk_index": k[2], "payload_json": json.loads(v["payload_json"])}
+                for k, v in state["staging"].items()
+                if k[0] == str(params["oiid"]) and k[1] == str(params["sid"])
+            ]
+            return sorted(rows, key=lambda r: r["chunk_index"])
+        return []
+
+    async def fake_execute(_s: Any, sql: str, params: dict[str, Any]) -> None:
+        if "INSERT INTO replica_catalog_staging" in sql:
+            k = (str(params["oiid"]), str(params["sid"]), params["cidx"])
+            state["staging"][k] = {"chunk_hash": params["chash"], "payload_json": params["payload"]}
+        elif "INSERT INTO replica_identity_map" in sql:
+            state["id_map"][(str(params["oiid"]), params["kind"], str(params["oid"]))] = params["cid"]
+        elif "INSERT INTO replica_resources" in sql:
+            state["resources"][str(params["cid"])] = {**params}
+        elif "UPDATE replica_resources" in sql and "TOMBSTONE" not in sql and "accessible = FALSE" in sql:
+            r = state["resources"].get(str(params["cid"]))
+            if r:
+                r["accessible"] = False
+                r["st"] = "ARCHIVED"
+        elif "INSERT INTO replica_catalog_state" in sql:
+            state["cat_state"][str(params["oiid"])] = {"applied_revision": params["crev"]}
+        elif "UPDATE replica_catalog_state" in sql:
+            state["cat_state"][str(params["oiid"])] = {"applied_revision": params["rev"]}
+        elif "DELETE FROM replica_catalog_staging" in sql:
+            state["staging"] = {k: v for k, v in state["staging"].items() if not (k[0] == str(params["oiid"]) and k[1] == str(params["sid"]))}
+
+    monkeypatch.setattr(ci, "fetch_one", fake_fetch_one)
+    monkeypatch.setattr(ci, "fetch_all", fake_fetch_all)
+    monkeypatch.setattr(ci, "execute", fake_execute)
+    monkeypatch.setattr(mnt, "fetch_one", fake_fetch_one)
+
+    shared_origin_res_id = uuid4()
+    payload_a = {"resource_types": [], "resources": [{"origin_id": str(shared_origin_res_id), "origin_type_id": str(uuid4()), "origin_parent_id": None, "type_key": "MACHINE", "code": "CNC-01", "name": "CNC-01", "description": "Edge A", "status": "ACTIVE", "revision": 1}], "relations": [], "connections": [], "signals": [], "models": [], "dashboards": [], "storage_inventory": []}
+    payload_b = {"resource_types": [], "resources": [{"origin_id": str(shared_origin_res_id), "origin_type_id": str(uuid4()), "origin_parent_id": None, "type_key": "MACHINE", "code": "CNC-01", "name": "CNC-01", "description": "Edge B", "status": "ACTIVE", "revision": 1}], "relations": [], "connections": [], "signals": [], "models": [], "dashboards": [], "storage_inventory": []}
+
+    snap_a = {"manifest": {"snapshot_id": str(uuid4()), "catalog_revision": 1, "chunk_count": 1, "counts_by_kind": {"resources": 1}, "content_hash": ce.canonical_hash([payload_a])}, "chunk_index": 0, "chunk_hash": ce.canonical_hash(payload_a), "payload": payload_a}
+    snap_b = {"manifest": {"snapshot_id": str(uuid4()), "catalog_revision": 1, "chunk_count": 1, "counts_by_kind": {"resources": 1}, "content_hash": ce.canonical_hash([payload_b])}, "chunk_index": 0, "chunk_hash": ce.canonical_hash(payload_b), "payload": payload_b}
+
+    # Bad hash rejected
+    bad_chunk = {**snap_a, "chunk_hash": "0" * 64}
+    with pytest.raises(AppError) as bad_exc:
+        await ingest_catalog_snapshot_chunk(SimpleNamespace(), peer={"tenant_id": center_tenant, "origin_installation_id": edge_a_inst, "origin_tenant_id": edge_a_tenant}, body=bad_chunk)  # type: ignore[arg-type]
+    assert bad_exc.value.code == "CHUNK_HASH_MISMATCH"
+
+    # Both Edge A and Edge B with same code + same origin_id get DISTINCT center_ids
+    res_a = await ingest_catalog_snapshot_chunk(SimpleNamespace(), peer={"tenant_id": center_tenant, "origin_installation_id": edge_a_inst, "origin_tenant_id": edge_a_tenant}, body=snap_a)  # type: ignore[arg-type]
+    res_b = await ingest_catalog_snapshot_chunk(SimpleNamespace(), peer={"tenant_id": center_tenant, "origin_installation_id": edge_b_inst, "origin_tenant_id": edge_b_tenant}, body=snap_b)  # type: ignore[arg-type]
+    assert res_a["status"] == "APPLIED" and res_b["status"] == "APPLIED"
+    cid_a = state["id_map"][(str(edge_a_inst), "resource", str(shared_origin_res_id))]
+    cid_b = state["id_map"][(str(edge_b_inst), "resource", str(shared_origin_res_id))]
+    assert cid_a != cid_b
+
+    # Mirrored ID guard raises 403 MIRROR_READ_ONLY
+    with pytest.raises(AppError) as ro:
+        await assert_not_mirrored_id(SimpleNamespace(), center_tenant, cid_a)  # type: ignore[arg-type]
+    assert ro.value.status == 403 and ro.value.code == "MIRROR_READ_ONLY"
+
+    # Out-of-order delta returns 409 EXPECTED_REVISION
+    with pytest.raises(AppError) as gap:
+        await ingest_catalog_deltas(
+            SimpleNamespace(),  # type: ignore[arg-type]
+            peer={"tenant_id": center_tenant, "origin_installation_id": edge_a_inst, "origin_tenant_id": edge_a_tenant},
+            body={"from_revision": 3, "to_revision": 3, "changes": []},
+        )
+    assert gap.value.status == 409 and gap.value.code == "EXPECTED_REVISION"
+
+    # In-order delta R2 renames + TOMBSTONE marks inaccessible
+    delta_ok = await ingest_catalog_deltas(
+        SimpleNamespace(),  # type: ignore[arg-type]
+        peer={"tenant_id": center_tenant, "origin_installation_id": edge_a_inst, "origin_tenant_id": edge_a_tenant},
+        body={"from_revision": 2, "to_revision": 2, "changes": [{"revision": 2, "entity_kind": "resource", "entity_id": str(shared_origin_res_id), "operation": "TOMBSTONE", "payload": {}}]},
+    )
+    assert delta_ok["applied_revision"] == 2
+    assert state["resources"][str(cid_a)]["accessible"] is False
+
+
+async def test_mount_move_and_detach_preserve_ids_and_reject_mirror_parent(monkeypatch: pytest.MonkeyPatch) -> None:
+    tenant_id = uuid4()
+    fleet_id = uuid4()
+    origin_inst = uuid4()
+    center_parent = uuid4()
+    mirrored_parent = uuid4()
+
+    mount_row: dict[str, Any] | None = None
+
+    async def fake_fetch_one(_s: Any, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        if "FROM fleet_installations" in sql:
+            return {"id": fleet_id, "origin_installation_id": origin_inst, "enrollment_state": "CONFIRMED", "label": "Edge 1", "link_status": "ONLINE"}
+        if "FROM replica_identity_map" in sql:
+            if str(params["cid"]) == str(mirrored_parent):
+                return {"kind": "resource", "origin_installation_id": origin_inst}
+            return None
+        if "FROM resources WHERE id" in sql:
+            return {"id": center_parent, "status": "ACTIVE"}
+        if "FROM edge_mounts" in sql:
+            return mount_row
+        return None
+
+    async def fake_execute(_s: Any, sql: str, params: dict[str, Any]) -> None:
+        nonlocal mount_row
+        if "INSERT INTO edge_mounts" in sql:
+            mount_row = {
+                "id": params["id"],
+                "fleet_installation_id": fleet_id,
+                "origin_installation_id": origin_inst,
+                "edge_label": "Edge 1",
+                "link_status": "ONLINE",
+                "origin_root_id": None,
+                "origin_root_name": None,
+                "center_parent_id": params["cpid"],
+                "center_parent_name": "Plant",
+                "alias": params["alias"],
+                "status": "ACTIVE",
+                "version": 1,
+                "updated_at": datetime.now(timezone.utc),
+            }
+        elif "UPDATE edge_mounts SET status = 'DETACHED'" in sql and mount_row:
+            mount_row["status"] = "DETACHED"
+            mount_row["center_parent_id"] = None
+            mount_row["version"] += 1
+        elif "UPDATE edge_mounts" in sql and mount_row:
+            mount_row["center_parent_id"] = params["cpid"]
+            mount_row["alias"] = params["alias"]
+            mount_row["status"] = "ACTIVE"
+            mount_row["version"] += 1
+
+    async def fake_list_mounts(_s: Any, *, tenant_id: UUID) -> list[dict[str, Any]]:
+        del tenant_id
+        return [{**mount_row, "id": str(mount_row["id"]), "fleet_installation_id": str(fleet_id), "origin_installation_id": str(origin_inst), "center_parent_id": str(mount_row["center_parent_id"]) if mount_row["center_parent_id"] else None}] if mount_row else []
+
+    monkeypatch.setattr(mnt, "fetch_one", fake_fetch_one)
+    monkeypatch.setattr(mnt, "execute", fake_execute)
+    monkeypatch.setattr(mnt, "audit", lambda *_a, **_kw: _val(None))
+    monkeypatch.setattr(mnt, "list_mounts", fake_list_mounts)
+
+    with pytest.raises(AppError) as bad_parent:
+        await attach_or_move_mount(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), fleet_id=fleet_id, center_parent_id=mirrored_parent)  # type: ignore[arg-type]
+    assert bad_parent.value.status == 403 and bad_parent.value.code == "MIRROR_READ_ONLY"
+
+    attached = await attach_or_move_mount(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), fleet_id=fleet_id, center_parent_id=center_parent, alias="Line A")  # type: ignore[arg-type]
+    assert attached["status"] == "ACTIVE" and attached["alias"] == "Line A"
+
+    detached = await detach_mount(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), fleet_id=fleet_id)  # type: ignore[arg-type]
+    assert detached["status"] == "DETACHED"

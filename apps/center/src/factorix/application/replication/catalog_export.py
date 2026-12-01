@@ -1,0 +1,477 @@
+"""Allowlist-only catalog snapshot & delta export enforcing Edge export_scope before serialization."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from typing import Any
+from urllib.parse import urlsplit
+from uuid import UUID, uuid4
+
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from factorix.application.fleet.endpoint_policy import fetch_peer_json
+from factorix.application.installation import get_profile
+from factorix.modules.common import as_uuid, execute, fetch_all, fetch_one, utcnow
+from factorix.platform.errors import AppError
+from factorix.platform.security import decrypt_secret
+from factorix.platform.settings import get_settings
+
+
+def canonical_json(obj: Any) -> str:
+    return json.dumps(obj, sort_keys=True, separators=(",", ":"), default=str)
+
+
+def canonical_hash(obj: Any) -> str:
+    return hashlib.sha256(canonical_json(obj).encode("utf-8")).hexdigest()
+
+
+def _sanitize_dashboard_document(doc: Any) -> dict[str, Any]:
+    """Strip external arbitrary script/http URLs from mirrored dashboard docs while keeping layout/bindings."""
+    if not isinstance(doc, dict):
+        return {}
+    cleaned = json.loads(canonical_json(doc))
+    assets: list[dict[str, Any]] = []
+    raw_assets = cleaned.get("assets")
+    if isinstance(raw_assets, list):
+        for item in raw_assets:
+            if not isinstance(item, dict):
+                continue
+            url = str(item.get("url") or "")
+            parsed = urlsplit(url)
+            if url.startswith("/") and not parsed.scheme:
+                assets.append(item)
+        cleaned["assets"] = assets
+    return cleaned
+
+
+def _allowed_resource_set(
+    resources_rows: list[dict[str, Any]],
+    relations_rows: list[dict[str, Any]],
+    export_scope: dict[str, Any],
+) -> set[str]:
+    all_ids = {str(r["id"]) for r in resources_rows}
+    denied = {str(x) for x in (export_scope.get("denied_resource_ids") or [])}
+    mode = str(export_scope.get("mode") or "ALL").upper()
+
+    # Build CONTAINS parent->children adjacency to propagate subtree inclusion/denial cleanly
+    children_of: dict[str, list[str]] = {}
+    for rel in relations_rows:
+        if str(rel.get("relation_code")) == "CONTAINS":
+            children_of.setdefault(str(rel["from_id"]), []).append(str(rel["to_id"]))
+
+    if mode == "SELECTED":
+        roots = {str(x) for x in (export_scope.get("resource_ids") or [])} & all_ids
+        allowed: set[str] = set()
+        stack = list(roots)
+        while stack:
+            cur = stack.pop()
+            if cur in allowed or cur in denied:
+                continue
+            allowed.add(cur)
+            stack.extend(children_of.get(cur, []))
+        return allowed
+
+    # Mode ALL minus denied subtrees
+    blocked: set[str] = set()
+    stack = [d for d in denied if d in all_ids]
+    while stack:
+        cur = stack.pop()
+        if cur in blocked:
+            continue
+        blocked.add(cur)
+        stack.extend(children_of.get(cur, []))
+    return all_ids - blocked
+
+
+async def build_catalog_snapshot(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    origin_installation_id: UUID,
+    export_scope: dict[str, Any] | None = None,
+    chunk_size: int = 250,
+) -> dict[str, Any]:
+    """Assemble consistent allowlist-only snapshot chunks without credentials, drafts, or denied items."""
+    scope = export_scope or {"mode": "ALL", "resource_ids": [], "denied_resource_ids": [], "denied_signal_ids": [], "denied_field_paths": []}
+    denied_signals = {str(x) for x in (scope.get("denied_signal_ids") or [])}
+    denied_fields = {str(x) for x in (scope.get("denied_field_paths") or [])}
+
+    rev_row = await fetch_one(
+        session,
+        "SELECT COALESCE(MAX(revision), 0) AS max_rev, COALESCE(MAX(seq), 0) AS high_water FROM replica_catalog_changes WHERE tenant_id = :tid",
+        {"tid": tenant_id},
+    )
+    catalog_revision = max(1, int((rev_row or {}).get("max_rev") or 0))
+    high_water = int((rev_row or {}).get("high_water") or 0)
+
+    rtypes = await fetch_all(
+        session,
+        """
+        SELECT id, key, name, category, schema_json, revision
+        FROM resource_types
+        WHERE tenant_id = :tid
+        ORDER BY key ASC, id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    resources = await fetch_all(
+        session,
+        """
+        SELECT id, type_id, code, name, description, status, version
+        FROM resources
+        WHERE tenant_id = :tid AND status <> 'ARCHIVED'
+        ORDER BY code ASC, id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    relations = await fetch_all(
+        session,
+        """
+        SELECT id, from_id, to_id, relation_code, valid_from, valid_to
+        FROM resource_relations
+        WHERE tenant_id = :tid AND valid_to IS NULL
+        ORDER BY id ASC
+        """,
+        {"tid": tenant_id},
+    )
+
+    allowed_res = _allowed_resource_set(resources, relations, scope)
+    parent_by_child: dict[str, str] = {}
+    for rel in relations:
+        if str(rel["relation_code"]) == "CONTAINS":
+            f_id, t_id = str(rel["from_id"]), str(rel["to_id"])
+            if f_id in allowed_res and t_id in allowed_res:
+                parent_by_child[t_id] = f_id
+
+    safe_resources = [
+        {
+            "origin_id": str(r["id"]),
+            "origin_type_id": str(r["type_id"]),
+            "origin_parent_id": parent_by_child.get(str(r["id"])),
+            "type_key": next((str(rt["key"]) for rt in rtypes if str(rt["id"]) == str(r["type_id"])), "CUSTOM"),
+            "code": str(r["code"]),
+            "name": str(r["name"]),
+            "description": str(r.get("description") or ""),
+            "status": str(r.get("status") or "ACTIVE"),
+            "revision": int(r.get("version") or 1),
+        }
+        for r in resources
+        if str(r["id"]) in allowed_res
+    ]
+
+    omitted_relations = 0
+    safe_relations: list[dict[str, Any]] = []
+    for rel in relations:
+        f_id, t_id = str(rel["from_id"]), str(rel["to_id"])
+        if f_id in allowed_res and t_id in allowed_res:
+            safe_relations.append(
+                {
+                    "origin_id": str(rel["id"]),
+                    "from_origin_id": f_id,
+                    "to_origin_id": t_id,
+                    "relation_code": str(rel["relation_code"]),
+                    "valid_from": rel["valid_from"].isoformat() if hasattr(rel.get("valid_from"), "isoformat") else rel.get("valid_from"),
+                    "valid_to": None,
+                }
+            )
+        else:
+            omitted_relations += 1
+
+    # Connections: redacted summary only (NO config_json, NO secret_ref, NO endpoints/passwords)
+    conns = await fetch_all(
+        session,
+        """
+        SELECT id, name, protocol, status, health, last_success_at, version
+        FROM connections
+        WHERE tenant_id = :tid AND status <> 'ARCHIVED'
+        ORDER BY name ASC, id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    safe_connections = [
+        {
+            "origin_id": str(c["id"]),
+            "name": str(c["name"]),
+            "protocol": str(c["protocol"]),
+            "status": str(c["status"]),
+            "health": str(c.get("health") or "UNKNOWN"),
+            "last_success_at": c["last_success_at"].isoformat() if hasattr(c.get("last_success_at"), "isoformat") else c.get("last_success_at"),
+            "version": int(c.get("version") or 1),
+        }
+        for c in conns
+    ]
+
+    signals = await fetch_all(
+        session,
+        """
+        SELECT id, resource_id, key, display_name, data_type, unit, expected_interval_ms, status, version
+        FROM signal_definitions
+        WHERE tenant_id = :tid AND status <> 'ARCHIVED'
+        ORDER BY key ASC, id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    safe_signals = [
+        {
+            "origin_id": str(s["id"]),
+            "origin_resource_id": str(s["resource_id"]),
+            "key": str(s["key"]),
+            "display_name": str(s["display_name"]),
+            "data_type": str(s["data_type"]),
+            "unit": s.get("unit"),
+            "expected_interval_ms": s.get("expected_interval_ms"),
+            "status": str(s.get("status") or "ACTIVE"),
+            "version": int(s.get("version") or 1),
+            "history_capable": True,
+        }
+        for s in signals
+        if str(s["resource_id"]) in allowed_res and str(s["id"]) not in denied_signals
+    ]
+
+    # Models: redact private/constant spec internals; keep only schema fields minus denied field paths
+    models = await fetch_all(
+        session,
+        """
+        SELECT id, resource_id, name, status, version, spec_json
+        FROM model_refs
+        WHERE tenant_id = :tid AND status <> 'ARCHIVED'
+        ORDER BY name ASC, id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    safe_models: list[dict[str, Any]] = []
+    for m in models:
+        res_id = str(m.get("resource_id") or "")
+        if res_id and res_id not in allowed_res:
+            continue
+        spec = m.get("spec_json") if isinstance(m.get("spec_json"), dict) else {}
+        raw_fields = spec.get("fields") if isinstance(spec.get("fields"), list) else []
+        filtered_fields = [
+            {"path": str(f.get("path") or ""), "data_type": str(f.get("data_type") or "float64"), "unit": f.get("unit")}
+            for f in raw_fields
+            if isinstance(f, dict) and str(f.get("path") or "") and str(f.get("path")) not in denied_fields
+        ]
+        safe_models.append(
+            {
+                "origin_id": str(m["id"]),
+                "origin_resource_id": res_id or None,
+                "name": str(m["name"]),
+                "status": str(m.get("status") or "ACTIVE"),
+                "schema_version": int(spec.get("schema_version") or 1),
+                "fields": filtered_fields,
+                "safe_spec": {"output_policy": spec.get("output_policy") or "LATEST"},
+                "revision": int(m.get("version") or 1),
+            }
+        )
+
+    # Published dashboards ONLY (drafts are never mirrored)
+    dashboards = await fetch_all(
+        session,
+        """
+        SELECT d.id, d.name, d.description, d.published_revision, dr.document_json
+        FROM dashboards d
+        JOIN dashboard_revisions dr ON dr.dashboard_id = d.id AND dr.revision = d.published_revision
+        WHERE d.tenant_id = :tid AND d.published_revision IS NOT NULL AND d.archived_at IS NULL
+        ORDER BY d.name ASC, d.id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    safe_dashboards = [
+        {
+            "origin_id": str(d["id"]),
+            "name": str(d["name"]),
+            "description": str(d.get("description") or ""),
+            "published_revision": int(d["published_revision"]),
+            "document": _sanitize_dashboard_document(d.get("document_json")),
+            "assets_manifest": [],
+        }
+        for d in dashboards
+    ]
+
+    # Storage inventory: logical names & retention only (zero DSNs/passwords)
+    storage_ds = await fetch_all(
+        session,
+        """
+        SELECT id, name, kind, retention_days
+        FROM storage_datasets
+        WHERE tenant_id = :tid
+        ORDER BY name ASC, id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    safe_storage = [
+        {
+            "origin_id": str(st["id"]),
+            "kind": str(st.get("kind") or "dataset"),
+            "logical_name": str(st["name"]),
+            "schema": {},
+            "retention_days": st.get("retention_days"),
+            "size_bytes": None,
+            "recorded_sources_count": 0,
+        }
+        for st in storage_ds
+    ]
+
+    safe_types = [
+        {
+            "origin_id": str(rt["id"]),
+            "key": str(rt["key"]),
+            "name": str(rt["name"]),
+            "category": str(rt["category"]),
+            "schema": dict(rt.get("schema_json") or {}),
+            "revision": int(rt.get("revision") or 1),
+        }
+        for rt in rtypes
+    ]
+
+    # Split snapshot into bounded chunks
+    snapshot_id = uuid4()
+    full_payload = {
+        "resource_types": safe_types,
+        "resources": safe_resources,
+        "relations": safe_relations,
+        "connections": safe_connections,
+        "signals": safe_signals,
+        "models": safe_models,
+        "dashboards": safe_dashboards,
+        "storage_inventory": safe_storage,
+        "omitted_relations_count": omitted_relations,
+    }
+    # Slice resources + signals across chunks if large; default single chunk when <= chunk_size
+    if len(safe_resources) + len(safe_signals) <= chunk_size:
+        raw_chunks = [full_payload]
+    else:
+        raw_chunks = [
+            {
+                "resource_types": safe_types,
+                "resources": safe_resources,
+                "relations": safe_relations,
+                "connections": safe_connections,
+                "signals": [],
+                "models": [],
+                "dashboards": [],
+                "storage_inventory": [],
+                "omitted_relations_count": omitted_relations,
+            },
+            {
+                "resource_types": [],
+                "resources": [],
+                "relations": [],
+                "connections": [],
+                "signals": safe_signals,
+                "models": safe_models,
+                "dashboards": safe_dashboards,
+                "storage_inventory": safe_storage,
+                "omitted_relations_count": omitted_relations,
+            },
+        ]
+
+    manifest = {
+        "snapshot_id": str(snapshot_id),
+        "origin_installation_id": str(origin_installation_id),
+        "origin_tenant_id": str(tenant_id),
+        "scope_revision": 1,
+        "catalog_revision": catalog_revision,
+        "high_water_seq": high_water,
+        "schema_version": 1,
+        "chunk_count": len(raw_chunks),
+        "counts_by_kind": {
+            "resource_types": len(safe_types),
+            "resources": len(safe_resources),
+            "relations": len(safe_relations),
+            "connections": len(safe_connections),
+            "signals": len(safe_signals),
+            "models": len(safe_models),
+            "dashboards": len(safe_dashboards),
+            "storage_inventory": len(safe_storage),
+            "omitted_relations": omitted_relations,
+        },
+        "content_hash": canonical_hash(raw_chunks),
+    }
+
+    chunks = [
+        {
+            "manifest": manifest,
+            "chunk_index": idx,
+            "chunk_hash": canonical_hash(chunk_payload),
+            "payload": chunk_payload,
+        }
+        for idx, chunk_payload in enumerate(raw_chunks)
+    ]
+    return {"manifest": manifest, "chunks": chunks}
+
+
+async def record_catalog_change(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    entity_kind: str,
+    entity_id: UUID,
+    operation: str,
+    payload: dict[str, Any],
+) -> int:
+    """Append an ordered catalog delta inside the active domain transaction."""
+    row = await fetch_one(
+        session,
+        "SELECT COALESCE(MAX(revision), 0) + 1 AS next_rev FROM replica_catalog_changes WHERE tenant_id = :tid",
+        {"tid": tenant_id},
+    )
+    rev = int((row or {}).get("next_rev") or 1)
+    await execute(
+        session,
+        """
+        INSERT INTO replica_catalog_changes (tenant_id, revision, entity_kind, entity_id, operation, payload_json, payload_hash, created_at)
+        VALUES (:tid, :rev, :kind, :eid, :op, CAST(:payload AS jsonb), :phash, :now)
+        """,
+        {
+            "tid": tenant_id,
+            "rev": rev,
+            "kind": entity_kind,
+            "eid": entity_id,
+            "op": operation,
+            "payload": canonical_json(payload),
+            "phash": canonical_hash(payload),
+            "now": utcnow(),
+        },
+    )
+    return rev
+
+
+async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, Any]:
+    """Export permitted catalog snapshot from local Edge and push over pinned HTTPS to Center."""
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "EDGE":
+        raise AppError(403, "ROLE_NOT_SUPPORTED", "Only EDGE pushes catalog snapshots.")
+    trust = await fetch_one(
+        session,
+        "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
+        {},
+    )
+    if trust is None:
+        raise AppError(409, "NOT_PAIRED", "Edge must be paired to push catalog.")
+
+    cfg = get_settings()
+    token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
+    snapshot = await build_catalog_snapshot(
+        session,
+        tenant_id=as_uuid(trust["tenant_id"]),
+        origin_installation_id=as_uuid(profile["installation_id"]),
+        export_scope=dict(trust.get("export_scope_json") or {}),
+    )
+    last_resp: dict[str, Any] = {}
+    for chunk in snapshot["chunks"]:
+        status, body, _ = await fetch_peer_json(
+            str(trust["peer_endpoint"]),
+            "/api/v1/replication/catalog/snapshot",
+            method="POST",
+            json_body=chunk,
+            headers={"Authorization": f"Bearer {token}"},
+            expected_fingerprint=str(trust["peer_tls_fingerprint"]),
+            timeout_s=15.0,
+        )
+        if status >= 400:
+            err = (body.get("error") or {}) if isinstance(body, dict) else {}
+            raise AppError(502, str(err.get("code") or "CATALOG_PUSH_FAILED"), str(err.get("message") or f"Center returned {status}"))
+        last_resp = body
+    return last_resp

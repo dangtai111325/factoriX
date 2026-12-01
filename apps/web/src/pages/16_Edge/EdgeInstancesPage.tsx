@@ -1,0 +1,294 @@
+import React, { useCallback, useEffect, useState } from 'react';
+import { KeyRound, Plus, RefreshCw, Search } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Badge } from '../../components/common/Badge';
+import { Button } from '../../components/common/Button';
+import { Card } from '../../components/common/Card';
+import { ModalPortal } from '../../components/modals/ModalPortal';
+import { useInstallation } from '../../features/installation';
+import {
+  createCenterPairingCode,
+  listFleetEdges,
+  type FleetEdgeItem,
+  type FleetSummary,
+  type PairingCodeResponse,
+} from '../../features/edge';
+import { translateApiError } from '../../utils/apiErrors';
+import { AddEdgeDialog } from './AddEdgeDialog';
+
+function linkBadgeVariant(status: string): 'good' | 'warning' | 'error' | 'neutral' {
+  if (status === 'ONLINE') return 'good';
+  if (status === 'PAIRING') return 'warning';
+  if (status === 'OFFLINE' || status === 'REVOKED' || status === 'AUTH_ERROR') return 'error';
+  return 'neutral';
+}
+
+export const EdgeInstancesPage: React.FC = () => {
+  const navigate = useNavigate();
+  const { capabilities } = useInstallation();
+
+  const [items, setItems] = useState<FleetEdgeItem[]>([]);
+  const [summary, setSummary] = useState<FleetSummary>({ total: 0, online: 0, offline: 0, catching_up: 0, revoked: 0 });
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  const [search, setSearch] = useState('');
+  const [linkFilter, setLinkFilter] = useState('ALL');
+  const [syncFilter, setSyncFilter] = useState('ALL');
+  const [offset, setOffset] = useState(0);
+  const limit = 50;
+
+  const [addOpen, setAddOpen] = useState(false);
+  const [inviteOpen, setInviteOpen] = useState(false);
+  const [invite, setInvite] = useState<PairingCodeResponse | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const res = await listFleetEdges({
+        q: search.trim() || undefined,
+        link_status: linkFilter,
+        sync_state: syncFilter,
+        limit,
+        offset,
+      });
+      setItems(res.items);
+      setSummary(res.summary);
+      setTotal(res.total);
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Failed to load Edge instances.');
+    } finally {
+      setLoading(false);
+    }
+  }, [search, linkFilter, syncFilter, offset]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void load(), 200);
+    return () => window.clearTimeout(timer);
+  }, [load]);
+
+  if (!capabilities.can_manage_fleet) {
+    return (
+      <div className="max-w-2xl mx-auto py-12">
+        <Card className="p-6 space-y-3">
+          <h1 className="text-[18px] font-bold text-[#111B37]">Edge Instances Require Center Role</h1>
+          <p className="text-[13px] text-[#657794]">
+            This installation is an Edge node. Manage its Center link from Center Connection.
+          </p>
+          <Button variant="primary" onClick={() => navigate('/edge/connection')}>Go to Center Connection</Button>
+        </Card>
+      </div>
+    );
+  }
+
+  const handleCenterInvite = async () => {
+    try {
+      const res = await createCenterPairingCode();
+      setInvite(res);
+      setInviteOpen(true);
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Could not create Center pairing code.');
+    }
+  };
+
+  return (
+    <div className="space-y-5 pb-10 animate-in fade-in duration-200">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+        <div>
+          <h1 className="fx-page-title">Edge Instances</h1>
+          <p className="fx-page-subtitle">Paired Edge installations reporting catalogs and replicated telemetry to Center.</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" icon={<KeyRound className="w-4 h-4" />} onClick={() => void handleCenterInvite()}>
+            Generate Center pairing code
+          </Button>
+          <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setAddOpen(true)}>
+            Add Edge
+          </Button>
+        </div>
+      </div>
+
+      {error && (
+        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">
+          {error}
+        </div>
+      )}
+
+      {/* Summary KPI cards */}
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        {[
+          { label: 'Total paired', val: summary.total, filter: 'ALL', color: 'text-[#111B37]' },
+          { label: 'Online', val: summary.online, filter: 'ONLINE', color: 'text-emerald-700' },
+          { label: 'Offline', val: summary.offline, filter: 'OFFLINE', color: 'text-red-600' },
+          { label: 'Revoked', val: summary.revoked, filter: 'REVOKED', color: 'text-[#657794]' },
+        ].map((kpi) => (
+          <button
+            key={kpi.label}
+            type="button"
+            onClick={() => {
+              setLinkFilter(kpi.filter);
+              setOffset(0);
+            }}
+            className={`rounded-2xl border p-4 text-left bg-white transition-all ${
+              linkFilter === kpi.filter ? 'border-[#0B2545] ring-2 ring-[#0B2545]/10' : 'border-[#E3EAF3] hover:border-[#CBD5E1]'
+            }`}
+          >
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#657794]">{kpi.label}</div>
+            <div className={`text-2xl font-black mt-1 font-mono ${kpi.color}`}>{kpi.val}</div>
+          </button>
+        ))}
+      </div>
+
+      {/* Filters */}
+      <div className="flex flex-wrap items-center gap-2">
+        <div className="relative flex-1 min-w-[220px] max-w-sm">
+          <Search className="w-4 h-4 absolute left-3 top-2.5 text-[#94A3B8]" />
+          <input
+            value={search}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setOffset(0);
+            }}
+            placeholder="Search name, address, or alias…"
+            className="fx-input !pl-9 h-9 w-full text-[13px]"
+          />
+        </div>
+        <select
+          aria-label="Filter by link status"
+          value={linkFilter}
+          onChange={(e) => {
+            setLinkFilter(e.target.value);
+            setOffset(0);
+          }}
+          className="fx-input h-9 text-[13px]"
+        >
+          <option value="ALL">Link: All</option>
+          <option value="ONLINE">Online</option>
+          <option value="OFFLINE">Offline</option>
+          <option value="REVOKED">Revoked</option>
+        </select>
+        <select
+          aria-label="Filter by sync state"
+          value={syncFilter}
+          onChange={(e) => {
+            setSyncFilter(e.target.value);
+            setOffset(0);
+          }}
+          className="fx-input h-9 text-[13px]"
+        >
+          <option value="ALL">Sync: All</option>
+          <option value="UP_TO_DATE">Up to date</option>
+          <option value="INITIAL_SYNC">Initial sync</option>
+          <option value="PAUSED">Paused</option>
+        </select>
+        <Button variant="secondary" size="sm" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => void load()} disabled={loading}>
+          Refresh
+        </Button>
+      </div>
+
+      {/* Fleet Table */}
+      <Card className="overflow-hidden">
+        {items.length === 0 && !loading ? (
+          <div className="p-10 text-center space-y-3">
+            <div className="text-[15px] font-bold text-[#111B37]">No Edge installations match</div>
+            <p className="text-[13px] text-[#657794]">Add your first Edge node over LAN or reset your active filters.</p>
+            <div className="flex justify-center gap-2">
+              {(search || linkFilter !== 'ALL' || syncFilter !== 'ALL') && (
+                <Button variant="secondary" onClick={() => { setSearch(''); setLinkFilter('ALL'); setSyncFilter('ALL'); }}>
+                  Clear filters
+                </Button>
+              )}
+              <Button variant="primary" onClick={() => setAddOpen(true)}>Add Edge</Button>
+            </div>
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-[13px]">
+              <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase tracking-wider text-[#657794]">
+                <tr>
+                  <th className="px-4 py-3">Name</th>
+                  <th className="px-4 py-3">Mount</th>
+                  <th className="px-4 py-3">Address</th>
+                  <th className="px-4 py-3">Link</th>
+                  <th className="px-4 py-3">Health</th>
+                  <th className="px-4 py-3">Sync / Catalog</th>
+                  <th className="px-4 py-3">Last seen</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#EEF2F7]">
+                {items.map((edge) => (
+                  <tr
+                    key={edge.id}
+                    onClick={() => navigate(`/edge/instances/${encodeURIComponent(edge.id)}`)}
+                    className="hover:bg-[#F8FAFC] cursor-pointer transition-colors"
+                  >
+                    <td className="px-4 py-3">
+                      <div className="font-semibold text-[#111B37]">{edge.label}</div>
+                      <div className="text-[11px] font-mono text-[#94A3B8]">{edge.origin_installation_id.slice(0, 8)}…</div>
+                    </td>
+                    <td className="px-4 py-3 text-[12px] text-[#334568]">
+                      {edge.mount_status === 'ACTIVE' ? (edge.mount_alias || 'Mounted') : edge.mount_status}
+                    </td>
+                    <td className="px-4 py-3 font-mono text-[12px] text-[#334568]">{edge.peer_endpoint}</td>
+                    <td className="px-4 py-3">
+                      <Badge variant={linkBadgeVariant(edge.link_status)}>{edge.link_status}</Badge>
+                    </td>
+                    <td className="px-4 py-3 text-[12px] text-[#334568]">{edge.runtime_health}</td>
+                    <td className="px-4 py-3 text-[12px] text-[#334568]">
+                      {edge.sync_state} · R{edge.catalog_revision}
+                    </td>
+                    <td className="px-4 py-3 text-[12px] text-[#657794]">
+                      {edge.last_seen_at ? new Date(edge.last_seen_at).toLocaleTimeString() : '—'}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </Card>
+
+      {total > limit && (
+        <div className="flex items-center justify-between text-[12px] text-[#657794]">
+          <span>Showing {offset + 1}–{Math.min(offset + limit, total)} of {total}</span>
+          <div className="flex gap-2">
+            <Button variant="secondary" size="sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>
+              Previous
+            </Button>
+            <Button variant="secondary" size="sm" disabled={offset + limit >= total} onClick={() => setOffset(offset + limit)}>
+              Next
+            </Button>
+          </div>
+        </div>
+      )}
+
+      <AddEdgeDialog open={addOpen} onClose={() => setAddOpen(false)} onPaired={load} />
+
+      {inviteOpen && invite && (
+        <ModalPortal>
+          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-lg shadow-xl space-y-4">
+            <h2 className="text-[17px] font-bold text-[#111B37]">Center Outbound Pairing Code</h2>
+            <p className="text-[12px] text-[#657794]">
+              Use this code and fingerprint on an Edge installation via <em>Connect to Center</em> (valid 10 minutes).
+            </p>
+            <div className="rounded-xl border border-[#D4DFEC] bg-[#F8FAFC] p-3 text-[12px] space-y-1">
+              <div className="font-semibold text-[#334568]">Pairing code:</div>
+              <code className="block font-mono text-[13px] font-bold text-[#111B37] break-all">{invite.pairing_code}</code>
+            </div>
+            <div className="rounded-xl border border-[#E3EAF3] p-3 text-[12px] space-y-1">
+              <div className="font-semibold text-[#334568]">Center TLS Fingerprint:</div>
+              <code className="block font-mono text-[11px] text-[#111B37] break-all">{invite.tls_fingerprint}</code>
+            </div>
+            <div className="flex justify-end">
+              <Button variant="primary" onClick={() => setInviteOpen(false)}>Done</Button>
+            </div>
+          </div>
+          </div>
+        </ModalPortal>
+      )}
+    </div>
+  );
+};

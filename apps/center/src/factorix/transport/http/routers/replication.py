@@ -1,0 +1,102 @@
+"""Machine-to-machine replication protocol routes (`/api/v1/replication/*`)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from fastapi import Depends
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from factorix.application.fleet import (
+    get_machine_identity,
+    handle_heartbeat,
+    handle_outbound_register,
+    handle_pair_complete,
+    handle_pair_register,
+    handle_pair_request,
+    require_machine_peer,
+)
+from factorix.application.replication import (
+    get_checkpoints,
+    ingest_catalog_deltas,
+    ingest_catalog_snapshot_chunk,
+)
+from factorix.transport.http.deps import _commit_now, db_session
+from factorix.transport.http.routing import RouteTable
+
+router = RouteTable()
+_machine_peer = require_machine_peer(required_scope="replication", required_local_role="CENTER")
+
+
+@router.get("/api/v1/replication/identity")
+async def replication_identity(session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    return await get_machine_identity(session)
+
+
+@router.post("/api/v1/replication/pair/request")
+async def replication_pair_request(body: dict[str, Any], session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    return await handle_pair_request(session, body)
+
+
+@router.post("/api/v1/replication/pair/register")
+async def replication_pair_register(body: dict[str, Any], session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    res = await handle_pair_register(session, body)
+    await _commit_now(session)
+    return res
+
+
+@router.post("/api/v1/replication/pair/outbound-register")
+async def replication_pair_outbound_register(body: dict[str, Any], session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    res = await handle_outbound_register(session, body)
+    await _commit_now(session)
+    return res
+
+
+@router.post("/api/v1/replication/pair/complete")
+async def replication_pair_complete(
+    body: dict[str, Any],
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    res = await handle_pair_complete(session, peer, body)
+    await _commit_now(session)
+    return res
+
+
+@router.post("/api/v1/replication/heartbeat")
+async def replication_heartbeat(
+    body: dict[str, Any],
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    return await handle_heartbeat(session, peer, body)
+
+
+@router.post("/api/v1/replication/catalog/snapshot")
+async def replication_catalog_snapshot(
+    body: dict[str, Any],
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    res = await ingest_catalog_snapshot_chunk(session, peer=peer, body=body)
+    await _commit_now(session)
+    return res
+
+
+@router.post("/api/v1/replication/catalog/deltas")
+async def replication_catalog_deltas(
+    body: dict[str, Any],
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    res = await ingest_catalog_deltas(session, peer=peer, body=body)
+    await _commit_now(session)
+    return res
+
+
+@router.get("/api/v1/replication/checkpoints")
+async def replication_checkpoints(
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    return await get_checkpoints(session, peer=peer)

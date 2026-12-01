@@ -44,6 +44,8 @@ SENSITIVE_TABLES = frozenset({
     "password_reset_codes",
     "login_throttle",
     "audit_events",
+    "peer_trust",
+    "pairing_sessions",
 })
 
 _IDENT = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")

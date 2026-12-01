@@ -1,0 +1,1599 @@
+"""Fleet registry, durable LAN/outbound pairing, credential rotation, and heartbeat."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+from datetime import timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+from fastapi import Depends
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from factorix.application.fleet.endpoint_policy import (
+    fetch_peer_json,
+    normalize_fingerprint,
+    parse_host_port,
+    resolve_and_check_target,
+    validate_peer_https_url,
+)
+from factorix.application.installation import get_profile, require_capability
+from factorix.application.installation.service import validate_display_name
+from factorix.application.installation.tls_identity import ensure_tls_identity, read_tls_fingerprint
+from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_one, utcnow
+from factorix.platform.errors import AppError
+from factorix.platform.security import decrypt_secret, encrypt_secret, hash_token, new_token, tokens_equal
+from factorix.platform.settings import get_settings
+
+PROTOCOL_MIN = 1
+PROTOCOL_MAX = 1
+SOFTWARE_VERSION = "2.0.0-edge"
+PAIRING_CODE_TTL_MINUTES = 10
+CREDENTIAL_OVERLAP_MINUTES = 15
+HEARTBEAT_OFFLINE_AFTER_S = 20
+
+
+def _is_postgres(session: AsyncSession) -> bool:
+    try:
+        bind = session.get_bind()
+        return getattr(getattr(bind, "dialect", None), "name", "") == "postgresql"
+    except Exception:
+        return False
+
+
+async def _sync_tx(session: AsyncSession, lock_key: int | None = None) -> None:
+    if not _is_postgres(session):
+        return
+    await session.execute(text("SET LOCAL synchronous_commit = on"))
+    if lock_key is not None:
+        await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_key})
+
+
+def _fingerprint_for_node(profile: dict[str, Any]) -> str:
+    fp = profile.get("tls_fingerprint")
+    if fp:
+        return str(fp)
+    cfg = get_settings()
+    existing = read_tls_fingerprint(cfg.data_dir)
+    if existing:
+        return existing
+    _, _, generated = ensure_tls_identity(cfg.data_dir, str(profile["installation_id"]))
+    return generated
+
+
+def _validate_export_scope(scope: dict[str, Any] | None) -> dict[str, Any]:
+    if not scope:
+        return {"mode": "ALL", "resource_ids": [], "denied_resource_ids": [], "denied_signal_ids": [], "denied_field_paths": []}
+    mode = str(scope.get("mode") or "ALL").upper()
+    if mode not in {"ALL", "SELECTED"}:
+        raise AppError(422, "INVALID_SCOPE", "Export scope mode must be ALL or SELECTED.")
+    return {
+        "mode": mode,
+        "resource_ids": [str(x) for x in (scope.get("resource_ids") or [])],
+        "denied_resource_ids": [str(x) for x in (scope.get("denied_resource_ids") or [])],
+        "denied_signal_ids": [str(x) for x in (scope.get("denied_signal_ids") or [])],
+        "denied_field_paths": [str(x) for x in (scope.get("denied_field_paths") or [])],
+    }
+
+
+def _scope_summary(export_scope: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "mode": export_scope.get("mode", "ALL"),
+        "included_resources": len(export_scope.get("resource_ids") or []),
+        "denied_resources": len(export_scope.get("denied_resource_ids") or []),
+        "denied_signals": len(export_scope.get("denied_signal_ids") or []),
+        "denied_fields": len(export_scope.get("denied_field_paths") or []),
+    }
+
+
+async def _tenant_id_of_node(session: AsyncSession) -> UUID:
+    row = await fetch_one(session, "SELECT id FROM tenants ORDER BY created_at ASC NULLS LAST LIMIT 1", {})
+    if row is None:
+        raise AppError(409, "INSTALLATION_NOT_INITIALIZED", "No local tenant initialized.")
+    return as_uuid(row["id"])
+
+
+async def get_machine_identity(session: AsyncSession) -> dict[str, Any]:
+    """Minimal peer identity returned by `GET /api/v1/replication/identity` (no inventory or secrets)."""
+    profile = await get_profile(session)
+    if profile is None:
+        raise AppError(409, "INSTALLATION_NOT_INITIALIZED", "Installation setup has not completed.")
+    role = str(profile["role"]).upper()
+    fp = _fingerprint_for_node(profile)
+
+    pairing_available = False
+    if role == "EDGE":
+        active_trust = await fetch_one(
+            session,
+            "SELECT id FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
+            {},
+        )
+        pairing_available = active_trust is None
+    else:
+        open_invite = await fetch_one(
+            session,
+            "SELECT request_id FROM pairing_sessions WHERE direction = 'CENTER_INVITE' AND state = 'OPEN' AND expires_at > now() LIMIT 1",
+            {},
+        )
+        pairing_available = open_invite is not None
+
+    return {
+        "installation_id": str(profile["installation_id"]),
+        "role": role,
+        "display_name": str(profile["display_name"]),
+        "software_version": SOFTWARE_VERSION,
+        "protocol_min": PROTOCOL_MIN,
+        "protocol_max": PROTOCOL_MAX,
+        "pairing_available": pairing_available,
+        "tls_fingerprint": fp,
+        "advertised_endpoint": profile.get("advertised_endpoint"),
+    }
+
+
+async def create_pairing_code(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    actor_id: UUID,
+    export_scope: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Generate a >=192-bit one-time pairing code stored only as SHA-256 hash (10 min TTL)."""
+    profile = await get_profile(session)
+    if profile is None:
+        raise AppError(409, "INSTALLATION_NOT_INITIALIZED", "Installation setup is required.")
+    role = str(profile["role"]).upper()
+    direction = "EDGE_INVITE" if role == "EDGE" else "CENTER_INVITE"
+
+    await _sync_tx(session, lock_key=74200201)
+    if role == "EDGE":
+        active = await fetch_one(
+            session,
+            "SELECT id FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
+            {},
+        )
+        if active is not None:
+            raise AppError(409, "ALREADY_PAIRED", "Disconnect or revoke the current Center before generating a pairing code.")
+
+    scope = _validate_export_scope(export_scope) if role == "EDGE" else {}
+    # Revoke prior unused invites of the same direction cleanly
+    now = utcnow()
+    await execute(
+        session,
+        """
+        UPDATE pairing_sessions
+        SET state = 'REVOKED', updated_at = :now
+        WHERE tenant_id = :tenant_id AND direction = :direction AND state = 'OPEN'
+        """,
+        {"tenant_id": tenant_id, "direction": direction, "now": now},
+    )
+
+    raw_code = secrets.token_urlsafe(24)
+    request_id = uuid4()
+    expires_at = now + timedelta(minutes=PAIRING_CODE_TTL_MINUTES)
+    await execute(
+        session,
+        """
+        INSERT INTO pairing_sessions (
+            request_id, tenant_id, direction, code_hash, challenge_nonce,
+            export_scope_json, state, failed_attempts, max_attempts, expires_at, created_at, updated_at
+        )
+        VALUES (
+            :request_id, :tenant_id, :direction, :code_hash, :nonce,
+            CAST(:scope AS jsonb), 'OPEN', 0, 5, :expires_at, :now, :now
+        )
+        """,
+        {
+            "request_id": request_id,
+            "tenant_id": tenant_id,
+            "direction": direction,
+            "code_hash": hash_token(raw_code),
+            "nonce": secrets.token_urlsafe(16),
+            "scope": json.dumps(scope),
+            "expires_at": expires_at,
+            "now": now,
+        },
+    )
+    await audit(
+        session,
+        tenant_id=tenant_id,
+        event_type="PAIRING_CODE_CREATED",
+        actor_id=actor_id,
+        entity_type="pairing_session",
+        entity_id=request_id,
+        before=None,
+        after={"direction": direction, "expires_at": expires_at.isoformat()},
+        correlation_id=uuid4().hex,
+    )
+    return {
+        "request_id": str(request_id),
+        "role": role,
+        "direction": direction,
+        "pairing_code": raw_code,
+        "expires_at": expires_at,
+        "tls_fingerprint": _fingerprint_for_node(profile),
+        "advertised_endpoint": profile.get("advertised_endpoint"),
+        "export_scope": scope,
+    }
+
+
+async def revoke_pairing_code(session: AsyncSession, *, tenant_id: UUID, actor_id: UUID) -> dict[str, Any]:
+    now = utcnow()
+    res = await fetch_all(
+        session,
+        """
+        UPDATE pairing_sessions
+        SET state = 'REVOKED', updated_at = :now
+        WHERE tenant_id = :tenant_id AND direction IN ('EDGE_INVITE', 'CENTER_INVITE') AND state = 'OPEN'
+        RETURNING request_id
+        """,
+        {"tenant_id": tenant_id, "now": now},
+    )
+    if res:
+        await audit(
+            session,
+            tenant_id=tenant_id,
+            event_type="PAIRING_CODE_REVOKED",
+            actor_id=actor_id,
+            entity_type="pairing_session",
+            entity_id=as_uuid(res[0]["request_id"]),
+            before=None,
+            after={"revoked_count": len(res)},
+            correlation_id=uuid4().hex,
+        )
+    return {"revoked": len(res)}
+
+
+async def probe_edge(session: AsyncSession, *, host: str, port: int = 8443) -> dict[str, Any]:
+    """Probe an Edge host:port over TLS (`GET /api/v1/replication/identity`) with no DB side effects."""
+    profile = await get_profile(session)
+    if profile is None:
+        raise AppError(409, "INSTALLATION_NOT_INITIALIZED", "Setup required.")
+    _clean_host, base_url = parse_host_port(host, port)
+    stages: list[dict[str, Any]] = []
+    target = resolve_and_check_target(base_url, field_name="host")
+    stages.append({"stage": "dns", "ok": True, "detail": f"Resolved to {target.pinned_ip}"})
+
+    status_code, payload, fp = await fetch_peer_json(base_url, "/api/v1/replication/identity", max_bytes=65536)
+    if status_code >= 400:
+        err = (payload.get("error") or {}) if isinstance(payload, dict) else {}
+        raise AppError(502, str(err.get("code") or "PEER_PROBE_FAILED"), str(err.get("message") or f"Peer returned HTTP {status_code}"))
+    stages.append({"stage": "tls", "ok": True, "detail": f"TLS verified (SHA-256 {fp[:12]}…)"})
+
+    peer_id = str(payload.get("installation_id") or "")
+    peer_role = str(payload.get("role") or "").upper()
+    if peer_id == str(profile["installation_id"]):
+        raise AppError(422, "SELF_PAIRING_NOT_ALLOWED", "Cannot pair this installation with itself.")
+    if peer_role != "EDGE":
+        raise AppError(422, "WRONG_PEER_ROLE", "This installation is configured as Center; select an Edge installation.")
+    stages.append({"stage": "identity", "ok": True, "detail": f"Edge '{payload.get('display_name')}'"})
+
+    pmin = int(payload.get("protocol_min") or 0)
+    pmax = int(payload.get("protocol_max") or 0)
+    if pmax < PROTOCOL_MIN or pmin > PROTOCOL_MAX:
+        raise AppError(
+            422,
+            "INCOMPATIBLE_VERSION",
+            f"Peer protocol range {pmin}..{pmax} is incompatible with Center protocol {PROTOCOL_MIN}..{PROTOCOL_MAX}.",
+        )
+    stages.append({"stage": "compatibility", "ok": True, "detail": f"Protocol v{PROTOCOL_MIN} compatible"})
+    stages.append(
+        {
+            "stage": "pairing",
+            "ok": bool(payload.get("pairing_available")),
+            "detail": "Ready for pairing" if payload.get("pairing_available") else "Already paired with a Center",
+        }
+    )
+
+    return {
+        "reachable": True,
+        "endpoint": base_url,
+        "tls_fingerprint": fp,
+        "peer": payload,
+        "stages": stages,
+    }
+
+
+def _resolve_center_url(profile: dict[str, Any], provided_url: str | None) -> str:
+    raw = (provided_url or "").strip() or str(profile.get("advertised_endpoint") or "").strip()
+    if not raw:
+        raise AppError(
+            422,
+            "CENTER_ENDPOINT_REQUIRED",
+            "Center reachable HTTPS URL is required so the Edge node can open outbound sync.",
+            field_errors={"center_url": "Enter this Center node's reachable https://host:8443 address."},
+        )
+    return validate_peer_https_url(raw, field_name="center_url")
+
+
+async def start_lan_pair(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    actor_id: UUID,
+    label: str,
+    host: str,
+    port: int,
+    expected_fingerprint: str,
+    pairing_code: str,
+    center_url: str | None = None,
+    request_id: UUID | None = None,
+) -> dict[str, Any]:
+    """Primary Center->Edge LAN pairing initiator (`POST /api/v1/fleet/edges/pair`)."""
+    profile = await get_profile(session)
+    if profile is None:
+        raise AppError(409, "INSTALLATION_NOT_INITIALIZED", "Setup required.")
+
+    clean_label = validate_display_name(label)
+    _clean_host, edge_base = parse_host_port(host, port)
+    exp_fp = normalize_fingerprint(expected_fingerprint)
+    assert exp_fp is not None
+    clean_code = (pairing_code or "").strip()
+    if not clean_code:
+        raise AppError(422, "PAIRING_CODE_REQUIRED", "Pairing code is required.", field_errors={"pairing_code": "Enter pairing code."})
+    center_https = _resolve_center_url(profile, center_url)
+    resolve_and_check_target(edge_base, field_name="host")
+    resolve_and_check_target(center_https, field_name="center_url")
+
+    req_id = request_id or uuid4()
+    nonce = secrets.token_urlsafe(24)
+    content_hash = hashlib.sha256(f"{edge_base}|{exp_fp}|{clean_label}|{center_https}".encode("utf-8")).hexdigest()
+    now = utcnow()
+    expires_at = now + timedelta(minutes=PAIRING_CODE_TTL_MINUTES)
+
+    await _sync_tx(session, lock_key=74200202)
+    existing = await fetch_one(session, "SELECT * FROM pairing_sessions WHERE request_id = :id", {"id": req_id})
+    if existing is not None:
+        if existing.get("content_hash") == content_hash and existing["state"] in {"RESERVED", "REGISTERED", "CONFIRMED"}:
+            return await get_pairing_status(session, tenant_id=tenant_id, request_id=req_id)
+        raise AppError(409, "PAIRING_REQUEST_CONFLICT", "Pairing request ID already exists with different parameters.")
+
+    await execute(
+        session,
+        """
+        INSERT INTO pairing_sessions (
+            request_id, tenant_id, direction, code_hash, challenge_nonce,
+            peer_endpoint, peer_tls_fingerprint, intended_label, content_hash,
+            state, expires_at, created_at, updated_at
+        )
+        VALUES (
+            :request_id, :tenant_id, 'CENTER_PAIR_REQUEST', :code_hash, :nonce,
+            :edge_base, :exp_fp, :label, :content_hash,
+            'OPEN', :expires_at, :now, :now
+        )
+        """,
+        {
+            "request_id": req_id,
+            "tenant_id": tenant_id,
+            "code_hash": hash_token(clean_code),
+            "nonce": nonce,
+            "edge_base": edge_base,
+            "exp_fp": exp_fp,
+            "label": clean_label,
+            "content_hash": content_hash,
+            "expires_at": expires_at,
+            "now": now,
+        },
+    )
+    # Commit durable OPEN pairing session BEFORE calling Edge so outbound /pair/register sees it immediately.
+    await session.commit()
+
+    pair_payload = {
+        "request_id": str(req_id),
+        "center_installation_id": str(profile["installation_id"]),
+        "center_tenant_id": str(tenant_id),
+        "center_label": str(profile["display_name"]),
+        "center_endpoint": center_https,
+        "center_tls_fingerprint": _fingerprint_for_node(profile),
+        "intended_edge_label": clean_label,
+        "edge_endpoint": edge_base,
+        "pairing_code": clean_code,
+        "challenge_nonce": nonce,
+    }
+    try:
+        status_code, resp_body, _ = await fetch_peer_json(
+            edge_base,
+            "/api/v1/replication/pair/request",
+            method="POST",
+            json_body=pair_payload,
+            expected_fingerprint=exp_fp,
+            timeout_s=15.0,
+        )
+    except AppError as exc:
+        await execute(
+            session,
+            "UPDATE pairing_sessions SET state = 'FAILED', error_code = :code, error_message = :msg, updated_at = :now WHERE request_id = :id AND state = 'OPEN'",
+            {"id": req_id, "code": exc.code, "msg": exc.message, "now": utcnow()},
+        )
+        await session.commit()
+        raise
+
+    if status_code >= 400:
+        err = (resp_body.get("error") or {}) if isinstance(resp_body, dict) else {}
+        err_code = str(err.get("code") or "EDGE_PAIR_REJECTED")
+        err_msg = str(err.get("message") or f"Edge rejected pairing with HTTP {status_code}.")
+        await execute(
+            session,
+            "UPDATE pairing_sessions SET state = 'FAILED', error_code = :code, error_message = :msg, updated_at = :now WHERE request_id = :id AND state IN ('OPEN', 'RESERVED')",
+            {"id": req_id, "code": err_code, "msg": err_msg, "now": utcnow()},
+        )
+        await session.commit()
+        raise AppError(status_code if status_code in {401, 403, 409, 422, 429} else 502, err_code, err_msg)
+
+    await audit(
+        session,
+        tenant_id=tenant_id,
+        event_type="EDGE_PAIR_INITIATED",
+        actor_id=actor_id,
+        entity_type="pairing_session",
+        entity_id=req_id,
+        before=None,
+        after={"edge_endpoint": edge_base, "label": clean_label},
+        correlation_id=uuid4().hex,
+    )
+    return await get_pairing_status(session, tenant_id=tenant_id, request_id=req_id)
+
+
+async def handle_pair_request(session: AsyncSession, body: dict[str, Any]) -> dict[str, Any]:
+    """Edge machine handler for `POST /api/v1/replication/pair/request` during LAN pairing."""
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "EDGE":
+        raise AppError(403, "ROLE_NOT_SUPPORTED", "Only an EDGE installation accepts LAN pair requests.")
+
+    local_tenant = await _tenant_id_of_node(session)
+    req_id = UUID(str(body["request_id"]))
+    center_inst_id = UUID(str(body["center_installation_id"]))
+    center_tenant_id = UUID(str(body["center_tenant_id"]))
+    center_label = validate_display_name(str(body.get("center_label") or "Center"))
+    center_endpoint = validate_peer_https_url(str(body["center_endpoint"]), field_name="center_endpoint")
+    center_fp = normalize_fingerprint(str(body["center_tls_fingerprint"]), field_name="center_tls_fingerprint")
+    edge_endpoint = validate_peer_https_url(str(body.get("edge_endpoint") or center_endpoint), field_name="edge_endpoint")
+    pairing_code = str(body.get("pairing_code") or "").strip()
+    challenge_nonce = str(body.get("challenge_nonce") or "").strip()
+    assert center_fp is not None
+    if not pairing_code or not challenge_nonce:
+        raise AppError(422, "INVALID_PAIR_REQUEST", "Pairing code and challenge nonce are required.")
+    if str(center_inst_id) == str(profile["installation_id"]):
+        raise AppError(422, "SELF_PAIRING_NOT_ALLOWED", "Self-pairing is forbidden.")
+
+    resolve_and_check_target(center_endpoint, field_name="center_endpoint")
+
+    await _sync_tx(session, lock_key=74200203)
+    active = await fetch_one(
+        session,
+        "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
+        {},
+    )
+    if active is not None:
+        if str(active["peer_installation_id"]) == str(center_inst_id):
+            return {"status": "CONFIRMED", "origin_installation_id": str(profile["installation_id"])}
+        raise AppError(409, "ALREADY_PAIRED", "This Edge installation is already paired to another Center.")
+
+    now = utcnow()
+    invite = await fetch_one(
+        session,
+        """
+        SELECT * FROM pairing_sessions
+        WHERE tenant_id = :tid AND direction = 'EDGE_INVITE' AND state = 'OPEN'
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        {"tid": local_tenant},
+    )
+    if invite is None:
+        raise AppError(409, "NO_ACTIVE_INVITE", "Generate a pairing code on this Edge before pairing.")
+    if invite["expires_at"] <= now:
+        await execute(session, "UPDATE pairing_sessions SET state = 'EXPIRED', updated_at = :now WHERE request_id = :id", {"id": invite["request_id"], "now": now})
+        await session.commit()
+        raise AppError(409, "PAIRING_CODE_EXPIRED", "Pairing code has expired; generate a new code.")
+    if int(invite["failed_attempts"]) >= int(invite["max_attempts"]):
+        raise AppError(429, "PAIRING_LOCKED", "Too many invalid pairing code attempts; generate a new code.")
+
+    if not tokens_equal(str(invite["code_hash"]), pairing_code):
+        attempts = int(invite["failed_attempts"]) + 1
+        new_state = "FAILED" if attempts >= int(invite["max_attempts"]) else "OPEN"
+        await execute(
+            session,
+            "UPDATE pairing_sessions SET failed_attempts = :a, state = :st, updated_at = :now WHERE request_id = :id",
+            {"id": invite["request_id"], "a": attempts, "st": new_state, "now": now},
+        )
+        await session.commit()
+        if new_state == "FAILED":
+            raise AppError(429, "PAIRING_LOCKED", "Too many invalid pairing code attempts; invite locked.")
+        raise AppError(401, "INVALID_PAIRING_CODE", "Pairing code is incorrect.")
+
+    # Reserve invite atomically before outbound calls
+    await execute(
+        session,
+        """
+        UPDATE pairing_sessions
+        SET state = 'RESERVED',
+            peer_installation_id = :cid,
+            peer_endpoint = :ep,
+            peer_tls_fingerprint = :fp,
+            reserved_at = :now,
+            updated_at = :now
+        WHERE request_id = :id
+        """,
+        {"id": invite["request_id"], "cid": center_inst_id, "ep": center_endpoint, "fp": center_fp, "now": now},
+    )
+    await session.commit()
+
+    # Step A: verify Center identity & pinned certificate over HTTPS before exchanging trust credential
+    try:
+        id_status, id_payload, _ = await fetch_peer_json(
+            center_endpoint,
+            "/api/v1/replication/identity",
+            expected_fingerprint=center_fp,
+            max_bytes=65536,
+        )
+        if id_status >= 400 or str(id_payload.get("role") or "").upper() != "CENTER" or str(id_payload.get("installation_id")) != str(center_inst_id):
+            raise AppError(422, "INVALID_CENTER_IDENTITY", "Center endpoint identity mismatch.")
+
+        # Step B: register Edge outbound with Center & obtain scoped credential
+        reg_payload = {
+            "request_id": str(req_id),
+            "origin_installation_id": str(profile["installation_id"]),
+            "origin_tenant_id": str(local_tenant),
+            "label": str(body.get("intended_edge_label") or profile["display_name"]),
+            "edge_endpoint": edge_endpoint,
+            "edge_tls_fingerprint": _fingerprint_for_node(profile),
+            "challenge_nonce": challenge_nonce,
+            "software_version": SOFTWARE_VERSION,
+            "protocol_min": PROTOCOL_MIN,
+            "protocol_max": PROTOCOL_MAX,
+        }
+        reg_status, reg_body, _ = await fetch_peer_json(
+            center_endpoint,
+            "/api/v1/replication/pair/register",
+            method="POST",
+            json_body=reg_payload,
+            expected_fingerprint=center_fp,
+        )
+        if reg_status >= 400:
+            err = (reg_body.get("error") or {}) if isinstance(reg_body, dict) else {}
+            raise AppError(502, str(err.get("code") or "CENTER_REGISTER_FAILED"), str(err.get("message") or "Center registration failed."))
+
+        machine_token = str(reg_body.get("machine_token") or "")
+        credential_id = UUID(str(reg_body["credential_id"]))
+        key_version = int(reg_body.get("key_version") or 1)
+        if not machine_token:
+            raise AppError(502, "CENTER_REGISTER_FAILED", "Center did not issue a machine credential.")
+
+        # Step C: persist local EDGE_TO_CENTER trust atomically
+        await _sync_tx(session, lock_key=74200203)
+        cfg = get_settings()
+        enc = encrypt_secret(cfg.data_key, machine_token)
+        export_scope = dict(invite.get("export_scope_json") or {"mode": "ALL"})
+        now2 = utcnow()
+        await execute(
+            session,
+            """
+            INSERT INTO peer_trust (
+                id, tenant_id, fleet_installation_id, direction, peer_installation_id, peer_tenant_id,
+                peer_role, peer_label, peer_endpoint, peer_tls_fingerprint, credential_id, key_version,
+                encrypted_token, scopes_json, export_scope_json, sync_paused, state, created_at, updated_at
+            )
+            VALUES (
+                :id, :tenant_id, NULL, 'EDGE_TO_CENTER', :peer_id, :peer_tid,
+                'CENTER', :peer_label, :peer_ep, :peer_fp, :cred_id, :kver,
+                :enc, '["replication"]'::jsonb, CAST(:scope AS jsonb), FALSE, 'ACTIVE', :now, :now
+            )
+            """,
+            {
+                "id": uuid4(),
+                "tenant_id": local_tenant,
+                "peer_id": center_inst_id,
+                "peer_tid": center_tenant_id,
+                "peer_label": center_label,
+                "peer_ep": center_endpoint,
+                "peer_fp": center_fp,
+                "cred_id": credential_id,
+                "kver": key_version,
+                "enc": enc,
+                "scope": json.dumps(export_scope),
+                "now": now2,
+            },
+        )
+        await execute(
+            session,
+            "UPDATE pairing_sessions SET state = 'CONFIRMED', completed_at = :now, updated_at = :now WHERE request_id = :id",
+            {"id": invite["request_id"], "now": now2},
+        )
+        await session.commit()
+
+        # Step D: authenticate back to Center `/pair/complete` using the issued machine credential
+        comp_status, comp_body, _ = await fetch_peer_json(
+            center_endpoint,
+            "/api/v1/replication/pair/complete",
+            method="POST",
+            json_body={"request_id": str(req_id), "origin_installation_id": str(profile["installation_id"])},
+            headers={"Authorization": f"Bearer {machine_token}"},
+            expected_fingerprint=center_fp,
+        )
+        if comp_status >= 400:
+            err = (comp_body.get("error") or {}) if isinstance(comp_body, dict) else {}
+            raise AppError(502, str(err.get("code") or "PAIR_COMPLETE_FAILED"), str(err.get("message") or "Completion check failed."))
+        try:
+            from factorix.application.replication.catalog_export import push_catalog_snapshot_from_edge
+
+            await push_catalog_snapshot_from_edge(session)
+        except Exception:
+            pass
+        return {"status": "CONFIRMED", "origin_installation_id": str(profile["installation_id"]), "fleet_installation_id": comp_body.get("fleet_installation_id")}
+    except Exception:
+        # Release invite reservation cleanly if registration did not complete (unless CONFIRMED)
+        await execute(
+            session,
+            "UPDATE pairing_sessions SET state = 'OPEN', reserved_at = NULL, updated_at = :now WHERE request_id = :id AND state = 'RESERVED'",
+            {"id": invite["request_id"], "now": utcnow()},
+        )
+        await session.commit()
+        raise
+
+
+def _issue_center_trust_params(
+    *,
+    tenant_id: UUID,
+    fleet_id: UUID,
+    origin_inst_id: UUID,
+    origin_tenant_id: UUID,
+    label: str,
+    edge_endpoint: str,
+    edge_fp: str,
+    software_version: str,
+    pmin: int,
+    pmax: int,
+) -> tuple[str, UUID, dict[str, Any]]:
+    raw_token = new_token()
+    cred_id = uuid4()
+    params = {
+        "fleet_id": fleet_id,
+        "tenant_id": tenant_id,
+        "origin_inst_id": origin_inst_id,
+        "origin_tenant_id": origin_tenant_id,
+        "label": label,
+        "edge_endpoint": edge_endpoint,
+        "edge_fp": edge_fp,
+        "sw": software_version,
+        "pmin": pmin,
+        "pmax": pmax,
+        "cred_id": cred_id,
+        "token_hash": hash_token(raw_token),
+    }
+    return raw_token, cred_id, params
+
+
+async def handle_pair_register(session: AsyncSession, body: dict[str, Any]) -> dict[str, Any]:
+    """Center handler for Edge's outbound `POST /api/v1/replication/pair/register`."""
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "CENTER":
+        raise AppError(403, "ROLE_NOT_SUPPORTED", "Only a CENTER installation registers peers.")
+
+    req_id = UUID(str(body["request_id"]))
+    nonce = str(body.get("challenge_nonce") or "").strip()
+    origin_inst_id = UUID(str(body["origin_installation_id"]))
+    origin_tenant_id = UUID(str(body["origin_tenant_id"]))
+    label = validate_display_name(str(body.get("label") or "Edge Node"))
+    edge_endpoint = validate_peer_https_url(str(body["edge_endpoint"]), field_name="edge_endpoint")
+    edge_fp = normalize_fingerprint(str(body["edge_tls_fingerprint"]), field_name="edge_tls_fingerprint")
+    assert edge_fp is not None
+    pmin = int(body.get("protocol_min") or 1)
+    pmax = int(body.get("protocol_max") or 1)
+    if pmax < PROTOCOL_MIN or pmin > PROTOCOL_MAX:
+        raise AppError(422, "INCOMPATIBLE_VERSION", "Unsupported protocol version.")
+
+    await _sync_tx(session, lock_key=74200204)
+    sess = await fetch_one(session, "SELECT * FROM pairing_sessions WHERE request_id = :id AND direction = 'CENTER_PAIR_REQUEST'", {"id": req_id})
+    if sess is None or sess["state"] not in {"OPEN", "RESERVED", "REGISTERED"}:
+        raise AppError(409, "INVALID_PAIRING_SESSION", "Pairing request is invalid or no longer active.")
+    if sess["expires_at"] <= utcnow():
+        raise AppError(409, "PAIRING_EXPIRED", "Pairing request has expired.")
+    if not secrets.compare_digest(str(sess["challenge_nonce"]), nonce):
+        raise AppError(401, "INVALID_CHALLENGE", "Pairing challenge mismatch.")
+
+    tenant_id = as_uuid(sess["tenant_id"])
+    existing_fleet = await fetch_one(
+        session,
+        "SELECT * FROM fleet_installations WHERE tenant_id = :tid AND origin_installation_id = :oid",
+        {"tid": tenant_id, "oid": origin_inst_id},
+    )
+    if existing_fleet is not None and str(existing_fleet["origin_tenant_id"]) != str(origin_tenant_id) and str(existing_fleet["enrollment_state"]) != "REVOKED":
+        raise AppError(409, "IDENTITY_CONFLICT", "Cloned installation ID with conflicting origin tenant detected; revoke old binding or clone with a fresh identity.")
+
+    now = utcnow()
+    fleet_id = as_uuid(existing_fleet["id"]) if existing_fleet is not None else uuid4()
+    raw_token, cred_id, p = _issue_center_trust_params(
+        tenant_id=tenant_id,
+        fleet_id=fleet_id,
+        origin_inst_id=origin_inst_id,
+        origin_tenant_id=origin_tenant_id,
+        label=label,
+        edge_endpoint=edge_endpoint,
+        edge_fp=edge_fp,
+        software_version=str(body.get("software_version") or SOFTWARE_VERSION),
+        pmin=pmin,
+        pmax=pmax,
+    )
+
+    if existing_fleet is None:
+        await execute(
+            session,
+            """
+            INSERT INTO fleet_installations (
+                id, tenant_id, origin_installation_id, origin_tenant_id, label,
+                peer_endpoint, tls_fingerprint, software_version, protocol_min, protocol_max,
+                enrollment_state, link_status, runtime_health, sync_state, version, created_at, updated_at
+            )
+            VALUES (
+                :fleet_id, :tenant_id, :origin_inst_id, :origin_tenant_id, :label,
+                :edge_endpoint, :edge_fp, :sw, :pmin, :pmax,
+                'REGISTERED', 'PAIRING', 'UNKNOWN', 'INITIAL_SYNC', 1, :now, :now
+            )
+            """,
+            {**p, "now": now},
+        )
+    else:
+        await execute(
+            session,
+            """
+            UPDATE fleet_installations
+            SET label = :label, peer_endpoint = :edge_endpoint, tls_fingerprint = :edge_fp,
+                software_version = :sw, protocol_min = :pmin, protocol_max = :pmax,
+                enrollment_state = 'REGISTERED', link_status = 'PAIRING',
+                revoked_at = NULL, version = version + 1, updated_at = :now
+            WHERE id = :fleet_id
+            """,
+            {**p, "now": now},
+        )
+
+    await execute(
+        session,
+        """
+        UPDATE peer_trust SET state = 'REVOKED', revoked_at = :now, updated_at = :now
+        WHERE fleet_installation_id = :fleet_id AND state IN ('ACTIVE', 'ROTATING')
+        """,
+        {"fleet_id": fleet_id, "now": now},
+    )
+    await execute(
+        session,
+        """
+        INSERT INTO peer_trust (
+            id, tenant_id, fleet_installation_id, direction, peer_installation_id, peer_tenant_id,
+            peer_role, peer_label, peer_endpoint, peer_tls_fingerprint, credential_id, key_version,
+            token_hash, scopes_json, state, created_at, updated_at
+        )
+        VALUES (
+            :id, :tenant_id, :fleet_id, 'CENTER_TO_EDGE', :origin_inst_id, :origin_tenant_id,
+            'EDGE', :label, :edge_endpoint, :edge_fp, :cred_id, 1,
+            :token_hash, '["replication"]'::jsonb, 'ACTIVE', :now, :now
+        )
+        """,
+        {"id": uuid4(), **p, "now": now},
+    )
+    await execute(
+        session,
+        "UPDATE pairing_sessions SET state = 'REGISTERED', peer_installation_id = :oid, updated_at = :now WHERE request_id = :id",
+        {"id": req_id, "oid": origin_inst_id, "now": now},
+    )
+    return {
+        "fleet_installation_id": str(fleet_id),
+        "credential_id": str(cred_id),
+        "key_version": 1,
+        "machine_token": raw_token,
+        "center_installation_id": str(profile["installation_id"]),
+        "center_tenant_id": str(tenant_id),
+    }
+
+
+async def handle_outbound_register(session: AsyncSession, body: dict[str, Any]) -> dict[str, Any]:
+    """Center handler for Edge-initiated alternate flow (`POST /api/v1/replication/pair/outbound-register`)."""
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "CENTER":
+        raise AppError(403, "ROLE_NOT_SUPPORTED", "Only a CENTER installation accepts Edge outbound invites.")
+
+    center_tenant = await _tenant_id_of_node(session)
+    pairing_code = str(body.get("pairing_code") or "").strip()
+    origin_inst_id = UUID(str(body["origin_installation_id"]))
+    origin_tenant_id = UUID(str(body["origin_tenant_id"]))
+    label = validate_display_name(str(body.get("label") or "Edge Node"))
+    edge_endpoint = validate_peer_https_url(str(body.get("edge_endpoint") or f"https://edge-{str(origin_inst_id)[:8]}:8443"), field_name="edge_endpoint")
+    edge_fp = normalize_fingerprint(str(body["edge_tls_fingerprint"]), field_name="edge_tls_fingerprint")
+    assert edge_fp is not None
+    if str(origin_inst_id) == str(profile["installation_id"]):
+        raise AppError(422, "SELF_PAIRING_NOT_ALLOWED", "Self-pairing is forbidden.")
+
+    await _sync_tx(session, lock_key=74200205)
+    now = utcnow()
+    invite = await fetch_one(
+        session,
+        """
+        SELECT * FROM pairing_sessions
+        WHERE tenant_id = :tid AND direction = 'CENTER_INVITE' AND state = 'OPEN'
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        {"tid": center_tenant},
+    )
+    if invite is None:
+        raise AppError(409, "NO_ACTIVE_INVITE", "No open Center pairing code exists.")
+    if invite["expires_at"] <= now:
+        await execute(session, "UPDATE pairing_sessions SET state = 'EXPIRED', updated_at = :now WHERE request_id = :id", {"id": invite["request_id"], "now": now})
+        await session.commit()
+        raise AppError(409, "PAIRING_CODE_EXPIRED", "Pairing code has expired.")
+    if int(invite["failed_attempts"]) >= int(invite["max_attempts"]):
+        raise AppError(429, "PAIRING_LOCKED", "Pairing code locked due to failed attempts.")
+    if not tokens_equal(str(invite["code_hash"]), pairing_code):
+        attempts = int(invite["failed_attempts"]) + 1
+        st = "FAILED" if attempts >= int(invite["max_attempts"]) else "OPEN"
+        await execute(session, "UPDATE pairing_sessions SET failed_attempts = :a, state = :st, updated_at = :now WHERE request_id = :id", {"id": invite["request_id"], "a": attempts, "st": st, "now": now})
+        await session.commit()
+        raise AppError(429 if st == "FAILED" else 401, "PAIRING_LOCKED" if st == "FAILED" else "INVALID_PAIRING_CODE", "Pairing code is invalid.")
+
+    existing_fleet = await fetch_one(
+        session,
+        "SELECT * FROM fleet_installations WHERE tenant_id = :tid AND origin_installation_id = :oid",
+        {"tid": center_tenant, "oid": origin_inst_id},
+    )
+    if existing_fleet is not None and str(existing_fleet["origin_tenant_id"]) != str(origin_tenant_id) and str(existing_fleet["enrollment_state"]) != "REVOKED":
+        raise AppError(409, "IDENTITY_CONFLICT", "Conflicting origin tenant for installation ID.")
+
+    fleet_id = as_uuid(existing_fleet["id"]) if existing_fleet is not None else uuid4()
+    raw_token, cred_id, p = _issue_center_trust_params(
+        tenant_id=center_tenant,
+        fleet_id=fleet_id,
+        origin_inst_id=origin_inst_id,
+        origin_tenant_id=origin_tenant_id,
+        label=label,
+        edge_endpoint=edge_endpoint,
+        edge_fp=edge_fp,
+        software_version=str(body.get("software_version") or SOFTWARE_VERSION),
+        pmin=int(body.get("protocol_min") or 1),
+        pmax=int(body.get("protocol_max") or 1),
+    )
+
+    if existing_fleet is None:
+        await execute(
+            session,
+            """
+            INSERT INTO fleet_installations (
+                id, tenant_id, origin_installation_id, origin_tenant_id, label,
+                peer_endpoint, tls_fingerprint, software_version, protocol_min, protocol_max,
+                enrollment_state, link_status, runtime_health, sync_state, version, created_at, updated_at
+            )
+            VALUES (
+                :fleet_id, :tenant_id, :origin_inst_id, :origin_tenant_id, :label,
+                :edge_endpoint, :edge_fp, :sw, :pmin, :pmax,
+                'REGISTERED', 'PAIRING', 'UNKNOWN', 'INITIAL_SYNC', 1, :now, :now
+            )
+            """,
+            {**p, "now": now},
+        )
+    else:
+        await execute(
+            session,
+            """
+            UPDATE fleet_installations
+            SET label = :label, peer_endpoint = :edge_endpoint, tls_fingerprint = :edge_fp,
+                enrollment_state = 'REGISTERED', link_status = 'PAIRING', revoked_at = NULL,
+                version = version + 1, updated_at = :now
+            WHERE id = :fleet_id
+            """,
+            {**p, "now": now},
+        )
+
+    await execute(session, "UPDATE peer_trust SET state = 'REVOKED', revoked_at = :now WHERE fleet_installation_id = :fid AND state IN ('ACTIVE', 'ROTATING')", {"fid": fleet_id, "now": now})
+    await execute(
+        session,
+        """
+        INSERT INTO peer_trust (
+            id, tenant_id, fleet_installation_id, direction, peer_installation_id, peer_tenant_id,
+            peer_role, peer_label, peer_endpoint, peer_tls_fingerprint, credential_id, key_version,
+            token_hash, scopes_json, state, created_at, updated_at
+        )
+        VALUES (
+            :id, :tenant_id, :fleet_id, 'CENTER_TO_EDGE', :origin_inst_id, :origin_tenant_id,
+            'EDGE', :label, :edge_endpoint, :edge_fp, :cred_id, 1,
+            :token_hash, '["replication"]'::jsonb, 'ACTIVE', :now, :now
+        )
+        """,
+        {"id": uuid4(), **p, "now": now},
+    )
+    await execute(
+        session,
+        "UPDATE pairing_sessions SET state = 'REGISTERED', peer_installation_id = :oid, updated_at = :now WHERE request_id = :id",
+        {"id": invite["request_id"], "oid": origin_inst_id, "now": now},
+    )
+    return {
+        "request_id": str(invite["request_id"]),
+        "fleet_installation_id": str(fleet_id),
+        "credential_id": str(cred_id),
+        "key_version": 1,
+        "machine_token": raw_token,
+        "center_installation_id": str(profile["installation_id"]),
+        "center_tenant_id": str(center_tenant),
+        "center_label": str(profile["display_name"]),
+    }
+
+
+async def handle_pair_complete(session: AsyncSession, peer: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Center authenticated completion handler (`POST /api/v1/replication/pair/complete`)."""
+    req_id = UUID(str(body["request_id"]))
+    fleet_id = peer["fleet_installation_id"]
+    if fleet_id is None:
+        raise AppError(409, "FLEET_NOT_BOUND", "Peer trust is missing fleet binding.")
+
+    await _sync_tx(session, lock_key=74200206)
+    now = utcnow()
+    await execute(
+        session,
+        """
+        UPDATE fleet_installations
+        SET enrollment_state = 'CONFIRMED', link_status = 'ONLINE', last_seen_at = :now, updated_at = :now
+        WHERE id = :fid AND tenant_id = :tid
+        """,
+        {"fid": fleet_id, "tid": peer["tenant_id"], "now": now},
+    )
+    await execute(
+        session,
+        """
+        INSERT INTO edge_mounts (id, tenant_id, fleet_installation_id, origin_installation_id, status, version, created_at, updated_at)
+        VALUES (:id, :tid, :fid, :oid, 'UNBOUND', 1, :now, :now)
+        ON CONFLICT (tenant_id, fleet_installation_id) DO NOTHING
+        """,
+        {"id": uuid4(), "tid": peer["tenant_id"], "fid": fleet_id, "oid": peer["origin_installation_id"], "now": now},
+    )
+    await execute(
+        session,
+        "UPDATE pairing_sessions SET state = 'CONFIRMED', completed_at = :now, updated_at = :now WHERE request_id = :id AND tenant_id = :tid",
+        {"id": req_id, "tid": peer["tenant_id"], "now": now},
+    )
+    return {"status": "CONFIRMED", "fleet_installation_id": str(fleet_id)}
+
+
+async def connect_to_center(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    actor_id: UUID,
+    center_url: str,
+    expected_fingerprint: str,
+    pairing_code: str,
+    edge_endpoint: str | None = None,
+    export_scope: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Alternate Edge-initiated flow (`POST /api/v1/sync/connect`)."""
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "EDGE":
+        raise AppError(403, "ROLE_NOT_SUPPORTED", "Only EDGE nodes connect to a Center.")
+    active = await fetch_one(session, "SELECT id FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1", {})
+    if active is not None:
+        raise AppError(409, "ALREADY_PAIRED", "Disconnect current Center before connecting to a new one.")
+
+    center_https = validate_peer_https_url(center_url, field_name="center_url")
+    exp_fp = normalize_fingerprint(expected_fingerprint)
+    assert exp_fp is not None
+    clean_code = (pairing_code or "").strip()
+    if not clean_code:
+        raise AppError(422, "PAIRING_CODE_REQUIRED", "Pairing code is required.")
+    scope = _validate_export_scope(export_scope)
+    resolve_and_check_target(center_https, field_name="center_url")
+
+    id_status, id_body, _ = await fetch_peer_json(center_https, "/api/v1/replication/identity", expected_fingerprint=exp_fp, max_bytes=65536)
+    if id_status >= 400 or str(id_body.get("role") or "").upper() != "CENTER":
+        raise AppError(422, "WRONG_PEER_ROLE", "Target node is not configured as Center.")
+    if str(id_body.get("installation_id")) == str(profile["installation_id"]):
+        raise AppError(422, "SELF_PAIRING_NOT_ALLOWED", "Self-pairing is forbidden.")
+
+    edge_adv = edge_endpoint or profile.get("advertised_endpoint") or f"https://edge-{str(profile['installation_id'])[:8]}:8443"
+    reg_status, reg_body, _ = await fetch_peer_json(
+        center_https,
+        "/api/v1/replication/pair/outbound-register",
+        method="POST",
+        json_body={
+            "pairing_code": clean_code,
+            "origin_installation_id": str(profile["installation_id"]),
+            "origin_tenant_id": str(tenant_id),
+            "label": str(profile["display_name"]),
+            "edge_endpoint": validate_peer_https_url(str(edge_adv)),
+            "edge_tls_fingerprint": _fingerprint_for_node(profile),
+            "software_version": SOFTWARE_VERSION,
+            "protocol_min": PROTOCOL_MIN,
+            "protocol_max": PROTOCOL_MAX,
+        },
+        expected_fingerprint=exp_fp,
+    )
+    if reg_status >= 400:
+        err = (reg_body.get("error") or {}) if isinstance(reg_body, dict) else {}
+        raise AppError(reg_status if reg_status in {401, 409, 422, 429} else 502, str(err.get("code") or "PAIR_FAILED"), str(err.get("message") or "Center rejected pairing."))
+
+    machine_token = str(reg_body["machine_token"])
+    await _sync_tx(session, lock_key=74200207)
+    cfg = get_settings()
+    now = utcnow()
+    await execute(
+        session,
+        """
+        INSERT INTO peer_trust (
+            id, tenant_id, fleet_installation_id, direction, peer_installation_id, peer_tenant_id,
+            peer_role, peer_label, peer_endpoint, peer_tls_fingerprint, credential_id, key_version,
+            encrypted_token, scopes_json, export_scope_json, sync_paused, state, created_at, updated_at
+        )
+        VALUES (
+            :id, :tenant_id, NULL, 'EDGE_TO_CENTER', :peer_id, :peer_tid,
+            'CENTER', :peer_label, :peer_ep, :peer_fp, :cred_id, :kver,
+            :enc, '["replication"]'::jsonb, CAST(:scope AS jsonb), FALSE, 'ACTIVE', :now, :now
+        )
+        """,
+        {
+            "id": uuid4(),
+            "tenant_id": tenant_id,
+            "peer_id": UUID(str(reg_body["center_installation_id"])),
+            "peer_tid": UUID(str(reg_body["center_tenant_id"])),
+            "peer_label": str(reg_body.get("center_label") or id_body.get("display_name") or "Center"),
+            "peer_ep": center_https,
+            "peer_fp": exp_fp,
+            "cred_id": UUID(str(reg_body["credential_id"])),
+            "kver": int(reg_body.get("key_version") or 1),
+            "enc": encrypt_secret(cfg.data_key, machine_token),
+            "scope": json.dumps(scope),
+            "now": now,
+        },
+    )
+    await audit(session, tenant_id=tenant_id, event_type="EDGE_CONNECTED_TO_CENTER", actor_id=actor_id, entity_type="peer_trust", entity_id=UUID(str(reg_body["credential_id"])), before=None, after={"center_endpoint": center_https}, correlation_id=uuid4().hex)
+    await session.commit()
+
+    await fetch_peer_json(
+        center_https,
+        "/api/v1/replication/pair/complete",
+        method="POST",
+        json_body={"request_id": reg_body["request_id"], "origin_installation_id": str(profile["installation_id"])},
+        headers={"Authorization": f"Bearer {machine_token}"},
+        expected_fingerprint=exp_fp,
+    )
+    try:
+        from factorix.application.replication.catalog_export import push_catalog_snapshot_from_edge
+
+        await push_catalog_snapshot_from_edge(session)
+    except Exception:
+        pass
+    return await get_sync_status(session, tenant_id=tenant_id)
+
+
+async def get_pairing_status(session: AsyncSession, *, tenant_id: UUID, request_id: UUID) -> dict[str, Any]:
+    row = await fetch_one(
+        session,
+        """
+        SELECT ps.request_id, ps.direction, ps.peer_installation_id, ps.peer_endpoint, ps.peer_tls_fingerprint,
+               ps.intended_label, ps.state, ps.error_code, ps.error_message, ps.expires_at, ps.reserved_at, ps.completed_at,
+               fi.id AS fleet_installation_id, fi.enrollment_state, fi.link_status
+        FROM pairing_sessions ps
+        LEFT JOIN fleet_installations fi
+          ON fi.tenant_id = ps.tenant_id AND fi.origin_installation_id = ps.peer_installation_id
+        WHERE ps.request_id = :id AND ps.tenant_id = :tid
+        """,
+        {"id": request_id, "tid": tenant_id},
+    )
+    if row is None:
+        raise AppError(404, "NOT_FOUND", "Pairing session not found.")
+    return {
+        "request_id": str(row["request_id"]),
+        "direction": row["direction"],
+        "state": row["state"],
+        "intended_label": row.get("intended_label"),
+        "peer_installation_id": str(row["peer_installation_id"]) if row.get("peer_installation_id") else None,
+        "peer_endpoint": row.get("peer_endpoint"),
+        "peer_tls_fingerprint": row.get("peer_tls_fingerprint"),
+        "fleet_installation_id": str(row["fleet_installation_id"]) if row.get("fleet_installation_id") else None,
+        "enrollment_state": row.get("enrollment_state"),
+        "link_status": row.get("link_status"),
+        "error_code": row.get("error_code"),
+        "error_message": row.get("error_message"),
+        "expires_at": row["expires_at"],
+        "completed_at": row.get("completed_at"),
+    }
+
+
+def _effective_link_status(row: dict[str, Any]) -> str:
+    st = str(row.get("link_status") or "OFFLINE")
+    if st in {"REVOKED", "AUTH_ERROR", "INCOMPATIBLE", "PAIRING", "UNPAIRED"}:
+        return st
+    last_seen = row.get("last_seen_at")
+    if last_seen is None:
+        return "OFFLINE"
+    if (utcnow() - last_seen).total_seconds() > HEARTBEAT_OFFLINE_AFTER_S:
+        return "OFFLINE"
+    return st
+
+
+def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": str(row["id"]),
+        "origin_installation_id": str(row["origin_installation_id"]),
+        "origin_tenant_id": str(row["origin_tenant_id"]),
+        "label": str(row["label"]),
+        "peer_endpoint": str(row["peer_endpoint"]),
+        "tls_fingerprint": str(row["tls_fingerprint"]),
+        "software_version": str(row["software_version"]),
+        "protocol_min": int(row["protocol_min"]),
+        "protocol_max": int(row["protocol_max"]),
+        "enrollment_state": str(row["enrollment_state"]),
+        "link_status": _effective_link_status(row),
+        "runtime_health": str(row["runtime_health"]),
+        "sync_state": "PAUSED" if row.get("desired_paused") else str(row["sync_state"]),
+        "desired_paused": bool(row.get("desired_paused")),
+        "desired_policy_revision": int(row["desired_policy_revision"]),
+        "applied_policy_revision": int(row["applied_policy_revision"]),
+        "last_seen_at": row.get("last_seen_at"),
+        "last_successful_sync_at": row.get("last_successful_sync_at"),
+        "health_summary": dict(row.get("health_summary_json") or {}),
+        "version": int(row["version"]),
+        "mount_status": row.get("mount_status") or "UNBOUND",
+        "mount_alias": row.get("mount_alias"),
+        "center_parent_id": str(row["center_parent_id"]) if row.get("center_parent_id") else None,
+        "origin_root_id": str(row["origin_root_id"]) if row.get("origin_root_id") else None,
+        "catalog_revision": int(row.get("catalog_revision") or 0),
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "revoked_at": row.get("revoked_at"),
+    }
+
+
+async def list_fleet_edges(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    q: str | None = None,
+    link_status: str | None = None,
+    sync_state: str | None = None,
+    limit: int = 50,
+    offset: int = 0,
+) -> dict[str, Any]:
+    page_limit = max(1, min(int(limit), 200))
+    page_offset = max(0, int(offset))
+    rows = await fetch_all(
+        session,
+        """
+        SELECT fi.*,
+               em.status AS mount_status, em.alias AS mount_alias,
+               em.center_parent_id, em.origin_root_id,
+               COALESCE(rcs.applied_revision, 0) AS catalog_revision
+        FROM fleet_installations fi
+        LEFT JOIN edge_mounts em ON em.fleet_installation_id = fi.id AND em.tenant_id = fi.tenant_id
+        LEFT JOIN replica_catalog_state rcs ON rcs.tenant_id = fi.tenant_id AND rcs.origin_installation_id = fi.origin_installation_id
+        WHERE fi.tenant_id = :tid
+        ORDER BY LOWER(fi.label) ASC, fi.id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    items = [_serialize_fleet_row(r) for r in rows]
+    summary = {
+        "total": len(items),
+        "online": sum(1 for x in items if x["link_status"] == "ONLINE"),
+        "offline": sum(1 for x in items if x["link_status"] == "OFFLINE"),
+        "catching_up": sum(1 for x in items if x["sync_state"] in {"INITIAL_SYNC", "CATCHING_UP"}),
+        "revoked": sum(1 for x in items if x["enrollment_state"] == "REVOKED"),
+    }
+
+    search = (q or "").strip().lower()
+    if search:
+        items = [
+            x
+            for x in items
+            if search in x["label"].lower()
+            or search in x["peer_endpoint"].lower()
+            or search in x["origin_installation_id"].lower()
+            or (x["mount_alias"] and search in x["mount_alias"].lower())
+        ]
+    if link_status:
+        want = link_status.strip().upper()
+        items = [x for x in items if x["link_status"] == want]
+    if sync_state:
+        want_sync = sync_state.strip().upper()
+        items = [x for x in items if x["sync_state"] == want_sync]
+
+    total_filtered = len(items)
+    sliced = items[page_offset : page_offset + page_limit]
+    return {"items": sliced, "total": total_filtered, "limit": page_limit, "offset": page_offset, "summary": summary}
+
+
+async def get_fleet_edge(session: AsyncSession, *, tenant_id: UUID, fleet_id: UUID) -> dict[str, Any]:
+    row = await fetch_one(
+        session,
+        """
+        SELECT fi.*,
+               em.status AS mount_status, em.alias AS mount_alias,
+               em.center_parent_id, em.origin_root_id,
+               COALESCE(rcs.applied_revision, 0) AS catalog_revision
+        FROM fleet_installations fi
+        LEFT JOIN edge_mounts em ON em.fleet_installation_id = fi.id AND em.tenant_id = fi.tenant_id
+        LEFT JOIN replica_catalog_state rcs ON rcs.tenant_id = fi.tenant_id AND rcs.origin_installation_id = fi.origin_installation_id
+        WHERE fi.id = :fid AND fi.tenant_id = :tid
+        """,
+        {"fid": fleet_id, "tid": tenant_id},
+    )
+    if row is None:
+        raise AppError(404, "NOT_FOUND", "Edge installation not found.")
+    return _serialize_fleet_row(row)
+
+
+async def patch_fleet_edge(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    actor_id: UUID,
+    fleet_id: UUID,
+    expected_version: int,
+    label: str | None = None,
+    host: str | None = None,
+    port: int | None = None,
+) -> dict[str, Any]:
+    existing = await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+    new_label = validate_display_name(label) if label is not None else existing["label"]
+    new_ep = existing["peer_endpoint"]
+    if host is not None:
+        _, new_ep = parse_host_port(host, port or 8443)
+        resolve_and_check_target(new_ep, field_name="host")
+
+    now = utcnow()
+    updated = await fetch_one(
+        session,
+        """
+        UPDATE fleet_installations
+        SET label = :label, peer_endpoint = :ep, version = version + 1, updated_at = :now
+        WHERE id = :fid AND tenant_id = :tid AND version = :ver
+        RETURNING id
+        """,
+        {"fid": fleet_id, "tid": tenant_id, "label": new_label, "ep": new_ep, "ver": expected_version, "now": now},
+    )
+    if updated is None:
+        raise AppError(409, "VERSION_CONFLICT", "Edge settings changed concurrently; refresh and retry.")
+    await audit(session, tenant_id=tenant_id, event_type="FLEET_EDGE_UPDATED", actor_id=actor_id, entity_type="fleet_installation", entity_id=fleet_id, before={"label": existing["label"], "peer_endpoint": existing["peer_endpoint"]}, after={"label": new_label, "peer_endpoint": new_ep}, correlation_id=uuid4().hex)
+    return await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+
+
+async def set_edge_paused_on_center(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    actor_id: UUID,
+    fleet_id: UUID,
+    paused: bool,
+) -> dict[str, Any]:
+    await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+    await _sync_tx(session)
+    now = utcnow()
+    await execute(
+        session,
+        "UPDATE fleet_installations SET desired_paused = :p, sync_state = :st, updated_at = :now WHERE id = :fid AND tenant_id = :tid",
+        {"p": paused, "st": "PAUSED" if paused else "INITIAL_SYNC", "now": now, "fid": fleet_id, "tid": tenant_id},
+    )
+    await audit(session, tenant_id=tenant_id, event_type="FLEET_EDGE_PAUSED" if paused else "FLEET_EDGE_RESUMED", actor_id=actor_id, entity_type="fleet_installation", entity_id=fleet_id, before=None, after={"paused": paused}, correlation_id=uuid4().hex)
+    return await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+
+
+async def test_fleet_edge_from_center(session: AsyncSession, *, tenant_id: UUID, fleet_id: UUID) -> dict[str, Any]:
+    edge = await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+    status_code, payload, fp = await fetch_peer_json(
+        edge["peer_endpoint"],
+        "/api/v1/replication/identity",
+        expected_fingerprint=edge["tls_fingerprint"],
+        max_bytes=65536,
+    )
+    return {
+        "reachable": status_code == 200,
+        "tls_verified": fp == edge["tls_fingerprint"],
+        "tls_fingerprint": fp,
+        "peer": payload,
+    }
+
+
+async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, actor_id: UUID, fleet_id: UUID) -> dict[str, Any]:
+    """Mark prior credentials ROTATING and issue new scoped Bearer secret (overlap window)."""
+    edge = await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+    if edge["enrollment_state"] == "REVOKED":
+        raise AppError(409, "EDGE_REVOKED", "Cannot rotate credential for a revoked Edge.")
+    await _sync_tx(session, lock_key=74200208)
+    now = utcnow()
+    overlap_until = now + timedelta(minutes=CREDENTIAL_OVERLAP_MINUTES)
+    cur = await fetch_one(
+        session,
+        "SELECT MAX(key_version) AS max_ver FROM peer_trust WHERE fleet_installation_id = :fid AND tenant_id = :tid",
+        {"fid": fleet_id, "tid": tenant_id},
+    )
+    next_ver = int((cur or {}).get("max_ver") or 1) + 1
+    await execute(
+        session,
+        """
+        UPDATE peer_trust
+        SET state = 'ROTATING', expires_at = COALESCE(expires_at, :exp), updated_at = :now
+        WHERE fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ACTIVE'
+        """,
+        {"fid": fleet_id, "tid": tenant_id, "exp": overlap_until, "now": now},
+    )
+    raw_token = new_token()
+    cred_id = uuid4()
+    await execute(
+        session,
+        """
+        INSERT INTO peer_trust (
+            id, tenant_id, fleet_installation_id, direction, peer_installation_id, peer_tenant_id,
+            peer_role, peer_label, peer_endpoint, peer_tls_fingerprint, credential_id, key_version,
+            token_hash, scopes_json, state, created_at, updated_at
+        )
+        VALUES (
+            :id, :tid, :fid, 'CENTER_TO_EDGE', :oid, :otid,
+            'EDGE', :label, :ep, :fp, :cid, :kver,
+            :th, '["replication"]'::jsonb, 'ACTIVE', :now, :now
+        )
+        """,
+        {
+            "id": uuid4(),
+            "tid": tenant_id,
+            "fid": fleet_id,
+            "oid": UUID(edge["origin_installation_id"]),
+            "otid": UUID(edge["origin_tenant_id"]),
+            "label": edge["label"],
+            "ep": edge["peer_endpoint"],
+            "fp": edge["tls_fingerprint"],
+            "cid": cred_id,
+            "kver": next_ver,
+            "th": hash_token(raw_token),
+            "now": now,
+        },
+    )
+    await audit(session, tenant_id=tenant_id, event_type="FLEET_CREDENTIAL_ROTATED", actor_id=actor_id, entity_type="fleet_installation", entity_id=fleet_id, before=None, after={"key_version": next_ver, "credential_id": str(cred_id)}, correlation_id=uuid4().hex)
+    return {"fleet_installation_id": str(fleet_id), "credential_id": str(cred_id), "key_version": next_ver, "overlap_expires_at": overlap_until}
+
+
+async def revoke_fleet_edge(session: AsyncSession, *, tenant_id: UUID, actor_id: UUID, fleet_id: UUID) -> dict[str, Any]:
+    """Immediately revoke Edge trust & tokens on Center while retaining replicated history unless explicitly purged."""
+    edge = await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+    await _sync_tx(session, lock_key=74200209)
+    now = utcnow()
+    await execute(
+        session,
+        "UPDATE peer_trust SET state = 'REVOKED', revoked_at = :now, updated_at = :now WHERE fleet_installation_id = :fid AND tenant_id = :tid",
+        {"fid": fleet_id, "tid": tenant_id, "now": now},
+    )
+    await execute(
+        session,
+        """
+        UPDATE fleet_installations
+        SET enrollment_state = 'REVOKED', link_status = 'REVOKED', revoked_at = :now, version = version + 1, updated_at = :now
+        WHERE id = :fid AND tenant_id = :tid
+        """,
+        {"fid": fleet_id, "tid": tenant_id, "now": now},
+    )
+    await audit(session, tenant_id=tenant_id, event_type="FLEET_EDGE_REVOKED", actor_id=actor_id, entity_type="fleet_installation", entity_id=fleet_id, before={"enrollment_state": edge["enrollment_state"]}, after={"enrollment_state": "REVOKED"}, correlation_id=uuid4().hex)
+    return await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+
+
+async def get_sync_status(session: AsyncSession, *, tenant_id: UUID) -> dict[str, Any]:
+    profile = await get_profile(session)
+    if profile is None:
+        raise AppError(409, "INSTALLATION_NOT_INITIALIZED", "Setup required.")
+    role = str(profile["role"]).upper()
+    open_invite = await fetch_one(
+        session,
+        """
+        SELECT request_id, direction, expires_at, export_scope_json
+        FROM pairing_sessions
+        WHERE tenant_id = :tid AND direction IN ('EDGE_INVITE', 'CENTER_INVITE') AND state = 'OPEN' AND expires_at > now()
+        ORDER BY created_at DESC LIMIT 1
+        """,
+        {"tid": tenant_id},
+    )
+    if role == "EDGE":
+        trust = await fetch_one(
+            session,
+            "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
+            {},
+        )
+        export_scope = _validate_export_scope(trust.get("export_scope_json") if trust else None)
+        return {
+            "role": "EDGE",
+            "installation_id": str(profile["installation_id"]),
+            "display_name": str(profile["display_name"]),
+            "tls_fingerprint": _fingerprint_for_node(profile),
+            "paired": trust is not None,
+            "paused": bool(trust.get("sync_paused")) if trust else False,
+            "link_status": "UNPAIRED" if trust is None else ("ONLINE" if trust.get("last_heartbeat_at") else "PAIRING"),
+            "center": {
+                "installation_id": str(trust["peer_installation_id"]),
+                "label": trust.get("peer_label") or "Center",
+                "endpoint": trust["peer_endpoint"],
+                "tls_fingerprint": trust["peer_tls_fingerprint"],
+                "last_heartbeat_at": trust.get("last_heartbeat_at"),
+            }
+            if trust is not None
+            else None,
+            "export_scope": export_scope,
+            "export_scope_summary": _scope_summary(export_scope),
+            "active_invite": {
+                "request_id": str(open_invite["request_id"]),
+                "expires_at": open_invite["expires_at"],
+                "export_scope_summary": _scope_summary(dict(open_invite.get("export_scope_json") or {})),
+            }
+            if open_invite is not None
+            else None,
+        }
+
+    fleet = await list_fleet_edges(session, tenant_id=tenant_id, limit=200, offset=0)
+    return {
+        "role": "CENTER",
+        "installation_id": str(profile["installation_id"]),
+        "display_name": str(profile["display_name"]),
+        "tls_fingerprint": _fingerprint_for_node(profile),
+        "summary": fleet["summary"],
+        "edges": fleet["items"],
+        "active_invite": {
+            "request_id": str(open_invite["request_id"]),
+            "expires_at": open_invite["expires_at"],
+        }
+        if open_invite is not None
+        else None,
+    }
+
+
+async def update_edge_sharing_scope(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    actor_id: UUID,
+    export_scope: dict[str, Any],
+) -> dict[str, Any]:
+    trust = await fetch_one(session, "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1", {})
+    if trust is None:
+        raise AppError(409, "NOT_PAIRED", "Edge must be paired before updating sharing scope.")
+    cleaned = _validate_export_scope(export_scope)
+    await _sync_tx(session)
+    await execute(
+        session,
+        "UPDATE peer_trust SET export_scope_json = CAST(:scope AS jsonb), updated_at = :now WHERE id = :id",
+        {"scope": json.dumps(cleaned), "now": utcnow(), "id": trust["id"]},
+    )
+    await audit(session, tenant_id=tenant_id, event_type="EDGE_SHARING_UPDATED", actor_id=actor_id, entity_type="peer_trust", entity_id=as_uuid(trust["id"]), before=trust.get("export_scope_json"), after=cleaned, correlation_id=uuid4().hex)
+    return await get_sync_status(session, tenant_id=tenant_id)
+
+
+async def set_edge_paused_on_edge(session: AsyncSession, *, tenant_id: UUID, actor_id: UUID, paused: bool) -> dict[str, Any]:
+    trust = await fetch_one(session, "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1", {})
+    if trust is None:
+        raise AppError(409, "NOT_PAIRED", "Edge is not paired to any Center.")
+    await _sync_tx(session)
+    await execute(session, "UPDATE peer_trust SET sync_paused = :p, updated_at = :now WHERE id = :id", {"p": paused, "now": utcnow(), "id": trust["id"]})
+    await audit(session, tenant_id=tenant_id, event_type="EDGE_SYNC_PAUSED" if paused else "EDGE_SYNC_RESUMED", actor_id=actor_id, entity_type="peer_trust", entity_id=as_uuid(trust["id"]), before=None, after={"paused": paused}, correlation_id=uuid4().hex)
+    return await get_sync_status(session, tenant_id=tenant_id)
+
+
+async def disconnect_from_center(session: AsyncSession, *, tenant_id: UUID, actor_id: UUID) -> dict[str, Any]:
+    """Explicitly disconnect Edge from Center locally; local collection & history stay untouched."""
+    trust = await fetch_one(session, "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1", {})
+    if trust is None:
+        raise AppError(409, "NOT_PAIRED", "Edge is not currently paired to a Center.")
+    await _sync_tx(session, lock_key=74200210)
+    now = utcnow()
+    await execute(
+        session,
+        "UPDATE peer_trust SET state = 'DISCONNECTED', revoked_at = :now, updated_at = :now WHERE id = :id",
+        {"id": trust["id"], "now": now},
+    )
+    await audit(session, tenant_id=tenant_id, event_type="EDGE_DISCONNECTED", actor_id=actor_id, entity_type="peer_trust", entity_id=as_uuid(trust["id"]), before={"center_endpoint": trust["peer_endpoint"]}, after={"state": "DISCONNECTED"}, correlation_id=uuid4().hex)
+    return {"disconnected": True}
+
+
+async def test_center_connection_from_edge(session: AsyncSession) -> dict[str, Any]:
+    trust = await fetch_one(session, "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1", {})
+    if trust is None:
+        raise AppError(409, "NOT_PAIRED", "Edge is not paired to any Center.")
+    status_code, payload, fp = await fetch_peer_json(
+        str(trust["peer_endpoint"]),
+        "/api/v1/replication/identity",
+        expected_fingerprint=str(trust["peer_tls_fingerprint"]),
+        max_bytes=65536,
+    )
+    return {"reachable": status_code == 200, "tls_verified": fp == trust["peer_tls_fingerprint"], "peer": payload}
+
+
+async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Center handler for `POST /api/v1/replication/heartbeat` (bounded summary only, never bumps catalog revision)."""
+    fleet_id = peer["fleet_installation_id"]
+    if fleet_id is None:
+        raise AppError(409, "FLEET_NOT_BOUND", "Peer trust lacks fleet row.")
+    now = utcnow()
+    runtime_health = str(body.get("runtime_health") or "HEALTHY").upper()
+    if runtime_health not in {"UNKNOWN", "HEALTHY", "DEGRADED", "UNHEALTHY"}:
+        runtime_health = "UNKNOWN"
+    summary = {
+        "local_connections": int(body.get("local_connections") or 0),
+        "healthy_connections": int(body.get("healthy_connections") or 0),
+        "local_signals": int(body.get("local_signals") or 0),
+        "acquisition_ok": bool(body.get("acquisition_ok", True)),
+        "ingestion_ok": bool(body.get("ingestion_ok", True)),
+    }
+    row = await fetch_one(
+        session,
+        """
+        UPDATE fleet_installations
+        SET last_seen_at = :now,
+            link_status = 'ONLINE',
+            runtime_health = :rh,
+            health_summary_json = CAST(:summary AS jsonb),
+            updated_at = :now
+        WHERE id = :fid AND tenant_id = :tid AND enrollment_state <> 'REVOKED'
+        RETURNING desired_paused, desired_policy_revision, applied_policy_revision
+        """,
+        {"now": now, "rh": runtime_health, "summary": json.dumps(summary), "fid": fleet_id, "tid": peer["tenant_id"]},
+    )
+    if row is None:
+        raise AppError(401, "CREDENTIAL_REVOKED", "Fleet installation was revoked.")
+    return {
+        "server_time": now.isoformat().replace("+00:00", "Z"),
+        "protocol_min": PROTOCOL_MIN,
+        "protocol_max": PROTOCOL_MAX,
+        "desired_paused": bool(row["desired_paused"]),
+        "desired_policy_revision": int(row["desired_policy_revision"]),
+    }
+
+
+async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
+    """Best-effort Edge->Center heartbeat step for the background health loop."""
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "EDGE":
+        return False
+    trust = await fetch_one(session, "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1", {})
+    if trust is None:
+        return False
+    cfg = get_settings()
+    token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
+    local_tenant = as_uuid(trust["tenant_id"])
+    rt = await fetch_all(session, "SELECT role, health, last_heartbeat FROM collector_runtime_status", {})
+    acq_ok = any(r.get("role") == "acquisition" and str(r.get("health") or "").upper() != "DOWN" for r in rt)
+    ing_ok = any(r.get("role") == "ingestion" and str(r.get("health") or "").upper() != "DOWN" for r in rt)
+    conn_row = await fetch_one(session, "SELECT COUNT(*) AS c FROM connections WHERE tenant_id = :tid AND status <> 'ARCHIVED'", {"tid": local_tenant})
+    sig_row = await fetch_one(session, "SELECT COUNT(*) AS c FROM signal_definitions WHERE tenant_id = :tid AND status <> 'ARCHIVED'", {"tid": local_tenant})
+    body = {
+        "runtime_health": "HEALTHY" if (acq_ok and ing_ok) else "DEGRADED",
+        "local_connections": int((conn_row or {}).get("c") or 0),
+        "healthy_connections": int((conn_row or {}).get("c") or 0) if acq_ok else 0,
+        "local_signals": int((sig_row or {}).get("c") or 0),
+        "acquisition_ok": acq_ok,
+        "ingestion_ok": ing_ok,
+    }
+    status_code, _, _ = await fetch_peer_json(
+        str(trust["peer_endpoint"]),
+        "/api/v1/replication/heartbeat",
+        method="POST",
+        json_body=body,
+        headers={"Authorization": f"Bearer {token}"},
+        expected_fingerprint=str(trust["peer_tls_fingerprint"]),
+        timeout_s=5.0,
+    )
+    if status_code == 200:
+        await execute(session, "UPDATE peer_trust SET last_heartbeat_at = :now WHERE id = :id", {"now": utcnow(), "id": trust["id"]})
+        return True
+    return False
+
+
+async def mark_stale_edges_offline(session: AsyncSession) -> int:
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "CENTER":
+        return 0
+    cutoff = utcnow() - timedelta(seconds=HEARTBEAT_OFFLINE_AFTER_S)
+    rows = await fetch_all(
+        session,
+        """
+        UPDATE fleet_installations
+        SET link_status = 'OFFLINE', updated_at = :now
+        WHERE link_status = 'ONLINE' AND enrollment_state = 'CONFIRMED'
+          AND (last_seen_at IS NULL OR last_seen_at < :cutoff)
+        RETURNING id
+        """,
+        {"now": utcnow(), "cutoff": cutoff},
+    )
+    return len(rows)
+
+
+def _fleet_guard() -> Any:
+    return Depends(require_capability("can_manage_fleet"))

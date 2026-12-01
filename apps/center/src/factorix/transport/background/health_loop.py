@@ -50,9 +50,19 @@ AUDIT_NOISE_TYPES = ["INGEST_REJECTED", "CONNECTION_DEGRADED", "CONNECTION_RECOV
 
 
 async def _evaluate_edges(session: AsyncSession) -> None:
-    """Legacy Edge sweep retired cleanly (P0.03): collector runtime health uses collector_runtime_status."""
-    del session
-    return None
+    """Edge/Center fleet heartbeat & offline watchdog (P2.05)."""
+    from factorix.application.fleet.service import mark_stale_edges_offline, send_edge_heartbeat_once
+
+    try:
+        async with session.begin_nested():
+            await mark_stale_edges_offline(session)
+    except Exception:
+        pass
+    try:
+        async with session.begin_nested():
+            await send_edge_heartbeat_once(session)
+    except Exception:
+        logger.debug("Edge heartbeat tick skipped or failed", exc_info=True)
 
 
 async def _evaluate_connections(session: AsyncSession) -> None:
@@ -322,6 +332,7 @@ async def _background_health_loop() -> None:
                 "pipeline_evidence", lambda session, mapping=mapping: _refresh_pipeline_evidence(session, with_mapping=mapping)
             )
             await _run_step("connection_health", _evaluate_connections)
+            await _run_step("edge_fleet_sync", _evaluate_edges)
             await _run_step("commissioning_reaper", _reap_commissioning)
             cfg = _settings()
             _maybe_probe_broker(cfg)

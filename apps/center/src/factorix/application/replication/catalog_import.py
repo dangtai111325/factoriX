@@ -1,0 +1,593 @@
+"""Center-side staging, immutable identity mapping, and atomic catalog projection activation."""
+
+from __future__ import annotations
+
+import hmac
+import json
+from datetime import timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from factorix.application.replication.catalog_export import canonical_hash, canonical_json
+from factorix.modules.common import as_uuid, execute, fetch_all, fetch_one, utcnow
+from factorix.platform.errors import AppError
+
+
+def _is_postgres(session: AsyncSession) -> bool:
+    try:
+        bind = session.get_bind()
+        return getattr(getattr(bind, "dialect", None), "name", "") == "postgresql"
+    except Exception:
+        return False
+
+
+async def _sync_tx(session: AsyncSession, lock_key: int) -> None:
+    if not _is_postgres(session):
+        return
+    await session.execute(text("SET LOCAL synchronous_commit = on"))
+    await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_key})
+
+
+async def resolve_or_create_center_id(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    origin_installation_id: UUID,
+    origin_tenant_id: UUID,
+    kind: str,
+    origin_id: UUID,
+    revision: int = 1,
+) -> UUID:
+    """Return immutable Center mapped UUID for `(tenant, origin_inst, origin_tenant, kind, origin_id)`."""
+    existing = await fetch_one(
+        session,
+        """
+        SELECT center_id FROM replica_identity_map
+        WHERE tenant_id = :tid
+          AND origin_installation_id = :oiid
+          AND origin_tenant_id = :otid
+          AND kind = :kind
+          AND origin_id = :oid
+        """,
+        {"tid": tenant_id, "oiid": origin_installation_id, "otid": origin_tenant_id, "kind": kind, "oid": origin_id},
+    )
+    if existing is not None:
+        return as_uuid(existing["center_id"])
+
+    center_id = uuid4()
+    now = utcnow()
+    await execute(
+        session,
+        """
+        INSERT INTO replica_identity_map (
+            id, tenant_id, origin_installation_id, origin_tenant_id, kind, origin_id, center_id, origin_revision, created_at, updated_at
+        )
+        VALUES (:id, :tid, :oiid, :otid, :kind, :oid, :cid, :rev, :now, :now)
+        """,
+        {
+            "id": uuid4(),
+            "tid": tenant_id,
+            "oiid": origin_installation_id,
+            "otid": origin_tenant_id,
+            "kind": kind,
+            "oid": origin_id,
+            "cid": center_id,
+            "rev": revision,
+            "now": now,
+        },
+    )
+    return center_id
+
+
+async def _activate_staged_snapshot(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    origin_installation_id: UUID,
+    origin_tenant_id: UUID,
+    manifest: dict[str, Any],
+    chunks: list[dict[str, Any]],
+) -> dict[str, Any]:
+    merged: dict[str, list[dict[str, Any]]] = {
+        "resource_types": [],
+        "resources": [],
+        "relations": [],
+        "connections": [],
+        "signals": [],
+        "models": [],
+        "dashboards": [],
+        "storage_inventory": [],
+    }
+    for ch in sorted(chunks, key=lambda c: int(c["chunk_index"])):
+        p = ch.get("payload_json") or {}
+        for k in merged:
+            merged[k].extend(p.get(k) or [])
+
+    # 1. Resolve immutable mapped IDs for every entity kind before writing projections
+    id_cache: dict[tuple[str, str], UUID] = {}
+    kind_pairs = (
+        ("resource_type", "resource_types"),
+        ("resource", "resources"),
+        ("relation", "relations"),
+        ("connection", "connections"),
+        ("signal", "signals"),
+        ("model", "models"),
+        ("dashboard", "dashboards"),
+        ("storage", "storage_inventory"),
+    )
+    for map_kind, list_key in kind_pairs:
+        for item in merged[list_key]:
+            oid_str = str(item["origin_id"])
+            id_cache[(map_kind, oid_str)] = await resolve_or_create_center_id(
+                session,
+                tenant_id=tenant_id,
+                origin_installation_id=origin_installation_id,
+                origin_tenant_id=origin_tenant_id,
+                kind=map_kind,
+                origin_id=UUID(oid_str),
+                revision=int(item.get("revision") or item.get("version") or item.get("published_revision") or 1),
+            )
+
+    # 2. Replace active projection tables atomically for this origin_installation_id
+    for tbl in (
+        "replica_storage_inventory",
+        "replica_dashboards",
+        "replica_models",
+        "replica_signals",
+        "replica_connections",
+        "replica_relations",
+        "replica_resources",
+        "replica_types",
+    ):
+        await execute(
+            session,
+            f"DELETE FROM {tbl} WHERE tenant_id = :tid AND origin_installation_id = :oiid",
+            {"tid": tenant_id, "oiid": origin_installation_id},
+        )
+
+    now = utcnow()
+    for rt in merged["resource_types"]:
+        await execute(
+            session,
+            """
+            INSERT INTO replica_types (center_id, tenant_id, origin_installation_id, origin_id, key, name, category, schema_json, revision)
+            VALUES (:cid, :tid, :oiid, :oid, :key, :name, :cat, CAST(:schema AS jsonb), :rev)
+            """,
+            {
+                "cid": id_cache[("resource_type", str(rt["origin_id"]))],
+                "tid": tenant_id,
+                "oiid": origin_installation_id,
+                "oid": UUID(str(rt["origin_id"])),
+                "key": str(rt["key"]),
+                "name": str(rt["name"]),
+                "cat": str(rt["category"]),
+                "schema": canonical_json(rt.get("schema") or {}),
+                "rev": int(rt.get("revision") or 1),
+            },
+        )
+
+    for res in merged["resources"]:
+        oid = str(res["origin_id"])
+        parent_oid = res.get("origin_parent_id")
+        type_oid = res.get("origin_type_id")
+        await execute(
+            session,
+            """
+            INSERT INTO replica_resources (
+                center_id, tenant_id, origin_installation_id, origin_id, mapped_parent_id, mapped_type_id,
+                type_key, code, name, description, status, revision, accessible, updated_at
+            )
+            VALUES (:cid, :tid, :oiid, :oid, :mpid, :mtid, :tkey, :code, :name, :desc, :st, :rev, TRUE, :now)
+            """,
+            {
+                "cid": id_cache[("resource", oid)],
+                "tid": tenant_id,
+                "oiid": origin_installation_id,
+                "oid": UUID(oid),
+                "mpid": id_cache.get(("resource", str(parent_oid))) if parent_oid else None,
+                "mtid": id_cache.get(("resource_type", str(type_oid))) if type_oid else None,
+                "tkey": str(res["type_key"]),
+                "code": str(res["code"]),
+                "name": str(res["name"]),
+                "desc": str(res.get("description") or ""),
+                "st": str(res.get("status") or "ACTIVE"),
+                "rev": int(res.get("revision") or 1),
+                "now": now,
+            },
+        )
+
+    for rel in merged["relations"]:
+        f_cid = id_cache.get(("resource", str(rel["from_origin_id"])))
+        t_cid = id_cache.get(("resource", str(rel["to_origin_id"])))
+        if f_cid is None or t_cid is None:
+            continue  # drop cross-scope relation safely
+        await execute(
+            session,
+            """
+            INSERT INTO replica_relations (center_id, tenant_id, origin_installation_id, origin_id, mapped_from_id, mapped_to_id, relation_code)
+            VALUES (:cid, :tid, :oiid, :oid, :fcid, :tcid, :code)
+            """,
+            {
+                "cid": id_cache[("relation", str(rel["origin_id"]))],
+                "tid": tenant_id,
+                "oiid": origin_installation_id,
+                "oid": UUID(str(rel["origin_id"])),
+                "fcid": f_cid,
+                "tcid": t_cid,
+                "code": str(rel["relation_code"]),
+            },
+        )
+
+    for conn in merged["connections"]:
+        await execute(
+            session,
+            """
+            INSERT INTO replica_connections (center_id, tenant_id, origin_installation_id, origin_id, name, protocol, status, health, version, accessible)
+            VALUES (:cid, :tid, :oiid, :oid, :name, :proto, :st, :health, :ver, TRUE)
+            """,
+            {
+                "cid": id_cache[("connection", str(conn["origin_id"]))],
+                "tid": tenant_id,
+                "oiid": origin_installation_id,
+                "oid": UUID(str(conn["origin_id"])),
+                "name": str(conn["name"]),
+                "proto": str(conn["protocol"]),
+                "st": str(conn["status"]),
+                "health": str(conn.get("health") or "UNKNOWN"),
+                "ver": int(conn.get("version") or 1),
+            },
+        )
+
+    for sig in merged["signals"]:
+        res_cid = id_cache.get(("resource", str(sig["origin_resource_id"])))
+        if res_cid is None:
+            continue
+        await execute(
+            session,
+            """
+            INSERT INTO replica_signals (
+                center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id,
+                key, display_name, data_type, unit, expected_interval_ms, status, version, history_capable, accessible, updated_at
+            )
+            VALUES (:cid, :tid, :oiid, :oid, :rcid, :key, :dname, :dtype, :unit, :iv, :st, :ver, :hcap, TRUE, :now)
+            """,
+            {
+                "cid": id_cache[("signal", str(sig["origin_id"]))],
+                "tid": tenant_id,
+                "oiid": origin_installation_id,
+                "oid": UUID(str(sig["origin_id"])),
+                "rcid": res_cid,
+                "key": str(sig["key"]),
+                "dname": str(sig["display_name"]),
+                "dtype": str(sig["data_type"]),
+                "unit": sig.get("unit"),
+                "iv": sig.get("expected_interval_ms"),
+                "st": str(sig.get("status") or "ACTIVE"),
+                "ver": int(sig.get("version") or 1),
+                "hcap": bool(sig.get("history_capable", True)),
+                "now": now,
+            },
+        )
+
+    for mod in merged["models"]:
+        res_oid = mod.get("origin_resource_id")
+        await execute(
+            session,
+            """
+            INSERT INTO replica_models (
+                center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id,
+                name, status, schema_version, fields_json, safe_spec_json, revision, accessible, updated_at
+            )
+            VALUES (:cid, :tid, :oiid, :oid, :rcid, :name, :st, :sver, CAST(:fields AS jsonb), CAST(:spec AS jsonb), :rev, TRUE, :now)
+            """,
+            {
+                "cid": id_cache[("model", str(mod["origin_id"]))],
+                "tid": tenant_id,
+                "oiid": origin_installation_id,
+                "oid": UUID(str(mod["origin_id"])),
+                "rcid": id_cache.get(("resource", str(res_oid))) if res_oid else None,
+                "name": str(mod["name"]),
+                "st": str(mod.get("status") or "ACTIVE"),
+                "sver": int(mod.get("schema_version") or 1),
+                "fields": canonical_json(mod.get("fields") or []),
+                "spec": canonical_json(mod.get("safe_spec") or {}),
+                "rev": int(mod.get("revision") or 1),
+                "now": now,
+            },
+        )
+
+    for dash in merged["dashboards"]:
+        await execute(
+            session,
+            """
+            INSERT INTO replica_dashboards (
+                center_id, tenant_id, origin_installation_id, origin_id,
+                name, description, published_revision, document_json, assets_manifest_json, accessible, updated_at
+            )
+            VALUES (:cid, :tid, :oiid, :oid, :name, :desc, :rev, CAST(:doc AS jsonb), CAST(:assets AS jsonb), TRUE, :now)
+            """,
+            {
+                "cid": id_cache[("dashboard", str(dash["origin_id"]))],
+                "tid": tenant_id,
+                "oiid": origin_installation_id,
+                "oid": UUID(str(dash["origin_id"])),
+                "name": str(dash["name"]),
+                "desc": str(dash.get("description") or ""),
+                "rev": int(dash.get("published_revision") or 1),
+                "doc": canonical_json(dash.get("document") or {}),
+                "assets": canonical_json(dash.get("assets_manifest") or []),
+                "now": now,
+            },
+        )
+
+    for st in merged["storage_inventory"]:
+        await execute(
+            session,
+            """
+            INSERT INTO replica_storage_inventory (
+                center_id, tenant_id, origin_installation_id, origin_id,
+                kind, logical_name, schema_json, retention_days, size_bytes, recorded_sources_count, sampled_at, accessible
+            )
+            VALUES (:cid, :tid, :oiid, :oid, :kind, :lname, CAST(:schema AS jsonb), :ret, :sz, :cnt, :now, TRUE)
+            """,
+            {
+                "cid": id_cache[("storage", str(st["origin_id"]))],
+                "tid": tenant_id,
+                "oiid": origin_installation_id,
+                "oid": UUID(str(st["origin_id"])),
+                "kind": str(st["kind"]),
+                "lname": str(st["logical_name"]),
+                "schema": canonical_json(st.get("schema") or {}),
+                "ret": st.get("retention_days"),
+                "sz": st.get("size_bytes"),
+                "cnt": int(st.get("recorded_sources_count") or 0),
+                "now": now,
+            },
+        )
+
+    cat_rev = int(manifest["catalog_revision"])
+    await execute(
+        session,
+        """
+        INSERT INTO replica_catalog_state (
+            tenant_id, origin_installation_id, origin_tenant_id, scope_revision, applied_revision,
+            high_water_seq, manifest_checksum, last_snapshot_id, last_applied_at, created_at, updated_at
+        )
+        VALUES (:tid, :oiid, :otid, :srev, :crev, :hw, :csum, :sid, :now, :now, :now)
+        ON CONFLICT (tenant_id, origin_installation_id) DO UPDATE SET
+            scope_revision = EXCLUDED.scope_revision,
+            applied_revision = EXCLUDED.applied_revision,
+            high_water_seq = EXCLUDED.high_water_seq,
+            manifest_checksum = EXCLUDED.manifest_checksum,
+            last_snapshot_id = EXCLUDED.last_snapshot_id,
+            last_applied_at = EXCLUDED.last_applied_at,
+            updated_at = EXCLUDED.updated_at
+        """,
+        {
+            "tid": tenant_id,
+            "oiid": origin_installation_id,
+            "otid": origin_tenant_id,
+            "srev": int(manifest.get("scope_revision") or 1),
+            "crev": cat_rev,
+            "hw": int(manifest.get("high_water_seq") or 0),
+            "csum": str(manifest.get("content_hash") or ""),
+            "sid": UUID(str(manifest["snapshot_id"])),
+            "now": now,
+        },
+    )
+    await execute(
+        session,
+        """
+        UPDATE fleet_installations
+        SET last_successful_sync_at = :now, sync_state = 'UP_TO_DATE', updated_at = :now
+        WHERE tenant_id = :tid AND origin_installation_id = :oiid AND desired_paused = FALSE
+        """,
+        {"now": now, "tid": tenant_id, "oiid": origin_installation_id},
+    )
+    await execute(
+        session,
+        "DELETE FROM replica_catalog_staging WHERE tenant_id = :tid AND origin_installation_id = :oiid AND snapshot_id = :sid",
+        {"tid": tenant_id, "oiid": origin_installation_id, "sid": UUID(str(manifest["snapshot_id"]))},
+    )
+    return {"status": "APPLIED", "applied_revision": cat_rev, "counts": manifest.get("counts_by_kind") or {}}
+
+
+async def ingest_catalog_snapshot_chunk(session: AsyncSession, *, peer: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Stage bounded catalog snapshot chunk and atomically activate once all chunks match."""
+    manifest = body.get("manifest") or {}
+    chunk_idx = int(body.get("chunk_index", 0))
+    chunk_count = int(manifest.get("chunk_count", 1))
+    snapshot_id = UUID(str(manifest["snapshot_id"]))
+    payload = body.get("payload") or {}
+    presented_hash = str(body.get("chunk_hash") or "").lower()
+    computed_hash = canonical_hash(payload)
+    if not hmac.compare_digest(computed_hash, presented_hash):
+        raise AppError(409, "CHUNK_HASH_MISMATCH", "Snapshot chunk hash mismatch.")
+
+    tenant_id = peer["tenant_id"]
+    origin_inst_id = peer["origin_installation_id"]
+    origin_tenant_id = peer["origin_tenant_id"]
+
+    await _sync_tx(session, lock_key=74200301)
+    existing = await fetch_one(
+        session,
+        """
+        SELECT chunk_hash FROM replica_catalog_staging
+        WHERE tenant_id = :tid AND origin_installation_id = :oiid AND snapshot_id = :sid AND chunk_index = :cidx
+        """,
+        {"tid": tenant_id, "oiid": origin_inst_id, "sid": snapshot_id, "cidx": chunk_idx},
+    )
+    if existing is not None:
+        if not hmac.compare_digest(str(existing["chunk_hash"]), computed_hash):
+            raise AppError(409, "CHUNK_HASH_MISMATCH", "Chunk index already staged with different content hash.")
+    else:
+        await execute(
+            session,
+            """
+            INSERT INTO replica_catalog_staging (
+                tenant_id, origin_installation_id, snapshot_id, chunk_index, chunk_count,
+                chunk_hash, manifest_json, payload_json, expires_at, created_at
+            )
+            VALUES (
+                :tid, :oiid, :sid, :cidx, :ccount,
+                :chash, CAST(:manifest AS jsonb), CAST(:payload AS jsonb), :exp, :now
+            )
+            """,
+            {
+                "tid": tenant_id,
+                "oiid": origin_inst_id,
+                "sid": snapshot_id,
+                "cidx": chunk_idx,
+                "ccount": chunk_count,
+                "chash": computed_hash,
+                "manifest": canonical_json(manifest),
+                "payload": canonical_json(payload),
+                "exp": utcnow() + timedelta(hours=1),
+                "now": utcnow(),
+            },
+        )
+
+    staged = await fetch_all(
+        session,
+        """
+        SELECT chunk_index, payload_json FROM replica_catalog_staging
+        WHERE tenant_id = :tid AND origin_installation_id = :oiid AND snapshot_id = :sid
+        ORDER BY chunk_index ASC
+        """,
+        {"tid": tenant_id, "oiid": origin_inst_id, "sid": snapshot_id},
+    )
+    if len(staged) < chunk_count:
+        return {"status": "STAGED", "staged_chunks": len(staged), "chunk_count": chunk_count}
+
+    return await _activate_staged_snapshot(
+        session,
+        tenant_id=tenant_id,
+        origin_installation_id=origin_inst_id,
+        origin_tenant_id=origin_tenant_id,
+        manifest=manifest,
+        chunks=staged,
+    )
+
+
+async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Apply ordered incremental catalog deltas (`from_revision == applied_revision + 1`)."""
+    tenant_id = peer["tenant_id"]
+    origin_inst_id = peer["origin_installation_id"]
+    origin_tenant_id = peer["origin_tenant_id"]
+    from_rev = int(body.get("from_revision") or 0)
+    to_rev = int(body.get("to_revision") or from_rev)
+    changes = list(body.get("changes") or [])
+
+    await _sync_tx(session, lock_key=74200302)
+    state = await fetch_one(
+        session,
+        "SELECT applied_revision FROM replica_catalog_state WHERE tenant_id = :tid AND origin_installation_id = :oiid",
+        {"tid": tenant_id, "oiid": origin_inst_id},
+    )
+    applied = int((state or {}).get("applied_revision") or 0)
+    if to_rev <= applied:
+        return {"status": "DUPLICATE_APPLIED", "applied_revision": applied}
+    if from_rev != applied + 1:
+        raise AppError(
+            409,
+            "EXPECTED_REVISION",
+            f"Catalog delta out of order: expected revision {applied + 1}, got {from_rev}.",
+            extra={"expected_revision": applied + 1, "applied_revision": applied},
+        )
+
+    now = utcnow()
+    for ch in sorted(changes, key=lambda x: int(x.get("revision") or 0)):
+        kind = str(ch["entity_kind"])
+        origin_id = UUID(str(ch["entity_id"]))
+        op = str(ch["operation"]).upper()
+        payload = dict(ch.get("payload") or {})
+        cid = await resolve_or_create_center_id(
+            session,
+            tenant_id=tenant_id,
+            origin_installation_id=origin_inst_id,
+            origin_tenant_id=origin_tenant_id,
+            kind=kind,
+            origin_id=origin_id,
+            revision=int(ch.get("revision") or to_rev),
+        )
+        if kind == "resource":
+            if op == "TOMBSTONE":
+                await execute(session, "UPDATE replica_resources SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid", {"cid": cid, "now": now})
+                await execute(session, "UPDATE replica_signals SET accessible = FALSE, updated_at = :now WHERE tenant_id = :tid AND mapped_resource_id = :cid", {"tid": tenant_id, "cid": cid, "now": now})
+            else:
+                parent_oid = payload.get("origin_parent_id")
+                parent_cid = (
+                    await resolve_or_create_center_id(
+                        session,
+                        tenant_id=tenant_id,
+                        origin_installation_id=origin_inst_id,
+                        origin_tenant_id=origin_tenant_id,
+                        kind="resource",
+                        origin_id=UUID(str(parent_oid)),
+                    )
+                    if parent_oid
+                    else None
+                )
+                await execute(
+                    session,
+                    """
+                    INSERT INTO replica_resources (
+                        center_id, tenant_id, origin_installation_id, origin_id, mapped_parent_id,
+                        type_key, code, name, description, status, revision, accessible, updated_at
+                    )
+                    VALUES (:cid, :tid, :oiid, :oid, :mpid, :tkey, :code, :name, :desc, :st, :rev, TRUE, :now)
+                    ON CONFLICT (center_id) DO UPDATE SET
+                        mapped_parent_id = EXCLUDED.mapped_parent_id,
+                        code = EXCLUDED.code,
+                        name = EXCLUDED.name,
+                        description = EXCLUDED.description,
+                        status = EXCLUDED.status,
+                        revision = EXCLUDED.revision,
+                        accessible = TRUE,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    {
+                        "cid": cid,
+                        "tid": tenant_id,
+                        "oiid": origin_inst_id,
+                        "oid": origin_id,
+                        "mpid": parent_cid,
+                        "tkey": str(payload.get("type_key") or "ASSET"),
+                        "code": str(payload.get("code") or str(origin_id)[:8]),
+                        "name": str(payload.get("name") or "Resource"),
+                        "desc": str(payload.get("description") or ""),
+                        "st": str(payload.get("status") or "ACTIVE"),
+                        "rev": int(ch.get("revision") or to_rev),
+                        "now": now,
+                    },
+                )
+        elif kind == "signal":
+            if op == "TOMBSTONE":
+                await execute(session, "UPDATE replica_signals SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid", {"cid": cid, "now": now})
+
+    await execute(
+        session,
+        "UPDATE replica_catalog_state SET applied_revision = :rev, last_applied_at = :now, updated_at = :now WHERE tenant_id = :tid AND origin_installation_id = :oiid",
+        {"rev": to_rev, "now": now, "tid": tenant_id, "oiid": origin_inst_id},
+    )
+    return {"status": "APPLIED", "applied_revision": to_rev}
+
+
+async def get_checkpoints(session: AsyncSession, *, peer: dict[str, Any]) -> dict[str, Any]:
+    state = await fetch_one(
+        session,
+        "SELECT * FROM replica_catalog_state WHERE tenant_id = :tid AND origin_installation_id = :oiid",
+        {"tid": peer["tenant_id"], "oiid": peer["origin_installation_id"]},
+    )
+    return {
+        "origin_installation_id": str(peer["origin_installation_id"]),
+        "catalog": {
+            "applied_revision": int((state or {}).get("applied_revision") or 0),
+            "high_water_seq": int((state or {}).get("high_water_seq") or 0),
+            "manifest_checksum": (state or {}).get("manifest_checksum") or "",
+            "last_applied_at": (state or {}).get("last_applied_at"),
+        },
+    }

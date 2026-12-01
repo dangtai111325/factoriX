@@ -17,6 +17,9 @@ from factorix.transport.http.routers import (
     probes as _probes_routes,
     auth as _auth_routes,
     installation as _installation_routes,
+    fleet as _fleet_routes,
+    sync as _sync_routes,
+    replication as _replication_routes,
     sites_resources as _sites_resources_routes,
     graph as _graph_routes,
     connections as _connections_routes,
@@ -201,6 +204,9 @@ def _mount_spa() -> None:
 _probes_routes.router.register(app)
 _auth_routes.router.register(app)
 _installation_routes.router.register(app)
+_fleet_routes.router.register(app)
+_sync_routes.router.register(app)
+_replication_routes.router.register(app)
 _sites_resources_routes.router.register(app)
 _graph_routes.router.register(app)
 _connections_routes.router.register(app)
@@ -233,6 +239,9 @@ _shims.forward_patches(
     "factorix.transport.http.routers.probes",
     "factorix.transport.http.routers.auth",
     "factorix.transport.http.routers.installation",
+    "factorix.transport.http.routers.fleet",
+    "factorix.transport.http.routers.sync",
+    "factorix.transport.http.routers.replication",
     "factorix.transport.http.routers.sites_resources",
     "factorix.transport.http.routers.graph",
     "factorix.transport.http.routers.connections",
