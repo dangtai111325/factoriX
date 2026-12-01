@@ -1,12 +1,14 @@
 import React from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../context/AuthProvider'
+import { useInstallation } from '../../installation'
 
 export const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { state, isFirstRun } = useAuth()
+  const { loading: installLoading, setupRequired } = useInstallation()
   const location = useLocation()
 
-  if (state.status === 'checking') {
+  if (state.status === 'checking' || installLoading) {
     return (
       <div className="min-h-screen bg-[#F6F8FC] flex items-center justify-center text-[#657794]">
         Opening FactoriX…
@@ -15,7 +17,7 @@ export const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children 
   }
 
   if (state.status !== 'authenticated') {
-    const target = isFirstRun ? '/register' : '/login'
+    const target = setupRequired ? '/setup' : isFirstRun ? '/register' : '/login'
     return <Navigate to={target} replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />
   }
 
@@ -24,7 +26,9 @@ export const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children 
 
 export const GuestOnly: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { state } = useAuth()
-  if (state.status === 'checking') {
+  const { loading: installLoading, setupRequired } = useInstallation()
+  const location = useLocation()
+  if (state.status === 'checking' || installLoading) {
     return (
       <div className="min-h-screen bg-[#F6F8FC] flex items-center justify-center text-[#657794]">
         Opening FactoriX…
@@ -32,5 +36,8 @@ export const GuestOnly: React.FC<{ children: React.ReactNode }> = ({ children })
     )
   }
   if (state.status === 'authenticated') return <Navigate to="/overview" replace />
+  if (setupRequired && !location.pathname.startsWith('/setup')) {
+    return <Navigate to="/setup" replace />
+  }
   return <>{children}</>
 }

@@ -67,8 +67,25 @@ async def ready(
     await fetch_one(session, "SELECT 1 AS ok", {})
     cfg = _settings()
     verbose = verbose is True  # a direct call (no FastAPI) passes the Query() default object
+    role: str | None = None
+    initialized = True
+    try:
+        async with session.begin_nested():
+            profile_row = await fetch_one(
+                session,
+                "SELECT role, installation_id FROM installation_profile WHERE singleton_id = 1",
+                {},
+            )
+    except SQLAlchemyError:
+        profile_row = {"_mock": True}
+    if profile_row is None:
+        initialized = False
+    elif isinstance(profile_row, dict) and "role" in profile_row:
+        role = str(profile_row["role"]).upper()
+
     detail: dict[str, Any] | None = None
-    if cfg.appliance:
+    check_local_ot = initialized and role != "CENTER"
+    if cfg.appliance and check_local_ot:
         if cfg.collector_mode == "acquisition":
             now = utcnow()
             rt_rows: list[dict[str, Any]] = []
@@ -113,5 +130,10 @@ async def ready(
                     if not body.get("ok") or age > 30:
                         raise AppError(503, "EDGE_DOWN", "The acquisition loop is not healthy.")
     if verbose:
-        return {"status": "ready", **(detail or {"processes": [], "broker": broker_depth.latest()})}
+        return {
+            "status": "ready",
+            "role": role,
+            "initialized": initialized,
+            **(detail or {"processes": [], "broker": broker_depth.latest()}),
+        }
     return {"status": "ready"}

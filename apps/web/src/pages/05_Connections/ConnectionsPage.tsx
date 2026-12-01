@@ -38,6 +38,7 @@ import { translateApiError } from '../../utils/apiErrors';
 import { PauseConnectionDialog } from './PauseConnectionDialog';
 import { collectorSiteLabel } from './collectorName';
 import { notifyModelChanged } from '../../components/shell/modelSync';
+import { useInstallation } from '../../features/installation';
 
 /** Lifecycle answered by the server for a pause / resume, applied until the lists catch up (R1-19). */
 type LifecycleOverride = { lifecycleStatus: string; health: string; effectiveHealth: string; version: number };
@@ -94,6 +95,7 @@ const RowTestState: React.FC<{ queued: boolean; running: boolean; result?: Commi
 
 export const ConnectionsPage: React.FC = () => {
   const { connections: listedConnections, signals, scopedResources, edges, refresh, loadState } = useApp();
+  const { capabilities } = useInstallation();
 
   // R1-19: after Pause / Resume the row, its menu and the drawer follow the server's answer at once,
   // not the next metadata reload (seconds on a busy appliance, during which the menu still offered
@@ -342,6 +344,24 @@ export const ConnectionsPage: React.FC = () => {
   };
 
   const panelConn = testPanelId ? connections.find((c) => c.id === testPanelId) : null;
+
+  if (!capabilities.can_collect_ot) {
+    return (
+      <div className="max-w-2xl mx-auto py-12">
+        <div className="rounded-2xl border border-[#E3EAF3] bg-white p-6 space-y-3 shadow-xs">
+          <h1 className="text-[18px] font-bold text-[#111B37]">Local OT Collection Disabled on Center</h1>
+          <p className="text-[13px] text-[#657794] leading-relaxed">
+            This installation runs in <strong>Center</strong> mode and does not collect directly from local PLCs or OT brokers. Connect autonomous Edge nodes over LAN to aggregate replicated streams here.
+          </p>
+          <div className="pt-2">
+            <Button variant="primary" onClick={() => navigate('/overview')}>
+              Back to Overview
+            </Button>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200 pb-8">

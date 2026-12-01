@@ -9,6 +9,8 @@ import {
   ResetPasswordPage,
   useAuth,
 } from './features/auth';
+import { useInstallation } from './features/installation';
+import { SetupPage } from './pages/Setup/SetupPage';
 import { AppProvider } from './store/AppContext';
 import { Sidebar } from './components/shell/Sidebar';
 import { Topbar } from './components/shell/Topbar';
@@ -85,6 +87,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/analytics': 'Analytics',
   '/reports': 'Reports',
   '/admin': 'Administration',
+  '/setup': 'Initial Setup',
 };
 
 const PageTitleUpdater: React.FC = () => {
@@ -190,7 +193,8 @@ const ProtectedAppShell: React.FC = () => (
 
 const RootRedirect: React.FC = () => {
   const { state, isFirstRun } = useAuth();
-  if (state.status === 'checking') {
+  const { loading: installLoading, setupRequired } = useInstallation();
+  if (state.status === 'checking' || installLoading) {
     return (
       <div className="min-h-screen bg-[#F6F8FC] flex items-center justify-center text-[#657794]">
         Opening FactoriX…
@@ -198,11 +202,12 @@ const RootRedirect: React.FC = () => {
     );
   }
   if (state.status === 'authenticated') return <Navigate to="/overview" replace />;
-  return <Navigate to={isFirstRun ? '/register' : '/login'} replace />;
+  return <Navigate to={setupRequired ? '/setup' : isFirstRun ? '/register' : '/login'} replace />;
 };
 
 export const App: React.FC = () => (
   <Routes>
+    <Route path="/setup" element={<SetupPage />} />
     <Route path="/login" element={<GuestOnly><LoginPage /></GuestOnly>} />
     <Route path="/register" element={<GuestOnly><RegisterPage /></GuestOnly>} />
     <Route path="/forgot-password" element={<GuestOnly><ForgotPasswordPage /></GuestOnly>} />

@@ -74,6 +74,7 @@ async def _wipe() -> None:
             """
             TRUNCATE TABLE
               tenants, sites, admin_accounts, sessions, login_throttle, password_reset_codes,
+              installation_profile,
               resource_types, resources, relation_types, resource_relations, type_adjacency,
               hierarchy_templates, hierarchy_views,
               signal_definitions, signal_bindings, output_groups, output_group_members, model_refs, model_snapshots, model_state,

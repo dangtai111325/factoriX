@@ -85,28 +85,85 @@ supervise_process() {
   done
 }
 
-# Supervise strictly local acquisition + ingestion (legacy factorix_edge daemon is retired, P0.03).
-WORKERS=()
+# Ensure per-installation X.509 certificate + key exist for HTTPS listener (:8443).
+DATA_DIR="${FACTORIX_DATA_DIR:-/data}"
+mkdir -p "$DATA_DIR" "${FACTORIX_ACQUISITION_DIR:-/data/acquisition}" "${FACTORIX_STORAGE_EXPORT_DIR:-/data/exports}"
+python -m factorix.application.installation.tls_identity --data-dir "$DATA_DIR" >/dev/null
+
+# Legacy collector_mode flag notice (P0.03); persisted installation_profile.role governs workers (P1.02).
 MODE="${FACTORIX_COLLECTOR_MODE:-acquisition}"
 if [ "$MODE" = "edge" ]; then
   echo "WARNING: FACTORIX_COLLECTOR_MODE=edge is deprecated and ignored; legacy factorix_edge daemon is retired." >&2
 fi
-if [ -z "${FACTORIX_RABBITMQ_URL:-}" ] || [ -z "${FACTORIX_TDENGINE_DSN:-}" ]; then
-  echo "Local acquisition requires FACTORIX_RABBITMQ_URL and FACTORIX_TDENGINE_DSN; refusing unsafe startup." >&2
-  exit 1
-fi
-mkdir -p "${FACTORIX_ACQUISITION_DIR:-/data/acquisition}" "${FACTORIX_STORAGE_EXPORT_DIR:-/data/exports}"
-supervise_process "factorix_acquisition" &
-WORKERS+=($!)
-supervise_process "factorix.ingestion" &
+
+read_installation_role() {
+  python - <<'PY' 2>/dev/null || true
+import asyncio, os, asyncpg
+url = os.environ.get("FACTORIX_DATABASE_URL", "").replace("postgresql+asyncpg://", "postgresql://", 1)
+if not url:
+    raise SystemExit(0)
+async def main():
+    conn = await asyncpg.connect(url, timeout=3)
+    try:
+        val = await conn.fetchval("SELECT role FROM installation_profile WHERE singleton_id = 1")
+        if val:
+            print(str(val).upper())
+    finally:
+        await conn.close()
+asyncio.run(main())
+PY
+}
+
+watch_role_and_supervise() {
+  set +e
+  local child_pids=()
+  local running=1
+  trap 'running=0; kill -TERM "${child_pids[@]}" 2>/dev/null || true; wait "${child_pids[@]}" 2>/dev/null || true; exit 0' TERM INT
+  while [ "$running" -eq 1 ]; do
+    local role
+    role="$(read_installation_role)"
+    if [ "$role" = "EDGE" ]; then
+      if [ -z "${FACTORIX_RABBITMQ_URL:-}" ] || [ -z "${FACTORIX_TDENGINE_DSN:-}" ]; then
+        echo "EDGE local acquisition requires FACTORIX_RABBITMQ_URL and FACTORIX_TDENGINE_DSN; refusing unsafe startup." >&2
+        sleep 5 &
+        wait $!
+        continue
+      fi
+      echo "Installation role is EDGE; starting acquisition + ingestion workers." >&2
+      supervise_process "factorix_acquisition" &
+      child_pids+=($!)
+      supervise_process "factorix.ingestion" &
+      child_pids+=($!)
+      wait "${child_pids[@]}"
+      break
+    elif [ "$role" = "CENTER" ]; then
+      echo "Installation role is CENTER; local OT acquisition/ingestion workers stay disabled." >&2
+      while [ "$running" -eq 1 ]; do
+        sleep 5 &
+        wait $!
+      done
+      break
+    fi
+    sleep 2 &
+    wait $!
+  done
+}
+
+WORKERS=()
+watch_role_and_supervise &
 WORKERS+=($!)
 
 python -m uvicorn factorix.transport.app:app --host 0.0.0.0 --port 8080 &
 APP_PID=$!
 
+python -m uvicorn factorix.transport.app:app --host 0.0.0.0 --port 8443 \
+  --ssl-certfile "${DATA_DIR}/tls/server.crt" \
+  --ssl-keyfile "${DATA_DIR}/tls/server.key" &
+HTTPS_PID=$!
+
 stop() {
-  kill "$APP_PID" "${WORKERS[@]}" 2>/dev/null || true
-  wait "$APP_PID" "${WORKERS[@]}" 2>/dev/null || true
+  kill "$APP_PID" "$HTTPS_PID" "${WORKERS[@]}" 2>/dev/null || true
+  wait "$APP_PID" "$HTTPS_PID" "${WORKERS[@]}" 2>/dev/null || true
   if [ "$USE_EXTERNAL_PG" = false ]; then
     su postgres -c "$PG_BIN/pg_ctl -D $PGDATA -m fast -w stop" || true
   fi

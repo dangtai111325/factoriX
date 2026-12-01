@@ -113,6 +113,9 @@ DELETE /api/v1/historian/views/{view_id}
 GET /api/v1/historian/views/{view_id}
 PATCH /api/v1/historian/views/{view_id}
 POST /api/v1/historian/views/{view_id}/duplicate
+GET /api/v1/installation
+PATCH /api/v1/installation/settings
+POST /api/v1/installation/setup
 POST /api/v1/jobs
 POST /api/v1/mappings/preview
 POST /api/v1/mappings/validate

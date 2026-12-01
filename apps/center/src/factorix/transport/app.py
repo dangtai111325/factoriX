@@ -16,6 +16,7 @@ from factorix.transport._app_compat import *  # noqa: F401,F403
 from factorix.transport.http.routers import (
     probes as _probes_routes,
     auth as _auth_routes,
+    installation as _installation_routes,
     sites_resources as _sites_resources_routes,
     graph as _graph_routes,
     connections as _connections_routes,
@@ -199,6 +200,7 @@ def _mount_spa() -> None:
 # Route tables replayed onto the app in the original registration order (B2; routes stay on app.router).
 _probes_routes.router.register(app)
 _auth_routes.router.register(app)
+_installation_routes.router.register(app)
 _sites_resources_routes.router.register(app)
 _graph_routes.router.register(app)
 _connections_routes.router.register(app)
@@ -230,6 +232,7 @@ _shims.forward_patches(
     "factorix.transport.background.health_loop",
     "factorix.transport.http.routers.probes",
     "factorix.transport.http.routers.auth",
+    "factorix.transport.http.routers.installation",
     "factorix.transport.http.routers.sites_resources",
     "factorix.transport.http.routers.graph",
     "factorix.transport.http.routers.connections",

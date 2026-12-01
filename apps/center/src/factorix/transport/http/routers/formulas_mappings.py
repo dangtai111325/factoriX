@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.installation import require_capability
 from factorix.modules import collect
 from factorix.modules.collect import FormulaIn, MappingPreviewIn, PreviewIn
 from factorix.modules.common import fetch_all, parse_uuid
@@ -17,17 +18,18 @@ from factorix.transport.http.routing import RouteTable
 from factorix.transport.http.deps import _ids, admin, db_session
 
 router = RouteTable()
+_require_ot = require_capability("can_collect_ot")
 
 
 @router.post("/api/v1/mappings/validate")
-async def mapping_validate(body: MappingPreviewIn, principal: dict[str, Any] = Depends(admin)) -> dict[str, Any]:
+async def mapping_validate(body: MappingPreviewIn, principal: dict[str, Any] = Depends(admin), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     del principal
     result = collect.validate_mapping(body)
     return {"valid": True, **result}
 
 
 @router.post("/api/v1/mappings/preview")
-async def mapping_preview(body: MappingPreviewIn, principal: dict[str, Any] = Depends(admin)) -> dict[str, Any]:
+async def mapping_preview(body: MappingPreviewIn, principal: dict[str, Any] = Depends(admin), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     del principal
     return collect.validate_mapping(body)
 

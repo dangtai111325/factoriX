@@ -81,7 +81,6 @@ async def _cleanup_seeded_tenant(
             tenant_id,
         )
         await conn.execute("DELETE FROM connections WHERE tenant_id = $1", tenant_id)
-        await conn.execute("DELETE FROM edge_nodes WHERE tenant_id = $1", tenant_id)
         await conn.execute("DELETE FROM secret_store WHERE tenant_id = $1", tenant_id)
         await conn.execute("DELETE FROM resources WHERE tenant_id = $1", tenant_id)
         await conn.execute("DELETE FROM resource_types WHERE tenant_id = $1", tenant_id)

@@ -42,7 +42,6 @@ SENSITIVE_TABLES = frozenset({
     "secret_store",
     "sessions",
     "password_reset_codes",
-    "edge_enrollment_tokens",
     "login_throttle",
     "audit_events",
 })

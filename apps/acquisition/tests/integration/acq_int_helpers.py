@@ -127,6 +127,7 @@ async def reset_ephemeral_pg(pool: asyncpg.Pool) -> None:
             """
             TRUNCATE TABLE
                 tenants,
+                installation_profile,
                 login_throttle,
                 audit_events,
                 observations,

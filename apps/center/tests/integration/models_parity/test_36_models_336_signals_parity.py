@@ -73,12 +73,13 @@ async def test_36_models_across_336_signals_tdengine_parity_and_snapshot_ring() 
                 """
                 TRUNCATE TABLE
                   tenants, sites, admin_accounts, sessions, login_throttle, password_reset_codes,
+                  installation_profile,
                   resource_types, resources, relation_types, resource_relations, type_adjacency,
                   hierarchy_templates, hierarchy_views,
-                  edge_nodes, edge_enrollment_tokens, secret_store, connections, acquisition_jobs,
+                  secret_store, connections, acquisition_jobs,
                   source_fields, signal_definitions, signal_bindings, mapping_definitions,
                   formula_definitions, formula_dependencies, output_groups, output_group_members, model_refs, model_snapshots, model_state,
-                  configuration_drafts, configuration_releases, deployment_events, commissioning_jobs,
+                  commissioning_jobs,
                   observations, ingest_dedup, latest_signal_state, observation_quarantine,
                   dashboards, dashboard_revisions, retention_policies, retention_jobs,
                   saved_queries, audit_events, export_jobs,
@@ -366,12 +367,13 @@ async def test_36_models_across_336_signals_tdengine_parity_and_snapshot_ring() 
                     """
                     TRUNCATE TABLE
                       tenants, sites, admin_accounts, sessions, login_throttle, password_reset_codes,
+                      installation_profile,
                       resource_types, resources, relation_types, resource_relations, type_adjacency,
                       hierarchy_templates, hierarchy_views,
-                      edge_nodes, edge_enrollment_tokens, secret_store, connections, acquisition_jobs,
+                      secret_store, connections, acquisition_jobs,
                       source_fields, signal_definitions, signal_bindings, mapping_definitions,
                       formula_definitions, formula_dependencies, output_groups, output_group_members, model_refs, model_snapshots, model_state,
-                      configuration_drafts, configuration_releases, deployment_events, commissioning_jobs,
+                      commissioning_jobs,
                       observations, ingest_dedup, latest_signal_state, observation_quarantine,
                       dashboards, dashboard_revisions, retention_policies, retention_jobs,
                       saved_queries, audit_events, export_jobs,
