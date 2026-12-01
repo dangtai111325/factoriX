@@ -345,44 +345,40 @@ export const ConnectionsPage: React.FC = () => {
 
   const panelConn = testPanelId ? connections.find((c) => c.id === testPanelId) : null;
 
-  if (!capabilities.can_collect_ot) {
-    return (
-      <div className="max-w-2xl mx-auto py-12">
-        <div className="rounded-2xl border border-[#E3EAF3] bg-white p-6 space-y-3 shadow-xs">
-          <h1 className="text-[18px] font-bold text-[#111B37]">Local OT Collection Disabled on Center</h1>
-          <p className="text-[13px] text-[#657794] leading-relaxed">
-            This installation runs in <strong>Center</strong> mode and does not collect directly from local PLCs or OT brokers. Connect autonomous Edge nodes over LAN to aggregate replicated streams here.
-          </p>
-          <div className="pt-2">
-            <Button variant="primary" onClick={() => navigate('/overview')}>
-              Back to Overview
-            </Button>
-          </div>
-        </div>
-      </div>
-    );
-  }
+  const isCenterReadOnly = !capabilities.can_collect_ot;
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200 pb-8">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-[20px] font-bold text-[#111B37]">Data Connections</h1>
-          <p className="text-[13px] text-[#657794]">PLCs, OPC UA servers, MQTT brokers, REST APIs and WebSocket streams read by the FactoriX collector.</p>
+          <p className="text-[13px] text-[#657794]">
+            {isCenterReadOnly
+              ? 'Read-only mirrored connections aggregated from connected Edge installations.'
+              : 'PLCs, OPC UA servers, MQTT brokers, REST APIs and WebSocket streams read by the FactoriX collector.'}
+          </p>
         </div>
-        <Button
-          variant="primary"
-          size="lg"
-          className="shrink-0 self-start md:self-auto"
-          icon={<Plus className="w-4 h-4" />}
-          onClick={() => {
-            setEditingConn(null);
-            setIsFormOpen(true);
-          }}
-        >
-          New connection
-        </Button>
+        {!isCenterReadOnly && (
+          <Button
+            variant="primary"
+            size="lg"
+            className="shrink-0 self-start md:self-auto"
+            icon={<Plus className="w-4 h-4" />}
+            onClick={() => {
+              setEditingConn(null);
+              setIsFormOpen(true);
+            }}
+          >
+            New connection
+          </Button>
+        )}
       </div>
+
+      {isCenterReadOnly && (
+        <div role="status" className="p-3 rounded-xl bg-blue-50/80 border border-blue-200 text-xs text-[#134074]">
+          Local OT acquisition runs autonomously on each Edge installation. Mirrored Edge connections shown here are read-only.
+        </div>
+      )}
 
       {notice && !actionError && (
         <div role="status" className="p-3 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] text-xs text-[#134074] flex items-center justify-between gap-2">
@@ -440,20 +436,22 @@ export const ConnectionsPage: React.FC = () => {
             className="w-full text-xs font-medium text-[#0B2545] outline-none placeholder:text-[#94A3B8]"
           />
         </div>
-        <button
-          type="button"
-          disabled={testAll.pending || filteredConnections.length === 0}
-          onClick={() => void testAll.run(filteredConnections.map((c) => c.id))}
-          title="Test reachability and authentication of every connection shown"
-          className="sm:order-last sm:ml-auto py-1.5 px-3 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm hover:border-[#134074] disabled:opacity-50"
-        >
-          <Activity className="w-3.5 h-3.5" />
-          {testAll.pending
-            ? testAllProgress
-              ? `Testing… ${testAllProgress.done} of ${testAllProgress.total} done`
-              : 'Testing…'
-            : `Test all shown (${filteredConnections.length})`}
-        </button>
+        {!isCenterReadOnly && (
+          <button
+            type="button"
+            disabled={testAll.pending || filteredConnections.length === 0}
+            onClick={() => void testAll.run(filteredConnections.map((c) => c.id))}
+            title="Test reachability and authentication of every connection shown"
+            className="sm:order-last sm:ml-auto py-1.5 px-3 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm hover:border-[#134074] disabled:opacity-50"
+          >
+            <Activity className="w-3.5 h-3.5" />
+            {testAll.pending
+              ? testAllProgress
+                ? `Testing… ${testAllProgress.done} of ${testAllProgress.total} done`
+                : 'Testing…'
+              : `Test all shown (${filteredConnections.length})`}
+          </button>
+        )}
         <div className="flex items-center gap-1 bg-[#F1F5F9] p-1 rounded-xl border border-[#E2E8F0] text-xs flex-wrap">
           {(['all', 'mqtt', 'modbus', 'opcua', 'http', 'websocket'] as const).map((proto) => (
             <button
@@ -550,7 +548,14 @@ export const ConnectionsPage: React.FC = () => {
                       <div className="flex items-center gap-2.5">
                         <div className="p-1.5 rounded-lg bg-[#F1F5F9]">{getProtocolIcon(conn.protocol)}</div>
                         <div>
-                          <div className="font-bold text-[#0B2545] group-hover:text-[#134074] transition-colors">{conn.name}</div>
+                          <div className="font-bold text-[#0B2545] group-hover:text-[#134074] transition-colors flex items-center gap-1.5">
+                            <span>{conn.name}</span>
+                            {conn.originLabel && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600">
+                                Edge: {conn.originLabel}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[10px] font-mono text-[#64748B]">{PROTOCOL_LABEL[conn.protocol]}</div>
                         </div>
                       </div>
@@ -580,6 +585,9 @@ export const ConnectionsPage: React.FC = () => {
                       />
                     </td>
                     <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
+                      {conn.readOnly || isCenterReadOnly ? (
+                        <span className="text-[11px] font-semibold text-[#64748B]">Read-only</span>
+                      ) : (
                       <div className="relative inline-block">
                         <button
                           type="button"
@@ -624,6 +632,7 @@ export const ConnectionsPage: React.FC = () => {
                           </div>
                         )}
                       </div>
+                      )}
                     </td>
                   </tr>
                 ))}

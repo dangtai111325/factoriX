@@ -32,6 +32,7 @@ except ImportError:
 
 from factorix.application.history.query_service import pg_fallback_enabled
 from factorix.application.live.freshness_service import freshness_service
+from factorix.application.replication.adapters import enrich_replica_historian_sources, query_replica_history
 from factorix.domain.signal_state import canonical_stale_after_ms  # noqa: F401
 from factorix.modules.common import (
     as_uuid,
@@ -673,6 +674,7 @@ async def query_historian(
 
     # ---- PostgreSQL phase (one session, sequential)
     await _enrich_sources(session, tenant_id, sources)
+    replica_meta = await enrich_replica_historian_sources(session, tenant_id, sources)
     for src in sources:
         if src.kind == "subtable" and src.database and src.table and not await _tenant_owns_database(session, tenant_id, src.database):
             raise AppError(404, "NOT_FOUND", f"Subtable '{src.database}.{src.table}' not found")
@@ -683,12 +685,17 @@ async def query_historian(
         tenant_id=tenant_id, tenant_db=tenant_td_database(tenant_id), epoch=active_epoch_num, mode=mode,
         resolution=resolution, max_points=max_points, cursor=cursor, bucket_ms=bucket_ms,
     )
-    # Session-bound series (PG fallback, designer recorded/reconstructed) cannot run concurrently.
+    # Session-bound series (PG fallback, designer recorded/reconstructed, or Edge replica) cannot run concurrently.
     session_bound: dict[str, dict[str, Any]] = {}
     for window in [(start_dt, end_dt)] + ([(start_dt - timedelta(milliseconds=compare_ms),
                                             end_dt - timedelta(milliseconds=compare_ms))] if compare_ms else []):
         for src in sources:
-            if src.kind == "signal" and src.value_type and (provider is None or mode in ("recorded", "reconstructed")):
+            if src.key in replica_meta:
+                key = f"{src.key}|{window[0].isoformat()}"
+                session_bound[key] = await query_replica_history(
+                    session, tenant_id, src, replica_meta[src.key], window[0], window[1], max_points
+                )
+            elif src.kind == "signal" and src.value_type and (provider is None or mode in ("recorded", "reconstructed")):
                 key = f"{src.key}|{window[0].isoformat()}"
                 if provider is None and not pg_fallback_enabled():
                     info = {"status": "NO_DATA", "points": [], "total": 0, "fidelity": "operational",
@@ -891,7 +898,7 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
     }
     notes = list(info.get("notes") or [])
     info.pop("times", None)
-    return {
+    out = {
         "signal_id": src.key, "series_key": src.key, "source_kind": src.kind, "key": src.label or src.key,
         "display_name": src.label or src.key, "resource_id": src.resource_id, "resource_name": src.resource_name,
         "value_type": src.value_type, "unit": src.unit, "mode": mode, "fidelity": info.get("fidelity"),
@@ -904,6 +911,13 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
                 src.signal_id, expected_interval_ms=src.expected_interval_ms))),
         "coverage_notes": notes,
     }
+    if "coverage" in info:
+        out["coverage"] = info["coverage"]
+    if "gap_ranges" in info:
+        out["gap_ranges"] = info["gap_ranges"]
+    if "provenance" in info:
+        out["provenance"] = info["provenance"]
+    return out
 
 
 async def _pg_signal_points(session: AsyncSession, tenant_id: UUID, src: HSRC.SeriesSource,

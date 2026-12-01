@@ -10,6 +10,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.installation import require_capability
+from factorix.application.replication.adapters import list_replica_connections
 from factorix.modules import collect
 from factorix.modules.collect import CaptureIn, ConnectionIn, ConnectionPatch, TestIn
 from factorix.modules.common import execute, fetch_all, fetch_one, parse_uuid
@@ -39,9 +40,23 @@ async def connector_schema(protocol: str, principal: dict[str, Any] = Depends(ad
 
 
 @router.get("/api/v1/connections")
-async def connections(protocol: str | None = None, site_id: str | None = None, status: str | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def connections(
+    protocol: str | None = None,
+    site_id: str | None = None,
+    status: str | None = None,
+    origin_installation_id: str | None = None,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
-    return {"items": await collect.list_connections(session, tenant_id, protocol=protocol, site_id=site_id, status=status)}
+    items = [] if origin_installation_id else list(await collect.list_connections(session, tenant_id, protocol=protocol, site_id=site_id, status=status))
+    if not site_id:
+        items.extend(
+            await list_replica_connections(
+                session, tenant_id, protocol=protocol, status=status, origin_installation_id=origin_installation_id
+            )
+        )
+    return {"items": items}
 
 
 @router.post("/api/v1/connections", status_code=201)

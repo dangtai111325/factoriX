@@ -18,6 +18,7 @@ import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { DonutChart } from '../../components/charts/DonutChart';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { refreshCollectorHealth, useCollectorHealth } from '../../components/shell/collectorHealth';
+import { useInstallation } from '../../features/installation';
 import { api } from '../../api/client';
 import { ACCOUNT_EVENTS, AuditRow, describeAudit } from '../../utils/auditText';
 import { formatTimestamp, formatCurrentSignalValue, normalizeQuality, timeAgo } from '../../lib/format';
@@ -48,6 +49,16 @@ interface OverviewStats {
   last_data_at: string | null;
   ingest_per_minute: number;
   messages_per_min: number;
+  fleet_summary?: {
+    total: number;
+    online: number;
+    offline: number;
+    catching_up: number;
+    pending_inbox: number;
+    mirrored_resources: number;
+    mirrored_signals: number;
+    mirrored_connections: number;
+  } | null;
 }
 
 const CHECKLIST_KEY = 'fx.getStarted.hidden';
@@ -149,6 +160,7 @@ export const OverviewPage: React.FC = () => {
   const { resources, connections, signals, dataModels, currentPlant, refresh, loadState } = useApp();
   const { state: authState } = useAuth();
   const collector = useCollectorHealth();
+  const { capabilities } = useInstallation();
   // R3-OV-01: nothing on this page is current while the appliance cannot be reached.
   const { lost: connectionLost, lastOkAt } = useConnectivity();
   // R4-OV-01: relative times ("12 s ago") are computed at render; tick so they keep counting even
@@ -611,16 +623,56 @@ export const OverviewPage: React.FC = () => {
         <section className="fx-card lg:col-span-2 p-5 border border-[#CBD5E1] bg-white">
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
             <div>
-              <h3 className="text-[14px] font-bold text-[#111B37]">Data collection</h3>
-              <p className="text-[12px] text-[#657794]">Collector and connection status</p>
+              <h3 className="text-[14px] font-bold text-[#111B37]">{capabilities.can_manage_fleet ? 'Edge fleet summary' : 'Data collection'}</h3>
+              <p className="text-[12px] text-[#657794]">
+                {capabilities.can_manage_fleet ? 'Paired Edge nodes and replicated telemetry health' : 'Collector and connection status'}
+              </p>
             </div>
-            <div className="flex items-center gap-2" title={collection.hint}>
-              <span className={`w-2.5 h-2.5 rounded-full ${TONE_DOT[collection.tone]}`} aria-hidden="true" />
-              <span className="text-[12px] font-medium text-[#111B37]">{collection.label}</span>
-            </div>
+            {capabilities.can_manage_fleet ? (
+              <button
+                type="button"
+                onClick={() => navigate('/edge/instances')}
+                className="text-[12px] font-semibold text-blue-600 hover:text-blue-700 flex items-center"
+              >
+                Manage Edges <ArrowRight className="w-3 h-3 ml-1" aria-hidden="true" />
+              </button>
+            ) : (
+              <div className="flex items-center gap-2" title={collection.hint}>
+                <span className={`w-2.5 h-2.5 rounded-full ${TONE_DOT[collection.tone]}`} aria-hidden="true" />
+                <span className="text-[12px] font-medium text-[#111B37]">{collection.label}</span>
+              </div>
+            )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-4">
+          {capabilities.can_manage_fleet && stats?.fleet_summary ? (
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-4">
+              <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
+                <div className="text-[11px] text-[#657794] uppercase font-semibold">Edges online</div>
+                <div className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums">
+                  {stats.fleet_summary.online} / {stats.fleet_summary.total}
+                </div>
+              </div>
+              <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
+                <div className="text-[11px] text-[#657794] uppercase font-semibold">Offline / Catch-up</div>
+                <div className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums">
+                  {stats.fleet_summary.offline} / {stats.fleet_summary.catching_up}
+                </div>
+              </div>
+              <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
+                <div className="text-[11px] text-[#657794] uppercase font-semibold">Mirrored signals</div>
+                <div className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums">
+                  {stats.fleet_summary.mirrored_signals}
+                </div>
+              </div>
+              <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
+                <div className="text-[11px] text-[#657794] uppercase font-semibold">Pending inbox</div>
+                <div className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums">
+                  {stats.fleet_summary.pending_inbox}
+                </div>
+              </div>
+            </div>
+          ) : (<>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-4">
             <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
               <div className="text-[11px] text-[#657794] uppercase font-semibold">Collectors online</div>
               <div className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums">
@@ -671,6 +723,7 @@ export const OverviewPage: React.FC = () => {
               View connections
             </Button>
           </div>
+          </>)}
         </section>
 
         <section className="fx-card p-5 border border-[#CBD5E1] bg-white flex flex-col justify-between">

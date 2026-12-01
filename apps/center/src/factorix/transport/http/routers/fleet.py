@@ -27,6 +27,7 @@ from factorix.application.installation import require_capability
 from factorix.application.replication import (
     attach_or_move_mount,
     detach_mount,
+    duplicate_edge_dashboard_to_center,
     get_edge_mirror_tabs,
     get_edge_policy,
     get_mounted_factory_tree,
@@ -363,6 +364,33 @@ async def fleet_edge_policy_put(
         expected_revision=body.expected_revision,
         default_mode=body.default_mode,
         rules=body.rules,
+    )
+    await _commit_now(session)
+    return res
+
+
+class DuplicateEdgeDashboardIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str | None = None
+
+
+@router.post("/api/v1/fleet/edges/{edge_id}/dashboards/{dashboard_id}/duplicate", status_code=201)
+async def fleet_duplicate_dashboard(
+    edge_id: str,
+    dashboard_id: str,
+    body: DuplicateEdgeDashboardIn | None = None,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+    _cap: dict[str, Any] = Depends(_require_fleet),
+) -> dict[str, Any]:
+    tenant_id, actor_id = _ids(principal)
+    res = await duplicate_edge_dashboard_to_center(
+        session,
+        tenant_id=tenant_id,
+        actor_id=actor_id,
+        fleet_id=parse_uuid(edge_id),
+        center_dashboard_id=parse_uuid(dashboard_id),
+        name=body.name if body else None,
     )
     await _commit_now(session)
     return res

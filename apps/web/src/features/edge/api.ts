@@ -1,14 +1,21 @@
 import { api } from '../../api/client';
 import type {
+  BackfillJobItem,
   EdgeMirrorTabsResponse,
   EdgeMountItem,
+  EdgeSyncPolicyResponse,
   ExportScope,
   FleetEdgeItem,
   FleetEdgeListResponse,
   MountedResourceNode,
   PairingCodeResponse,
   PairingStatusResponse,
+  PolicyMode,
   ProbeEdgeResponse,
+  QuarantineItem,
+  ReplicationGapItem,
+  SyncPolicyRule,
+  SyncProgressResponse,
   SyncStatusResponse,
 } from './types';
 
@@ -194,4 +201,80 @@ export function detachMount(edgeId: string, expected_version?: number | null): P
     method: 'POST',
     body: JSON.stringify(expected_version ? { expected_version } : {}),
   });
+}
+
+// ---- Phase 4 & 5 Sync Policies, Progress, Backfill, Gaps, Quarantine & Dashboard Duplicate ----
+
+export function getEdgePolicy(edgeId: string): Promise<EdgeSyncPolicyResponse> {
+  return api<EdgeSyncPolicyResponse>(`/api/v1/fleet/edges/${encodeURIComponent(edgeId)}/policy`);
+}
+
+export function saveEdgePolicy(
+  edgeId: string,
+  payload: { expected_revision: number; default_mode: PolicyMode; rules: SyncPolicyRule[] },
+): Promise<EdgeSyncPolicyResponse> {
+  return api<EdgeSyncPolicyResponse>(`/api/v1/fleet/edges/${encodeURIComponent(edgeId)}/policy`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function getSyncProgress(): Promise<SyncProgressResponse> {
+  return api<SyncProgressResponse>('/api/v1/sync/progress');
+}
+
+export function listBackfillJobs(): Promise<{ items: BackfillJobItem[] }> {
+  return api<{ items: BackfillJobItem[] }>('/api/v1/sync/backfill');
+}
+
+export function createBackfillJob(payload: {
+  origin_installation_id?: string | null;
+  history_mode?: string;
+  from_ts: string;
+  to_ts: string;
+  selector?: Record<string, unknown>;
+}): Promise<BackfillJobItem> {
+  return api<BackfillJobItem>('/api/v1/sync/backfill', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
+export function cancelBackfillJob(jobId: string): Promise<BackfillJobItem> {
+  return api<BackfillJobItem>(`/api/v1/sync/backfill/${encodeURIComponent(jobId)}/cancel`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export function listGaps(): Promise<{ items: ReplicationGapItem[] }> {
+  return api<{ items: ReplicationGapItem[] }>('/api/v1/sync/gaps');
+}
+
+export function listQuarantine(): Promise<{ items: QuarantineItem[] }> {
+  return api<{ items: QuarantineItem[] }>('/api/v1/sync/quarantine');
+}
+
+export function retryQuarantineItem(itemId: string): Promise<{ id: string; state: string }> {
+  return api<{ id: string; state: string }>(`/api/v1/sync/quarantine/${encodeURIComponent(itemId)}/retry`, {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export function runSyncNow(): Promise<Record<string, unknown>> {
+  return api<Record<string, unknown>>('/api/v1/sync/run-once', {
+    method: 'POST',
+    body: JSON.stringify({}),
+  });
+}
+
+export function duplicateEdgeDashboard(edgeId: string, dashboardId: string, name?: string): Promise<Record<string, unknown>> {
+  return api<Record<string, unknown>>(
+    `/api/v1/fleet/edges/${encodeURIComponent(edgeId)}/dashboards/${encodeURIComponent(dashboardId)}/duplicate`,
+    {
+      method: 'POST',
+      body: JSON.stringify(name ? { name } : {}),
+    },
+  );
 }

@@ -91,6 +91,7 @@ POST /api/v1/fleet/edges/pair
 POST /api/v1/fleet/edges/probe
 GET /api/v1/fleet/edges/{edge_id}
 PATCH /api/v1/fleet/edges/{edge_id}
+POST /api/v1/fleet/edges/{edge_id}/dashboards/{dashboard_id}/duplicate
 GET /api/v1/fleet/edges/{edge_id}/mirrors
 POST /api/v1/fleet/edges/{edge_id}/mount
 POST /api/v1/fleet/edges/{edge_id}/mount/detach

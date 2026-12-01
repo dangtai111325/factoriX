@@ -9,6 +9,7 @@ from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.installation import require_capability
+from factorix.application.replication.adapters import list_replica_signals
 from factorix.modules import collect, telemetry
 from factorix.modules import usage
 from factorix.modules.collect import SignalBulkActionIn, SignalBulkIn, SignalPatch
@@ -25,9 +26,27 @@ _require_ot = require_capability("can_collect_ot")
 
 
 @router.get("/api/v1/signals")
-async def signals(resource_id: str | None = None, q: str | None = None, limit: int = 200, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def signals(
+    resource_id: str | None = None,
+    q: str | None = None,
+    origin_installation_id: str | None = None,
+    limit: int = 200,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
-    return {"items": await collect.list_signals(session, tenant_id, resource_id=resource_id, query=q, limit=limit)}
+    items = list(await collect.list_signals(session, tenant_id, resource_id=resource_id, query=q, limit=limit))
+    if not origin_installation_id:
+        items.extend(
+            await list_replica_signals(
+                session, tenant_id, resource_id=resource_id, query=q, origin_installation_id=None, limit=limit
+            )
+        )
+    else:
+        items = await list_replica_signals(
+            session, tenant_id, resource_id=resource_id, query=q, origin_installation_id=origin_installation_id, limit=limit
+        )
+    return {"items": items[:max(1, min(limit, 1000))]}
 
 
 @router.post("/api/v1/signals/bulk", status_code=201)

@@ -24,6 +24,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from factorix.application.dashboards import registry as R
 from factorix.application.dashboards.documents import normalize_source, source_key
 from factorix.application.history.query_service import pg_fallback_enabled
+from factorix.application.replication.adapters import (
+    load_replica_resource_index,
+    replica_capabilities_for,
+    resolve_replica_models,
+    resolve_replica_signals_by_id,
+    resolve_replica_signals_by_key,
+)
 from factorix.domain.body import spec_refs
 from factorix.modules import historian_catalog
 from factorix.modules import storage_bindings as SB
@@ -111,7 +118,7 @@ async def load_resources(session: AsyncSession, tenant_id: UUID) -> dict[str, di
         """,
         {"tenant_id": tenant_id},
     )
-    return {
+    out = {
         str(r["id"]).lower(): {
             "id": str(r["id"]).lower(),
             "parent_id": str(r["parent_id"]).lower() if r.get("parent_id") else None,
@@ -122,6 +129,11 @@ async def load_resources(session: AsyncSession, tenant_id: UUID) -> dict[str, di
         }
         for r in rows
     }
+    replica_res = await load_replica_resource_index(session, tenant_id)
+    for rid, rinfo in replica_res.items():
+        if rid not in out:
+            out[rid] = rinfo
+    return out
 
 
 async def _signals_by_id(session: AsyncSession, tenant_id: UUID, ids: list[UUID]) -> dict[str, dict[str, Any]]:
@@ -251,17 +263,31 @@ async def catalog(session: AsyncSession, tenant_id: UUID, *, q: str | None = Non
         for s in group["signals"]:
             s["source"] = {"kind": "signal", "signal_id": s["token"]}
             s["value_kind"] = signal_value_kind(s.get("value_type"))
-            s["capabilities"] = signal_capabilities(recorded=s["token"].lower() in recorded, state=state)
+            if isinstance(s.get("provenance"), dict):
+                prov = s["provenance"]
+                s["capabilities"] = replica_capabilities_for(
+                    effective_mode=prov.get("effective_mode"),
+                    fidelity=prov.get("fidelity"),
+                    link_status=prov.get("link_status"),
+                )
+            else:
+                s["capabilities"] = signal_capabilities(recorded=s["token"].lower() in recorded, state=state)
         for m in group["models"]:
             for f in m["fields"]:
                 f["source"] = {"kind": "model_field", "model_id": m["model_id"], "field_path": f["field_path"]}
                 f["model_id"] = m["model_id"]
-                # An ``auto`` field has no declared type; like the binding defaults (R2-14) its kind follows the
-                # live value, so the picker's Numeric/Text filters do not hide every auto field.
                 inferred, _how = SB.infer_value_type(str(f.get("value_type") or ""), None, bool(f.get("has_last_value")),
                                                      f.get("last_value"))
                 f["value_kind"] = model_value_kind(inferred)
-                f["capabilities"] = model_field_capabilities(recorded=(str(m["model_id"]).lower(), f["field_path"]) in bound, state=state)
+                if isinstance(f.get("provenance"), dict):
+                    prov = f["provenance"]
+                    f["capabilities"] = replica_capabilities_for(
+                        effective_mode=prov.get("effective_mode"),
+                        fidelity=prov.get("fidelity"),
+                        link_status=prov.get("link_status"),
+                    )
+                else:
+                    f["capabilities"] = model_field_capabilities(recorded=(str(m["model_id"]).lower(), f["field_path"]) in bound, state=state)
     picker["total_series"] = sum(len(g["signals"]) + sum(len(m["fields"]) for m in g["models"]) for g in picker["items"])
     picker["resources"] = resources_payload(await load_resources(session, tenant_id))
     return picker
@@ -327,9 +353,22 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
     signal_ids = sorted({UUID(s["signal_id"]) for s in unique.values() if s["kind"] == "signal"}, key=str)
     model_ids = sorted({UUID(s["model_id"]) for s in unique.values() if s["kind"] == "model_field"}, key=str)
     by_id = await _signals_by_id(session, tenant_id, signal_ids)
+    missing_sig_ids = [sid for sid in signal_ids if str(sid).lower() not in by_id]
+    if missing_sig_ids:
+        by_id.update(await resolve_replica_signals_by_id(session, tenant_id, missing_sig_ids))
+
     by_key = await _signals_by_key(session, tenant_id, sorted({UUID(r) for r, _k in key_targets.values()}, key=str),
                                    sorted({key for _r, key in key_targets.values()}))
+    missing_key_rids = sorted({UUID(r) for (r, key) in key_targets.values() if (r, key) not in by_key}, key=str)
+    if missing_key_rids:
+        by_key.update(await resolve_replica_signals_by_key(
+            session, tenant_id, missing_key_rids, sorted({key for _r, key in key_targets.values()})
+        ))
+
     models = await _models(session, tenant_id, model_ids)
+    missing_mod_ids = [mid for mid in model_ids if str(mid).lower() not in models]
+    if missing_mod_ids:
+        models.update(await resolve_replica_models(session, tenant_id, missing_mod_ids))
 
     specs = {mid: _spec(m.get("spec_json")) for mid, m in models.items()}
     referenced: set[str] = set()
@@ -345,12 +384,17 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
 
     def signal_result(raw: Any, row: dict[str, Any]) -> dict[str, Any]:
         sid = str(row["id"]).lower()
-        return {
+        res_obj = {
             "source": raw, "ok": True, "token": sid, "kind": "signal", "signal_id": sid, "key": row["key"],
             "label": row.get("display_name") or row["key"], "resource": resource_ref(index, row.get("resource_id")),
             "value_type": row.get("data_type"), "value_kind": signal_value_kind(row.get("data_type")),
-            "unit": row.get("unit"), "capabilities": signal_capabilities(recorded=sid in recorded, state=state),
+            "unit": row.get("unit"),
+            "capabilities": row["replica_capabilities"] if "replica_capabilities" in row else signal_capabilities(recorded=sid in recorded, state=state),
         }
+        if row.get("provenance"):
+            res_obj["provenance"] = row["provenance"]
+            res_obj["read_only"] = True
+        return res_obj
 
     results: dict[str, Any] = {}
     for k, src in unique.items():
@@ -380,7 +424,12 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
             elif str(m.get("status") or "") == "ARCHIVED":
                 results[k] = ("ARCHIVED", f"Data Model '{m['display_name']}' is archived.")
             else:
-                leaves = {leaf["path"]: leaf for leaf in SB.model_leaf_fields(m.get("spec_json"))}
+                raw_leaves = SB.model_leaf_fields(m.get("spec_json"))
+                if not raw_leaves and m.get("fields_json"):
+                    from factorix.application.replication.adapters import _extract_model_leaves
+
+                    raw_leaves = _extract_model_leaves({"safe_spec_json": m.get("spec_json"), "fields_json": m.get("fields_json")})
+                leaves = {leaf["path"]: leaf for leaf in raw_leaves}
                 leaf = leaves.get(src["field_path"])
                 results[k] = ("FIELD_NOT_FOUND", f"Field '{src['field_path']}' is not a field of Data Model "
                               f"'{m['display_name']}'.") if leaf is None else (m, leaf)
@@ -402,11 +451,15 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
             rid = str(m["resource_id"]).lower() if m.get("resource_id") else SB.model_resource_id(spec, index, signal_resources)
             mapped = SB.mapping_signals(spec).get(path)
             value_type, _how = SB.infer_value_type(leaf["value_type"], (meta.get(mapped) or {}).get("data_type") if mapped else None, False, None)
-            out.append({
+            item = {
                 "source": raw, "ok": True, "token": f"mod:{mid}:{path}", "kind": "model_field", "model_id": mid,
                 "field_path": path, "label": f"{m['display_name']} · {path}", "resource": resource_ref(index, rid),
                 "value_type": value_type or leaf["value_type"], "value_kind": model_value_kind(value_type),
                 "unit": None, "is_timestamp": bool(leaf.get("is_timestamp")),
-                "capabilities": model_field_capabilities(recorded=(mid, path) in bound, state=state),
-            })
+                "capabilities": m["replica_capabilities"] if "replica_capabilities" in m else model_field_capabilities(recorded=(mid, path) in bound, state=state),
+            }
+            if m.get("provenance"):
+                item["provenance"] = m["provenance"]
+                item["read_only"] = True
+            out.append(item)
     return out

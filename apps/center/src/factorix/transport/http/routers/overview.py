@@ -8,6 +8,8 @@ from fastapi import Depends
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.installation import get_profile
+from factorix.application.replication.adapters import center_fleet_overview
 from factorix.modules import collect, telemetry
 from factorix.modules.live_state import extract_runtime_health
 from factorix.domain.health import collector_status, data_collection_status, heartbeat_fresh
@@ -86,9 +88,23 @@ async def overview(principal: dict[str, Any] = Depends(admin), session: AsyncSes
         if item.get("last_error") and item["effective_health"] in {"DEGRADED", "HEALTHY"}
     ][:8]
 
+    local_resources = int(resources_count["count"]) if resources_count else 0
+    local_machines = int(machines["count"]) if machines else 0
+    fleet_summary: dict[str, Any] | None = None
+    prof = await get_profile(session) if isinstance(session, AsyncSession) else None
+    is_center = bool(prof and str(prof.get("role") or "").upper() == "CENTER")
+    if is_center or isinstance(session, AsyncSession):
+        summary = await center_fleet_overview(session, tenant_id)
+        if is_center or summary["total"] > 0:
+            fleet_summary = summary
+            edges = summary["edges"]
+            online_edges = summary["online"]
+            if summary["mirrored_resources"] > 0:
+                local_resources += summary["mirrored_resources"]
+
     return {
-        "resources": int(resources_count["count"]) if resources_count else 0,
-        "machines": int(machines["count"]) if machines else 0,
+        "resources": local_resources,
+        "machines": local_machines,
         "active_connections": sum(1 for item in connection_items if item.get("status") == "ACTIVE"),
         "connections_online": health_counts.get("HEALTHY", 0),
         "connections_idle": health_counts.get("IDLE", 0),
@@ -101,6 +117,7 @@ async def overview(principal: dict[str, Any] = Depends(admin), session: AsyncSes
         "healthy_edges": online_edges,
         "edges_online": online_edges,
         "edges_total": len(edges),
+        "fleet_summary": fleet_summary,
         "collector_status": overall_collector_status,
         "broker_health": "HEALTHY" if ov_broker_ok is True else ("DEGRADED" if ov_broker_ok is False else "UNKNOWN"),
         "storage_health": "HEALTHY" if ov_storage_ok is True else ("DEGRADED" if ov_storage_ok is False else "UNKNOWN"),

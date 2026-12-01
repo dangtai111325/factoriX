@@ -9,5 +9,5 @@
 | P2 | Secure LAN pairing & Edge fleet registry (`0017`, TLS pinning, SSRF policy, machine auth, heartbeat) | Done | `0017_fleet_trust_and_pairing` -> `0018_replica_catalog`; `test_pairing_and_fleet.py` + full suite `1422 passed` |
 | P3 | Metadata & Resource/Signal/Model catalog replication + mounts (`0018`, allowlist/redaction, immutable IDs) | Done | `0018_replica_catalog (head)`; `test_catalog_and_mounts.py` + `tsc --noEmit` & Vite build 0 errors (`1422 passed`) |
 | P4 | Durable journal/outbox, live+historical delivery & dual ACK (`0019`, policy precedence, quota/backfill, epoch fence) | Done | `0019_replication_engine (head)`; `test_sync_engine_and_ack.py` + full suite `1426 passed` |
-| P5 | Center source resolvers, historical/live read adapters & Fleet UI | Pending | — |
+| P5 | Center source resolvers, historical/live read adapters & Fleet UI | Done | `test_center_adapters.py` + full unit/contracts/acq/safety/simulators `1431 passed`; `tsc --noEmit` & Vite build 0 errors |
 | P6 | Isolated 1C+2E multi-node E2E, fault injection, 10-Edge sim & live upgrade | Pending | — |
