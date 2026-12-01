@@ -55,7 +55,11 @@ Topology: `2` full Edge containers (`Plant A Edge`, `Plant B Edge`) + `8` pinned
 
 ## 5. Browser Verification & Bugs Resolved During E2E
 
-- **Browser UI Check (earlier Setup Wizard + Edge A/B check on `:18080`, `:18081`, `:18082`):** Completed initial role setup (`HQ Center`, `Plant A Edge`, `Plant B Edge`), verified Edge role badges (`Edge` + `Collector: online`), and created site/machine resources (`Plant B` -> `Machine CNC-01`) via UI before `browser` subagent (`Model="flash"`) hit HTTP `429 RESOURCE_EXHAUSTED` quota limits.
+- **Multi-Node Browser Walkthrough (`:18080`, `:18081`, `:18082`):**
+  - Initial Setup Wizard (`:18080` as `CENTER` `HQ Center`, `:18081` as `EDGE` `Plant A Edge`, `:18082` as `EDGE` `Plant B Edge`) verified via browser (`Model="flash"` before 429 quota), confirming Edge Topbar badges (`Edge` + `Collector: online`) and resource creation (`Plant B` -> `Machine CNC-01`).
+  - Full Multi-Node Walkthrough (`Model="pro"`, **zero console errors and zero HTTP `>=400` API errors**):
+    - Center (`http://localhost:18080`): verified Topbar `Center` badge (no Collector badge), `/overview` `Edge fleet summary`, `/edge/instances` (`Plant A Edge`, `Plant B Edge` `ONLINE`/`HEALTHY`, plus `Sim Edge 03..10`), `/factory/structure` mounted read-only `Plant A` & `Plant B` trees (`Open Origin Edge`, no Edit/Add controls), `/collector/signals` (`Edge:` origin badges & read-only Inspector), `/collector/connections` (read-only mirrored `Edge A PLC Broker`), `/dashboards` cross-Edge `Cross-Edge Spindle Comparison` preview rendering both Plant A & Plant B widgets, and `/historian/historian` loading replicated Plant A `temp` (`467` points) while honestly surfacing `LATEST` notice for Plant B `temp`.
+    - Edge A (`http://localhost:18081`): verified `Edge` + `Collector: online`, `/edge/connection` (`Plant A Edge`, `HQ Center`, `Active`), `/edge/sync` (Policies, Progress `ACKED 476` / `Next Send Seq 477`, Backfill tabs), and `/edge/diagnostics` (`No synchronization or trust issues detected.`, `0` gaps, `0` quarantined).
 - **Production Bugs Caught and Fixed During Multi-Node E2E:**
   1. `signal_bulk.py`: fixed `NameError` (`bump_edge_release` -> `_notify_config_changed(session, tenant_id)`).
   2. `catalog_export.py`: aligned SQL queries with real Postgres schema (`relation_types`, `resources.parent_id`, `output_groups`, `storage_objects`).
@@ -71,3 +75,13 @@ Executed after final code edits (`Signal`, `Catalog`, `Fleet`, `Adapters`, `Deli
 python -m pytest apps/center/tests/unit apps/center/tests/contracts apps/acquisition/tests/unit tests/safety tests/simulators -q
 1431 passed, 2 warnings in 115.48s
 ```
+
+## 7. Live Appliance Upgrade Verification (`http://localhost:8080`)
+
+- **Pre-Upgrade Baseline (`factorix-appliance`):** Alembic `0015_explorer_ro_role`, `16` resources, `336` signal definitions, `9` dashboards (PostgreSQL backup saved prior to upgrade).
+- **Post-Upgrade (`docker compose up -d --build factorix`):**
+  - Alembic migrated cleanly to `0019_replication_engine`.
+  - `installation_profile` auto-initialized without Setup Wizard disruption (`cdb27d05-9761-433d-818f-331eb4d8fb52`, `role=EDGE`, `display_name='My Workspace'`).
+  - `/health/ready?verbose=1` returned HTTP `200`: `{"status":"ready","role":"EDGE","initialized":true}` with both `acquisition` (`HEALTHY`) and `ingestion` (`HEALTHY`) running, `broker_ok: true`, `dlq_depth: 0`, and `notify_bridge.connected: true`.
+  - Preserved exact row counts: `16` resources, `336` signal definitions, `9` dashboards (`100%` data preservation).
+  - Browser sanity check (`http://localhost:8080`, `Model="pro"`): `0` console errors, `0` uncaught page errors, and `0` HTTP `>=400` errors across `17` requests; `/login`, `/api/v1/auth/status`, and `/api/v1/installation` returned HTTP `200` (`initialized: true, setup_required: false`).
