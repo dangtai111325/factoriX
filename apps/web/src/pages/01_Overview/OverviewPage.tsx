@@ -161,6 +161,7 @@ export const OverviewPage: React.FC = () => {
   const { state: authState } = useAuth();
   const collector = useCollectorHealth();
   const { capabilities } = useInstallation();
+  const isCenterReadOnly = !capabilities.can_collect_ot;
   // R3-OV-01: nothing on this page is current while the appliance cannot be reached.
   const { lost: connectionLost, lastOkAt } = useConnectivity();
   // R4-OV-01: relative times ("12 s ago") are computed at render; tick so they keep counting even
@@ -275,6 +276,7 @@ export const OverviewPage: React.FC = () => {
   // Shown for a new installation only: never while the state is unknown or still loading, and not
   // again once every step was done (an outage or a paused connection must not "undo" onboarding).
   const showChecklist =
+    !isCenterReadOnly &&
     loadState === 'ready' &&
     !checklistDismissed &&
     !allStepsComplete &&
@@ -436,9 +438,11 @@ export const OverviewPage: React.FC = () => {
           >
             Refresh
           </Button>
-          <Button variant="primary" size="sm" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => navigate('/collector/add-data')}>
-            Add data
-          </Button>
+          {!isCenterReadOnly && (
+            <Button variant="primary" size="sm" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => navigate('/collector/add-data')}>
+              Add data
+            </Button>
+          )}
         </div>
       </div>
 

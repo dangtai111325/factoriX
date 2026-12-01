@@ -36,11 +36,15 @@ export const ResourceRefValue: React.FC<{ value: string | null | undefined }> = 
 
 /** Human recording line of a subtable: mode + state + last write (R2-12). Only what the API reports. */
 export function recordingText(
-  sub: TDSubtable & { recording?: { mode?: string; state?: string; failed?: number; last_error?: string | null } | null; write_active?: boolean },
+  sub: TDSubtable & {
+    binding_count?: number;
+    recording?: { mode?: string; state?: string; failed?: number; last_error?: string | null } | null;
+    write_active?: boolean;
+  },
 ): string {
   const mode = String(sub.recording?.mode || sub.recording_mode || '').replace(/_/g, ' ').toLowerCase();
   const status = String(sub.status || '').toUpperCase();
-  const binds = sub.bindings?.length || 0;
+  const binds = sub.binding_count ?? sub.bindings?.length ?? 0;
   // Newer Centers report the state themselves (H-R4.2); otherwise it is derived from status / bindings.
   const serverState: Record<string, string> = {
     RECORDING: 'recording',

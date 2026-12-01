@@ -16,13 +16,15 @@ interface TabsProps {
 
 export const Tabs: React.FC<TabsProps> = ({ tabs, activeTab, onChange, className = '' }) => {
   return (
-    <div className={`flex items-center gap-6 border-b border-[#E3EAF3] ${className}`}>
+    <div role="tablist" className={`flex items-center gap-6 border-b border-[#E3EAF3] ${className}`}>
       {tabs.map((tab) => {
         const isActive = activeTab === tab.id;
         return (
           <button
             key={tab.id}
             type="button"
+            role="tab"
+            aria-selected={isActive}
             onClick={() => onChange(tab.id)}
             className={`pb-3 text-[13px] font-semibold flex items-center gap-2 border-b-2 transition-all cursor-pointer ${
               isActive

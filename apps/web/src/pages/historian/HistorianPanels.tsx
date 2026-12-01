@@ -74,7 +74,7 @@ export const StatsTable: React.FC<{
   };
   return (
     <div className="overflow-x-auto border border-[#E3EAF3] rounded-lg">
-      <table className="fx-table min-w-[860px]">
+      <table className="fx-table min-w-[700px]">
         <thead>
           <tr>
             <th>Series</th>
@@ -480,7 +480,7 @@ export const ExportsPanel: React.FC<{
       </EmptyState>
     ) : (
       <div className="overflow-x-auto border border-[#E3EAF3] rounded-lg">
-        <table className="fx-table min-w-[820px]">
+        <table className="fx-table min-w-[700px]">
           <thead>
             <tr>
               <th>Export</th>

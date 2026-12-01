@@ -1414,7 +1414,7 @@ export const FactoryStructurePage: React.FC = () => {
         <div className="col-span-12 lg:col-span-5 min-w-0 space-y-3.5 lg:h-[calc(100vh-210px)] lg:min-h-[620px] lg:overflow-y-auto lg:pr-1">
           <section className="fx-card p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 basis-[200px]">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="text-[#7A8AA3]">
                     <ResourceTypeIcon type={selectedResource.type} size={18} />

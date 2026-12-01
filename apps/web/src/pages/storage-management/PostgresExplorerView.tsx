@@ -26,13 +26,22 @@ function isSensitiveColumn(colName: string): boolean {
 }
 
 /** "Count exactly" next to the estimate (R1-35): the server counts with a 10 s timeout. */
-const ExactCount: React.FC<{ schema: string; table: string; estimate: number | null | undefined }> = ({ schema, table, estimate }) => {
-  const [state, setState] = useState<{ busy: boolean; rows?: number; scoped?: boolean; error?: string }>({ busy: false });
+const ExactCount: React.FC<{
+  schema: string;
+  table: string;
+  estimate: number | null | undefined;
+  exact?: { rows: number; scoped?: boolean };
+  onCounted: (res: { rows: number; scoped?: boolean }) => void;
+}> = ({ schema, table, estimate, exact, onCounted }) => {
+  const [state, setState] = useState<{ busy: boolean; error?: string }>({ busy: false });
   useEffect(() => setState({ busy: false }), [schema, table]);
   const run = () => {
     setState({ busy: true });
     countPgRows(schema, table)
-      .then((r) => setState({ busy: false, rows: r.exact_rows, scoped: r.tenant_scoped }))
+      .then((r) => {
+        setState({ busy: false });
+        onCounted({ rows: r.exact_rows, scoped: r.tenant_scoped });
+      })
       .catch((e: unknown) => setState({ busy: false, error: errorText(e) }));
   };
   const estText = estimate == null || estimate < 0 ? 'unknown, never analyzed' : `~${estimate.toLocaleString()} (estimate)`;
@@ -40,10 +49,10 @@ const ExactCount: React.FC<{ schema: string; table: string; estimate: number | n
     <div className="flex flex-wrap items-center gap-2 text-[12px] text-[#657794]" data-testid="pg-exact-count">
       <span>
         Rows:{' '}
-        {state.rows != null ? (
+        {exact != null ? (
           <span className="font-mono font-semibold text-[#111B37]">
-            {state.rows.toLocaleString()}
-            {state.scoped ? ' (your tenant)' : ''}
+            {exact.rows.toLocaleString()}
+            {exact.scoped ? ' (your tenant)' : ''}
           </span>
         ) : (
           <span className="font-mono">{estText}</span>
@@ -97,6 +106,7 @@ export const PostgresExplorerView: React.FC = () => {
   const [previewError, setPreviewError] = useState<unknown | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
   const [previewPage, setPreviewPage] = useState(1);
+  const [exactCounts, setExactCounts] = useState<Record<string, { rows: number; scoped?: boolean }>>({});
 
   const [searchTable, setSearchTable] = useState('');
 
@@ -365,6 +375,10 @@ export const PostgresExplorerView: React.FC = () => {
                 schema={selectedSchema}
                 table={selectedTable}
                 estimate={tables.find((t) => t.table_name === selectedTable)?.row_count_estimate}
+                exact={exactCounts[`${selectedSchema}.${selectedTable}`]}
+                onCounted={(res) =>
+                  setExactCounts((prev) => ({ ...prev, [`${selectedSchema}.${selectedTable}`]: res }))
+                }
               />
             )}
             <Tabs tabs={tabs} activeTab={activeTab} onChange={(id) => setActiveTab(id as 'erd' | 'columns' | 'preview')} />
@@ -506,7 +520,11 @@ export const PostgresExplorerView: React.FC = () => {
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#657794]">
                   <span>Sanitized sample, 20 rows per page, sensitive columns masked.</span>
-                  <span>Estimated rows: {est(previewRows?.total_estimate)}</span>
+                  <span>
+                    {selectedTable && exactCounts[`${selectedSchema}.${selectedTable}`]
+                      ? `Exact rows: ${exactCounts[`${selectedSchema}.${selectedTable}`].rows.toLocaleString()}`
+                      : `Estimated rows: ${est(previewRows?.total_estimate)}`}
+                  </span>
                 </div>
                 {previewLoading ? (
                   <LoadingBlock label={`Loading rows of ${selectedTable}…`} />

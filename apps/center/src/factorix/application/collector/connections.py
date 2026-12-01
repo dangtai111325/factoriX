@@ -258,7 +258,7 @@ async def get_connection(session: AsyncSession, tenant_id: UUID, connection_id: 
         {"id": connection_id},
     )
     counts = await _active_binding_counts(session, [connection_id])
-    row.setdefault("edge_name", "Local Acquisition" if row.get("edge_id") is None else None)
+    row["edge_name"] = row.get("edge_name") or "Local Acquisition"
     return _decorate_connection(row, active_bindings=counts.get(str(connection_id), 0), edge=None, now=utcnow())
 
 
@@ -328,17 +328,11 @@ async def list_connections(session: AsyncSession, tenant_id: UUID, *, protocol: 
             pass
     now = utcnow()
     for row in rows:
-        edge_enrollment_status = row.pop("edge_enrollment_status", None)
-        edge_raw_health = row.pop("edge_raw_health", None)
-        edge_last_heartbeat = row.pop("edge_last_heartbeat", None)
+        row.pop("edge_enrollment_status", None)
+        row.pop("edge_raw_health", None)
+        row.pop("edge_last_heartbeat", None)
         edge = None
-        if row.get("edge_id"):
-            edge = {
-                "enrollment_status": edge_enrollment_status,
-                "health": edge_raw_health,
-                "last_heartbeat": edge_last_heartbeat,
-            }
-        elif not row.get("edge_name"):
+        if not row.get("edge_name"):
             row["edge_name"] = "Local Acquisition"
         row["signal_count"] = int(row.get("signal_count") or 0)
         row["messages_per_min"] = max(int(row.get("messages_per_min") or 0), conn_rates.get(str(row["id"]), 0))

@@ -213,7 +213,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
             </button>
           </div>
           <p className="text-[11px] text-[#657794] mb-2" aria-live="polite">
-            {running ? `Sampled ${timeAgo(live.sampledAt ?? info?.last_sampled_at, now)}` : 'Paused: no new body is produced. The last body is shown.'}
+            {running ? `Sampled ${timeAgo(live.sampledAt ?? info?.last_sampled_at ?? snapshots[0]?.sampledAt, now)}` : 'Paused: no new body is produced. The last body is shown.'}
             {live.error && <span className="text-red-700"> · {live.error}</span>}
           </p>
           <div className="flex-1 overflow-auto rounded-lg border border-slate-200 bg-[#FBFCFE] p-3 max-h-[60vh]">

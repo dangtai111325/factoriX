@@ -370,7 +370,11 @@ export const StorageManagementPage: React.FC = () => {
       <ActionToast toast={toast} onDismiss={dismissToast} />
       <PageHeader
         title="Storage Management"
-        subtitle="TDengine databases, supertables and subtables, and the Data Model fields recorded into them."
+        subtitle={
+          engine === 'postgresql'
+            ? 'Read-only PostgreSQL schemas, tables, relationships and sanitized data preview.'
+            : 'TDengine databases, supertables and subtables, and the Data Model fields recorded into them.'
+        }
         actions={
           <>
             <StorageEngineSwitcher activeEngine={engine} onChange={setEngine} />

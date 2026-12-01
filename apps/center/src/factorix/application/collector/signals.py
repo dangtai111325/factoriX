@@ -410,7 +410,7 @@ async def list_signals(session: AsyncSession, tenant_id: UUID, *, resource_id: s
                 "connection_id": conn_id,
                 "connection_name": str(row.get("connection_name") or ""),
                 "edge_id": str(row["edge_id"]) if row.get("edge_id") else None,
-                "edge_name": str(row.get("edge_name") or ""),
+                "edge_name": str(row.get("edge_name") or "Local Acquisition"),
                 "protocol": str(row.get("connection_protocol") or ""),
                 "address_kind": str(row.get("address_kind") or ""),
                 "job_id": str(row["job_id"]) if row.get("job_id") else None,

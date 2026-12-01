@@ -33,9 +33,9 @@ export const DonutChart: React.FC<DonutChartProps> = ({
         <h4 className="text-[13px] font-bold text-[#111B37]">{title}</h4>
       </div>
 
-      <div className="flex items-center justify-around gap-4 py-2">
+      <div className="flex flex-wrap items-center justify-around gap-4 py-2 min-w-0">
         {/* SVG Donut */}
-        <div className="relative flex items-center justify-center" style={{ width: size, height: size }}>
+        <div className="relative flex items-center justify-center shrink-0" style={{ width: size, height: size }}>
           <svg width={size} height={size} className="transform -rotate-90">
             <circle
               cx={size / 2}

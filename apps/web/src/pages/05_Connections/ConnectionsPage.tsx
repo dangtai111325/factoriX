@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
@@ -143,6 +144,7 @@ export const ConnectionsPage: React.FC = () => {
   const [editingConn, setEditingConn] = useState<ConnectionItem | null>(null);
   const [archivingConn, setArchivingConn] = useState<ConnectionItem | null>(null);
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   // R3-CN-02: pausing is confirmed in a dialog that states the impact.
   const [pausingConn, setPausingConn] = useState<ConnectionItem | null>(null);
@@ -596,41 +598,60 @@ export const ConnectionsPage: React.FC = () => {
                           aria-expanded={activeMenuId === conn.id}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setActiveMenuId(activeMenuId === conn.id ? null : conn.id);
+                            if (activeMenuId === conn.id) {
+                              setActiveMenuId(null);
+                              setMenuPos(null);
+                            } else {
+                              const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                              const menuW = 208;
+                              const menuH = 220;
+                              const left = Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8));
+                              const top = rect.bottom + 4 + menuH > window.innerHeight ? Math.max(8, rect.top - menuH - 4) : rect.bottom + 4;
+                              setMenuPos({ top, left });
+                              setActiveMenuId(conn.id);
+                            }
                           }}
                           className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0B2545] hover:bg-[#E2E8F0] transition-colors"
                         >
                           <MoreVertical className="w-4 h-4" />
                         </button>
-                        {activeMenuId === conn.id && (
-                          <div role="menu" className="absolute right-0 top-full mt-1 w-52 bg-white border border-[#CBD5E1] rounded-xl shadow-xl z-30 p-1 space-y-0.5 text-left text-xs font-semibold">
-                            <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); void handleTest(conn.id); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#0B2545] flex items-center gap-2">
-                              <Activity className="w-3.5 h-3.5 text-[#134074]" />
-                              <span>Test connection</span>
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); navigate(`/collector/add-data?connectionId=${encodeURIComponent(conn.id)}`); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#0B2545] flex items-center gap-2">
-                              <PlusCircle className="w-3.5 h-3.5 text-[#10B981]" />
-                              <span>Add data from this</span>
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); openEdit(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#0B2545] flex items-center gap-2">
-                              <Edit2 className="w-3.5 h-3.5 text-[#64748B]" />
-                              <span>Edit</span>
-                            </button>
-                            <button type="button" role="menuitem" disabled={lifecycle.pending} onClick={() => { setActiveMenuId(null); handlePauseResume(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#0B2545] flex items-center gap-2 disabled:opacity-50">
-                              {conn.lifecycleStatus === 'PAUSED' ? <Play className="w-3.5 h-3.5 text-[#10B981]" /> : <Pause className="w-3.5 h-3.5 text-[#64748B]" />}
-                              <span>
-                                {lifecyclePending[conn.id]
-                                  ? lifecyclePending[conn.id] === 'pause' ? 'Pausing…' : 'Resuming…'
-                                  : conn.lifecycleStatus === 'PAUSED' ? 'Resume' : 'Pause…'}
-                              </span>
-                            </button>
-                            <div className="h-px bg-[#F1F5F9] my-1" />
-                            <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); setArchivingConn(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-red-50 text-red-600 flex items-center gap-2">
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Archive</span>
-                            </button>
-                          </div>
-                        )}
+                        {activeMenuId === conn.id &&
+                          menuPos &&
+                          createPortal(
+                            <div
+                              role="menu"
+                              onClick={(e) => e.stopPropagation()}
+                              style={{ position: 'fixed', top: menuPos.top, left: menuPos.left }}
+                              className="w-52 bg-white border border-[#CBD5E1] rounded-xl shadow-xl z-50 p-1 space-y-0.5 text-left text-xs font-semibold"
+                            >
+                              <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); void handleTest(conn.id); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2">
+                                <Activity className="w-3.5 h-3.5 text-[#134074]" />
+                                <span>Test connection</span>
+                              </button>
+                              <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); navigate(`/collector/add-data?connectionId=${encodeURIComponent(conn.id)}`); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2">
+                                <PlusCircle className="w-3.5 h-3.5 text-[#10B981]" />
+                                <span>Add data from this</span>
+                              </button>
+                              <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); openEdit(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2">
+                                <Edit2 className="w-3.5 h-3.5 text-[#64748B]" />
+                                <span>Edit</span>
+                              </button>
+                              <button type="button" role="menuitem" disabled={lifecycle.pending} onClick={() => { setActiveMenuId(null); handlePauseResume(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2 disabled:opacity-50">
+                                {conn.lifecycleStatus === 'PAUSED' ? <Play className="w-3.5 h-3.5 text-[#10B981]" /> : <Pause className="w-3.5 h-3.5 text-[#64748B]" />}
+                                <span>
+                                  {lifecyclePending[conn.id]
+                                    ? lifecyclePending[conn.id] === 'pause' ? 'Pausing…' : 'Resuming…'
+                                    : conn.lifecycleStatus === 'PAUSED' ? 'Resume' : 'Pause…'}
+                                </span>
+                              </button>
+                              <div className="h-px bg-[#F1F5F9] my-1" />
+                              <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); setArchivingConn(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-red-50 text-red-600 flex items-center gap-2">
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Archive</span>
+                              </button>
+                            </div>,
+                            document.body,
+                          )}
                       </div>
                       )}
                     </td>

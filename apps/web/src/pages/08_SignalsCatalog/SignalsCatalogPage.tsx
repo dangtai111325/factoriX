@@ -684,7 +684,7 @@ export const SignalsCatalogPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 items-start">
         {/* Left Column: Hierarchy Tree Filter */}
         <Card className="p-3 border border-[#CBD5E1] bg-white lg:col-span-1 space-y-2.5 lg:sticky lg:top-3 min-w-0">
-          <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pb-2 border-b border-slate-100">
             <div className="flex items-center gap-1 text-xs font-bold text-[#0B2545]">
               <Layers className="w-3.5 h-3.5 text-[#134074]" />
               <span>Hierarchy</span>
