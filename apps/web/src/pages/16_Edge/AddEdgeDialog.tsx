@@ -25,7 +25,8 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [label, setLabel] = useState('');
   const [host, setHost] = useState('');
-  const [port, setPort] = useState('8443');
+  const [port, setPort] = useState('8080');
+  const [showAdvanced, setShowAdvanced] = useState(false);
   const [centerUrl, setCenterUrl] = useState(profile?.advertised_endpoint || '');
 
   const [probing, setProbing] = useState(false);
@@ -47,10 +48,13 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
     setError(null);
     setProbeResult(null);
     setFingerprintConfirmed(false);
-    const numPort = Number(port) || 8443;
+    const raw = host.trim();
+    const colonIdx = raw.lastIndexOf(':');
+    const parsedHost = colonIdx > 0 && !raw.includes(']') ? raw.slice(0, colonIdx) : raw;
+    const parsedPort = colonIdx > 0 && !raw.includes(']') ? Number(raw.slice(colonIdx + 1)) || Number(port) || 8080 : Number(port) || 8080;
     setProbing(true);
     try {
-      const res = await probeEdge(host.trim(), numPort);
+      const res = await probeEdge(parsedHost, parsedPort);
       setProbeResult(res);
       if (!label.trim() && res.peer.display_name) {
         setLabel(res.peer.display_name);
@@ -67,11 +71,21 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
     if (!probeResult || !fingerprintConfirmed) return;
     setError(null);
     setPairing(true);
+    const raw = host.trim();
+    const colonIdx = raw.lastIndexOf(':');
+    const parsedHost = colonIdx > 0 && !raw.includes(']') ? raw.slice(0, colonIdx) : raw;
+    let tlsPort = Number(port) === 8080 ? 8443 : Number(port) || 8443;
+    try {
+      const epUrl = new URL(probeResult.endpoint);
+      if (epUrl.port) tlsPort = Number(epUrl.port);
+    } catch {
+      // keep fallback tlsPort
+    }
     try {
       const res = await pairEdge({
         label: label.trim() || probeResult.peer.display_name,
-        host: host.trim(),
-        port: Number(port) || 8443,
+        host: parsedHost,
+        port: tlsPort,
         expected_fingerprint: probeResult.tls_fingerprint,
         pairing_code: pairingCode.trim(),
         center_url: centerUrl.trim() || null,
@@ -130,53 +144,64 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Display name</label>
-                <input
-                  value={label}
-                  onChange={(e) => setLabel(e.target.value)}
-                  placeholder="e.g. Line 1 Edge"
-                  className="fx-input w-full"
-                  maxLength={100}
-                />
-              </div>
-              <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center reachable HTTPS URL</label>
-                <input
-                  value={centerUrl}
-                  onChange={(e) => setCenterUrl(e.target.value)}
-                  placeholder="https://center.lan:8443"
-                  className="fx-input w-full"
-                />
-              </div>
-            </div>
-
-            <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-2">
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Edge Host / IP</label>
+                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Edge address (IP:port or host)</label>
                 <input
                   value={host}
                   onChange={(e) => {
                     setHost(e.target.value);
                     setProbeResult(null);
                   }}
-                  placeholder="192.168.1.50 or edge-1"
+                  placeholder="192.168.1.101:8080"
                   className="fx-input w-full"
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Port (TLS)</label>
+                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Edge name</label>
                 <input
-                  type="number"
-                  value={port}
-                  onChange={(e) => {
-                    setPort(e.target.value);
-                    setProbeResult(null);
-                  }}
-                  min={1}
-                  max={65535}
+                  value={label}
+                  onChange={(e) => setLabel(e.target.value)}
+                  placeholder="e.g. Factory A"
                   className="fx-input w-full"
+                  maxLength={100}
                 />
               </div>
+            </div>
+
+            <div>
+              <button
+                type="button"
+                onClick={() => setShowAdvanced((v) => !v)}
+                className="text-[12px] font-semibold text-[#0B2545] hover:underline"
+              >
+                {showAdvanced ? 'Hide Advanced Settings' : 'Advanced Settings (TLS Port & Center URL)'}
+              </button>
+              {showAdvanced && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2 p-3 rounded-xl border border-[#E3EAF3] bg-[#F8FAFC]">
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#334568] mb-1">Discovery / TLS Port</label>
+                    <input
+                      type="number"
+                      value={port}
+                      onChange={(e) => {
+                        setPort(e.target.value);
+                        setProbeResult(null);
+                      }}
+                      min={1}
+                      max={65535}
+                      className="fx-input w-full"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] font-semibold text-[#334568] mb-1">Center reachable HTTPS URL</label>
+                    <input
+                      value={centerUrl}
+                      onChange={(e) => setCenterUrl(e.target.value)}
+                      placeholder="https://center.lan:8443"
+                      className="fx-input w-full"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <div className="flex items-center gap-3 pt-1">

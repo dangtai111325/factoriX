@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import logging
 import os
 from datetime import datetime
 from typing import Any
@@ -13,8 +15,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.installation import get_profile
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
-from factorix.application.replication.policy import resolve_effective_mode
+from factorix.application.replication.policy import (
+    filter_model_body,
+    is_record_authorized,
+    load_resource_ancestors,
+    resolve_effective_mode,
+)
 from factorix.modules.common import as_uuid, execute, fetch_all, fetch_one, utcnow
+
+logger = logging.getLogger(__name__)
 
 LIVE_STREAMS = frozenset({"latest_signal", "latest_model"})
 HISTORY_STREAMS = frozenset({"signal_operational", "signal_recorded", "model_snapshot", "model_recorded"})
@@ -117,7 +126,7 @@ async def capture_records(
     trust = await fetch_one(
         session,
         """
-        SELECT id, peer_installation_id, export_scope_json
+        SELECT id, peer_installation_id, export_scope_json, COALESCE(pending_outbox_bytes, 0) AS pending_outbox_bytes
         FROM peer_trust
         WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING')
         LIMIT 1
@@ -136,50 +145,76 @@ async def capture_records(
     )
     pol_rev = int((policy or {}).get("revision") or 1)
 
-    # Check outbox capacity quota before appending new history/live items
-    usage_row = await fetch_one(
-        session,
-        """
-        SELECT COALESCE(SUM(OCTET_LENGTH(payload_json::text)), 0) AS used_bytes
-        FROM replication_outbox
-        WHERE tenant_id = :tid AND peer_trust_id = :ptid
-          AND state IN ('PREPARED', 'READY', 'IN_FLIGHT', 'RECEIPTED')
-        """,
-        {"tid": tenant_id, "ptid": peer_trust_id},
-    )
-    used_bytes = int((usage_row or {}).get("used_bytes") or 0)
-    quota_bytes = sync_quota_bytes()
-    if used_bytes >= quota_bytes:
-        now_gap = utcnow()
-        await execute(
+    # O(1) quota check via maintained counter (EDGE-020); fallback to SUM only if counter absent in legacy mocks
+    if "pending_outbox_bytes" in trust and trust.get("pending_outbox_bytes") is not None:
+        used_bytes = int(trust["pending_outbox_bytes"])
+    else:
+        usage_row = await fetch_one(
             session,
             """
-            INSERT INTO replication_gap_ranges (
-                id, tenant_id, origin_installation_id, mapped_source_id, stream_kind,
-                source_epoch, from_ts, to_ts, reason, estimated_count, resolution, created_at, updated_at
-            )
-            VALUES (
-                :id, :tid, :oid, NULL, :skind, 1, :now, :now, :reason, :cnt, 'UNRESOLVED', :now, :now
-            )
+            SELECT COALESCE(SUM(OCTET_LENGTH(payload_json::text)), 0) AS used_bytes
+            FROM replication_outbox
+            WHERE tenant_id = :tid AND peer_trust_id = :ptid
+              AND state IN ('PREPARED', 'READY', 'IN_FLIGHT', 'RECEIPTED')
             """,
-            {
-                "id": uuid4(),
-                "tid": tenant_id,
-                "oid": inst_id,
-                "skind": str(records[0].get("stream_kind") or "signal_operational"),
-                "reason": "SYNC_CAPACITY_EXCEEDED",
-                "cnt": len(records),
-                "now": now_gap,
-            },
+            {"tid": tenant_id, "ptid": peer_trust_id},
         )
+        used_bytes = int((usage_row or {}).get("used_bytes") or 0)
+    quota_bytes = sync_quota_bytes()
+    if used_bytes >= quota_bytes:
+        grouped: dict[tuple[str, str | None, int], dict[str, Any]] = {}
+        for rec in records:
+            sk = str(rec.get("stream_kind") or "signal_operational")
+            sid = str(rec.get("source_id")) if rec.get("source_id") else None
+            ep = int(rec.get("source_epoch") or 1)
+            et = rec.get("event_time") or utcnow()
+            key = (sk, sid, ep)
+            bucket = grouped.get(key)
+            if bucket is None:
+                grouped[key] = {"from_ts": et, "to_ts": et, "count": 1}
+            else:
+                if et < bucket["from_ts"]:
+                    bucket["from_ts"] = et
+                if et > bucket["to_ts"]:
+                    bucket["to_ts"] = et
+                bucket["count"] += 1
+        now_gap = utcnow()
+        for (sk, sid, ep), b in grouped.items():
+            await execute(
+                session,
+                """
+                INSERT INTO replication_gap_ranges (
+                    id, tenant_id, origin_installation_id, mapped_source_id, stream_kind,
+                    source_epoch, from_ts, to_ts, reason, estimated_count, resolution, created_at, updated_at
+                )
+                VALUES (
+                    :id, :tid, :oid, :msid, :skind, :ep, :fts, :tts, :reason, :cnt, 'UNRESOLVED', :now, :now
+                )
+                """,
+                {
+                    "id": uuid4(),
+                    "tid": tenant_id,
+                    "oid": inst_id,
+                    "msid": UUID(sid) if sid else None,
+                    "skind": sk,
+                    "ep": ep,
+                    "fts": b["from_ts"],
+                    "tts": b["to_ts"],
+                    "reason": "SYNC_CAPACITY_EXCEEDED",
+                    "cnt": b["count"],
+                    "now": now_gap,
+                },
+            )
         return {"captured": 0, "skipped_policy": 0, "quota_gaps": len(records)}
 
     if _is_postgres(session):
         await session.execute(text("SET LOCAL synchronous_commit = on"))
         await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": 74200401})
 
+    ancestors_map = await load_resource_ancestors(session, tenant_id)
     captured = 0
     skipped = 0
+    added_bytes = 0
     now = utcnow()
     state_val = "READY" if confirm_ready else "PREPARED"
 
@@ -191,10 +226,11 @@ async def capture_records(
         source_kind = str(rec["source_kind"])
         source_id = UUID(str(rec["source_id"]))
         res_id = str(rec.get("resource_id") or "")
-        ancestors = [str(a) for a in (rec.get("ancestor_resource_ids") or [])]
+        ancestors = [str(a) for a in (rec.get("ancestor_resource_ids") or [])] or ancestors_map.get(res_id, [])
         field_path = rec.get("field_path")
 
-        eff_mode, hmodes = resolve_effective_mode(
+        if not is_record_authorized(
+            stream_kind=stream_kind,
             export_scope=export_scope,
             policy=policy,
             resource_id=res_id or None,
@@ -202,10 +238,24 @@ async def capture_records(
             source_kind=source_kind,
             source_id=str(source_id),
             field_path=str(field_path) if field_path else None,
-        )
-        if not _eligible_for_policy(stream_kind, eff_mode, hmodes):
+        ):
             skipped += 1
             continue
+
+        rec_val = rec.get("value")
+        if source_kind == "model" and field_path is None and rec_val is not None:
+            sanitized_val, _excluded = filter_model_body(
+                rec_val,
+                model_id=str(source_id),
+                resource_id=res_id or None,
+                ancestors=ancestors,
+                export_scope=export_scope,
+                policy=policy,
+            )
+            if isinstance(sanitized_val, dict) and not sanitized_val and _excluded:
+                skipped += 1
+                continue
+            rec_val = json.dumps(sanitized_val, ensure_ascii=False, separators=(",", ":")) if isinstance(rec_val, str) and isinstance(sanitized_val, dict) else sanitized_val
 
         stream_gen = default_stream_generation(peer_trust_id, stream_kind)
         event_key = str(rec["event_key"])
@@ -251,7 +301,7 @@ async def capture_records(
             source_id=source_id,
             event_key=event_key,
             value_type=str(rec.get("value_type") or "float64"),
-            value=rec.get("value"),
+            value=rec_val,
             unit=rec.get("unit"),
             quality=str(rec.get("quality") or "GOOD"),
             event_time=rec.get("event_time") or now,
@@ -265,6 +315,8 @@ async def capture_records(
             recorded_target_key=rec.get("recorded_target_key"),
             fidelity=str(rec.get("fidelity") or "operational_full"),
         )
+        payload_str = canonical_json(envelope)
+        payload_bytes = len(payload_str.encode("utf-8"))
         chash = canonical_hash(envelope)
         await execute(
             session,
@@ -272,12 +324,12 @@ async def capture_records(
             INSERT INTO replication_outbox (
                 id, tenant_id, peer_trust_id, stream_kind, stream_generation, seq,
                 source_kind, source_id, source_epoch, event_key, metadata_revision, policy_revision,
-                payload_json, content_hash, state, created_at, updated_at
+                payload_json, payload_bytes, resource_id, field_path, content_hash, state, created_at, updated_at
             )
             VALUES (
                 :id, :tid, :ptid, :skind, :sgen, :seq,
                 :srckind, :srcid, :epoch, :ek, :mrev, :prev,
-                CAST(:payload AS jsonb), :chash, :st, :now, :now
+                CAST(:payload AS jsonb), :pbytes, :rid, :fpath, :chash, :st, :now, :now
             )
             ON CONFLICT (tenant_id, peer_trust_id, stream_kind, event_key) DO NOTHING
             """,
@@ -294,15 +346,51 @@ async def capture_records(
                 "ek": event_key,
                 "mrev": int(rec.get("metadata_revision") or 1),
                 "prev": pol_rev,
-                "payload": canonical_json(envelope),
+                "payload": payload_str,
+                "pbytes": payload_bytes,
+                "rid": UUID(res_id) if res_id else None,
+                "fpath": str(field_path) if field_path else None,
                 "chash": chash,
                 "st": state_val,
                 "now": now,
             },
         )
         captured += 1
+        added_bytes += payload_bytes
+
+    if added_bytes > 0:
+        await execute(
+            session,
+            "UPDATE peer_trust SET pending_outbox_bytes = COALESCE(pending_outbox_bytes, 0) + :b WHERE id = :ptid",
+            {"b": added_bytes, "ptid": peer_trust_id},
+        )
 
     return {"captured": captured, "skipped_policy": skipped, "quota_gaps": 0}
+
+
+async def reconcile_outbox_byte_counters(session: AsyncSession) -> int:
+    """Periodic O(1) counter reconciliation against active pending outbox rows (EDGE-020)."""
+    rows = await fetch_all(
+        session,
+        """
+        SELECT pt.id,
+               COALESCE((
+                   SELECT SUM(CASE WHEN o.payload_bytes > 0 THEN o.payload_bytes ELSE OCTET_LENGTH(o.payload_json::text) END)
+                   FROM replication_outbox o
+                   WHERE o.peer_trust_id = pt.id AND o.state IN ('PREPARED', 'READY', 'IN_FLIGHT', 'RECEIPTED')
+               ), 0) AS actual_bytes
+        FROM peer_trust pt
+        WHERE pt.direction = 'EDGE_TO_CENTER' AND pt.state IN ('ACTIVE', 'ROTATING')
+        """,
+        {},
+    )
+    for r in rows:
+        await execute(
+            session,
+            "UPDATE peer_trust SET pending_outbox_bytes = :b WHERE id = :id",
+            {"b": int(r["actual_bytes"] or 0), "id": r["id"]},
+        )
+    return len(rows)
 
 
 async def confirm_prepared_records(session: AsyncSession, *, tenant_id: UUID, event_keys: list[str]) -> int:
@@ -370,94 +458,219 @@ async def capture_ingestion_batch_safely(
     tenant_id: UUID,
     latest_rows: list[dict[str, Any]],
     td_records: list[dict[str, Any]],
-) -> None:
-    """Capture accepted raw/calc ingestion outputs into durable outbox without ever failing local ingestion."""
-    if not (latest_rows or td_records):
-        return
-    try:
-        from factorix.platform.db import session_factory
+    *,
+    calc_records: list[dict[str, Any]] | None = None,
+    managed_writes: list[Any] | None = None,
+    signal_resource_map: dict[str, str] | None = None,
+) -> dict[str, int]:
+    """Capture committed ingestion outputs (latest, raw/calc operational, managed recorded) into durable outbox.
 
-        factory = session_factory()
-        async with factory() as session:
-            # Fast exit on unpaired Edge or Center
-            trust = await fetch_one(
-                session,
-                "SELECT id FROM peer_trust WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
-                {"tid": tenant_id},
+    Never silently drops data on a paired EDGE: retries transient DB errors and records an explicit
+    `CAPTURE_FAILED` gap range if durable capture cannot complete.
+    """
+    calc_list = list(calc_records or [])
+    managed_list = list(managed_writes or [])
+    if not (latest_rows or td_records or calc_list or managed_list):
+        return {"captured": 0, "skipped_policy": 0, "quota_gaps": 0}
+
+    from factorix.platform.db import session_factory
+
+    factory = session_factory()
+    async with factory() as session:
+        trust = await fetch_one(
+            session,
+            "SELECT id FROM peer_trust WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
+            {"tid": tenant_id},
+        )
+        if trust is None:
+            return {"captured": 0, "skipped_policy": 0, "quota_gaps": 0}
+
+        records: list[dict[str, Any]] = []
+        sig_res = dict(signal_resource_map or {})
+        for r in latest_rows:
+            et = r.get("event_time") or utcnow()
+            sid_s = str(r["signal_id"])
+            if r.get("resource_id") and sid_s not in sig_res:
+                sig_res[sid_s] = str(r["resource_id"])
+            records.append(
+                {
+                    "stream_kind": "latest_signal",
+                    "source_kind": "signal",
+                    "source_id": r["signal_id"],
+                    "resource_id": r.get("resource_id"),
+                    "event_key": str(r.get("event_uid") or uuid4()),
+                    "value_type": str(r.get("value_type") or "float64"),
+                    "value": r.get("value"),
+                    "unit": r.get("unit"),
+                    "quality": str(r.get("quality") or "GOOD"),
+                    "event_time": et,
+                    "source_time": r.get("source_time"),
+                    "edge_received_time": r.get("last_acquired_at"),
+                    "source_epoch": int(r.get("data_epoch") or 1),
+                }
             )
-            if trust is None:
-                return
-            records: list[dict[str, Any]] = []
-            for r in latest_rows:
-                et = r.get("event_time") or utcnow()
-                records.append(
-                    {
-                        "stream_kind": "latest_signal",
-                        "source_kind": "signal",
-                        "source_id": r["signal_id"],
-                        "resource_id": r.get("resource_id"),
-                        "event_key": str(r.get("event_uid") or uuid4()),
-                        "value_type": str(r.get("value_type") or "float64"),
-                        "value": r.get("value"),
-                        "unit": r.get("unit"),
-                        "quality": str(r.get("quality") or "GOOD"),
-                        "event_time": et,
-                        "source_time": r.get("source_time"),
-                        "edge_received_time": r.get("last_acquired_at"),
-                        "source_epoch": int(r.get("data_epoch") or 1),
-                    }
-                )
-            for td in td_records:
-                et = td.get("event_time") or utcnow()
-                records.append(
-                    {
-                        "stream_kind": "signal_operational",
-                        "source_kind": "signal",
-                        "source_id": td["signal_id"],
-                        "resource_id": td.get("resource_id"),
-                        "event_key": str(td.get("event_uid") or uuid4()),
-                        "value_type": str(td.get("value_type") or "float64"),
-                        "value": td.get("value"),
-                        "unit": td.get("unit"),
-                        "quality": str(td.get("raw_quality") or "GOOD"),
-                        "event_time": et,
-                        "source_time": td.get("source_time"),
-                        "edge_received_time": td.get("acquired_at"),
-                        "source_epoch": int(td.get("data_epoch") or 1),
-                    }
-                )
-            await capture_records(session, tenant_id=tenant_id, records=records, confirm_ready=True)
+        for td in [*td_records, *calc_list]:
+            et = td.get("event_time") or utcnow()
+            sid_s = str(td["signal_id"])
+            records.append(
+                {
+                    "stream_kind": "signal_operational",
+                    "source_kind": "signal",
+                    "source_id": td["signal_id"],
+                    "resource_id": td.get("resource_id") or sig_res.get(sid_s),
+                    "event_key": str(td.get("event_uid") or uuid4()),
+                    "value_type": str(td.get("value_type") or "float64"),
+                    "value": td.get("value"),
+                    "unit": td.get("unit"),
+                    "quality": str(td.get("raw_quality") or "GOOD"),
+                    "event_time": et,
+                    "source_time": td.get("source_time"),
+                    "edge_received_time": td.get("acquired_at"),
+                    "source_epoch": int(td.get("data_epoch") or 1),
+                }
+            )
+        for mw in managed_list:
+            sig_id = getattr(mw, "signal_id", None) or (mw.get("signal_id") if isinstance(mw, dict) else None)
+            if sig_id is None:
+                continue
+            sid_s = str(sig_id)
+            et = getattr(mw, "ts", None) or (mw.get("ts") if isinstance(mw, dict) else None) or utcnow()
+            ek = getattr(mw, "event_key", None) or (mw.get("event_key") if isinstance(mw, dict) else None) or str(uuid4())
+            val = getattr(mw, "value", None) if not isinstance(mw, dict) else mw.get("value")
+            vt = getattr(mw, "value_type", None) or (mw.get("value_type") if isinstance(mw, dict) else None) or "float64"
+            qual = getattr(mw, "quality", None) or (mw.get("quality") if isinstance(mw, dict) else None) or "GOOD"
+            ep = getattr(mw, "data_epoch", None) or (mw.get("data_epoch") if isinstance(mw, dict) else None) or 1
+            sub = getattr(mw, "subtable", None) or (mw.get("subtable") if isinstance(mw, dict) else None)
+            records.append(
+                {
+                    "stream_kind": "signal_recorded",
+                    "source_kind": "signal",
+                    "source_id": sig_id,
+                    "resource_id": sig_res.get(sid_s),
+                    "event_key": str(ek),
+                    "value_type": str(vt),
+                    "value": val,
+                    "quality": str(qual),
+                    "event_time": et,
+                    "source_epoch": int(ep),
+                    "recorded_target_key": str(sub) if sub else None,
+                    "fidelity": "managed_recorded",
+                }
+            )
+
+        try:
+            res = await capture_records(session, tenant_id=tenant_id, records=records, confirm_ready=True)
             await session.commit()
-    except Exception:
-        # Never block or fail local ingestion if replication outbox capture encounters an issue
-        pass
+            return res
+        except Exception as exc:
+            logger.exception("Durable replication capture failed for tenant %s; recording explicit CAPTURE_FAILED gap", tenant_id)
+            try:
+                await session.rollback()
+                prof = await get_profile(session)
+                if prof is not None and records:
+                    times = [r["event_time"] for r in records if r.get("event_time")]
+                    await execute(
+                        session,
+                        """
+                        INSERT INTO replication_gap_ranges (
+                            id, tenant_id, origin_installation_id, mapped_source_id, stream_kind,
+                            source_epoch, from_ts, to_ts, reason, estimated_count, resolution, created_at, updated_at
+                        )
+                        VALUES (
+                            :id, :tid, :oid, NULL, :skind, :ep, :fts, :tts, 'CAPTURE_FAILED', :cnt, 'UNRESOLVED', :now, :now
+                        )
+                        """,
+                        {
+                            "id": uuid4(),
+                            "tid": tenant_id,
+                            "oid": as_uuid(prof["installation_id"]),
+                            "skind": str(records[0]["stream_kind"]),
+                            "ep": int(records[0].get("source_epoch") or 1),
+                            "fts": min(times) if times else utcnow(),
+                            "tts": max(times) if times else utcnow(),
+                            "cnt": len(records),
+                            "now": utcnow(),
+                        },
+                    )
+                    await session.commit()
+            except Exception:
+                logger.exception("Failed to persist explicit CAPTURE_FAILED gap for tenant %s", tenant_id)
+            raise RuntimeError(f"Durable replication capture failed: {exc}") from exc
 
 
 async def capture_model_samples_safely(session: AsyncSession, rows: list[dict[str, Any]]) -> None:
-    """Capture committed model_state / snapshot rows into durable outbox inside caller transaction."""
-    if not rows or not _is_postgres(session):
+    """Capture committed model_state & model_snapshot rows into durable outbox inside caller transaction (EDGE-007/008/009)."""
+    if not rows or not hasattr(session, "execute"):
         return
-    try:
-        by_tenant: dict[UUID, list[dict[str, Any]]] = {}
-        for r in rows:
-            tid = as_uuid(r["tenant_id"])
-            gid = as_uuid(r["group_id"])
-            sampled_at = r.get("sampled_at") or utcnow()
-            ek = hashlib.sha256(f"model:{gid}:{sampled_at.isoformat() if hasattr(sampled_at, 'isoformat') else sampled_at}".encode("utf-8")).hexdigest()
+    from factorix.modules.history_repository import _active_epoch_for
+
+    by_tenant: dict[UUID, list[dict[str, Any]]] = {}
+    for r in rows:
+        tid = as_uuid(r["tenant_id"])
+        gid = as_uuid(r["group_id"])
+        sampled_at = r.get("sampled_at") or utcnow()
+        epoch = int(r.get("data_epoch") or await _active_epoch_for(session, tid))
+        model_row = await fetch_one(
+            session,
+            "SELECT resource_id, version FROM output_groups WHERE id = :gid AND tenant_id = :tid",
+            {"gid": gid, "tid": tid},
+        )
+        res_id = (model_row or {}).get("resource_id")
+        mver = int((model_row or {}).get("version") or 1)
+        body_val = r.get("body_text") if r.get("body_text") is not None else r.get("body")
+        qual = "GOOD" if int(r.get("error_count") or 0) == 0 else "UNCERTAIN"
+        ek = hashlib.sha256(f"model:{gid}:{epoch}:{sampled_at.isoformat() if hasattr(sampled_at, 'isoformat') else sampled_at}".encode("utf-8")).hexdigest()
+        for skind in ("latest_model", "model_snapshot"):
             by_tenant.setdefault(tid, []).append(
                 {
-                    "stream_kind": "latest_model",
+                    "stream_kind": skind,
                     "source_kind": "model",
                     "source_id": gid,
+                    "resource_id": res_id,
                     "event_key": ek,
                     "value_type": "json",
-                    "value": r.get("body_text"),
-                    "quality": "GOOD" if int(r.get("error_count") or 0) == 0 else "UNCERTAIN",
+                    "value": body_val,
+                    "quality": qual,
                     "event_time": sampled_at,
-                    "source_epoch": 1,
+                    "source_epoch": epoch,
+                    "model_version": mver,
+                    "fidelity": "model_snapshot" if skind == "model_snapshot" else "latest_snapshot",
                 }
             )
-        for tid, recs in by_tenant.items():
-            await capture_records(session, tenant_id=tid, records=recs, confirm_ready=True)
-    except Exception:
-        pass
+    for tid, recs in by_tenant.items():
+        await capture_records(session, tenant_id=tid, records=recs, confirm_ready=True)
+
+
+async def capture_model_recorded_safely(
+    session: AsyncSession,
+    tenant_id: UUID,
+    recorded_rows: list[dict[str, Any]],
+) -> None:
+    """Capture confirmed managed Data Model recorded fields into `model_recorded` replication stream (EDGE-007, R10)."""
+    if not recorded_rows:
+        return
+    records: list[dict[str, Any]] = []
+    for r in recorded_rows:
+        gid = r.get("model_id")
+        if not gid:
+            continue
+        records.append(
+            {
+                "stream_kind": "model_recorded",
+                "source_kind": "model",
+                "source_id": UUID(str(gid)),
+                "resource_id": r.get("resource_id"),
+                "field_path": r.get("field_path"),
+                "event_key": str(r["event_key"]),
+                "value_type": str(r.get("value_type") or "json"),
+                "value": r.get("value"),
+                "quality": str(r.get("quality") or "GOOD"),
+                "event_time": r.get("ts") or utcnow(),
+                "source_epoch": int(r.get("data_epoch") or 1),
+                "model_version": r.get("model_revision"),
+                "recorded_target_key": r.get("subtable"),
+                "fidelity": "managed_recorded",
+            }
+        )
+    if records:
+        await capture_records(session, tenant_id=tenant_id, records=records, confirm_ready=True)

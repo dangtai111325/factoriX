@@ -1,0 +1,895 @@
+"""Regression tests for review_edge.md findings EDGE-001 through EDGE-023 and scenarios R01-R26."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from uuid import uuid4
+
+import pytest
+
+from factorix.application.fleet import service as fleet_svc
+from factorix.application.fleet.endpoint_policy import set_test_requester
+from factorix.application.replication import adapters, catalog_export, delivery, policy
+from factorix.platform.tdengine import (
+    REPLICA_STABLE_COL_TYPES,
+    TDEngineClient,
+    TDEngineConfig,
+    replica_subtable_name,
+)
+from factorix.transport.background.leader import BackgroundLeaderLock
+
+
+def test_r13_filter_model_body_strips_denied_nested_fields() -> None:
+    """R13 / EDGE-009: Nested model fields denied by policy are stripped before replication."""
+    body = {
+        "temperature": 68.5,
+        "secret": {"cost": 123.45, "margin": 0.42},
+        "nested": {"ok": 1, "private_note": "do-not-share"},
+    }
+    pol = {
+        "default_mode": "FULL_HISTORY",
+        "rules": [
+            {"selector_kind": "field", "selector_id": "m1", "field_path": "secret.cost", "mode": "LOCAL_ONLY"},
+            {"selector_kind": "field", "selector_id": "m1", "field_path": "secret.margin", "mode": "LOCAL_ONLY"},
+            {"selector_kind": "field", "selector_id": "m1", "field_path": "nested.private_note", "mode": "LOCAL_ONLY"},
+        ],
+    }
+    sanitized, excluded = policy.filter_model_body(
+        body,
+        model_id="m1",
+        resource_id="r1",
+        ancestors=["parent-1"],
+        export_scope={"mode": "ALL"},
+        policy=pol,
+    )
+    assert sanitized == {"temperature": 68.5, "nested": {"ok": 1}}
+    assert set(excluded) == {"secret.cost", "secret.margin", "nested.private_note"}
+
+
+def test_r14_policy_authorization_respects_ancestors_and_updates() -> None:
+    """R14 / EDGE-009: Policy authorization honors ancestor chain & LOCAL_ONLY overrides."""
+    pol_full = {
+        "default_mode": "LOCAL_ONLY",
+        "rules": [{"selector_kind": "resource", "selector_id": "plant-1", "mode": "FULL_HISTORY", "history_modes": ["signal_operational"]}],
+    }
+    assert policy.is_record_authorized(
+        stream_kind="signal_operational",
+        export_scope={"mode": "ALL"},
+        policy=pol_full,
+        resource_id="machine-1",
+        ancestor_resource_ids=["line-1", "plant-1"],
+        source_kind="signal",
+        source_id="sig-1",
+    )
+    # Now switch signal to LOCAL_ONLY -> send-time revalidation must block
+    pol_denied = {
+        "default_mode": "FULL_HISTORY",
+        "rules": [{"selector_kind": "signal", "selector_id": "sig-1", "mode": "LOCAL_ONLY"}],
+    }
+    assert not policy.is_record_authorized(
+        stream_kind="signal_operational",
+        export_scope={"mode": "ALL"},
+        policy=pol_denied,
+        resource_id="machine-1",
+        ancestor_resource_ids=["line-1", "plant-1"],
+        source_kind="signal",
+        source_id="sig-1",
+    )
+
+
+def test_checkpoint_advances_contiguous_ranges() -> None:
+    """EDGE-019: Sparse range watermark advances contiguously without scanning history."""
+    contig, ranges = delivery.advance_contiguous_ranges(0, [], [1, 2, 4, 5])
+    assert contig == 2
+    assert ranges == [[4, 5]]
+
+    contig2, ranges2 = delivery.advance_contiguous_ranges(contig, ranges, [3, 6])
+    assert contig2 == 6
+    assert ranges2 == []
+
+    # Out-of-order with gap
+    contig3, ranges3 = delivery.advance_contiguous_ranges(6, ranges2, [9, 10, 8])
+    assert contig3 == 6
+    assert ranges3 == [[8, 10]]
+
+
+def test_r05_r04_replica_tdengine_schema_has_composite_key_and_isolated_subtable() -> None:
+    """R04 / R05 / EDGE-005: Replica STables preserve typed values and stream-kind isolation."""
+    assert set(REPLICA_STABLE_COL_TYPES.keys()) == {"rep_float64", "rep_int64", "rep_bool", "rep_string", "rep_json"}
+    assert REPLICA_STABLE_COL_TYPES["rep_int64"] == "BIGINT"
+    assert REPLICA_STABLE_COL_TYPES["rep_json"] == "VARCHAR(48000)"
+
+    mid = uuid4()
+    sub_op = replica_subtable_name("signal_operational", "int64", mid)
+    sub_rec = replica_subtable_name("signal_recorded", "int64", mid)
+    assert sub_op != sub_rec
+    assert mid.hex in sub_op and mid.hex in sub_rec
+
+
+@pytest.mark.asyncio
+async def test_r18_catalog_snapshot_bounded_chunks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R18 / EDGE-012: 100k-style large signal list splits into strictly bounded chunks <= chunk_size & 512KiB."""
+    tid = uuid4()
+    oiid = uuid4()
+    rid = uuid4()
+    fake_resources = [{"id": rid, "parent_id": None, "type_id": uuid4(), "type_key": "MACHINE", "code": "M1", "name": "Machine 1", "description": "", "status": "ACTIVE", "version": 1}]
+    fake_signals = [
+        {"id": uuid4(), "resource_id": rid, "key": f"sig_{i}", "display_name": f"Signal {i}", "data_type": "float64", "unit": "C", "expected_interval_ms": 1000, "status": "ACTIVE", "version": 1}
+        for i in range(1250)
+    ]
+
+    async def fake_fetch_all(_session: Any, sql: str, _params: Any = None) -> list[dict[str, Any]]:
+        if "FROM resources" in sql:
+            return fake_resources
+        if "FROM signal_definitions" in sql:
+            return fake_signals
+        return []
+
+    async def fake_fetch_one(_session: Any, _sql: str, _params: Any = None) -> dict[str, Any]:
+        return {"max_rev": 5, "high_water": 10}
+
+    monkeypatch.setattr(catalog_export, "fetch_all", fake_fetch_all)
+    monkeypatch.setattr(catalog_export, "fetch_one", fake_fetch_one)
+
+    snap = await catalog_export.build_catalog_snapshot(
+        None,  # type: ignore[arg-type]
+        tenant_id=tid,
+        origin_installation_id=oiid,
+        export_scope={"mode": "ALL"},
+        chunk_size=300,
+    )
+    assert snap["manifest"]["chunk_count"] == 5  # 1250 / 300 = 5 chunks
+    for ch in snap["chunks"]:
+        assert len(ch["payload"]["signals"]) <= 300
+        assert len(catalog_export.canonical_json(ch["payload"]).encode("utf-8")) <= 512 * 1024
+
+
+@pytest.mark.asyncio
+async def test_r21_single_leader_lock_and_entrypoint_config() -> None:
+    """R21 / EDGE-015: BackgroundLeaderLock handles non-PG cleanly and entrypoint sets single worker."""
+    lock = BackgroundLeaderLock(None)
+    assert await lock.acquire() is True
+    await lock.release()
+
+    repo_root = Path(__file__).resolve().parents[5]
+    ep_text = (repo_root / "infrastructure/docker/entrypoint.sh").read_text(encoding="utf-8")
+    assert "FACTORIX_RUN_BACKGROUND_WORKERS=true" in ep_text
+    assert "FACTORIX_RUN_BACKGROUND_WORKERS=false" in ep_text
+
+
+@pytest.mark.asyncio
+async def test_ui_6_2_probe_edge_discovers_tls_from_8080(monkeypatch: pytest.MonkeyPatch) -> None:
+    """UI 6.2: Probing Edge on port 8080 discovers HTTPS:8443 and extracts real TLS fingerprint."""
+    monkeypatch.setenv("FACTORIX_ALLOW_LOOPBACK_PEERS", "1")
+    seen_urls: list[str] = []
+
+    async def fake_get_profile(_session: Any) -> dict[str, Any]:
+        return {"installation_id": str(uuid4()), "role": "CENTER"}
+
+    async def fake_requester(base: str, path: str, **_kw: Any) -> tuple[int, dict[str, Any], str]:
+        seen_urls.append(f"{base}{path}")
+        if base.startswith("http://"):
+            return 200, {"installation_id": str(uuid4()), "role": "EDGE", "advertised_endpoint": "https://127.0.0.1:8443"}, ""
+        return (
+            200,
+            {
+                "installation_id": "11111111-1111-1111-1111-111111111111",
+                "role": "EDGE",
+                "display_name": "Plant A",
+                "protocol_min": 1,
+                "protocol_max": 1,
+                "pairing_available": True,
+            },
+            "a" * 64,
+        )
+
+    monkeypatch.setattr(fleet_svc, "get_profile", fake_get_profile)
+    set_test_requester(fake_requester)
+    try:
+        res = await fleet_svc.probe_edge(None, host="127.0.0.1", port=8080)  # type: ignore[arg-type]
+        assert res["reachable"] is True
+        assert res["endpoint"] == "https://127.0.0.1:8443"
+        assert res["tls_fingerprint"] == "a" * 64
+        assert any(u.startswith("https://127.0.0.1:8443") for u in seen_urls)
+    finally:
+        set_test_requester(None)
+
+
+@pytest.mark.asyncio
+async def test_r15_partial_coverage_when_window_exceeds_replicated_range(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R15 / EDGE-010: Querying 24h when only 5h is replicated returns PARTIAL, never COMPLETE."""
+    now = datetime(2026, 12, 2, 12, 0, tzinfo=timezone.utc)
+    start_dt = now - timedelta(hours=24)
+    end_dt = now
+    msid = uuid4()
+    oiid = uuid4()
+
+    async def fake_safe_one(_session: Any, sql: str, _params: Any = None) -> dict[str, Any] | None:
+        if "FROM replica_origin_epochs" in sql:
+            return {"current_epoch": 1}
+        if "FROM replica_source_capabilities" in sql:
+            return {
+                "effective_mode": "FULL_HISTORY",
+                "policy_excluded": False,
+                "replicated_from": now - timedelta(hours=5),
+                "replicated_to": now,
+                "edge_retained_from": start_dt,
+            }
+        return None
+
+    async def fake_safe_all(_session: Any, sql: str, _params: Any = None) -> list[dict[str, Any]]:
+        if "FROM replica_history_records" in sql:
+            return [{"event_time": now - timedelta(hours=1), "value_json": {"v": 42.0}, "source_quality": "GOOD", "stream_kind": "signal_operational"}]
+        return []
+
+    monkeypatch.setattr(adapters, "_safe_one", fake_safe_one)
+    monkeypatch.setattr(adapters, "_safe_all", fake_safe_all)
+
+    from factorix.modules import history_repository as hrep
+    monkeypatch.setattr(hrep, "get_history_provider", lambda: None)
+
+    out = await adapters.query_replica_history(
+        None,  # type: ignore[arg-type]
+        uuid4(),
+        SimpleNamespace(value_type="float64"),
+        {
+            "mapped_source_id": msid,
+            "origin_installation_id": oiid,
+            "kind": "signal",
+            "provenance": {"effective_mode": "FULL_HISTORY"},
+        },
+        start_dt,
+        end_dt,
+        1000,
+    )
+    assert out["coverage"] == "PARTIAL"
+    assert out["total"] == 1
+
+
+@pytest.mark.asyncio
+async def test_outbox_capacity_records_a_gap_without_enqueueing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A full outbox records a capacity gap instead of enqueueing."""
+    from factorix.application.replication import capture
+
+    tid = uuid4()
+    oiid = uuid4()
+    sig_id = uuid4()
+    gaps: list[dict[str, Any]] = []
+    outbox_inserts: list[dict[str, Any]] = []
+
+    async def fake_get_profile(_session: Any) -> dict[str, Any]:
+        return {"role": "EDGE", "installation_id": str(oiid)}
+
+    async def fake_fetch_one(_session: Any, sql: str, _params: Any = None) -> dict[str, Any] | None:
+        if "FROM peer_trust" in sql:
+            return {"id": uuid4(), "pending_outbox_bytes": 1000, "export_scope_json": {"mode": "ALL"}}
+        if "FROM sync_policies" in sql:
+            return {"policy_revision": 1, "default_mode": "FULL_HISTORY", "rules_json": [], "max_outbox_bytes": 500}
+        if "FROM signal_definitions" in sql:
+            return {"resource_id": uuid4()}
+        return None
+
+    async def fake_fetch_all(_session: Any, _sql: str, _params: Any = None) -> list[dict[str, Any]]:
+        return []
+
+    async def fake_execute(_session: Any, sql: str, params: dict[str, Any]) -> None:
+        if "INSERT INTO replication_gap" in sql:
+            gaps.append(params)
+        elif "INSERT INTO replication_outbox" in sql:
+            outbox_inserts.append(params)
+
+    monkeypatch.setattr(capture, "get_profile", fake_get_profile)
+    monkeypatch.setattr(capture, "fetch_one", fake_fetch_one)
+    monkeypatch.setattr(capture, "fetch_all", fake_fetch_all)
+    monkeypatch.setattr(capture, "execute", fake_execute)
+    monkeypatch.setattr(capture, "sync_quota_bytes", lambda: 500)
+
+    res = await capture.capture_records(
+        None,  # type: ignore[arg-type]
+        tenant_id=tid,
+        records=[{
+            "stream_kind": "signal_operational",
+            "source_kind": "signal",
+            "source_id": sig_id,
+            "event_key": "ek-quota-1",
+            "event_time": datetime.now(timezone.utc),
+            "value": 12.3,
+            "quality": "GOOD",
+            "data_type": "float64",
+        }],
+    )
+    assert res["quota_gaps"] >= 1
+    assert outbox_inserts == []
+    assert any(g.get("reason") == "SYNC_CAPACITY_EXCEEDED" for g in gaps)
+
+
+@pytest.mark.asyncio
+async def test_catalog_snapshot_includes_storage_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catalog snapshot includes storage inventory derived from objects and bindings."""
+    tid = uuid4()
+    oiid = uuid4()
+    rid = uuid4()
+    so_id = uuid4()
+
+    async def fake_fetch_all(_session: Any, sql: str, _params: Any = None) -> list[dict[str, Any]]:
+        if "FROM resources" in sql:
+            return [{"id": rid, "parent_id": None, "type_id": uuid4(), "type_key": "MACHINE", "code": "M1", "name": "M1", "description": "", "status": "ACTIVE", "version": 1}]
+        if "FROM storage_objects" in sql:
+            return [{"id": so_id, "name": "telemetry_pg", "kind": "PG_TABLE", "type": "PG_TABLE", "physical_db": "db1", "physical_name": "t1", "schema_json": {}, "tags_json": {}, "resource_id": rid, "status": "ACTIVE", "version": 1}]
+        if "FROM storage_bindings" in sql:
+            return [{"physical_db": "db1", "physical_subtable": "t1", "cnt": 2}]
+        return []
+
+    async def fake_fetch_one(_session: Any, _sql: str, _params: Any = None) -> dict[str, Any]:
+        return {"max_rev": 2, "high_water": 4}
+
+    monkeypatch.setattr(catalog_export, "fetch_all", fake_fetch_all)
+    monkeypatch.setattr(catalog_export, "fetch_one", fake_fetch_one)
+
+    snap = await catalog_export.build_catalog_snapshot(
+        None,  # type: ignore[arg-type]
+        tenant_id=tid,
+        origin_installation_id=oiid,
+        export_scope={"mode": "ALL"},
+        chunk_size=100,
+    )
+    assert snap["chunks"]
+    assert any(ch["payload"].get("storage_inventory") for ch in snap["chunks"])
+
+
+@pytest.mark.asyncio
+async def test_r10_model_recorded_representation_is_forwarded_to_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The recorder adapter forwards a model_recorded representation to capture."""
+    from factorix.application.replication import capture
+
+    captured_calls: list[dict[str, Any]] = []
+
+    async def fake_capture_records(_session: Any, *, tenant_id: UUID, records: list[dict[str, Any]], confirm_ready: bool = True) -> dict[str, int]:
+        captured_calls.extend(records)
+        return {"captured": len(records), "skipped_policy": 0, "quota_gaps": 0}
+
+    monkeypatch.setattr(capture, "capture_records", fake_capture_records)
+    await capture.capture_model_recorded_safely(
+        None,  # type: ignore[arg-type]
+        tenant_id=uuid4(),
+        recorded_rows=[{
+            "model_id": uuid4(),
+            "resource_id": uuid4(),
+            "field_path": "temperature",
+            "event_key": "ek-rec-1",
+            "value": 75.0,
+            "ts": datetime.now(timezone.utc),
+        }],
+    )
+    assert len(captured_calls) == 1
+    assert captured_calls[0]["stream_kind"] == "model_recorded"
+
+
+@pytest.mark.asyncio
+async def test_replication_rejects_invalid_envelope(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An invalid envelope is rejected before it enters the inbox."""
+    center_inst = uuid4()
+    edge_inst = uuid4()
+    tid = uuid4()
+    otid = uuid4()
+    peer_ctx = {"tenant_id": tid, "origin_installation_id": edge_inst, "origin_tenant_id": otid, "fleet_installation_id": None}
+
+    async def fake_get_profile(_session: Any) -> dict[str, Any]:
+        return {"role": "CENTER", "installation_id": str(center_inst)}
+
+    async def fake_fetch_one(_session: Any, _sql: str, _params: Any = None) -> dict[str, Any] | None:
+        return None
+
+    async def fake_execute(_session: Any, _sql: str, _params: Any = None) -> None:
+        return None
+
+    monkeypatch.setattr(delivery, "get_profile", fake_get_profile)
+    monkeypatch.setattr(delivery, "fetch_one", fake_fetch_one)
+    monkeypatch.setattr(delivery, "execute", fake_execute)
+
+    # An invalid envelope must not enter the inbox.
+    res = await delivery.ingest_replication_batch(
+        None,  # type: ignore[arg-type]
+        peer=peer_ctx,
+        body={"batch_id": "b1", "events": [{"stream_kind": "signal_operational", "stream_generation": str(uuid4()), "seq": 1, "source_kind": "signal", "origin_source_id": str(uuid4()), "event_key": "ek1", "content_hash": "bad", "payload": {"value": 1}}]},
+    )
+    assert res["results"][0]["status"] == "REJECTED"
+
+
+@pytest.mark.asyncio
+async def test_center_pause_remains_effective_and_rotation_confirmation_returns_status(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify local resume while Center is paused and the credential confirmation response."""
+    updates: list[tuple[str, dict[str, Any]]] = []
+    tid = uuid4()
+    trust_id = uuid4()
+    edge_inst = uuid4()
+
+    async def fake_get_profile(_session: Any) -> dict[str, Any]:
+        return {"role": "EDGE", "installation_id": str(edge_inst), "tenant_id": str(tid)}
+
+    async def fake_fetch_one(_session: Any, sql: str, _params: Any = None) -> dict[str, Any] | None:
+        if "FROM peer_trust" in sql:
+            return {"id": trust_id, "local_paused": False, "center_paused": True, "security_suspended": False, "sync_paused": True}
+        if "FROM fleet_installations" in sql:
+            return {"id": uuid4(), "credential_state": "DELIVERED", "pending_credential_fingerprint": "fp-new"}
+        return None
+
+    async def fake_execute(_session: Any, sql: str, params: dict[str, Any]) -> None:
+        updates.append((sql, params))
+
+    async def fake_audit(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def fake_sync_tx(*_a: Any, **_kw: Any) -> None:
+        return None
+
+    async def fake_get_sync_status(_session: Any, *, tenant_id: UUID) -> dict[str, Any]:
+        return {"local_paused": False, "center_paused": True, "security_suspended": False, "effective_paused": True}
+
+    monkeypatch.setattr(fleet_svc, "get_profile", fake_get_profile)
+    monkeypatch.setattr(fleet_svc, "fetch_one", fake_fetch_one)
+    monkeypatch.setattr(fleet_svc, "execute", fake_execute)
+    monkeypatch.setattr(fleet_svc, "audit", fake_audit)
+    monkeypatch.setattr(fleet_svc, "_sync_tx", fake_sync_tx)
+    monkeypatch.setattr(fleet_svc, "get_sync_status", fake_get_sync_status)
+
+    # Resuming locally does not lift the independent Center pause.
+    pause_res = await fleet_svc.set_edge_paused_on_edge(None, tenant_id=tid, actor_id=uuid4(), paused=False)  # type: ignore[arg-type]
+    assert pause_res["center_paused"] is True
+    assert pause_res["effective_paused"] is True
+    assert any("sync_paused = :ep" in sql and params["ep"] is True for sql, params in updates)
+
+    # A credential confirmation returns the corresponding status.
+    cred_res = await fleet_svc.confirm_credential_rotation(
+        None,  # type: ignore[arg-type]
+        peer={"tenant_id": tid, "origin_installation_id": edge_inst, "fleet_installation_id": uuid4(), "credential_id": uuid4()},
+        body={"credential_fingerprint": "fp-new"},
+    )
+    assert cred_res["status"] == "CONFIRMED"
+
+
+
+@pytest.mark.asyncio
+async def test_r01_failed_outbox_capture_records_explicit_gap(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from factorix.application.replication import capture
+    from factorix.platform import db
+
+    tenant_id, installation_id, signal_id = uuid4(), uuid4(), uuid4()
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    session = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+
+    @asynccontextmanager
+    async def open_session():
+        yield session
+
+    fail_capture = AsyncMock(side_effect=RuntimeError("outbox fixture failure"))
+    write_gap = AsyncMock()
+    monkeypatch.setattr(db, "session_factory", lambda: open_session)
+    monkeypatch.setattr(capture, "fetch_one", AsyncMock(return_value={"id": uuid4()}))
+    monkeypatch.setattr(capture, "get_profile", AsyncMock(return_value={"installation_id": installation_id}))
+    monkeypatch.setattr(capture, "capture_records", fail_capture)
+    monkeypatch.setattr(capture, "execute", write_gap)
+
+    with pytest.raises(RuntimeError, match="Durable replication capture failed"):
+        await capture.capture_ingestion_batch_safely(
+            tenant_id, [], [{"signal_id": signal_id, "event_uid": "fixture-1", "event_time": timestamp, "data_epoch": 7}]
+        )
+
+    session.rollback.assert_awaited_once()
+    session.commit.assert_awaited_once()
+    write_gap.assert_awaited_once()
+    _, sql, params = write_gap.await_args.args
+    assert "INSERT INTO replication_gap_ranges" in sql and "'CAPTURE_FAILED'" in sql
+    assert (params["tid"], params["oid"], params["skind"], params["ep"], params["cnt"]) == (
+        tenant_id, installation_id, "signal_operational", 7, 1
+    )
+    assert params["fts"] == params["tts"] == timestamp
+
+
+@pytest.mark.asyncio
+async def test_r03_tdengine_outage_does_not_apply_history_or_advance_checkpoint(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    tenant_id, origin_id, origin_tenant, mapped_id, inbox_id = (uuid4() for _ in range(5))
+    row = {
+        "id": inbox_id, "tenant_id": tenant_id, "origin_installation_id": origin_id,
+        "origin_tenant_id": origin_tenant, "stream_kind": "signal_operational",
+        "stream_generation": uuid4(), "seq": 1, "source_kind": "signal",
+        "origin_source_id": uuid4(), "source_epoch": 1, "policy_revision": 1,
+        "payload_json": {"value": 12.5, "data_type": "float64", "quality": "GOOD"},
+        "event_key": "history-fixture", "content_hash": "fixture-hash", "state": "RECEIVED",
+        "received_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
+    }
+    session = SimpleNamespace(commit=AsyncMock())
+    td_write = AsyncMock(side_effect=ConnectionError("TDengine not available"))
+    execute = AsyncMock()
+
+    async def fetch_one(_session, sql, _params):
+        if "FROM replica_identity_map" in sql:
+            return {"center_id": mapped_id}
+        if "FROM replication_inbox" in sql:
+            return row
+        return None
+
+    async def fetch_all(_session, sql, _params):
+        return [row] if "state = 'RECEIVED'" in sql or "FROM replication_inbox" in sql and "event_key" in sql else []
+
+    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "CENTER"}))
+    monkeypatch.setattr(delivery, "get_settings", lambda: SimpleNamespace(tdengine_dsn="configured"))
+    monkeypatch.setattr(delivery, "fetch_one", fetch_one)
+    monkeypatch.setattr(delivery, "fetch_all", fetch_all)
+    monkeypatch.setattr(delivery, "execute", execute)
+
+    result = await delivery.run_center_materializer_cycle(session, td_client=SimpleNamespace(write_replica_records=td_write))
+
+    td_write.assert_awaited_once()
+    assert td_write.await_args.args[1][0]["inbox_id"] == str(inbox_id)
+    assert result["applied"] == 0
+    assert result["td_failed"] == 1
+    assert not any(
+        "UPDATE replication_inbox" in call.args[1] or "contiguous_applied =" in call.args[1]
+        for call in execute.await_args_list
+    )
+
+
+@pytest.mark.asyncio
+async def test_r09_calculated_outputs_enter_operational_history_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    from factorix.application.replication import capture
+    from factorix.platform import db
+
+    tenant_id, signal_id = uuid4(), uuid4()
+    timestamp = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    session = SimpleNamespace(commit=AsyncMock())
+
+    @asynccontextmanager
+    async def open_session():
+        yield session
+
+    enqueue = AsyncMock(return_value={"captured": 2, "skipped_policy": 0, "quota_gaps": 0})
+    monkeypatch.setattr(db, "session_factory", lambda: open_session)
+    monkeypatch.setattr(capture, "fetch_one", AsyncMock(return_value={"id": uuid4()}))
+    monkeypatch.setattr(capture, "capture_records", enqueue)
+
+    result = await capture.capture_ingestion_batch_safely(
+        tenant_id, [], [], calc_records=[
+            {"signal_id": signal_id, "event_uid": f"formula-{i}", "event_time": timestamp + timedelta(seconds=i),
+             "value": i, "value_type": "int64", "data_epoch": 3}
+            for i in range(2)
+        ],
+    )
+
+    enqueue.assert_awaited_once()
+    session.commit.assert_awaited_once()
+    assert result["captured"] == 2
+    assert [(r["stream_kind"], r["source_id"], r["event_key"], r["value"], r["source_epoch"])
+            for r in enqueue.await_args.kwargs["records"]] == [
+        ("signal_operational", signal_id, "formula-0", 0, 3),
+        ("signal_operational", signal_id, "formula-1", 1, 3),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_r12_model_capture_after_reset_uses_active_epoch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from factorix.application.replication import capture
+    from factorix.modules import history_repository
+
+    tenant_id, model_id, resource_id = uuid4(), uuid4(), uuid4()
+    session = SimpleNamespace(execute=AsyncMock())
+    active_epoch = AsyncMock(return_value=2)
+    enqueue = AsyncMock()
+    monkeypatch.setattr(history_repository, "_active_epoch_for", active_epoch)
+    monkeypatch.setattr(capture, "fetch_one", AsyncMock(return_value={"resource_id": resource_id, "version": 3}))
+    monkeypatch.setattr(capture, "capture_records", enqueue)
+
+    await capture.capture_model_samples_safely(session, [{"tenant_id": tenant_id, "group_id": model_id, "body": {"t": 21}}])
+
+    active_epoch.assert_awaited_once_with(session, tenant_id)
+    enqueue.assert_awaited_once()
+    records = enqueue.await_args.kwargs["records"]
+    assert [(r["stream_kind"], r["source_epoch"], r["source_id"], r["value"]) for r in records] == [
+        ("latest_model", 2, model_id, {"t": 21}),
+        ("model_snapshot", 2, model_id, {"t": 21}),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_r11_pending_epoch_transition_retries_after_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    tenant_id, transition_id = uuid4(), uuid4()
+    cutoff = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    pending = {
+        "id": transition_id, "previous_epoch": 1, "new_epoch": 2,
+        "cutoff_at": cutoff, "reason": "TELEMETRY_RESET",
+    }
+    trust = {"tenant_id": tenant_id, "encrypted_token": b"fixture", "peer_endpoint": "https://center.example.invalid", "peer_tls_fingerprint": "fixture"}
+    session = SimpleNamespace(commit=AsyncMock())
+    fetch = AsyncMock(side_effect=[ConnectionError("offline"), (200, {}, "fixture")])
+    execute = AsyncMock()
+    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE"}))
+    monkeypatch.setattr(delivery, "get_settings", lambda: SimpleNamespace(data_key="fixture"))
+    monkeypatch.setattr(delivery, "decrypt_secret", lambda *_: "fixture")
+    monkeypatch.setattr(delivery, "fetch_one", AsyncMock(return_value=trust))
+    monkeypatch.setattr(delivery, "fetch_all", AsyncMock(return_value=[pending]))
+    monkeypatch.setattr(delivery, "fetch_peer_json", fetch)
+    monkeypatch.setattr(delivery, "execute", execute)
+
+    assert await delivery.flush_pending_epoch_transitions(session) == 0
+    first = execute.await_args
+    assert "last_error" in first.args[1] and "DELIVERED" not in first.args[1]
+    assert first.args[2] == {"id": transition_id, "err": "offline"}
+
+    assert await delivery.flush_pending_epoch_transitions(session) == 1
+    assert fetch.await_count == 2
+    assert all(call.kwargs["json_body"] == {"previous_epoch": 1, "new_epoch": 2, "cutoff_at": cutoff.isoformat(), "reason": "TELEMETRY_RESET"}
+               for call in fetch.await_args_list)
+    assert "state = 'DELIVERED'" in execute.await_args.args[1]
+    assert execute.await_args.args[2]["id"] == transition_id
+    assert session.commit.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_r08_edge_polls_and_executes_queued_backfill_after_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    tenant_id, edge_id, job_id = uuid4(), uuid4(), uuid4()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    stop = start + timedelta(days=30)
+    job = {"id": str(job_id), "client_request_id": "queued-offline", "history_mode": "signal_operational",
+           "from_ts": start.isoformat(), "to_ts": stop.isoformat(), "status": "QUEUED"}
+    trust = {"tenant_id": tenant_id, "encrypted_token": b"fixture", "peer_endpoint": "https://center.example.invalid",
+             "peer_tls_fingerprint": "fixture"}
+    session = SimpleNamespace(commit=AsyncMock())
+    request = AsyncMock(side_effect=[(503, {}, "fixture"), (200, {"jobs": [job]}, "fixture"), (200, {}, "fixture")])
+    run = AsyncMock(return_value={"status": "COMPLETE", "produced_count": 10, "cursor_json": {"page": 1}})
+    persist = AsyncMock()
+    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": edge_id}))
+    monkeypatch.setattr(delivery, "fetch_one", AsyncMock(side_effect=[trust, trust, None]))
+    monkeypatch.setattr(delivery, "get_settings", lambda: SimpleNamespace(data_key="fixture"))
+    monkeypatch.setattr(delivery, "decrypt_secret", lambda *_: "fixture")
+    monkeypatch.setattr(delivery, "fetch_peer_json", request)
+    monkeypatch.setattr(delivery, "execute", persist)
+    monkeypatch.setattr(delivery, "run_backfill_job_on_edge", run)
+
+    assert await delivery.poll_and_run_backfill_jobs_on_edge(session) == 0
+    run.assert_not_awaited()
+    persist.assert_not_awaited()
+
+    assert await delivery.poll_and_run_backfill_jobs_on_edge(session) == 1
+    persist.assert_awaited_once()
+    assert persist.await_args.args[2]["fts"] == start
+    assert persist.await_args.args[2]["tts"] == stop
+    run.assert_awaited_once_with(session, tenant_id=tenant_id, job_id=job_id)
+    session.commit.assert_awaited_once()
+    assert [call.args[1] for call in request.await_args_list] == [
+        "/api/v1/replication/backfill/pending", "/api/v1/replication/backfill/pending",
+        f"/api/v1/replication/backfill/{job_id}/progress",
+    ]
+    assert request.await_args.kwargs["json_body"] == {"status": "COMPLETE", "cursor": {"page": 1}, "produced_count": 10, "error_message": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["signal_operational", "model_snapshot"])
+async def test_backfill_history_pages_retry_without_advancing(monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    from unittest.mock import AsyncMock
+
+    from factorix.modules import history_repository as history
+    from factorix.platform.tdengine import TDEngineError, to_td_timestamp_us
+
+    tenant, job_id, origin, source, empty_source = (uuid4() for _ in range(5))
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    end = start + timedelta(days=1)
+    ts1 = start + timedelta(seconds=1)
+    ts2 = ts1 if mode == "signal_operational" else ts1 + timedelta(seconds=1)
+    job = dict(id=job_id, origin_installation_id=origin, status="QUEUED", history_mode=mode,
+               from_ts=start, to_ts=end, cursor_json={}, produced_count=0, known_count=0, error_message=None)
+    session = SimpleNamespace()
+
+    async def fetch_one(_session, sql, _params):
+        return dict(job) if "replication_backfill_jobs" in sql else None
+
+    async def update(_session, sql, params):
+        if "cursor_json" in sql:
+            job.update(status=params["st"], cursor_json=json.loads(params["cjson"]), error_message=None,
+                       produced_count=job["produced_count"] + params["pcount"],
+                       known_count=job["known_count"] + params["kcount"])
+        else:
+            assert "produced_count" not in sql and "known_count" not in sql
+            job.update(status="RUNNING", error_message=params["err"])
+
+    def row(ts, key):
+        return {"ts": ts, "event_uid": key, "val": 1.0, "body_text": '{"value":1}', "data_epoch": 3}
+
+    read = AsyncMock(side_effect=[
+        [row(ts1, "a"), row(ts2, "b")],
+        TDEngineError("TIMEOUT", "connection timeout: sensitive driver detail"),
+        [row(ts2, "b")],
+        TDEngineError("MISSING", "Table does not exist"),
+    ])
+    client = SimpleNamespace(config=SimpleNamespace(db_prefix="test"), query_rows=read)
+    monkeypatch.setattr(history, "get_history_provider", lambda: SimpleNamespace(client=client))
+    monkeypatch.setattr(history, "get_model_snapshot_provider", lambda: history.TDengineModelSnapshotProvider(client))
+    monkeypatch.setattr(history, "_active_epoch_for", AsyncMock(return_value=3))
+    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value=None))
+    monkeypatch.setattr(delivery, "load_resource_ancestors", AsyncMock(return_value={}))
+    monkeypatch.setattr(delivery, "fetch_one", fetch_one)
+    monkeypatch.setattr(delivery, "fetch_all", AsyncMock(return_value=[{"id": source}, {"id": empty_source}]))
+    monkeypatch.setattr(delivery, "execute", update)
+    capture = AsyncMock(side_effect=lambda _s, **kw: {"captured": len(kw["records"])})
+    monkeypatch.setattr(delivery, "capture_records", capture)
+
+    async def run():
+        return await delivery.run_backfill_job_on_edge(session, tenant_id=tenant, job_id=job_id, page_limit=1)
+
+    first = await run()
+    assert first["status"] == "RUNNING" and first["produced_count"] == first["known_count"] == 1
+    assert first["cursor_json"]["last_ts_us"] == to_td_timestamp_us(ts1)
+    assert first["cursor_json"]["source_index"] == 0
+    failed = await run()
+    assert failed["status"] == "RUNNING" and failed["cursor_json"] == first["cursor_json"]
+    assert failed["produced_count"] == failed["known_count"] == 1
+    assert 0 < len(failed["error_message"]) <= 300 and "sensitive" not in failed["error_message"]
+    assert capture.call_count == 1
+    assert (await run())["produced_count"] == 2
+    final = await run()
+    assert final["status"] == "COMPLETE" and final["error_message"] is None
+    assert final["produced_count"] == final["known_count"] == 2
+    records = [r for c in capture.call_args_list for r in c.kwargs["records"]]
+    assert [r["event_time"] for r in records] == [ts1, ts2]
+    assert len({r["event_key"] for r in records}) == 2
+    query = read.call_args_list[1].args[0]
+    assert f"`ts` > {to_td_timestamp_us(ts1)}" in query
+    assert "`data_epoch` >= 3" in query and "LIMIT 2" in query
+    if mode == "signal_operational":
+        assert "`event_uid` > 'a'" in query
+    else:
+        assert "ORDER BY `ts` ASC" in query and f"`ts` < {to_td_timestamp_us(end)}" in query
+
+
+@pytest.mark.asyncio
+async def test_backfill_preview_on_edge_and_center(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from factorix.modules import history_repository as history
+
+    tenant, origin = uuid4(), uuid4()
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    end = start + timedelta(days=1)
+    summary = AsyncMock(return_value={"oldest": start, "newest": end, "observations": 50000})
+    monkeypatch.setattr(history, "get_history_provider", lambda: SimpleNamespace(storage_overview_metrics=summary))
+    monkeypatch.setattr(history, "_active_epoch_for", AsyncMock(return_value=4))
+    profile = AsyncMock(return_value={"role": "EDGE", "installation_id": origin})
+    monkeypatch.setattr(delivery, "get_profile", profile)
+
+    async def fetch_one(_session, sql, params):
+        assert ":oiid IS NULL" not in sql
+        if "replication_outbox" in sql:
+            assert "state = 'ACKED'" in sql and params["hm"] == "signal_operational"
+            return {"rf": start, "rt": end}
+        if "sync_policies" in sql:
+            return {"rules_json": [{"mode": "LOCAL_ONLY"}]}
+        return {"est": None}
+
+    caps = AsyncMock(return_value=[])
+    monkeypatch.setattr(delivery, "fetch_all", caps)
+    monkeypatch.setattr(delivery, "fetch_one", fetch_one)
+    session = SimpleNamespace(execute=object())
+
+    async def preview(left, right):
+        return await delivery.preview_backfill_coverage(session, tenant_id=tenant, origin_installation_id=None,
+                                                        history_mode="signal_operational", from_ts=left, to_ts=right)
+
+    edge = await preview(start, end)
+    summary.assert_awaited_once_with(tenant, active_epoch=4, include_disk=False)
+    assert edge["estimated_missing_records"] is None
+    assert edge["policy_exclusions"] == 1
+    assert edge["local_retained_range"] == edge["already_replicated_range"] == {"from": start.isoformat(), "to": end.isoformat()}
+    assert (await preview(end + timedelta(seconds=1), end + timedelta(days=1)))["estimated_missing_records"] == 0
+    profile.return_value = {"role": "CENTER"}
+    assert (await preview(start, end))["estimated_missing_records"] == 0
+    assert ":oiid" not in caps.call_args.args[1] and caps.call_args.args[2] == {"tid": tenant}
+    with pytest.raises(delivery.AppError) as exc:
+        await preview(end, start)
+    assert exc.value.code == "INVALID_RANGE"
+
+
+@pytest.mark.asyncio
+async def test_r14_queued_backlog_excluded_at_send_time_after_policy_change(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from factorix.application.replication.policy import is_record_authorized
+
+    tenant, origin, trust_id, source_id, outbox_id = (uuid4() for _ in range(5))
+    old_policy = {"default_mode": "FULL_HISTORY", "rules_json": []}
+    new_policy = {"default_mode": "LOCAL_ONLY", "rules_json": []}
+    trust = {"id": trust_id, "tenant_id": tenant, "encrypted_token": b"fixture", "export_scope_json": {"mode": "ALL"}}
+    row = {"id": outbox_id, "stream_kind": "signal_operational", "source_kind": "signal", "source_id": source_id}
+    assert is_record_authorized(stream_kind=row["stream_kind"], export_scope=trust["export_scope_json"],
+                                policy=old_policy, resource_id=None, ancestor_resource_ids=[],
+                                source_kind="signal", source_id=str(source_id), field_path=None)
+    session = SimpleNamespace(commit=AsyncMock())
+    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
+    monkeypatch.setattr(delivery, "fetch_one", AsyncMock(side_effect=[trust, new_policy]))
+    monkeypatch.setattr(delivery, "fetch_all", AsyncMock(side_effect=[[], [row], []]))
+    monkeypatch.setattr(delivery, "_decrement_pending_bytes", AsyncMock())
+    monkeypatch.setattr(delivery, "flush_pending_epoch_transitions", AsyncMock())
+    monkeypatch.setattr(delivery, "load_resource_ancestors", AsyncMock(return_value={}))
+    monkeypatch.setattr(delivery, "get_settings", lambda: SimpleNamespace(data_key="fixture"))
+    monkeypatch.setattr(delivery, "decrypt_secret", lambda *_: "fixture")
+    execute, request = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(delivery, "execute", execute)
+    monkeypatch.setattr(delivery, "fetch_peer_json", request)
+
+    assert (await delivery.run_edge_sender_cycle(session))["sent"] == 0
+    request.assert_not_awaited()
+    exclusions = [call for call in execute.await_args_list if "POLICY_EXCLUDED" in call.args[1]]
+    assert len(exclusions) == 1 and exclusions[0].args[2]["ids"] == [outbox_id]
+
+
+@pytest.mark.asyncio
+async def test_r22_edge_local_pause_survives_center_heartbeat(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    tenant, origin, trust_id = (uuid4() for _ in range(3))
+    trust = {"id": trust_id, "tenant_id": tenant, "encrypted_token": b"fixture", "local_paused": True,
+             "center_paused": True, "security_suspended": False, "peer_endpoint": "https://center.example.invalid",
+             "peer_tls_fingerprint": "fixture"}
+    monkeypatch.setattr(fleet_svc, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
+    monkeypatch.setattr(fleet_svc, "fetch_one", AsyncMock(side_effect=[trust, None, None, None, None, None]))
+    monkeypatch.setattr(fleet_svc, "fetch_all", AsyncMock(return_value=[]))
+    monkeypatch.setattr(fleet_svc, "get_settings", lambda: SimpleNamespace(data_key="fixture", tdengine_dsn="configured"))
+    monkeypatch.setattr(fleet_svc, "decrypt_secret", lambda *_: "fixture")
+    execute, request = AsyncMock(), AsyncMock(return_value=(200, {"desired_paused": False}, "fixture"))
+    monkeypatch.setattr(fleet_svc, "execute", execute)
+    monkeypatch.setattr(fleet_svc, "fetch_peer_json", request)
+
+    assert await fleet_svc.send_edge_heartbeat_once(SimpleNamespace(commit=AsyncMock()))
+    payload = request.await_args.kwargs["json_body"]
+    assert payload["local_paused"] is True and payload["effective_paused"] is True
+    sql, params = execute.await_args.args[1:]
+    assert "local_paused" not in sql
+    assert params["cp"] is False and params["ep"] is True
+
+
+@pytest.mark.asyncio
+async def test_r20_historical_replay_does_not_trigger_central_managed_recording(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from factorix.modules import recording_policy
+
+    tenant, edge, origin_tenant, source, mapped, inbox_id, generation = (uuid4() for _ in range(7))
+    now = datetime.now(timezone.utc)
+    row = {"id": inbox_id, "tenant_id": tenant, "origin_installation_id": edge,
+           "origin_tenant_id": origin_tenant, "stream_kind": "signal_operational", "stream_generation": generation,
+           "seq": 1, "source_kind": "signal", "origin_source_id": source, "source_epoch": 1, "policy_revision": 1,
+           "payload_json": {"value": 15.5, "data_type": "float64", "event_time": now.isoformat()},
+           "event_key": "history-replay", "content_hash": "fixture", "state": "RECEIVED", "received_at": now}
+    session = SimpleNamespace(commit=AsyncMock())
+    read_all = AsyncMock(side_effect=lambda _s, sql, _p: [row] if "state = 'RECEIVED'" in sql else [])
+    write = AsyncMock(return_value=SimpleNamespace(succeeded_ids=[str(inbox_id)], failures=[]))
+    evaluator = Mock()
+    monkeypatch.setattr(recording_policy, "DefaultRecordingPolicyEvaluator", evaluator)
+    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "CENTER"}))
+    monkeypatch.setattr(delivery, "get_settings", lambda: SimpleNamespace(tdengine_dsn="configured"))
+    monkeypatch.setattr(delivery, "fetch_all", read_all)
+    monkeypatch.setattr(delivery, "fetch_one", AsyncMock(side_effect=lambda _s, sql, _p: {"center_id": mapped} if "FROM replica_identity_map" in sql else None))
+    monkeypatch.setattr(delivery, "execute", AsyncMock())
+
+    result = await delivery.run_center_materializer_cycle(session, td_client=SimpleNamespace(write_replica_records=write))
+    assert result["applied"] == 1
+    write.assert_awaited_once()
+    assert write.await_args.args[1][0]["event_key"] == "history-replay"
+    evaluator.assert_not_called()
+    assert not any("FROM storage_bindings" in call.args[1] for call in read_all.await_args_list)

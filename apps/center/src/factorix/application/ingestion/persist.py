@@ -247,6 +247,7 @@ class _PersistStage:
             self.metrics.formula_writes += len(calc_td)
 
         # Evaluate Managed Recording Policies & persist Managed datasets to TDengine BEFORE PG commit / RMQ ACK
+        committed_managed_writes = []
         if is_default_eval and cat.managed_targets_by_signal:
             assert isinstance(self.recording_evaluator, DefaultRecordingPolicyEvaluator)
             managed_inputs: list[
@@ -319,6 +320,7 @@ class _PersistStage:
                                 self.metrics.retried_total += 1
                         return
 
+                    committed_managed_writes = [w for w in all_managed_writes if w.event_uid in m_succ]
                     self.metrics.managed_writes += len(m_succ)
                     self._sync_policy_metrics()
                     for item_id, fail in m_perm.items():
@@ -330,6 +332,8 @@ class _PersistStage:
                             payload={"subtable": fail.subtable, "item_id": item_id},
                         )
                 self.hist.record_batch_stage("managed_evaluation_and_write", managed_started_at)
+        else:
+            committed_managed_writes = []
 
         now_commit = _utcnow()
         latest_list = []
@@ -415,10 +419,33 @@ class _PersistStage:
             return
         self.hist.record_batch_stage("postgres_metadata_commit", metadata_started_at)
 
-        if getattr(self.pg, "_pool", None) is not None and (latest_list or td_records):
+        committed_td_records = [r for r in td_records if str(r["event_uid"]) in succeeded_uids]
+        if getattr(self.pg, "_pool", None) is not None and (
+            latest_list or committed_td_records or calc_td or committed_managed_writes
+        ):
             from factorix.application.replication.capture import capture_ingestion_batch_safely
 
-            await capture_ingestion_batch_safely(tenant_id, latest_list, td_records)
+            sig_res_map = {str(p.obs.signal_id): str(p.owned["resource_id"]) for _e, p in committed_items if p.owned.get("resource_id")}
+            try:
+                await self._retry_pg_op(
+                    lambda: capture_ingestion_batch_safely(
+                        tenant_id,
+                        latest_list,
+                        committed_td_records,
+                        calc_records=calc_td,
+                        managed_writes=committed_managed_writes,
+                        signal_resource_map=sig_res_map,
+                    )
+                )
+            except _WorkerStoppingRetry:
+                for env, _prep in committed_items:
+                    if not env.future.done():
+                        env.future.set_result(ConsumeOutcome.RETRY)
+                        self.metrics.retried_total += 1
+                return
+            except Exception:
+                # CAPTURE_FAILED gap range has already been persisted by capture_ingestion_batch_safely
+                pass
 
         t_cache = self._live_cache.setdefault(tenant_id, {})
         for sig_id, row in newest_map.items():

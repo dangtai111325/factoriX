@@ -308,29 +308,44 @@ async def build_catalog_snapshot(
         for d in dashboards
     ]
 
-    # Storage inventory: logical names only (zero DSNs/passwords)
+    # Storage inventory with real retention, schema columns/tags, and recorded source counts (EDGE-014)
     storage_ds = await fetch_all(
         session,
         """
-        SELECT id, COALESCE(display_name, physical_name) AS name, object_type AS kind, NULL::integer AS retention_days
+        SELECT id, COALESCE(NULLIF(display_name, ''), physical_name) AS name, object_type AS kind,
+               physical_db, physical_name, schema_json, tags_json
         FROM storage_objects
         WHERE tenant_id = :tid AND status <> 'PURGED'
         ORDER BY name ASC, id ASC
         """,
         {"tid": tenant_id},
     )
-    safe_storage = [
-        {
-            "origin_id": str(st["id"]),
-            "kind": str(st.get("kind") or "dataset"),
-            "logical_name": str(st["name"]),
-            "schema": {},
-            "retention_days": st.get("retention_days"),
-            "size_bytes": None,
-            "recorded_sources_count": 0,
-        }
-        for st in storage_ds
-    ]
+    binding_rows = await fetch_all(
+        session,
+        """
+        SELECT physical_db, physical_subtable, COUNT(*) AS cnt
+        FROM storage_bindings
+        WHERE tenant_id = :tid AND status = 'ACTIVE'
+        GROUP BY physical_db, physical_subtable
+        """,
+        {"tid": tenant_id},
+    )
+    binding_counts = {(str(b["physical_db"]), str(b["physical_subtable"])): int(b["cnt"] or 0) for b in binding_rows}
+    safe_storage = []
+    for st in storage_ds:
+        sjson = dict(st.get("schema_json") or {}) if isinstance(st.get("schema_json"), dict) else {}
+        ret_days = sjson.get("retention_days") or sjson.get("keep_days")
+        safe_storage.append(
+            {
+                "origin_id": str(st["id"]),
+                "kind": str(st.get("kind") or "dataset"),
+                "logical_name": str(st["name"]),
+                "schema": sjson,
+                "retention_days": int(ret_days) if ret_days is not None else None,
+                "size_bytes": None,
+                "recorded_sources_count": binding_counts.get((str(st.get("physical_db") or ""), str(st.get("physical_name") or "")), 0),
+            }
+        )
 
     safe_types = [
         {
@@ -344,47 +359,50 @@ async def build_catalog_snapshot(
         for rt in rtypes
     ]
 
-    # Split snapshot into bounded chunks
+    # Split snapshot into truly bounded chunks respecting BOTH chunk_size and max_chunk_bytes (EDGE-012, R18)
     snapshot_id = uuid4()
-    full_payload = {
-        "resource_types": safe_types,
-        "resources": safe_resources,
-        "relations": safe_relations,
-        "connections": safe_connections,
-        "signals": safe_signals,
-        "models": safe_models,
-        "dashboards": safe_dashboards,
-        "storage_inventory": safe_storage,
-        "omitted_relations_count": omitted_relations,
-    }
-    # Slice resources + signals across chunks if large; default single chunk when <= chunk_size
-    if len(safe_resources) + len(safe_signals) <= chunk_size:
-        raw_chunks = [full_payload]
-    else:
-        raw_chunks = [
-            {
-                "resource_types": safe_types,
-                "resources": safe_resources,
-                "relations": safe_relations,
-                "connections": safe_connections,
-                "signals": [],
-                "models": [],
-                "dashboards": [],
-                "storage_inventory": [],
-                "omitted_relations_count": omitted_relations,
-            },
-            {
-                "resource_types": [],
-                "resources": [],
-                "relations": [],
-                "connections": [],
-                "signals": safe_signals,
-                "models": safe_models,
-                "dashboards": safe_dashboards,
-                "storage_inventory": safe_storage,
-                "omitted_relations_count": omitted_relations,
-            },
-        ]
+    max_chunk_bytes = 512 * 1024
+    buckets: list[tuple[str, list[dict[str, Any]]]] = [
+        ("resource_types", safe_types),
+        ("resources", safe_resources),
+        ("relations", safe_relations),
+        ("connections", safe_connections),
+        ("signals", safe_signals),
+        ("models", safe_models),
+        ("dashboards", safe_dashboards),
+        ("storage_inventory", safe_storage),
+    ]
+
+    def _empty_chunk() -> dict[str, Any]:
+        return {
+            "resource_types": [],
+            "resources": [],
+            "relations": [],
+            "connections": [],
+            "signals": [],
+            "models": [],
+            "dashboards": [],
+            "storage_inventory": [],
+            "omitted_relations_count": omitted_relations,
+        }
+
+    raw_chunks: list[dict[str, Any]] = []
+    cur = _empty_chunk()
+    cur_count = 0
+    cur_bytes = len(canonical_json(cur).encode("utf-8"))
+    for bkey, items in buckets:
+        for item in items:
+            item_bytes = len(canonical_json(item).encode("utf-8")) + 2
+            if cur_count > 0 and (cur_count >= max(1, int(chunk_size)) or cur_bytes + item_bytes > max_chunk_bytes):
+                raw_chunks.append(cur)
+                cur = _empty_chunk()
+                cur_count = 0
+                cur_bytes = len(canonical_json(cur).encode("utf-8"))
+            cur[bkey].append(item)
+            cur_count += 1
+            cur_bytes += item_bytes
+    if cur_count > 0 or not raw_chunks:
+        raw_chunks.append(cur)
 
     manifest = {
         "snapshot_id": str(snapshot_id),
@@ -457,6 +475,30 @@ async def record_catalog_change(
     return rev
 
 
+async def emit_catalog_change_safely(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    entity_kind: str,
+    entity_id: UUID,
+    operation: str = "UPSERT",
+    payload: dict[str, Any] | None = None,
+) -> int | None:
+    """Safely append an ordered catalog delta inside the active domain transaction (EDGE-011)."""
+    try:
+        async with session.begin_nested():
+            return await record_catalog_change(
+                session,
+                tenant_id=tenant_id,
+                entity_kind=entity_kind,
+                entity_id=entity_id,
+                operation=operation,
+                payload=dict(payload or {}),
+            )
+    except Exception:
+        return None
+
+
 async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, Any]:
     """Export permitted catalog snapshot from local Edge and push over pinned HTTPS to Center."""
     profile = await get_profile(session)
@@ -493,4 +535,74 @@ async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, An
             err = (body.get("error") or {}) if isinstance(body, dict) else {}
             raise AppError(502, str(err.get("code") or "CATALOG_PUSH_FAILED"), str(err.get("message") or f"Center returned {status}"))
         last_resp = body
+    cat_rev = int(snapshot["manifest"]["catalog_revision"])
+    await execute(
+        session,
+        "UPDATE peer_trust SET last_pushed_catalog_rev = GREATEST(COALESCE(last_pushed_catalog_rev, 0), :rev) WHERE id = :id",
+        {"rev": cat_rev, "id": trust["id"]},
+    )
     return last_resp
+
+
+async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
+    """Push any un-synced local `replica_catalog_changes` deltas to Center (falling back to snapshot on gap) (EDGE-011)."""
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "EDGE":
+        return 0
+    trust = await fetch_one(
+        session,
+        "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
+        {},
+    )
+    if trust is None or trust.get("sync_paused"):
+        return 0
+    last_rev = int(trust.get("last_pushed_catalog_rev") or 0)
+    changes = await fetch_all(
+        session,
+        """
+        SELECT revision, entity_kind, entity_id, operation, payload_json
+        FROM replica_catalog_changes
+        WHERE tenant_id = :tid AND revision > :rev
+        ORDER BY revision ASC LIMIT 200
+        """,
+        {"tid": trust["tenant_id"], "rev": last_rev},
+    )
+    if not changes:
+        return 0
+    cfg = get_settings()
+    token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
+    deltas = [
+        {
+            "revision": int(c["revision"]),
+            "entity_kind": str(c["entity_kind"]),
+            "entity_id": str(c["entity_id"]),
+            "operation": str(c["operation"]),
+            "payload": dict(c.get("payload_json") or {}),
+        }
+        for c in changes
+    ]
+    from_rev = int(changes[0]["revision"])
+    to_rev = int(changes[-1]["revision"])
+    code, _body, _ = await fetch_peer_json(
+        str(trust["peer_endpoint"]),
+        "/api/v1/replication/catalog/deltas",
+        method="POST",
+        json_body={"from_revision": from_rev, "to_revision": to_rev, "changes": deltas},
+        headers={"Authorization": f"Bearer {token}"},
+        expected_fingerprint=str(trust["peer_tls_fingerprint"]),
+        timeout_s=10.0,
+    )
+    if code == 200:
+        max_rev = max(int(c["revision"]) for c in changes)
+        await execute(
+            session,
+            "UPDATE peer_trust SET last_pushed_catalog_rev = GREATEST(COALESCE(last_pushed_catalog_rev, 0), :rev) WHERE id = :id",
+            {"rev": max_rev, "id": trust["id"]},
+        )
+        await session.commit()
+        return len(deltas)
+    if code in {409, 412}:
+        await push_catalog_snapshot_from_edge(session)
+        await session.commit()
+        return len(deltas)
+    return 0

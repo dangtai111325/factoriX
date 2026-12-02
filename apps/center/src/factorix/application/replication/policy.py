@@ -73,6 +73,119 @@ def validate_policy_payload(
     return mode, cleaned_rules, phash
 
 
+async def load_resource_ancestors(session: AsyncSession, tenant_id: UUID) -> dict[str, list[str]]:
+    """Build parent ancestor chain `[parent_id, grandparent_id, ...]` for every resource in a tenant (EDGE-009)."""
+    if not hasattr(session, "execute"):
+        return {}
+    rows = await fetch_all(
+        session,
+        "SELECT id, parent_id FROM resources WHERE tenant_id = :tid",
+        {"tid": tenant_id},
+    )
+    parent_by_id: dict[str, str | None] = {
+        str(r["id"]): (str(r["parent_id"]) if r.get("parent_id") else None)
+        for r in rows
+    }
+    ancestors: dict[str, list[str]] = {}
+    for rid in parent_by_id:
+        chain: list[str] = []
+        seen = {rid}
+        cur = parent_by_id.get(rid)
+        while cur and cur not in seen:
+            chain.append(cur)
+            seen.add(cur)
+            cur = parent_by_id.get(cur)
+        ancestors[rid] = chain
+    return ancestors
+
+
+def filter_model_body(
+    body_obj: Any,
+    *,
+    model_id: str,
+    resource_id: str | None,
+    ancestors: list[str] | None,
+    export_scope: dict[str, Any] | None,
+    policy: dict[str, Any] | None,
+) -> tuple[Any, list[str]]:
+    """Strip any LOCAL_ONLY / denied nested fields from a Data Model JSON body (EDGE-009, R13).
+
+    Returns ``(sanitized_body, excluded_field_paths)``. If ``body_obj`` is not a dict, returns ``(body_obj, [])``.
+    """
+    if isinstance(body_obj, str):
+        try:
+            parsed = json.loads(body_obj)
+        except Exception:
+            return body_obj, []
+    else:
+        parsed = body_obj
+    if not isinstance(parsed, dict):
+        return parsed, []
+
+    excluded: list[str] = []
+
+    def _walk(node: Any, prefix: str) -> Any:
+        if isinstance(node, dict):
+            out: dict[str, Any] = {}
+            for k, v in node.items():
+                path = f"{prefix}.{k}" if prefix else str(k)
+                if isinstance(v, dict):
+                    sub = _walk(v, path)
+                    if isinstance(sub, dict) and sub:
+                        out[k] = sub
+                else:
+                    mode, _ = resolve_effective_mode(
+                        export_scope=export_scope,
+                        policy=policy,
+                        resource_id=resource_id,
+                        ancestor_resource_ids=ancestors,
+                        source_kind="model",
+                        source_id=model_id,
+                        field_path=path,
+                    )
+                    if mode == "LOCAL_ONLY":
+                        excluded.append(path)
+                    else:
+                        out[k] = v
+            return out
+        return node
+
+    sanitized = _walk(parsed, "")
+    return sanitized, excluded
+
+
+def is_record_authorized(
+    *,
+    stream_kind: str,
+    export_scope: dict[str, Any] | None,
+    policy: dict[str, Any] | None,
+    resource_id: str | None = None,
+    ancestor_resource_ids: list[str] | None = None,
+    source_kind: str = "signal",
+    source_id: str = "",
+    field_path: str | None = None,
+) -> bool:
+    """Shared export authorization check used by metadata export, capture, outbox delivery, and backfill (EDGE-009)."""
+    eff_mode, hmodes = resolve_effective_mode(
+        export_scope=export_scope,
+        policy=policy,
+        resource_id=resource_id,
+        ancestor_resource_ids=ancestor_resource_ids,
+        source_kind=source_kind,
+        source_id=source_id,
+        field_path=field_path,
+    )
+    if eff_mode == "LOCAL_ONLY":
+        return False
+    if stream_kind in {"latest_signal", "latest_model"}:
+        return True
+    if eff_mode != "FULL_HISTORY":
+        return False
+    if not hmodes:
+        return stream_kind in {"signal_operational", "model_recorded"}
+    return stream_kind in hmodes
+
+
 def resolve_effective_mode(
     *,
     export_scope: dict[str, Any] | None,

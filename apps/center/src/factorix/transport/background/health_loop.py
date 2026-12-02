@@ -50,9 +50,14 @@ AUDIT_NOISE_TYPES = ["INGEST_REJECTED", "CONNECTION_DEGRADED", "CONNECTION_RECOV
 
 
 async def _evaluate_edges(session: AsyncSession) -> None:
-    """Edge/Center fleet heartbeat, offline watchdog, sender, and materializer (P2.05 / P4)."""
+    """Edge/Center fleet heartbeat, offline watchdog, catalog sync, backfill, sender, and materializer (P2.05 / P4)."""
     from factorix.application.fleet.service import mark_stale_edges_offline, send_edge_heartbeat_once
-    from factorix.application.replication.delivery import run_center_materializer_cycle, run_edge_sender_cycle
+    from factorix.application.replication.catalog_export import run_edge_catalog_sync_cycle
+    from factorix.application.replication.delivery import (
+        poll_and_run_backfill_jobs_on_edge,
+        run_center_materializer_cycle,
+        run_edge_sender_cycle,
+    )
     from factorix.modules.history_repository import get_history_provider
 
     try:
@@ -67,12 +72,21 @@ async def _evaluate_edges(session: AsyncSession) -> None:
     except Exception:
         logger.debug("Edge heartbeat tick skipped or failed", exc_info=True)
     try:
+        await run_edge_catalog_sync_cycle(session)
+    except Exception:
+        logger.debug("Edge catalog delta sync tick skipped or failed", exc_info=True)
+    try:
+        await poll_and_run_backfill_jobs_on_edge(session)
+    except Exception:
+        logger.debug("Edge backfill poll skipped or failed", exc_info=True)
+    try:
         await run_edge_sender_cycle(session)
     except Exception:
         logger.debug("Edge sender tick skipped or failed", exc_info=True)
     try:
         hp = get_history_provider()
-        await run_center_materializer_cycle(session, td_client=getattr(hp, "td", None))
+        td_client = getattr(hp, "client", None) or getattr(hp, "td", None)
+        await run_center_materializer_cycle(session, td_client=td_client)
     except Exception:
         logger.debug("Center materializer tick skipped or failed", exc_info=True)
 

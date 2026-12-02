@@ -8,6 +8,7 @@ from fastapi import Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.fleet import (
+    confirm_credential_rotation,
     get_machine_identity,
     handle_heartbeat,
     handle_outbound_register,
@@ -23,9 +24,12 @@ from factorix.application.replication import (
     ingest_catalog_deltas,
     ingest_catalog_snapshot_chunk,
     ingest_replication_batch,
+    list_pending_backfill_for_peer,
     query_ingest_acks,
+    report_backfill_progress_from_edge,
 )
 from factorix.application.replication.policy import get_edge_policy
+from factorix.modules.common import parse_uuid
 from factorix.transport.http.deps import _commit_now, db_session
 from factorix.transport.http.routing import RouteTable
 
@@ -153,5 +157,36 @@ async def replication_ack_policy(
     session: AsyncSession = Depends(db_session),
 ) -> dict[str, Any]:
     res = await apply_policy_ack_from_edge(session, peer=peer, body=body)
+    await _commit_now(session)
+    return res
+
+
+@router.get("/api/v1/replication/backfill/pending")
+async def replication_backfill_pending(
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    return await list_pending_backfill_for_peer(session, peer=peer)
+
+
+@router.post("/api/v1/replication/backfill/{job_id}/progress")
+async def replication_backfill_progress(
+    job_id: str,
+    body: dict[str, Any],
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    res = await report_backfill_progress_from_edge(session, peer=peer, job_id=parse_uuid(job_id), body=body)
+    await _commit_now(session)
+    return res
+
+
+@router.post("/api/v1/replication/credential/confirm")
+async def replication_credential_confirm(
+    body: dict[str, Any],
+    peer: dict[str, Any] = Depends(_machine_peer),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    res = await confirm_credential_rotation(session, peer=peer, body=body)
     await _commit_now(session)
     return res

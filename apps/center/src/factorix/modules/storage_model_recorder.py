@@ -726,6 +726,52 @@ class RecordingDispatcher:
                     "UPDATE storage_record_outbox SET status = 'CONFIRMED', confirmed_at = now(), last_error = NULL WHERE id = ANY(:ids)",
                     {"ids": ok_ids},
                 )
+                ok_set = set(ok_ids)
+                confirmed_rows = [r for r in rows if r["id"] in ok_set]
+                if confirmed_rows:
+                    from factorix.application.replication.capture import capture_model_recorded_safely
+
+                    b_rows = await fetch_all(
+                        session,
+                        """
+                        SELECT tenant_id, physical_db, physical_subtable, model_id, model_field_path
+                        FROM storage_bindings
+                        WHERE status = 'ACTIVE' AND model_id IS NOT NULL
+                        """,
+                        {},
+                    )
+                    model_by_target = {
+                        (str(b["tenant_id"]), str(b["physical_db"]), str(b["physical_subtable"])): (str(b["model_id"]), b.get("model_field_path"))
+                        for b in b_rows
+                        if b.get("model_id") is not None
+                    }
+                    by_t: dict[UUID, list[dict[str, Any]]] = {}
+                    for cr in confirmed_rows:
+                        tid = UUID(str(cr["tenant_id"]))
+                        payload = _json(cr.get("payload_json")) or {}
+                        t_key = (str(tid), str(cr.get("physical_db") or ""), str(cr.get("physical_subtable") or ""))
+                        bound_mid, bound_fp = model_by_target.get(t_key, (None, None))
+                        eff_mid = payload.get("model_id") or bound_mid
+                        if not eff_mid:
+                            continue
+                        by_t.setdefault(tid, []).append(
+                            {
+                                "model_id": eff_mid,
+                                "field_path": bound_fp,
+                                "event_key": cr["event_key"],
+                                "ts": cr.get("ts"),
+                                "data_epoch": cr.get("data_epoch") or 1,
+                                "subtable": f"{cr.get('physical_db')}.{cr.get('physical_subtable')}",
+                                "value": payload,
+                                "value_type": "json",
+                                "quality": "GOOD",
+                            }
+                        )
+                    for tid, mrecs in by_t.items():
+                        try:
+                            await capture_model_recorded_safely(session, tid, mrecs)
+                        except Exception:
+                            log.debug("capture_model_recorded_safely skipped or failed", exc_info=True)
             for rid, attempts, msg in retry:
                 if attempts + 1 >= MAX_ATTEMPTS:
                     failed.append((rid, msg))

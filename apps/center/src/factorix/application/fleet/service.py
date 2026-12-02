@@ -247,14 +247,32 @@ async def revoke_pairing_code(session: AsyncSession, *, tenant_id: UUID, actor_i
 
 
 async def probe_edge(session: AsyncSession, *, host: str, port: int = 8443) -> dict[str, Any]:
-    """Probe an Edge host:port over TLS (`GET /api/v1/replication/identity`) with no DB side effects."""
+    """Probe an Edge host:port (supporting HTTP:8080 discovery -> mandatory TLS:8443 identity + SHA-256 fingerprint) (6.2)."""
     profile = await get_profile(session)
     if profile is None:
         raise AppError(409, "INSTALLATION_NOT_INITIALIZED", "Setup required.")
-    _clean_host, base_url = parse_host_port(host, port)
+    clean_host, base_url = parse_host_port(host, port)
     stages: list[dict[str, Any]] = []
     target = resolve_and_check_target(base_url, field_name="host")
     stages.append({"stage": "dns", "ok": True, "detail": f"Resolved to {target.pinned_ip}"})
+
+    # If user entered standard HTTP app port (e.g. 8080), discover the Edge's TLS endpoint first,
+    # then always perform the verified HTTPS TLS probe to obtain the real SHA-256 fingerprint.
+    if int(port) == 8080:
+        disc_url = f"http://{clean_host}:8080"
+        try:
+            d_code, d_payload, _ = await fetch_peer_json(disc_url, "/api/v1/replication/identity", max_bytes=65536, timeout_s=4.0)
+            if d_code == 200 and isinstance(d_payload, dict):
+                adv = str(d_payload.get("advertised_endpoint") or "").strip()
+                if adv.startswith("https://"):
+                    base_url = adv.rstrip("/")
+                else:
+                    base_url = f"https://{clean_host}:8443"
+            else:
+                base_url = f"https://{clean_host}:8443"
+        except Exception:
+            base_url = f"https://{clean_host}:8443"
+        resolve_and_check_target(base_url, field_name="host")
 
     status_code, payload, fp = await fetch_peer_json(base_url, "/api/v1/replication/identity", max_bytes=65536)
     if status_code >= 400:
@@ -1313,18 +1331,33 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
     )
     raw_token = new_token()
     cred_id = uuid4()
+    cfg = get_settings()
+    pending_enc = encrypt_secret(cfg.data_key, raw_token)
+    await execute(
+        session,
+        """
+        UPDATE peer_trust
+        SET rotation_state = 'PENDING_DELIVERY',
+            pending_encrypted_token = :penc,
+            pending_credential_id = :pcid,
+            pending_key_version = :pkver,
+            updated_at = :now
+        WHERE fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ROTATING'
+        """,
+        {"penc": pending_enc, "pcid": cred_id, "pkver": next_ver, "now": now, "fid": fleet_id, "tid": tenant_id},
+    )
     await execute(
         session,
         """
         INSERT INTO peer_trust (
             id, tenant_id, fleet_installation_id, direction, peer_installation_id, peer_tenant_id,
             peer_role, peer_label, peer_endpoint, peer_tls_fingerprint, credential_id, key_version,
-            token_hash, scopes_json, state, created_at, updated_at
+            token_hash, scopes_json, state, rotation_state, created_at, updated_at
         )
         VALUES (
             :id, :tid, :fid, 'CENTER_TO_EDGE', :oid, :otid,
             'EDGE', :label, :ep, :fp, :cid, :kver,
-            :th, '["replication"]'::jsonb, 'ACTIVE', :now, :now
+            :th, '["replication"]'::jsonb, 'ACTIVE', 'PENDING_DELIVERY', :now, :now
         )
         """,
         {
@@ -1342,8 +1375,38 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
             "now": now,
         },
     )
-    await audit(session, tenant_id=tenant_id, event_type="FLEET_CREDENTIAL_ROTATED", actor_id=actor_id, entity_type="fleet_installation", entity_id=fleet_id, before=None, after={"key_version": next_ver, "credential_id": str(cred_id)}, correlation_id=uuid4().hex)
-    return {"fleet_installation_id": str(fleet_id), "credential_id": str(cred_id), "key_version": next_ver, "overlap_expires_at": overlap_until}
+    await audit(session, tenant_id=tenant_id, event_type="FLEET_CREDENTIAL_ROTATED", actor_id=actor_id, entity_type="fleet_installation", entity_id=fleet_id, before=None, after={"key_version": next_ver, "credential_id": str(cred_id), "rotation_state": "PENDING_DELIVERY"}, correlation_id=uuid4().hex)
+    return {"fleet_installation_id": str(fleet_id), "credential_id": str(cred_id), "key_version": next_ver, "overlap_expires_at": overlap_until, "rotation_state": "PENDING_DELIVERY"}
+
+
+async def confirm_credential_rotation(session: AsyncSession, *, peer: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
+    """Center handler: Edge confirms it persisted & switched to the new credential (EDGE-023, R23)."""
+    fid = peer.get("fleet_installation_id")
+    tid = peer["tenant_id"]
+    cred_id = peer.get("credential_id")
+    now = utcnow()
+    await _sync_tx(session, lock_key=74200208)
+    await execute(
+        session,
+        """
+        UPDATE peer_trust
+        SET state = 'REVOKED', revoked_at = :now, rotation_state = 'CONFIRMED',
+            pending_encrypted_token = NULL, updated_at = :now
+        WHERE fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ROTATING'
+          AND pending_credential_id = :cid
+        """,
+        {"fid": fid, "tid": tid, "cid": cred_id, "now": now},
+    )
+    await execute(
+        session,
+        """
+        UPDATE peer_trust
+        SET rotation_state = 'CONFIRMED', updated_at = :now
+        WHERE fleet_installation_id = :fid AND tenant_id = :tid AND credential_id = :cid
+        """,
+        {"fid": fid, "tid": tid, "cid": cred_id, "now": now},
+    )
+    return {"status": "CONFIRMED", "credential_id": str(cred_id)}
 
 
 async def revoke_fleet_edge(session: AsyncSession, *, tenant_id: UUID, actor_id: UUID, fleet_id: UUID) -> dict[str, Any]:
@@ -1398,6 +1461,10 @@ async def get_sync_status(session: AsyncSession, *, tenant_id: UUID) -> dict[str
             "tls_fingerprint": _fingerprint_for_node(profile),
             "paired": trust is not None,
             "paused": bool(trust.get("sync_paused")) if trust else False,
+            "local_paused": bool(trust.get("local_paused")) if trust else False,
+            "center_paused": bool(trust.get("center_paused")) if trust else False,
+            "security_suspended": bool(trust.get("security_suspended")) if trust else False,
+            "effective_paused": bool((trust.get("local_paused") or trust.get("center_paused") or trust.get("security_suspended") or trust.get("sync_paused"))) if trust else False,
             "link_status": "UNPAIRED" if trust is None else ("ONLINE" if trust.get("last_heartbeat_at") else "PAIRING"),
             "center": {
                 "installation_id": str(trust["peer_installation_id"]),
@@ -1458,12 +1525,20 @@ async def update_edge_sharing_scope(
 
 
 async def set_edge_paused_on_edge(session: AsyncSession, *, tenant_id: UUID, actor_id: UUID, paused: bool) -> dict[str, Any]:
+    """Update ONLY `local_paused` on Edge and compute `sync_paused = local_paused OR center_paused OR security_suspended` (EDGE-016)."""
     trust = await fetch_one(session, "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1", {})
     if trust is None:
         raise AppError(409, "NOT_PAIRED", "Edge is not paired to any Center.")
     await _sync_tx(session)
-    await execute(session, "UPDATE peer_trust SET sync_paused = :p, updated_at = :now WHERE id = :id", {"p": paused, "now": utcnow(), "id": trust["id"]})
-    await audit(session, tenant_id=tenant_id, event_type="EDGE_SYNC_PAUSED" if paused else "EDGE_SYNC_RESUMED", actor_id=actor_id, entity_type="peer_trust", entity_id=as_uuid(trust["id"]), before=None, after={"paused": paused}, correlation_id=uuid4().hex)
+    center_p = bool(trust.get("center_paused"))
+    sec_p = bool(trust.get("security_suspended"))
+    eff_p = bool(paused) or center_p or sec_p
+    await execute(
+        session,
+        "UPDATE peer_trust SET local_paused = :lp, sync_paused = :ep, updated_at = :now WHERE id = :id",
+        {"lp": paused, "ep": eff_p, "now": utcnow(), "id": trust["id"]},
+    )
+    await audit(session, tenant_id=tenant_id, event_type="EDGE_SYNC_PAUSED" if paused else "EDGE_SYNC_RESUMED", actor_id=actor_id, entity_type="peer_trust", entity_id=as_uuid(trust["id"]), before=None, after={"local_paused": paused, "effective_paused": eff_p}, correlation_id=uuid4().hex)
     return await get_sync_status(session, tenant_id=tenant_id)
 
 
@@ -1511,6 +1586,9 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
         "local_signals": int(body.get("local_signals") or 0),
         "acquisition_ok": bool(body.get("acquisition_ok", True)),
         "ingestion_ok": bool(body.get("ingestion_ok", True)),
+        "local_paused": bool(body.get("local_paused", False)),
+        "effective_paused": bool(body.get("effective_paused", False)),
+        "axes": dict(body.get("axes") or {}),
     }
     row = await fetch_one(
         session,
@@ -1528,17 +1606,46 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
     )
     if row is None:
         raise AppError(401, "CREDENTIAL_REVOKED", "Fleet installation was revoked.")
+
+    # Check if there is a pending credential rotation to deliver to Edge over pinned HTTPS (EDGE-023)
+    pending_rot: dict[str, Any] | None = None
+    rot_row = await fetch_one(
+        session,
+        """
+        SELECT pending_credential_id, pending_key_version, pending_encrypted_token
+        FROM peer_trust
+        WHERE fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ROTATING'
+          AND rotation_state IN ('PENDING_DELIVERY', 'DELIVERED') AND pending_encrypted_token IS NOT NULL
+        ORDER BY updated_at DESC LIMIT 1
+        """,
+        {"fid": fleet_id, "tid": peer["tenant_id"]},
+    )
+    if rot_row is not None:
+        cfg = get_settings()
+        new_raw = decrypt_secret(cfg.data_key, bytes(rot_row["pending_encrypted_token"]))
+        pending_rot = {
+            "credential_id": str(rot_row["pending_credential_id"]),
+            "key_version": int(rot_row["pending_key_version"] or 2),
+            "token": new_raw,
+        }
+        await execute(
+            session,
+            "UPDATE peer_trust SET rotation_state = 'DELIVERED', updated_at = :now WHERE fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ROTATING'",
+            {"fid": fleet_id, "tid": peer["tenant_id"], "now": now},
+        )
+
     return {
         "server_time": now.isoformat().replace("+00:00", "Z"),
         "protocol_min": PROTOCOL_MIN,
         "protocol_max": PROTOCOL_MAX,
         "desired_paused": bool(row["desired_paused"]),
         "desired_policy_revision": int(row["desired_policy_revision"]),
+        "pending_rotation": pending_rot,
     }
 
 
 async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
-    """Best-effort Edge->Center heartbeat step for the background health loop."""
+    """Best-effort Edge->Center heartbeat step: 7-axis health (EDGE-022), 3-state pause (EDGE-016), rotation (EDGE-023)."""
     profile = await get_profile(session)
     if profile is None or str(profile["role"]).upper() != "EDGE":
         return False
@@ -1551,15 +1658,71 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
     rt = await fetch_all(session, "SELECT role, health, last_heartbeat FROM collector_runtime_status", {})
     acq_ok = any(r.get("role") == "acquisition" and str(r.get("health") or "").upper() != "DOWN" for r in rt)
     ing_ok = any(r.get("role") == "ingestion" and str(r.get("health") or "").upper() != "DOWN" for r in rt)
-    conn_row = await fetch_one(session, "SELECT COUNT(*) AS c FROM connections WHERE tenant_id = :tid AND status <> 'ARCHIVED'", {"tid": local_tenant})
+
+    # 7-Axis Health (EDGE-022): real OT connection health, storage health, sync backlog, metadata rev, data freshness
+    conn_stats = await fetch_one(
+        session,
+        """
+        SELECT COUNT(*) AS total,
+               SUM(CASE WHEN status = 'ACTIVE' AND health = 'HEALTHY' THEN 1 ELSE 0 END) AS healthy,
+               SUM(CASE WHEN status = 'ACTIVE' AND health = 'DEGRADED' THEN 1 ELSE 0 END) AS degraded
+        FROM connections WHERE tenant_id = :tid AND status <> 'ARCHIVED'
+        """,
+        {"tid": local_tenant},
+    )
     sig_row = await fetch_one(session, "SELECT COUNT(*) AS c FROM signal_definitions WHERE tenant_id = :tid AND status <> 'ARCHIVED'", {"tid": local_tenant})
+    sync_stats = await fetch_one(
+        session,
+        """
+        SELECT COUNT(*) AS pending,
+               SUM(CASE WHEN state = 'QUARANTINED' THEN 1 ELSE 0 END) AS quarantined
+        FROM replication_outbox WHERE tenant_id = :tid AND state IN ('READY', 'IN_FLIGHT', 'RECEIPTED', 'QUARANTINED')
+        """,
+        {"tid": local_tenant},
+    )
+    fresh_stats = await fetch_one(
+        session,
+        """
+        SELECT SUM(CASE WHEN quality = 'GOOD' THEN 1 ELSE 0 END) AS good_cnt,
+               SUM(CASE WHEN quality IN ('BAD', 'STALE') THEN 1 ELSE 0 END) AS bad_cnt
+        FROM latest_signal_state WHERE tenant_id = :tid
+        """,
+        {"tid": local_tenant},
+    )
+    total_conns = int((conn_stats or {}).get("total") or 0)
+    healthy_conns = int((conn_stats or {}).get("healthy") or 0) if acq_ok else 0
+    degraded_conns = int((conn_stats or {}).get("degraded") or 0)
+    local_p = bool(trust.get("local_paused"))
+    center_p = bool(trust.get("center_paused"))
+    sec_p = bool(trust.get("security_suspended"))
+    eff_p = local_p or center_p or sec_p
+
+    axes = {
+        "link_health": "ONLINE",
+        "runtime_health": {"acquisition_ok": acq_ok, "ingestion_ok": ing_ok},
+        "ot_connection_health": {"total": total_conns, "healthy": healthy_conns, "degraded": degraded_conns},
+        "storage_health": {"postgres_ok": True, "tdengine_ok": bool(cfg.tdengine_dsn)},
+        "sync_health": {
+            "pending_outbox": int((sync_stats or {}).get("pending") or 0),
+            "pending_bytes": int(trust.get("pending_outbox_bytes") or 0),
+            "quarantined": int((sync_stats or {}).get("quarantined") or 0),
+        },
+        "metadata_health": {"pushed_catalog_rev": int(trust.get("last_pushed_catalog_rev") or 0)},
+        "data_freshness": {
+            "good_signals": int((fresh_stats or {}).get("good_cnt") or 0),
+            "stale_or_bad_signals": int((fresh_stats or {}).get("bad_cnt") or 0),
+        },
+    }
     body = {
-        "runtime_health": "HEALTHY" if (acq_ok and ing_ok) else "DEGRADED",
-        "local_connections": int((conn_row or {}).get("c") or 0),
-        "healthy_connections": int((conn_row or {}).get("c") or 0) if acq_ok else 0,
+        "runtime_health": "HEALTHY" if (acq_ok and ing_ok and degraded_conns == 0) else "DEGRADED",
+        "local_connections": total_conns,
+        "healthy_connections": healthy_conns,
         "local_signals": int((sig_row or {}).get("c") or 0),
         "acquisition_ok": acq_ok,
         "ingestion_ok": ing_ok,
+        "local_paused": local_p,
+        "effective_paused": eff_p,
+        "axes": axes,
     }
     status_code, hb_body, _ = await fetch_peer_json(
         str(trust["peer_endpoint"]),
@@ -1572,11 +1735,43 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
     )
     if status_code == 200:
         now = utcnow()
+        # EDGE-016: Center updates ONLY `center_paused`; NEVER overwrites Edge admin's `local_paused`!
         desired_paused = bool(hb_body.get("desired_paused"))
-        if desired_paused != bool(trust.get("sync_paused")):
-            await execute(session, "UPDATE peer_trust SET sync_paused = :p, last_heartbeat_at = :now WHERE id = :id", {"p": desired_paused, "now": now, "id": trust["id"]})
-        else:
-            await execute(session, "UPDATE peer_trust SET last_heartbeat_at = :now WHERE id = :id", {"now": now, "id": trust["id"]})
+        new_eff = local_p or desired_paused or sec_p
+        await execute(
+            session,
+            "UPDATE peer_trust SET center_paused = :cp, sync_paused = :ep, last_heartbeat_at = :now WHERE id = :id",
+            {"cp": desired_paused, "ep": new_eff, "now": now, "id": trust["id"]},
+        )
+
+        # EDGE-023: Stateful credential rotation delivery -> local switch -> confirm
+        pending_rot = hb_body.get("pending_rotation")
+        if isinstance(pending_rot, dict) and pending_rot.get("token") and pending_rot.get("credential_id"):
+            new_raw_token = str(pending_rot["token"])
+            new_cid = UUID(str(pending_rot["credential_id"]))
+            new_kver = int(pending_rot.get("key_version") or 2)
+            c_code, _c_body, _ = await fetch_peer_json(
+                str(trust["peer_endpoint"]),
+                "/api/v1/replication/credential/confirm",
+                method="POST",
+                json_body={"credential_id": str(new_cid)},
+                headers={"Authorization": f"Bearer {new_raw_token}"},
+                expected_fingerprint=str(trust["peer_tls_fingerprint"]),
+                timeout_s=5.0,
+            )
+            if c_code == 200:
+                new_enc = encrypt_secret(cfg.data_key, new_raw_token)
+                await execute(
+                    session,
+                    """
+                    UPDATE peer_trust
+                    SET encrypted_token = :enc, credential_id = :cid, key_version = :kver,
+                        rotation_state = 'CONFIRMED', updated_at = :now
+                    WHERE id = :id
+                    """,
+                    {"enc": new_enc, "cid": new_cid, "kver": new_kver, "now": now, "id": trust["id"]},
+                )
+                token = new_raw_token
 
         desired_rev = int(hb_body.get("desired_policy_revision") or 0)
         local_pol = await fetch_one(

@@ -59,7 +59,34 @@ OP_STABLE_COL_TYPES: dict[str, str] = {
     "op_json": "VARCHAR(32768)",
 }
 
+REPLICA_STABLES: dict[str, str] = {
+    "float64": "rep_float64",
+    "int64": "rep_int64",
+    "bool": "rep_bool",
+    "string": "rep_string",
+    "enum": "rep_string",
+    "json": "rep_json",
+    "timestamp": "rep_int64",
+}
+
+REPLICA_STABLE_COL_TYPES: dict[str, str] = {
+    "rep_float64": "DOUBLE",
+    "rep_int64": "BIGINT",
+    "rep_bool": "BOOL",
+    "rep_string": "NCHAR(4096)",
+    "rep_json": "VARCHAR(48000)",
+}
+
 MODEL_SNAPSHOTS_STABLE = "model_snapshots"
+
+
+def replica_subtable_name(stream_kind: str, value_type: str, mapped_id: UUID | str) -> str:
+    """Deterministic, stream-kind and value-type isolated subtable name for Central TDengine replicas."""
+    sk_clean = re.sub(r"[^a-z0-9_]", "_", str(stream_kind or "signal_operational").lower())
+    st = REPLICA_STABLES.get(str(value_type or "float64").lower(), "rep_string")
+    vt_short = st.removeprefix("rep_")
+    mid = UUID(str(mapped_id)).hex
+    return f"rep_{sk_clean}_{vt_short}_{mid}"
 
 
 class TDEngineError(RuntimeError):
@@ -554,6 +581,132 @@ class TDEngineClient:
             ") TAGS (`group_id` NCHAR(36))"
         )
         return db
+
+    async def ensure_replica_schema(
+        self,
+        tenant_id: UUID | str,
+        *,
+        keep_days: int | None = None,
+        cache_mb: int | None = None,
+        vgroups: int | None = None,
+    ) -> str:
+        """Provision typed Central TDengine replica STables with composite primary key `(ts, event_key)` (EDGE-005)."""
+        db = await self.ensure_tenant_database(tenant_id, keep_days=keep_days, cache_mb=cache_mb, vgroups=vgroups)
+        for stable, val_col_type in REPLICA_STABLE_COL_TYPES.items():
+            fq = quote_fq_table(db, stable)
+            await self.execute_sql(
+                f"CREATE STABLE IF NOT EXISTS {fq} ("
+                "`ts` TIMESTAMP, "
+                "`event_key` VARCHAR(128) COMPOSITE KEY, "
+                f"`val` {val_col_type}, "
+                "`source_time` TIMESTAMP, "
+                "`raw_quality` NCHAR(16), "
+                "`unit` NCHAR(32), "
+                "`origin_epoch` BIGINT, "
+                "`stream_kind` NCHAR(32), "
+                "`content_hash` NCHAR(64)"
+                ") TAGS ("
+                "`mapped_id` NCHAR(36), "
+                "`origin_inst_id` NCHAR(36), "
+                "`stream_kind_tag` NCHAR(32)"
+                ")"
+            )
+        return db
+
+    async def write_replica_records(
+        self,
+        tenant_id: UUID | str,
+        records: Sequence[Mapping[str, Any]],
+    ) -> BatchWriteResult:
+        """Persist replicated Edge history into typed Central TDengine STables without mutating timestamps."""
+        if not records:
+            return BatchWriteResult(succeeded_ids=(), failures=())
+        db = tenant_database_name(tenant_id, prefix=self._config.db_prefix)
+        cols = (
+            "ts",
+            "event_key",
+            "val",
+            "source_time",
+            "raw_quality",
+            "unit",
+            "origin_epoch",
+            "stream_kind",
+            "content_hash",
+        )
+        items: list[SubtableWriteItem] = []
+        for rec in records:
+            skind = str(rec.get("stream_kind") or "signal_operational")
+            vtype = str(rec.get("value_type") or "float64").lower()
+            stable = REPLICA_STABLES.get(vtype, "rep_string")
+            mapped_id = str(rec["mapped_id"])
+            origin_inst_id = str(rec.get("origin_inst_id") or "")
+            subtable = replica_subtable_name(skind, vtype, mapped_id)
+            ekey = str(rec["event_key"])[:128]
+            ts_dt = rec["event_time"]
+            src_dt = rec.get("source_time")
+            raw_val = rec.get("value")
+            if stable == "rep_json" and raw_val is not None and not isinstance(raw_val, str):
+                import json as _json
+                raw_val = _json.dumps(raw_val, ensure_ascii=False, separators=(",", ":"))
+            if stable == "rep_string" and raw_val is not None and not isinstance(raw_val, str):
+                raw_val = str(raw_val)
+            if stable == "rep_int64" and raw_val is not None:
+                raw_val = int(raw_val)
+            elif stable == "rep_float64" and raw_val is not None:
+                raw_val = float(raw_val)
+            elif stable == "rep_bool" and raw_val is not None:
+                raw_val = bool(raw_val)
+            val_types = (
+                "timestamp",
+                "string",
+                vtype if vtype in REPLICA_STABLES else "string",
+                "timestamp",
+                "string",
+                "string",
+                "int64",
+                "string",
+                "string",
+            )
+            items.append(
+                SubtableWriteItem(
+                    item_id=str(rec.get("inbox_id") or ekey),
+                    stable=stable,
+                    subtable=subtable,
+                    tags=(mapped_id[:36], origin_inst_id[:36], skind[:32]),
+                    columns=cols,
+                    values=(
+                        ts_dt,
+                        ekey,
+                        raw_val,
+                        src_dt,
+                        str(rec.get("source_quality") or "UNKNOWN")[:16],
+                        (str(rec["unit"])[:32] if rec.get("unit") is not None else None),
+                        max(1, int(rec.get("origin_epoch") or 1)),
+                        skind[:32],
+                        str(rec.get("content_hash") or "")[:64],
+                    ),
+                    value_types=val_types,
+                )
+            )
+        res = await self.write_batch(db, items)
+        if res.failures and any(
+            "not exist" in f.message.lower()
+            or "doesn't exist" in f.message.lower()
+            or "does not exist" in f.message.lower()
+            or "0x0362" in f.message.lower()
+            or "0x0388" in f.message.lower()
+            or "0x2603" in f.message.lower()
+            for f in res.failures
+        ):
+            await self.ensure_replica_schema(tenant_id)
+            failed_ids = {f.item_id for f in res.failures}
+            retry_items = [it for it in items if it.item_id in failed_ids]
+            retry_res = await self.write_batch(db, retry_items)
+            return BatchWriteResult(
+                succeeded_ids=res.succeeded_ids + retry_res.succeeded_ids,
+                failures=retry_res.failures,
+            )
+        return res
 
     # ------------------------------------------------------------------
     # Batched writes with item-level partial-failure isolation

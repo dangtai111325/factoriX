@@ -10,6 +10,7 @@ from factorix.application.fleet.endpoint_policy import (
 )
 from factorix.application.fleet.machine_auth import require_machine_peer
 from factorix.application.fleet.service import (
+    confirm_credential_rotation,
     connect_to_center,
     create_pairing_code,
     disconnect_from_center,
@@ -40,6 +41,7 @@ from factorix.application.fleet.service import (
 
 __all__ = [
     "ResolvedTarget",
+    "confirm_credential_rotation",
     "connect_to_center",
     "create_pairing_code",
     "disconnect_from_center",

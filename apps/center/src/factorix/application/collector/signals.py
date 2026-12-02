@@ -329,6 +329,25 @@ async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sign
     result = await _signal(session, tenant_id, signal_id)
     latest_source = (await _current_sources(session, tenant_id, [signal_id])).get(signal_id)
     result["source"] = _source_view(latest_source)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="signal",
+        entity_id=signal_id,
+        operation="UPSERT",
+        payload={
+            "key": result.get("key"),
+            "display_name": result.get("display_name") or result.get("key"),
+            "data_type": result.get("data_type"),
+            "unit": result.get("unit"),
+            "expected_interval_ms": result.get("expected_interval_ms"),
+            "origin_resource_id": result.get("resource_id"),
+            "status": result.get("status"),
+            "version": result.get("version"),
+        },
+    )
     return result
 
 
@@ -339,6 +358,9 @@ async def delete_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sig
     await _set_binding_enabled(session, [signal_id], False)
     await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="SIGNAL_DELETE", actor_id=actor, entity_type="signal", entity_id=signal_id, before={"status": sig["status"]}, after={"status": "ARCHIVED"}, correlation_id=correlation_id)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(session, tenant_id=tenant_id, entity_kind="signal", entity_id=signal_id, operation="TOMBSTONE", payload={"status": "ARCHIVED"})
     return {"id": str(signal_id), "status": "ARCHIVED"}
 
 

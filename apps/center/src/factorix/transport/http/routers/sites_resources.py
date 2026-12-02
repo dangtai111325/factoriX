@@ -83,8 +83,19 @@ async def list_resources(
 
 @router.post("/api/v1/resources", status_code=201)
 async def create_resource(body: ResourceIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
     tenant_id, actor = _ids(principal)
-    return await resources.create_resource(session, tenant_id, actor, body, correlation_id(request))
+    res = await resources.create_resource(session, tenant_id, actor, body, correlation_id(request))
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="resource",
+        entity_id=parse_uuid(res["id"]),
+        operation="UPSERT",
+        payload={"name": res.get("name"), "code": res.get("code"), "origin_parent_id": res.get("parent_id"), "status": res.get("status"), "type_key": res.get("type_key")},
+    )
+    return res
 
 
 @router.get("/api/v1/resources/{resource_id}")
@@ -95,10 +106,21 @@ async def resource_detail(resource_id: str, principal: dict[str, Any] = Depends(
 
 @router.patch("/api/v1/resources/{resource_id}")
 async def patch_resource(resource_id: str, body: ResourcePatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
     tenant_id, actor = _ids(principal)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
-    return await resources.patch_resource(session, tenant_id, actor, rid, body, correlation_id(request))
+    res = await resources.patch_resource(session, tenant_id, actor, rid, body, correlation_id(request))
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="resource",
+        entity_id=rid,
+        operation="UPSERT",
+        payload={"name": res.get("name"), "code": res.get("code"), "origin_parent_id": res.get("parent_id"), "status": res.get("status"), "type_key": res.get("type_key")},
+    )
+    return res
 
 
 @router.get("/api/v1/resources/{resource_id}/archive-impact")
@@ -109,20 +131,35 @@ async def resource_archive_impact(resource_id: str, principal: dict[str, Any] = 
 
 @router.post("/api/v1/resources/{resource_id}/archive")
 async def archive_resource(resource_id: str, request: Request, body: resources.ArchiveIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
     tenant_id, actor = _ids(principal)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
-    return await resources.archive_resource(
+    res = await resources.archive_resource(
         session, tenant_id, actor, rid, correlation_id(request), archive_models=bool(body and body.archive_models)
     )
+    await emit_catalog_change_safely(session, tenant_id=tenant_id, entity_kind="resource", entity_id=rid, operation="TOMBSTONE", payload={"status": "ARCHIVED"})
+    return res
 
 
 @router.post("/api/v1/resources/{resource_id}/restore")
 async def restore_resource(resource_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
     tenant_id, actor = _ids(principal)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
-    return await resources.restore_resource(session, tenant_id, actor, rid, correlation_id(request))
+    res = await resources.restore_resource(session, tenant_id, actor, rid, correlation_id(request))
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="resource",
+        entity_id=rid,
+        operation="UPSERT",
+        payload={"name": res.get("name"), "code": res.get("code"), "origin_parent_id": res.get("parent_id"), "status": res.get("status"), "type_key": res.get("type_key")},
+    )
+    return res
 
 
 @router.post("/api/v1/resources/{resource_id}/move")

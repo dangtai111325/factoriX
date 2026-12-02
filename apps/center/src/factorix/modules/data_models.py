@@ -373,6 +373,21 @@ async def signal_states(session: AsyncSession, tenant_id: UUID, signal_ids: Iter
             connection_id=str(row["connection_id"]) if row.get("connection_id") else None,
             connection_name=row.get("connection_name"),
         )
+    missing_rep = [str(u).lower() for u in ids if str(u).lower() not in out]
+    if missing_rep:
+        try:
+            from factorix.application.replication.adapters import load_replica_latest_states
+
+            rep_states = await load_replica_latest_states(session, tenant_id, [UUID(s) for s in missing_rep])
+            for sid_s, rep in rep_states.items():
+                out[sid_s] = B.SignalStatus(
+                    status=str(rep.get("quality") or "UNKNOWN").upper(),
+                    reason=rep.get("reason_code"),
+                    connection_id=None,
+                    connection_name=rep.get("origin_label"),
+                )
+        except Exception:
+            pass
     return out
 
 

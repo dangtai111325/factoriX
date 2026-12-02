@@ -567,6 +567,134 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
         elif kind == "signal":
             if op == "TOMBSTONE":
                 await execute(session, "UPDATE replica_signals SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid", {"cid": cid, "now": now})
+            else:
+                res_oid = payload.get("origin_resource_id") or payload.get("resource_id")
+                res_cid = (
+                    await resolve_or_create_center_id(
+                        session,
+                        tenant_id=tenant_id,
+                        origin_installation_id=origin_inst_id,
+                        origin_tenant_id=origin_tenant_id,
+                        kind="resource",
+                        origin_id=UUID(str(res_oid)),
+                    )
+                    if res_oid
+                    else None
+                )
+                await execute(
+                    session,
+                    """
+                    INSERT INTO replica_signals (
+                        center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id,
+                        key, display_name, data_type, unit, expected_interval_ms, status, version, history_capable, accessible, updated_at
+                    )
+                    VALUES (:cid, :tid, :oiid, :oid, :rcid, :key, :dname, :dtype, :unit, :iv, :st, :ver, :hcap, TRUE, :now)
+                    ON CONFLICT (center_id) DO UPDATE SET
+                        mapped_resource_id = COALESCE(EXCLUDED.mapped_resource_id, replica_signals.mapped_resource_id),
+                        key = EXCLUDED.key,
+                        display_name = EXCLUDED.display_name,
+                        data_type = EXCLUDED.data_type,
+                        unit = EXCLUDED.unit,
+                        expected_interval_ms = EXCLUDED.expected_interval_ms,
+                        status = EXCLUDED.status,
+                        version = EXCLUDED.version,
+                        accessible = TRUE,
+                        updated_at = EXCLUDED.updated_at
+                    """,
+                    {
+                        "cid": cid,
+                        "tid": tenant_id,
+                        "oiid": origin_inst_id,
+                        "oid": origin_id,
+                        "rcid": res_cid,
+                        "key": str(payload.get("key") or str(origin_id)),
+                        "dname": str(payload.get("display_name") or payload.get("key") or str(origin_id)),
+                        "dtype": str(payload.get("data_type") or "float64"),
+                        "unit": payload.get("unit"),
+                        "iv": payload.get("expected_interval_ms"),
+                        "st": str(payload.get("status") or "ACTIVE"),
+                        "ver": int(payload.get("version") or 1),
+                        "hcap": bool(payload.get("history_capable", True)),
+                        "now": now,
+                    },
+                )
+        elif kind == "connection":
+            if op == "TOMBSTONE":
+                await execute(session, "UPDATE replica_connections SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid", {"cid": cid, "now": now})
+            else:
+                await execute(
+                    session,
+                    """
+                    INSERT INTO replica_connections (center_id, tenant_id, origin_installation_id, origin_id, name, protocol, status, health, accessible, updated_at)
+                    VALUES (:cid, :tid, :oiid, :oid, :name, :proto, :st, :health, TRUE, :now)
+                    ON CONFLICT (center_id) DO UPDATE SET
+                        name = EXCLUDED.name, protocol = EXCLUDED.protocol, status = EXCLUDED.status,
+                        health = EXCLUDED.health, accessible = TRUE, updated_at = EXCLUDED.updated_at
+                    """,
+                    {
+                        "cid": cid,
+                        "tid": tenant_id,
+                        "oiid": origin_inst_id,
+                        "oid": origin_id,
+                        "name": str(payload.get("name") or "Connection"),
+                        "proto": str(payload.get("protocol") or "MODBUS_TCP"),
+                        "st": str(payload.get("status") or "ACTIVE"),
+                        "health": str(payload.get("health") or "HEALTHY"),
+                        "now": now,
+                    },
+                )
+        elif kind == "model":
+            if op == "TOMBSTONE":
+                await execute(session, "UPDATE replica_models SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid", {"cid": cid, "now": now})
+            else:
+                await execute(
+                    session,
+                    """
+                    INSERT INTO replica_models (center_id, tenant_id, origin_installation_id, origin_id, name, status, schema_version, fields_json, safe_spec_json, revision, accessible, updated_at)
+                    VALUES (:cid, :tid, :oiid, :oid, :name, :st, :sver, CAST(:fields AS jsonb), CAST(:spec AS jsonb), :rev, TRUE, :now)
+                    ON CONFLICT (center_id) DO UPDATE SET
+                        name = EXCLUDED.name, status = EXCLUDED.status, fields_json = EXCLUDED.fields_json,
+                        safe_spec_json = EXCLUDED.safe_spec_json, revision = EXCLUDED.revision, accessible = TRUE, updated_at = EXCLUDED.updated_at
+                    """,
+                    {
+                        "cid": cid,
+                        "tid": tenant_id,
+                        "oiid": origin_inst_id,
+                        "oid": origin_id,
+                        "name": str(payload.get("name") or "Model"),
+                        "st": str(payload.get("status") or "RUNNING"),
+                        "sver": int(payload.get("schema_version") or 1),
+                        "fields": canonical_json(payload.get("fields") or []),
+                        "spec": canonical_json(payload.get("safe_spec") or {}),
+                        "rev": int(payload.get("revision") or 1),
+                        "now": now,
+                    },
+                )
+        elif kind == "dashboard":
+            if op == "TOMBSTONE":
+                await execute(session, "UPDATE replica_dashboards SET accessible = FALSE, updated_at = :now WHERE center_id = :cid", {"cid": cid, "now": now})
+            else:
+                await execute(
+                    session,
+                    """
+                    INSERT INTO replica_dashboards (center_id, tenant_id, origin_installation_id, origin_id, name, description, published_revision, document_json, assets_manifest_json, accessible, updated_at)
+                    VALUES (:cid, :tid, :oiid, :oid, :name, :desc, :rev, CAST(:doc AS jsonb), '[]'::jsonb, TRUE, :now)
+                    ON CONFLICT (center_id) DO UPDATE SET
+                        name = EXCLUDED.name, description = EXCLUDED.description, published_revision = EXCLUDED.published_revision,
+                        document_json = EXCLUDED.document_json, accessible = TRUE, updated_at = EXCLUDED.updated_at
+                    """,
+                    {
+                        "cid": cid,
+                        "tid": tenant_id,
+                        "oiid": origin_inst_id,
+                        "oid": origin_id,
+                        "name": str(payload.get("name") or "Dashboard"),
+                        "desc": str(payload.get("description") or ""),
+                        "rev": int(payload.get("published_revision") or 1),
+                        "doc": canonical_json(payload.get("document") or {}),
+                        "now": now,
+                    },
+                )
 
     await execute(
         session,

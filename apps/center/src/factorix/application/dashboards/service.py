@@ -348,6 +348,16 @@ async def publish_dashboard(session: AsyncSession, tenant_id: UUID, actor: UUID,
     await _audit(session, tenant_id, actor, "DASHBOARD_PUBLISH", dashboard_id, correlation_id,
                  before={"published_revision": current.get("published_revision")},
                  after={"revision": revision, "note": body.note.strip(), "widget_count": len(document["widgets"])})
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="dashboard",
+        entity_id=dashboard_id,
+        operation="UPSERT",
+        payload={"name": current.get("name"), "description": current.get("description") or "", "published_revision": revision, "document": document},
+    )
     return await _detail(session, tenant_id, dashboard_id)
 
 

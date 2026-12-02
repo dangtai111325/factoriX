@@ -28,6 +28,7 @@ from factorix.application.replication import (
     list_gaps,
     list_quarantine,
     list_sync_progress,
+    preview_backfill_coverage,
     push_catalog_snapshot_from_edge,
     retry_quarantine_item,
     run_backfill_job_on_edge,
@@ -246,6 +247,25 @@ async def sync_backfill_list(
     return {"items": [{**r, "id": str(r["id"]), "origin_installation_id": str(r["origin_installation_id"])} for r in rows]}
 
 
+@router.post("/api/v1/sync/backfill/preview")
+async def sync_backfill_preview(
+    body: BackfillIn,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    tenant_id, _ = _ids(principal)
+    oiid = parse_uuid(body.origin_installation_id) if body.origin_installation_id else None
+    return await preview_backfill_coverage(
+        session,
+        tenant_id=tenant_id,
+        origin_installation_id=oiid,
+        history_mode=body.history_mode,
+        from_ts=body.from_ts,
+        to_ts=body.to_ts,
+        selector=body.selector,
+    )
+
+
 @router.post("/api/v1/sync/backfill", status_code=201)
 async def sync_backfill_create(
     body: BackfillIn,
@@ -297,7 +317,7 @@ async def sync_run_once(
         sent_res = await run_edge_sender_cycle(session)
         return {"role": role, "baseline_captured": captured, **sent_res}
     hp = get_history_provider()
-    td_client = getattr(hp, "td", None)
+    td_client = getattr(hp, "client", None) or getattr(hp, "td", None)
     mat_res = await run_center_materializer_cycle(session, td_client=td_client)
     await _commit_now(session)
     return {"role": role, **mat_res}

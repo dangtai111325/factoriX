@@ -41,6 +41,8 @@ from factorix.platform.errors import AppError
 from factorix.platform.tdengine import (
     MODEL_SNAPSHOTS_STABLE,
     OP_STABLE_COL_TYPES,
+    REPLICA_STABLE_COL_TYPES,
+    REPLICA_STABLES,
     SubtableWriteItem,
     TDEngineClient,
     TDEngineError,
@@ -48,6 +50,7 @@ from factorix.platform.tdengine import (
     op_subtable_name,
     quote_fq_table,
     quote_ident,
+    replica_subtable_name,
     tenant_database_name,
     to_td_timestamp_us,
     to_utc_datetime,
@@ -277,6 +280,41 @@ class TDengineModelSnapshotProvider:
                 return []
             raise
 
+        return self._decode_snapshot_rows(group_id, rows)
+
+    async def list_snapshots_window(
+        self,
+        tenant_id: UUID,
+        group_id: UUID,
+        *,
+        from_ts: datetime,
+        to_ts: datetime,
+        after_ts_us: int | None = None,
+        limit: int = 500,
+        active_epoch: int | None = 1,
+    ) -> list[ModelSnapshotRecord]:
+        """Read an ascending historical page without changing recent snapshot semantics."""
+        db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
+        fq = quote_fq_table(db, model_snapshot_subtable_name(group_id))
+        bounded = min(max(int(limit), 1), 1001)
+        lower = f"`ts` >= {to_td_timestamp_us(from_ts)}"
+        if after_ts_us is not None:
+            lower += f" AND `ts` > {int(after_ts_us)}"
+        epoch_filter = f" AND `data_epoch` >= {int(active_epoch)}" if active_epoch is not None else ""
+        try:
+            rows = await self._client.query_rows(
+                f"SELECT `ts`, `body_text`, `errors_json`, `error_count`, `data_epoch` "
+                f"FROM {fq} WHERE {lower} AND `ts` < {to_td_timestamp_us(to_ts)}{epoch_filter} "
+                f"ORDER BY `ts` ASC LIMIT {bounded}"
+            )
+        except TDEngineError as exc:
+            if _is_missing_td_object(exc):
+                return []
+            raise
+        return self._decode_snapshot_rows(group_id, rows)
+
+    @staticmethod
+    def _decode_snapshot_rows(group_id: UUID, rows: Sequence[dict[str, Any]]) -> list[ModelSnapshotRecord]:
         out: list[ModelSnapshotRecord] = []
         for row in rows:
             sampled_at = _utc(row.get("ts"))
@@ -1248,3 +1286,73 @@ class TDengineHistoryRepository:
             "disk_bytes": disk_bytes,
             "approximate": False,
         }
+
+    async def query_replica_history(
+        self,
+        tenant_id: UUID,
+        *,
+        mapped_source_id: UUID,
+        stream_kinds: Sequence[str],
+        value_type: str | None,
+        active_epoch: int,
+        start_dt: datetime,
+        end_dt: datetime,
+        max_points: int,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Query Central TDengine replicated subtables (`rep_*`) for Historian/Dashboard (EDGE-004).
+
+        Returns ``(rows, truncated)`` where each row has ``event_time``, ``source_time``,
+        ``value``, ``source_quality``, ``stream_kind``, ``event_key``.
+        """
+        db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
+        start_us = to_td_timestamp_us(start_dt)
+        end_us = to_td_timestamp_us(end_dt)
+        limit_plus = max(1, int(max_points)) + 1
+
+        candidate_vts: list[str]
+        if value_type and str(value_type).lower() in REPLICA_STABLES:
+            candidate_vts = [str(value_type).lower()]
+        else:
+            candidate_vts = ["float64", "int64", "bool", "string", "json"]
+
+        collected: list[dict[str, Any]] = []
+        seen_subtables: set[str] = set()
+        for skind in stream_kinds:
+            for vt in candidate_vts:
+                sub = replica_subtable_name(skind, vt, mapped_source_id)
+                if sub in seen_subtables:
+                    continue
+                seen_subtables.add(sub)
+                fq = quote_fq_table(db, sub)
+                sql = (
+                    f"SELECT `ts`, `event_key`, `val`, `source_time`, `raw_quality`, `stream_kind` "
+                    f"FROM {fq} "
+                    f"WHERE `origin_epoch` >= {max(1, int(active_epoch))} "
+                    f"AND `ts` >= {start_us} AND `ts` < {end_us} "
+                    f"ORDER BY `ts` ASC, `event_key` ASC LIMIT {limit_plus}"
+                )
+                try:
+                    raw_rows = await self._client.query_rows(sql)
+                except TDEngineError as exc:
+                    if _is_missing_td_object(exc):
+                        continue
+                    raise
+                for r in raw_rows:
+                    et = _utc(r.get("ts"))
+                    if et is None:
+                        continue
+                    val = _decode_td_value(r.get("val"), vt)
+                    collected.append(
+                        {
+                            "event_time": et,
+                            "source_time": _utc(r.get("source_time")),
+                            "value": val,
+                            "source_quality": str(r.get("raw_quality") or "UNKNOWN").upper(),
+                            "stream_kind": str(r.get("stream_kind") or skind),
+                            "event_key": str(r.get("event_key") or ""),
+                        }
+                    )
+
+        collected.sort(key=lambda item: (item["event_time"], item["event_key"]))
+        truncated = len(collected) > int(max_points)
+        return collected[: int(max_points)], truncated

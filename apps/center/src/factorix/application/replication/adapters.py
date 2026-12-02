@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -689,10 +689,14 @@ async def query_replica_history(
     end_dt: datetime,
     max_points: int,
 ) -> dict[str, Any]:
-    """Query durable `replica_history_records` + `replication_gap_ranges` with zero gap synthesis."""
+    """Query Central TDengine replicated history (EDGE-004) with accurate coverage semantics (EDGE-010)."""
+    from factorix.modules.history_repository import get_history_provider
+
     mapped_id: UUID = meta["mapped_source_id"]
     oiid: UUID = meta["origin_installation_id"]
-    prov: dict[str, Any] = meta["provenance"]
+    prov: dict[str, Any] = dict(meta["provenance"] or {})
+    src_kind = str(meta.get("kind") or "signal")
+    value_type = getattr(src, "value_type", None) or meta.get("value_type")
 
     epoch_row = await _safe_one(
         session,
@@ -705,21 +709,72 @@ async def query_replica_history(
     )
     active_epoch = int((epoch_row or {}).get("current_epoch") or 1)
 
-    rows = await _safe_all(
+    cap_row = await _safe_one(
         session,
         """
-        SELECT event_time, source_time, value_json, source_quality, stream_kind
-        FROM replica_history_records
-        WHERE tenant_id = :tid
-          AND mapped_source_id = :msid
-          AND origin_epoch >= :epoch
-          AND event_time >= :start_dt
-          AND event_time < :end_dt
-        ORDER BY event_time ASC
-        LIMIT :lim
+        SELECT effective_mode, policy_excluded, coverage_start, coverage_end,
+               edge_retained_from, edge_retained_to, replicated_from, replicated_to
+        FROM replica_source_capabilities
+        WHERE tenant_id = :tid AND mapped_source_id = :msid
         """,
-        {"tid": tenant_id, "msid": mapped_id, "epoch": active_epoch, "start_dt": start_dt, "end_dt": end_dt, "lim": max_points},
+        {"tid": tenant_id, "msid": mapped_id},
     )
+
+    if src_kind == "model_field":
+        stream_kinds = ("model_snapshot", "model_recorded")
+        td_value_type = "json"
+    else:
+        stream_kinds = ("signal_operational", "signal_recorded")
+        td_value_type = str(value_type).lower() if value_type else None
+
+    truncated = False
+    rows: list[dict[str, Any]] = []
+    hp = get_history_provider()
+    if hp is not None and hasattr(hp, "query_replica_history"):
+        rows, truncated = await hp.query_replica_history(
+            tenant_id,
+            mapped_source_id=mapped_id,
+            stream_kinds=stream_kinds,
+            value_type=td_value_type,
+            active_epoch=active_epoch,
+            start_dt=start_dt,
+            end_dt=end_dt,
+            max_points=max_points,
+        )
+    else:
+        raw_pg = await _safe_all(
+            session,
+            """
+            SELECT event_time, source_time, value_json, source_quality, stream_kind
+            FROM replica_history_records
+            WHERE tenant_id = :tid
+              AND mapped_source_id = :msid
+              AND origin_epoch >= :epoch
+              AND event_time >= :start_dt
+              AND event_time < :end_dt
+            ORDER BY event_time ASC
+            LIMIT :lim
+            """,
+            {
+                "tid": tenant_id,
+                "msid": mapped_id,
+                "epoch": active_epoch,
+                "start_dt": start_dt,
+                "end_dt": end_dt,
+                "lim": max_points + 1,
+            },
+        )
+        truncated = len(raw_pg) > max_points
+        for r in raw_pg[:max_points]:
+            rows.append(
+                {
+                    "event_time": r.get("event_time"),
+                    "source_time": r.get("source_time"),
+                    "value": _unwrap_v(r.get("value_json")),
+                    "source_quality": r.get("source_quality"),
+                    "stream_kind": r.get("stream_kind"),
+                }
+            )
 
     gaps = await _safe_all(
         session,
@@ -737,6 +792,20 @@ async def query_replica_history(
         {"tid": tenant_id, "oiid": oiid, "msid": mapped_id, "start_dt": start_dt, "end_dt": end_dt},
     )
 
+    active_backfills = await _safe_all(
+        session,
+        """
+        SELECT id, status, from_ts, to_ts
+        FROM replication_backfill_jobs
+        WHERE tenant_id = :tid
+          AND origin_installation_id = :oiid
+          AND status IN ('QUEUED', 'RUNNING', 'PAUSED')
+          AND from_ts < :end_dt
+          AND to_ts >= :start_dt
+        """,
+        {"tid": tenant_id, "oiid": oiid, "start_dt": start_dt, "end_dt": end_dt},
+    )
+
     points: list[dict[str, Any]] = []
     times: list[datetime] = []
     field_path = meta.get("field_path")
@@ -744,7 +813,15 @@ async def query_replica_history(
         et = r.get("event_time")
         if not isinstance(et, datetime):
             continue
-        raw_val = _unwrap_v(r.get("value_json"))
+        raw_val = r.get("value")
+        if field_path and isinstance(raw_val, str):
+            try:
+                import json as _json
+                parsed_body = _json.loads(raw_val)
+                if isinstance(parsed_body, dict):
+                    raw_val = parsed_body
+            except Exception:
+                pass
         if field_path and isinstance(raw_val, dict):
             found, extracted = SB.extract_field(raw_val, field_path)
             val = extracted if found else None
@@ -774,22 +851,50 @@ async def query_replica_history(
         for g in gaps
     ]
 
-    eff_mode = prov.get("effective_mode", "LATEST")
+    eff_mode = str((cap_row or {}).get("effective_mode") or prov.get("effective_mode") or "LATEST").upper()
+    policy_excluded = bool((cap_row or {}).get("policy_excluded")) or eff_mode == "LOCAL_ONLY"
+    rep_from = (cap_row or {}).get("replicated_from") or (cap_row or {}).get("coverage_start")
+    rep_to = (cap_row or {}).get("replicated_to") or (cap_row or {}).get("coverage_end")
+    ret_from = (cap_row or {}).get("edge_retained_from")
+
     notes: list[str] = []
-    if gap_items:
-        coverage = "PARTIAL"
-        notes.append(f"{len(gap_items)} replication gap range(s) intersect this window; values are not interpolated.")
-    elif not points and eff_mode != "FULL_HISTORY":
+    if policy_excluded:
+        coverage = "UNAVAILABLE"
+        notes.append("Source is excluded by Edge export policy (LOCAL_ONLY).")
+    elif eff_mode != "FULL_HISTORY" and not points:
         coverage = "UNAVAILABLE"
         notes.append("Edge replication mode is LATEST; historical series is not replicated to Center.")
+    elif gap_items:
+        coverage = "PARTIAL"
+        notes.append(f"{len(gap_items)} replication gap range(s) intersect this window; values are not interpolated.")
+    elif active_backfills:
+        coverage = "PARTIAL"
+        notes.append("Historical backfill is still in progress for this time window.")
+    elif truncated:
+        coverage = "PARTIAL"
+        notes.append(f"Result truncated at max_points={max_points}; query a narrower window.")
+    elif rep_from is None or rep_to is None:
+        coverage = "PARTIAL" if points else "UNAVAILABLE"
+        notes.append("Confirmed replicated coverage range is not yet established.")
     else:
-        coverage = "COMPLETE"
+        eff_start = max(start_dt, ret_from) if ret_from is not None else start_dt
+        # Tolerance of 2s at window boundaries
+        covers_start = rep_from <= eff_start + timedelta(seconds=2)
+        covers_end = rep_to >= end_dt - timedelta(seconds=2)
+        if not (covers_start and covers_end):
+            coverage = "PARTIAL"
+            notes.append(
+                f"Confirmed replicated range ({iso_ms(rep_from)} .. {iso_ms(rep_to)}) does not cover full requested window."
+            )
+        else:
+            coverage = "COMPLETE"
 
     return {
         "status": "OK" if points else "NO_DATA",
         "points": points,
         "times": times,
         "total": len(points),
+        "truncated": truncated,
         "fidelity": prov.get("fidelity") or ("operational_full" if eff_mode == "FULL_HISTORY" else "latest_only"),
         "coverage": coverage,
         "gap_ranges": gap_items,

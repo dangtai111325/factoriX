@@ -13,10 +13,12 @@ import {
   getSyncStatus,
   listBackfillJobs,
   pauseEdgeSync,
+  previewBackfillCoverage,
   pushCatalogNow,
   resumeEdgeSync,
   runSyncNow,
   saveEdgePolicy,
+  type BackfillCoveragePreview,
   type BackfillJobItem,
   type EdgeSyncPolicyResponse,
   type PolicyMode,
@@ -44,6 +46,11 @@ export const SynchronizationPage: React.FC = () => {
   const [ruleMode, setRuleMode] = useState<PolicyMode>('FULL_HISTORY');
   const [bfHours, setBfHours] = useState('24');
   const [bfOriginId, setBfOriginId] = useState('');
+  const [bfHistoryMode, setBfHistoryMode] = useState<'signal_operational' | 'signal_recorded' | 'model_snapshot' | 'model_recorded'>('signal_operational');
+  const [bfFromDate, setBfFromDate] = useState(() => new Date(Date.now() - 24 * 3600_000).toISOString().slice(0, 16));
+  const [bfToDate, setBfToDate] = useState(() => new Date().toISOString().slice(0, 16));
+  const [bfSourceFilter, setBfSourceFilter] = useState('');
+  const [bfPreview, setBfPreview] = useState<BackfillCoveragePreview | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -175,21 +182,59 @@ export const SynchronizationPage: React.FC = () => {
     }
   };
 
+  const handlePreviewBackfill = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const fromTs = new Date(bfFromDate);
+      const toTs = new Date(bfToDate);
+      const selector: Record<string, unknown> = {};
+      if (bfSourceFilter.trim()) {
+        if (bfHistoryMode.startsWith('model_')) {
+          selector.model_ids = bfSourceFilter.split(',').map((s) => s.trim()).filter(Boolean);
+        } else {
+          selector.signal_ids = bfSourceFilter.split(',').map((s) => s.trim()).filter(Boolean);
+        }
+      }
+      const res = await previewBackfillCoverage({
+        origin_installation_id: bfOriginId || undefined,
+        history_mode: bfHistoryMode,
+        from_ts: fromTs.toISOString(),
+        to_ts: toTs.toISOString(),
+        selector,
+      });
+      setBfPreview(res);
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Could not preview backfill coverage.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleCreateBackfill = async (e: React.FormEvent) => {
     e.preventDefault();
     setBusy(true);
     setError(null);
     try {
-      const hours = Math.max(1, Number(bfHours) || 24);
-      const toTs = new Date();
-      const fromTs = new Date(toTs.getTime() - hours * 3600_000);
+      const fromTs = bfFromDate ? new Date(bfFromDate) : new Date(Date.now() - Math.max(1, Number(bfHours) || 24) * 3600_000);
+      const toTs = bfToDate ? new Date(bfToDate) : new Date();
+      const selector: Record<string, unknown> = {};
+      if (bfSourceFilter.trim()) {
+        if (bfHistoryMode.startsWith('model_')) {
+          selector.model_ids = bfSourceFilter.split(',').map((s) => s.trim()).filter(Boolean);
+        } else {
+          selector.signal_ids = bfSourceFilter.split(',').map((s) => s.trim()).filter(Boolean);
+        }
+      }
       await createBackfillJob({
         origin_installation_id: bfOriginId || undefined,
-        history_mode: 'signal_operational',
+        history_mode: bfHistoryMode,
         from_ts: fromTs.toISOString(),
         to_ts: toTs.toISOString(),
+        selector,
       });
-      setNotice(`Created backfill job for last ${hours}h.`);
+      setNotice(`Created ${bfHistoryMode} backfill job.`);
+      setBfPreview(null);
       await load();
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not create backfill job.');
@@ -270,9 +315,13 @@ export const SynchronizationPage: React.FC = () => {
             <Card className="p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex items-center gap-2 flex-wrap">
                     <h2 className="text-[16px] font-bold text-[#111B37]">Target: {status.center?.label}</h2>
-                    <Badge variant={status.paused ? 'warning' : 'good'}>{status.paused ? 'Paused' : 'Active'}</Badge>
+                    <Badge variant={status.effective_paused || status.paused ? 'warning' : 'good'}>
+                      {status.effective_paused || status.paused ? 'Effective Paused' : 'Active'}
+                    </Badge>
+                    {status.local_paused && <Badge variant="warning">Local Paused</Badge>}
+                    {status.center_paused && <Badge variant="warning">Center Paused</Badge>}
                   </div>
                   <p className="text-[12px] text-[#657794] font-mono mt-0.5">{status.center?.endpoint}</p>
                 </div>
@@ -478,25 +527,102 @@ export const SynchronizationPage: React.FC = () => {
         </div>
       ) : (
         <div className="space-y-4">
-          <Card className="p-5">
-            <h2 className="text-[15px] font-bold text-[#111B37] mb-3">Request Historical Backfill</h2>
-            <form onSubmit={(e) => void handleCreateBackfill(e)} className="flex flex-wrap items-end gap-3">
-              {isCenter && (
+          <Card className="p-5 space-y-4">
+            <h2 className="text-[15px] font-bold text-[#111B37]">New Backfill Job</h2>
+            <form onSubmit={(e) => void handleCreateBackfill(e)} className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {isCenter && (
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">Origin Edge</label>
+                    <select value={bfOriginId} onChange={(e) => setBfOriginId(e.target.value)} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]">
+                      {(status?.edges || []).map((ed) => (
+                        <option key={ed.origin_installation_id} value={ed.origin_installation_id}>{ed.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">Origin Edge</label>
-                  <select value={bfOriginId} onChange={(e) => setBfOriginId(e.target.value)} className="px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]">
-                    {(status?.edges || []).map((ed) => (
-                      <option key={ed.origin_installation_id} value={ed.origin_installation_id}>{ed.label}</option>
-                    ))}
+                  <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">History Representation</label>
+                  <select
+                    value={bfHistoryMode}
+                    onChange={(e) => setBfHistoryMode(e.target.value as typeof bfHistoryMode)}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
+                  >
+                    <option value="signal_operational">Signal operational history</option>
+                    <option value="signal_recorded">Signal managed history</option>
+                    <option value="model_snapshot">Data Model snapshots</option>
+                    <option value="model_recorded">Recorded Model Fields</option>
                   </select>
                 </div>
-              )}
-              <div>
-                <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">Lookback Window (Hours)</label>
-                <input type="number" min={1} max={720} value={bfHours} onChange={(e) => setBfHours(e.target.value)} className="px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px] w-32" />
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">Data Source IDs (optional)</label>
+                  <input
+                    value={bfSourceFilter}
+                    onChange={(e) => setBfSourceFilter(e.target.value)}
+                    placeholder="All sources (or comma-separated UUIDs)"
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
+                  />
+                </div>
               </div>
-              <Button type="submit" variant="primary" size="sm" disabled={busy}>Create Backfill Job</Button>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">From</label>
+                  <input
+                    type="datetime-local"
+                    value={bfFromDate}
+                    onChange={(e) => setBfFromDate(e.target.value)}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">To</label>
+                  <input
+                    type="datetime-local"
+                    value={bfToDate}
+                    onChange={(e) => setBfToDate(e.target.value)}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <Button type="button" variant="secondary" size="sm" onClick={() => void handlePreviewBackfill()} disabled={busy}>
+                    Preview
+                  </Button>
+                  <Button type="submit" variant="primary" size="sm" disabled={busy}>
+                    Start Backfill
+                  </Button>
+                </div>
+              </div>
             </form>
+
+            {bfPreview && (
+              <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-[12px] grid grid-cols-2 md:grid-cols-4 gap-3">
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-[#657794]">Local Retained Range</div>
+                  <div className="font-mono text-[#111B37]">
+                    {bfPreview.local_retained_range.from ? new Date(bfPreview.local_retained_range.from).toLocaleString() : '—'}
+                    {' → '}
+                    {bfPreview.local_retained_range.to ? new Date(bfPreview.local_retained_range.to).toLocaleString() : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-[#657794]">Already Replicated Range</div>
+                  <div className="font-mono text-[#111B37]">
+                    {bfPreview.already_replicated_range.from ? new Date(bfPreview.already_replicated_range.from).toLocaleString() : '—'}
+                    {' → '}
+                    {bfPreview.already_replicated_range.to ? new Date(bfPreview.already_replicated_range.to).toLocaleString() : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-[#657794]">Estimated Missing Records</div>
+                  <div className="font-mono font-bold text-[#0B2545]">{bfPreview.estimated_missing_records ?? '—'}</div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-[#657794]">Policy Exclusions</div>
+                  <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions}</div>
+                </div>
+              </div>
+            )}
           </Card>
 
           <Card className="overflow-hidden">

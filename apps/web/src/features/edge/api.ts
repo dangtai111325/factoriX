@@ -1,5 +1,6 @@
 import { api } from '../../api/client';
 import type {
+  BackfillCoveragePreview,
   BackfillJobItem,
   EdgeMirrorTabsResponse,
   EdgeMountItem,
@@ -225,6 +226,19 @@ export function getSyncProgress(): Promise<SyncProgressResponse> {
 
 export function listBackfillJobs(): Promise<{ items: BackfillJobItem[] }> {
   return api<{ items: BackfillJobItem[] }>('/api/v1/sync/backfill');
+}
+
+export function previewBackfillCoverage(payload: {
+  origin_installation_id?: string | null;
+  history_mode?: string;
+  from_ts: string;
+  to_ts: string;
+  selector?: Record<string, unknown>;
+}): Promise<BackfillCoveragePreview> {
+  return api<BackfillCoveragePreview>('/api/v1/sync/backfill/preview', {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
 }
 
 export function createBackfillJob(payload: {

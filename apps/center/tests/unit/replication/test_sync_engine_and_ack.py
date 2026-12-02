@@ -211,8 +211,8 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
                 "event_key": "live-new",
                 "metadata_revision": 1,
                 "policy_revision": 1,
-                "payload_json": {"event_time": (now - timedelta(seconds=5)).isoformat(), "quality": "GOOD", "value": 99.0, "data_type": "float64"},
-                "content_hash": "h-live-new",
+                "payload_json": (p_live := {"protocol_version": 1, "event_time": (now - timedelta(seconds=5)).isoformat(), "quality": "GOOD", "value": 99.0, "data_type": "float64"}),
+                "content_hash": __import__("factorix.application.replication.catalog_export", fromlist=["canonical_hash"]).canonical_hash(p_live),
                 "state": "READY",
                 "attempt_count": 0,
                 "next_attempt_at": None,
@@ -231,8 +231,8 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
                 "event_key": "hist-old",
                 "metadata_revision": 1,
                 "policy_revision": 1,
-                "payload_json": {"event_time": (now - timedelta(hours=2)).isoformat(), "quality": "UNCERTAIN", "value": 12.0, "data_type": "float64"},
-                "content_hash": "h-hist-old",
+                "payload_json": (p_hist := {"protocol_version": 1, "event_time": (now - timedelta(hours=2)).isoformat(), "quality": "UNCERTAIN", "value": 12.0, "data_type": "float64"}),
+                "content_hash": __import__("factorix.application.replication.catalog_export", fromlist=["canonical_hash"]).canonical_hash(p_hist),
                 "state": "READY",
                 "attempt_count": 0,
                 "next_attempt_at": None,
@@ -280,6 +280,10 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
             return [r for r in store["outbox"] if r["state"] == "RECEIPTED"]
         if "FROM replication_inbox" in sql and "state IN ('RECEIVED', 'WAITING_METADATA')" in sql:
             return [r for r in store["inbox"] if r["state"] in {"RECEIVED", "WAITING_METADATA"}]
+        if "FROM replication_inbox" in sql and "state = 'RECEIVED'" in sql:
+            return [r for r in store["inbox"] if r["state"] == "RECEIVED"]
+        if "FROM replication_inbox" in sql and "state = 'WAITING_METADATA'" in sql:
+            return [r for r in store["inbox"] if r["state"] == "WAITING_METADATA"]
         if "SELECT seq FROM replication_inbox" in sql:
             rows = [r for r in store["inbox"] if r["stream_kind"] == params["skind"]]
             if "APPLIED" in sql:
@@ -391,11 +395,12 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
         assert r2["acked"] == 2
         assert all(x["state"] == "ACKED" for x in store["outbox"])
 
-        # Step 4: Semantic dedup rejects same event_key with different content_hash cleanly
+        # Step 4: Semantic dedup rejects same event_key with different valid payload/content_hash cleanly
+        tampered_payload = {"protocol_version": 1, "event_time": now.isoformat(), "quality": "GOOD", "value": 999.0, "data_type": "float64"}
         conflict = await ingest_replication_batch(
             center_s,  # type: ignore[arg-type]
             peer=peer_ctx,
-            body={"batch_id": "b-dup", "events": [{"stream_kind": "signal_operational", "stream_generation": str(sgen_hist), "seq": 1, "source_kind": "signal", "origin_source_id": str(sig_origin), "event_key": "hist-old", "content_hash": "tampered-hash", "payload": {}}]},
+            body={"batch_id": "b-dup", "events": [{"stream_kind": "signal_operational", "stream_generation": str(sgen_hist), "seq": 1, "source_kind": "signal", "origin_source_id": str(sig_origin), "event_key": "hist-old", "content_hash": __import__("factorix.application.replication.catalog_export", fromlist=["canonical_hash"]).canonical_hash(tampered_payload), "payload": tampered_payload}]},
         )
         assert conflict["results"][0]["status"] == "IDENTITY_CONFLICT"
 

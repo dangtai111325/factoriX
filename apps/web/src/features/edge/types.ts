@@ -131,6 +131,10 @@ export interface SyncStatusResponse {
   tls_fingerprint: string;
   paired?: boolean;
   paused?: boolean;
+  local_paused?: boolean;
+  center_paused?: boolean;
+  security_suspended?: boolean;
+  effective_paused?: boolean;
   link_status?: LinkStatus;
   center?: {
     installation_id: string;
@@ -148,6 +152,16 @@ export interface SyncStatusResponse {
     expires_at: string;
     export_scope_summary?: Record<string, number | string>;
   } | null;
+}
+
+export interface BackfillCoveragePreview {
+  history_mode: string;
+  from_ts: string;
+  to_ts: string;
+  local_retained_range: { from: string | null; to: string | null };
+  already_replicated_range: { from: string | null; to: string | null };
+  estimated_missing_records: number | null;
+  policy_exclusions: number;
 }
 
 export interface EdgeMountItem {

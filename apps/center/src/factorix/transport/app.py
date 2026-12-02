@@ -58,6 +58,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     from factorix.platform.tdengine import TDEngineClient, TDEngineConfig
 
+    from factorix.transport.background.leader import BackgroundLeaderLock
+
     cfg = _settings()
     td_client: TDEngineClient | None = None
     if cfg.tdengine_dsn:
@@ -74,26 +76,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.history_provider = history_provider
         app.state.model_snapshot_provider = snapshot_provider
 
-    task = asyncio.create_task(_background_health_loop(), name="health-loop")
-    notify_task = asyncio.create_task(_pg_notify_bridge_loop(), name="pg-notify-bridge")
+    leader_lock = BackgroundLeaderLock(cfg.database_url)
+    is_leader = bool(getattr(cfg, "run_background_workers", True)) and await leader_lock.acquire()
+    app.state.is_background_leader = is_leader
+
     _wire_hub_freshness()
     stream_heartbeat_task = asyncio.create_task(hub.heartbeat_loop(lambda: iso_ms(utcnow())), name="stream-heartbeat")
-    # Data Model v2: one sampling scheduler, the only writer of model_state / model_snapshots.
-    models_engine.ENGINE.start()
-    # Managed recording of Data Model fields into user subtables (outbox -> TDengine), WS-H.
-    from factorix.modules import storage_model_recorder
+    bg_tasks: list[asyncio.Task[Any]] = [stream_heartbeat_task]
+    if is_leader:
+        task = asyncio.create_task(_background_health_loop(), name="health-loop")
+        notify_task = asyncio.create_task(_pg_notify_bridge_loop(), name="pg-notify-bridge")
+        bg_tasks.extend([task, notify_task])
+        # Data Model v2: one sampling scheduler, the only writer of model_state / model_snapshots.
+        models_engine.ENGINE.start()
+        # Managed recording of Data Model fields into user subtables (outbox -> TDengine), WS-H.
+        from factorix.modules import storage_model_recorder
 
-    if td_client is not None:
-        storage_model_recorder.DISPATCHER.start(td_client)
-    app.state.background_tasks = (task, notify_task, stream_heartbeat_task)
+        if td_client is not None:
+            storage_model_recorder.DISPATCHER.start(td_client)
+    app.state.background_tasks = tuple(bg_tasks)
     try:
         yield
     finally:
         await _stop(stream_heartbeat_task)
-        await _stop(notify_task)
-        await models_engine.ENGINE.stop()
-        await storage_model_recorder.DISPATCHER.stop()
-        await _stop(task)
+        if is_leader:
+            for t in bg_tasks[1:]:
+                await _stop(t)
+            await models_engine.ENGINE.stop()
+            from factorix.modules import storage_model_recorder
+
+            await storage_model_recorder.DISPATCHER.stop()
+        await leader_lock.release()
         configure_live_state_provider(None)
         configure_history_provider(None)
         configure_model_snapshot_provider(None)

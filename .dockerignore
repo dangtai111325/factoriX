@@ -19,6 +19,7 @@ test-results/
 .env.*
 !.env.example
 edge-data
+tls/
 **/*.sqlite
 **/*.sqlite3
 *.log

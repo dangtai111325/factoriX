@@ -153,10 +153,10 @@ WORKERS=()
 watch_role_and_supervise &
 WORKERS+=($!)
 
-python -m uvicorn factorix.transport.app:app --host 0.0.0.0 --port 8080 &
+FACTORIX_RUN_BACKGROUND_WORKERS=true python -m uvicorn factorix.transport.app:app --host 0.0.0.0 --port 8080 &
 APP_PID=$!
 
-python -m uvicorn factorix.transport.app:app --host 0.0.0.0 --port 8443 \
+FACTORIX_RUN_BACKGROUND_WORKERS=false python -m uvicorn factorix.transport.app:app --host 0.0.0.0 --port 8443 \
   --ssl-certfile "${DATA_DIR}/tls/server.crt" \
   --ssl-keyfile "${DATA_DIR}/tls/server.key" &
 HTTPS_PID=$!

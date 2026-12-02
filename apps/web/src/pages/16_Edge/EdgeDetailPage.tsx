@@ -254,8 +254,20 @@ export const EdgeDetailPage: React.FC = () => {
             <div><strong>TLS SHA-256:</strong> <code className="block text-[11px] font-mono break-all mt-1">{edge.tls_fingerprint}</code></div>
           </Card>
           <Card className="p-5 space-y-2 text-[13px]">
-            <h2 className="text-[15px] font-bold text-[#111B37]">Runtime &amp; Catalog Summary</h2>
-            <div><strong>Local Health:</strong> {edge.runtime_health}</div>
+            <h2 className="text-[15px] font-bold text-[#111B37]">7-Axis Fleet &amp; Sync Health</h2>
+            <div><strong>Link Health:</strong> {edge.link_status}</div>
+            <div><strong>Runtime Health:</strong> {edge.runtime_health}</div>
+            <div>
+              <strong>OT Connections:</strong>{' '}
+              {String((edge.health_summary as Record<string, unknown>)?.healthy_connections ?? '—')} /{' '}
+              {String((edge.health_summary as Record<string, unknown>)?.local_connections ?? '—')} healthy
+            </div>
+            <div>
+              <strong>Pause State:</strong>{' '}
+              {(edge.health_summary as Record<string, unknown>)?.effective_paused
+                ? ((edge.health_summary as Record<string, unknown>)?.local_paused ? 'Local Paused' : 'Center Paused')
+                : 'Active'}
+            </div>
             <div><strong>Catalog Revision:</strong> R{mirrors?.catalog_revision ?? edge.catalog_revision}</div>
             <div><strong>Mount Status:</strong> {edge.mount_status} {edge.mount_alias ? `(${edge.mount_alias})` : ''}</div>
             <div><strong>Last Seen:</strong> {edge.last_seen_at ? new Date(edge.last_seen_at).toLocaleString() : 'Never'}</div>
@@ -380,6 +392,7 @@ export const EdgeDetailPage: React.FC = () => {
                   <th className="px-3 py-2">Logical Name</th>
                   <th className="px-3 py-2">Kind</th>
                   <th className="px-3 py-2">Retention</th>
+                  <th className="px-3 py-2">Recorded Sources</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#EEF2F7]">
@@ -388,10 +401,11 @@ export const EdgeDetailPage: React.FC = () => {
                     <td className="px-3 py-2 font-medium text-[#111B37]">{st.logical_name}</td>
                     <td className="px-3 py-2">{st.kind}</td>
                     <td className="px-3 py-2">{st.retention_days ? `${st.retention_days} days` : 'Default'}</td>
+                    <td className="px-3 py-2 font-mono">{(st as Record<string, unknown>).recorded_sources_count ? String((st as Record<string, unknown>).recorded_sources_count) : '0'}</td>
                   </tr>
                 ))}
                 {(mirrors?.storage.length ?? 0) === 0 && (
-                  <tr><td colSpan={3} className="px-3 py-6 text-center text-[#94A3B8]">No storage inventory reported.</td></tr>
+                  <tr><td colSpan={4} className="px-3 py-6 text-center text-[#94A3B8]">No storage inventory reported.</td></tr>
                 )}
               </tbody>
             </table>
