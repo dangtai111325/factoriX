@@ -240,28 +240,42 @@ async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.Monkey
         newer_dt = datetime.fromisoformat(newer.replace("Z", "+00:00"))
         zero_dt = moment + timedelta(seconds=1)
         async with session_factory()() as db:
+            from factorix.platform.db import ensure_observation_partitions
+
+            await ensure_observation_partitions(db, today=newer_dt.date())
             tenant_id_row = (await db.execute(text("SELECT tenant_id FROM resources WHERE id = :id"), {"id": machine.json()["id"]})).scalar_one()
+            obs1_id, obs0_id, obs2_id = uuid4(), uuid4(), uuid4()
             await db.execute(
                 text(
                     """
-                    INSERT INTO observations (tenant_id, resource_id, signal_id, event_time, source_time, received_time, quality, value_json, event_uid, origin, data_epoch)
+                    INSERT INTO observations (
+                      id, tenant_id, resource_id, signal_id, event_uid, event_time, source_time, received_time,
+                      value_type, quality, value_json, origin, config_revision, provenance_json
+                    )
                     VALUES
-                      (:t, :r, :s, :t1, :t1, :t1, 'GOOD', '{"v": 49.5}'::jsonb, 'acq:temp:1', 'LIVE', 1),
-                      (:t, :r, :s, :t0, :t0, :t0, 'GOOD', '{"v": 10}'::jsonb, 'acq:temp:0', 'REPLAYED', 1),
-                      (:t, :r, :s, :t2, :t2, :t2, 'GOOD', '{"v": 0}'::jsonb, 'acq:temp:zero', 'LIVE', 1)
+                      (:id1, :t, :r, :s, 'acq:temp:1', :t1, :t1, :t1, 'float64', 'GOOD', '{"v": 49.5}'::jsonb, 'LIVE', 1, '{}'::jsonb),
+                      (:id0, :t, :r, :s, 'acq:temp:0', :t0, :t0, :t0, 'float64', 'GOOD', '{"v": 10}'::jsonb, 'REPLAYED', 1, '{}'::jsonb),
+                      (:id2, :t, :r, :s, 'acq:temp:zero', :t2, :t2, :t2, 'float64', 'GOOD', '{"v": 0}'::jsonb, 'LIVE', 1, '{}'::jsonb)
                     """
                 ),
-                {"t": tenant_id_row, "r": machine.json()["id"], "s": signal_id, "t1": newer_dt, "t0": older_dt, "t2": zero_dt},
+                {"id1": obs1_id, "id0": obs0_id, "id2": obs2_id, "t": tenant_id_row, "r": machine.json()["id"], "s": signal_id, "t1": newer_dt, "t0": older_dt, "t2": zero_dt},
             )
             await db.execute(
                 text(
                     """
-                    INSERT INTO latest_signal_state (tenant_id, signal_id, value_json, quality, event_time, received_time, source_time, origin, data_epoch, updated_at)
-                    VALUES (:t, :s, '{"v": 0}'::jsonb, 'GOOD', :t2, :t2, :t2, 'LIVE', 1, :t2)
-                    ON CONFLICT (signal_id) DO UPDATE SET value_json = EXCLUDED.value_json, event_time = EXCLUDED.event_time, received_time = EXCLUDED.received_time
+                    INSERT INTO latest_signal_state (
+                      tenant_id, signal_id, resource_id, observation_id, value_type, value_json, quality,
+                      event_time, received_time, source_time, config_revision, origin, data_epoch, updated_at
+                    )
+                    VALUES (:t, :s, :r, :id2, 'float64', '{"v": 0}'::jsonb, 'GOOD', :t2, :t2, :t2, 1, 'LIVE', 1, :t2)
+                    ON CONFLICT (tenant_id, signal_id) DO UPDATE SET
+                      observation_id = EXCLUDED.observation_id,
+                      value_json = EXCLUDED.value_json,
+                      event_time = EXCLUDED.event_time,
+                      received_time = EXCLUDED.received_time
                     """
                 ),
-                {"t": tenant_id_row, "s": signal_id, "t2": zero_dt},
+                {"t": tenant_id_row, "s": signal_id, "r": machine.json()["id"], "id2": obs2_id, "t2": zero_dt},
             )
             await db.commit()
         assert (await client.get(f"/api/v1/signals/{signal_id}/latest")).json()["value"] == 0

@@ -58,10 +58,9 @@ async def ensure_observation_partitions(session: AsyncSession, *, today: date | 
             continue
         await session.execute(
             text(
-                f"CREATE TABLE {name} PARTITION OF observations "
-                "FOR VALUES FROM (:start) TO (:end)"
+                f"CREATE TABLE IF NOT EXISTS {name} PARTITION OF observations "
+                f"FOR VALUES FROM ('{start.isoformat()}') TO ('{end.isoformat()}')"
             ),
-            {"start": start.isoformat(), "end": end.isoformat()},
         )
         created.append(name)
     return created
