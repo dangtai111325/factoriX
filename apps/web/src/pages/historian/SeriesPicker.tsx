@@ -222,17 +222,19 @@ export const SeriesPicker: React.FC<{
         const res = rid ? resById.get(rid) : undefined;
         const key = s.key || s.name || s.tag;
         const vt = String(s.data_type || s.dataType || '');
+        const origin = s.originLabel ? `Edge: ${s.originLabel}` : '';
         return {
           token: s.id,
           kind: 'signal' as const,
-          label: `${res?.code || res?.name || 'Signal'} · ${key}`,
+          label: `${res?.code || res?.name || origin || 'Signal'} · ${key}`,
           name: key,
-          sub: [vt.toLowerCase(), s.unit].filter(Boolean).join(' · '),
+          sub: [vt.toLowerCase(), s.unit, origin].filter(Boolean).join(' · '),
           unit: s.unit || '',
           valueType: vt,
           resourceId: rid,
           quality: String(s.quality || ''),
           freshness: s.freshness || null,
+          group: origin || 'Unassigned signals',
         };
       }),
     [signals, resById],
@@ -503,6 +505,7 @@ export const SeriesPicker: React.FC<{
     );
   };
 
+  const orphanSignals = signalItems.filter((s) => !s.resourceId || !resById.has(s.resourceId));
   const orphanModels = modelGroups.filter((g) => !g.machineId);
   const orphanTables = tableItems.filter((t) => !t.resourceId);
 
@@ -515,7 +518,13 @@ export const SeriesPicker: React.FC<{
     const groups = new Map<string, PickItem[]>();
     for (const h of hits) {
       const res = h.resourceId ? resById.get(h.resourceId) : undefined;
-      const g = res ? res.name : h.kind === 'subtable' ? 'Recorded tables' : 'Data models';
+      const g = res
+        ? res.name
+        : h.kind === 'signal'
+          ? h.group || 'Unassigned signals'
+          : h.kind === 'subtable'
+            ? 'Recorded tables'
+            : 'Data models';
       groups.set(g, [...(groups.get(g) || []), h]);
     }
     return { total: hits.length, groups: Array.from(groups.entries()) };
@@ -585,6 +594,12 @@ export const SeriesPicker: React.FC<{
         ) : (
           <>
             {tree.map((n) => renderNode(n, 0))}
+            {kindOk('signal') && orphanSignals.length > 0 && (
+              <div className="mt-1">
+                {subHeader('orphans-s', <Database className="w-3 h-3 shrink-0 text-[#0DBA67]" />, 'Signals (unassigned)', orphanSignals.length, 0)}
+                {openGroups.has('orphans-s') && orphanSignals.map((s) => leaf(s, 1))}
+              </div>
+            )}
             {kindOk('model_field') && orphanModels.length > 0 && (
               <div className="mt-1">
                 {subHeader('orphans-m', <Layers className="w-3 h-3 shrink-0 text-[#8858EA]" />, 'Data models (no machine)', orphanModels.reduce((a, g) => a + g.fields.length, 0), 0)}

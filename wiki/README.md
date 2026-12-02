@@ -1,8 +1,8 @@
 # FactoriX IIoT Platform — Tài liệu Wiki Vận hành & Sử dụng Toàn diện
 
-> **Phiên bản tài liệu:** Commercial Release (`FactoriX 1.0.0` / Edge & Center Multi-Node)  
-> **Ngôn ngữ:** Tiếng Việt chuyên ngành IIoT (giữ nguyên tên nút, nhãn và thuật ngữ giao diện tiếng Anh để đối chiếu chính xác trên màn hình).  
-> **Đối tượng sử dụng:** Kỹ sư OT/PLC, Kỹ sư tự động hóa, Quản trị hệ thống IIoT, Vận hành viên nhà máy và Quản lý sản xuất lần đầu sử dụng FactoriX.
+> **Phiên bản phát hành:** Commercial Release (`FactoriX 1.0.0` · Edge & Center Multi-Node)  
+> **Ngôn ngữ & Quy ước:** Tiếng Việt chuyên ngành IIoT, giữ nguyên tên nút, nhãn, trạng thái và thuật ngữ giao diện Tiếng Anh để người dùng đối chiếu chính xác `1:1` trên màn hình.  
+> **Đối tượng sử dụng:** Kỹ sư OT/PLC, Kỹ sư tự động hóa, Kỹ sư dữ liệu công nghiệp, Vận hành viên nhà máy và Quản trị viên hệ thống lần đầu sử dụng FactoriX.
 
 ---
 
@@ -12,36 +12,39 @@
   - [Sơ đồ kiến trúc tổng thể (OT → Edge → Center)](#sơ-đồ-kiến-trúc-tổng-thể-ot--edge--center)
   - [Quy trình Quickstart 6 bước cho người mới](#quy-trình-quickstart-6-bước-cho-người-mới)
   - [Bản đồ 7 Navigation chính & 4 phân hệ Coming soon](#bản-đồ-7-navigation-chính--4-phân-hệ-coming-soon)
+  - [Hệ thống tham chiếu chuẩn trong tài liệu](#hệ-thống-tham-chiếu-chuẩn-trong-tài-liệu)
 - [Chương 1 — Cài đặt ban đầu, Đăng nhập & Global Shell](#chương-1--cài-đặt-ban-đầu-đăng-nhập--global-shell)
   - [1.1 Initial Setup Wizard (`/setup`): Chọn vai trò Edge vs Center](#11-initial-setup-wizard-setup-chọn-vai-trò-edge-vs-center)
-  - [1.2 Đăng nhập (`/login`) & Quản lý phiên](#12-đăng-nhập-login--quản-lý-phiên)
+  - [1.2 Đăng nhập (`/login`) & Bảo mật phiên làm việc](#12-đăng-nhập-login--bảo-mật-phiên-làm-việc)
   - [1.3 Thanh công cụ trên cùng (Topbar), Tìm kiếm toàn cục (`Ctrl+K`) & Account Menu](#13-thanh-công-cụ-trên-cùng-topbar-tìm-kiếm-toàn-cục-ctrlk--account-menu)
   - [1.4 `Revert To Zero` (Khôi phục trạng thái ban đầu)](#14-revert-to-zero-khôi-phục-trạng-thái-ban-đầu)
 - [Chương 2 — Navigation 1: `Overview` (`/overview`)](#chương-2--navigation-1-overview-overview)
-  - [2.1 Bốn thẻ KPI tổng hợp](#21-bốn-thẻ-kpi-tổng-hợp)
-  - [2.2 Panel `Data collection` & `Data quality`](#22-panel-data-collection--data-quality)
+  - [2.1 Bốn thẻ KPI tổng hợp & Checklist khởi tạo](#21-bốn-thẻ-kpi-tổng-hợp--checklist-khởi-tạo)
+  - [2.2 Panel `Data collection` & `Data quality` (7 trạng thái chất lượng tín hiệu)](#22-panel-data-collection--data-quality-7-trạng-thái-chất-lượng-tín-hiệu)
   - [2.3 Panel `Latest values` & `Recent activity`](#23-panel-latest-values--recent-activity)
   - [2.4 Khác biệt giữa `Edge` và `Center` trên `Overview`](#24-khác-biệt-giữa-edge-và-center-trên-overview)
 - [Chương 3 — Navigation 2: `Factory Model`](#chương-3--navigation-2-factory-model)
-  - [3.1 `Hierarchy Structure` (`/factory/structure`)](#31-hierarchy-structure-factorystructure)
-  - [3.2 `Knowledge Graph` (`/factory/graph`)](#32-knowledge-graph-factorygraph)
+  - [3.1 Cây phân cấp chuẩn ISA-95 & Danh mục 16 Resources thực tế](#31-cây-phân-cấp-chuẩn-isa-95--danh-mục-16-resources-thực-tế)
+  - [3.2 `Hierarchy Structure` (`/factory/structure`) — Chi tiết từng panel & thao tác CRUD](#32-hierarchy-structure-factorystructure--chi-tiết-từng-panel--thao-tác-crud)
+  - [3.3 `Knowledge Graph` (`/factory/graph`) — Khám phá quan hệ trực quan](#33-knowledge-graph-factorygraph--khám-phá-quan-hệ-trực-quan)
 - [Chương 4 — Navigation 3: `Data Collector`](#chương-4--navigation-3-data-collector)
-  - [4.1 `Connections` (`/collector/connections`)](#41-connections-collectorconnections)
+  - [4.1 `Connections` (`/collector/connections`) — Chi tiết 5 giao thức công nghiệp](#41-connections-collectorconnections--chi-tiết-5-giao-thức-công-nghiệp)
   - [4.2 `Add Data Wizard` (`/collector/add-data`) — 5 bước kết nối nguồn dữ liệu](#42-add-data-wizard-collectoradd-data--5-bước-kết-nối-nguồn-dữ-liệu)
-  - [4.3 `Signals` (`/collector/signals`) — Danh mục tín hiệu & Kiểm tra trực tiếp](#43-signals-collectorsignals--danh-mục-tín-hiệu--kiểm-tra-trực-tiếp)
+  - [4.3 `Signals` (`/collector/signals`) — Danh mục 336 Signals, `Signal Inspector` & Bulk Edit](#43-signals-collectorsignals--danh-mục-336-signals-signal-inspector--bulk-edit)
 - [Chương 5 — Navigation 4: `Data Models` (`/models`)](#chương-5--navigation-4-data-models-models)
-  - [5.1 Catalog Data Models & Bộ lọc](#51-catalog-data-models--bộ-lọc)
+  - [5.1 Catalog Data Models, Bộ lọc & Thao tác hàng loạt](#51-catalog-data-models-bộ-lọc--thao-tác-hàng-loạt)
   - [5.2 `Model View` (`Live body`, `Recent snapshots`, `Fields`, `Targets`)](#52-model-view-live-body-recent-snapshots-fields-targets)
-  - [5.3 `Model Wizard` (3 bước) & `Rule Editor`](#53-model-wizard-3-bước--rule-editor)
-  - [5.4 Nhân bản hàng loạt (`Duplicate` & `Duplicate to machines`)](#54-nhân-bản-hàng-loạt-duplicate--duplicate-to-machines)
+  - [5.3 `Model Wizard` (3 bước) & `BodyTable`](#53-model-wizard-3-bước--bodytable)
+  - [5.4 Ngôn ngữ `Rule Editor` (Đầy đủ 53 hàm tính toán & bộ lọc trạng thái)](#54-ngôn-ngữ-rule-editor-đầy-đủ-53-hàm-tính-toán--bộ-lọc-trạng-thái)
+  - [5.5 Nhân bản hàng loạt (`Duplicate` & `Duplicate to machines`)](#55-nhân-bản-hàng-loạt-duplicate--duplicate-to-machines)
 - [Chương 6 — Navigation 5: `Historian & Storage`](#chương-6--navigation-5-historian--storage)
   - [6.1 Kiến trúc lưu trữ kép: TDengine vs PostgreSQL](#61-kiến-trúc-lưu-trữ-kép-tdengine-vs-postgresql)
   - [6.2 `Storage Management` — Chế độ `TDengine` (`/historian/storage`)](#62-storage-management--chế-độ-tdengine-historianstorage)
   - [6.3 `Storage Management` — Chế độ `PostgreSQL (read-only)`](#63-storage-management--chế-độ-postgresql-read-only)
-  - [6.4 `Historian` (`/historian/historian`) — Phân tích chuỗi thời gian chuyên sâu](#64-historian-historianhistorian--phân-tích-chuỗi-thời-gian-chuyên-sâu)
+  - [6.4 `Historian` (`/historian/historian`) — 3 Mode, `Series Picker` & 4 Tab phân tích](#64-historian-historianhistorian--3-mode-series-picker--4-tab-phân-tích)
 - [Chương 7 — Navigation 6: `Dashboard` (`/dashboards`) — Hướng dẫn Chuyên sâu](#chương-7--navigation-6-dashboard-dashboards--hướng-dẫn-chuyên-sâu)
-  - [7.1 Quản lý danh sách Dashboard & Chế độ xem (`Dashboard View`)](#71-quản-lý-danh-sách-dashboard--chế-độ-xem-dashboard-view)
-  - [7.2 Giải thích chi tiết TẤT CẢ 9 Live Dashboards hiện có](#72-giải-thích-chi-tiết-tất-cả-9-live-dashboards-hiện-có)
+  - [7.1 Quản lý danh sách Dashboard & Chế độ xem (`Dashboard View` / `Kiosk`)](#71-quản-lý-danh-sách-dashboard--chế-độ-xem-dashboard-view--kiosk)
+  - [7.2 Giải thích chi tiết TẤT CẢ 9 Live Dashboards hiện có (85 Widgets + 13 Canvas Objects)](#72-giải-thích-chi-tiết-tất-cả-9-live-dashboards-hiện-có-85-widgets--13-canvas-objects)
   - [7.3 Hướng dẫn `Dashboard Studio` (`/edit`) — Grid v1 & Canvas v2](#73-hướng-dẫn-dashboard-studio-edit--grid-v1--canvas-v2)
   - [7.4 Từ điển đầy đủ 49 Loại Widget (8 nhóm)](#74-từ-điển-đầy-đủ-49-loại-widget-8-nhóm)
   - [7.5 Thư viện đầy đủ 61 Industrial SVG Symbols (11 nhóm)](#75-thư-viện-đầy-đủ-61-industrial-svg-symbols-11-nhóm)
@@ -50,16 +53,16 @@
   - [8.2 Giao diện `Edge` trên thiết bị Edge (`Center Connection`, `Synchronization`, `Sync Health`)](#82-giao-diện-edge-trên-thiết-bị-edge-center-connection-synchronization-sync-health)
   - [8.3 Giao diện `Center` trên máy chủ trung tâm (`Edge Instances`, `Edge Detail`, Mounted Read-Only, Cross-Edge)](#83-giao-diện-center-trên-máy-chủ-trung-tâm-edge-instances-edge-detail-mounted-read-only-cross-edge)
 - [Chương 9 — Các phân hệ `Coming soon`](#chương-9--các-phân-hệ-coming-soon)
-- [Chương 10 — Quy trình vận hành chuẩn, Xử lý sự cố & Bảng thuật ngữ](#chương-10--quy-trình-vận-hành-chuẩn-xử-lý-sự-cố--bảng-thuật-ngữ)
+- [Chương 10 — Quy trình vận hành chuẩn, Xử lý sự cố, Phím tắt & Bảng thuật ngữ](#chương-10--quy-trình-vận-hành-chuẩn-xử-lý-sự-cố-phím-tắt--bảng-thuật-ngữ)
 
 ---
 
 ## Tổng quan & Kiến trúc hệ thống
 
-**FactoriX IIoT Platform** là nền tảng thu thập, chuẩn hóa, mô hình hóa, lưu trữ chuỗi thời gian (time-series) và trực quan hóa dữ liệu công nghiệp hợp nhất. Hệ thống hỗ trợ hai chế độ triển khai:
+**FactoriX IIoT Platform** là nền tảng thu thập, chuẩn hóa, mô hình hóa, lưu trữ chuỗi thời gian (time-series) và trực quan hóa dữ liệu công nghiệp hợp nhất. Hệ thống hỗ trợ hai vai trò triển khai:
 
-1. **Edge Node (`Edge`)**: Triển khai trực tiếp tại nhà máy/xưởng. Kết nối thiết bị OT (`HTTP`, `MQTT`, `Modbus TCP`, `OPC UA`, `WebSocket`), chạy Data Models cục bộ, lưu trữ dữ liệu vào `TDengine` + `PostgreSQL`, hiển thị Dashboard thời gian thực, và có thể hoạt động độc lập hoặc ghép nối để đồng bộ lên `Center`.
-2. **Center Node (`Center`)**: Triển khai tại trung tâm doanh nghiệp. Không thu thập OT trực tiếp; tiếp nhận dữ liệu nhân bản (Store-and-Forward) từ nhiều `Edge` qua kênh TLS có ghim chứng chỉ (SHA-256 pinning), mount cây tài sản/tín hiệu dưới dạng Read-Only và cho phép xây dựng `Data Models`, `Historian`, `Dashboard` liên nhà máy (Cross-Edge).
+1. **Edge Node (`Edge`)**: Triển khai trực tiếp tại nhà máy/xưởng. Kết nối thiết bị OT (`HTTP`, `MQTT`, `Modbus TCP`, `OPC UA`, `WebSocket`), chuẩn hóa thành **Signals**, chạy **Data Models** cục bộ, ghi lịch sử tốc độ cao vào **TDengine** + metadata vào **PostgreSQL**, hiển thị **Dashboards** thời gian thực và sẵn sàng đồng bộ lên **Center**.
+2. **Center Node (`Center`)**: Triển khai tại trung tâm doanh nghiệp. Không thu thập OT trực tiếp; tiếp nhận dữ liệu nhân bản (Store-and-Forward) từ nhiều **Edge** qua kênh TLS có ghim chứng chỉ (SHA-256 pinning), mount cây tài sản/tín hiệu dưới dạng Read-Only và cho phép xây dựng **Data Models**, **Historian**, **Dashboards** liên nhà máy (Cross-Edge).
 
 ### Sơ đồ kiến trúc tổng thể (OT → Edge → Center)
 
@@ -104,7 +107,7 @@ flowchart LR
 
 ### Quy trình Quickstart 6 bước cho người mới
 
-Nếu bạn lần đầu mở FactoriX, hãy thực hiện đúng theo trình tự 6 bước dưới đây để đi từ con số 0 đến một hệ thống giám sát hoàn chỉnh:
+Nếu bạn lần đầu mở FactoriX, hãy đi đúng theo trình tự 6 bước dưới đây để thiết lập hệ thống từ đầu tới cuối:
 
 ```mermaid
 flowchart TD
@@ -126,12 +129,12 @@ Thanh điều hướng bên trái (Sidebar) tổ chức toàn bộ nền tảng 
 | STT | Navigation cha | Navigation con | Đường dẫn (Route) | Chức năng cốt lõi |
 | :--- | :--- | :--- | :--- | :--- |
 | **1** | **Overview** | *(Không có con)* | `/overview` | Toàn cảnh sức khỏe thu thập dữ liệu, KPI tài nguyên, chất lượng tín hiệu, giá trị mới nhất và nhật ký hoạt động |
-| **2** | **Factory Model** | `Hierarchy Structure` | `/factory/structure` | Quản lý cây phân cấp nhà máy (Site → Area → Line → Machine) theo chuẩn ISA-95 |
+| **2** | **Factory Model** | `Hierarchy Structure` | `/factory/structure` | Quản lý cây phân cấp nhà máy (Enterprise → Site → Area → Zone → Line → Machine) theo chuẩn ISA-95 |
 | | | `Knowledge Graph` | `/factory/graph` | Đồ thị trực quan hóa mối quan hệ giữa tài sản, kết nối, tín hiệu và bảng lưu trữ |
 | **3** | **Data Collector** | `Connections` | `/collector/connections` | Quản lý kết nối OT (`HTTP`, `MQTT`, `Modbus TCP`, `OPC UA`, `WebSocket`), kiểm tra kết nối & trạng thái |
 | | | *(Wizard)* `Add Data` | `/collector/add-data` | Trình hướng dẫn 5 bước để thêm kết nối/tín hiệu mới và gắn vào tài sản |
-| | | `Signals` | `/collector/signals` | Danh mục toàn bộ tín hiệu (ví dụ 336 signals), lọc theo cây tài sản, kiểm tra & chỉnh sửa hàng loạt |
-| **4** | **Data Models** | *(Không có con)* | `/models` | Thiết kế cấu trúc JSON body động từ tín hiệu và Rule tính toán theo chu kỳ lấy mẫu |
+| | | `Signals` | `/collector/signals` | Danh mục toàn bộ tín hiệu (`336 signals`), lọc theo cây tài sản, kiểm tra & chỉnh sửa hàng loạt |
+| **4** | **Data Models** | *(Không có con)* | `/models` | Thiết kế cấu trúc JSON body động từ tín hiệu và 53 hàm tính toán theo chu kỳ lấy mẫu |
 | **5** | **Historian & Storage** | `Storage Management` | `/historian/storage` | Quản lý vật lý `TDengine` (Database, Supertable, Subtable, Bindings, DDL) & `PostgreSQL (read-only)` Explorer |
 | | | `Historian` | `/historian/historian` | Phân tích lịch sử chuỗi thời gian: `Trend`, `Compare`, `Statistics`, `Records`, `Events`, `Exports`, `Saved Views` |
 | **6** | **Dashboard** | *(Không có con)* | `/dashboards` | Danh mục Dashboard, chế độ xem vận hành (`View`/`Kiosk`) và trình thiết kế `Dashboard Studio` (Grid v1 & Canvas v2) |
@@ -139,6 +142,16 @@ Thanh điều hướng bên trái (Sidebar) tổ chức toàn bộ nền tảng 
 | | | `Synchronization` | `/edge/sync` | Chính sách đồng bộ (`Policies`), tiến độ hàng đợi (`Progress`) và đồng bộ bù (`Backfill`) |
 | | | `Sync Health` | `/edge/diagnostics` | Giám sát bảo mật TLS, cảnh báo kết nối, `Replication Gaps` và `Quarantined Records` |
 | — | **Coming soon** | `Alarms & Events`, `Analytics`, `Reports`, `Administration` | `/future/*` | 4 phân hệ mở rộng chuẩn bị phát hành (hiển thị trang giới thiệu lộ trình) |
+
+### Hệ thống tham chiếu chuẩn trong tài liệu
+
+Các ảnh chụp và ví dụ trong tài liệu này được đối chiếu trực tiếp từ hệ thống nhà máy lắp ráp **TIPA / DongNai / Factory-1 / ASSY** đang vận hành thực tế:
+- **Resources:** `16` tài sản (`1` Enterprise `TIPA`, `1` Site `DongNai`, `1` Area `Factory-1`, `1` Zone `ASSY`, `6` Lines `Assembly - AA10-01..06`, `6` Machines `AA10-01..AA10-06`).
+- **Connections:** `5` kết nối OT trực tuyến (`HTTP`, `MQTT`, `Modbus TCP`, `OPC UA`, `WebSocket`), tất cả `HEALTHY`.
+- **Signals:** `336` tín hiệu (`56` tín hiệu/máy × `6` máy), `336/336` `Good`.
+- **Data Models:** `36` models đang chạy (`6` nhóm chức năng × `6` máy).
+- **Storage Objects:** `331` đối tượng người dùng (`7` Supertables, `318` Subtables `ACTIVE`, `6` Subtables `PAUSED`) trong database `factorix_telemetry_main`.
+- **Dashboards:** `9` Dashboard đã xuất bản (`85` widgets thuộc `49` loại + `13` Canvas v2 P&ID objects).
 
 ---
 
@@ -156,141 +169,180 @@ Khi khởi động một máy chủ FactoriX hoàn toàn mới (chưa có tài k
    - Nhấn **`Continue →`** để sang bước 2.
 2. **Bước 2 (`Create your FactoriX account`)**:
    - Nhập **Workspace / Organization name** (ví dụ: `My Workspace`).
-   - Nhập **Admin username** (`<username>`), **Display name** và **Password** (`<password>` — tối thiểu theo chính sách bảo mật).
+   - Nhập **Admin username** (`<username>`), **Display name** và **Password** (`<password>` — đáp ứng độ dài và độ phức tạp theo chính sách bảo mật).
    - Nhấn **`Create workspace & finish`** để hoàn tất và đăng nhập vào hệ thống.
 
-### 1.2 Đăng nhập (`/login`) & Quản lý phiên
+### 1.2 Đăng nhập (`/login`) & Bảo mật phiên làm việc
 
 ![Login Page](images/00-shell-auth/login-page.png)
 
 - Truy cập địa chỉ web của FactoriX (ví dụ `http://<host>:8080/login`).
 - Nhập **`Username`** (`<username>`) và **`Password`** (`<password>`), sau đó nhấn **`Sign in`**.
-- Hệ thống dùng cookie phiên an toàn (`HttpOnly`). Nếu quên mật khẩu, liên hệ quản trị viên hệ thống để cấp mã đặt lại tại `/forgot-password`.
+- Hệ thống sử dụng cookie phiên `HttpOnly` và cơ chế chống dò mật khẩu (`login_throttle`). Nếu quên mật khẩu, nhấn liên kết quên mật khẩu (`/forgot-password`) và liên hệ quản trị viên để cấp mã đặt lại.
 
 ### 1.3 Thanh công cụ trên cùng (Topbar), Tìm kiếm toàn cục (`Ctrl+K`) & Account Menu
 
-Thanh **Topbar** nằm cố định phía trên mọi màn hình và gồm các thành phần sau (từ trái sang phải):
+Thanh **Topbar** nằm cố định phía trên mọi màn hình và gồm 6 thành phần chính (từ trái sang phải):
 
-1. **Breadcrumb ngữ cảnh**: Hiển thị vị trí hiện tại (ví dụ: `Data Collector > Connections`).
-2. **Badge vai trò triển khai (`Edge` hoặc `Center`)**: Cho biết bạn đang thao tác trên node `Edge` hay `Center`.
-3. **Indicator `Collector: online` (trên Edge)**: Chấm xanh nhấp nháy cho biết tiến trình thu thập OT cục bộ đang chạy bình thường.
+1. **Breadcrumb ngữ cảnh**: Hiển thị chính xác vị trí trang hiện tại (ví dụ: `Data Collector > Connections`).
+2. **Badge vai trò triển khai (`Edge` hoặc `Center`)**: Cho biết node hiện tại là `Edge` hay `Center`.
+3. **Indicator `Collector: online` (chỉ có trên Edge)**: Chấm xanh nhấp nháy xác nhận tiến trình thu thập OT cục bộ đang chạy bình thường (nếu mất kết nối tới collector sẽ chuyển vàng/đỏ).
 4. **Ô tìm kiếm toàn cục (`Search resources, signals, models...` | `Ctrl K`)**:
-   - Nhấn trực tiếp vào thanh tìm kiếm hoặc bấm tổ hợp phím **`Ctrl + K`** (Windows/Linux) / **`Cmd + K`** (macOS) ở bất kỳ trang nào.
-   - Cho phép nhảy nhanh tới **Resources**, **Connections**, **Signals**, **Data Models**, **Storage Objects**, hoặc **Dashboards**.
+   - Nhấn trực tiếp vào thanh tìm kiếm hoặc bấm tổ hợp phím **`Ctrl + K`** (Windows/Linux) / **`Cmd + K`** (macOS) ở bất kỳ màn hình nào.
+   - Cho phép tìm kiếm tức thì và nhảy thẳng tới **Resources**, **Connections**, **Signals**, **Data Models**, **Storage Objects (Databases/Supertables/Subtables)**, hoặc **Dashboards**.
 
 ![Global Search Ctrl+K](images/00-shell-auth/global-search-ctrl-k.png)
 
-5. **Nút chuông thông báo**: Hiển thị cảnh báo hệ thống / trạng thái tác vụ nền.
-6. **Account Menu (góc trên bên phải)**: Hiển thị tên hiển thị và vai trò (ví dụ `Administrator`). Nhấn vào để mở menu tài khoản hoặc đăng xuất (**`Sign out`**).
+5. **Nút chuông thông báo**: Hiển thị thông báo hệ thống và trạng thái tác vụ nền.
+6. **Account Menu (góc trên bên phải)**: Hiển thị tên hiển thị và vai trò (`Administrator`). Nhấn vào để mở menu đổi mật khẩu (`Change Password`), xem thông tin phiên bản (`About FactoriX`), hoặc đăng xuất (`Sign out`).
 
 ![Account Menu](images/00-shell-auth/account-menu.png)
 
-> **Nhóm `Coming soon`**: Ở cuối Sidebar có mục **`Coming soon`** kèm nhãn `Soon`. Khi bấm vào một mục như `Alarms & Events`, màn hình xem trước giới thiệu tính năng sắp ra mắt sẽ hiện ra để người dùng nắm lộ trình mà không gây lỗi điều hướng.
+> **Nhóm `Coming soon` ở cuối Sidebar:** Khi bấm vào một phân hệ sắp ra mắt như `Alarms & Events`, trang xem trước tính năng sẽ mở ra với mô tả lộ trình và nút quay về các phân hệ hiện có (ví dụ `Overview`) mà không gây lỗi điều hướng.
 
 ![Coming Soon Preview](images/00-shell-auth/coming-soon-preview.png)
 
 ### 1.4 `Revert To Zero` (Khôi phục trạng thái ban đầu)
 
-Ở góc dưới bên trái Sidebar có nút **`Revert To Zero`**. Đây là chức năng **nguy hiểm (destructive)** dùng trong môi trường lab/staging để xóa sạch toàn bộ dữ liệu cấu hình và đưa hệ thống về màn hình Setup ban đầu.
+Ở góc dưới bên trái Sidebar có nút **`Revert To Zero`**. Đây là chức năng **phá hủy dữ liệu (destructive)** dùng trong môi trường thử nghiệm/staging để xóa toàn bộ dữ liệu cấu hình và đưa hệ thống về màn hình Setup ban đầu.
 
 ![Revert To Zero Modal](images/00-shell-auth/revert-to-zero-modal.png)
 
 - Khi bấm **`Revert To Zero`**, hộp thoại xác nhận yêu cầu nhập đúng cụm từ xác nhận mới kích hoạt nút xóa.
-- **Cảnh báo:** Không thực hiện thao tác này trên hệ thống đang chạy sản xuất (Production) nếu chưa sao lưu cơ sở dữ liệu.
+- **Cảnh báo:** Tuyệt đối không xác nhận thao tác này trên hệ thống đang chạy sản xuất (Production) nếu chưa sao lưu PostgreSQL và TDengine.
 
 ---
 
 ## Chương 2 — Navigation 1: `Overview` (`/overview`)
 
-Trang **`Overview`** là màn hình đầu tiên bạn thấy sau khi đăng nhập, cung cấp bức tranh tức thời về sức khỏe toàn hệ thống.
+Trang **`Overview`** là màn hình điều phối trung tâm ngay sau khi đăng nhập, cho biết toàn hệ thống đang thu thập dữ liệu khỏe mạnh hay đang gặp nghẽn ở đâu.
 
 ![Overview 1440px](images/01-overview/overview-1440.png)
 
 - **Nút hành động góc trên bên phải:**
   - **`Refresh`**: Tải lại ngay toàn bộ số liệu tổng quan và trạng thái collector.
-  - **`+ Add data`** *(chỉ hiện trên Edge)*: Mở nhanh trình hướng dẫn 5 bước `/collector/add-data`.
+  - **`+ Add data`** *(chỉ hiển thị trên Edge)*: Mở nhanh trình hướng dẫn 5 bước `/collector/add-data`.
 
-### 2.1 Bốn thẻ KPI tổng hợp
+### 2.1 Bốn thẻ KPI tổng hợp & Checklist khởi tạo
 
-| Thẻ KPI | Ý nghĩa các con số | Liên kết điều hướng |
+Khi hệ thống mới cài đặt chưa có dữ liệu, phía trên 4 thẻ KPI sẽ xuất hiện bảng **`Get started with FactoriX`** gồm 4 bước tiến độ (`1. Model your factory` → `2. Connect a data source` → `3. Bring the collector online` → `4. Receive good values`) và tự động ẩn khi hoàn thành cả 4 bước.
+
+| Thẻ KPI | Ý nghĩa các con số hiển thị | Liên kết điều hướng |
 | :--- | :--- | :--- |
 | **RESOURCES** | Tổng số tài sản trong `Factory Model` (ví dụ `16`) và số lượng máy (`6 machines`) | `View hierarchy →` (`/factory/structure`) |
-| **SIGNALS** | Tỷ lệ tín hiệu đạt chất lượng `Good` trên tổng số tín hiệu (ví dụ `336 of 336 good` — `100% good quality`) | `View signals →` (`/collector/signals`) |
-| **CONNECTIONS** | Số kết nối OT đang trực tuyến (ví dụ `5 online` / `5 configured`) | `Manage →` (`/collector/connections`) |
-| **DATA MODELS** | Tổng số Data Models đã định nghĩa và số lượng đang chạy (`36` / `Models defined · 36 running`) | `Model catalog →` (`/models`) |
+| **SIGNALS** | Số tín hiệu đạt chất lượng `Good` trên tổng số tín hiệu (`336 of 336 good` · `100% good quality`) | `View signals →` (`/collector/signals`) |
+| **CONNECTIONS** | Số kết nối OT đang trực tuyến (`5 online` · `5 configured`) | `Manage →` (`/collector/connections`) |
+| **DATA MODELS** | Tổng số Data Models đã định nghĩa và số model đang chạy (`36` · `Models defined · 36 running`) | `Model catalog →` (`/models`) |
 
-### 2.2 Panel `Data collection` & `Data quality`
+### 2.2 Panel `Data collection` & `Data quality` (7 trạng thái chất lượng tín hiệu)
 
 1. **Panel `Data collection`** *(bên trái)*:
    - Badge trạng thái góc phải: **`Collecting normally`** (xanh lá) khi mọi kết nối đang nhận dữ liệu ổn định.
-   - **4 ô chỉ số bên trong:**
-     - `COLLECTORS ONLINE`: Số collector đang hoạt động (`1/1`).
-     - `CONNECTIONS ONLINE`: Số kết nối OT đang kết nối (`5/5`).
-     - `LAST DATA RECEIVED`: Khoảng thời gian từ lần nhận gói dữ liệu gần nhất (ví dụ `4 s ago`).
+   - **4 ô chỉ số chi tiết:**
+     - `COLLECTORS ONLINE`: Tỷ lệ collector đang chạy (`1/1`).
+     - `CONNECTIONS ONLINE`: Tỷ lệ kết nối OT đang trực tuyến (`5/5`).
+     - `LAST DATA RECEIVED`: Thời gian trôi qua từ lần nhận gói dữ liệu gần nhất (ví dụ `4 s ago`).
      - `INGESTION RATE`: Tốc độ nạp dữ liệu hiện tại tính theo giá trị/phút (ví dụ `16536 values/min`).
-   - Nút **`View connections`** mở nhanh trang `/collector/connections`.
+   - Nút **`View connections`** mở nhanh `/collector/connections`.
 2. **Panel `Data quality`** *(bên phải)*:
-   - Biểu đồ vòng **Donut Chart** tổng hợp phân bố chất lượng của toàn bộ tín hiệu theo màu sắc: `Good` (xanh lá), `Uncertain` (vàng), `Bad` (đỏ), `Stale` (xám đậm), `No data` (xám nhạt), `Paused`, `Disabled`.
-   - Liên kết **`View signals`** mở nhanh trang `/collector/signals`.
+   - Biểu đồ vòng **Donut Chart** thống kê phân bố chất lượng của toàn bộ tín hiệu theo 7 trạng thái chuẩn của FactoriX:
+
+| Trạng thái | Màu nhận diện | Ý nghĩa kỹ thuật |
+| :--- | :--- | :--- |
+| **`Good`** | Xanh lá (`#0DBA67`) | Tín hiệu đang nhận giá trị hợp lệ trong ngưỡng thời gian `Stale after` |
+| **`Uncertain`** | Vàng (`#F59E0B`) | Thiết bị trả cờ không chắc chắn hoặc dữ liệu vượt biên cảnh báo nhẹ |
+| **`Bad`** | Đỏ (`#EF4444`) | Lỗi đọc từ thiết bị OT, sai địa chỉ thanh ghi hoặc mất kết nối nguồn |
+| **`Stale`** | Xám đậm (`#64748B`) | Không có giá trị mới vượt quá thời gian `Stale after`; đang giữ giá trị cũ |
+| **`No data`** | Xám nhạt (`#94A3B8`) | Tín hiệu mới tạo, chưa từng nhận được bản ghi nào từ thiết bị |
+| **`Paused`** | Xám xanh (`#A5B4C8`) | Kết nối hoặc tín hiệu đang tạm dừng thu thập có chủ đích |
+| **`Disabled`** | Xám rất nhạt (`#CBD5E1`) | Tín hiệu đã bị vô hiệu hóa (`Disable`) |
 
 ### 2.3 Panel `Latest values` & `Recent activity`
 
-- **`Latest values`**: Bảng hiển thị các tín hiệu vừa cập nhật gần nhất (`Signal`, `Resource`, `Value`, `Quality`, `Updated`). Nhấn `View all signals →` để xem đầy đủ.
-- **`Recent activity`**: Nhật ký kiểm toán (Audit Log) các thao tác gần đây nhất trong hệ thống (tạo/sửa/xóa tài sản, kết nối, dashboard, model) kèm thời gian tương đối.
+- **`Latest values`**: Bảng hiển thị các tín hiệu vừa cập nhật gần nhất (`Signal`, `Resource`, `Value`, `Quality`, `Updated`). Nhấn `View all signals →` để sang `/collector/signals`.
+- **`Recent activity`**: Nhật ký kiểm toán (Audit Log) các thao tác gần đây nhất trong hệ thống (tạo/sửa/lưu trữ tài sản, kết nối, dashboard, model) kèm thời gian tương đối.
 
 ### 2.4 Khác biệt giữa `Edge` và `Center` trên `Overview`
 
 - Trên **`Edge`**: Hiển thị `Data collection` (Collector & OT connections cục bộ) và nút `+ Add data`.
-- Trên **`Center`**: Không có thu thập OT cục bộ nên ẩn nút `+ Add data` và hiển thị panel **`Edge fleet summary`** (`EDGES ONLINE`, `OFFLINE / CATCH-UP`, `MIRRORED SIGNALS`, `PENDING INBOX`) kèm liên kết `Manage Edges →`.
+- Trên **`Center`**: Không có thu thập OT cục bộ nên ẩn nút `+ Add data` và checklist collector; thay vào đó hiển thị panel **`Edge fleet summary`** (`EDGES ONLINE`, `OFFLINE / CATCH-UP`, `MIRRORED SIGNALS`, `PENDING INBOX`) kèm liên kết `Manage Edges →`.
 
 ---
 
 ## Chương 3 — Navigation 2: `Factory Model`
 
-`Factory Model` định nghĩa **"cái gì ở đâu"** trong nhà máy trước khi bạn gán dữ liệu cảm biến vào đó. Navigation này gồm 2 mục con: `Hierarchy Structure` và `Knowledge Graph`.
+`Factory Model` định nghĩa ngữ cảnh vật lý của toàn bộ nhà máy (**"dữ liệu này đến từ máy nào, dây chuyền nào, xưởng nào"**) trước khi bạn gắn tín hiệu cảm biến vào đó. Navigation này gồm 2 mục con: `Hierarchy Structure` và `Knowledge Graph`.
 
-### 3.1 `Hierarchy Structure` (`/factory/structure`)
+### 3.1 Cây phân cấp chuẩn ISA-95 & Danh mục 16 Resources thực tế
+
+```mermaid
+flowchart TD
+  E["Enterprise: TIPA (TIPA)"]
+  S["Site: DongNai (DongNai)"]
+  A["Area: Factory-1 (Factory-1)"]
+  Z["Zone: ASSY (ASSY)"]
+  L1["Line: Assembly - AA10-01 (A1)"]
+  L2["Line: Assembly - AA10-02 (AB)"]
+  L3["Line: Assembly - AA10-03 (A3)"]
+  L4["Line: Assembly - AA10-04 (A4)"]
+  L5["Line: Assembly - AA10-05 (MM)"]
+  L6["Line: Assembly - AA10-06 (A6)"]
+  M1["Machine: AA10-01 (56 signals)"]
+  M2["Machine: AA10-02 (56 signals)"]
+  M3["Machine: AA10-03 (56 signals)"]
+  M4["Machine: AA10-04 (56 signals)"]
+  M5["Machine: AA10-05 (56 signals)"]
+  M6["Machine: AA10-06 (56 signals)"]
+
+  E --> S --> A --> Z
+  Z --> L1 --> M1
+  Z --> L2 --> M2
+  Z --> L3 --> M3
+  Z --> L4 --> M4
+  Z --> L5 --> M5
+  Z --> L6 --> M6
+```
+
+### 3.2 `Hierarchy Structure` (`/factory/structure`) — Chi tiết từng panel & thao tác CRUD
 
 ![Hierarchy Structure](images/02-factory-model/hierarchy-structure-main.png)
 
-Giao diện chia làm 2 cột rõ ràng:
-
-- **Cột trái — Cây phân cấp tài sản (Asset Tree):**
-  - Hỗ trợ phân cấp chuẩn công nghiệp: **Enterprise / Tenant → Site** (ví dụ `DongNai`) → **Factory / Area** (`Factory-1`) → **Line / Zone** (`ASSY`) → **Work Cell / Line Unit** (`Assembly - AA10-01 (A1)`) → **Machine** (`AA10-01`..`AA10-06`).
-  - Mỗi nút hiển thị icon loại tài sản, tên, mã định danh (`Code`) và chấm trạng thái dữ liệu.
-  - **Phím tắt điều hướng nhanh trên cây:** `↑↓←→` để di chuyển/mở rộng, `*` để mở rộng cùng cấp, `F2` để sửa, `Ins` để thêm con, `Del` để lưu trữ (Archive).
+- **Cột trái — Cây phân cấp tài sản (`Factory Hierarchy`):**
+  - Hiển thị toàn bộ cây `Enterprise → Site → Area → Zone → Line → Machine`, kèm icon phân biệt cấp bậc, mã `Code` và chấm trạng thái dữ liệu.
+  - **Phím tắt điều hướng bàn phím trên cây:**
+    - `↑` / `↓` / `←` / `→`: Di chuyển lên/xuống, thu gọn/mở rộng nhánh.
+    - `*`: Mở rộng toàn bộ các nút cùng cấp.
+    - `F2`: Mở hộp thoại `Edit` tài sản đang chọn.
+    - `Insert`: Mở hộp thoại `Add` tài sản con dưới tài sản đang chọn.
+    - `Delete`: Mở hộp thoại `Archive` tài sản đang chọn.
 - **Cột phải — Bảng chi tiết tài sản được chọn:**
-  - **Header tài sản:** Tên tài sản, loại (`Line`, `Machine`, v.v.), `Code`, badge trạng thái (`Good`, `No signals`), cùng 3 nút thao tác: **`+ Add data`**, **`Edit`**, **`More ▾`** (`Move…`, `Archive…`).
-  - **Thẻ `Details`**: Thuộc tính tùy biến (Metadata Key-Value) của tài sản.
-  - **Thẻ `Sub-units` / `Signals`**: Tab chuyển đổi giữa danh sách tài sản con bên dưới hoặc danh sách tín hiệu đang gắn trực tiếp vào tài sản này (kèm nút nhảy sang `/collector/signals?resourceId=...`).
-  - **Thẻ `Change history`**: Lịch sử thay đổi (Audit events) của riêng tài sản đó.
+  - **Header tài sản:** Tên tài sản, loại (`Enterprise`, `Site`, `Area`, `Zone`, `Line`, `Machine`), mã `Code`, badge trạng thái dữ liệu (`Good`, `No signals`), và 3 nút thao tác:
+    - **`+ Add data`**: Nhảy thẳng sang `Add Data Wizard` với `resourceId` đã chọn sẵn.
+    - **`Edit`**: Sửa tên, mã, mô tả và cặp thuộc tính `Key / Value`.
+    - **`More ▾`**: Chứa **`Move…`** (chuyển sang node cha khác) và **`Archive…`** (lưu trữ an toàn, không làm mất lịch sử).
+  - **Thẻ `Details`**: Liệt kê các thuộc tính metadata tùy biến của tài sản.
+  - **Thẻ `Sub-units` / `Signals`**: Chuyển đổi xem các tài sản con bên dưới hoặc danh sách tín hiệu đang gắn trực tiếp vào tài sản này (kèm nút mở sang `/collector/signals`).
+  - **Thẻ `Change history`**: Nhật ký các thay đổi (audit events) của riêng tài sản đó.
 
-#### Hướng dẫn thao tác: Tạo & Sửa tài sản (Click-by-Click)
+#### Hướng dẫn thao tác: Tạo, Sửa & Di chuyển tài sản (Click-by-Click)
 
-1. Vào **Factory Model → Hierarchy Structure**.
-2. Để thêm tài sản mới:
-   - Bấm nút **`+ Add`** ở thanh trên cùng (hoặc chọn tài sản cha trên cây rồi bấm **`+ Add under <tên>`**).
-   - Trong hộp thoại **Add Resource**, chọn **Type** (`Site`, `Area`, `Line`, `Machine`, ...), nhập **Name** và **Code** (mã duy nhất, không dấu cách). Nhấn **Save**.
+1. **Thêm tài sản mới:** Bấm **`+ Add`** ở góc trên (hoặc chọn nút cha trên cây → **`+ Add under <tên>`**) → chọn **Type** (`Site`, `Area`, `Zone`, `Line`, `Machine`, ...) → nhập **Name** và **Code** → nhấn **`Save`**.
 
 ![Add Asset Modal](images/02-factory-model/hierarchy-add-asset.png)
 
-3. Để sửa thông tin hoặc thêm thuộc tính (Metadata):
-   - Chọn tài sản trên cây → bấm nút **`Edit`** ở cột phải → cập nhật tên, mô tả hoặc thêm cặp Key/Value → nhấn **Save**.
+2. **Chỉnh sửa thông tin & thuộc tính:** Chọn tài sản trên cây → bấm **`Edit`** → cập nhật thông tin hoặc thêm thuộc tính `Key / Value` (ví dụ `vendor`, `serial_no`, `rated_kw`) → nhấn **`Save`**.
 
 ![Edit Asset Modal](images/02-factory-model/hierarchy-edit-asset.png)
 
-4. Để di chuyển hoặc lưu trữ (Archive): Bấm **`More ▾`** → chọn **`Move…`** (đổi node cha) hoặc **`Archive…`** (đưa vào kho lưu trữ, giữ toàn vẹn lịch sử).
+3. **Di chuyển hoặc Lưu trữ:** Bấm **`More ▾`** → chọn **`Move…`** để đổi node cha, hoặc **`Archive…`** để đưa vào kho lưu trữ (có thể xem lại khi bật bộ lọc Archived).
 
-### 3.2 `Knowledge Graph` (`/factory/graph`)
-
-`Knowledge Graph` trực quan hóa toàn bộ cấu trúc nhà máy dưới dạng đồ thị tương tác (Interactive Node-Edge Graph), giúp người dùng mới nhìn thấy ngay tài sản nào nối với kết nối nào và sở hữu bao nhiêu tín hiệu.
+### 3.3 `Knowledge Graph` (`/factory/graph`) — Khám phá quan hệ trực quan
 
 ![Knowledge Graph Full](images/02-factory-model/knowledge-graph-full.png)
 
-- **Thanh điều khiển đồ thị:**
-  - **Layout / Fit View / Zoom In / Zoom Out**: Căn giữa toàn bộ đồ thị hoặc phóng to vào một nhánh nhà máy.
-  - **Bộ lọc hiển thị**: Lọc theo loại node (`Site`, `Area`, `Line`, `Machine`, `Connection`, `Signal`), tìm kiếm nhanh theo tên.
-- **Panel Inspector bên phải**: Khi bấm vào bất kỳ node nào trên đồ thị, panel bên phải mở ra hiển thị chi tiết thuộc tính, số lượng tín hiệu, trạng thái kết nối và nút nhảy nhanh sang `Hierarchy Structure` hoặc `Signals`.
+`Knowledge Graph` biểu diễn toàn bộ mô hình nhà máy dưới dạng đồ thị tương tác:
+- **Thanh công cụ điều khiển:** `Fit View`, `Zoom In (+)`, `Zoom Out (-)`, tìm kiếm nhanh, và bộ lọc hiển thị theo loại thực thể (`Resources`, `Connections`, `Signals`, `Storage`).
+- **Panel Inspector bên phải:** Khi bấm vào một node bất kỳ trên đồ thị, panel chi tiết hiện ra bên phải với thông tin đầy đủ (loại node, trạng thái, số lượng liên kết) và nút điều hướng sang `Hierarchy Structure` hoặc `Signals`.
 
 ![Knowledge Graph Inspector](images/02-factory-model/knowledge-graph-inspector.png)
 
@@ -298,70 +350,81 @@ Giao diện chia làm 2 cột rõ ràng:
 
 ## Chương 4 — Navigation 3: `Data Collector`
 
-`Data Collector` là nơi bạn kết nối với thiết bị OT thực tế tại nhà máy, thu thập dữ liệu thô và biến chúng thành các **Signals** có ngữ cảnh trong `Factory Model`.
+`Data Collector` quản lý việc kết nối tới thiết bị OT tại hiện trường, ánh xạ dữ liệu thành **Signals** và giám sát chất lượng đọc theo thời gian thực.
 
-### 4.1 `Connections` (`/collector/connections`)
+### 4.1 `Connections` (`/collector/connections`) — Chi tiết 5 giao thức công nghiệp
 
 ![Connections List](images/03-data-collector/connections-list.png)
 
-- **5 Thẻ KPI lọc nhanh phía trên:** `TOTAL` (tổng số kết nối, ví dụ `5`), `CONNECTED` (`5`), `IDLE` (chưa gắn tín hiệu), `NEEDS ATTENTION` (lỗi/mất kết nối), `PAUSED` (đang tạm dừng).
-- **Thanh tìm kiếm & Bộ lọc giao thức:** Hỗ trợ tìm theo tên/endpoint và lọc theo 5 giao thức công nghiệp:
-  - **`HTTP`** (REST JSON polling)
-  - **`MQTT`** (Subscribe topic JSON/payload)
-  - **`Modbus TCP`** (Đọc Holding/Input Registers, Coils, Discrete Inputs)
-  - **`OPC UA`** (Duyệt Node tree & subscribe/poll)
-  - **`WebSocket`** (Luồng đẩy thời gian thực `ws://` / `wss://`)
-- **Nút `Test all shown`:** Kiểm tra kết nối đồng loạt tới mọi endpoint đang hiển thị và gắn kết quả trực tiếp lên từng hàng.
-- **Bảng kết nối (`NAME & PROTOCOL`, `ENDPOINT`, `COLLECTOR SITE`, `SIGNALS`, `LAST DATA`, `STATUS`, `ACTIONS`):**
-  - Bấm vào một hàng để mở **Connection Detail Drawer** bên phải, xem chi tiết cấu hình, danh sách tín hiệu thuộc kết nối đó và chạy **`Test connection`**.
+- **5 Thẻ KPI lọc nhanh:** `TOTAL` (`5`), `CONNECTED` (`5`), `IDLE` (chưa có signal), `NEEDS ATTENTION` (lỗi/mất kết nối), `PAUSED` (tạm dừng).
+- **Tìm kiếm & Bộ lọc giao thức:** `All`, `MQTT`, `Modbus TCP`, `OPC UA`, `HTTP`, `WebSocket`.
+- **Nút `Test all shown (5)`:** Kiểm tra đồng loạt khả năng kết nối tới tất cả nguồn đang hiển thị.
+
+#### Bảng tham chiếu 5 kết nối thực tế trên hệ thống
+
+| Tên kết nối | Giao thức | Collector Site | Trạng thái | Vai trò |
+| :--- | :--- | :--- | :--- | :--- |
+| `PC03 HTTP 443` | `HTTP` | `Local Acquisition` | `Connected` (`HEALTHY`) | Thu thập API REST JSON định kỳ |
+| `PC03 MQTT 1883` | `MQTT` | `Local Acquisition` | `Connected` (`HEALTHY`) | Nhận gói tin telemetry qua MQTT Broker |
+| `PC03 Modbus TCP 502` | `Modbus TCP` | `Local Acquisition` | `Connected` (`HEALTHY`) | Đọc thanh ghi PLC Modbus TCP |
+| `PC03 OPC UA 4840` | `OPC UA` | `Local Acquisition` | `Connected` (`HEALTHY`) | Đọc/Subscribe node từ OPC UA Server |
+| `PC03 WebSocket live` | `WebSocket` | `Local Acquisition` | `Connected` (`HEALTHY`) | Nhận luồng đẩy thời gian thực `ws://` |
+
+#### Tham số cấu hình chi tiết cho từng giao thức khi tạo/sửa Connection
+
+| Giao thức | Tham số cấu hình cốt lõi | Ghi chú vận hành |
+| :--- | :--- | :--- |
+| **`HTTP`** | Base URL (`http://` / `https://`), HTTP Method (`GET`/`POST`), Path, Poll interval (`ms`), Headers / Auth (Bearer/Basic/API Key), Timeout | Phù hợp với Gateway REST, cân điện tử IP, hệ thống MES API |
+| **`MQTT`** | Broker Host & Port (`1883` / `8883` TLS), Client ID, Username/Password, Topic filter (`#` hoặc topic cụ thể), QoS (`0`/`1`/`2`), JSON payload | Push-based độ trễ thấp; hỗ trợ nhiều topic trên cùng 1 broker |
+| **`Modbus TCP`** | PLC IP/Host, Port (`502`), Unit/Slave ID (`1..247`), Poll interval (`ms`), Register type (`Holding`, `Input`, `Coil`, `Discrete`), Address, Register count, Byte/Word order (`Big`/`Little Endian`) | Hỗ trợ giải mã `Int16`, `UInt16`, `Int32`, `Float32`, `Float64`, `Boolean` |
+| **`OPC UA`** | Endpoint URL (`opc.tcp://host:port/...`), Security Policy (`None`, `Basic256Sha256`), Security Mode, Auth (Anonymous / Username-Password), NodeId / Browse tree, Sampling interval | Duyệt trực tiếp cây địa chỉ OPC UA trong `Add Data Wizard` |
+| **`WebSocket`** | WebSocket URL (`ws://` / `wss://`), Custom Headers / Token, Reconnect backoff, JSON path extraction | Dành cho luồng dữ liệu tần suất cao dạng push liên tục |
+
+- **Xem chi tiết & Kiểm tra (`Connection Detail Drawer`):** Bấm trực tiếp vào một hàng trên bảng để mở Drawer bên phải, xem thông số kết nối, danh sách tín hiệu và chạy **`Test connection`**.
 
 ![Connection Detail Drawer & Test](images/03-data-collector/connection-drawer-test.png)
 
-- **Menu `Actions` (`⋮`) trên từng hàng:** Cho phép `Test connection`, `Add data from this` (mở Wizard nối tiếp), `Edit`, `Pause…` / `Resume`, và `Archive`.
+- **Menu `Actions` (`⋮`) trên từng hàng:** Cho phép **`Test connection`**, **`Add data from this`**, **`Edit`**, **`Pause…` / `Resume`**, và **`Archive`**.
 
 ![Connection Actions Menu](images/03-data-collector/connections-actions-menu.png)
 
 ### 4.2 `Add Data Wizard` (`/collector/add-data`) — 5 bước kết nối nguồn dữ liệu
 
-Đây là trình hướng dẫn từng bước giúp người mới dễ dàng đưa dữ liệu từ thiết bị OT vào FactoriX:
-
-1. **Bước 1 (`Target`): Chọn vị trí trong `Factory Model`** — Chọn tài sản (ví dụ `AA10-01`) nơi các tín hiệu sắp tạo sẽ gắn vào.
+1. **Bước 1 (`Target`): Chọn tài sản đích trong `Factory Model`** (ví dụ máy `AA10-01`).
 
 ![Add Data Step 1 Target](images/03-data-collector/add-data-step1-target.png)
 
-2. **Bước 2 (`Source`): Chọn hoặc tạo `Connection`** — Chọn kết nối có sẵn hoặc khai báo kết nối mới (`HTTP`, `MQTT`, `Modbus TCP`, `OPC UA`, `WebSocket`).
+2. **Bước 2 (`Source`): Chọn `Connection` có sẵn hoặc tạo `Connection` mới.**
 
 ![Add Data Step 2 Source](images/03-data-collector/add-data-step2-source.png)
 
-3. **Bước 3 (`Address / Endpoint`): Cấu hình địa chỉ đọc dữ liệu** — Nhập đường dẫn API, MQTT topic, thanh ghi Modbus hoặc NodeId OPC UA, rồi bấm **Fetch / Test sample** để lấy mẫu dữ liệu thật từ thiết bị.
+3. **Bước 3 (`Address`): Nhập đường dẫn nguồn / topic / thanh ghi / NodeId & bấm lấy mẫu thực tế.**
 
 ![Add Data Step 3 Address](images/03-data-collector/add-data-step3-address.png)
 
-4. **Bước 4 (`Fields & Mapping`): Chọn trường dữ liệu từ cây JSON / danh sách thanh ghi** — FactoriX tự phân tích cấu trúc JSON mẫu thành cây để bạn tích chọn các trường cần thu thập, đặt tên biến (`Variable`), đơn vị (`Unit`), kiểu dữ liệu (`Float64`, `Int64`, `Boolean`, `String`) và ngưỡng `Stale after`.
+4. **Bước 4 (`Fields`): Duyệt cây JSON mẫu (hoặc danh sách thanh ghi), tích chọn các trường cần thu thập, đặt tên `Variable`, `Unit`, `Data Type` và `Stale after`.**
 
 ![Add Data Step 4 JSON Tree](images/03-data-collector/add-data-step4-json-tree.png)
 
 ![Add Data Step 4 Field Table](images/03-data-collector/add-data-step4-field-table.png)
 
-5. **Bước 5 (`Review & Commit`): Kiểm tra lại toàn bộ & Hoàn tất** — Xem tóm tắt kết nối, tài sản đích và danh sách tín hiệu sẽ tạo, sau đó nhấn **Create & Start Collecting**.
+5. **Bước 5 (`Review`): Kiểm tra lại tóm tắt tài sản đích, nguồn kết nối và bảng tín hiệu trước khi nhấn lưu.**
 
 ![Add Data Step 5 Review](images/03-data-collector/add-data-step5-review.png)
 
-### 4.3 `Signals` (`/collector/signals`) — Danh mục tín hiệu & Kiểm tra trực tiếp
+### 4.3 `Signals` (`/collector/signals`) — Danh mục 336 Signals, `Signal Inspector` & Bulk Edit
 
 ![Signals Catalog 1440px](images/03-data-collector/signals-catalog-1440.png)
 
-- **Cột trái (`Hierarchy`)**: Cây tài sản thu gọn với nút `Expand`, `Collapse`, và `All (336)` để lọc tín hiệu theo Site / Area / Line / Machine.
-- **Thanh lọc phía trên bảng:** Tìm theo tên biến/mô tả, lọc theo **TYPE** (`All`, `Number`, `Integer`, `Boolean`, `String`) và **QUALITY** (`All`, `Good`, `Uncertain`, `Bad`, `Stale`, `No data`, `Paused`).
-- **Bảng tín hiệu:** Hiển thị `Signal Variable`, `Resource`, `Connection`, `Live Value` (tự động cập nhật real-time), `Quality Badge`, và `Last Updated`.
-- **`Signal Inspector` (Drawer bên phải khi bấm vào 1 tín hiệu):**
-  - Hiển thị giá trị hiện tại cỡ lớn, thời gian đọc gần nhất (`Last read`), thời gian đổi giá trị (`Last change`), lý do chất lượng (`Quality`), vị trí tài sản (`Location`), nguồn kết nối & địa chỉ (`Source`), cấu hình kiểu/đơn vị/`Stale after`, cùng các nút: **`Open in Historian`**, **`Edit`**, **`Disable`** / **`Delete`**.
+- **Cột trái (`Hierarchy`):** Cây lọc theo Site / Area / Zone / Line / Machine với nút `Expand`, `Collapse`, và `All (336)`.
+- **Bộ lọc phía trên bảng:** Tìm theo tên biến, lọc theo **TYPE** (`All`, `Number`, `Integer`, `Boolean`, `String`) và **QUALITY** (`All`, `Good`, `Uncertain`, `Bad`, `Stale`, `No data`, `Paused`).
+- **`Signal Inspector` (Drawer bên phải):** Bấm vào một tín hiệu để xem giá trị live cỡ lớn, `Last read`, `Last change`, lý do chất lượng, vị trí tài sản (`Location`), nguồn kết nối & địa chỉ (`Source`), cấu hình kiểu/đơn vị/`Stale after`, cùng 3 nút: **`Open in Historian`**, **`Edit`**, **`Disable`** / **`Delete`**.
 
 ![Signal Inspector](images/03-data-collector/signal-inspector.png)
 
 ![Signal Edit Dialog](images/03-data-collector/signal-edit-dialog.png)
 
-- **Thao tác hàng loạt (Bulk Actions):** Tích chọn nhiều tín hiệu trên bảng để mở thanh **Bulk Bar** phía trên, cho phép chỉnh sửa hàng loạt thuộc tính (`Bulk Edit Properties`) hoặc địa chỉ nguồn (`Bulk Edit Address`).
+- **Chỉnh sửa hàng loạt (`Bulk Actions`):** Tích chọn nhiều tín hiệu trên bảng để mở thanh **Bulk Bar**, hỗ trợ **`Bulk Edit Properties`** (đổi hàng loạt `Unit`, `Stale after`, `Description`) hoặc **`Bulk Edit Address`** (cập nhật nhanh địa chỉ thanh ghi/topic).
 
 ![Signals Bulk Bar](images/03-data-collector/signals-bulk-bar.png)
 
@@ -371,49 +434,60 @@ Giao diện chia làm 2 cột rõ ràng:
 
 ## Chương 5 — Navigation 4: `Data Models` (`/models`)
 
-`Data Models` cho phép bạn **thiết kế cấu trúc JSON body sạch** kết hợp dữ liệu từ nhiều máy/tín hiệu khác nhau và bổ sung trường tính toán (Calculated Rules) theo chu kỳ lấy mẫu riêng (ví dụ `every 1 s`), phục vụ lưu trữ Historian có cấu trúc hoặc gửi tới hệ thống MES/WMS/ERP.
+`Data Models` biến các tín hiệu rời rạc từ nhiều nguồn OT khác nhau thành **JSON payload có cấu trúc sạch và nhất quán** theo từng chu kỳ lấy mẫu (ví dụ `every 1 s`). Trên hệ thống tham chiếu có **36 Data Models** đang chạy (`6` máy × `6` nhóm model: `Condition`, `Energy`, `Order`, `Order progress`, `Process`, `State`).
 
-### 5.1 Catalog Data Models & Bộ lọc
+### 5.1 Catalog Data Models, Bộ lọc & Thao tác hàng loạt
 
 ![Data Models Catalog](images/04-data-models/models-catalog.png)
 
-- Thanh công cụ phía trên: Tìm theo tên/mô tả/máy, lọc theo máy (`All machines`), lọc theo trạng thái (`All states`), bộ đếm tổng (`36 models · 36 running`), nút **`+ Create model`**, và chế độ **`Select`** để Pause/Resume/Duplicate/Delete hàng loạt.
-- Mỗi thẻ Model hiển thị: Tên model (ví dụ `AA10-01 · Condition`), trạng thái (`Running` / `Paused`), chu kỳ lấy mẫu (`every 1 s`), số trường (`30 fields`), máy liên quan (`AA10-01`), khung **JSON preview live** và menu `⋮` (`Edit`, `Duplicate…`, `Duplicate to machines…`, `Pause/Resume`, `Delete…`).
+- **Thanh công cụ:** Tìm theo tên/mô tả/máy, lọc theo máy (`All machines`), lọc theo trạng thái (`All states`), bộ đếm tổng (`36 models · 36 running`), nút **`+ Create model`**, và chế độ **`Select`** (chọn nhiều model để **`Pause`**, **`Resume`**, **`Duplicate to machines…`**, hoặc **`Delete…`** hàng loạt).
+- **Cấu trúc thẻ Model:** Tên model, trạng thái (`Running` / `Paused`), chu kỳ (`every 1 s`), số trường (`30 fields`), chip máy (`AA10-01`), bản xem trước JSON live và menu `⋮` (`Edit`, `Duplicate…`, `Duplicate to machines…`, `Pause/Resume`, `Delete…`).
 
 ### 5.2 `Model View` (`Live body`, `Recent snapshots`, `Fields`, `Targets`)
 
-Khi bấm vào một thẻ Model, bạn vào trang chi tiết gồm 4 phần:
-
 ![Model View Live Body](images/04-data-models/model-view-live-body.png)
 
-1. **`Live body` (bên trái):** Hiển thị gói JSON mới nhất được sinh ra theo thời gian thực (`live`), có nút chuyển `Pretty` / `Compact`, `Copy`, tải xuống `.json`, và nhãn thời gian lấy mẫu (`Sampled ... ago`).
-2. **`Recent snapshots` (bên phải):** Danh sách 20 bản chụp (snapshots) gần nhất kèm dấu thời gian; bấm vào từng dòng để xem nội dung JSON của snapshot đó.
-3. **`Fields` (bên dưới):** Bảng toàn bộ các khóa (keys) trong JSON body, kiểu dữ liệu, nguồn tín hiệu hoặc biểu thức Rule tương ứng.
-4. **`Targets / Delivery`:** Hiển thị trạng thái giao nhận dữ liệu sang Historian/Storage hoặc hệ thống đích.
+- **`Live body`:** JSON sinh ra trực tiếp theo thời gian thực (`live`), có nút chuyển `Pretty` / `Compact`, `Copy`, tải xuống `.json`, và nhãn `Sampled ... ago`.
+- **`Recent snapshots`:** Danh sách 20 bản chụp gần nhất kèm dấu thời gian; bấm vào từng dòng để đối chiếu nội dung JSON tại thời điểm đó.
+- **`Fields` & `Targets`:** Bảng chi tiết từng khóa trong JSON, nguồn ánh xạ hoặc công thức Rule, cùng trạng thái chuyển tiếp sang Historian/Storage.
 
-### 5.3 `Model Wizard` (3 bước) & `Rule Editor`
+### 5.3 `Model Wizard` (3 bước) & `BodyTable`
 
-Bấm **`+ Create model`** (hoặc `Edit`) để mở trình thiết kế 3 bước:
-
-1. **Bước 1 (`1 Basics`):** Đặt tên Model, mô tả, và chọn chu kỳ lấy mẫu (`Sample interval`, ví dụ `1000 ms`).
+1. **Bước 1 (`1 Basics`):** Nhập tên Model, mô tả và chu kỳ lấy mẫu (`Sample interval`).
 
 ![Model Wizard Step 1](images/04-data-models/model-wizard-step1.png)
 
 2. **Bước 2 (`2 Body`):**
-   - Cột trái: Cây tín hiệu (`Signals`) theo `Factory Model` để kéo/thả hoặc bấm chọn ánh xạ vào cấu trúc JSON.
-   - Cột phải (`Body fields`): Cây thiết kế JSON hỗ trợ thêm **`Field`** (ánh xạ tín hiệu), **`Rule`** (trường tính toán), **`Object`** (object lồng nhau), **`Array`**, **`Paste JSON`** (dán mẫu JSON để tạo khung tự động), nút **`Undo`** (`Ctrl+Z`), và cột **`VALUE (live)`** xem trước giá trị ngay khi đang thiết kế.
+   - **Cột trái (`Signals`):** Cây tín hiệu theo `Factory Model`; bấm chọn để ánh xạ nhanh hoặc kéo thả sang bảng bên phải.
+   - **Cột phải (`Body fields`):** Hỗ trợ thêm **`Field`** (ánh xạ tín hiệu), **`Rule`** (trường tính toán), **`Object`**, **`Array`**, **`Paste JSON`** (tự động dựng khung JSON từ mẫu có sẵn), **`Undo`** (`Ctrl+Z`), và cột **`VALUE (live)`** kiểm tra kết quả trực tiếp.
 
 ![Model Wizard Step 2 Body](images/04-data-models/model-wizard-step2-body.png)
 
-3. **`Rule Editor` (Trường tính toán):** Khi thêm hoặc sửa một trường `Rule`, bạn có thể viết biểu thức toán học/logic kết hợp nhiều tín hiệu đầu vào (ví dụ chuyển đổi đơn vị, tính hiệu suất, làm tròn, nối chuỗi điều kiện `if/else`) và kiểm tra kết quả ngay trên mẫu live.
+3. **Bước 3 (`3 Review & Save`):** Kiểm tra hợp lệ (`Validate`) và nhấn **`Save & run`** (hoặc **`Save paused`**).
+
+### 5.4 Ngôn ngữ `Rule Editor` (Đầy đủ 53 hàm tính toán & bộ lọc trạng thái)
 
 ![Model Rule Editor](images/04-data-models/model-rule-editor.png)
 
-4. **Bước 3 (`3 Review & Save`):** Kiểm tra lỗi cấu trúc (`Validate`), xem bản xem trước JSON hoàn chỉnh và chọn **`Save & run`** hoặc **`Save paused`**.
+`Rule Editor` sử dụng trình phân tích AST an toàn (không dùng `eval`), hỗ trợ gõ `$` để tự động gợi ý theo cây tài sản:
+- **Cú pháp tham chiếu dữ liệu:**
+  - Tín hiệu: `$<type>[<name>].<signal_key>` (ví dụ `$machine[AA10-01].speed_1` hoặc `$line[L1].machine[M1].status`).
+  - Thuộc tính tài sản: `$<type>[<name>].@name`, `.@code`, `.@type`.
+- **Giới hạn an toàn:** Độ dài biểu thức tối đa `4000` ký tự (mỗi tham chiếu `$` chỉ tính 1 ký tự), tối đa `2000` tham chiếu, độ sâu AST `64`.
 
-### 5.4 Nhân bản hàng loạt (`Duplicate` & `Duplicate to machines`)
+#### Bảng tham chiếu đầy đủ 53 hàm tích hợp (5 nhóm)
 
-Trong dây chuyền có nhiều máy giống nhau (ví dụ `AA10-01` đến `AA10-06`), bạn chỉ cần thiết kế chuẩn 1 Model cho `AA10-01`, sau đó chọn **`Duplicate to machines…`** trên menu `⋮` để chọn `AA10-02`..`AA10-06`: FactoriX sẽ tự động ánh xạ lại toàn bộ tín hiệu tương ứng theo từng máy!
+| Nhóm | Số hàm | Danh sách hàm & Cú pháp | Công dụng |
+| :--- | :---: | :--- | :--- |
+| **Math** | 24 | `abs(x)`, `floor(x)`, `ceil(x)`, `sqrt(x)`, `exp(x)`, `log(x, base=e)`, `log10(x)`, `log2(x)`, `sin(x)`, `cos(x)`, `tan(x)`, `asin(x)`, `acos(x)`, `atan(x)`, `atan2(y, x)`, `degrees(x)`, `radians(x)`, `sign(x)`, `round(x, digits=0)`, `pow(x, y)`, `hypot(x, y, ...)`, `min(a, b, ...)`, `max(a, b, ...)`, `clamp(x, lo, hi)` | Tính toán đại số, lượng giác, làm tròn, giới hạn biên `[lo, hi]` |
+| **Filter (Stateful)** | 9 | `debounce(x, ms)`, `hold(x, ms)`, `avg(x, n)`, `ema(x, alpha)`, `delta(x)`, `rate(x)`, `hysteresis(x, low, high)`, `changed(x)`, `count_changes(x)` | Khử nhiễu, trung bình trượt `n` mẫu, làm mượt EMA, độ biến thiên `delta`/`rate`, đếm số lần đổi trạng thái |
+| **String & Cast** | 11 | `str(x)`, `int(x)`, `float(x)`, `bool(x)`, `upper(s)`, `lower(s)`, `concat(a, b, ...)`, `len(s)`, `substr(s, start, length)`, `replace(s, old, new)`, `format(x, digits)` | Ép kiểu, xử lý chuỗi, ghép chuỗi và định dạng số cố định dấu thập phân |
+| **Time & Quality** | 6 | `now()`, `ts($ref)`, `latest_ts($ref, ...)`, `age($ref)`, `quality($ref)`, `value_at($ref, time)` | Lấy giờ hệ thống, timestamp nguồn mới nhất (`source_timestamp`), độ trễ `age`, chất lượng `GOOD`/`UNCERTAIN`/`BAD`, truy xuất giá trị quá khứ `value_at` |
+| **Logic** | 3 | `if(cond, a, b)`, `coalesce(a, b, ...)`, `isnull(x)` | Rẽ nhánh điều kiện (chỉ tính nhánh được chọn), lấy giá trị khác `null` đầu tiên, kiểm tra `null` |
+
+### 5.5 Nhân bản hàng loạt (`Duplicate` & `Duplicate to machines`)
+
+Khi dây chuyền có nhiều máy giống nhau (`AA10-01`..`AA10-06`), bấm menu `⋮` trên model mẫu → chọn **`Duplicate to machines…`** → tích chọn các máy đích: FactoriX tự động đổi toàn bộ tham chiếu tín hiệu sang đúng máy tương ứng.
 
 ![Model Duplicate Dialog](images/04-data-models/model-duplicate-dialog.png)
 
@@ -421,19 +495,15 @@ Trong dây chuyền có nhiều máy giống nhau (ví dụ `AA10-01` đến `AA
 
 ## Chương 6 — Navigation 5: `Historian & Storage`
 
-Navigation này quản lý tầng lưu trữ vật lý và phân tích dữ liệu lịch sử, gồm 2 mục con: `Storage Management` và `Historian`.
-
 ### 6.1 Kiến trúc lưu trữ kép: TDengine vs PostgreSQL
-
-FactoriX tách bạch rõ ràng hai cơ sở dữ liệu chuyên dụng:
 
 ```mermaid
 flowchart LR
   ENG["Normalizer & Data Model Engine"]
   subgraph TD["TDengine (Time-Series Store)"]
     DB["Database: factorix_telemetry_main\n(KEEP 30d/30d/30d)"]
-    ST["Supertables (13)\n(Định nghĩa Schema Columns + Tags)"]
-    SUB["Subtables (697)\n(Mỗi máy/biến là 1 bảng con gắn Bindings)"]
+    ST["7 User Supertables\n(Columns + Tags Schema)"]
+    SUB["324 User Subtables\n(318 Active + 6 Paused)"]
     DB --> ST --> SUB
   end
   subgraph PG["PostgreSQL (Metadata & Config)"]
@@ -449,23 +519,28 @@ flowchart LR
 
 ![Storage Management TDengine Table](images/05-historian-storage/storage-tdengine-table.png)
 
-- **5 Thẻ KPI phía trên:** `DATABASES` (`1`), `SUPERTABLES` (`13`), `SUBTABLES` (`697`), `RECORDING` (`318` đang ghi · `6 paused`), `DRAFTS` (`0`).
-- **Bộ chuyển đổi góc trên phải:** Chuyển giữa **`TDengine`** và **`PostgreSQL (read-only)`**, nút **`Refresh`**, và menu **`+ Create ▾`** (`Create subtable`, `Bulk create subtables`, `Create supertable`, `Create database`).
-- **Hai chế độ xem chính:**
-  1. **`Objects table` (Bảng phân cấp):** Lọc theo tên, loại (`Database`, `Supertable`, `Subtable`), trạng thái (`Active`, `Paused`, `Retired`), tùy chọn `Show system objects`, `Expand STables` / `Collapse all`.
-     - **Ý nghĩa các cột:**
-       - `HIERARCHY`: `Database` → `Supertable` (ví dụ `st_machine_state_change`) → `Subtable` (ví dụ `state_aa10_01_status`).
-       - `SCHEMA / POLICY`: Chính sách lưu giữ (`KEEP 30d,30d,30d · us`), số cột/tags của Supertable, hoặc **chế độ ghi (Recording mode)** của Subtable:
-         - `on change · recording`: Chỉ ghi khi giá trị thay đổi và đang hoạt động.
-         - `periodic · recording`: Ghi định kỳ theo chu kỳ.
-         - `on new event · paused`: Ghi khi có sự kiện mới nhưng đang tạm dừng (ví dụ 6 subtables `progress_line_aa10_01..06` dưới `st_production_order_progress` được cấu hình tạm dừng có chủ đích khi chưa kích hoạt sự kiện hoàn thành lệnh sản xuất).
-       - `COUNT / BINDINGS`: Số bảng con hoặc số nguồn dữ liệu (`1 binding`, `4 bindings`) đang đổ vào subtable.
-       - `STATUS / RECORDING`: `Active` / `Paused` / `Retired`.
-  2. **`Topology` (Đồ thị cấu trúc):** Hiển thị trực quan cây Database → Supertable → Subtable, hỗ trợ nút **`Hide system tables` / `Show system tables`** để ẩn các bảng hệ thống (`signal_boolean`, v.v.) và nút **`Lineage`** để bật đường nối tới tín hiệu/model nguồn.
+- **5 Thẻ KPI phía trên:** `DATABASES` (`1`), `SUPERTABLES` (`13` tổng cả hệ thống, gồm `7` user supertables), `SUBTABLES` (`697` tổng, gồm `324` user subtables), `RECORDING` (`318` đang ghi · `6 paused`), `DRAFTS` (`0`).
+- **Bộ chuyển đổi góc trên phải:** `TDengine` ↔ `PostgreSQL (read-only)`, `Refresh`, và `+ Create ▾` (`Create subtable`, `Bulk create subtables`, `Create supertable`, `Create database`).
+
+#### Danh mục 7 User Supertables trên hệ thống tham chiếu
+
+| Supertable (`physical_name`) | Tên hiển thị (`display_name`) | Subtables Active | Subtables Paused | Ý nghĩa nghiệp vụ |
+| :--- | :--- | :---: | :---: | :--- |
+| `st_energy_value` | `Energy Field Changes` | `78` | `0` | Lưu biến động các thông số điện năng (Power, Energy, Voltage, Current, THD) |
+| `st_machine_condition_value` | `Machine Condition Field Changes` | `126` | `0` | Lưu biến động nhiệt độ, áp suất, rung động, độ ẩm, độ ồn |
+| `st_machine_other_value` | `Machine Speed, Uptime & Environment Changes` | `42` | `0` | Lưu tốc độ, uptime và các chỉ số vận hành phụ trợ |
+| `st_machine_process_change` | `Machine Process Field Changes` | `12` | `0` | Lưu thông số quy trình gia công/lắp ráp |
+| `st_machine_state_change` | `Machine State Field Changes` | `24` | `0` | Lưu thay đổi `employee`, `mode`, `status`, `stop_error` |
+| `st_production_order_change` | `Production Order Field Changes` | `36` | `0` | Lưu thay đổi `SO`, `WO`, `Item`, `Order Qty`, `Program`, `Cycle Time` |
+| `st_production_order_progress` | `Production Order Completion Events` | `0` | `6` | Ghi sự kiện hoàn thành lệnh (`progress_line_aa10_01..06`, trạng thái **`on new event · paused`** có chủ đích) |
+
+- **Hai chế độ xem:**
+  1. **`Objects table`:** Xem phân cấp `Database > Supertable > Subtable`, chế độ ghi (`on change · recording`, `periodic · recording`, `on new event · paused`), số `Bindings`, trạng thái (`Active` / `Paused` / `Retired`) và nút `Actions ▾` (`Manage…` lifecycle).
+  2. **`Topology`:** Đồ thị cấu trúc kết nối Database → Supertable → Subtable, hỗ trợ nút **`Hide system tables` / `Show system tables`** để ẩn bảng hệ thống (`signal_boolean`, v.v.) và nút **`Lineage`** để bật đường nối tới nguồn.
 
 ![Storage Management Topology](images/05-historian-storage/storage-tdengine-topology.png)
 
-- **`Storage Object Drawer` & `Detail Page`:** Bấm vào bất kỳ đối tượng nào để mở Drawer xem nhanh hoặc bấm `Open page` để vào trang chi tiết gồm 4 tab: **`Overview`**, **`Columns & Tags`**, **`Bindings`**, và **`DDL`** (xem câu lệnh `CREATE STABLE` / `CREATE TABLE` thực tế của TDengine).
+- **`Storage Object Drawer`, `Detail Page` (`Overview`, `Columns & Tags`, `Bindings`, `DDL`) & Wizards:**
 
 ![Storage Object Drawer](images/05-historian-storage/storage-object-drawer.png)
 
@@ -473,57 +548,49 @@ flowchart LR
 
 ![Storage Object DDL](images/05-historian-storage/storage-object-ddl.png)
 
-- **Wizards tạo mới (`Create subtable` & `Bulk create subtables`):** Hỗ trợ tạo 1 subtable hoặc tạo hàng loạt subtables cho nhiều máy cùng lúc từ một Supertable mẫu và gắn Bindings tự động.
-
 ![Create Subtable Wizard](images/05-historian-storage/storage-create-subtable.png)
 
 ![Bulk Create Subtables Wizard](images/05-historian-storage/storage-bulk-subtables.png)
 
 ### 6.3 `Storage Management` — Chế độ `PostgreSQL (read-only)`
 
-Bấm nút **`PostgreSQL (read-only)`** ở góc trên bên phải của `Storage Management` để mở **PostgreSQL Explorer**:
-
-- **Cơ chế bảo mật Read-Only nhiều lớp:** Mọi truy vấn chạy trong giao dịch `SET TRANSACTION READ ONLY` dưới role chuyên biệt `factorix_explorer_ro`; các bảng chứa thông tin nhạy cảm (`secret_store`, `admin_accounts`, `sessions`, v.v.) bị ẩn hoàn toàn ở cả danh mục bảng lẫn đồ thị quan hệ (`Relationships`), và các cột nhạy cảm trong `Data preview` được che (`••••••••`).
-- **3 Tab chi tiết cho bảng được chọn:**
-  1. **`Relationships`**: Liệt kê và trực quan hóa các khóa ngoại thực (`pg_constraint`) và khóa ngoại suy luận (`*_id`) giữa các bảng trong schema `public`.
+Bấm nút **`PostgreSQL (read-only)`** để duyệt metadata PostgreSQL an toàn tuyệt đối:
+- Mọi truy vấn chạy trong `SET TRANSACTION READ ONLY` dưới role `factorix_explorer_ro`; các bảng nhạy cảm (`secret_store`, `admin_accounts`, `sessions`, ...) bị ẩn hoàn toàn ở cả danh sách bảng lẫn đồ thị quan hệ, và các cột nhạy cảm trong `Data preview` bị che (`••••••••`).
+- **3 Tab:** **`Relationships`** (khóa ngoại thực `pg_constraint` & suy luận `*_id`), **`Columns & keys`** (hiển thị `PK`, `FK`, `Reference` và `Indexes`), và **`Data preview`** (20 dòng/trang kèm nút **`Count exactly`**).
 
 ![PostgreSQL Explorer Relationships](images/05-historian-storage/pg-explorer-relationships.png)
 
-  2. **`Columns & keys`**: Hiển thị tên cột, kiểu dữ liệu, `Nullable`, badge **`PK`** (Primary Key) / **`FK`** (Foreign Key), cột **`Reference`** (bảng.cột đích) và bảng **`Indexes`** kèm danh sách cột đánh chỉ mục.
-
 ![PostgreSQL Explorer Columns and Keys](images/05-historian-storage/pg-explorer-columns-keys.png)
-
-  3. **`Data preview`**: Xem trước 20 dòng/trang dữ liệu đã che thông tin nhạy cảm, kèm nút **`Count exactly`** để đếm chính xác tổng số dòng của bảng (timeout an toàn 10 giây).
 
 ![PostgreSQL Explorer Data Preview](images/05-historian-storage/pg-explorer-data-preview.png)
 
-### 6.4 `Historian` (`/historian/historian`) — Phân tích chuỗi thời gian chuyên sâu
+### 6.4 `Historian` (`/historian/historian`) — 3 Mode, `Series Picker` & 4 Tab phân tích
 
 ![Historian Trend & Statistics](images/05-historian-storage/historian-trend-and-stats.png)
 
-- **Thanh điều khiển trên cùng:**
-  - **Chế độ dữ liệu:** `Raw readings` (dữ liệu thô từ collector), `Recorded` (dữ liệu đã ghi theo bảng Storage), `Reconstructed` (dữ liệu tái tạo từ Edge replication).
-  - **Khung thời gian (`Time range`):** Chọn nhanh `5m`, `15m`, `1h`, `6h`, `24h`, `7d`, `30d`, `Custom`, bật/tắt **`Follow live`** (trượt theo thời gian thực), và **`Refresh`**.
-  - **Công cụ phía trên:** **`Views ▾`** (mở danh sách cấu hình đã lưu), **`Save view…`**, **`Copy link`** (chia sẻ URL kèm chuỗi & khung giờ), **`Export ▾`** (`CSV` / `JSON`).
-- **Cột trái (`Series Picker`):** Chọn tối đa **8 chuỗi dữ liệu** (`0/8 selected`) từ tab `All`, `Signals`, `Model fields`, hoặc `Recorded`.
+- **3 Chế độ dữ liệu:**
+  1. **`Raw readings`**: Toàn bộ bản ghi thô do collector thu thập (lưu theo chính sách raw retention).
+  2. **`Recorded`**: Dữ liệu đã được ghi có cấu trúc vào các Subtable TDengine (`on change` / `periodic` / `on new event`).
+  3. **`Reconstructed`**: Dữ liệu tái tạo từ luồng nhân bản Edge → Center.
+- **`Series Picker` (Cột trái):** Cho phép chọn tối đa **8 chuỗi dữ liệu** (`0/8 selected`) từ các tab `All`, `Signals`, `Model fields`, hoặc `Recorded` (hỗ trợ cả tín hiệu chưa gán tài nguyên hoặc gắn nhãn `Edge: <tên>` khi ở chế độ Center).
 - **4 Tab phân tích bên phải:**
-  1. **`Trend`:** Biểu đồ đa trục theo đơn vị, hỗ trợ kéo zoom trực tiếp trên biểu đồ, chế độ **`Compare`** so sánh với kỳ trước, bấm vào bất kỳ điểm dữ liệu nào để mở **`Point Inspector`** (xem giá trị, chất lượng, timestamp nguồn, nút zoom quanh điểm), và bảng **`Statistics of this window`** bên dưới (`Last`, `Min`, `Max`, `Average`, `Readings / Rows`, `Good %`, `Gaps`, `Coverage %`).
+  1. **`Trend`:** Biểu đồ đa trục theo đơn vị, kéo chuột để zoom, chế độ **`Compare`** so sánh với khoảng thời gian trước, bấm vào điểm dữ liệu để mở **`Point Inspector`**, và bảng **`Statistics of this window`** bên dưới (`Last`, `Min`, `Max`, `Average`, `Readings / Rows`, `Good %`, `Gaps`, `Coverage %`).
 
 ![Historian Point Inspector](images/05-historian-storage/historian-point-inspector.png)
 
-  2. **`Records (buckets)`:** Bảng dữ liệu thô hoặc bucket tổng hợp có lọc theo series/chất lượng và phân trang (`25/50/100/250` dòng/trang).
+  2. **`Records (buckets)`:** Bảng số liệu thô hoặc bucket tổng hợp có lọc theo series/chất lượng (`25/50/100/250` dòng/trang).
 
 ![Historian Records Tab](images/05-historian-storage/historian-records-tab.png)
 
-  3. **`Events`:** Dòng sự kiện thay đổi trạng thái/chất lượng (`Quality transitions`, `Gaps`) kèm nút `Show` nhảy thẳng tới thời điểm đó trên biểu đồ.
+  3. **`Events`:** Dòng sự kiện chuyển trạng thái chất lượng & khoảng trống dữ liệu kèm nút **`Show`** nhảy tới đúng thời điểm trên đồ thị.
 
 ![Historian Events Tab](images/05-historian-storage/historian-events-tab.png)
 
-  4. **`Exports`:** Tạo job xuất dữ liệu `CSV` hoặc `JSON` chứa toàn bộ bản ghi thô trong cửa sổ thời gian (không bị gộp bucket; file lưu giữ 7 ngày) kèm bảng `Recent exports` có nút `Download` / `Run again`.
+  4. **`Exports`:** Tạo job xuất dữ liệu `CSV` hoặc `JSON` đầy đủ từng bản ghi gốc (lưu giữ 7 ngày) kèm bảng `Recent exports` có nút `Download` / `Run again`.
 
 ![Historian Exports Tab](images/05-historian-storage/historian-exports-tab.png)
 
-- **`Saved Views`:** Lưu lại tổ hợp chuỗi dữ liệu và khung thời gian thường dùng để mở lại chỉ với 1 cú click.
+- **`Saved Views`:** Lưu lại bộ lọc chuỗi + khung thời gian thường dùng bằng **`Save view…`** và mở lại nhanh từ **`Views ▾`**.
 
 ![Historian Saved Views](images/05-historian-storage/historian-saved-views.png)
 
@@ -532,244 +599,257 @@ Bấm nút **`PostgreSQL (read-only)`** ở góc trên bên phải của `Storag
 ## Chương 7 — Navigation 6: `Dashboard` (`/dashboards`) — Hướng dẫn Chuyên sâu
 
 `Dashboard` là trung tâm trực quan hóa vận hành của FactoriX, hỗ trợ hai kiến trúc:
-- **Schema v1 (12-column Responsive Grid):** Bố cục lưới 12 cột linh hoạt với **49 loại widget** phân tích, KPI, xu hướng, thống kê, bản đồ và điều hướng.
-- **Schema v2 (Process Mimic Canvas):** Bảng vẽ tọa độ tự do (`1600×960` px) cho sơ đồ công nghệ P&ID với **61 biểu tượng công nghiệp SVG động**, đường ống/dòng chảy (`Connectors`) và widget nhúng trực tiếp.
+- **Schema v1 (12-column Responsive Grid):** Bố cục lưới 12 cột tự co giãn với **49 loại widget** (chia làm 8 nhóm).
+- **Schema v2 (Process Mimic Canvas):** Bảng vẽ tọa độ tự do (`1600×960` px) cho sơ đồ công nghệ P&ID với **61 biểu tượng công nghiệp SVG động** (chia làm 11 nhóm), đường ống kết nối dòng chảy (`Connectors`) và widget nhúng trực tiếp.
 
-### 7.1 Quản lý danh sách Dashboard & Chế độ xem (`Dashboard View`)
+### 7.1 Quản lý danh sách Dashboard & Chế độ xem (`Dashboard View` / `Kiosk`)
 
 ![Dashboards Catalog](images/06-dashboards/dashboards-catalog.png)
 
 - **Trang Catalog (`/dashboards`):**
-  - Tìm kiếm theo tên/mô tả, chuyển tab `All dashboards` / `Archived`, nút **`Import JSON`** (nhập file dashboard `.json`) và nút **`+ New dashboard`** (chọn tạo `12-column Grid (v1)` hoặc `Process Mimic Canvas (v2)`).
-  - Mỗi thẻ Dashboard hiển thị tên, mô tả, trạng thái `Published` / `Draft`, số widget, cùng menu `⋮` (`Open`, `Edit in Studio`, `Duplicate`, `Export JSON`, `Archive`).
+  - Tìm kiếm theo tên/mô tả, chuyển tab `All dashboards` / `Archived`, nút **`Import JSON`** (nhập file dashboard `.json`) và nút **`+ New dashboard`** (chọn `12-column Grid (v1)` hoặc `Process Mimic Canvas (v2)`).
+  - Mỗi thẻ Dashboard hiển thị tên, mô tả, trạng thái `Published` / `Draft`, số widget, cùng menu `⋮`: **`Open`**, **`Edit in Studio`**, **`Duplicate`**, **`Export JSON`**, **`Archive`** (trong tab Archived có thêm **`Restore`** và **`Delete permanently`**).
 - **Thanh điều khiển trong Chế độ xem (`/dashboards/:id`):**
-  - **Template Variables** (ví dụ biến `machine`): Cho phép đổi máy (`AA10-01`..`AA10-06`) để toàn bộ widget phụ thuộc tự động cập nhật theo máy đó.
-  - **Time Range Picker**: Chọn nhanh cửa sổ thời gian (`Last 15m`, `Last 1h`, `Last 6h`, `Last 24h`, `Last 7d`, `Custom`).
-  - **Refresh Select & `Live` Indicator**: Bật `Live` (cập nhật thời gian thực qua WebSocket) hoặc chọn chu kỳ làm mới tự động (`5s`, `10s`, `30s`, `1m`).
-  - **Nút `Kiosk`**: Mở chế độ toàn màn hình tối giản cho màn hình TV/Andon tại xưởng (ẩn Sidebar & Topbar).
-  - **Nút `Edit`**: Chuyển vào `Dashboard Studio`.
-  - **Menu `⋮` trên từng Widget**: Hỗ trợ **`Ad Hoc Trend`** (mở đồ thị xu hướng bật lên nhanh), **`View data`** (xem bảng số liệu thô của widget), và **`View full screen`** (phóng to riêng widget đó).
+  - **Template Variables** (ví dụ `$machine`): Chuyển đổi nhanh máy (`AA10-01`..`AA10-06`) để toàn bộ widget phụ thuộc tự động đổi nguồn dữ liệu theo máy đó (được đồng bộ trên URL `?var-machine=<uuid>`).
+  - **Time Range Picker**: `Last 15m`, `Last 1h`, `Last 6h`, `Last 24h`, `Last 7d`, hoặc `Custom`.
+  - **Refresh Select & `Live` Indicator**: Bật `Live` (cập nhật thời gian thực qua WebSocket) hoặc chọn chu kỳ làm mới (`5s`, `10s`, `30s`, `1m`).
+  - **Nút `Kiosk`**: Bật chế độ hiển thị toàn màn hình tối giản cho màn hình TV/Andon tại xưởng (ẩn Sidebar & Topbar).
+  - **Menu `⋮` trên từng Widget:** **`Ad Hoc Trend`** (mở đồ thị xu hướng nhanh), **`View data`** (xem bảng số liệu thô của widget), **`View full screen`** (phóng to riêng widget).
 
 ---
 
-### 7.2 Giải thích chi tiết TẤT CẢ 9 Live Dashboards hiện có
+### 7.2 Giải thích chi tiết TẤT CẢ 9 Live Dashboards hiện có (85 Widgets + 13 Canvas Objects)
 
-Hệ thống hiện có **9 Dashboard đã xuất bản (Published)** bao phủ toàn bộ nhu cầu giám sát năng lượng, dây chuyền, tình trạng máy, lệnh sản xuất, phân tích thống kê SPC và sơ đồ công nghệ P&ID:
+Hệ thống hiện có **9 Dashboard đã xuất bản (Published)** với tổng cộng **85 widgets** và **13 đối tượng Canvas v2**:
 
 #### 1. `Energy Monitoring` (9 widgets · Schema v1 · Variable: `machine`)
 
-- **Mục đích vận hành:** Giám sát các thông số điện năng (công suất, điện năng tiêu thụ tích lũy, tần số, điện áp 3 pha, dòng điện 3 pha, sóng hài) của một máy được chọn qua biến `machine`, đồng thời so sánh mức tiêu thụ `Energy 1` giữa các máy trong dây chuyền.
+- **Mục đích vận hành:** Theo dõi thông số điện năng của một máy đang chọn qua biến `$machine` (`power`, `energy_1`, `energy_2`, `frequency`, `Voltage 1..4`, `Current 1..4`, `harmonic`) và đối chiếu tiêu thụ `Energy 1` giữa cả 6 máy.
 
 ![Energy Monitoring Top](images/06-dashboards/dash-01-energy-monitoring-top.png)
 
 ![Energy Monitoring Bottom](images/06-dashboards/dash-01-energy-monitoring-bottom.png)
 
-| ID | Tiêu đề Widget | Loại (`type`) | Ý nghĩa & Cấu hình hiển thị |
-| :--- | :--- | :--- | :--- |
-| `w_kpi_1` | **Power** | `kpi` | Công suất tức thời (kW) của máy đang chọn ở biến `machine` |
-| `w_kpi_2` | **Energy 1** | `kpi` | Điện năng tiêu thụ kênh 1 (kWh) |
-| `w_kpi_3` | **Energy 2** | `kpi` | Điện năng tiêu thụ kênh 2 (kWh) |
-| `w_kpi_4` | **Frequency** | `kpi` | Tần số lưới điện (Hz) |
-| `w_timeseries_5` | **Voltages** | `timeseries` | Đồ thị xu hướng điện áp các pha theo thời gian |
-| `w_timeseries_6` | **Currents** | `timeseries` | Đồ thị xu hướng dòng điện các pha theo thời gian |
-| `w_pie_7` | **Current share by phase** | `pie` | Tỷ trọng dòng điện phân bổ giữa các pha |
-| `w_gauge_8` | **Harmonic** | `gauge` | Đồng hồ đo độ méo sóng hài (THD) kèm ngưỡng cảnh báo |
-| `w_bar_9` | **Energy 1 by machine** | `bar` | Biểu đồ cột so sánh `Energy 1` của cả 6 máy `AA10-01`..`AA10-06` |
+| Widget ID | Tiêu đề | Loại | Vị trí `(x,y) w×h` | Dữ liệu & Cấu hình |
+| :--- | :--- | :--- | :--- | :--- |
+| `w_kpi_1` | **Power** | `kpi` | `(0,0) 3×3` | `power` (`$machine`) · `latest`, `3` chữ số thập phân, bật `sparkline` |
+| `w_kpi_2` | **Energy 1** | `kpi` | `(3,0) 3×3` | `energy_1` (`$machine`) · `latest`, `1` chữ số thập phân, `sparkline` |
+| `w_kpi_3` | **Energy 2** | `kpi` | `(6,0) 3×3` | `energy_2` (`$machine`) · `latest`, `1` chữ số thập phân, `sparkline` |
+| `w_kpi_4` | **Frequency** | `kpi` | `(9,0) 3×3` | `frequency` (`$machine`) · `latest`, `2` chữ số thập phân, `sparkline` |
+| `w_timeseries_5` | **Voltages** | `timeseries` | `(0,3) 6×7` | `Voltage 1..4` (`$machine`) · `1` chữ số thập phân |
+| `w_timeseries_6` | **Currents** | `timeseries` | `(6,3) 6×7` | `Current 1..4` (`$machine`) · `3` chữ số thập phân |
+| `w_pie_7` | **Current share by phase** | `pie` | `(0,10) 4×6` | `Current 1..4` (`$machine`) · tỷ trọng dòng điện giữa 4 pha |
+| `w_gauge_8` | **Harmonic** | `gauge` | `(4,10) 4×6` | `harmonic` (`$machine`) · thang đo `0..10`, `2` chữ số thập phân |
+| `w_bar_9` | **Energy 1 by machine** | `bar` | `(8,10) 4×6` | `energy_1` của 6 máy `AA10-01..06` · cột ngang (`horizontal`) |
 
 #### 2. `Line Overview` (10 widgets · Schema v1)
 
-- **Mục đích vận hành:** Bảng điều khiển tổng quan toàn bộ **6 máy lắp ráp (`AA10-01` đến `AA10-06`)** trong một màn hình: trạng thái tức thời từng máy, tốc độ, công suất và lịch sử mã trạng thái chạy/dừng.
+- **Mục đích vận hành:** Tổng quan trực tiếp toàn bộ 6 máy lắp ráp `AA10-01`..`AA10-06` trong một màn hình: trạng thái, tốc độ, công suất, nhiệt độ, thời gian chu kỳ và lịch sử mã trạng thái.
 
 ![Line Overview Top](images/06-dashboards/dash-02-line-overview-top.png)
 
 ![Line Overview Bottom](images/06-dashboards/dash-02-line-overview-bottom.png)
 
-| ID | Tiêu đề Widget | Loại (`type`) | Ý nghĩa & Cấu hình hiển thị |
-| :--- | :--- | :--- | :--- |
-| `w_equipment_1`..`6` | **AA10-01** .. **AA10-06** | `equipment` | 6 thẻ thiết bị đại diện cho 6 máy; mỗi thẻ hiển thị trạng thái máy + tối đa 6 thông số chính (`speed`, `power`, `temp`, `cycle_time`, v.v.) |
-| `w_bar_7` | **Speed 1 by machine** | `bar` | So sánh tốc độ (`speed_1`) giữa 6 máy |
-| `w_bar_8` | **Power by machine** | `bar` | So sánh công suất tiêu thụ giữa 6 máy |
-| `w_timeseries_9` | **Speed 1 trend** | `timeseries` | Xu hướng biến động tốc độ `speed_1` của dây chuyền |
-| `w_state_timeline_10` | **Status code over time** | `state_timeline` | Dải màu lịch sử chuyển đổi `status` của các máy theo thời gian |
+| Widget ID | Tiêu đề | Loại | Vị trí `(x,y) w×h` | Dữ liệu & Cấu hình |
+| :--- | :--- | :--- | :--- | :--- |
+| `w_equipment_1` | **AA10-01** | `equipment` | `(0,0) 4×5` | `Speed 1`, `Power`, `Machine temp 1`, `Cycle time` (`AA10-01`) |
+| `w_equipment_2` | **AA10-02** | `equipment` | `(4,0) 4×5` | `Speed 1`, `Power`, `Machine temp 1`, `Cycle time` (`AA10-02`) |
+| `w_equipment_3` | **AA10-03** | `equipment` | `(8,0) 4×5` | `Speed 1`, `Power`, `Machine temp 1`, `Cycle time` (`AA10-03`) |
+| `w_equipment_4` | **AA10-04** | `equipment` | `(0,5) 4×5` | `Speed 1`, `Power`, `Machine temp 1`, `Cycle time` (`AA10-04`) |
+| `w_equipment_5` | **AA10-05** | `equipment` | `(4,5) 4×5` | `Speed 1`, `Power`, `Machine temp 1`, `Cycle time` (`AA10-05`) |
+| `w_equipment_6` | **AA10-06** | `equipment` | `(8,5) 4×5` | `Speed 1`, `Power`, `Machine temp 1`, `Cycle time` (`AA10-06`) |
+| `w_bar_7` | **Speed 1 by machine** | `bar` | `(0,10) 6×6` | `speed_1` của `AA10-01..06` · cột dọc (`vertical`), `1` thập phân |
+| `w_bar_8` | **Power by machine** | `bar` | `(6,10) 6×6` | `power` của `AA10-01..06` · cột dọc (`vertical`), `3` thập phân |
+| `w_timeseries_9` | **Speed 1 trend** | `timeseries` | `(0,16) 12×7` | Đường xu hướng `speed_1` của cả 6 máy theo thời gian |
+| `w_state_timeline_10` | **Status code over time** | `state_timeline` | `(0,23) 12×6` | Dải màu lịch sử chuyển đổi `status` của cả 6 máy |
 
 #### 3. `Machine Condition` (10 widgets · Schema v1 · Variable: `machine`)
 
-- **Mục đích vận hành:** Chẩn đoán sức khỏe cơ khí & môi trường của từng máy (nhiệt độ môi trường, độ ẩm, độ ồn, mức chất lỏng, nhiệt độ máy, áp suất và rung động).
+- **Mục đích vận hành:** Chẩn đoán sức khỏe môi trường & cơ khí của máy được chọn (`$machine`): nhiệt độ môi trường, độ ẩm, độ ồn, mức dầu/nước làm mát, 7 kênh nhiệt độ, 7 kênh áp suất và 6 cảm biến rung động.
 
 ![Machine Condition Top](images/06-dashboards/dash-03-machine-condition-top.png)
 
 ![Machine Condition Bottom](images/06-dashboards/dash-03-machine-condition-bottom.png)
 
-| ID | Tiêu đề Widget | Loại (`type`) | Ý nghĩa & Cấu hình hiển thị |
-| :--- | :--- | :--- | :--- |
-| `w_kpi_1` | **Ambient temperature** | `kpi` | Nhiệt độ môi trường quanh máy (°C) |
-| `w_kpi_2` | **Humidity** | `kpi` | Độ ẩm tương đối (%) |
-| `w_kpi_3` | **Noise** | `kpi` | Độ ồn đo tại vị trí máy (dB) |
-| `w_kpi_4` | **Liquid level** | `kpi` | Mức chất lỏng bôi trơn/làm mát (%) |
-| `w_timeseries_5` | **Machine temperatures** | `timeseries` | Xu hướng các kênh nhiệt độ của máy |
-| `w_gauge_6` | **Machine temp 7** | `gauge` | Đồng hồ đo nhiệt độ điểm trọng yếu `temp_7` |
-| `w_timeseries_7` | **Pressures** | `timeseries` | Xu hướng các kênh áp suất |
-| `w_latest_table_8` | **Current pressures** | `latest_table` | Bảng giá trị áp suất hiện tại & chất lượng tín hiệu |
-| `w_bar_9` | **Vibration by sensor** | `bar` | So sánh biên độ rung theo từng cảm biến |
-| `w_histogram_10` | **Vibration 1 distribution** | `histogram` | Phân bố tần suất rung động `vibration_1` trong cửa sổ thời gian |
+| Widget ID | Tiêu đề | Loại | Vị trí `(x,y) w×h` | Dữ liệu & Cấu hình |
+| :--- | :--- | :--- | :--- | :--- |
+| `w_kpi_1` | **Ambient temperature** | `kpi` | `(0,0) 3×3` | `ambient_temp` (`$machine`) · `1` thập phân, `sparkline` |
+| `w_kpi_2` | **Humidity** | `kpi` | `(3,0) 3×3` | `humidity` (`$machine`) · `1` thập phân, `sparkline` |
+| `w_kpi_3` | **Noise** | `kpi` | `(6,0) 3×3` | `noise` (`$machine`) · `1` thập phân, `sparkline` |
+| `w_kpi_4` | **Liquid level** | `kpi` | `(9,0) 3×3` | `liquid_level` (`$machine`) · `1` thập phân, `sparkline` |
+| `w_timeseries_5` | **Machine temperatures** | `timeseries` | `(0,3) 8×7` | `Temp 1..7` (`$machine`) · `2` thập phân |
+| `w_gauge_6` | **Machine temp 7** | `gauge` | `(8,3) 4×7` | `machine_temp_7` (`$machine`) · thang đo `0..80`, `1` thập phân |
+| `w_timeseries_7` | **Pressures** | `timeseries` | `(0,10) 8×7` | `Pressure 1..7` (`$machine`) · `1` thập phân |
+| `w_latest_table_8` | **Current pressures** | `latest_table` | `(8,10) 4×7` | Bảng giá trị mới nhất & chất lượng của `Pressure 1..7` |
+| `w_bar_9` | **Vibration by sensor** | `bar` | `(0,17) 6×6` | `Vibration 1..6` (`$machine`) · cột dọc, `3` thập phân |
+| `w_histogram_10` | **Vibration 1 distribution** | `histogram` | `(6,17) 6×6` | Phân bố tần suất rung động `vibration_1` · `3` thập phân |
 
 #### 4. `Multi-Asset & Comparative Telemetry` (11 widgets · Schema v1)
 
-- **Mục đích vận hành:** So sánh đa tài sản nâng cao (tương quan đồng bộ nhiều biểu đồ, ma trận so sánh đa biến, bảng tổng hợp thống kê, Pareto tiêu thụ năng lượng, Radar đa chiều và cầu Waterfall).
+- **Mục đích vận hành:** So sánh đa tài sản nâng cao (tương quan đồng bộ đa pane `Click A / Shift+Click B`, ma trận tài sản, thống kê tổng hợp, bảng Pivot theo giờ, Pareto điện năng, Radar và Waterfall).
 
 ![Multi-Asset Top](images/06-dashboards/dash-04-multi-asset-top.png)
 
 ![Multi-Asset Bottom](images/06-dashboards/dash-04-multi-asset-bottom.png)
 
-| ID | Tiêu đề Widget | Loại (`type`) | Ý nghĩa & Cấu hình hiển thị |
-| :--- | :--- | :--- | :--- |
-| `w_p2_ts` | **Multi-Pane Synchronized Trends (Click A / Shift+Click B)** | `timeseries` | Đồ thị nhiều pane đồng bộ con trỏ; hỗ trợ Click chọn mốc A và `Shift+Click` chọn mốc B để đo chênh lệch (EX-09) |
-| `w_p2_bar` | **Grouped Fleet Speed Comparison** | `bar` | Biểu đồ cột nhóm so sánh tốc độ các máy |
-| `w_p2_pie` | **Energy Share Across Lines** | `pie` | Tỷ trọng năng lượng giữa các dây chuyền/máy |
-| `w_p2_acmp` | **Multi-Asset Telemetry Matrix** | `asset_comparison` | Ma trận so sánh nhiều máy theo từng cột chỉ tiêu |
-| `w_p2_sum` | **Statistical Summary Table** | `summary_table` | Bảng thống kê `min`, `max`, `avg`, `stddev`, `count`, `delta` cho nhiều nguồn |
-| `w_p2_lt` | **Latest Plant Snapshot** | `latest_table` | Ảnh chụp giá trị mới nhất toàn xưởng |
-| `w_p2_ht` | **Raw Historian Records** | `history_table` | Bảng các bản ghi lịch sử thô từ Historian |
-| `w_p2_piv` | **Hourly Telemetry Pivot Table** | `pivot_table` | Bảng tổng hợp Pivot theo khung giờ và nguồn |
-| `w_p2_par` | **Pareto Energy Consumers** | `pareto` | Biểu đồ Pareto xếp hạng máy tiêu thụ điện cao nhất kèm đường tích lũy % |
-| `w_p2_rad` | **AA10-01 Operating Profile Radar** | `radar` | Biểu đồ mạng nhện đánh giá hồ sơ vận hành đa thông số của `AA10-01` |
-| `w_p2_wf` | **Current Phase Load Bridge** | `waterfall` | Biểu đồ thác nước phân rã đóng góp tải theo từng pha |
+| Widget ID | Tiêu đề | Loại | Vị trí `(x,y) w×h` | Dữ liệu & Cấu hình |
+| :--- | :--- | :--- | :--- | :--- |
+| `w_p2_ts` | **Multi-Pane Synchronized Trends (Click A / Shift+Click B)** | `timeseries` | `(0,0) 12×6` | `AA10-01 Speed (rpm)`, `AA10-02 Speed (rpm)`, `AA10-01 Temp (°C)` · đồng bộ con trỏ đo chênh lệch A↔B |
+| `w_p2_bar` | **Grouped Fleet Speed Comparison** | `bar` | `(0,6) 6×4` | `AA10-01..04 speed_1 (rpm)` · cột dọc |
+| `w_p2_pie` | **Energy Share Across Lines** | `pie` | `(6,6) 6×4` | `AA10-01..03 energy_1` · tỷ trọng năng lượng |
+| `w_p2_acmp` | **Multi-Asset Telemetry Matrix** | `asset_comparison` | `(0,10) 6×5` | So sánh `speed_1 (rpm)` & `power` của `AA10-01..03` theo cột |
+| `w_p2_sum` | **Statistical Summary Table** | `summary_table` | `(6,10) 6×5` | Thống kê `min/max/avg/stddev/count/delta` của `speed_1`, `machine_temp_1`, `pressure_1` |
+| `w_p2_lt` | **Latest Plant Snapshot** | `latest_table` | `(0,15) 6×5` | `pressure_1`, `liquid_level`, `ambient_temp`, `humidity` của `AA10-01` |
+| `w_p2_ht` | **Raw Historian Records** | `history_table` | `(6,15) 6×5` | Bản ghi lịch sử của `AA10-01 speed_1` & `machine_temp_1` |
+| `w_p2_piv` | **Hourly Telemetry Pivot Table** | `pivot_table` | `(0,20) 6×5` | Pivot `power` của `AA10-01..03` theo giờ |
+| `w_p2_par` | **Pareto Energy Consumers** | `pareto` | `(6,20) 6×5` | Xếp hạng Pareto `energy_1` của `AA10-01..04` |
+| `w_p2_rad` | **AA10-01 Operating Profile Radar** | `radar` | `(0,25) 6×5` | Hồ sơ 4 trục của `AA10-01`: `speed_1`, `power`, `machine_temp_1`, `humidity` |
+| `w_p2_wf` | **Current Phase Load Bridge** | `waterfall` | `(6,25) 6×5` | Thác nước dòng điện 4 pha `AA10-01 current_1..4` |
 
 #### 5. `Operations Overview (KPI & Live)` (14 widgets · Schema v1)
 
-- **Mục đích vận hành:** Trình diễn bộ chỉ số vận hành trực tiếp (KPI số lớn, Gauge, Progress, Bullet, Range Indicator, Value Grid, Sparklines và Dynamic Collection lặp lại theo tài sản).
+- **Mục đích vận hành:** Màn hình điều hành tác nghiệp trực tiếp với đầy đủ các widget đọc giá trị tức thời (`kpi`, `gauge`, `progress`, `status`, `bullet`, `range_indicator`, `value_grid`, `status_history`, `sparkline_matrix`, `collection`) và điều hướng nội bộ.
 
 ![Operations Overview Top](images/06-dashboards/dash-05-operations-overview-top.png)
 
 ![Operations Overview Bottom](images/06-dashboards/dash-05-operations-overview-bottom.png)
 
-| ID | Tiêu đề Widget | Loại (`type`) | Ý nghĩa & Cấu hình hiển thị |
-| :--- | :--- | :--- | :--- |
-| `w_p1_txt` | **Profile 1 · Operations Overview** | `text` | Tiêu đề & mô tả Markdown giới thiệu dashboard |
-| `w_p1_lnk` | **Quick Nav** | `link` | Nút điều hướng nhanh sang trang/dashboard khác |
-| `w_p1_div` | **Section Divider** | `divider` | Đường phân cách bố cục theo nhóm |
-| `w_p1_kpi` | **AA10-01 Line Speed** | `kpi` | Tốc độ dây chuyền `AA10-01` |
-| `w_p1_gauge` | **Tank Liquid Level** | `gauge` | Đồng hồ đo mức chất lỏng bồn chứa |
-| `w_p1_prog` | **Cycle Output Progress** | `progress` | Thanh tiến độ sản lượng chu kỳ so với mục tiêu |
-| `w_p1_stat` | **Machine Run Status** | `status` | Chỉ thị trạng thái chạy/dừng với ánh xạ nhãn màu |
-| `w_p1_bul` | **AA10-01 Power Bullet** | `bullet` | Thước đo Bullet so sánh công suất thực tế với mục tiêu & dải ngưỡng |
-| `w_p1_rng` | **Machine Temperature Envelope** | `range_indicator` | Hiển thị nhiệt độ hiện tại nằm trong hay ngoài dải vận hành chuẩn |
-| `w_p1_vg` | **Fleet Live Telemetry Grid** | `value_grid` | Lưới thẻ đọc giá trị tức thời nhiều nguồn khác nhau |
-| `w_p1_dlist` | **Published Profiles Directory** | `dashboard_list` | Danh mục liên kết nhanh tới các dashboard đã xuất bản |
-| `w_p1_sh` | **Fleet Mode Status Matrix** | `status_history` | Ma trận lịch sử chế độ hoạt động theo bucket thời gian |
-| `w_p1_sm` | **Fleet Speed Sparklines** | `sparkline_matrix` | Bảng tốc độ kèm đồ thị sparkline thu gọn cho từng máy |
-| `w_p1_col` | **Repeated Machine Asset Collection** | `collection` | Tự động nhân bản mẫu thẻ hiển thị cho tập hợp máy được chọn |
+| Widget ID | Tiêu đề | Loại | Vị trí `(x,y) w×h` | Dữ liệu & Cấu hình |
+| :--- | :--- | :--- | :--- | :--- |
+| `w_p1_txt` | **Profile 1 · Operations Overview** | `text` | `(0,0) 8×2` | Khối giới thiệu Markdown |
+| `w_p1_lnk` | **Quick Nav** | `link` | `(8,0) 4×2` | Nút liên kết điều hướng nhanh |
+| `w_p1_div` | **Section Divider** | `divider` | `(0,2) 12×1` | Đường phân cách ngang (`horizontal`) |
+| `w_p1_kpi` | **AA10-01 Line Speed** | `kpi` | `(0,3) 3×3` | `AA10-01 Speed (rpm)` · `1` thập phân, `sparkline` |
+| `w_p1_gauge` | **Tank Liquid Level** | `gauge` | `(3,3) 3×4` | `Level (%)` · thang `0..100`, mục tiêu `75` |
+| `w_p1_prog` | **Cycle Output Progress** | `progress` | `(6,3) 3×3` | `Output Qty` · thanh tiến độ từ `0` |
+| `w_p1_stat` | **Machine Run Status** | `status` | `(9,3) 3×3` | `Status` · chỉ thị trạng thái chạy/dừng |
+| `w_p1_bul` | **AA10-01 Power Bullet** | `bullet` | `(0,7) 6×2` | `Power (kW)` · thước ngang `0..5` |
+| `w_p1_rng` | **Machine Temperature Envelope** | `range_indicator` | `(6,7) 6×2` | `Temp 1 (°C)` · mục tiêu `40` |
+| `w_p1_vg` | **Fleet Live Telemetry Grid** | `value_grid` | `(0,9) 6×4` | Lưới 6 ô tốc độ `speed_1 (rpm)` của `AA10-01..06` |
+| `w_p1_dlist` | **Published Profiles Directory** | `dashboard_list` | `(6,9) 6×4` | Danh mục liên kết các dashboard đã xuất bản |
+| `w_p1_sh` | **Fleet Mode Status Matrix** | `status_history` | `(0,13) 6×4` | Ma trận lịch sử `status` của `AA10-01..03` |
+| `w_p1_sm` | **Fleet Speed Sparklines** | `sparkline_matrix` | `(6,13) 6×4` | Bảng `speed_1 (rpm)` kèm sparkline của `AA10-01..03` |
+| `w_p1_col` | **Repeated Machine Asset Collection** | `collection` | `(0,17) 12×5` | Bộ thẻ lặp lại `speed_1` & `power` cho `AA10-01..03` |
 
 #### 6. `Plant Process Mimic (Canvas v2)` (Schema v2: 13 Canvas Objects + 2 Embedded Widgets)
 
-- **Mục đích vận hành:** Sơ đồ công nghệ P&ID tương tác trên canvas tọa độ `1600×960`, kết hợp các biểu tượng thiết bị công nghiệp SVG có hiệu ứng động (bơm quay, màu sắc theo giá trị live), đường ống kết nối dòng chảy và 2 biểu đồ/KPI nhúng trực tiếp.
+- **Mục đích vận hành:** Sơ đồ công nghệ P&ID tương tác trên canvas tọa độ `1600×960`, kết hợp biểu tượng thiết bị động, đường ống dòng chảy và 2 widget nhúng.
 
 ![Plant Process Mimic Canvas v2](images/06-dashboards/dash-06-plant-process-mimic.png)
 
-- **Danh sách 13 đối tượng trên Canvas (`objects`) & 2 widget nhúng (`widgets`):**
-  - `obj_hdr` (`label`): Băng tiêu đề `AA10 PROCESS MIMIC - LIVE TELEMETRY & DYNAMIC FLOW SCHEMATIC`.
-  - `sym_tank_1` (`symbol`): **V-101 Feed Tank** — hiển thị mức bồn chứa (`%`).
-  - `sym_pump_1` (`symbol`): **P-101 Main Pump** — hiển thị tốc độ bơm (`rpm`), có animation quay khi hoạt động.
-  - `sym_valve_1` (`symbol`): **FCV-101 Control Valve** — van điều khiển lưu lượng (`kW`).
-  - `sym_hx_1` (`symbol`): **E-101 Cooler** — bộ trao đổi nhiệt làm mát (`°C`), đổi màu theo ngưỡng nhiệt.
-  - `sym_tx_p` (`symbol`): **PT-101** — cảm biến áp suất (`kPa`).
-  - `sym_tx_t` (`symbol`): **TT-101** — cảm biến nhiệt độ (`°C`).
-  - `sym_lamp_1` (`symbol`): **SYS-101 Lamp** — đèn báo trạng thái hệ thống.
-  - `conn_1`, `conn_2`, `conn_3` (`connector`): 3 đường ống kết nối dòng chảy giữa Bồn → Bơm → Van → Bộ làm mát.
-  - `wobj_ts` (`widget` → `w_p5_ts` `timeseries`): **AA10-01 Process Loop Trend** nhúng trực tiếp phía dưới sơ đồ.
-  - `wobj_kpi` (`widget` → `w_p5_kpi` `kpi`): **Supply Pressure** nhúng trực tiếp góc dưới phải.
+| Object / Widget ID | Loại (`kind`) | Tên hiển thị (`label`/`title`) | Gắn dữ liệu & Tương tác |
+| :--- | :--- | :--- | :--- |
+| `obj_hdr` | `label` | **Header Banner** | Tiêu đề `AA10 PROCESS MIMIC - LIVE TELEMETRY & DYNAMIC FLOW SCHEMATIC` |
+| `sym_tank_1` | `symbol` | **V-101 Feed Tank** | `level`: `Tank Level (%)` (`0..100`, `bottom_up`) · Click mở `trend` |
+| `sym_pump_1` | `symbol` | **P-101 Main Pump** | `state`: `Pump Speed (rpm)` · Click mở `trend` |
+| `sym_valve_1` | `symbol` | **FCV-101 Control Valve** | `Load (kW)` · Click mở `trend` |
+| `sym_hx_1` | `symbol` | **E-101 Cooler** | `Cooler Temp (°C)` · Click mở `trend` |
+| `sym_tx_p` | `symbol` | **PT-101** | `Pressure (kPa)` · Click mở `trend` |
+| `sym_tx_t` | `symbol` | **TT-101** | `Ambient (°C)` · Click mở `trend` |
+| `sym_lamp_1` | `symbol` | **SYS-101 Lamp** | `Status` · Click mở `trend` |
+| `conn_1`, `conn_2`, `conn_3` | `connector` | **Flow conn_1..3** | Đường ống dòng chảy gắn `AA10-01 speed_1 (rpm)` |
+| `wobj_ts` (`w_p5_ts`) | `widget` (`timeseries`) | **AA10-01 Process Loop Trend** | Đồ thị xu hướng `Liquid Level (%)` & `Process Temp (°C)` nhúng trên canvas |
+| `wobj_kpi` (`w_p5_kpi`) | `widget` (`kpi`) | **Supply Pressure** | `Pressure (kPa)` (`latest`, `sparkline`) nhúng trên canvas |
 
 #### 7. `Production Orders & Progress` (5 widgets · Schema v1)
 
-- **Mục đích vận hành:** Theo dõi lệnh sản xuất (`SO` / `WO`), mã sản phẩm (`Item`), số lượng đặt hàng (`Order quantity`), chương trình chạy (`Program`) và thời gian chu kỳ (`Cycle time`) trên toàn bộ các máy.
+- **Mục đích vận hành:** Theo dõi lệnh sản xuất, mã sản phẩm (`item`), số lượng đặt (`order_qty`), chương trình chạy (`program`), thời gian chu kỳ (`cycle_time`) và mã trạng thái trên 6 máy.
 
 ![Production Orders & Progress](images/06-dashboards/dash-07-production-orders.png)
 
-| ID | Tiêu đề Widget | Loại (`type`) | Ý nghĩa & Cấu hình hiển thị |
-| :--- | :--- | :--- | :--- |
-| `w_latest_table_1` | **Current items and order quantities** | `latest_table` | Bảng mã sản phẩm và số lượng lệnh đang chạy trên từng máy |
-| `w_latest_table_2` | **Programs running** | `latest_table` | Chương trình gia công/lắp ráp hiện hành trên từng máy |
-| `w_bar_3` | **Cycle time by machine** | `bar` | So sánh thời gian chu kỳ (giây) giữa các máy |
-| `w_bar_4` | **Order quantity by machine** | `bar` | So sánh sản lượng lệnh đặt hàng giữa các máy |
-| `w_status_tl` | **Status code over time** | `state_timeline` | Lịch sử trạng thái vận hành liên quan đến tiến độ lệnh |
+| Widget ID | Tiêu đề | Loại | Vị trí `(x,y) w×h` | Dữ liệu & Cấu hình |
+| :--- | :--- | :--- | :--- | :--- |
+| `w_latest_table_1` | **Current items and order quantities** | `latest_table` | `(0,0) 8×10` | `item` & `order_qty` của cả 6 máy `AA10-01..06` (`0` thập phân) |
+| `w_latest_table_2` | **Programs running** | `latest_table` | `(8,0) 4×10` | Chương trình hiện hành trên `AA10-01..06` |
+| `w_bar_3` | **Cycle time by machine** | `bar` | `(0,10) 6×6` | So sánh `cycle_time` giữa 6 máy (`vertical`, `0` thập phân) |
+| `w_bar_4` | **Order quantity by machine** | `bar` | `(6,10) 6×6` | So sánh `order_qty` giữa 6 máy (`vertical`, `0` thập phân) |
+| `w_status_tl` | **Status code over time** | `state_timeline` | `(0,16) 12×6` | Dòng thời gian `status` của cả 6 máy |
 
 #### 8. `Spatial, Topology & Schedule Intelligence` (14 widgets · Schema v1)
 
-- **Mục đích vận hành:** Trực quan hóa dữ liệu theo không gian xưởng, bản đồ nhiệt thời gian/ma trận, cấu trúc cây/lưu lượng Sankey, đồ thị topology, biểu đồ lịch sử Gantt và nhật ký sự kiện chất lượng.
+- **Mục đích vận hành:** Trực quan hóa phân bố không gian xưởng, bản đồ nhiệt ma trận & lịch ngày, cây tỷ trọng Treemap, dòng chảy Sankey, đồ thị topology, biểu đồ cực Wind Rose, bản đồ tọa độ offline và lịch hoạt động Gantt.
 
 ![Spatial Topology Top](images/06-dashboards/dash-08-spatial-topology-top.png)
 
 ![Spatial Topology Bottom](images/06-dashboards/dash-08-spatial-topology-bottom.png)
 
-| ID | Tiêu đề Widget | Loại (`type`) | Ý nghĩa & Cấu hình hiển thị |
-| :--- | :--- | :--- | :--- |
-| `w_p4_hm` | **Machine Temperature Thermal Matrix** | `heatmap_matrix` | Ma trận nhiệt độ 2D giữa các máy và biến nhiệt độ |
-| `w_p4_hd` | **Speed Time Distribution** | `heatmap_distribution` | Phân bố tốc độ tiến hóa theo trục thời gian |
-| `w_p4_cal` | **Daily Energy Calendar Heatmap** | `calendar_heatmap` | Bản đồ nhiệt tiêu thụ năng lượng theo từng ngày/giờ |
-| `w_p4_tree` | **Fleet Load Allocation Treemap** | `treemap` | Biểu đồ ô phân bổ tỷ trọng tải trên toàn đội máy |
-| `w_p4_ng` | **Asset Telemetry Topology** | `node_graph` | Đồ thị topology có hướng giữa các nút tài sản & tín hiệu |
-| `w_p4_sk` | **Power Distribution Sankey Flow** | `sankey` | Sơ đồ dòng chảy năng lượng Sankey từ nguồn tới từng tải |
-| `w_p4_sp` | **Zone Thermal Overlay** | `spatial_heatmap` | Lớp phủ nhiệt độ tại các tọa độ mặt bằng khu vực |
-| `w_p4_wr` | **Harmonic / Phase Polar Distribution** | `wind_rose` | Biểu đồ hoa gió cực (Polar) phân tích pha/sóng hài |
-| `w_p4_geo` | **Offline Factory Coordinates Map** | `geomap` | Bản đồ tọa độ nhà máy nội bộ (chạy 100% offline không cần Internet) |
-| `w_p4_gnt` | **Machine Activity Interval Gantt** | `gantt` | Biểu đồ Gantt thể hiện khoảng thời gian chạy/dừng/bảo trì |
-| `w_p4_st` | **Fleet State Timeline** | `state_timeline` | Dòng thời gian trạng thái toàn đội máy |
-| `w_p4_ev` | **Quality & Gap Audit Event Log** | `event_log` | Nhật ký sự kiện chuyển trạng thái chất lượng và khoảng trống dữ liệu |
-| `w_p4_eq` | **AA10-01 Asset Card** | `equipment` | Thẻ tổng hợp thông số máy `AA10-01` |
-| `w_p4_img` | **Factory Zone Badge** | `image` | Hình ảnh/nhãn nhận diện khu vực nhà máy (nhúng cục bộ dạng data URL) |
+| Widget ID | Tiêu đề | Loại | Vị trí `(x,y) w×h` | Dữ liệu & Cấu hình |
+| :--- | :--- | :--- | :--- | :--- |
+| `w_p4_hm` | **Machine Temperature Thermal Matrix** | `heatmap_matrix` | `(0,0) 6×4` | `AA10-01..03 machine_temp_1` |
+| `w_p4_hd` | **Speed Time Distribution** | `heatmap_distribution` | `(6,0) 6×4` | `AA10-01 speed_1 (rpm)` |
+| `w_p4_cal` | **Daily Energy Calendar Heatmap** | `calendar_heatmap` | `(0,4) 6×4` | `AA10-01 energy_1` |
+| `w_p4_tree` | **Fleet Load Allocation Treemap** | `treemap` | `(6,4) 6×4` | `AA10-01..04 power` |
+| `w_p4_ng` | **Asset Telemetry Topology** | `node_graph` | `(0,8) 6×5` | `AA10-01 speed_1`, `AA10-01 power`, `AA10-02 speed_1` |
+| `w_p4_sk` | **Power Distribution Sankey Flow** | `sankey` | `(6,8) 6×5` | `AA10-01..03 power` (`horizontal`) |
+| `w_p4_sp` | **Zone Thermal Overlay** | `spatial_heatmap` | `(0,13) 4×4` | `AA10-01 machine_temp_1..4` |
+| `w_p4_wr` | **Harmonic / Phase Polar Distribution** | `wind_rose` | `(4,13) 4×4` | `AA10-01 frequency` & `harmonic` |
+| `w_p4_geo` | **Offline Factory Coordinates Map** | `geomap` | `(8,13) 4×4` | `AA10-01..03 ambient_temp` |
+| `w_p4_gnt` | **Machine Activity Interval Gantt** | `gantt` | `(0,17) 6×4` | `AA10-01 status` & `AA10-02 status` |
+| `w_p4_st` | **Fleet State Timeline** | `state_timeline` | `(6,17) 6×4` | `AA10-01 mode` & `AA10-02 mode` |
+| `w_p4_ev` | **Quality & Gap Audit Event Log** | `event_log` | `(0,21) 6×4` | `AA10-01 speed_1 (rpm)` & `status` |
+| `w_p4_eq` | **AA10-01 Asset Card** | `equipment` | `(6,21) 3×4` | `AA10-01 status`, `speed_1`, `power` |
+| `w_p4_img` | **Factory Zone Badge** | `image` | `(9,21) 3×4` | Hình ảnh nhận diện khu vực (data URL nội bộ) |
 
 #### 9. `Statistical Quality & Process Analytics` (10 widgets · Schema v1)
 
-- **Mục đích vận hành:** Phân tích năng lực quy trình (SPC Shewhart, `Cp`/`Cpk`), biểu đồ hộp (Boxplot), độ lệch giữa hai máy, vùng vận hành an toàn (`Operating Envelope`), quỹ đạo XY, phổ tần số rung động `FFT` và biểu đồ nến biến động áp suất `OHLC`.
+- **Mục đích vận hành:** Phân tích năng lực quy trình công nghiệp (`SPC Shewhart`, `Cp/Cpk`), thống kê phân bố (`Histogram`, `Boxplot`), độ lệch chuẩn đối chiếu (`Deviation`), vùng vận hành an toàn (`Operating Envelope`), quỹ đạo đa biến (`Scatter`, `Parallel`), phổ tần số rung động (`FFT`) và biến động nến (`OHLC`).
 
 ![Statistical Quality Top](images/06-dashboards/dash-09-statistical-quality-top.png)
 
 ![Statistical Quality Bottom](images/06-dashboards/dash-09-statistical-quality-bottom.png)
 
-| ID | Tiêu đề Widget | Loại (`type`) | Ý nghĩa & Cấu hình hiển thị |
-| :--- | :--- | :--- | :--- |
-| `w_p3_hist` | **Speed Distribution Histogram** | `histogram` | Biểu đồ tần suất phân bố tốc độ |
-| `w_p3_box` | **Multi-Machine Speed Boxplot** | `boxplot` | Biểu đồ hộp (trung vị, tứ phân vị, ngoại lai) so sánh tốc độ nhiều máy |
-| `w_p3_cap` | **Process Capability (Cp / Cpk)** | `capability_distribution` | Phân bố mẫu thực tế kèm giới hạn USL/LSL và chỉ số `Cp`, `Cpk` |
-| `w_p3_spc` | **SPC Shewhart Control Chart** | `spc` | Biểu đồ kiểm soát thống kê quá trình với đường `UCL` / `CL` / `LCL` |
-| `w_p3_dev` | **Speed Deviation AA10-01 vs AA10-02** | `deviation_chart` | Độ lệch tốc độ (giá trị thực hoặc %) giữa `AA10-01` và máy tham chiếu `AA10-02` |
-| `w_p3_env` | **Pressure vs Temperature Operating Envelope** | `operating_envelope` | Điểm vận hành 2D (Áp suất vs Nhiệt độ) nằm trong hay ngoài vùng đa giác chuẩn |
-| `w_p3_scat` | **Speed vs Power XY Trajectory (EX-08)** | `scatter` | Đồ thị phân tán XY biểu diễn mối tương quan Tốc độ vs Công suất |
-| `w_p3_pll` | **Multivariate State Trajectory** | `parallel` | Hệ trục tọa độ song song so sánh quỹ đạo đa biến cùng lúc |
-| `w_p3_fft` | **Vibration Frequency Spectrum (FFT)** | `frequency_spectrum` | Phổ tần số rung động biến đổi nhanh FFT giúp phát hiện lỗi bạc đạn/trục quay |
-| `w_p3_ohlc` | **Pressure Volatility (OHLC)** | `ohlc` | Biểu đồ nến Open/High/Low/Close theo từng bucket thời gian của áp suất |
+| Widget ID | Tiêu đề | Loại | Vị trí `(x,y) w×h` | Dữ liệu & Cấu hình |
+| :--- | :--- | :--- | :--- | :--- |
+| `w_p3_hist` | **Speed Distribution Histogram** | `histogram` | `(0,0) 4×4` | `AA10-01 speed_1 (rpm)` |
+| `w_p3_box` | **Multi-Machine Speed Boxplot** | `boxplot` | `(4,0) 4×4` | `AA10-01..03 speed_1 (rpm)` (`vertical`) |
+| `w_p3_cap` | **Process Capability (Cp / Cpk)** | `capability_distribution` | `(8,0) 4×4` | `AA10-01 machine_temp_1` |
+| `w_p3_spc` | **SPC Shewhart Control Chart** | `spc` | `(0,4) 6×5` | `AA10-01 machine_temp_1` (`individuals_mr`) |
+| `w_p3_dev` | **Speed Deviation AA10-01 vs AA10-02** | `deviation_chart` | `(6,4) 6×5` | `AA10-01 speed_1` vs `AA10-02 speed_1` (`absolute`) |
+| `w_p3_env` | **Pressure vs Temperature Operating Envelope** | `operating_envelope` | `(0,9) 6×5` | `AA10-01 machine_temp_1` vs `pressure_1` |
+| `w_p3_scat` | **Speed vs Power XY Trajectory (EX-08)** | `scatter` | `(6,9) 6×5` | `AA10-01 speed_1` vs `power` |
+| `w_p3_pll` | **Multivariate State Trajectory** | `parallel` | `(0,14) 6×5` | `speed_1`, `machine_temp_1`, `pressure_1`, `power` (`AA10-01`) |
+| `w_p3_fft` | **Vibration Frequency Spectrum (FFT)** | `frequency_spectrum` | `(6,14) 6×5` | `AA10-01 vibration_1` |
+| `w_p3_ohlc` | **Pressure Volatility (OHLC)** | `ohlc` | `(0,19) 12×4` | `AA10-01 pressure_1` |
 
 ---
 
 ### 7.3 Hướng dẫn `Dashboard Studio` (`/edit`) — Grid v1 & Canvas v2
 
+```mermaid
+flowchart LR
+  D["Tạo mới / Mở Draft"] --> E["Thêm Widget hoặc Symbol + Gán Bindings"]
+  E --> P["Cấu hình Options & Dynamic Property Bindings"]
+  P --> V["Bấm Validate (Kiểm tra lỗi)"]
+  V --> S["Bấm Save (Lưu bản nháp)"]
+  S --> PUB["Bấm Publish (Xuất bản Revision N)"]
+  PUB --> VIEW["Người dùng xem tại View / Kiosk"]
+```
+
 #### A. Thiết kế Grid v1 Studio (Click-by-Click)
 
-1. Vào **`Dashboard`** → bấm **`+ New dashboard`** → nhập tên, chọn **`12-column Grid (v1)`** → bấm **Create**.
-2. **Thêm Widget:** Kéo hoặc bấm chọn loại widget từ **Widget Palette** (cột trái) để thả vào lưới 12 cột. Kéo góc dưới phải widget để đổi kích thước, kéo thanh tiêu đề để di chuyển vị trí.
+1. Vào **`Dashboard`** → **`+ New dashboard`** → nhập tên, chọn **`12-column Grid (v1)`** → **`Create`**.
+2. **Thêm & sắp xếp Widget:** Kéo widget từ **Widget Palette** (cột trái) thả vào lưới 12 cột. Kéo góc dưới phải để đổi kích thước, kéo thanh tiêu đề để di chuyển.
 
 ![Grid v1 Studio Palette & Inspector](images/06-dashboards/studio-v1-palette-inspector.png)
 
-3. **Cấu hình trong `Inspector` (cột phải) gồm 3 tab:**
-   - **`Data`**: Chọn nguồn dữ liệu (`Signal`, `Data Model field`, hoặc biến `$machine`), đặt `Alias`, `Unit`, `Aggregate` (`last`, `avg`, `min`, `max`, `sum`).
-   - **`Options`**: Chỉnh tiêu đề, hiển thị badge chất lượng, màu nhấn, thang đo, ngưỡng cảnh báo (`Thresholds`), bảng màu.
-   - **`Properties`**: Tạo **Dynamic Property Bindings** (ví dụ đổi màu nền hoặc tiêu đề widget tự động khi giá trị vượt ngưỡng).
+3. **Cấu hình tại `Inspector` (cột phải) qua 3 tab:**
+   - **`Data`**: Chọn nguồn (`Signal`, `Data Model field`, hoặc biến `$machine`), đặt `Label`, `Unit`, `Scale`/`Offset`, `Aggregate` (`latest`, `avg`, `min`, `max`, `sum`).
+   - **`Options`**: Đặt tiêu đề, căn lề, số thập phân (`decimals`), `sparkline`, ngưỡng màu (`Thresholds`), thang đo `min/max`, hướng biểu đồ.
+   - **`Properties`**: Tạo **Dynamic Property Bindings** (tự động đổi màu nền, màu viền hoặc nội dung chữ khi giá trị vượt ngưỡng).
 
 ![Grid v1 Studio KPI Binding](images/06-dashboards/studio-v1-kpi-binding.png)
 
-4. **Thanh công cụ Studio phía trên:** `Undo`/`Redo`, chọn **`Theme`** (`Light` / `Dark` / preset), cấu hình **`Variables`** (`$machine`), bấm **`Validate`** kiểm tra lỗi cấu hình, **`Save`** lưu nháp, và **`Publish`** để xuất bản cho toàn bộ người dùng xem.
+4. **Thanh công cụ Studio:** `Undo`/`Redo`, `12-column grid` zoom/preview, **`Variables`** (`$machine`), **`Theme`** (`Light`/`Dark`/preset), **`Validate`**, **`Save`**, **`Publish`**, và **`More ▾`** (`Preview`, `Revisions`, `Export JSON`).
 
 #### B. Thiết kế Canvas v2 Process Mimic Studio (Click-by-Click)
 
-1. Mở hoặc tạo Dashboard chọn **`Process Mimic Canvas (v2)`**.
-2. **Thanh công cụ Canvas:** Điều chỉnh `Zoom` (`- / Fit / 100% / +`), bật/tắt lưới (`Grid`) và chế độ bắt dính (`Snap`).
-3. **Thêm đối tượng từ `Symbol Palette` (cột trái):**
-   - Chọn trong **61 Industrial SVG Symbols** (bồn, bơm, van, ống, cảm biến, thiết bị điện, băng tải, robot, lò nhiệt, đèn báo), hoặc thêm **`Label`**, **`Connector`** (nối giữa các cổng thiết bị), hoặc **`Embed Widget`** (nhúng chart/KPI vào trong sơ đồ).
+1. Tạo hoặc mở Dashboard chọn **`Process Mimic Canvas (v2)`**.
+2. **Điều khiển Canvas (`1600×960`):** Nút `Zoom` (`- / Fit / 100% / +`), bật/tắt lưới (`Grid`) và bắt dính (`Snap`).
+3. **Thêm đối tượng từ `Symbol Palette` (cột trái):** Chọn trong **61 Industrial SVG Symbols**, hoặc thêm **`Label`**, **`Connector`** (nối dòng chảy giữa 2 thiết bị), **`Embed Widget`** (nhúng chart/KPI vào trong sơ đồ).
 
 ![Canvas v2 Studio Symbols](images/06-dashboards/studio-v2-canvas-symbols.png)
 
-4. **Cấu hình đối tượng qua `CanvasObjectInspector` (cột phải):**
-   - Chọn đối tượng trên canvas → chỉnh tọa độ `X/Y`, kích thước `W/H`, góc xoay `Rotation`, thứ tự lớp (`Bring Forward` / `Send Backward`), nhãn hiển thị, và gắn **Dynamic Bindings** (gán tín hiệu để hiển thị giá trị trực tiếp dưới biểu tượng, đổi màu trạng thái, hoặc kích hoạt hiệu ứng quay/dòng chảy theo dữ liệu thật).
+4. **Cấu hình trong `CanvasObjectInspector` (cột phải):** Chỉnh `X/Y/W/H`, góc xoay, thứ tự lớp (`Bring Forward` / `Send Backward`), khóa vị trí (`Lock`), `Fill direction` (`bottom_up`, `left_right`), **`Bindings`** gắn tín hiệu thật để tạo hiệu ứng quay/đổi màu, và **`Action`** khi click (`trend`, điều hướng sang trang/dashboard khác).
 
 ![Canvas v2 Object Inspector](images/06-dashboards/studio-v2-object-inspector.png)
 
@@ -851,7 +931,7 @@ Hệ thống hiện có **9 Dashboard đã xuất bản (Published)** bao phủ 
 
 ## Chương 8 — Navigation 7: `Edge` & Chế độ `Center` (Multi-Node Enterprise)
 
-Navigation **`Edge`** là cầu nối giữa các nhà máy riêng lẻ (**`Edge`**) và máy chủ tập trung (**`Center`**). Giao diện của Navigation này tự động thích ứng theo vai trò của node.
+Navigation **`Edge`** kết nối các node **`Edge`** tại từng nhà máy với máy chủ tập trung **`Center`**, tự động thay đổi giao diện theo vai trò triển khai của node.
 
 ### 8.1 Luồng ghép nối & đồng bộ Edge ↔ Center (TLS Pinning & Dual ACK)
 
@@ -877,33 +957,29 @@ sequenceDiagram
 
 ---
 
-### 8.2 Giao diện `Edge` trên thiết bị Edge
-
-Trên một node **`Edge`**, Navigation thứ 7 gồm 3 mục con:
+### 8.2 Giao diện `Edge` trên thiết bị Edge (`Center Connection`, `Synchronization`, `Sync Health`)
 
 #### 1. `Center Connection` (`/edge/connection`)
 
 ![Edge Center Connection](images/07-edge-center/edge-center-connection.png)
 
-- Hiển thị tên workspace (`My Workspace`), `Installation ID`, dấu vân tay chứng chỉ TLS (`SHA-256 certificate fingerprint`), và trạng thái ghép nối (`Standalone (Unpaired)` hoặc `Paired`).
+- Hiển thị tên workspace (`My Workspace`), `Installation ID`, dấu vân tay chứng chỉ TLS (`SHA-256 certificate fingerprint`), và trạng thái (`Standalone (Unpaired)` hoặc `Paired`).
 - **Hướng dẫn ghép nối Edge vào Center (Click-by-Click):**
-  1. Trên máy chủ **Center**, vào **Edge → Edge Instances**, bấm **`Generate Center pairing code`** (hoặc **`+ Add Edge`**) để lấy **Center URL** và **Pairing Token**.
-  2. Trên máy **Edge**, vào **Edge → Center Connection**, dán **Center URL** và **Pairing Token** vào biểu mẫu ghép nối rồi nhấn **Pair with Center**.
-  3. Kiểm tra dấu vân tay TLS khớp với Center → xác nhận hoàn tất.
+  1. Trên **Center**, vào **Edge → Edge Instances**, bấm **`Generate Center pairing code`** (hoặc **`+ Add Edge`**) để lấy **Center URL** và **Pairing Token**.
+  2. Trên **Edge**, vào **Edge → Center Connection**, dán **Center URL** và **Pairing Token**, đối chiếu dấu vân tay TLS rồi nhấn **Pair with Center**.
 
 #### 2. `Synchronization` (`/edge/sync`)
 
-Trang quản lý đồng bộ dữ liệu gồm **3 tab**:
-
-- **Tab `Policies`:** Cấu hình chính sách đồng bộ (`Catalog`, `Latest values`, `Historical telemetry`, `Models`, `Dashboards`), chu kỳ đẩy dữ liệu và băng thông/nén.
+Trang quản lý đồng bộ gồm **3 tab**:
+- **Tab `Policies`:** Bật/tắt và đặt chu kỳ đồng bộ cho từng luồng (`Catalog`, `Latest values`, `Historical telemetry`, `Models`, `Dashboards`).
 
 ![Edge Sync Policies](images/07-edge-center/edge-sync-policies.png)
 
-- **Tab `Progress`:** Theo dõi **Stream Queues** (hàng đợi Store-and-Forward khi mất mạng) và **Contiguous Replication Checkpoints** (mốc sequence đã được Center Dual ACK).
+- **Tab `Progress`:** Giám sát **Stream Queues** (hàng đợi Store-and-Forward khi mất mạng) và **Contiguous Replication Checkpoints** (mốc sequence đã được Center Dual ACK).
 
 ![Edge Sync Progress](images/07-edge-center/edge-sync-progress.png)
 
-- **Tab `Backfill`:** Cho phép gửi yêu cầu **Request Historical Backfill** (đồng bộ bù dữ liệu lịch sử trong một khoảng thời gian quá khứ cụ thể) và theo dõi danh sách **Backfill Jobs**.
+- **Tab `Backfill`:** Gửi yêu cầu **Request Historical Backfill** (đồng bộ bù dữ liệu lịch sử trong một khoảng thời gian quá khứ) và theo dõi danh sách **Backfill Jobs**.
 
 ![Edge Sync Backfill](images/07-edge-center/edge-sync-backfill.png)
 
@@ -911,16 +987,13 @@ Trang quản lý đồng bộ dữ liệu gồm **3 tab**:
 
 ![Edge Sync Health](images/07-edge-center/edge-sync-health.png)
 
-- **3 Thẻ tổng quan:** `NODE ROLE` (`EDGE`), `TLS IDENTITY` (chứng chỉ định danh), `REPLICATION STATUS` (tỷ lệ luồng đang online).
-- **`Active Link & Security Findings`:** Cảnh báo ngay nếu chứng chỉ thay đổi, sai lệch thời gian NTP hoặc kết nối bị gián đoạn.
-- **`Replication Gaps`:** Liệt kê các khoảng hở sequence cần đồng bộ bù.
-- **`Quarantined Records`:** Danh sách bản ghi lỗi cấu trúc bị cách ly kèm nút xử lý/khôi phục.
+- **3 Thẻ tổng quan:** `NODE ROLE` (`EDGE`), `TLS IDENTITY` (chứng chỉ định danh), `REPLICATION STATUS` (tỷ lệ luồng đang trực tuyến).
+- **`Active Link & Security Findings`:** Cảnh báo sai lệch chứng chỉ TLS, lệch giờ hệ thống hoặc đứt kết nối.
+- **`Replication Gaps` & `Quarantined Records`:** Theo dõi các khoảng hở sequence cần bù và bản ghi bị cách ly để xử lý/khôi phục.
 
 ---
 
-### 8.3 Giao diện `Center` trên máy chủ trung tâm
-
-Trên một node **`Center`**, mục con đầu tiên đổi tên thành **`Edge Instances`**, và toàn bộ hệ thống mở rộng sang chế độ quản lý đa nhà máy:
+### 8.3 Giao diện `Center` trên máy chủ trung tâm (`Edge Instances`, `Edge Detail`, Mounted Read-Only, Cross-Edge)
 
 #### 1. `Edge Instances` (`/edge/instances`)
 
@@ -928,23 +1001,22 @@ Trên một node **`Center`**, mục con đầu tiên đổi tên thành **`Edge
 
 - **4 Thẻ lọc:** `TOTAL PAIRED`, `ONLINE`, `OFFLINE`, `REVOKED`.
 - **Nút hành động:** **`Generate Center pairing code`** và **`+ Add Edge`**.
-- **Bảng danh sách Edge:** Hiển thị tên Edge (`Plant A Edge`, `Plant B Edge`), vị trí mount trong cây tài sản (`MOUNT`), địa chỉ endpoint, trạng thái kết nối (`ONLINE` / `OFFLINE`), sức khỏe (`HEALTHY`), phiên bản đồng bộ (`UP_TO_DATE · R1`), và `LAST SEEN`.
+- **Bảng danh sách Edge:** Tên Edge (`Plant A Edge`, `Plant B Edge`), vị trí mount trong cây tài sản (`MOUNT`), địa chỉ endpoint, trạng thái kết nối (`ONLINE`/`OFFLINE`), sức khỏe (`HEALTHY`), phiên bản đồng bộ (`UP_TO_DATE · R1`), và `LAST SEEN`.
 
-#### 2. `Edge Detail` (`/edge/instances/:edgeId`) — 5 Tabs quản trị
+#### 2. `Edge Detail` (`/edge/instances/:edgeId`) — 5 Nút tác vụ & 5 Tabs quản trị
 
-Khi bấm vào một Edge (ví dụ `Plant A Edge`), màn hình chi tiết mở ra với 5 nút tác vụ (`Refresh`, `Test Connection`, `Pause`, `Rotate Key`, `Revoke`) và **5 Tab**:
-- **`Overview`**: Thông tin `Identity & TLS Trust` (Label, Endpoint, Software Version, Protocol, TLS SHA-256) và `Runtime & Catalog Summary` (Local Health, Catalog Revision, Mount Status, Last Seen, Last Catalog Sync).
-- **`Resources`**, **`Data`**, **`Dashboards`**, **`Storage`**: Duyệt tài sản, tín hiệu, dashboard và bảng lưu trữ được nhân bản từ riêng Edge đó.
+- **5 Nút tác vụ:** `Refresh`, `Test Connection`, `Pause`, `Rotate Key`, `Revoke`.
+- **5 Tabs:** **`Overview`** (`Identity & TLS Trust` + `Runtime & Catalog Summary`), **`Resources`**, **`Data`**, **`Dashboards`**, **`Storage`**.
 
 ![Center Edge Detail Overview](images/07-edge-center/center-edge-detail-overview.png)
 
 #### 3. Mounted Read-Only Catalog & Cross-Edge Dashboards / Historian
 
-- Khi một Edge được mount vào cây `Factory Model` của Center, toàn bộ **Resources**, **Connections** và **Signals** của Edge đó xuất hiện trong `Hierarchy Structure` và `Signals` kèm nhãn **`Read-only Edge · <Tên Edge>`** (không cho phép sửa/xóa định nghĩa OT từ Center để bảo đảm nguyên tắc một nguồn sự thật tại nhà máy).
+- Khi mount một Edge vào cây `Factory Model` của Center, toàn bộ **Resources**, **Connections** và **Signals** của Edge đó hiện kèm nhãn **`Read-only Edge · <Tên Edge>`** (không cho sửa/xóa định nghĩa OT từ Center).
 
 ![Center Mounted Read-Only Signals](images/07-edge-center/center-mounted-signals-readonly.png)
 
-- Người dùng trên Center có thể kết hợp tín hiệu từ `Plant A Edge` và `Plant B Edge` trên cùng một **Cross-Edge Dashboard** hoặc phân tích chung trong **Historian**!
+- Người dùng trên Center có thể kết hợp tín hiệu từ nhiều Edge (`Plant A Edge`, `Plant B Edge`) trên cùng một **Cross-Edge Dashboard** hoặc phân tích chung trong **Historian**:
 
 ![Center Cross-Edge Dashboard](images/07-edge-center/center-cross-edge-dashboard.png)
 
@@ -954,44 +1026,57 @@ Khi bấm vào một Edge (ví dụ `Plant A Edge`), màn hình chi tiết mở 
 
 ## Chương 9 — Các phân hệ `Coming soon`
 
-Ở phần dưới Sidebar, nhóm **`Coming soon`** giới thiệu 4 phân hệ đang trong lộ trình phát triển thương mại tiếp theo:
+Nhóm **`Coming soon`** ở cuối Sidebar giới thiệu 4 phân hệ đang hoàn thiện cho các phiên bản thương mại tiếp theo:
 
-| Phân hệ | Mô tả chức năng dự kiến |
-| :--- | :--- |
-| **`Alarms & Events`** | Quản lý quy tắc cảnh báo ngưỡng động, xác nhận cảnh báo (Acknowledge), phân cấp mức độ nghiêm trọng và thông báo đa kênh |
-| **`Analytics`** | Phân tích xu hướng nâng cao, phát hiện bất thường (Anomaly Detection) và bảo trì dự đoán (Predictive Maintenance) |
-| **`Reports`** | Lập lịch xuất báo cáo sản xuất/năng lượng tự động theo ca, ngày, tuần dưới dạng PDF/Excel |
-| **`Administration`** | Quản trị đa người dùng (RBAC), phân quyền theo Site/Line, quản lý API Keys và cấu hình hệ thống nâng cao |
+| Phân hệ | Route | Chức năng dự kiến |
+| :--- | :--- | :--- |
+| **`Alarms & Events`** | `/future/alarms` | Quy tắc cảnh báo ngưỡng động, xác nhận cảnh báo (`Acknowledge`), phân cấp mức độ nghiêm trọng và thông báo đa kênh |
+| **`Analytics`** | `/future/analytics` | Phân tích tương quan nâng cao, phát hiện bất thường (Anomaly Detection) và bảo trì dự đoán |
+| **`Reports`** | `/future/reports` | Lập lịch xuất báo cáo sản xuất/năng lượng tự động theo ca, ngày, tuần (`PDF` / `Excel`) |
+| **`Administration`** | `/future/admin` | Quản trị đa người dùng (RBAC), phân quyền chi tiết theo Site/Line, quản lý API Keys |
 
 ---
 
-## Chương 10 — Quy trình vận hành chuẩn, Xử lý sự cố & Bảng thuật ngữ
+## Chương 10 — Quy trình vận hành chuẩn, Xử lý sự cố, Phím tắt & Bảng thuật ngữ
 
-### 10.1 Quy trình vận hành chuẩn (End-to-End Playbooks)
+### 10.1 Bốn Quy trình vận hành chuẩn (End-to-End Playbooks)
 
-- **Playbook A — Đưa một máy mới vào giám sát lần đầu (10 phút):**
-  1. Vào **Factory Model → Hierarchy Structure** tạo node `Machine` mới dưới `Line` tương ứng.
-  2. Vào **Data Collector → Add Data**, chọn máy vừa tạo (Bước 1) → chọn/tạo `Connection` (Bước 2) → nhập địa chỉ thanh ghi/topic & lấy mẫu (Bước 3) → tích chọn các trường & đặt `Unit` (Bước 4) → hoàn tất (Bước 5).
-  3. Vào **Data Collector → Signals** xác nhận tất cả tín hiệu vừa tạo đều hiện màu xanh **`Good`**.
-  4. Vào **Data Models** → chọn model mẫu gần nhất → bấm `⋮` → **`Duplicate to machines…`** chọn máy mới để tự động có ngay JSON Model chuẩn hóa.
-  5. Vào **Historian & Storage → Storage Management** → **`+ Create ▾ → Bulk create subtables`** để tạo subtables lưu trữ lịch sử cho máy mới.
-  6. Mở **Dashboard** (`Line Overview`, `Energy Monitoring`, `Machine Condition`) để kiểm tra dữ liệu hiển thị ngay trên màn hình vận hành.
+1. **Playbook 1 — Đưa một máy mới vào giám sát hoàn chỉnh (10 phút):**
+   - Tạo node `Machine` tại **Factory Model → Hierarchy Structure** → chạy **Data Collector → Add Data** (5 bước) gán tín hiệu vào máy → kiểm tra **`Good`** tại **Signals** → dùng **`Duplicate to machines…`** trên **Data Models** → chạy **`Bulk create subtables`** trong **Storage Management** → mở **Dashboard** (`Line Overview`, `Energy Monitoring`, `Machine Condition`) để xác nhận dữ liệu live.
+2. **Playbook 2 — Điều tra sự cố tăng đột biến / dừng máy trong `Historian`:**
+   - Mở **Historian** → chọn máy và tối đa `8` tín hiệu liên quan (`speed_1`, `machine_temp_1`, `pressure_1`, `status`) → chọn khung thời gian sự cố (`1h` / `6h` / `Custom`) → kéo chuột zoom vào điểm bất thường → bấm vào điểm dữ liệu để mở **`Point Inspector`** (đọc `Source time` & `Quality`) → chuyển tab **`Events`** để xem chuyển đổi trạng thái → xuất `CSV` ở tab **`Exports`** nếu cần gửi báo cáo.
+3. **Playbook 3 — Xây dựng & Xuất bản Dashboard theo biến `$machine`:**
+   - Tạo mới Dashboard (`12-column Grid v1`) → thêm Variable `machine` (loại `machine`) → kéo các widget (`kpi`, `timeseries`, `gauge`, `bar`) và gắn nguồn bằng biến `$machine` → cấu hình ngưỡng cảnh báo & Dynamic Property Bindings → bấm **`Validate`** → **`Save`** → **`Publish`** → mở chế độ **`Kiosk`** để chiếu lên màn hình xưởng.
+4. **Playbook 4 — Ghép nối Edge mới về máy chủ Center:**
+   - Trên **Center**, mở **Edge → Edge Instances** → **`Generate Center pairing code`** → trên **Edge**, mở **Edge → Center Connection** → nhập URL + Token và đối chiếu **TLS SHA-256** → kiểm tra luồng đồng bộ tại **Edge → Synchronization** (`Progress`) và gắn mount vào cây nhà máy trên Center.
 
 ### 10.2 Bảng xử lý sự cố thường gặp (Troubleshooting)
 
-| Triệu chứng gặp phải | Nguyên nhân phổ biến | Cách kiểm tra & khắc phục |
+| Triệu chứng | Nguyên nhân phổ biến | Cách kiểm tra & khắc phục |
 | :--- | :--- | :--- |
-| Tín hiệu hiển thị **`Stale`** | Thiết bị OT không gửi giá trị mới vượt quá ngưỡng `Stale after` (giây) | Kiểm tra kết nối tại `/collector/connections` bằng **`Test connection`**; kiểm tra chu kỳ poll hoặc tăng `Stale after` trong `Signal Edit` |
-| Tín hiệu hiển thị **`Bad`** hoặc **`No data`** | Sai địa chỉ thanh ghi/NodeId/JSON path hoặc thiết bị mất nguồn | Vào `Signal Inspector` xem chi tiết lý do lỗi (`Quality reason`), kiểm tra lại địa chỉ nguồn hoặc firewall tới PLC/Broker |
-| Subtable TDengine báo **`paused`** | Subtable đang ở trạng thái `PAUSED` (ví dụ chưa kích hoạt sự kiện ghi) | Vào **Storage Management → Objects table**, mở menu `⋮` trên subtable → chọn `Manage…` để `Resume` nếu muốn ghi dữ liệu |
-| Dashboard hiển thị **`No data`** trên widget | Biến mẫu (`$machine`) chưa chọn đúng máy hoặc khung `Time range` không có dữ liệu | Chọn lại giá trị ở thanh Variable phía trên Dashboard, hoặc đổi `Time range` sang `Last 1h` / `Last 24h` |
-| Edge báo **`Offline`** trên Center | Mất kết nối mạng giữa nhà máy và Center hoặc chứng chỉ TLS chưa tin cậy | Kiểm tra `/edge/diagnostics` (`Sync Health`) trên cả Edge và Center; hàng đợi Store-and-Forward sẽ tự động đồng bộ bù khi có mạng trở lại |
+| Tín hiệu báo **`Stale`** | Thiết bị OT không gửi giá trị mới vượt quá `Stale after` | Kiểm tra **`Test connection`** tại `/collector/connections`; kiểm tra PLC/Broker hoặc tăng `Stale after` trong `Signal Edit` |
+| Tín hiệu báo **`Bad`** / **`No data`** | Sai địa chỉ thanh ghi/NodeId/JSON path hoặc mất kết nối nguồn | Mở `Signal Inspector` xem `Quality reason`, kiểm tra lại địa chỉ nguồn hoặc firewall tới thiết bị |
+| Subtable TDengine báo **`paused`** | Subtable đang ở trạng thái `PAUSED` (ví dụ `on new event · paused`) | Vào **Storage Management → Objects table**, bấm `⋮` → `Manage…` để `Resume` khi cần kích hoạt ghi |
+| Dashboard hiển thị **`No data`** | Biến `$machine` chưa chọn máy hoặc khung `Time range` quá ngắn | Chọn lại máy ở thanh Variable phía trên Dashboard hoặc đổi `Time range` sang `Last 1h` / `Last 24h` |
+| Edge báo **`Offline`** trên Center | Mất kết nối mạng hoặc chứng chỉ TLS chưa tin cậy | Kiểm tra `/edge/diagnostics` (`Sync Health`); dữ liệu vẫn được lưu an toàn trong Store-and-Forward Outbox để tự đẩy bù khi có mạng |
 
-### 10.3 Bảng thuật ngữ (Glossary)
+### 10.3 Bảng phím tắt nhanh (Keyboard Shortcuts)
 
-- **Resource (Tài nguyên):** Một thực thể vật lý hoặc logic trong cây `Factory Model` (`Site`, `Area`, `Line`, `Machine`).
-- **Connection (Kết nối):** Cấu hình giao tiếp tới một nguồn dữ liệu OT (`HTTP`, `MQTT`, `Modbus TCP`, `OPC UA`, `WebSocket`).
-- **Signal (Tín hiệu):** Một biến dữ liệu đơn lẻ được thu thập từ `Connection` và gắn vào một `Resource`.
-- **Data Model:** Cấu trúc JSON body động tổng hợp nhiều `Signal` và `Calculated Rule` theo chu kỳ lấy mẫu.
-- **Supertable / Subtable (TDengine):** `Supertable` là bảng khuôn mẫu định nghĩa cột giá trị (`Columns`) và thẻ phân loại (`Tags`); `Subtable` là bảng con thực tế chứa dữ liệu chuỗi thời gian cho từng máy/biến cụ thể.
-- **Store-and-Forward & Dual ACK:** Cơ chế Edge lưu tạm dữ liệu vào hàng đợi nội bộ khi mất kết nối Center, sau đó đẩy lên và chỉ xóa/đánh dấu hoàn tất khi Center xác nhận đã lưu an toàn.
+| Ngữ cảnh | Phím tắt | Chức năng |
+| :--- | :--- | :--- |
+| **Global Shell (Mọi trang)** | `Ctrl + K` / `Cmd + K` | Mở hộp thoại Tìm kiếm toàn cục (Resources, Connections, Signals, Models, Storage, Dashboards) |
+| **Hierarchy Structure (Cây)** | `↑` / `↓` / `←` / `→` | Di chuyển và mở rộng/thu gọn nhánh cây tài sản |
+| **Hierarchy Structure (Cây)** | `*` | Mở rộng toàn bộ các nút cùng cấp |
+| **Hierarchy Structure (Cây)** | `F2` / `Insert` / `Delete` | Sửa / Thêm con / Lưu trữ tài sản đang chọn |
+| **Model Wizard (Body Builder)** | `Ctrl + Z` | Hoàn tác (`Undo`) thao tác chỉnh sửa JSON body |
+| **Dashboard (Multi-Pane Trend)** | `Click` / `Shift + Click` | Chọn mốc A và mốc B để đo chênh lệch trực tiếp trên đồ thị |
+
+### 10.4 Bảng thuật ngữ (Glossary)
+
+- **Resource (Tài nguyên):** Thực thể vật lý/logic trong `Factory Model` (`Enterprise`, `Site`, `Area`, `Zone`, `Line`, `Machine`).
+- **Connection (Kết nối):** Cấu hình giao tiếp tới nguồn dữ liệu OT (`HTTP`, `MQTT`, `Modbus TCP`, `OPC UA`, `WebSocket`).
+- **Signal (Tín hiệu):** Biến dữ liệu đơn lẻ gắn vào một `Resource` và có trạng thái chất lượng (`Good`, `Uncertain`, `Bad`, `Stale`, `No data`, `Paused`, `Disabled`).
+- **Data Model:** Cấu trúc JSON body động tổng hợp `Signal` và `Custom Rule` theo chu kỳ lấy mẫu.
+- **Supertable / Subtable (TDengine):** `Supertable` là bảng khuôn mẫu (`Columns` + `Tags`); `Subtable` là bảng con thực tế lưu chuỗi thời gian cho từng máy/biến.
+- **PostgreSQL Explorer (`factorix_explorer_ro`):** Trình duyệt metadata PostgreSQL chỉ đọc (`SET TRANSACTION READ ONLY`), tự động ẩn bảng nhạy cảm và che cột bí mật.
+- **Store-and-Forward & Dual ACK:** Cơ chế Edge lưu tạm sự kiện vào Outbox khi mất mạng và chỉ cập nhật Checkpoint khi Center xác nhận đã lưu an toàn.
