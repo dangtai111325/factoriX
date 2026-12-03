@@ -22,7 +22,7 @@
 | Frontend Build | `npm.cmd run check` and `npm.cmd run build` in `apps/web` | Both exit 0 after workspace restart (8081); existing mixed-import and large-chunk warnings. |
 | Browser UI re-verification on the rebuilt appliance (2026-12-03) | Three authenticated, read-only passes over Historian, Signals, Overview and Connections | **Historian `Records (buckets)`: "1–50 of 564" → "51–100 of 564", still "51–100 of 564" after 7 s** (pagination holds). **Historian `Recorded`, 24 h, `ambient_temp`:** "1.500 rows", first row `2026-12-03 11:54:30.539 / 30,044 / Good` vs page "Updated 11:55:11" → **~41 s lag, not ~23 h**, and the note *"Showing the most recent 1,500 stored rows of this window; narrow the range to read older rows."* is printed under the table (also still in `Trend`). Signals: 6/6 `ambient` rows draw a sparkline and numeric values. Overview: 16 resources, "336 of 336 good", "5 online", 36 models, "Collecting normally", "19296 values/min", "All active connections are delivering data." Connections: 5 rows, `Connected 5`, `Needs attention 0`, no error banner. Screenshots under `browser_evidence/0acb1b55-…/screenshots/`. |
 | Widget and symbol regression | `test_dashboard_product_catalog.py` and neighboring dashboard unit tests | 49 distinct widget cases, 61 distinct SVG symbol cases and one inventory guard: **111 passed**; **342 dashboard unit tests passed** in the wider run. Tests exercise document round trips and validation, not the full renderer/replica/browser acceptance in plan §38.1. |
-| GitHub Actions (remote CI) | `.github/workflows/ci.yml` on branch `edge` | **Run [47042274310](https://github.com/dangtai111325/factoriX/actions/runs/47042274310) on `d4de80b` — success**, all three jobs: `python-unit` 05:23:54Z→05:24:49Z, `web-build` 05:23:53Z→05:25:01Z, `storage-integration` 05:24:51Z→05:30:08Z. The earlier run on `c352bd3f` (47038968161) failed only `storage-integration`, on the two subprocess tests — see §5.6. |
+| GitHub Actions (remote CI) | `.github/workflows/ci.yml` on branch `edge` | **Run [47042274310](https://github.com/dangtai111325/factoriX/actions/runs/47042274310) on `d4de80b` — success**, all three jobs: `python-unit` 05:23:54Z→05:24:49Z, `web-build` 05:23:53Z→05:25:01Z, `storage-integration` 05:24:51Z→05:30:08Z. Latest: [47046475940](https://github.com/dangtai111325/factoriX/actions/runs/47046475940) on `b5c1fcc` — `python-unit` 05:58:16Z→05:59:13Z, `web-build` 05:58:16Z→05:59:21Z, `storage-integration` 05:59:16Z→06:04:36Z. The run on `c352bd3f` (47038968161) failed only `storage-integration`, on the two subprocess tests — see §5.6. |
 | Browser and wiki | Earlier authenticated, read-only unpaired Edge; pre-final isolated Center and two Edge containers | Add Data previously reached Review and Canvas displayed trend/KPI; no save or pairing was exercised. Static validation found **50 valid relative links, 33 PNG references and no orphan or duplicate images** (8195); visual/caption audit remains open. Three isolated app containers started (8227), but fresh Setup Wizard GUI execution was **BLOCKED** before launch by browser quota (`RESOURCE_EXHAUSTED`, HTTP 429). No paired browser pass claimed. |
 
 ---
@@ -254,7 +254,9 @@ Each row names the test that exercises the finding's own failure mode. "Unit" te
 `apps/center/tests/unit/replication/test_edge_review_regressions.py`; "Int" tests in
 `apps/center/tests/integration/test_edge_review_integration.py`. The whole of both files was run on the
 final code with `PYTHONPATH` empty (the CI condition): **46 unit + 27 integration = 73 passed, 0 failed,
-0 skipped**. The two `EDGE-022` rows and the `EDGE-014` assertions were added in this pass.
+0 skipped in 338.30 s**. The two `EDGE-022` rows and the `EDGE-014` assertions were added in this pass.
+Where §2's "Related evidence" column still reads as a gap, this table and its test ids are the
+authoritative, executed state.
 
 | ID | Failure mode exercised | Test | Verdict |
 |---|---|---|---|
