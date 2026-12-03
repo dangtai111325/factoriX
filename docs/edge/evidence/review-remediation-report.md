@@ -220,3 +220,26 @@ stalled recording. It was a paging bug in the signal lane, not missing data:
 - **Related fix in the same lane:** `_query_managed_rows` and `_query_model_field_rows` now honour
   `order="newest"` (they previously always issued `ORDER BY ts ASC`), covered by
   `test_history_repository_recorded_newest_reads_from_window_end`.
+
+### 5.6 CI `storage-integration` failed only on the subprocess recovery test
+
+The first CI run on the remediation commit (`47038968161`, `c352bd3f`) failed the
+`storage-integration` job in `Run integration tests` while `python-unit` and `web-build` passed:
+
+```
+FAILED test_edge_review_integration.py::test_real_subprocess_abrupt_exit_recovery_r01[post-td-pre-pg]
+FAILED test_edge_review_integration.py::test_real_subprocess_abrupt_exit_recovery_r01[post-pg-pre-ack]
+Failed: Worker exited before becoming ready
+```
+
+Both are the child-process tests: they start a second interpreter that must `import factorix`. The
+workflow exports `PYTHONPATH: "$GITHUB_WORKSPACE:$GITHUB_WORKSPACE/apps/center/src:…"`, and GitHub
+does not shell-expand `$VAR` inside an `env:` value, so the child received a literal
+`$GITHUB_WORKSPACE` path and died on import. The pytest process itself was unaffected because the
+integration `conftest.py` inserts the source roots into `sys.path`.
+
+- **Fix in the test:** `_child_python_env()` derives the source roots from the test file's own
+  location and passes them to the child, so the test no longer depends on an ambient `PYTHONPATH`.
+- **Fix in the workflow:** the three `PYTHONPATH` values now use `${{ github.workspace }}`.
+- **Evidence:** with `PYTHONPATH` emptied (the CI condition), `pytest ...::test_real_subprocess_abrupt_exit_recovery_r01 -q` → **2 passed in 27.67 s**; the full local scope
+  (`apps/center/tests/integration apps/acquisition/tests/integration`) → **62 passed in 562.98 s**.

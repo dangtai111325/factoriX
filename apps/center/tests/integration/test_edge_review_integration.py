@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
@@ -1408,6 +1409,21 @@ async def test_real_pg_enterprise_model_multi_edge_and_on_change_r19_r20() -> No
         assert await recordings() == baseline
 
 
+_SOURCE_ROOTS = ("", "apps/center/src", "apps/acquisition/src", "apps/shared/src")
+
+
+def _child_python_env() -> dict[str, str]:
+    """Environment for the worker child process.
+
+    The child starts a fresh interpreter, so it needs the source roots itself: derive them from this
+    file's location instead of trusting an ambient ``PYTHONPATH`` (CI passes one whose
+    ``$GITHUB_WORKSPACE`` prefix is not expanded, and the child then cannot import ``factorix``).
+    """
+    root = Path(__file__).resolve().parents[4]
+    return {**os.environ,
+            "PYTHONPATH": os.pathsep.join(str(root / part) if part else str(root) for part in _SOURCE_ROOTS)}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize('commit_before_exit', [False, True], ids=['post-td-pre-pg', 'post-pg-pre-ack'])
 async def test_real_subprocess_abrupt_exit_recovery_r01(commit_before_exit) -> None:
@@ -1454,7 +1470,8 @@ asyncio.run(main())
         topology = isolated_topology_names('edge_r01_abrupt', tid.hex[:12])
         cfg = BrokerConfig(amqp_url=os.environ['FACTORIX_RABBITMQ_URL'], delivery_limit=1, **topology)
         proc = await asyncio.create_subprocess_exec(sys.executable, '-u', '-c', child,
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
+            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            env=_child_python_env())
         try:
             proc.stdin.write(json.dumps(dict(topology=topology, instance=f'test-edge-{tid.hex}',
                 commit_before_exit=commit_before_exit)).encode())
