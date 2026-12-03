@@ -742,6 +742,11 @@ MODEL_TYPE_COMPATIBILITY: dict[str, set[str]] = {
 }
 
 
+def signal_data_type_to_value_type(data_type: Any) -> str:
+    """Signal data type -> Data Model value type (public alias used by the source resolver)."""
+    return _SIGNAL_TO_VALUE_TYPE.get(str(data_type or "").lower(), "auto")
+
+
 def model_type_compatible(value_type: str, column_type: str) -> bool:
     base = str(column_type or "").upper().split("(")[0].strip()
     return base in MODEL_TYPE_COMPATIBILITY.get(str(value_type or "auto").lower(), set())

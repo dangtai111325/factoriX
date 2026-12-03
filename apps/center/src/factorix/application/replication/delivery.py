@@ -6,7 +6,7 @@ import hashlib
 import hmac
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -56,6 +56,33 @@ async def _sync_tx(session: AsyncSession, lock_key: int | None = None) -> None:
     await session.execute(text("SET LOCAL synchronous_commit = on"))
     if lock_key is not None:
         await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock_key})
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value.astimezone(timezone.utc) if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _replica_order_key(epoch: int, event_time: datetime, seq: int) -> str:
+    """Fixed-width sortable key: origin epoch, microsecond timestamp, stream sequence (EDGE-027).
+
+    Two events can share an epoch and a timestamp; the sequence is the documented tie-breaker, so
+    it must take part in the comparison instead of being written and ignored.
+    """
+    return f"{int(epoch):012d}:{_as_utc(event_time).isoformat(timespec='microseconds')}:{int(seq):016d}"
+
+
+def _replica_order_tuple(raw: Any, epoch: int, event_time: datetime, seq: int) -> tuple[int, datetime, int]:
+    """Parse a stored ``ordering_key`` (legacy keys included) or fall back to the row's own tuple."""
+    key = str(raw or "")
+    if key:
+        head, sep, tail = key.partition(":")
+        middle, sep2, last = tail.rpartition(":")
+        if sep and sep2:
+            try:
+                return (int(head), _as_utc(_parse_iso_dt(middle)), int(last))
+            except (TypeError, ValueError):
+                pass
+    return (int(epoch), _as_utc(event_time), int(seq))
 
 
 def _parse_iso_dt(value: Any) -> datetime:
@@ -1037,6 +1064,58 @@ async def query_ingest_acks(session: AsyncSession, *, peer: dict[str, Any], keys
 # ---------------------------------------------------------------------------
 
 
+async def _record_replica_model_snapshot(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    mapped_id: UUID,
+    origin_installation_id: UUID,
+    payload: dict[str, Any],
+    epoch: int,
+) -> int:
+    """Write a replicated Data Model snapshot into its Central managed-recording targets (EDGE-026).
+
+    Mirrors the signal hook: live ``model_snapshot`` only, never ``model_recorded`` replay, and only
+    while the Edge is ONLINE. Recording targets are loaded by mapped Center model id, so a binding
+    created against a replicated model keeps its replica identity end to end.
+    """
+    from factorix.modules import storage_model_recorder as SMR
+
+    body = payload.get("value")
+    if not isinstance(body, dict):
+        return 0
+    edge_row = await fetch_one(
+        session,
+        """
+        SELECT fi.link_status
+        FROM replica_identity_map m
+        JOIN fleet_installations fi
+          ON fi.tenant_id = m.tenant_id AND fi.origin_installation_id = m.origin_installation_id
+        WHERE m.tenant_id = :tid AND m.center_id = :msid AND m.origin_installation_id = :oiid
+        """,
+        {"tid": tenant_id, "msid": mapped_id, "oiid": origin_installation_id},
+    )
+    if edge_row is None or str(edge_row.get("link_status") or "").upper() != "ONLINE":
+        return 0
+    targets = await SMR.load_targets(session, tenant_id)
+    model_targets = targets.get(str(mapped_id)) or []
+    if not model_targets:
+        return 0
+    quality = str(payload.get("quality") or "GOOD").upper()
+    reason = payload.get("quality_reason")
+    source_time = _parse_iso_dt(payload["source_time"]) if payload.get("source_time") else None
+    paths = {b.path for target in model_targets for b in target.bindings if b.model_id == str(mapped_id)}
+    result = SMR.ModelResult(
+        model_id=str(mapped_id),
+        model_revision=int(payload.get("model_version") or 1),
+        sampled_at=_parse_iso_dt(payload["event_time"]) if payload.get("event_time") else utcnow(),
+        body=body,
+        field_quality={path: (quality, str(reason) if reason else None) for path in paths},
+        field_source_ts=({path: source_time for path in paths} if source_time is not None else {}),
+    )
+    return await SMR.capture_model_results(session, tenant_id, [result], epoch=epoch)
+
+
 async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any = None) -> dict[str, int]:
     """Apply durable RECEIVED/WAITING_METADATA inbox items to `replica_latest` and Central TDengine + PG history."""
     profile = await get_profile(session)
@@ -1168,17 +1247,21 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
         quality = str(payload.get("quality") or "UNKNOWN")
         val = payload.get("value")
         val_json = canonical_json({"v": val})
-        ord_key = f"{src_epoch:012d}:{et.isoformat()}:{seq_val:016d}"
+        ord_key = _replica_order_key(src_epoch, et, seq_val)
+        new_order = (int(src_epoch), _as_utc(et), int(seq_val))
 
         if skind in LIVE_STREAMS or skind in HISTORY_STREAMS:
             existing_latest = await fetch_one(
                 session,
-                "SELECT origin_epoch, event_time FROM replica_latest WHERE tenant_id = :tid AND mapped_source_id = :msid AND representation = :rep",
+                "SELECT origin_epoch, event_time, ordering_key FROM replica_latest "
+                "WHERE tenant_id = :tid AND mapped_source_id = :msid AND representation = :rep",
                 {"tid": tid, "msid": mapped_id, "rep": src_kind},
             )
-            should_update_latest = (
-                existing_latest is None
-                or (src_epoch, et) > (int(existing_latest["origin_epoch"]), _parse_iso_dt(existing_latest["event_time"]))
+            should_update_latest = existing_latest is None or new_order > _replica_order_tuple(
+                existing_latest.get("ordering_key"),
+                int(existing_latest["origin_epoch"]),
+                _parse_iso_dt(existing_latest["event_time"]),
+                0,
             )
             if should_update_latest:
                 await execute(
@@ -1262,6 +1345,8 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                     "val_json": val_json,
                     "unit": unit,
                     "quality": quality,
+                    "quality_reason": payload.get("quality_reason"),
+                    "is_null": payload.get("is_null"),
                     "policy_revision": int(r["policy_revision"]),
                     "stream_key": stream_key,
                 }
@@ -1313,6 +1398,8 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                         "value": item["val"],
                         "unit": item["unit"],
                         "source_quality": item["quality"],
+                        "quality_reason": item.get("quality_reason"),
+                        "is_null": item.get("is_null"),
                         "origin_epoch": item["src_epoch"],
                         "content_hash": item["row"]["content_hash"],
                     }
@@ -1358,12 +1445,12 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                 INSERT INTO replica_history_records (
                     tenant_id, mapped_source_id, origin_installation_id, origin_epoch,
                     stream_kind, event_key, event_time, source_time, value_type, value_json,
-                    unit, source_quality, content_hash, applied_at
+                    unit, source_quality, quality_reason, is_null, content_hash, applied_at
                 )
                 VALUES (
                     :tid, :msid, :oiid, :epoch,
                     :skind, :ek, :et, :st, :vt, CAST(:vj AS jsonb),
-                    :unit, :qual, :chash, :now
+                    :unit, :qual, :qreason, :isnull, :chash, :now
                 )
                 ON CONFLICT (tenant_id, mapped_source_id, stream_kind, event_key) DO NOTHING
                 """,
@@ -1380,6 +1467,8 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                     "vj": item["val_json"],
                     "unit": item["unit"],
                     "qual": item["quality"],
+                    "qreason": (str(item["quality_reason"])[:128] if item.get("quality_reason") else None),
+                    "isnull": item.get("is_null"),
                     "chash": r["content_hash"],
                     "now": now,
                 },
@@ -1403,6 +1492,15 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                 """,
                 {"tid": item["tid"], "msid": item["mapped_id"], "prev": item["policy_revision"], "hmodes": canonical_json([item["skind"]]), "et": item["et"], "now": now},
             )
+            if item["skind"] == "model_snapshot":
+                await _record_replica_model_snapshot(
+                    session,
+                    tenant_id=item["tid"],
+                    mapped_id=item["mapped_id"],
+                    origin_installation_id=item["oiid"],
+                    payload=dict(r.get("payload_json") or {}),
+                    epoch=int(item["src_epoch"]),
+                )
             await execute(
                 session,
                 "UPDATE replication_inbox SET state = 'APPLIED', td_applied = :tda, reason_code = NULL, applied_at = :now WHERE id = :id",
@@ -1972,13 +2070,46 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
         if td_client is not None and filtered_b:
             start_us = to_td_timestamp_us(from_ts)
             end_us = to_td_timestamp_us(to_ts)
+            col_cache: dict[tuple[str, str], set[str]] = {}
             while src_idx < len(filtered_b) and len(records) < page_limit:
                 br = filtered_b[src_idx]
                 fq = quote_fq_table(str(br["physical_db"]), str(br["physical_subtable"]))
-                ts_cond = f"`ts` > {int(last_ts_us)}" if last_ts_us is not None else f"`ts` >= {start_us}"
+                rem = page_limit - len(records)
+                tkey = (str(br["physical_db"]), str(br["physical_subtable"]))
+                cols = col_cache.get(tkey)
+                if cols is None:
+                    # One cheap probe per subtable tells us which optional audit columns exist
+                    # (EDGE-024): recorded tables written by the managed recorder carry event_key,
+                    # quality, data_epoch, source/publish timestamps and is_null; older/simpler
+                    # tables may not. Never guess a column into the query.
+                    try:
+                        probe = await td_client.query_rows(f"SELECT * FROM {fq} LIMIT 1")
+                    except TDEngineError as exc:
+                        if not _is_missing_td_object(exc):
+                            return await retry_read_failure()
+                        probe = []
+                    except Exception:
+                        return await retry_read_failure()
+                    cols = set(probe[0].keys()) if probe else set()
+                    col_cache[tkey] = cols
+                has_key = "event_key" in cols
+                if last_ts_us is not None and last_ek and has_key:
+                    safe_ek = last_ek.replace("\\", "").replace("'", "")
+                    ts_cond = (
+                        f"(`ts` > {int(last_ts_us)} OR (`ts` = {int(last_ts_us)} "
+                        f"AND `event_key` > '{safe_ek}'))"
+                    )
+                elif last_ts_us is not None:
+                    # Legacy cursor/subtable without event_key: strict `>` keeps the page moving
+                    # (rows sharing that exact timestamp are not re-read and cannot stall the job).
+                    ts_cond = f"`ts` > {int(last_ts_us)}"
+                else:
+                    ts_cond = f"`ts` >= {start_us}"
+                order = "`ts` ASC, `event_key` ASC" if has_key else "`ts` ASC"
                 try:
                     trows = await td_client.query_rows(
-                        f"SELECT * FROM {fq} WHERE {ts_cond} AND `ts` < {end_us} ORDER BY `ts` ASC LIMIT {page_limit - len(records) + 1}"
+                        f"SELECT * FROM {fq} WHERE {ts_cond} AND `ts` < {end_us} "
+                        f"ORDER BY {order} LIMIT {rem + 1}"
                     )
                 except TDEngineError as exc:
                     if not _is_missing_td_object(exc):
@@ -1986,41 +2117,70 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                     trows = []
                 except Exception:
                     return await retry_read_failure()
-                rem = page_limit - len(records)
-                for tr in trows[:rem]:
+                batch_rows = trows[:rem]
+                for tr in batch_rows:
                     et = tr["ts"] if isinstance(tr["ts"], datetime) else to_utc_datetime(tr["ts"])
-                    last_ts_us = to_td_timestamp_us(et)
                     column = str(br["target_column"])
-                    if tr.get(column) is None:
-                        continue
-                    key = f"rec:{br['source_id']}:{br['physical_db']}.{br['physical_subtable']}.{column}:{et.isoformat()}"
-                    ek = hashlib.sha256(key.encode("utf-8")).hexdigest()
-                    value = tr[column]
-                    records.append(
-                        {
-                            "stream_kind": hmode,
-                            "source_kind": target_sk,
-                            "source_id": br["source_id"],
-                            "resource_id": br["resource_id"],
-                            "ancestor_resource_ids": ancestors_map.get(str(br["resource_id"] or ""), []),
-                            "field_path": br.get("field_path"),
-                            "event_key": ek,
-                            "value_type": "json",
-                            "value": {column: value.isoformat() if isinstance(value, datetime) else value},
-                            "quality": "GOOD",
-                            "event_time": et,
-                            "source_epoch": active_epoch,
-                            "recorded_target_key": f"{br['physical_db']}.{br['physical_subtable']}",
-                            "fidelity": "managed_recorded",
-                        }
-                    )
+                    value = tr.get(column)
+                    if isinstance(value, datetime):
+                        value = value.isoformat()
+                    stored_key = tr.get("event_key") if has_key else None
+                    if stored_key:
+                        # Keep the recorder's own event identity: a replay then de-duplicates
+                        # against the original row instead of minting a second event.
+                        ek = str(stored_key)
+                    else:
+                        synth = f"rec:{br['source_id']}:{br['physical_db']}.{br['physical_subtable']}.{column}:{et.isoformat()}"
+                        ek = hashlib.sha256(synth.encode("utf-8")).hexdigest()
+                    quality = tr.get("quality") if "quality" in cols else None
+                    if quality is None and "raw_quality" in cols:
+                        quality = tr.get("raw_quality")
+                    reason = tr.get("quality_reason") if "quality_reason" in cols else None
+                    if reason is None and "reason_code" in cols:
+                        reason = tr.get("reason_code")
+                    src_time = None
+                    for name in ("source_timestamp", "field_source_timestamp", "source_time"):
+                        if name in cols and tr.get(name) is not None:
+                            src_time = tr.get(name)
+                            break
+                    pub_time = tr.get("publish_timestamp") if "publish_timestamp" in cols else None
+                    epoch_val = tr.get("data_epoch") if "data_epoch" in cols else None
+                    is_null_val = tr.get("is_null") if "is_null" in cols else None
+                    record: dict[str, Any] = {
+                        "stream_kind": hmode,
+                        "source_kind": target_sk,
+                        "source_id": br["source_id"],
+                        "resource_id": br["resource_id"],
+                        "ancestor_resource_ids": ancestors_map.get(str(br["resource_id"] or ""), []),
+                        "field_path": br.get("field_path") or (tr.get("model_field_path") if "model_field_path" in cols else None),
+                        "event_key": ek,
+                        "value_type": "json",
+                        "value": {column: value},
+                        "quality": str(quality or "GOOD").upper(),
+                        "event_time": et,
+                        "source_epoch": int(epoch_val or active_epoch),
+                        "recorded_target_key": f"{br['physical_db']}.{br['physical_subtable']}",
+                        "fidelity": "managed_recorded",
+                    }
+                    if src_time is not None:
+                        record["source_time"] = src_time
+                    if pub_time is not None:
+                        record["edge_received_time"] = pub_time
+                    if reason:
+                        record["quality_reason"] = str(reason)[:128]
+                    if is_null_val is not None:
+                        record["is_null"] = bool(is_null_val)
+                    records.append(record)
+                    last_ts_us = to_td_timestamp_us(et)
+                    last_ek = ek
                 if len(trows) <= rem:
                     src_idx += 1
                     last_ts_us = None
+                    last_ek = ""
                 else:
                     break
             done = src_idx >= len(filtered_b)
-            next_cursor = {"source_index": src_idx, "last_ts_us": last_ts_us, "last_event_key": ""}
+            next_cursor = {"source_index": src_idx, "last_ts_us": last_ts_us, "last_event_key": last_ek}
         else:
             done = True
 

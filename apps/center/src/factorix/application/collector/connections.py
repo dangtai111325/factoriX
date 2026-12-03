@@ -175,6 +175,20 @@ async def create_connection(
     await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="CONNECTION_CREATE", actor_id=actor, entity_type="connection", entity_id=connection_id, before=None, after={"name": body.name.strip(), "protocol": body.protocol}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="connection",
+        entity_id=connection_id,
+        payload={
+            "name": result.get("name"),
+            "protocol": result.get("protocol_key") or result.get("protocol"),
+            "status": result.get("status"),
+            "health": result.get("health") or "UNKNOWN",
+        },
+    )
     warnings = _connection_warnings(protocol, config, interval, path_count=1)
     if warnings:
         result["warnings"] = warnings
@@ -374,6 +388,20 @@ async def pause_connection(session: AsyncSession, tenant_id: UUID, actor: UUID, 
     await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="CONNECTION_PAUSE", actor_id=actor, entity_type="connection", entity_id=connection_id, before={"status": current["status"]}, after={"status": "PAUSED"}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="connection",
+        entity_id=connection_id,
+        payload={
+            "name": result.get("name"),
+            "protocol": result.get("protocol_key") or result.get("protocol"),
+            "status": result.get("status"),
+            "health": result.get("health") or "UNKNOWN",
+        },
+    )
     _queue_connection_health(session, tenant_id, result)
     return result
 
@@ -392,6 +420,20 @@ async def resume_connection(session: AsyncSession, tenant_id: UUID, actor: UUID,
     await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="CONNECTION_RESUME", actor_id=actor, entity_type="connection", entity_id=connection_id, before={"status": current["status"]}, after={"status": "ACTIVE"}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="connection",
+        entity_id=connection_id,
+        payload={
+            "name": result.get("name"),
+            "protocol": result.get("protocol_key") or result.get("protocol"),
+            "status": result.get("status"),
+            "health": result.get("health") or "UNKNOWN",
+        },
+    )
     _queue_connection_health(session, tenant_id, result)
     return result
 
@@ -483,6 +525,20 @@ async def patch_connection(
     await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="CONNECTION_UPDATE", actor_id=actor, entity_type="connection", entity_id=connection_id, before={"version": current["version"]}, after={"version": int(current["version"]) + 1, "name": name}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="connection",
+        entity_id=connection_id,
+        payload={
+            "name": result.get("name"),
+            "protocol": result.get("protocol_key") or result.get("protocol"),
+            "status": result.get("status"),
+            "health": result.get("health") or "UNKNOWN",
+        },
+    )
     paths = await fetch_one(
         session,
         """
@@ -538,5 +594,11 @@ async def archive_connection(session: AsyncSession, tenant_id: UUID, actor: UUID
         before={"status": current["status"]},
         after={"status": "ARCHIVED"},
         correlation_id=correlation_id,
+    )
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session, tenant_id=tenant_id, entity_kind="connection", entity_id=connection_id,
+        operation="TOMBSTONE", payload={"status": "ARCHIVED"},
     )
     return {"id": str(connection_id), "status": "ARCHIVED"}

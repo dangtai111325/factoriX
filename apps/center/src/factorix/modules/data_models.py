@@ -606,7 +606,42 @@ async def create_model(session: AsyncSession, tenant_id: UUID, actor: UUID, body
         correlation_id=correlation_id,
     )
     _changed(session, tenant_id, model_id)
+    await _emit_model_catalog(session, tenant_id, model_id, name=name, state=state, version=1, stored=stored)
     return await get_model(session, tenant_id, model_id, catalog=catalog)
+
+
+async def _emit_model_catalog(
+    session: AsyncSession,
+    tenant_id: UUID,
+    model_id: UUID,
+    *,
+    name: str,
+    state: str,
+    version: int,
+    stored: dict[str, Any],
+) -> None:
+    """Mirror a Data Model mutation into the edge catalog journal (EDGE-029)."""
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+    from factorix.modules import storage_bindings as SB
+
+    fields = [
+        {"path": leaf["path"], "data_type": leaf.get("data_type") or "float64", "unit": leaf.get("unit")}
+        for leaf in SB.model_leaf_fields(stored)
+    ]
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="model",
+        entity_id=model_id,
+        payload={
+            "name": name,
+            "status": str(state or "RUNNING"),
+            "schema_version": int(stored.get("schema_version") or 1),
+            "fields": fields,
+            "safe_spec": {"output_policy": stored.get("output_policy") or "LATEST"},
+            "revision": int(version),
+        },
+    )
 
 
 def _version_conflict(current: int) -> AppError:
@@ -672,6 +707,10 @@ async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model
         correlation_id=correlation_id,
     )
     _changed(session, tenant_id, model_id)
+    await _emit_model_catalog(
+        session, tenant_id, model_id, name=name,
+        state=str(current.get("state") or "RUNNING"), version=int(current["version"]) + 1, stored=stored,
+    )
     return await get_model(session, tenant_id, model_id, catalog=catalog)
 
 
@@ -701,6 +740,12 @@ async def _archive(session: AsyncSession, tenant_id: UUID, actor: UUID | None, r
         correlation_id=correlation_id,
     )
     _changed(session, tenant_id, as_uuid(row["id"]))
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session, tenant_id=tenant_id, entity_kind="model", entity_id=as_uuid(row["id"]),
+        operation="TOMBSTONE", payload={"status": "ARCHIVED"},
+    )
 
 
 async def delete_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model_id: UUID, correlation_id: str, *, version: int | None = None) -> dict[str, Any]:
@@ -733,6 +778,10 @@ async def set_state(session: AsyncSession, tenant_id: UUID, actor: UUID, model_i
             correlation_id=correlation_id,
         )
         _changed(session, tenant_id, model_id)
+        await _emit_model_catalog(
+            session, tenant_id, model_id, name=str(current["display_name"]), state=state,
+            version=int(current["version"]) + 1, stored=_spec_of(current),
+        )
     return await get_model(session, tenant_id, model_id)
 
 

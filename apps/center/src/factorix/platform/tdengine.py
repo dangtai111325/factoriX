@@ -601,6 +601,8 @@ class TDEngineClient:
                 f"`val` {val_col_type}, "
                 "`source_time` TIMESTAMP, "
                 "`raw_quality` NCHAR(16), "
+                "`quality_reason` NCHAR(128), "
+                "`is_null` BOOL, "
                 "`unit` NCHAR(32), "
                 "`origin_epoch` BIGINT, "
                 "`stream_kind` NCHAR(32), "
@@ -611,6 +613,15 @@ class TDEngineClient:
                 "`stream_kind_tag` NCHAR(32)"
                 ")"
             )
+            # A stable that already existed keeps its old column set; add the recorded-fidelity
+            # columns idempotently so writes never quarantine on an upgraded appliance (EDGE-024).
+            for col, col_type in (("quality_reason", "NCHAR(128)"), ("is_null", "BOOL")):
+                try:
+                    await self.execute_sql(f"ALTER STABLE {fq} ADD COLUMN `{col}` {col_type}")
+                except TDEngineError as exc:
+                    msg = (exc.message or "").lower()
+                    if not any(mark in msg for mark in ("exist", "duplicate", "already", "0x2600", "0x2602")):
+                        logger.warning("Replica stable %s: could not add column %s (%s)", stable, col, exc.message)
         return db
 
     async def write_replica_records(
@@ -628,6 +639,8 @@ class TDEngineClient:
             "val",
             "source_time",
             "raw_quality",
+            "quality_reason",
+            "is_null",
             "unit",
             "origin_epoch",
             "stream_kind",
@@ -663,6 +676,8 @@ class TDEngineClient:
                 "timestamp",
                 "string",
                 "string",
+                "bool",
+                "string",
                 "int64",
                 "string",
                 "string",
@@ -680,6 +695,8 @@ class TDEngineClient:
                         raw_val,
                         src_dt,
                         str(rec.get("source_quality") or "UNKNOWN")[:16],
+                        (str(rec["quality_reason"])[:128] if rec.get("quality_reason") else None),
+                        (bool(rec["is_null"]) if rec.get("is_null") is not None else None),
                         (str(rec["unit"])[:32] if rec.get("unit") is not None else None),
                         max(1, int(rec.get("origin_epoch") or 1)),
                         skind[:32],

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import UUID, uuid4
@@ -16,6 +17,8 @@ from factorix.modules.common import as_uuid, execute, fetch_all, fetch_one, utcn
 from factorix.platform.errors import AppError
 from factorix.platform.security import decrypt_secret
 from factorix.platform.settings import get_settings
+
+logger = logging.getLogger(__name__)
 
 
 def canonical_json(obj: Any) -> str:
@@ -99,10 +102,16 @@ async def build_catalog_snapshot(
 
     rev_row = await fetch_one(
         session,
-        "SELECT COALESCE(MAX(revision), 0) AS max_rev, COALESCE(MAX(seq), 0) AS high_water FROM replica_catalog_changes WHERE tenant_id = :tid",
+        "SELECT COALESCE(MAX(seq), 0) AS high_water FROM replica_catalog_changes WHERE tenant_id = :tid",
         {"tid": tenant_id},
     )
-    catalog_revision = max(1, int((rev_row or {}).get("max_rev") or 0))
+    counter_row = await fetch_one(
+        session,
+        "SELECT current_revision FROM replica_catalog_revision WHERE tenant_id = :tid",
+        {"tid": tenant_id},
+    )
+    # 0 is a real checkpoint: an Edge with an empty journal must still deliver its first delta (rev 1).
+    catalog_revision = int((counter_row or {}).get("current_revision") or 0)
     high_water = int((rev_row or {}).get("high_water") or 0)
 
     rtypes = await fetch_all(
@@ -462,13 +471,27 @@ async def record_catalog_change(
     operation: str,
     payload: dict[str, Any],
 ) -> int:
-    """Append an ordered catalog delta inside the active domain transaction."""
+    """Append an ordered catalog delta inside the active domain transaction.
+
+    The per-tenant counter row is locked by the UPSERT, so two concurrent writers always get
+    distinct, contiguous revisions (EDGE-030). The counter advances in the same transaction as
+    the journal row: a rollback releases both.
+    """
     row = await fetch_one(
         session,
-        "SELECT COALESCE(MAX(revision), 0) + 1 AS next_rev FROM replica_catalog_changes WHERE tenant_id = :tid",
-        {"tid": tenant_id},
+        """
+        INSERT INTO replica_catalog_revision (tenant_id, current_revision, updated_at)
+        VALUES (:tid, 1, :now)
+        ON CONFLICT (tenant_id) DO UPDATE SET
+            current_revision = replica_catalog_revision.current_revision + 1,
+            updated_at = EXCLUDED.updated_at
+        RETURNING current_revision
+        """,
+        {"tid": tenant_id, "now": utcnow()},
     )
-    rev = int((row or {}).get("next_rev") or 1)
+    rev = int((row or {}).get("current_revision") or 0)
+    if rev <= 0:
+        raise RuntimeError("catalog revision allocation returned no revision")
     await execute(
         session,
         """
@@ -510,6 +533,7 @@ async def emit_catalog_change_safely(
                 payload=dict(payload or {}),
             )
     except Exception:
+        logger.exception("Catalog change for %s %s could not be journalled", entity_kind, entity_id)
         return None
 
 
@@ -585,6 +609,14 @@ async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
         return 0
     cfg = get_settings()
     token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
+    expected = last_rev + 1
+    contiguous: list[dict[str, Any]] = []
+    for c in changes:
+        if int(c["revision"]) != expected + len(contiguous):
+            break
+        contiguous.append(c)
+    if not contiguous:
+        return 0  # the next revision is still uncommitted; retry on the next cycle
     deltas = [
         {
             "revision": int(c["revision"]),
@@ -593,10 +625,10 @@ async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
             "operation": str(c["operation"]),
             "payload": dict(c.get("payload_json") or {}),
         }
-        for c in changes
+        for c in contiguous
     ]
-    from_rev = int(changes[0]["revision"])
-    to_rev = int(changes[-1]["revision"])
+    from_rev = int(contiguous[0]["revision"])
+    to_rev = int(contiguous[-1]["revision"])
     code, _body, _ = await fetch_peer_json(
         str(trust["peer_endpoint"]),
         "/api/v1/replication/catalog/deltas",
@@ -607,7 +639,7 @@ async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
         timeout_s=10.0,
     )
     if code == 200:
-        max_rev = max(int(c["revision"]) for c in changes)
+        max_rev = to_rev
         await execute(
             session,
             "UPDATE peer_trust SET last_pushed_catalog_rev = GREATEST(COALESCE(last_pushed_catalog_rev, 0), :rev) WHERE id = :id",

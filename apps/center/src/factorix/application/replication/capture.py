@@ -97,8 +97,10 @@ def canonical_record_envelope(
     model_version: int | None = None,
     recorded_target_key: str | None = None,
     fidelity: str = "operational_full",
+    quality_reason: str | None = None,
+    is_null: bool | None = None,
 ) -> dict[str, Any]:
-    return {
+    envelope: dict[str, Any] = {
         "protocol_version": 1,
         "installation_id": str(installation_id),
         "origin_tenant_id": str(tenant_id),
@@ -119,6 +121,13 @@ def canonical_record_envelope(
         "value": value,
         "fidelity": fidelity,
     }
+    # Optional recorded fidelity (EDGE-024): only present when the Edge actually knew them, so live
+    # operational envelopes stay byte-identical to the previous protocol.
+    if quality_reason is not None:
+        envelope["quality_reason"] = str(quality_reason)[:128]
+    if is_null is not None:
+        envelope["is_null"] = bool(is_null)
+    return envelope
 
 
 async def capture_records(
@@ -335,6 +344,8 @@ async def capture_records(
             model_version=rec.get("model_version"),
             recorded_target_key=rec.get("recorded_target_key"),
             fidelity=str(rec.get("fidelity") or "operational_full"),
+            quality_reason=rec.get("quality_reason"),
+            is_null=rec.get("is_null"),
         )
         payload_str = canonical_json(envelope)
         payload_bytes = len(payload_str.encode("utf-8"))

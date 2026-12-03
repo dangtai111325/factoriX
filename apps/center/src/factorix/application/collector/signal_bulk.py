@@ -115,6 +115,7 @@ async def bulk_signals(
         raise AppError(422, "BULK_REJECTED", "No signals were created because some rows have errors.", field_errors=errors)
     created: list[str] = []
     now = utcnow()
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
     # R2-SG-02: the source field ordinal keeps the order of the request (= source order chosen in the
     # wizard); every signal of one request shares created_at, so it is the only stable ordering.
     for position, item in enumerate(prepared):
@@ -181,6 +182,23 @@ async def bulk_signals(
                 """,
                 {"id": uuid4(), "signal_id": signal_id, "field_id": field_id, "now": now},
             )
+        await emit_catalog_change_safely(
+            session,
+            tenant_id=tenant_id,
+            entity_kind="signal",
+            entity_id=signal_id,
+            payload={
+                "key": item["key"].strip(),
+                "display_name": item["name"].strip(),
+                "data_type": item["data_type"],
+                "unit": item["unit"],
+                "expected_interval_ms": item["expected_interval_ms"],
+                "origin_resource_id": str(resource_id),
+                "status": "ACTIVE",
+                "version": 1,
+                "history_capable": True,
+            },
+        )
         created.append(str(signal_id))
     if created:
         await _notify_config_changed(session, tenant_id)
@@ -284,6 +302,8 @@ async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor:
     422 lists the errors per item; otherwise each changed signal gets one version bump and one audit
     entry, a changed rounding re-addresses the source (as the single edit does) and one configuration
     release per affected edge is published."""
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
     sent = [key for key in BULK_PROPERTY_KEYS if key in body.model_fields_set]
     if not sent:
         raise AppError(422, "REQUIRED", "Choose at least one property to change.")
@@ -316,7 +336,7 @@ async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor:
         as_uuid(row["id"]): row
         for row in await fetch_all(
             session,
-            "SELECT id, version, status, data_type, display_name, unit, expected_interval_ms FROM signal_definitions WHERE tenant_id = :tenant_id AND id = ANY(:ids)",
+            "SELECT id, version, status, key, resource_id, data_type, display_name, unit, expected_interval_ms FROM signal_definitions WHERE tenant_id = :tenant_id AND id = ANY(:ids)",
             {"tenant_id": tenant_id, "ids": known},
         )
     } if known else {}
@@ -403,6 +423,23 @@ async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor:
             local_changed = True
         before["version"], after["version"] = int(signal["version"]), int(bumped["version"])
         await audit(session, tenant_id=tenant_id, event_type="SIGNAL_UPDATE", actor_id=actor, entity_type="signal", entity_id=signal_id, before=before, after={**after, "bulk": True}, correlation_id=correlation_id)
+        await emit_catalog_change_safely(
+            session,
+            tenant_id=tenant_id,
+            entity_kind="signal",
+            entity_id=signal_id,
+            payload={
+                "key": signal.get("key"),
+                "display_name": signal.get("display_name"),
+                "data_type": signal.get("data_type"),
+                "unit": after.get("unit", signal.get("unit")),
+                "expected_interval_ms": after.get("expected_interval_ms", signal.get("expected_interval_ms")),
+                "origin_resource_id": str(signal["resource_id"]) if signal.get("resource_id") else None,
+                "status": "ACTIVE",
+                "version": int(bumped["version"]),
+                "history_capable": True,
+            },
+        )
         updated.append({"signal_id": str(signal_id), "version": int(bumped["version"]), "changed": sorted(k for k in after if k != "version")})
     if local_changed:
         await _notify_config_changed(session, tenant_id)
@@ -420,7 +457,8 @@ async def bulk_action_signals(session: AsyncSession, tenant_id: UUID, actor: UUI
     requested = [parse_uuid(s) for s in body.signal_ids]
     owned = await fetch_all(
         session,
-        "SELECT id FROM signal_definitions WHERE tenant_id = :tenant_id AND id = ANY(:ids) AND status = 'ACTIVE'",
+        "SELECT id, version, key, resource_id, display_name, data_type, unit, expected_interval_ms "
+        "FROM signal_definitions WHERE tenant_id = :tenant_id AND id = ANY(:ids) AND status = 'ACTIVE'",
         {"tenant_id": tenant_id, "ids": requested},
     )
     ids = [as_uuid(row["id"]) for row in owned]
@@ -437,5 +475,30 @@ async def bulk_action_signals(session: AsyncSession, tenant_id: UUID, actor: UUI
         await execute(session, "UPDATE signal_definitions SET status = 'ARCHIVED', version = version + 1, updated_at = :now WHERE id = ANY(:ids) AND tenant_id = :tenant_id", {"now": now, "ids": ids, "tenant_id": tenant_id})
         await _set_binding_enabled(session, ids, False)
     await _notify_config_changed(session, tenant_id)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    for row in owned:
+        sid = as_uuid(row["id"])
+        if action == "delete":
+            await emit_catalog_change_safely(session, tenant_id=tenant_id, entity_kind="signal", entity_id=sid,
+                                             operation="TOMBSTONE", payload={"status": "ARCHIVED"})
+            continue
+        await emit_catalog_change_safely(
+            session,
+            tenant_id=tenant_id,
+            entity_kind="signal",
+            entity_id=sid,
+            payload={
+                "key": row.get("key"),
+                "display_name": row.get("display_name"),
+                "data_type": row.get("data_type"),
+                "unit": row.get("unit"),
+                "expected_interval_ms": row.get("expected_interval_ms"),
+                "origin_resource_id": str(row["resource_id"]) if row.get("resource_id") else None,
+                "status": "ACTIVE",
+                "version": int(row.get("version") or 1) + 1,
+                "history_capable": True,
+            },
+        )
     await audit(session, tenant_id=tenant_id, event_type=f"SIGNAL_BULK_{action.upper()}", actor_id=actor, entity_type="signal", entity_id=ids[0], before=None, after={"action": action, "count": len(ids), "ids": [str(item) for item in ids]}, correlation_id=correlation_id)
     return {"affected": len(ids), "action": action}

@@ -352,6 +352,7 @@ export interface Pt {
   max?: number | null;
   count?: number;
   kind: string; // RAW_OPERATIONAL | MANAGED_RECORDED | AGGREGATE | MODEL_SAMPLE | ...
+  streamKind?: string | null; // replicated series: which Edge stream the point came from
   virtual?: boolean;
   sourceTime?: string | null;
   reason?: string | null;
@@ -413,6 +414,7 @@ export function normalizeSeries(sr: HistorianSeriesResult, color: string, fallba
         max: p.max ?? null,
         count: p.count,
         kind: String(p.record_kind || ''),
+        streamKind: p.stream_kind ?? null,
         virtual: !!p.virtual,
         sourceTime: p.source_time || null,
         reason: p.reason_code || null,

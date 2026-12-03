@@ -1498,19 +1498,32 @@ class TDengineHistoryRepository:
                     continue
                 seen_subtables.add(sub)
                 fq = quote_fq_table(db, sub)
-                sql = (
-                    f"SELECT `ts`, `event_key`, `val`, `source_time`, `raw_quality`, `stream_kind` "
-                    f"FROM {fq} "
-                    f"WHERE `origin_epoch` >= {max(1, int(active_epoch))} "
-                    f"AND `ts` >= {start_us} AND `ts` < {end_us} "
-                    f"ORDER BY `ts` ASC, `event_key` ASC LIMIT {limit_plus}"
-                )
+                # quality_reason / is_null are optional on purpose (EDGE-024): a replica stable created
+                # before this protocol version is still readable and simply lacks the two columns.
                 try:
-                    raw_rows = await self._client.query_rows(sql)
+                    raw_rows = await self._client.query_rows(
+                        f"SELECT `ts`, `event_key`, `val`, `source_time`, `raw_quality`, `quality_reason`, "
+                        f"`is_null`, `stream_kind` "
+                        f"FROM {fq} "
+                        f"WHERE `origin_epoch` >= {max(1, int(active_epoch))} "
+                        f"AND `ts` >= {start_us} AND `ts` < {end_us} "
+                        f"ORDER BY `ts` ASC, `event_key` ASC LIMIT {limit_plus}"
+                    )
                 except TDEngineError as exc:
-                    if _is_missing_td_object(exc):
-                        continue
-                    raise
+                    if not _is_missing_td_object(exc):
+                        raise
+                    try:
+                        raw_rows = await self._client.query_rows(
+                            f"SELECT `ts`, `event_key`, `val`, `source_time`, `raw_quality`, `stream_kind` "
+                            f"FROM {fq} "
+                            f"WHERE `origin_epoch` >= {max(1, int(active_epoch))} "
+                            f"AND `ts` >= {start_us} AND `ts` < {end_us} "
+                            f"ORDER BY `ts` ASC, `event_key` ASC LIMIT {limit_plus}"
+                        )
+                    except TDEngineError as inner:
+                        if _is_missing_td_object(inner):
+                            continue
+                        raise
                 for r in raw_rows:
                     et = _utc(r.get("ts"))
                     if et is None:
@@ -1522,6 +1535,8 @@ class TDengineHistoryRepository:
                             "source_time": _utc(r.get("source_time")),
                             "value": val,
                             "source_quality": str(r.get("raw_quality") or "UNKNOWN").upper(),
+                            "quality_reason": r.get("quality_reason"),
+                            "is_null": r.get("is_null"),
                             "stream_kind": str(r.get("stream_kind") or skind),
                             "event_key": str(r.get("event_key") or ""),
                         }

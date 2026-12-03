@@ -183,6 +183,9 @@ async def test_r21_single_leader_lock_and_entrypoint_config() -> None:
     ep_text = (repo_root / "infrastructure/docker/entrypoint.sh").read_text(encoding="utf-8")
     assert "FACTORIX_RUN_BACKGROUND_WORKERS=true" in ep_text
     assert "FACTORIX_RUN_BACKGROUND_WORKERS=false" in ep_text
+    # EDGE-025: embedded PostgreSQL must keep full durability; the tuner rewrites any legacy line instead.
+    assert "synchronous_commit = off" not in ep_text
+    assert "synchronous_commit = on" in ep_text
 
 
 @pytest.mark.asyncio

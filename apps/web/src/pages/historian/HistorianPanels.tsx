@@ -29,6 +29,8 @@ export const RECORD_KIND_TEXT: Record<string, string> = {
   AGGREGATE: 'Bucket (average)',
   MODEL_SAMPLE: 'Model sample',
   RECONSTRUCTED: 'Reconstructed',
+  REPLICATED_OPERATIONAL: 'Replicated live',
+  REPLICATED_RECORDED: 'Replicated recorded',
 };
 
 function qualityBadge(q: string) {

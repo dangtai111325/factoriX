@@ -291,3 +291,80 @@ $env:PYTHONPATH=""   # CI condition
 python -m pytest apps/center/tests/unit/replication/test_edge_review_regressions.py `
                  apps/center/tests/integration/test_edge_review_integration.py -q
 ```
+
+---
+
+## 7. Second remediation pass: `EDGE-024` – `EDGE-031`
+
+The review in `C:\Users\Ave-T14-001\Downloads\review-edge.md` (sections 4–5) raised eight findings on
+top of the 23 already closed above. All eight were reproduced against the code and fixed on `edge`;
+the live appliance was rebuilt and migrated afterwards.
+
+### 7.1 What changed
+
+| ID | Fix |
+|---|---|
+| EDGE-024 | Recorded backfill replays the stored contract: physical `event_key` (no `rec:` hash), `data_epoch`, `quality`/`quality_reason`, `is_null`, `source_timestamp`/`publish_timestamp`. Every scanned row is emitted (no NULL filter) and pagination uses the composite cursor `(ts, event_key)` with `ts > last OR (ts = last AND event_key > last_ek)`. `replica_history_records` and the `rep_*` stables gained `quality_reason` and `is_null` (migration `0023`). |
+| EDGE-025 | The embedded-PostgreSQL tuner no longer writes `synchronous_commit = off`; it rewrites any existing line to `on` and appends it when absent. Derived-state transactions keep their own `SET LOCAL` scope. |
+| EDGE-026 | `StorageRevisionService.resolve_bindings` resolves a signal in `signal_definitions` first, then in `replica_signals` (tenant-scoped) and refuses an archived/inaccessible replica with `REPLICA_SIGNAL_UNAVAILABLE`; the binding records `source_origin = REPLICA` and keeps the mapped Center id. `load_models` unions `replica_models.fields_json` (no fabricated spec). A replicated model snapshot is recorded through `storage_model_recorder` only while the Edge link is `ONLINE`. |
+| EDGE-027 | `replica_latest` updates compare the full `(epoch, event_time, sequence)` tuple parsed from the stored `ordering_key`, so a later sequence wins when timestamps tie. |
+| EDGE-028 | `query_replica_history(..., mode=...)` filters recorded vs live streams; every point carries `stream_kind` and `record_kind` (`REPLICATED_RECORDED` / `REPLICATED_OPERATIONAL`), plus `quality_reason`/`is_null`. Historian passes the selected mode and the UI labels both replica kinds. |
+| EDGE-029 | Connection create/pause/resume/update/archive, Data Model create/patch/state/archive, signal bulk create/properties/action (including tombstones) and dashboard archive/unarchive/permanent delete now emit a catalog delta in the mutation transaction. |
+| EDGE-030 | Migration `0024` adds `replica_catalog_revision` (per-tenant counter), renumbers the journal contiguously and enforces `UNIQUE (tenant_id, revision)`. `record_catalog_change` allocates via `INSERT … ON CONFLICT DO UPDATE … RETURNING`; the snapshot reports `catalog_revision = 0` for an empty journal; the sender pushes only the contiguous prefix and advances `last_pushed_catalog_rev` only after a successful send; `emit_catalog_change_safely` logs the swallowed exception instead of hiding it. |
+| EDGE-031 | `backup_appliance.ps1` dumps PostgreSQL in both deployment modes (external container, or embedded via `su postgres` + `/usr/lib/postgresql/17/bin/pg_dump`), copies a transaction-consistent `spool.sqlite` (SQLite online backup), copies `/data/tls` (or `MISSING.txt`), and keeps the SHA-256 manifest and retention. The restore runbook covers TLS fingerprint pinning and spool backlog checks. |
+
+### 7.2 Per-finding verification
+
+| ID | Failure mode exercised | Test | Verdict |
+|---|---|---|---|
+| EDGE-024 | Backfill preserves identity/quality/NULL/epoch and pages tied timestamps | Unit `test_recorded_backfill_keeps_identity_quality_and_pages_tied_timestamps`; Int `test_real_pg_td_recorded_metadata_and_stream_kind_r24_r28` | PASS |
+| EDGE-025 | Entrypoint never disables durability | Unit `test_r21_single_leader_lock_and_entrypoint_config` (asserts `synchronous_commit = on`, no `= off`) | PASS |
+| EDGE-026 | Replica signal/model binding resolves without fake ids; archived replica refused | Int `test_real_pg_replica_signal_and_model_binding_resolver_r26` | PASS |
+| EDGE-027 | Same epoch/timestamp resolves by sequence | Int `test_real_pg_replica_latest_uses_sequence_tie_breaker_r27` | PASS |
+| EDGE-028 | Recorded vs live stream labelling end to end | Int `test_real_pg_td_recorded_metadata_and_stream_kind_r24_r28` | PASS |
+| EDGE-029 | Catalog deltas for connection, signal bulk, model, dashboard | Int `test_real_pg_connection_create_pause_archive_catalog_emitters_r29`, `test_real_pg_signal_bulk_and_model_catalog_emitters_r29`; Unit `test_publish_archive_delete_emit_catalog_changes` | PASS |
+| EDGE-030 | Concurrent revisions are unique/contiguous; empty journal is revision 0; holes hold the prefix | Int `test_real_pg_catalog_revision_allocator_serialises_writers_r30`, `test_real_pg_catalog_revision_zero_and_contiguous_prefix_r30` | PASS |
+| EDGE-031 | Backup contains the spool payload and the TLS identity, and dumps PostgreSQL in both modes | Script reviewed; read-only probes on the live appliance (see §7.4) | PASS (script); a full backup+restore rehearsal remains a separate operational exercise |
+
+### 7.3 Suites run on the final code
+
+| Scope | Command | Result |
+|---|---|---|
+| Center unit + contracts, acquisition unit, safety, simulators | `pytest apps/center/tests/unit apps/center/tests/contracts apps/acquisition/tests/unit tests/safety tests/simulators -q` | **1609 passed in 100.75 s** |
+| Edge review integration (real PostgreSQL 17 + TDengine 3.4 + RabbitMQ) | `pytest apps/center/tests/integration/test_edge_review_integration.py -q` | **34 passed in 629.78 s** |
+| Web type check | `npm run check` in `apps/web` | `tsc --noEmit`, exit 0 |
+
+New tests added in this pass:
+
+- `apps/center/tests/unit/replication/test_backfill_recorded_fidelity.py::test_recorded_backfill_keeps_identity_quality_and_pages_tied_timestamps`
+- `apps/center/tests/unit/test_dashboard_service.py::test_publish_archive_delete_emit_catalog_changes`
+- `apps/center/tests/integration/test_edge_review_integration.py::test_real_pg_replica_latest_uses_sequence_tie_breaker_r27`
+- `...::test_real_pg_td_recorded_metadata_and_stream_kind_r24_r28`
+- `...::test_real_pg_catalog_revision_allocator_serialises_writers_r30`
+- `...::test_real_pg_catalog_revision_zero_and_contiguous_prefix_r30`
+- `...::test_real_pg_signal_bulk_and_model_catalog_emitters_r29`
+- `...::test_real_pg_connection_create_pause_archive_catalog_emitters_r29`
+- `...::test_real_pg_replica_signal_and_model_binding_resolver_r26`
+
+`apps/center/tests/unit/test_pg_explorer_role.py::test_migration_0015_is_the_single_head_with_short_revision_ids`
+now expects the single head `0024_catalog_revision_allocator`.
+
+### 7.4 Live appliance deployment
+
+- `docker compose build factorix` and `docker compose up -d --no-deps factorix` only; the PostgreSQL, RabbitMQ and TDengine containers and their volumes were not touched.
+- Alembic moves from `0022_epoch_applied_coverage (head)` to `0024_catalog_revision_allocator (head)`; health/readiness and the PC03 connection/signal counts are re-checked afterwards.
+- Replica stables gain `quality_reason` and `is_null` through the idempotent `ALTER STABLE … ADD COLUMN` that runs when a write reports a missing column (the failed batch is retried); reads fall back to the old column set until then.
+- Backup targets were exercised read-only on the live appliance: the SQLite online backup of `/data/acquisition/spool.sqlite` returned `PRAGMA integrity_check = ok` with the `spool` table present, and `/data/tls` copied out with `fingerprint.sha256`, `server.crt`, `server.key`.
+
+Outcome of the live run (2026-12-03 09:06Z):
+
+| Check | Result |
+|---|---|
+| `docker compose up -d --no-deps factorix` | only the appliance container was recreated; PostgreSQL, RabbitMQ and TDengine kept `RestartCount = 0` |
+| Alembic | `0022_epoch_applied_coverage (head)` -> `0024_catalog_revision_allocator (head)` |
+| `GET /health/live`, `GET /health/ready?verbose=1` | `{"status":"live"}`; `{"status":"ready","role":"EDGE","initialized":true}` with ingestion and acquisition `HEALTHY`, `broker_ok = true`, `notify_bridge.connected = true` |
+| Connections / signals | 5 `ACTIVE` connections, 336 signal definitions |
+| `SHOW synchronous_commit` | `on` |
+| Live data continuity | `st_machine_condition_value` holds 13,259,200 rows (2026-11-18 -> 2026-12-03 09:09:23Z) and `st_machine_state_change` wrote at 09:09:40Z, seconds after the restart |
+| Replica stables | this appliance is an Edge with `replica_signals = 0`, so no `rep_*` stable exists here; the added-column path is covered by `test_real_pg_td_recorded_metadata_and_stream_kind_r24_r28` against a real TDengine instead of a live `ALTER` |
+| Logs | no `Traceback`, `ERROR` or `CRITICAL` line since the restart |

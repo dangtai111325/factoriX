@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -1616,3 +1617,282 @@ async def test_real_pg_dispatcher_capture_failure_keeps_claim_and_replays_origin
         assert [(r["event_key"], r["val"]) for r in rows] == [("capture-retry", 17.25)]
         assert await dispatcher.run_once() == 0  # nothing left to replay
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_pg_replica_latest_uses_sequence_tie_breaker_r27() -> None:
+    """EDGE-027: two live events sharing epoch and timestamp must resolve by stream sequence."""
+    tid, origin, edge_tid, signal, mapped, generation = (uuid4() for _ in range(6))
+    ts = (datetime.now(timezone.utc) - timedelta(minutes=1)).replace(microsecond=0)
+    peer = dict(tenant_id=tid, origin_installation_id=origin, origin_tenant_id=edge_tid)
+
+    def event(seq: int, key: str, value: float) -> dict:
+        payload = dict(protocol_version=1, event_time=ts.isoformat(), quality="GOOD", value=value, data_type="float64")
+        return dict(stream_kind="signal_operational", stream_generation=str(generation), seq=seq,
+                    source_kind="signal", origin_source_id=str(signal), event_key=key, payload=payload,
+                    content_hash=canonical_hash(payload))
+
+    async with _pg() as center, _td(tid) as td:
+        await _seed_tenant(center, tid, materializer=True)
+        await _map_signal(center, tid, origin, edge_tid, signal, mapped)
+        reply = await ingest_replication_batch(center, peer=peer, body={"events": [event(1, "tie-1", 1.0), event(2, "tie-2", 2.0)]})
+        assert [row["status"] for row in reply["results"]] == ["RECEIVED", "RECEIVED"]
+        assert (await run_center_materializer_cycle(center, td_client=td))["applied"] == 2
+        row = (await _sql(center, """SELECT value_json, ordering_key FROM replica_latest
+            WHERE tenant_id = :tid AND mapped_source_id = :msid AND representation = 'signal'""",
+            tid=tid, msid=mapped)).one()
+        assert row.value_json == {"v": 2.0}
+        assert row.ordering_key.endswith(":0000000000000002")
+
+
+@pytest.mark.asyncio
+async def test_real_pg_td_recorded_metadata_and_stream_kind_r24_r28(monkeypatch) -> None:
+    """EDGE-024/028: quality reason, explicit null and the stream kind survive replication and labelling."""
+    from types import SimpleNamespace
+
+    from factorix.application.replication import adapters
+    from factorix.modules import history_repository
+
+    tid, origin, edge_tid, signal, mapped, generation = (uuid4() for _ in range(6))
+    ts = (datetime.now(timezone.utc) - timedelta(minutes=1)).replace(microsecond=0)
+    peer = dict(tenant_id=tid, origin_installation_id=origin, origin_tenant_id=edge_tid)
+    payload = dict(
+        protocol_version=1, event_time=ts.isoformat(), source_time=(ts - timedelta(seconds=5)).isoformat(),
+        quality="BAD", quality_reason="sensor fault", is_null=True, value=None, data_type="float64",
+    )
+    event = dict(stream_kind="signal_recorded", stream_generation=str(generation), seq=1,
+                 source_kind="signal", origin_source_id=str(signal), event_key="recorded-1", payload=payload,
+                 content_hash=canonical_hash(payload))
+    async with _pg() as center, _td(tid) as td:
+        await _seed_tenant(center, tid, materializer=True)
+        await _map_signal(center, tid, origin, edge_tid, signal, mapped)
+        assert (await ingest_replication_batch(center, peer=peer, body={"events": [event]}))["results"][0]["status"] == "RECEIVED"
+        assert (await run_center_materializer_cycle(center, td_client=td))["applied"] == 1
+        stored = (await _sql(center, """SELECT source_quality, quality_reason, is_null, stream_kind
+            FROM replica_history_records WHERE tenant_id = :tid AND event_key = 'recorded-1'""", tid=tid)).one()
+        assert tuple(stored) == ("BAD", "sensor fault", True, "signal_recorded")
+        rows, _ = await TDengineHistoryRepository(td).query_replica_history(
+            tid, mapped_source_id=mapped, stream_kinds=("signal_recorded",), value_type="float64",
+            active_epoch=1, start_dt=ts - timedelta(minutes=1), end_dt=ts + timedelta(minutes=1), max_points=10,
+        )
+        assert len(rows) == 1
+        assert rows[0]["quality_reason"] == "sensor fault" and rows[0]["is_null"] is True
+        assert rows[0]["stream_kind"] == "signal_recorded"
+
+        monkeypatch.setattr(history_repository, "get_history_provider", lambda: TDengineHistoryRepository(td))
+        meta = dict(mapped_source_id=mapped, origin_installation_id=origin, kind="signal",
+                    provenance={"effective_mode": "FULL_HISTORY"})
+        recorded = await adapters.query_replica_history(
+            center, tid, SimpleNamespace(value_type="float64"), meta,
+            ts - timedelta(minutes=1), ts + timedelta(minutes=1), 50, mode="recorded",
+        )
+        assert recorded["total"] == 1
+        point = recorded["points"][0]
+        assert point["record_kind"] == "REPLICATED_RECORDED" and point["stream_kind"] == "signal_recorded"
+        assert point["quality"] == "BAD" and point["is_null"] is True and point["quality_reason"] == "sensor fault"
+        live = await adapters.query_replica_history(
+            center, tid, SimpleNamespace(value_type="float64"), meta,
+            ts - timedelta(minutes=1), ts + timedelta(minutes=1), 50, mode="operational",
+        )
+        assert live["total"] == 0 and live["points"] == []
+
+
+@pytest.mark.asyncio
+async def test_real_pg_catalog_revision_allocator_serialises_writers_r30() -> None:
+    """EDGE-030: concurrent writers take revisions from one locked counter, never duplicating a revision."""
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from factorix.application.replication import catalog_export
+
+    url = os.environ.get("FACTORIX_DATABASE_URL")
+    if not url:
+        pytest.skip("FACTORIX_DATABASE_URL not set")
+    tid = uuid4()
+    engine = create_async_engine(url)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with factory() as setup:
+            await _seed_tenant(setup, tid)
+            await setup.commit()
+
+        async def allocate(n: int) -> int:
+            async with factory() as session:
+                rev = await catalog_export.record_catalog_change(
+                    session, tenant_id=tid, entity_kind="signal", entity_id=uuid4(),
+                    operation="UPSERT", payload={"n": n},
+                )
+                await session.commit()
+                return rev
+
+        revisions = await asyncio.gather(*(allocate(n) for n in range(6)))
+        assert sorted(revisions) == [1, 2, 3, 4, 5, 6]
+        async with factory() as check:
+            rows = (await _sql(check, """SELECT revision FROM replica_catalog_changes
+                WHERE tenant_id = :tid ORDER BY revision""", tid=tid)).scalars().all()
+            counter = (await _sql(check, """SELECT current_revision FROM replica_catalog_revision
+                WHERE tenant_id = :tid""", tid=tid)).scalar_one()
+        assert rows == [1, 2, 3, 4, 5, 6] and counter == 6
+    finally:
+        async with factory() as cleanup:
+            await _sql(cleanup, "DELETE FROM replica_catalog_changes WHERE tenant_id = :tid", tid=tid)
+            await _sql(cleanup, "DELETE FROM replica_catalog_revision WHERE tenant_id = :tid", tid=tid)
+            await _sql(cleanup, "DELETE FROM tenants WHERE id = :tid", tid=tid)
+            await cleanup.commit()
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_pg_catalog_revision_zero_and_contiguous_prefix_r30(monkeypatch) -> None:
+    """EDGE-030: an empty journal reports revision 0, and a hole holds back the deltas behind it."""
+    from factorix.application.replication import catalog_export
+
+    async with _pg_pair() as (edge, center):
+        pair = await _seed_edge_center_pair(edge, center)
+        tid = pair["edge_tid"]
+        empty = await catalog_export.build_catalog_snapshot(
+            edge, tenant_id=tid, origin_installation_id=pair["edge_inst_id"])
+        assert empty["manifest"]["catalog_revision"] == 0
+        entities = [uuid4() for _ in range(3)]
+        for index, entity in enumerate(entities, start=1):
+            assert await catalog_export.record_catalog_change(
+                edge, tenant_id=tid, entity_kind="dashboard", entity_id=entity,
+                operation="UPSERT", payload={"n": index}) == index
+        await _sql(edge, "DELETE FROM replica_catalog_changes WHERE tenant_id = :tid AND revision = 2", tid=tid)
+        sent: list[dict] = []
+
+        async def accept(base, path, *, method, json_body, **_kwargs):
+            sent.append(json_body)
+            return 200, {"status": "APPLIED"}, None
+
+        monkeypatch.setattr(catalog_export, "fetch_peer_json", accept)
+        assert await catalog_export.run_edge_catalog_sync_cycle(edge) == 1
+        assert (sent[-1]["from_revision"], sent[-1]["to_revision"]) == (1, 1)
+        assert await catalog_export.run_edge_catalog_sync_cycle(edge) == 0  # revision 2 is still a hole
+        assert len(sent) == 1
+        await _sql(edge, """INSERT INTO replica_catalog_changes
+            (tenant_id, revision, entity_kind, entity_id, operation, payload_json, payload_hash, created_at)
+            VALUES (:tid, 2, 'dashboard', :eid, 'UPSERT', CAST(:payload AS jsonb), :hash, now())""",
+            tid=tid, eid=entities[1], payload='{"n": 2}', hash=catalog_export.canonical_hash({"n": 2}))
+        assert await catalog_export.run_edge_catalog_sync_cycle(edge) == 2
+        assert (sent[-1]["from_revision"], sent[-1]["to_revision"]) == (2, 3)
+        last = await _sql(edge, "SELECT last_pushed_catalog_rev FROM peer_trust WHERE tenant_id = :tid", tid=tid)
+        assert last.scalar_one() == 3
+
+
+@pytest.mark.asyncio
+async def test_real_pg_signal_bulk_and_model_catalog_emitters_r29() -> None:
+    """EDGE-029: signal bulk actions and Data Model state/delete reach the replica catalog journal."""
+    from factorix.application.collector import signal_bulk
+    from factorix.application.collector.schemas import SignalBulkActionIn
+    from factorix.modules import data_models
+
+    async with _pg() as center:
+        tid = uuid4()
+        await _seed_tenant(center, tid)
+        type_id, resource, signal = uuid4(), uuid4(), uuid4()
+        await _sql(center, """INSERT INTO resource_types (id, tenant_id, key, name, category)
+            VALUES (:id, :tid, 'machine', 'Machine', 'ASSET')""", id=type_id, tid=tid)
+        await _sql(center, """INSERT INTO resources (id, tenant_id, type_id, code, name, created_at, updated_at)
+            VALUES (:id, :tid, :type, 'M1', 'Machine 1', now(), now())""", id=resource, tid=tid, type=type_id)
+        await _sql(center, """INSERT INTO signal_definitions
+            (id, tenant_id, resource_id, key, display_name, data_type, category, status, version, created_at, updated_at)
+            VALUES (:id, :tid, :rid, 'speed', 'Speed', 'float64', 'COLLECTED', 'ACTIVE', 1, now(), now())""",
+            id=signal, tid=tid, rid=resource)
+        actor = uuid4()
+        disabled = await signal_bulk.bulk_action_signals(
+            center, tid, actor, SignalBulkActionIn(action="disable", signal_ids=[str(signal)]), "cid")
+        assert disabled["affected"] == 1
+        deleted = await signal_bulk.bulk_action_signals(
+            center, tid, actor, SignalBulkActionIn(action="delete", signal_ids=[str(signal)]), "cid")
+        assert deleted["affected"] == 1
+        rows = await _sql(center, """SELECT operation, payload_json->>'status' FROM replica_catalog_changes
+            WHERE tenant_id = :tid AND entity_kind = 'signal' ORDER BY revision""", tid=tid)
+        assert [tuple(row) for row in rows] == [("UPSERT", "ACTIVE"), ("TOMBSTONE", "ARCHIVED")]
+
+        model = uuid4()
+        await _sql(center, """INSERT INTO output_groups (id, tenant_id, key, display_name, status, spec_json, version)
+            VALUES (:id, :tid, 'spindle', 'Spindle', 'ACTIVE', CAST(:spec AS jsonb), 1)""",
+            id=model, tid=tid, spec='{"version": 2, "root": {"type": "object", "children": []}}')
+        await data_models.set_state(center, tid, actor, model, "PAUSED", None, "cid")
+        await data_models.delete_model(center, tid, actor, model, "cid")
+        rows = await _sql(center, """SELECT operation, payload_json->>'status' FROM replica_catalog_changes
+            WHERE tenant_id = :tid AND entity_kind = 'model' ORDER BY revision""", tid=tid)
+        assert [tuple(row) for row in rows] == [("UPSERT", "PAUSED"), ("TOMBSTONE", "ARCHIVED")]
+
+
+@pytest.mark.asyncio
+async def test_real_pg_connection_create_pause_archive_catalog_emitters_r29() -> None:
+    """EDGE-029: connection create, pause and archive each append one catalog delta."""
+    from factorix.application.collector import connections
+    from factorix.application.collector.schemas import ConnectionIn
+    from factorix.platform.settings import get_settings
+
+    async with _pg() as center:
+        tid = uuid4()
+        await _seed_tenant(center, tid)
+        site, actor = uuid4(), uuid4()
+        await _sql(center, """INSERT INTO sites (id, tenant_id, code, name, created_at)
+            VALUES (:id, :tid, 'S1', 'Site 1', now())""", id=site, tid=tid)
+        created = await connections.create_connection(
+            center, tid, actor,
+            ConnectionIn(name="Line PLC", site_id=str(site), protocol="http",
+                         config={"base_url": "http://127.0.0.1:9", "path": "/", "auth": "none"}),
+            data_key=get_settings().data_key, correlation_id="cid")
+        connection_id = created["id"]
+        await connections.pause_connection(center, tid, actor, connection_id, "cid")
+        await connections.archive_connection(center, tid, actor, connection_id, "cid")
+        rows = await _sql(center, """SELECT operation, payload_json->>'name', payload_json->>'status'
+            FROM replica_catalog_changes WHERE tenant_id = :tid AND entity_kind = 'connection'
+            ORDER BY revision""", tid=tid)
+        assert [tuple(row) for row in rows] == [
+            ("UPSERT", "Line PLC", "ACTIVE"),
+            ("UPSERT", "Line PLC", "PAUSED"),
+            ("TOMBSTONE", None, "ARCHIVED"),
+        ]
+
+@pytest.mark.asyncio
+async def test_real_pg_replica_signal_and_model_binding_resolver_r26() -> None:
+    """EDGE-026: the binding resolver accepts replicated Edge sources and refuses an unavailable one."""
+    from factorix.modules import storage_revisions as SR
+    from factorix.modules.storage_objects import ColumnSpec, SubtableSpec
+
+    async with _pg() as center:
+        tid, origin = uuid4(), uuid4()
+        await _seed_tenant(center, tid)
+        signal, model = uuid4(), uuid4()
+        await _sql(center, """INSERT INTO replica_signals
+            (center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id, key, display_name, data_type)
+            VALUES (:id, :tid, :origin, :oid, :rid, 'speed', 'Speed', 'float64')""",
+            id=signal, tid=tid, origin=origin, oid=uuid4(), rid=uuid4())
+        await _sql(center, """INSERT INTO replica_models
+            (center_id, tenant_id, origin_installation_id, origin_id, name, fields_json)
+            VALUES (:id, :tid, :origin, :oid, 'Spindle', CAST(:fields AS jsonb))""",
+            id=model, tid=tid, origin=origin, oid=uuid4(),
+            fields='[{"path": "spindle/speed", "data_type": "float64", "unit": "rpm"}]')
+        sub = SubtableSpec(database="db1", stable="st1", name="sub1")
+        columns = [
+            ColumnSpec(name="ts", td_type="TIMESTAMP", role="time_key"),
+            ColumnSpec(name="event_key", td_type="NCHAR", length=64, primary_key=True),
+            ColumnSpec(name="value_f64", td_type="DOUBLE"),
+        ]
+        service = SR.StorageRevisionService()
+        accepted = await service.resolve_bindings(
+            center, tid, sub, columns,
+            {"bindings": [{"target_column": "value_f64", "source_kind": "signal", "signal_id": str(signal)}]},
+            owners={})
+        assert accepted[0]["source_origin"] == "REPLICA" and accepted[0]["signal_id"] == str(signal)
+        field = await service.resolve_bindings(
+            center, tid, sub, columns,
+            {"bindings": [{"target_column": "value_f64", "source_kind": "model_field",
+                           "model_id": str(model), "field_path": "spindle/speed"}]},
+            owners={})
+        assert field[0]["model_id"] == str(model) and field[0]["source_data_type"] == "float"
+
+        await _sql(center, """UPDATE replica_signals SET accessible = FALSE
+            WHERE tenant_id = :tid AND center_id = :id""", tid=tid, id=signal)
+        with pytest.raises(SR.StorageObjectError) as raised:
+            await service.resolve_bindings(
+                center, tid, sub, columns,
+                {"bindings": [{"target_column": "value_f64", "source_kind": "signal", "signal_id": str(signal)}]},
+                owners={})
+        assert raised.value.field_errors[0]["code"] == "REPLICA_SIGNAL_UNAVAILABLE"

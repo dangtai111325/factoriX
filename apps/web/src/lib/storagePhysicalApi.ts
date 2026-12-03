@@ -994,6 +994,7 @@ export interface HistorianSeriesPoint {
   value: unknown;
   quality: string | null;
   record_kind: string;
+  stream_kind?: string | null;
   min?: number | null;
   max?: number | null;
   count?: number;

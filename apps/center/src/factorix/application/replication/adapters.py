@@ -688,8 +688,13 @@ async def query_replica_history(
     start_dt: datetime,
     end_dt: datetime,
     max_points: int,
+    mode: str | None = None,
 ) -> dict[str, Any]:
-    """Query Central TDengine replicated history (EDGE-004) with accurate coverage semantics (EDGE-010)."""
+    """Query Central TDengine replicated history (EDGE-004) with accurate coverage semantics (EDGE-010).
+
+    ``mode`` keeps the Historian contract (EDGE-028): an operational query reads only live streams,
+    a recorded query reads only recorded streams, so a point is never mislabelled by omission.
+    """
     from factorix.modules.history_repository import get_history_provider
 
     mapped_id: UUID = meta["mapped_source_id"]
@@ -720,12 +725,19 @@ async def query_replica_history(
         {"tid": tenant_id, "msid": mapped_id},
     )
 
+    requested = str(mode or "").lower()
+    recorded_only = requested in {"recorded", "reconstructed"}
     if src_kind == "model_field":
-        stream_kinds = ("model_snapshot", "model_recorded")
+        stream_kinds = ("model_recorded",) if recorded_only else ("model_snapshot",)
         td_value_type = "json"
     else:
-        stream_kinds = ("signal_operational", "signal_recorded")
+        stream_kinds = ("signal_recorded",) if recorded_only else ("signal_operational",)
         td_value_type = str(value_type).lower() if value_type else None
+    if mode is None:  # callers that do not state a mode keep the previous (both-stream) behaviour
+        if src_kind == "model_field":
+            stream_kinds = ("model_snapshot", "model_recorded")
+        else:
+            stream_kinds = ("signal_operational", "signal_recorded")
 
     truncated = False
     rows: list[dict[str, Any]] = []
@@ -745,7 +757,7 @@ async def query_replica_history(
         raw_pg = await _safe_all(
             session,
             """
-            SELECT event_time, source_time, value_json, source_quality, stream_kind
+            SELECT event_time, source_time, value_json, source_quality, quality_reason, is_null, stream_kind
             FROM replica_history_records
             WHERE tenant_id = :tid
               AND mapped_source_id = :msid
@@ -772,6 +784,8 @@ async def query_replica_history(
                     "source_time": r.get("source_time"),
                     "value": _unwrap_v(r.get("value_json")),
                     "source_quality": r.get("source_quality"),
+                    "quality_reason": r.get("quality_reason"),
+                    "is_null": r.get("is_null"),
                     "stream_kind": r.get("stream_kind"),
                 }
             )
@@ -827,14 +841,20 @@ async def query_replica_history(
             val = extracted if found else None
         else:
             val = raw_val
+        skind = str(r.get("stream_kind") or "signal_operational")
         pt: dict[str, Any] = {
             "ts": iso_ms(et),
             "value": val,
             "quality": str(r.get("source_quality") or "UNKNOWN").upper(),
-            "record_kind": "REPLICATED_OPERATIONAL",
+            "record_kind": "REPLICATED_RECORDED" if skind.endswith("_recorded") else "REPLICATED_OPERATIONAL",
+            "stream_kind": skind,
         }
         if r.get("source_time") is not None:
             pt["source_time"] = iso_ms(r["source_time"])
+        if r.get("quality_reason"):
+            pt["quality_reason"] = str(r["quality_reason"])
+        if r.get("is_null") is not None:
+            pt["is_null"] = bool(r["is_null"])
         points.append(pt)
         times.append(et)
 

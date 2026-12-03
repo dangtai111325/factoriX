@@ -407,6 +407,30 @@ async def set_archived(session: AsyncSession, tenant_id: UUID, actor: UUID, dash
         raise _conflict(current)
     await _audit(session, tenant_id, actor, "DASHBOARD_ARCHIVE" if archived else "DASHBOARD_UNARCHIVE", dashboard_id, correlation_id,
                  before={"archived": not archived}, after={"archived": archived})
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    if archived:
+        await emit_catalog_change_safely(
+            session, tenant_id=tenant_id, entity_kind="dashboard", entity_id=dashboard_id,
+            operation="TOMBSTONE", payload={"status": "ARCHIVED"},
+        )
+    else:
+        published_revision = current.get("published_revision")
+        rev = await store.get_revision(session, dashboard_id, int(published_revision)) if published_revision else None
+        if rev is not None:
+            # Only published dashboards are mirrored; an unarchived draft has nothing to send yet.
+            await emit_catalog_change_safely(
+                session,
+                tenant_id=tenant_id,
+                entity_kind="dashboard",
+                entity_id=dashboard_id,
+                payload={
+                    "name": current.get("name"),
+                    "description": current.get("description") or "",
+                    "published_revision": int(published_revision),
+                    "document": revision_document(rev),
+                },
+            )
     return await _detail(session, tenant_id, dashboard_id)
 
 
@@ -419,6 +443,12 @@ async def delete_dashboard(session: AsyncSession, tenant_id: UUID, actor: UUID, 
     if revisions is None:  # unarchived (or deleted) concurrently
         raise AppError(409, "NOT_ARCHIVED", "Only an archived dashboard can be deleted permanently. Archive it first.")
     document, _notes = draft_document(current)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session, tenant_id=tenant_id, entity_kind="dashboard", entity_id=dashboard_id,
+        operation="TOMBSTONE", payload={"status": "DELETED"},
+    )
     await _audit(session, tenant_id, actor, "DASHBOARD_DELETE", dashboard_id, correlation_id,
                  before={"name": current["name"], "version": int(current["version"]),
                          "published_revision": current.get("published_revision"), "widget_count": len(document["widgets"]),

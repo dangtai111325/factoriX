@@ -693,7 +693,7 @@ async def query_historian(
             if src.key in replica_meta:
                 key = f"{src.key}|{window[0].isoformat()}"
                 session_bound[key] = await query_replica_history(
-                    session, tenant_id, src, replica_meta[src.key], window[0], window[1], max_points
+                    session, tenant_id, src, replica_meta[src.key], window[0], window[1], max_points, mode=mode
                 )
             elif src.kind == "signal" and src.value_type and (provider is None or mode in ("recorded", "reconstructed")):
                 key = f"{src.key}|{window[0].isoformat()}"
