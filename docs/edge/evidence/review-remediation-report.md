@@ -243,5 +243,5 @@ integration `conftest.py` inserts the source roots into `sys.path`.
   location and passes them to the child, so the test no longer depends on an ambient `PYTHONPATH`.
 - **Fix in the workflow:** the three `PYTHONPATH` values now use `${{ github.workspace }}`.
 - **Evidence:** with `PYTHONPATH` emptied (the CI condition), `pytest ...::test_real_subprocess_abrupt_exit_recovery_r01 -q` → **2 passed in 27.67 s**; the full local scope
-  (`apps/center/tests/integration apps/acquisition/tests/integration`) → **62 passed in 562.98 s**.
+  (`apps/center/tests/integration apps/acquisition/tests/integration`) → **62 passed** twice: 562.98 s with the repo `PYTHONPATH`, and 586.11 s with `PYTHONPATH` cleared.
 - **Result:** CI run [47042274310](https://github.com/dangtai111325/factoriX/actions/runs/47042274310) on `d4de80b` is **green on all three jobs** (`storage-integration` 05:24:51Z→05:30:08Z).
