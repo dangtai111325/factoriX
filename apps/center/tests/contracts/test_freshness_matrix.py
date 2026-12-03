@@ -5,7 +5,7 @@ v6_contracts Q2: ``stale_after_ms = max(2 x interval, 12 s)`` with interval = si
 falling back to the job ``interval_ms``, and DELAYED when acquisition still reads the source.
 
 Every evaluator that disagrees with the reference today is an ``xfail(strict=True)`` cell whose reason names
-the discrepancy id (docs/architecture/contracts/README.md). Fixing an evaluator turns its cell XPASS ->
+the discrepancy id (docs/README.md Part III). Fixing an evaluator turns its cell XPASS ->
 FAIL: remove the entry from ``KNOWN_MISMATCHES`` in the same change and update the contract doc.
 
 R2-E C1 (ARCH-C): every evaluator now goes through ``application.live.freshness_service.FreshnessService``

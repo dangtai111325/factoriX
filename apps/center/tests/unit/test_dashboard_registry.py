@@ -1,4 +1,4 @@
-"""Widget registry vs. its own specs and vs. the contract table (``docs/architecture/contracts/dashboard.md`` §4)."""
+"""Widget registry vs. its own specs and vs. the contract table (``docs/README.md`` Part III §4)."""
 
 from __future__ import annotations
 
@@ -12,13 +12,17 @@ import pytest
 from factorix.application.dashboards import registry as R
 from factorix.application.dashboards.documents import validate_structure
 
-CONTRACT = Path(__file__).resolve().parents[4] / "docs" / "architecture" / "contracts" / "dashboard.md"
+DOC = Path(__file__).resolve().parents[4] / "docs" / "README.md"
+CONTRACT_HEADING = "### Contract: Dashboard Studio"
 COMMON_KEYS = {o.key for o in R.COMMON_OPTIONS}
 DATA_KEYS = {o.key for o in R.DATA_OPTIONS}
 
 
 def _contract() -> str:
-    return CONTRACT.read_text(encoding="utf-8")
+    """The Dashboard Studio contract section of the merged technical document."""
+    text = DOC.read_text(encoding="utf-8")
+    start = text.index(CONTRACT_HEADING)
+    return text[start:].split("\n### ", 1)[0]
 
 
 def _table_rows() -> dict[str, list[str]]:

@@ -24,9 +24,7 @@ tests/artifacts/
 .DS_Store
 Thumbs.db
 infrastructure/data/
-edge-data/
 /tls/
-apps/edge/data/
 apps/web/dist/
 *.tsbuildinfo
 .idea/

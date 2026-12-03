@@ -16,7 +16,7 @@ from factorix.modules import providers as P
 from factorix.modules.telemetry import latest_stream_payload
 from factorix.transport.app import app
 
-# Exact route table locked from S00 Golden API baseline capture (docs/testing/golden-contracts.md)
+# Exact route table locked from S00 Golden API baseline capture (docs/README.md Part VI)
 GOLDEN_ROUTE_METHODS: dict[str, set[str]] = {
     "/api/v1/auth/status": {"GET"},
     "/api/v1/auth/me": {"GET"},

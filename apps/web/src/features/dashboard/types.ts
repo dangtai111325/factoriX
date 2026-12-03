@@ -1,6 +1,6 @@
 /**
  * Dashboard Studio contract types (document schema v1, registry, runtime data).
- * Source of truth: docs/architecture/contracts/dashboard.md. Keys mirror the backend JSON (snake_case).
+ * Source of truth: the Dashboard Studio contract (docs/README.md, Part III). Keys mirror the backend JSON (snake_case).
  */
 
 // ---------------------------------------------------------------------------------------------

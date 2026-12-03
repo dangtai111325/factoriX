@@ -1,5 +1,5 @@
 /**
- * Dashboard Studio API layer: every endpoint of docs/architecture/contracts/dashboard.md §5, plus the two
+ * Dashboard Studio API layer: every endpoint of the Dashboard Studio contract (docs/README.md, Part III §5), plus the two
  * read endpoints the runtime uses (`GET /api/v1/data-models/{id}/latest`, `POST /api/v1/historian/query`)
  * and the latest-values fallback (`GET /api/v1/observations/latest`) used only while push is unavailable.
  *

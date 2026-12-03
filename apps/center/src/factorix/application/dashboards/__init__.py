@@ -1,4 +1,4 @@
-"""Dashboard Studio (read-side bounded context, ADR-019; contract ``docs/architecture/contracts/dashboard.md``).
+"""Dashboard Studio (read-side bounded context, ADR-019; contract ``docs/README.md`` Part III).
 
 Modules:
 

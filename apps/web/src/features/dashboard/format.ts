@@ -1,6 +1,6 @@
 /**
  * Pure presentation helpers shared by the runtime and every widget renderer.
- * No I/O, no React. Semantics follow docs/architecture/contracts/dashboard.md §4.
+ * No I/O, no React. Semantics follow the Dashboard Studio contract (docs/README.md, Part III §4).
  */
 import type { DataState, HistoryPoint, LatestValue, Mapping, Threshold } from './types';
 

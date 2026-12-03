@@ -1,4 +1,4 @@
-"""Characterization: AMQP telemetry wire format (contract docs/architecture/contracts/obs-batch.md).
+"""Characterization: AMQP telemetry wire format (contract docs/README.md Part III).
 
 Golden bytes live in ``golden/``. A diff here is a wire-format change: it needs a version decision
 (ADR-018) before the golden file is regenerated, because acquisition and ingestion of different builds

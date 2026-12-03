@@ -1,5 +1,5 @@
 /**
- * Widget renderer registry: one body renderer per registry type (docs/architecture/contracts/dashboard.md §4).
+ * Widget renderer registry: one body renderer per registry type (docs/README.md, Part III §4).
  * Renderers draw only the widget BODY inside `size.width × size.height`; the chrome (title, background,
  * border, padding, loading/unbound/error states) belongs to the runtime.
  *

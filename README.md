@@ -2,7 +2,7 @@
 
 FactoriX là nền tảng IIoT dạng **appliance tại nhà máy**: thu thập dữ liệu từ thiết bị OT (Modbus TCP, OPC UA, MQTT, HTTP, WebSocket), chuẩn hóa thành tín hiệu (Signals) gắn với cây tài sản ISA-95, tổng hợp thành Data Models v2, lưu lịch sử chuỗi thời gian trong TDengine và hiển thị trực tiếp trên Web Console (Overview, Historian, Dashboard Studio).
 
-Tài liệu này là **wiki sản phẩm** phục vụ bàn giao, vận hành, bảo trì và phát triển. Mọi tên bảng, endpoint, biến môi trường trong tài liệu đều được đối chiếu với mã nguồn của nhánh hiện tại. Quyết định kiến trúc chi tiết: [`docs/architecture/`](docs/architecture/) (ADR-001 → ADR-019); hợp đồng giữa các module: [`docs/architecture/contracts/`](docs/architecture/contracts/README.md).
+Tài liệu này là **wiki sản phẩm** phục vụ bàn giao, vận hành, bảo trì và phát triển. Mọi tên bảng, endpoint, biến môi trường trong tài liệu đều được đối chiếu với mã nguồn của nhánh hiện tại. Quyết định kiến trúc chi tiết: [`docs/README.md`](docs/README.md) — Phần I–III (kiến trúc đích, 19 ADR, 13 hợp đồng giữa tiến trình), Phần IV–VI (vận hành, storage, kiểm thử), Phần VII (phán quyết 31 phát hiện review). Hướng dẫn sử dụng theo từng màn hình: [`wiki/README.md`](wiki/README.md).
 
 ---
 
@@ -145,7 +145,7 @@ sequenceDiagram
     API->>WEB: WS /stream frame type latest
 ```
 
-Những điểm then chốt (ADR-001, ADR-005, ADR-006, ADR-007, `contracts/obs-batch.md`, `contracts/live-stream.md`):
+Những điểm then chốt (ADR-001, ADR-005, ADR-006, ADR-007; hợp đồng `obs-batch` và `live-stream` ở `docs/README.md` Phần III):
 - **Acquisition** (`apps/acquisition`) đọc cấu hình thẳng từ PostgreSQL, không có HTTP giữa các tiến trình. Một advisory lock PostgreSQL (`FACTORIX_ACQUISITION_LOCK_KEY`) bảo đảm chỉ một bộ thu thập poll thiết bị.
 - **Hai lane**: exchange topic `factorix.telemetry.ingress` → `factorix.telemetry.live.q` (binding `telemetry.live.v1.*`, quan sát không quá 12 s tuổi khi publish) và `factorix.telemetry.ingest.q` (binding `telemetry.v1.*`, dữ liệu cũ hơn/replay). Hàng đợi quorum, `x-overflow: reject-publish`, `x-delivery-limit` 5; message lỗi lặp lại đi qua `factorix.telemetry.dlx` vào `factorix.telemetry.dlq`.
 - **Idempotent**: Center dedup theo `event_uid`; dữ liệu mang `data_epoch` cũ (sau Clear Telemetry) bị loại.
@@ -177,14 +177,14 @@ flowchart LR
 
 - **Khi nào có spool**: chỉ khi RabbitMQ thực sự không truy cập được (lỗi kết nối/confirm). Hàng đợi đầy (`reject-publish`) hay chậm thì tạo **back-pressure** chặn job phát (có giới hạn thời gian) thay vì ghi SQLite (`publisher.py`, `spool.py`).
 - **Replay live-first** (`apps/acquisition/src/factorix_acquisition/replay.py`): `ReplayController` là bộ giới hạn tốc độ AIMD (khởi đầu 500 obs/s, +250 obs/s mỗi giây khỏe, tối đa 2000, giảm một nửa khi nghẽn, dừng 15 s khi live publish lỗi). Nó chỉ dùng phần công suất dư: dừng khi lane live chậm (tuổi đầu hàng RAM > 2 s, backlog > 1000, confirm EWMA > 1 s) hoặc khi Center chưa theo kịp — đọc **số message ready** của `live.q` (> 20) và `ingest.q` (> 10) mỗi 2 s.
-- **Vì sao prefetch 8 / 32** (`FACTORIX_RABBITMQ_PREFETCH=8`, `FACTORIX_RABBITMQ_LIVE_PREFETCH=32`): độ sâu đọc bằng passive declare chỉ đếm message **ready**, không đếm message đã giao nhưng chưa ACK. Trước đây Center prefetch 128/256 envelope nên backlog nằm ở trạng thái unacked, replay "không thấy" và chạy trần 2000 obs/s khoảng 10 phút sau mỗi lần khởi động lại, làm dữ liệu live trễ 5–17 s. Prefetch nhỏ giữ backlog ở trạng thái ready để bộ điều tốc thấy và hãm replay (`contracts/README.md`, CT-21).
+- **Vì sao prefetch 8 / 32** (`FACTORIX_RABBITMQ_PREFETCH=8`, `FACTORIX_RABBITMQ_LIVE_PREFETCH=32`): độ sâu đọc bằng passive declare chỉ đếm message **ready**, không đếm message đã giao nhưng chưa ACK. Trước đây Center prefetch 128/256 envelope nên backlog nằm ở trạng thái unacked, replay "không thấy" và chạy trần 2000 obs/s khoảng 10 phút sau mỗi lần khởi động lại, làm dữ liệu live trễ 5–17 s. Prefetch nhỏ giữ backlog ở trạng thái ready để bộ điều tốc thấy và hãm replay (Phần III của `docs/README.md`, CT-21).
 - **Giới hạn spool**: `FACTORIX_SPOOL_MAX_BYTES` (512 MiB), `FACTORIX_SPOOL_MAX_PENDING` (1 000 000), `FACTORIX_SPOOL_MAX_ATTEMPTS` (10), `FACTORIX_SPOOL_TTL_HOURS` = 0 (không hết hạn). Vượt giới hạn: từ chối nhận thêm và ghi nhận gap, không xóa hàng đang chờ.
 
 ---
 
 ## 4. Control plane & cấu hình
 
-PostgreSQL là nơi **duy nhất** lưu cấu hình; chỉ API ghi cấu hình, acquisition và ingestion chỉ đọc (ADR-008, ADR-017, `contracts/config-revision.md`). Lược đồ gốc: `infrastructure/postgres/001_schema.sql` (migration `0001`), mở rộng bởi migration `0002`–`0015`.
+PostgreSQL là nơi **duy nhất** lưu cấu hình; chỉ API ghi cấu hình, acquisition và ingestion chỉ đọc (ADR-008, ADR-017; hợp đồng `config-revision` ở `docs/README.md` Phần III). Lược đồ gốc: `infrastructure/postgres/001_schema.sql` (migration `0001`), mở rộng bởi migration `0002`–`0024`.
 
 ```mermaid
 erDiagram
@@ -330,7 +330,7 @@ stateDiagram-v2
 
 ## 7. Dashboard Studio
 
-Dashboard là **view chỉ đọc** do người dùng tự dựng (ADR-019, hợp đồng [`contracts/dashboard.md`](docs/architecture/contracts/dashboard.md)). Backend chỉ lưu metadata và phân giải nguồn; trình duyệt tự lấy dữ liệu qua Historian và `/stream`. Không có nguồn URL/SQL/script, không có lệnh ghi xuống thiết bị.
+Dashboard là **view chỉ đọc** do người dùng tự dựng (ADR-019; hợp đồng dashboard ở docs/README.md Phần III). Backend chỉ lưu metadata và phân giải nguồn; trình duyệt tự lấy dữ liệu qua Historian và `/stream`. Không có nguồn URL/SQL/script, không có lệnh ghi xuống thiết bị.
 
 ### 7.1 Tài liệu (document schema v1)
 - `settings`: `theme` (preset `factorix_light` / `control_room_dark` / `industrial_neutral` + ghi đè accent, canvas, surface, text, radius, gap, font_scale), `time_range` (tương đối `5m`…`30d` hoặc tuyệt đối), `refresh` (`live`, `10s`, `30s`, `1m`, `5m`, `off`), `row_height`.
@@ -390,7 +390,7 @@ Socket `/stream` mở khi subscriber đầu tiên đăng ký và đóng khi subs
 
 ## 8. Chất lượng & độ tươi dữ liệu
 
-Nguồn quy tắc: `domain/signal_state.py`, `application/live/freshness_service.py` (một bộ đánh giá duy nhất cho mọi bề mặt live), hợp đồng [`contracts/freshness.md`](docs/architecture/contracts/freshness.md).
+Nguồn quy tắc: `domain/signal_state.py`, `application/live/freshness_service.py` (một bộ đánh giá duy nhất cho mọi bề mặt live), hợp đồng freshness ở docs/README.md Phần III.
 
 | Khái niệm | Giá trị | Nguồn |
 |---|---|---|
@@ -447,7 +447,7 @@ flowchart TD
 3. Mở `http://127.0.0.1:8080` → **Initial setup** tạo quản trị viên (mục 9). Sau khi đã có quản trị viên, `bootstrap_enabled` trở về `false` và mọi yêu cầu tạo quản trị viên thứ hai bị từ chối với `409 ADMIN_EXISTS`.
 4. Nâng cấp: sao lưu trước (10.3), cập nhật mã, chạy `./run-appliance.ps1`; container appliance tự chạy `alembic upgrade head` khi khởi động.
 
-Xem thêm hướng dẫn vận hành trực ca tại [`docs/operations/shift-operations-runbook.md`](docs/operations/shift-operations-runbook.md).
+Xem thêm hướng dẫn vận hành trực ca ở `docs/README.md` Phần IV (*Shift operations runbook*).
 
 ### 10.2 Sức khỏe, log & kiểm tra nhanh
 ```powershell
@@ -474,9 +474,9 @@ docker exec -it factorix-tdengine taos -p -s "SHOW DATABASES;"
 Lệnh `psql` giả định `POSTGRES_USER` / `POSTGRES_DB` mặc định `factorix`. Trên UI, Overview hiển thị `collector_status` / `data_collection_status`, và `GET /api/v1/edges` trả trạng thái collector (`ONLINE` / `DEGRADED` / `OFFLINE`, `delivery_lag_ms`).
 
 ### 10.3 Sao lưu & khôi phục
-- PostgreSQL: `pg_dump -Fc` trong container `factorix-postgres`, khôi phục thử vào container tạm — chi tiết: [`docs/operations/backup-restore.md`](docs/operations/backup-restore.md).
+- PostgreSQL: `pg_dump -Fc` trong container `factorix-postgres`, khôi phục thử vào container tạm — chi tiết: `docs/README.md` Phần IV (*Backup, Verification, Restore & Migration Rollback*).
 - TDengine: `taosdump` từng database tenant; RabbitMQ chỉ là truyền tải (export definitions nếu cần).
-- Luôn sao lưu PostgreSQL và TDengine trước khi nâng cấp hoặc chạy Clear Telemetry ([`docs/operations/storage-reset-preservation.md`](docs/operations/storage-reset-preservation.md)).
+- Luôn sao lưu PostgreSQL và TDengine trước khi nâng cấp hoặc chạy Clear Telemetry (`docs/README.md` Phần IV, *Storage reset & preservation*).
 
 ### 10.4 Sự cố thường gặp
 
@@ -506,31 +506,31 @@ flowchart TD
 ### 11.1 Bố cục repository
 ```
 .
-├── apps/
-│   ├── center/                    # Center: Python 3.12, FastAPI, asyncpg, aio-pika, taos-ws-py
+├── apps/                          # 4 package, 1 image; chi tiết: apps/README.md
+│   ├── center/                    # `factorix-center`: FastAPI, asyncpg, aio-pika, taos-ws-py
 │   │   ├── src/factorix/
-│   │   │   ├── application/       # Theo bounded context: collector, dashboards, health, history,
-│   │   │   │                      #   ingestion (worker RabbitMQ -> TDengine/PG), live, reset, legacy_edge
-│   │   │   ├── domain/            # Logic thuần: quality, signal_state, body, rules, formula, canonical, health
-│   │   │   ├── modules/           # Dịch vụ: identity, collect, data_models, models_engine, historian_*, storage_*
-│   │   │   ├── platform/          # settings, db, broker (RabbitMQ), tdengine, security, mail
-│   │   │   ├── transport/         # FastAPI app, routers HTTP, WebSocket /stream (hub), phục vụ SPA
-│   │   │   ├── adapters/          # legacy_pg_telemetry (đường ghi PostgreSQL cũ)
-│   │   │   └── ingestion/         # Entry point `python -m factorix.ingestion`
-│   │   ├── migrations/versions/   # Alembic 0001 -> 0015
+│   │   │   ├── application/       # bounded context: collector, dashboards, fleet, health, history,
+│   │   │   │                      #   ingestion, installation, live, replication, reset
+│   │   │   ├── domain/            # logic thuần: canonical, quality, signal_state, rules, formula, units, uns
+│   │   │   ├── modules/           # 31 module: data_models, storage_revisions/bindings, historian_*, ...
+│   │   │   ├── platform/          # settings, db, broker, tdengine, security, pg_explorer_role, after_commit
+│   │   │   ├── transport/         # FastAPI app, http routers, ws hub/stream, background workers, phục vụ SPA
+│   │   │   ├── adapters/          # legacy_pg_telemetry (đường ghi PostgreSQL cũ, chỉ còn để tương thích)
+│   │   │   └── ingestion/         # worker RabbitMQ -> epoch fence -> TDengine -> NOTIFY
+│   │   ├── migrations/versions/   # Alembic 0001 -> 0024 (head: 0024_catalog_revision_allocator)
 │   │   └── tests/                 # unit/, contracts/, integration/
 │   ├── acquisition/               # `factorix_acquisition`: connectors/, jobs, mapping, config_provider,
 │   │                              #   pg_control, publisher, spool, replay, runtime; tests unit/ + integration/
-│   ├── edge/                      # Edge daemon cũ (`factorix_edge`), chỉ khi FACTORIX_COLLECTOR_MODE=edge
-│   ├── shared/src/factorix_core/  # contracts (notify, runtime_status), quy tắc đặt tên TDengine, time
-│   └── web/                       # Web Console: React 18, TypeScript, Vite 5, Tailwind, ECharts (xem apps/web/README.md)
-├── docs/                          # architecture/ (ADR + contracts), archive/, baseline/, operations/, storage/, testing/
-├── infrastructure/                # docker/ (entrypoint.sh, bootstrap_db.py, backup.sh, requirements.txt), postgres/001_schema.sql
-├── tests/                         # load/ (bench_pipeline.py), safety/, simulators/ (5 giao thức OT giả lập)
+│   ├── shared/src/factorix_core/  # contracts (notify, runtime_status), đặt tên/SQL TDengine, time
+│   └── web/                       # Web Console: React 18, TypeScript, Vite 5, Tailwind, ECharts
+├── docs/README.md                 # tài liệu kỹ thuật duy nhất: kiến trúc, ADR, hợp đồng, vận hành, storage, test
+├── wiki/README.md                 # hướng dẫn sử dụng theo màn hình (+ wiki/images/)
+├── infrastructure/README.md       # entrypoint, bootstrap, backup, schema PostgreSQL khởi tạo
+├── tests/README.md                # simulator 5 giao thức, benchmark, guard an toàn
 ├── .github/workflows/ci.yml       # CI: python-unit, web-build, storage-integration
-├── Dockerfile · docker-compose.yml · docker-compose.test.yml · run-appliance.ps1
-├── .env.example · .env.test.example · pytest.ini · pyproject.toml · conftest.py
-└── RELEASE_READINESS.md
+├── Dockerfile · .dockerignore · docker-compose.yml · docker-compose.test.yml · run-appliance.ps1
+├── .env.example · .env.test.example · pytest.ini · conftest.py · .gitignore · .gitattributes
+└── README.md                      # tài liệu này
 ```
 
 ### 11.2 Chạy test (giống CI)
@@ -538,19 +538,19 @@ flowchart TD
 # python-unit: unit, safety, contract & simulator (không cần DB thật).
 # Đặt FACTORIX_ENVIRONMENT=test, FACTORIX_DATABASE_URL (driver postgresql+asyncpg, DB tên *_test)
 # và FACTORIX_DATA_KEY (khóa Fernet dùng riêng cho test) như trong .github/workflows/ci.yml.
-$env:PYTHONPATH = ".;apps/center/src;apps/acquisition/src;apps/edge/src;apps/shared/src"
-python -m pytest apps/center/tests/unit apps/center/tests/contracts apps/acquisition/tests/unit apps/edge/tests tests/safety tests/simulators -q
+$env:PYTHONPATH = ".;apps/center/src;apps/acquisition/src;apps/shared/src"
+python -m pytest apps/center/tests/unit apps/center/tests/contracts apps/acquisition/tests/unit tests/safety tests/simulators -q
 
 # web-build
 Push-Location apps/web; npm ci; npm run check; npm run build; Pop-Location
 
 # storage-integration: PostgreSQL 17 + RabbitMQ 4.4 + TDengine 3.4.3.9 riêng cho test
-# (docker compose -f docker-compose.test.yml up -d, xem docs/testing/test-environment.md),
+# (docker compose -f docker-compose.test.yml up -d, xem docs/README.md Phần VI),
 # FACTORIX_ENABLE_DESTRUCTIVE_TESTS=YES_I_USE_EPHEMERAL_DB và các biến kết nối như ci.yml.
 Push-Location apps/center; python -m alembic upgrade head; Pop-Location
 python -m pytest apps/center/tests/integration apps/acquisition/tests/integration -v --tb=short
 ```
-- `pytest.ini` mặc định chạy `apps/center/tests/unit`, `apps/center/tests/contracts`, `apps/acquisition/tests/unit`, `apps/edge/tests`; test trong `*/tests/integration` mang marker `integration`.
+- `pytest.ini` (cấu hình pytest duy nhất ở root) mặc định chạy `apps/center/tests/unit`, `apps/center/tests/contracts`, `apps/acquisition/tests/unit`; test trong `*/tests/integration` mang marker `integration`.
 - Đo chi phí pipeline trong tiến trình (không cần broker/DB): `python tests/load/bench_pipeline.py --signals 336 --cycles 30 --repeat 2`.
 - Giả lập 5 giao thức OT: `python -m tests.simulators` (profile `sim` trong `docker-compose.test.yml`).
 - **Không bao giờ** chạy test integration vào stack vận hành (`factorix-appliance`, `:8080`).
@@ -565,9 +565,9 @@ flowchart LR
 ```
 
 ### 11.4 Nhánh & migration
-- Nhánh tích hợp hiện tại là **`Dashboard`**; nhánh tính năng (`dash-*`) được merge vào `Dashboard`, và `Dashboard` vào `main` qua pull request sau khi CI xanh và chủ sở hữu chấp nhận (`RELEASE_READINESS.md`).
-- **Một thay đổi schema = một migration Alembic**; repository luôn chỉ có **một Alembic head** (hiện tại `0015_explorer_ro_role`). Migration phải an toàn dữ liệu (chỉ thêm cột nullable/có default khi có thể), có `downgrade`, và được thử `downgrade` → `upgrade head` trước khi merge.
-- Thay đổi hợp đồng giữa module (queue, NOTIFY, document dashboard, …) tuân theo ADR-018 (versioning) và cập nhật `docs/architecture/contracts/`.
+- Nhánh tích hợp là **`main`**. Thay đổi đi qua nhánh tính năng và pull request, chỉ merge khi CI xanh và chủ sở hữu chấp nhận (mục 14).
+- **Một thay đổi schema = một migration Alembic**; repository luôn chỉ có **một Alembic head** (hiện tại `0024_catalog_revision_allocator`). Migration phải an toàn dữ liệu (chỉ thêm cột nullable/có default khi có thể), có `downgrade`, và được thử `downgrade` → `upgrade head` trước khi merge.
+- Thay đổi hợp đồng giữa module (queue, NOTIFY, document dashboard, …) tuân theo ADR-018 (versioning) và cập nhật Phần III của `docs/README.md` trong cùng commit.
 
 ---
 
@@ -793,7 +793,7 @@ Mỗi máy trong 6 máy sở hữu **6 Data Models** độc lập chạy ở chu
 | **Signal** | Một đại lượng gắn với tài nguyên (`signal_definitions`, có `key`, kiểu, đơn vị) |
 | **Binding** | Liên kết source field → signal (`signal_bindings`) |
 | **Observation** | Một mẫu giá trị của tín hiệu (`CanonicalObservation`: `event_uid`, `data_epoch`, `config_revision`, quality, thời gian) |
-| **Envelope / batch** | Message RabbitMQ chứa nhiều observation (`contracts/obs-batch.md`) |
+| **Envelope / batch** | Message RabbitMQ chứa nhiều observation (hợp đồng `obs-batch`, `docs/README.md` Phần III) |
 | **Live lane / ingest lane** | Hàng đợi `factorix.telemetry.live.q` (dữ liệu mới) / `factorix.telemetry.ingest.q` (replay) |
 | **DLQ** | `factorix.telemetry.dlq` — message bị từ chối quá số lần giao tối đa |
 | **Spool** | SQLite cục bộ của acquisition, chỉ dùng khi RabbitMQ không truy cập được |
@@ -816,7 +816,25 @@ Mỗi máy trong 6 máy sở hữu **6 Data Models** độc lập chạy ở chu
 
 ## 14. Nghiệm thu & phát hành
 
-Quy trình xác minh một commit và quyết định phát hành nằm trong [`RELEASE_READINESS.md`](RELEASE_READINESS.md): các gate CI (`python-unit`, `web-build`, `storage-integration`), kiểm tra migration, nghiệm thu trên appliance với dữ liệu thật, và nguồn mã sạch. Bản dựng không tự nghiệm thu: chỉ chủ sở hữu nền tảng quyết định phát hành. Kết quả test, ảnh chụp và báo cáo nghiệm thu được bàn giao kèm từng commit, không lưu trong repository.
+Một bản dựng **không tự nghiệm thu**: kỹ thuật xác minh commit, chỉ chủ sở hữu nền tảng quyết định phát hành.
+
+| Gate | Điều kiện | Kiểm ở đâu |
+|---|---|---|
+| Unit, safety, contract, simulator | 0 failed | CI job `python-unit` (`.github/workflows/ci.yml`) |
+| Web type check + production build | `npm run check` và `npm run build` thành công | CI job `web-build` |
+| Storage integration | `alembic upgrade head` trên PostgreSQL trống, rồi chạy suite tích hợp với đúng ảnh RabbitMQ/TDengine production: 0 failed | CI job `storage-integration` |
+| Migration | Đúng một Alembic head; `downgrade` về head bản trước rồi `upgrade head` lại đều thành công | Chạy trước khi merge bất kỳ migration |
+| Nghiệm thu appliance | Đã sao lưu PostgreSQL trước khi deploy; dữ liệu sống tươi trên cả 5 giao thức; kịch bản người dùng end-to-end đạt trên dữ liệu thật | Thủ công, ghi trong báo cáo bàn giao của commit đó |
+| Nguồn sạch | Không có secret, dump, output test sinh tự động hay file tạm trong git | Rà soát trước mỗi lần push |
+
+Một lần push fail CI thì không bàn giao. Kết quả test, ảnh chụp và báo cáo nghiệm thu **không** commit vào repository:
+chúng đi kèm từng đợt bàn giao, nằm ngoài cây mã nguồn và luôn ghi rõ commit đã sinh ra chúng.
+
+Các bước phát hành (chủ sở hữu):
+
+1. Rà báo cáo bàn giao của commit ứng viên và run CI tương ứng.
+2. Sao lưu PostgreSQL (`pg_dump`) và TDengine trước khi deploy.
+3. Merge commit ứng viên vào `main` và deploy lên appliance.
 
 ---
-*Tài liệu cập nhật ngày 2026-11-25 theo mã nguồn nhánh hiện tại; số liệu runtime ở mục 12 do chủ dự án ghi nhận trên hệ thống thật (2026-11-10/12).*
+*Tài liệu cập nhật ngày 2026-12-03 theo mã nguồn `main` sau khi hợp nhất nhánh `edge` (mã không đổi so với `9aaadd2`: lần cập nhật này chỉ tinh gọn tài liệu và cấu hình); số liệu runtime ở mục 12 do chủ dự án ghi nhận trên hệ thống thật (2026-11-10/12).*

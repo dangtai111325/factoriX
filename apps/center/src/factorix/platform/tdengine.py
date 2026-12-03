@@ -1,6 +1,6 @@
 """TDengine 3.3.x Data Plane Client over WebSocket (``taos-ws-py``).
 
-Design guarantees (ADR-002, ADR-003, ADR-005, §5.1, docs/storage/version-matrix.md):
+Design guarantees (ADR-002, ADR-003, ADR-005, §5.1, docs/README.md Part V):
 - Runs in a bounded thread pool with per-worker persistent WS connections and transparent reconnect.
 - Strict SQL identifier validation + backtick quoting; never interpolates unvalidated identifiers.
 - Escapes ``\\`` before ``'`` in SQL string literals so JSON ``\\uXXXX`` and Unicode survive intact.

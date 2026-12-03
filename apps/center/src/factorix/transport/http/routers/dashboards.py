@@ -1,4 +1,4 @@
-"""Dashboard Studio HTTP API (contract ``docs/architecture/contracts/dashboard.md`` §5).
+"""Dashboard Studio HTTP API (contract ``docs/README.md`` Part III §5).
 
 Same auth as every navigation (``Depends(admin)``; CSRF on mutations); the tenant and actor always come from
 the principal. Static paths (``/widget-types``, ``/themes``, ``/templates``, ``/sources``, ``/resolve``,
