@@ -333,17 +333,24 @@ async def test_outbox_capacity_records_a_gap_without_enqueueing(monkeypatch: pyt
 
 @pytest.mark.asyncio
 async def test_catalog_snapshot_includes_storage_inventory(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Catalog snapshot includes storage inventory derived from objects and bindings."""
+    """EDGE-014: storage inventory exports the real schema, retention and recording counts.
+
+    ``size_bytes`` stays ``None`` on purpose: neither PostgreSQL metadata nor the TDengine WS
+    interface exposes a per-subtable byte size, and a fabricated number would be worse than an
+    explicit null.
+    """
     tid = uuid4()
     oiid = uuid4()
     rid = uuid4()
     so_id = uuid4()
+    schema_json = {"keep_days": 30, "columns": [{"name": "value_f64", "type": "float"}],
+                   "tags": [{"name": "machine_ref", "type": "varchar"}]}
 
     async def fake_fetch_all(_session: Any, sql: str, _params: Any = None) -> list[dict[str, Any]]:
         if "FROM resources" in sql:
             return [{"id": rid, "parent_id": None, "type_id": uuid4(), "type_key": "MACHINE", "code": "M1", "name": "M1", "description": "", "status": "ACTIVE", "version": 1}]
         if "FROM storage_objects" in sql:
-            return [{"id": so_id, "name": "telemetry_pg", "kind": "PG_TABLE", "type": "PG_TABLE", "physical_db": "db1", "physical_name": "t1", "schema_json": {}, "tags_json": {}, "resource_id": rid, "status": "ACTIVE", "version": 1}]
+            return [{"id": so_id, "name": "telemetry_pg", "kind": "PG_TABLE", "type": "PG_TABLE", "physical_db": "db1", "physical_name": "t1", "schema_json": schema_json, "tags_json": {}, "resource_id": rid, "status": "ACTIVE", "version": 1}]
         if "FROM storage_bindings" in sql:
             return [{"physical_db": "db1", "physical_subtable": "t1", "cnt": 2}]
         return []
@@ -362,7 +369,12 @@ async def test_catalog_snapshot_includes_storage_inventory(monkeypatch: pytest.M
         chunk_size=100,
     )
     assert snap["chunks"]
-    assert any(ch["payload"].get("storage_inventory") for ch in snap["chunks"])
+    inventory = next(ch["payload"]["storage_inventory"] for ch in snap["chunks"] if ch["payload"].get("storage_inventory"))
+    exported = next(item for item in inventory if item["origin_id"] == str(so_id))
+    assert exported["schema"] == schema_json
+    assert exported["retention_days"] == 30
+    assert exported["recorded_sources_count"] == 2
+    assert exported["size_bytes"] is None
 
 
 @pytest.mark.asyncio
@@ -886,6 +898,66 @@ async def test_r22_edge_local_pause_survives_center_heartbeat(monkeypatch: pytes
     sql, params = execute.await_args.args[1:]
     assert "local_paused" not in sql
     assert params["cp"] is False and params["ep"] is True
+
+
+async def _heartbeat_payload(monkeypatch: pytest.MonkeyPatch, *, runtime: list[dict],
+                             conn_stats: dict) -> dict:
+    """Drive ``send_edge_heartbeat_once`` with real-shaped rows and return the posted body."""
+    from unittest.mock import AsyncMock
+
+    tenant, origin, trust_id = (uuid4() for _ in range(3))
+    trust = {"id": trust_id, "tenant_id": tenant, "encrypted_token": b"fixture", "local_paused": False,
+             "center_paused": False, "security_suspended": False, "pending_outbox_bytes": 2048,
+             "last_pushed_catalog_rev": 7, "peer_endpoint": "https://center.example.invalid",
+             "peer_tls_fingerprint": "fixture"}
+    rows = [trust, conn_stats, {"c": 336}, {"pending": 3, "quarantined": 1}, {"good_cnt": 300, "bad_cnt": 36},
+            {"revision": 0}]
+    monkeypatch.setattr(fleet_svc, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
+    monkeypatch.setattr(fleet_svc, "fetch_one", AsyncMock(side_effect=rows))
+    monkeypatch.setattr(fleet_svc, "fetch_all", AsyncMock(return_value=runtime))
+    monkeypatch.setattr(fleet_svc, "get_settings", lambda: SimpleNamespace(data_key="fixture", tdengine_dsn=""))
+    monkeypatch.setattr(fleet_svc, "decrypt_secret", lambda *_: "fixture")
+    request = AsyncMock(return_value=(200, {"desired_paused": False}, "fixture"))
+    monkeypatch.setattr(fleet_svc, "fetch_peer_json", request)
+    monkeypatch.setattr(fleet_svc, "execute", AsyncMock())
+
+    assert await fleet_svc.send_edge_heartbeat_once(SimpleNamespace(commit=AsyncMock()))
+    return request.await_args.kwargs["json_body"]
+
+
+@pytest.mark.asyncio
+async def test_r22_heartbeat_reports_real_ot_connection_health(monkeypatch: pytest.MonkeyPatch) -> None:
+    """EDGE-022: 100 connections with 90 PLCs down must report 10 healthy, not 100."""
+    payload = await _heartbeat_payload(
+        monkeypatch,
+        runtime=[{"role": "acquisition", "health": "OK"}, {"role": "ingestion", "health": "OK"}],
+        conn_stats={"total": 100, "healthy": 10, "degraded": 90},
+    )
+
+    assert payload["local_connections"] == 100
+    assert payload["healthy_connections"] == 10
+    assert payload["runtime_health"] == "DEGRADED"
+    assert payload["axes"]["ot_connection_health"] == {"total": 100, "healthy": 10, "degraded": 90}
+    assert payload["axes"]["runtime_health"] == {"acquisition_ok": True, "ingestion_ok": True}
+    assert payload["axes"]["storage_health"] == {"postgres_ok": True, "tdengine_ok": False}
+    assert payload["axes"]["sync_health"]["pending_bytes"] == 2048
+    assert set(payload["axes"]) == {"link_health", "runtime_health", "ot_connection_health", "storage_health",
+                                    "sync_health", "metadata_health", "data_freshness"}
+
+
+@pytest.mark.asyncio
+async def test_r22_heartbeat_zeroes_connection_health_when_acquisition_down(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A running Acquisition process is what turns connection rows into evidence of health."""
+    payload = await _heartbeat_payload(
+        monkeypatch,
+        runtime=[{"role": "acquisition", "health": "DOWN"}, {"role": "ingestion", "health": "OK"}],
+        conn_stats={"total": 5, "healthy": 5, "degraded": 0},
+    )
+
+    assert payload["local_connections"] == 5
+    assert payload["healthy_connections"] == 0
+    assert payload["acquisition_ok"] is False
+    assert payload["runtime_health"] == "DEGRADED"
 
 
 @pytest.mark.asyncio
