@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
+import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   Plus,
@@ -38,6 +39,7 @@ import { translateApiError } from '../../utils/apiErrors';
 import { PauseConnectionDialog } from './PauseConnectionDialog';
 import { collectorSiteLabel } from './collectorName';
 import { notifyModelChanged } from '../../components/shell/modelSync';
+import { useInstallation } from '../../features/installation';
 
 /** Lifecycle answered by the server for a pause / resume, applied until the lists catch up (R1-19). */
 type LifecycleOverride = { lifecycleStatus: string; health: string; effectiveHealth: string; version: number };
@@ -94,6 +96,7 @@ const RowTestState: React.FC<{ queued: boolean; running: boolean; result?: Commi
 
 export const ConnectionsPage: React.FC = () => {
   const { connections: listedConnections, signals, scopedResources, edges, refresh, loadState } = useApp();
+  const { capabilities } = useInstallation();
 
   // R1-19: after Pause / Resume the row, its menu and the drawer follow the server's answer at once,
   // not the next metadata reload (seconds on a busy appliance, during which the menu still offered
@@ -141,6 +144,7 @@ export const ConnectionsPage: React.FC = () => {
   const [editingConn, setEditingConn] = useState<ConnectionItem | null>(null);
   const [archivingConn, setArchivingConn] = useState<ConnectionItem | null>(null);
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
+  const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   // R3-CN-02: pausing is confirmed in a dialog that states the impact.
   const [pausingConn, setPausingConn] = useState<ConnectionItem | null>(null);
@@ -343,26 +347,40 @@ export const ConnectionsPage: React.FC = () => {
 
   const panelConn = testPanelId ? connections.find((c) => c.id === testPanelId) : null;
 
+  const isCenterReadOnly = !capabilities.can_collect_ot;
+
   return (
     <div className="space-y-4 animate-in fade-in duration-200 pb-8">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-[20px] font-bold text-[#111B37]">Data Connections</h1>
-          <p className="text-[13px] text-[#657794]">PLCs, OPC UA servers, MQTT brokers, REST APIs and WebSocket streams read by the FactoriX collector.</p>
+          <p className="text-[13px] text-[#657794]">
+            {isCenterReadOnly
+              ? 'Read-only mirrored connections aggregated from connected Edge installations.'
+              : 'PLCs, OPC UA servers, MQTT brokers, REST APIs and WebSocket streams read by the FactoriX collector.'}
+          </p>
         </div>
-        <Button
-          variant="primary"
-          size="lg"
-          className="shrink-0 self-start md:self-auto"
-          icon={<Plus className="w-4 h-4" />}
-          onClick={() => {
-            setEditingConn(null);
-            setIsFormOpen(true);
-          }}
-        >
-          New connection
-        </Button>
+        {!isCenterReadOnly && (
+          <Button
+            variant="primary"
+            size="lg"
+            className="shrink-0 self-start md:self-auto"
+            icon={<Plus className="w-4 h-4" />}
+            onClick={() => {
+              setEditingConn(null);
+              setIsFormOpen(true);
+            }}
+          >
+            New connection
+          </Button>
+        )}
       </div>
+
+      {isCenterReadOnly && (
+        <div role="status" className="p-3 rounded-xl bg-blue-50/80 border border-blue-200 text-xs text-[#134074]">
+          Local OT acquisition runs autonomously on each Edge installation. Mirrored Edge connections shown here are read-only.
+        </div>
+      )}
 
       {notice && !actionError && (
         <div role="status" className="p-3 rounded-xl bg-[#EFF6FF] border border-[#BFDBFE] text-xs text-[#134074] flex items-center justify-between gap-2">
@@ -420,20 +438,22 @@ export const ConnectionsPage: React.FC = () => {
             className="w-full text-xs font-medium text-[#0B2545] outline-none placeholder:text-[#94A3B8]"
           />
         </div>
-        <button
-          type="button"
-          disabled={testAll.pending || filteredConnections.length === 0}
-          onClick={() => void testAll.run(filteredConnections.map((c) => c.id))}
-          title="Test reachability and authentication of every connection shown"
-          className="sm:order-last sm:ml-auto py-1.5 px-3 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm hover:border-[#134074] disabled:opacity-50"
-        >
-          <Activity className="w-3.5 h-3.5" />
-          {testAll.pending
-            ? testAllProgress
-              ? `Testing… ${testAllProgress.done} of ${testAllProgress.total} done`
-              : 'Testing…'
-            : `Test all shown (${filteredConnections.length})`}
-        </button>
+        {!isCenterReadOnly && (
+          <button
+            type="button"
+            disabled={testAll.pending || filteredConnections.length === 0}
+            onClick={() => void testAll.run(filteredConnections.map((c) => c.id))}
+            title="Test reachability and authentication of every connection shown"
+            className="sm:order-last sm:ml-auto py-1.5 px-3 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm hover:border-[#134074] disabled:opacity-50"
+          >
+            <Activity className="w-3.5 h-3.5" />
+            {testAll.pending
+              ? testAllProgress
+                ? `Testing… ${testAllProgress.done} of ${testAllProgress.total} done`
+                : 'Testing…'
+              : `Test all shown (${filteredConnections.length})`}
+          </button>
+        )}
         <div className="flex items-center gap-1 bg-[#F1F5F9] p-1 rounded-xl border border-[#E2E8F0] text-xs flex-wrap">
           {(['all', 'mqtt', 'modbus', 'opcua', 'http', 'websocket'] as const).map((proto) => (
             <button
@@ -530,7 +550,14 @@ export const ConnectionsPage: React.FC = () => {
                       <div className="flex items-center gap-2.5">
                         <div className="p-1.5 rounded-lg bg-[#F1F5F9]">{getProtocolIcon(conn.protocol)}</div>
                         <div>
-                          <div className="font-bold text-[#0B2545] group-hover:text-[#134074] transition-colors">{conn.name}</div>
+                          <div className="font-bold text-[#0B2545] group-hover:text-[#134074] transition-colors flex items-center gap-1.5">
+                            <span>{conn.name}</span>
+                            {conn.originLabel && (
+                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600">
+                                Edge: {conn.originLabel}
+                              </span>
+                            )}
+                          </div>
                           <div className="text-[10px] font-mono text-[#64748B]">{PROTOCOL_LABEL[conn.protocol]}</div>
                         </div>
                       </div>
@@ -560,6 +587,9 @@ export const ConnectionsPage: React.FC = () => {
                       />
                     </td>
                     <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
+                      {conn.readOnly || isCenterReadOnly ? (
+                        <span className="text-[11px] font-semibold text-[#64748B]">Read-only</span>
+                      ) : (
                       <div className="relative inline-block">
                         <button
                           type="button"
@@ -568,42 +598,62 @@ export const ConnectionsPage: React.FC = () => {
                           aria-expanded={activeMenuId === conn.id}
                           onClick={(e) => {
                             e.stopPropagation();
-                            setActiveMenuId(activeMenuId === conn.id ? null : conn.id);
+                            if (activeMenuId === conn.id) {
+                              setActiveMenuId(null);
+                              setMenuPos(null);
+                            } else {
+                              const rect = (e.currentTarget as HTMLButtonElement).getBoundingClientRect();
+                              const menuW = 208;
+                              const menuH = 220;
+                              const left = Math.max(8, Math.min(rect.right - menuW, window.innerWidth - menuW - 8));
+                              const top = rect.bottom + 4 + menuH > window.innerHeight ? Math.max(8, rect.top - menuH - 4) : rect.bottom + 4;
+                              setMenuPos({ top, left });
+                              setActiveMenuId(conn.id);
+                            }
                           }}
                           className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0B2545] hover:bg-[#E2E8F0] transition-colors"
                         >
                           <MoreVertical className="w-4 h-4" />
                         </button>
-                        {activeMenuId === conn.id && (
-                          <div role="menu" className="absolute right-0 top-full mt-1 w-52 bg-white border border-[#CBD5E1] rounded-xl shadow-xl z-30 p-1 space-y-0.5 text-left text-xs font-semibold">
-                            <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); void handleTest(conn.id); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#0B2545] flex items-center gap-2">
-                              <Activity className="w-3.5 h-3.5 text-[#134074]" />
-                              <span>Test connection</span>
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); navigate(`/collector/add-data?connectionId=${encodeURIComponent(conn.id)}`); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#0B2545] flex items-center gap-2">
-                              <PlusCircle className="w-3.5 h-3.5 text-[#10B981]" />
-                              <span>Add data from this</span>
-                            </button>
-                            <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); openEdit(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#0B2545] flex items-center gap-2">
-                              <Edit2 className="w-3.5 h-3.5 text-[#64748B]" />
-                              <span>Edit</span>
-                            </button>
-                            <button type="button" role="menuitem" disabled={lifecycle.pending} onClick={() => { setActiveMenuId(null); handlePauseResume(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5F9] text-[#0B2545] flex items-center gap-2 disabled:opacity-50">
-                              {conn.lifecycleStatus === 'PAUSED' ? <Play className="w-3.5 h-3.5 text-[#10B981]" /> : <Pause className="w-3.5 h-3.5 text-[#64748B]" />}
-                              <span>
-                                {lifecyclePending[conn.id]
-                                  ? lifecyclePending[conn.id] === 'pause' ? 'Pausing…' : 'Resuming…'
-                                  : conn.lifecycleStatus === 'PAUSED' ? 'Resume' : 'Pause…'}
-                              </span>
-                            </button>
-                            <div className="h-px bg-[#F1F5F9] my-1" />
-                            <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); setArchivingConn(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-red-50 text-red-600 flex items-center gap-2">
-                              <Trash2 className="w-3.5 h-3.5" />
-                              <span>Archive</span>
-                            </button>
-                          </div>
-                        )}
+                        {activeMenuId === conn.id &&
+                          menuPos &&
+                          createPortal(
+                            <div
+                              role="menu"
+                              onClick={(e) => e.stopPropagation()}
+                              style={{ position: 'fixed', top: menuPos.top, left: menuPos.left }}
+                              className="w-52 bg-white border border-[#CBD5E1] rounded-xl shadow-xl z-50 p-1 space-y-0.5 text-left text-xs font-semibold"
+                            >
+                              <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); void handleTest(conn.id); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2">
+                                <Activity className="w-3.5 h-3.5 text-[#134074]" />
+                                <span>Test connection</span>
+                              </button>
+                              <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); navigate(`/collector/add-data?connectionId=${encodeURIComponent(conn.id)}`); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2">
+                                <PlusCircle className="w-3.5 h-3.5 text-[#10B981]" />
+                                <span>Add data from this</span>
+                              </button>
+                              <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); openEdit(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2">
+                                <Edit2 className="w-3.5 h-3.5 text-[#64748B]" />
+                                <span>Edit</span>
+                              </button>
+                              <button type="button" role="menuitem" disabled={lifecycle.pending} onClick={() => { setActiveMenuId(null); handlePauseResume(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2 disabled:opacity-50">
+                                {conn.lifecycleStatus === 'PAUSED' ? <Play className="w-3.5 h-3.5 text-[#10B981]" /> : <Pause className="w-3.5 h-3.5 text-[#64748B]" />}
+                                <span>
+                                  {lifecyclePending[conn.id]
+                                    ? lifecyclePending[conn.id] === 'pause' ? 'Pausing…' : 'Resuming…'
+                                    : conn.lifecycleStatus === 'PAUSED' ? 'Resume' : 'Pause…'}
+                                </span>
+                              </button>
+                              <div className="h-px bg-[#F1F5F9] my-1" />
+                              <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); setArchivingConn(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-red-50 text-red-600 flex items-center gap-2">
+                                <Trash2 className="w-3.5 h-3.5" />
+                                <span>Archive</span>
+                              </button>
+                            </div>,
+                            document.body,
+                          )}
                       </div>
+                      )}
                     </td>
                   </tr>
                 ))}

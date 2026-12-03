@@ -182,6 +182,89 @@ class StorageBindingService:
                 "signals_count": len(attached),
             })
 
+        # Merge replicated Edge resources & signals for Central Storage Bindings (EDGE-014)
+        try:
+            rep_res = await fetch_all(
+                session,
+                """
+                SELECT r.center_id AS id, r.name, r.code, r.mapped_parent_id AS parent_id, r.type_key,
+                       fi.label AS origin_label
+                FROM replica_resources r
+                JOIN fleet_installations fi
+                  ON fi.tenant_id = r.tenant_id AND fi.origin_installation_id = r.origin_installation_id
+                WHERE r.tenant_id = :tid AND r.accessible = TRUE AND r.status = 'ACTIVE'
+                ORDER BY r.name LIMIT 500
+                """,
+                {"tid": tenant_id},
+            )
+            rep_sigs = await fetch_all(
+                session,
+                """
+                SELECT rs.center_id AS id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name,
+                       rs.data_type, rs.unit, rs.status, rs.expected_interval_ms,
+                       fi.label AS origin_label, fi.link_status, rl.source_quality, rl.event_time
+                FROM replica_signals rs
+                JOIN fleet_installations fi
+                  ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
+                LEFT JOIN replica_latest rl
+                  ON rl.tenant_id = rs.tenant_id AND rl.mapped_source_id = rs.center_id AND rl.representation = 'signal'
+                WHERE rs.tenant_id = :tid AND rs.accessible = TRUE AND rs.status = 'ACTIVE'
+                ORDER BY rs.key LIMIT 1000
+                """,
+                {"tid": tenant_id},
+            )
+            rep_res_names = {str(rr["id"]): str(rr["name"]) for rr in rep_res}
+            for s in rep_sigs:
+                rid = str(s["resource_id"]) if s.get("resource_id") else "unassigned"
+                r_name = rep_res_names.get(rid, "Edge Resource")
+                sig_id = str(s["id"])
+                can_id = f"sig:{sig_id}"
+                online = str(s.get("link_status") or "").upper() == "ONLINE"
+                qual = str(s.get("source_quality") or "UNKNOWN").upper() if online else "STALE"
+                item = {
+                    "kind": "signal",
+                    "id": can_id,
+                    "canonical_id": can_id,
+                    "signal_id": sig_id,
+                    "tenant_id": str(tenant_id),
+                    "key": str(s["key"]),
+                    "name": str(s.get("display_name") or s["key"]),
+                    "display_name": f"{s.get('origin_label') or 'Edge'} · {r_name} / {s['key']}",
+                    "display_path": f"{s.get('origin_label') or 'Edge'} · {r_name} / {s['key']}",
+                    "path": f"{r_name} / {s['key']}",
+                    "data_type": str(s["data_type"]),
+                    "unit": s.get("unit"),
+                    "status": str(s["status"]),
+                    "quality": qual,
+                    "freshness": "FRESH" if online else "STALE",
+                    "resource_id": rid if rid != "unassigned" else None,
+                    "resource_name": r_name,
+                    "expected_interval_ms": s.get("expected_interval_ms"),
+                    "origin_label": s.get("origin_label"),
+                    "replicated": True,
+                }
+                if not search or search.lower() in item["display_name"].lower():
+                    sigs_by_resource.setdefault(rid, []).append(item)
+                    flat_leaves.append(item)
+            for rr in rep_res:
+                rid = str(rr["id"])
+                attached = sigs_by_resource.get(rid, [])
+                if search and not attached and search.lower() not in str(rr["name"]).lower():
+                    continue
+                resources.append({
+                    "id": rid,
+                    "name": f"{rr.get('origin_label') or 'Edge'} · {rr['name']}",
+                    "code": str(rr["code"]),
+                    "site_id": None,
+                    "parent_id": str(rr["parent_id"]) if rr.get("parent_id") else None,
+                    "type_key": str(rr["type_key"]),
+                    "signals": attached,
+                    "signals_count": len(attached),
+                    "replicated": True,
+                })
+        except Exception:
+            pass
+
         return {
             "view": "hierarchy",
             "items": resources[:limit],
@@ -657,6 +740,11 @@ MODEL_TYPE_COMPATIBILITY: dict[str, set[str]] = {
     # usual value columns; the writer rejects a value that does not fit at write time (visible error).
     "auto": {"DOUBLE", "FLOAT", "BIGINT", "INT", "SMALLINT", "TINYINT", "BOOL", "VARCHAR", "NCHAR", "BINARY"},
 }
+
+
+def signal_data_type_to_value_type(data_type: Any) -> str:
+    """Signal data type -> Data Model value type (public alias used by the source resolver)."""
+    return _SIGNAL_TO_VALUE_TYPE.get(str(data_type or "").lower(), "auto")
 
 
 def model_type_compatible(value_type: str, column_type: str) -> bool:

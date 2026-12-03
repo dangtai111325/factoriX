@@ -29,6 +29,8 @@ export const RECORD_KIND_TEXT: Record<string, string> = {
   AGGREGATE: 'Bucket (average)',
   MODEL_SAMPLE: 'Model sample',
   RECONSTRUCTED: 'Reconstructed',
+  REPLICATED_OPERATIONAL: 'Replicated live',
+  REPLICATED_RECORDED: 'Replicated recorded',
 };
 
 function qualityBadge(q: string) {
@@ -74,7 +76,7 @@ export const StatsTable: React.FC<{
   };
   return (
     <div className="overflow-x-auto border border-[#E3EAF3] rounded-lg">
-      <table className="fx-table min-w-[860px]">
+      <table className="fx-table min-w-[700px]">
         <thead>
           <tr>
             <th>Series</th>
@@ -179,9 +181,14 @@ export const RecordsTable: React.FC<{
     out.sort((a, b) => (newestFirst ? b.p.t - a.p.t : a.p.t - b.p.t));
     return out;
   }, [series, seriesFilter, qualityFilter, newestFirst]);
-  useEffect(() => setPage(0), [seriesFilter, qualityFilter, newestFirst, pageSize, series]);
+  // `series` is a new array on every parent render (periodic refresh); keying the reset on its identity
+  // sent the reader back to page 1 on every refresh. Reset only when the selected series actually change.
+  const seriesKey = series.map((s) => s.token).join('|');
+  useEffect(() => setPage(0), [seriesFilter, qualityFilter, newestFirst, pageSize, seriesKey]);
   const pages = Math.max(1, Math.ceil(rows.length / pageSize));
-  const slice = rows.slice(page * pageSize, page * pageSize + pageSize);
+  // A refresh can shrink the row set; keep the reader on a page that still exists.
+  const current = Math.min(page, pages - 1);
+  const slice = rows.slice(current * pageSize, current * pageSize + pageSize);
   const aggregated = series.some((s) => s.downsampled);
   const truncated = series.filter((s) => s.truncated);
   const qualities = Array.from(new Set(series.flatMap((s) => s.points.map((p) => p.q)))).filter(Boolean).sort();
@@ -304,15 +311,15 @@ export const RecordsTable: React.FC<{
         </label>
         <div className="flex items-center gap-2">
           <span className="tabular-nums">
-            {rows.length ? `${(page * pageSize + 1).toLocaleString()}–${Math.min(rows.length, (page + 1) * pageSize).toLocaleString()} of ${rows.length.toLocaleString()}` : '0 rows'}
+            {rows.length ? `${(current * pageSize + 1).toLocaleString()}–${Math.min(rows.length, (current + 1) * pageSize).toLocaleString()} of ${rows.length.toLocaleString()}` : '0 rows'}
           </span>
-          <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage(0)}>
+          <Button size="sm" variant="outline" disabled={current === 0} onClick={() => setPage(0)}>
             First
           </Button>
-          <Button size="sm" variant="outline" disabled={page === 0} onClick={() => setPage((p) => p - 1)}>
+          <Button size="sm" variant="outline" disabled={current === 0} onClick={() => setPage(current - 1)}>
             Previous
           </Button>
-          <Button size="sm" variant="outline" disabled={page >= pages - 1} onClick={() => setPage((p) => p + 1)}>
+          <Button size="sm" variant="outline" disabled={current >= pages - 1} onClick={() => setPage(current + 1)}>
             Next
           </Button>
         </div>
@@ -480,7 +487,7 @@ export const ExportsPanel: React.FC<{
       </EmptyState>
     ) : (
       <div className="overflow-x-auto border border-[#E3EAF3] rounded-lg">
-        <table className="fx-table min-w-[820px]">
+        <table className="fx-table min-w-[700px]">
           <thead>
             <tr>
               <th>Export</th>

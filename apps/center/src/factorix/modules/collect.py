@@ -58,21 +58,10 @@ from factorix.application.collector.schemas import (  # noqa: F401
     SignalPropertyItem,
     _SECRET_AUTH,
 )
-from factorix.application.legacy_edge.fleet import (  # noqa: F401
-    EdgeIn,
-    EdgePatch,
-    ReleaseIn,
-    _assert_edge_can_run,
-    _assert_local_acquisition_can_run,
-    _edges_of_signals,
-    _notify_config_changed,
-    _owned_edge,
-    bump_edge_release,
-    create_edge,
-    delete_edge,
-    issue_enrollment,
-    patch_edge,
-    publish_release,
+from factorix.application.collector.config_notify import (  # noqa: F401
+    assert_local_acquisition_can_run as _assert_local_acquisition_can_run,
+    notify_config_changed as _notify_config_changed,
+    notify_config_changed,
 )
 from factorix.application.collector.connections import (  # noqa: F401
     _active_binding_counts,
@@ -132,7 +121,7 @@ from factorix import _shims  # noqa: E402
 _shims.forward_patches(
     __name__,
     "factorix.application.collector.schemas",
-    "factorix.application.legacy_edge.fleet",
+    "factorix.application.collector.config_notify",
     "factorix.application.collector.connections",
     "factorix.application.collector.commissioning",
     "factorix.application.collector.signals",

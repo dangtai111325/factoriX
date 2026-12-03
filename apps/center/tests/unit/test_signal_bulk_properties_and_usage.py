@@ -57,12 +57,12 @@ def _source(edge: Any, address: dict[str, Any] | None = None) -> dict[str, Any]:
     }
 
 
-def _patches(db: _DB, bump: AsyncMock, audit: AsyncMock):  # noqa: ANN202
+def _patches(db: _DB, notify: AsyncMock, audit: AsyncMock):  # noqa: ANN202
     return (
         patch.object(collect, "fetch_all", db.fetch_all),
         patch.object(collect, "fetch_one", db.fetch_one),
         patch.object(collect, "execute", db.execute),
-        patch.object(collect, "bump_edge_release", bump),
+        patch.object(collect, "_notify_config_changed", notify),
         patch.object(collect, "audit", audit),
     )
 
@@ -87,7 +87,7 @@ async def test_bulk_round_digits_readdresses_every_signal_in_one_release() -> No
     assert all(u["changed"] == ["round_digits"] for u in result["updated"])
     fields = [params for sql, params in db.executed if sql.startswith("INSERT INTO source_fields")]
     assert len(fields) == 2 and all('"round_digits": 1' in params["address"] or '"round_digits":1' in params["address"] for params in fields)
-    assert bump.await_count == 1 and bump.await_args.kwargs["edge_id"] == edge  # one release per edge
+    assert bump.await_count == 1  # single notify per bulk update
     assert audit.await_count == 2
     assert audit.await_args.kwargs["after"]["bulk"] is True and audit.await_args.kwargs["event_type"] == "SIGNAL_UPDATE"
 

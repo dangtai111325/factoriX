@@ -83,6 +83,24 @@ def _verify_test_isolation():  # type: ignore[no-untyped-def]
     )
 
 
+@pytest.fixture(autouse=True)
+async def _reset_db_engine_between_tests():  # type: ignore[no-untyped-def]
+    """Prevent stale asyncpg pool connections bound to a closed function-scoped event loop."""
+    import factorix.platform.db as db_module
+
+    db_module._engine = None
+    db_module._session_factory = None
+    yield
+    engine = db_module._engine
+    db_module._engine = None
+    db_module._session_factory = None
+    if engine is not None:
+        try:
+            await engine.dispose()
+        except Exception:
+            pass
+
+
 # Keep NetworkPolicyError imported cleanly for safety checks if needed
 __all__ = ["NetworkPolicyError", "assert_isolated_test_environment"]
 

@@ -14,7 +14,7 @@ from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_on
 from factorix.platform.errors import AppError
 
 from factorix.application.collector.schemas import FormulaIn, MappingPreviewIn, PreviewIn
-from factorix.application.legacy_edge.fleet import _notify_config_changed
+from factorix.application.collector.config_notify import notify_config_changed as _notify_config_changed
 from factorix.application.collector.signals import _signal
 
 

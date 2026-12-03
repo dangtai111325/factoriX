@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.domain import rules as R
@@ -157,32 +158,100 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
             """,
             {"tenant_id": tenant_id, "ids": ids},
         ) if ids else []
-    return R.Catalog(
-        [
-            {
-                "id": row["id"],
-                "parent_id": row.get("parent_id"),
-                "name": row.get("name"),
-                "code": row.get("code"),
-                "type_key": row.get("type_key"),
-                "active": row.get("status") == "ACTIVE" and row.get("archived_at") is None,
-            }
-            for row in resources
-        ],
-        [
-            {
-                "id": row["id"],
-                "resource_id": row["resource_id"],
-                "key": row.get("key"),
-                "name": row.get("display_name"),
-                "data_type": row.get("data_type"),
-                "unit": row.get("unit"),
-                "active": row.get("status") == "ACTIVE",
-            }
-            for row in signals
-        ],
-        types=[str(row["key"]) for row in types],
-    )
+
+    # Merge mounted/mirrored Edge catalog (EDGE-013: Enterprise Data Model across multiple Edges)
+    res_list = [
+        {
+            "id": row["id"],
+            "parent_id": row.get("parent_id"),
+            "name": row.get("name"),
+            "code": row.get("code"),
+            "type_key": row.get("type_key"),
+            "active": row.get("status") == "ACTIVE" and row.get("archived_at") is None,
+        }
+        for row in resources
+    ]
+    sig_list = [
+        {
+            "id": row["id"],
+            "resource_id": row["resource_id"],
+            "key": row.get("key"),
+            "name": row.get("display_name"),
+            "data_type": row.get("data_type"),
+            "unit": row.get("unit"),
+            "active": row.get("status") == "ACTIVE",
+        }
+        for row in signals
+    ]
+    type_keys = [str(row["key"]) for row in types]
+    try:
+        from factorix.application.replication.adapters import (
+            load_replica_resource_index,
+            resolve_replica_signals_by_id,
+        )
+
+        rep_res = await load_replica_resource_index(session, tenant_id)
+        seen_res = {str(r["id"]).lower() for r in res_list}
+        for rcid, rinfo in rep_res.items():
+            if rcid.lower() not in seen_res:
+                res_list.append(
+                    {
+                        "id": rinfo["id"],
+                        "parent_id": rinfo.get("parent_id"),
+                        "name": rinfo.get("name"),
+                        "code": rinfo.get("code"),
+                        "type_key": rinfo.get("type_key"),
+                        "active": rinfo.get("status") == "ACTIVE",
+                    }
+                )
+                if rinfo.get("type_key") and str(rinfo["type_key"]) not in type_keys:
+                    type_keys.append(str(rinfo["type_key"]))
+
+        if signal_ids is None:
+            rep_sigs = await fetch_all(
+                session,
+                """
+                SELECT center_id AS id, mapped_resource_id AS resource_id, key, display_name, data_type, unit, status
+                FROM replica_signals
+                WHERE tenant_id = :tid AND accessible = TRUE
+                """,
+                {"tid": tenant_id},
+            )
+            seen_sig = {str(s["id"]).lower() for s in sig_list}
+            for s in rep_sigs:
+                if str(s["id"]).lower() not in seen_sig:
+                    sig_list.append(
+                        {
+                            "id": s["id"],
+                            "resource_id": s.get("resource_id"),
+                            "key": s.get("key"),
+                            "name": s.get("display_name"),
+                            "data_type": s.get("data_type"),
+                            "unit": s.get("unit"),
+                            "active": s.get("status") == "ACTIVE",
+                        }
+                    )
+        elif ids:
+            local_found = {str(s["id"]).lower() for s in sig_list}
+            missing_ids = [sid for sid in ids if str(sid).lower() not in local_found]
+            if missing_ids:
+                rep_map = await resolve_replica_signals_by_id(session, tenant_id, missing_ids)
+                for s in rep_map.values():
+                    sig_list.append(
+                        {
+                            "id": s["id"],
+                            "resource_id": s.get("resource_id"),
+                            "key": s.get("key"),
+                            "name": s.get("display_name"),
+                            "data_type": s.get("data_type"),
+                            "unit": s.get("unit"),
+                            "active": s.get("status") == "ACTIVE",
+                        }
+                    )
+    except Exception:
+        pass
+
+    return R.Catalog(res_list, sig_list, types=type_keys)
 
 
 #: Effective statuses whose last value is still published in the body (flagged by the field quality,
@@ -257,6 +326,28 @@ def _evidence_kwargs(provider: Any, meta: Mapping[str, Any]) -> dict[str, Any]:
     if not isinstance(provider, TDengineLiveStateProvider):
         return {}
     return {"connection_id": meta.get("connection_id"), "job_interval_ms": meta.get("job_interval_ms")}
+
+
+async def _merge_replica_samples(
+    session: AsyncSession, tenant_id: UUID, ids: list[UUID],
+    samples: dict[str, R.Sample | None], qualities: dict[str, str | None], now: datetime,
+) -> None:
+    missing = [sid for sid in ids if str(sid).lower() not in samples]
+    if not missing or not isinstance(session, AsyncSession):
+        return
+    from factorix.application.replication.adapters import load_replica_latest_states
+
+    try:
+        rows = await load_replica_latest_states(session, tenant_id, missing, now=now)
+    except SQLAlchemyError:
+        log.warning("Could not load mirrored signal samples", exc_info=True)
+        return
+    for row in rows:
+        sid = str(row["signal_id"]).lower()
+        quality = str(row.get("effective_status") or row.get("quality") or "UNKNOWN").upper()
+        if quality != "NO_DATA":
+            samples[sid] = R.Sample(row.get("value"), quality, R.as_utc(row.get("source_time")), R.as_utc(row.get("event_time")))
+            qualities[sid] = quality
 
 
 async def load_samples(
@@ -435,6 +526,7 @@ async def load_samples(
                 continue
             qualities_p[sid_key] = ev.effective_status
             samples_p[sid_key] = live_sample(rec, ev.effective_status, evaluated.last_good_source_time)
+        await _merge_replica_samples(session, tenant_id, ids, samples_p, qualities_p, now)
         return samples_p, qualities_p
 
     rows = await fetch_all(
@@ -468,6 +560,7 @@ async def load_samples(
     for row in rows:
         sid = str(row["signal_id"]).lower()
         samples[sid], qualities[sid] = sample_from_latest(row, now=now)
+    await _merge_replica_samples(session, tenant_id, ids, samples, qualities, now)
     return samples, qualities
 
 
@@ -906,6 +999,9 @@ class ModelEngine:
                     prune.append(model.id)
                 await asyncio.sleep(0)  # yield between models
         await write_samples(session, rows)
+        from factorix.application.replication.capture import capture_model_samples_safely
+
+        await capture_model_samples_safely(session, rows)
         # Bound Data Model fields -> durable outbox, in the same transaction as model_state (G-05).
         for tenant, results in recorded.items():
             await storage_model_recorder.capture_safely(session, tenant, results)

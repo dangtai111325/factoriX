@@ -32,6 +32,7 @@ except ImportError:
 
 from factorix.application.history.query_service import pg_fallback_enabled
 from factorix.application.live.freshness_service import freshness_service
+from factorix.application.replication.adapters import enrich_replica_historian_sources, query_replica_history
 from factorix.domain.signal_state import canonical_stale_after_ms  # noqa: F401
 from factorix.modules.common import (
     as_uuid,
@@ -673,6 +674,7 @@ async def query_historian(
 
     # ---- PostgreSQL phase (one session, sequential)
     await _enrich_sources(session, tenant_id, sources)
+    replica_meta = await enrich_replica_historian_sources(session, tenant_id, sources)
     for src in sources:
         if src.kind == "subtable" and src.database and src.table and not await _tenant_owns_database(session, tenant_id, src.database):
             raise AppError(404, "NOT_FOUND", f"Subtable '{src.database}.{src.table}' not found")
@@ -683,12 +685,17 @@ async def query_historian(
         tenant_id=tenant_id, tenant_db=tenant_td_database(tenant_id), epoch=active_epoch_num, mode=mode,
         resolution=resolution, max_points=max_points, cursor=cursor, bucket_ms=bucket_ms,
     )
-    # Session-bound series (PG fallback, designer recorded/reconstructed) cannot run concurrently.
+    # Session-bound series (PG fallback, designer recorded/reconstructed, or Edge replica) cannot run concurrently.
     session_bound: dict[str, dict[str, Any]] = {}
     for window in [(start_dt, end_dt)] + ([(start_dt - timedelta(milliseconds=compare_ms),
                                             end_dt - timedelta(milliseconds=compare_ms))] if compare_ms else []):
         for src in sources:
-            if src.kind == "signal" and src.value_type and (provider is None or mode in ("recorded", "reconstructed")):
+            if src.key in replica_meta:
+                key = f"{src.key}|{window[0].isoformat()}"
+                session_bound[key] = await query_replica_history(
+                    session, tenant_id, src, replica_meta[src.key], window[0], window[1], max_points, mode=mode
+                )
+            elif src.kind == "signal" and src.value_type and (provider is None or mode in ("recorded", "reconstructed")):
                 key = f"{src.key}|{window[0].isoformat()}"
                 if provider is None and not pg_fallback_enabled():
                     info = {"status": "NO_DATA", "points": [], "total": 0, "fidelity": "operational",
@@ -891,7 +898,7 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
     }
     notes = list(info.get("notes") or [])
     info.pop("times", None)
-    return {
+    out = {
         "signal_id": src.key, "series_key": src.key, "source_kind": src.kind, "key": src.label or src.key,
         "display_name": src.label or src.key, "resource_id": src.resource_id, "resource_name": src.resource_name,
         "value_type": src.value_type, "unit": src.unit, "mode": mode, "fidelity": info.get("fidelity"),
@@ -904,6 +911,13 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
                 src.signal_id, expected_interval_ms=src.expected_interval_ms))),
         "coverage_notes": notes,
     }
+    if "coverage" in info:
+        out["coverage"] = info["coverage"]
+    if "gap_ranges" in info:
+        out["gap_ranges"] = info["gap_ranges"]
+    if "provenance" in info:
+        out["provenance"] = info["provenance"]
+    return out
 
 
 async def _pg_signal_points(session: AsyncSession, tenant_id: UUID, src: HSRC.SeriesSource,
@@ -936,18 +950,45 @@ async def _pg_signal_points(session: AsyncSession, tenant_id: UUID, src: HSRC.Se
 async def _legacy_mode_points(provider: TDengineHistoryRepository, session: AsyncSession, tenant_id: UUID,
                               src: HSRC.SeriesSource, start_dt: datetime, end_dt: datetime, mode: str,
                               max_points: int, cursor: str | None, epoch: int) -> dict[str, Any]:
-    """Recorded / reconstructed signal history (designer datasets), paged to ``max_points``."""
+    """Recorded / reconstructed signal history (designer datasets), paged to ``max_points``.
+
+    A recorded series can hold far more rows than one page (e.g. 1,500 rows covered only the first
+    45 minutes of a 24 h window), so reading the window from its start made the Historian look as if
+    the series had stopped a day ago. ``recorded`` therefore returns the **most recent**
+    ``max_points`` stored rows and says so; ``reconstructed`` keeps the chronological walk because
+    it needs an unbroken step-hold timeline from the window start.
+    """
     pts: list[dict[str, Any]] = []
     notes: list[str] = []
-    cur = cursor
     win_end = min(end_dt, start_dt + timedelta(days=31))
     if win_end < end_dt:
         notes.append("Recorded/reconstructed views are limited to 31 days; showing the first 31 days.")
+    if mode == "recorded":
+        page = await provider.query_raw(
+            tenant_id, signal_id=src.signal_id, start=start_dt, end=win_end, limit=max_points,
+            mode=mode, session=session, value_type=src.value_type, active_epoch=epoch,  # type: ignore[arg-type]
+            order="newest",
+        )
+        notes = list(dict.fromkeys([*notes, *page.coverage_notes]))
+        # The repository adds its own "most recent" note when it trims the page; keep only the wording
+        # below so the panel shows one clear sentence instead of two near-duplicates.
+        notes = [n for n in notes if not n.startswith("Showing the most recent ")]
+        pts = [_point(src, p.event_time, p.value, p.quality, p.record_kind,
+                      {"source_time": iso_ms(p.source_time) if p.source_time else None,
+                       "reason_code": p.reason_code, "event_uid": p.event_uid, "virtual": p.virtual,
+                       "data_epoch": p.data_epoch})
+               for p in page.items]
+        if len(pts) >= max_points:
+            notes.append(
+                f"Showing the most recent {len(pts):,} stored rows of this window; "
+                "narrow the range to read older rows."
+            )
+        return {"points": pts, "total": len(pts), "next_cursor": None, "notes": notes}
     next_cursor = None
     while len(pts) < max_points:
         page = await provider.query_raw(
             tenant_id, signal_id=src.signal_id, start=start_dt, end=win_end, limit=min(2000, max_points - len(pts)),
-            cursor=cur, mode=mode, session=session, value_type=src.value_type, active_epoch=epoch,  # type: ignore[arg-type]
+            cursor=cursor, mode=mode, session=session, value_type=src.value_type, active_epoch=epoch,  # type: ignore[arg-type]
         )
         notes = list(dict.fromkeys([*notes, *page.coverage_notes]))
         for p in page.items:
@@ -957,10 +998,10 @@ async def _legacy_mode_points(provider: TDengineHistoryRepository, session: Asyn
                                "data_epoch": p.data_epoch}))
         if not page.next_cursor:
             break
-        cur = page.next_cursor
+        cursor = page.next_cursor
         next_cursor = page.next_cursor
     else:
-        next_cursor = cur
+        next_cursor = cursor
     return {"points": pts, "total": len(pts), "next_cursor": next_cursor if len(pts) >= max_points else None,
             "notes": notes}
 

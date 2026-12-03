@@ -410,3 +410,37 @@ async def test_resolve_endpoint_and_registry_payloads(env: tuple[DashboardStore,
         {"kind": "signal_key", "variable": "machine", "key": "speed_1"}, {"kind": "signal", "signal_id": SIG_OLD}]))
     assert [i["ok"] for i in out["items"]] == [True, False]
     assert len(R.widget_types_payload()["widget_types"]) == len(R.WIDGET_TYPES)
+
+
+
+async def test_publish_archive_delete_emit_catalog_changes(
+    env: tuple[DashboardStore, CatalogDB], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EDGE-029: publish, archive, unarchive and permanent delete reach the replica catalog journal."""
+    from factorix.application.replication import catalog_export
+
+    calls: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def spy(session: Any, *, tenant_id: UUID, entity_kind: str, entity_id: UUID,
+                  operation: str = "UPSERT", payload: dict[str, Any] | None = None) -> int:
+        calls.append((entity_kind, operation, dict(payload or {})))
+        return len(calls)
+
+    monkeypatch.setattr(catalog_export, "emit_catalog_change_safely", spy)
+    d = await publish(await patch(await create(), document=document(kpi())))
+    assert calls == [("dashboard", "UPSERT", {
+        "name": d["name"], "description": "", "published_revision": 1, "document": d["document"]})]
+
+    calls.clear()
+    archived = await svc.set_archived(SESSION, TENANT, ACTOR, UUID(d["id"]), VersionIn(version=d["version"]), CID, archived=True)
+    assert calls == [("dashboard", "TOMBSTONE", {"status": "ARCHIVED"})]
+
+    calls.clear()
+    back = await svc.set_archived(SESSION, TENANT, ACTOR, UUID(d["id"]), VersionIn(version=archived["version"]), CID, archived=False)
+    assert [c[:2] for c in calls] == [("dashboard", "UPSERT")]
+    assert calls[0][2]["published_revision"] == 1 and calls[0][2]["document"] == d["document"]
+
+    calls.clear()
+    await svc.set_archived(SESSION, TENANT, ACTOR, UUID(d["id"]), VersionIn(version=back["version"]), CID, archived=True)
+    await svc.delete_dashboard(SESSION, TENANT, ACTOR, UUID(d["id"]), CID)
+    assert [(c[1], c[2]["status"]) for c in calls] == [("TOMBSTONE", "ARCHIVED"), ("TOMBSTONE", "DELETED")]

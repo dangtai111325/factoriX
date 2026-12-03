@@ -41,6 +41,8 @@ from factorix.platform.errors import AppError
 from factorix.platform.tdengine import (
     MODEL_SNAPSHOTS_STABLE,
     OP_STABLE_COL_TYPES,
+    REPLICA_STABLE_COL_TYPES,
+    REPLICA_STABLES,
     SubtableWriteItem,
     TDEngineClient,
     TDEngineError,
@@ -48,6 +50,7 @@ from factorix.platform.tdengine import (
     op_subtable_name,
     quote_fq_table,
     quote_ident,
+    replica_subtable_name,
     tenant_database_name,
     to_td_timestamp_us,
     to_utc_datetime,
@@ -277,6 +280,41 @@ class TDengineModelSnapshotProvider:
                 return []
             raise
 
+        return self._decode_snapshot_rows(group_id, rows)
+
+    async def list_snapshots_window(
+        self,
+        tenant_id: UUID,
+        group_id: UUID,
+        *,
+        from_ts: datetime,
+        to_ts: datetime,
+        after_ts_us: int | None = None,
+        limit: int = 500,
+        active_epoch: int | None = 1,
+    ) -> list[ModelSnapshotRecord]:
+        """Read an ascending historical page without changing recent snapshot semantics."""
+        db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
+        fq = quote_fq_table(db, model_snapshot_subtable_name(group_id))
+        bounded = min(max(int(limit), 1), 1001)
+        lower = f"`ts` >= {to_td_timestamp_us(from_ts)}"
+        if after_ts_us is not None:
+            lower += f" AND `ts` > {int(after_ts_us)}"
+        epoch_filter = f" AND `data_epoch` >= {int(active_epoch)}" if active_epoch is not None else ""
+        try:
+            rows = await self._client.query_rows(
+                f"SELECT `ts`, `body_text`, `errors_json`, `error_count`, `data_epoch` "
+                f"FROM {fq} WHERE {lower} AND `ts` < {to_td_timestamp_us(to_ts)}{epoch_filter} "
+                f"ORDER BY `ts` ASC LIMIT {bounded}"
+            )
+        except TDEngineError as exc:
+            if _is_missing_td_object(exc):
+                return []
+            raise
+        return self._decode_snapshot_rows(group_id, rows)
+
+    @staticmethod
+    def _decode_snapshot_rows(group_id: UUID, rows: Sequence[dict[str, Any]]) -> list[ModelSnapshotRecord]:
         out: list[ModelSnapshotRecord] = []
         for row in rows:
             sampled_at = _utc(row.get("ts"))
@@ -486,6 +524,59 @@ class TDengineHistoryRepository:
         except SQLAlchemyError:
             return None
 
+    async def _model_field_binding(
+        self,
+        session: AsyncSession | None,
+        tenant_id: UUID,
+        signal_id: UUID,
+    ) -> dict[str, Any] | None:
+        """A Managed recording written from a Data Model field (``storage_bindings.model_field``).
+
+        The recorder writes model-field rows into ``physical_db.physical_subtable`` with the value in
+        ``target_column``; those rows have no ``storage_physical_registry``/dataset entry, so the
+        dataset-based lookup above cannot see them. One physical subtable exists per (machine,
+        field), so the binding that belongs to *this* signal is the one whose storage object carries
+        the signal's machine in ``tags_json.machine_ref`` and the signal key in ``tags_json.field_key``
+        (``output_groups.resource_id`` is NULL for model-field output groups and cannot be used).
+        """
+        if not isinstance(session, AsyncSession):
+            return None
+        try:
+            async with session.begin_nested():
+                row = (
+                    await session.execute(
+                        sa_text(
+                            """
+                            SELECT sb.physical_db AS td_database,
+                                   sb.physical_subtable AS td_subtable,
+                                   sb.target_column AS field_key,
+                                   sb.model_field_path,
+                                   s.data_type AS value_type,
+                                   s.expected_interval_ms,
+                                   'ON_CHANGE' AS recording_mode
+                            FROM storage_bindings sb
+                            JOIN signal_definitions s ON s.id = :signal_id
+                            JOIN storage_objects o ON o.id = sb.subtable_id
+                            WHERE sb.tenant_id = :tenant_id
+                              AND sb.source_kind = 'model_field'
+                              AND sb.status = 'ACTIVE'
+                              AND sb.physical_db IS NOT NULL
+                              AND sb.physical_subtable IS NOT NULL
+                              AND s.resource_id IS NOT NULL
+                              AND sb.model_field_path = s.key
+                              AND o.tags_json->>'machine_ref' = s.resource_id::text
+                              AND o.tags_json->>'field_key' = s.key
+                            ORDER BY sb.updated_at DESC NULLS LAST
+                            LIMIT 1
+                            """
+                        ),
+                        {"tenant_id": tenant_id, "signal_id": signal_id},
+                    )
+                ).mappings().first()
+                return dict(row) if row else None
+        except SQLAlchemyError:
+            return None
+
     async def _query_operational_rows(
         self,
         tenant_id: UUID,
@@ -571,6 +662,7 @@ class TDengineHistoryRepository:
         active_epoch: int,
         unit: str | None = None,
         cursor_tuple: tuple[int, str] | None = None,
+        newest: bool = False,
     ) -> list[HistoricalPoint]:
         db = str(binding["td_database"])
         subtable = str(binding["td_subtable"])
@@ -585,11 +677,12 @@ class TDengineHistoryRepository:
         if cursor_tuple is not None:
             where += f" AND `ts` >= {cursor_tuple[0]}"
         fetch_cap = min(limit + 8, 10_000)
+        descending = newest and cursor_tuple is None
         try:
             rows = await self._client.query_rows(
                 f"SELECT `ts`, {col} AS `val`, `acquired_at`, `source_time`, `raw_quality`, `reason_code`, "
                 f"`event_uid`, `data_epoch`, `record_kind` "
-                f"FROM {fq} WHERE {where} ORDER BY `ts` ASC LIMIT {fetch_cap}"
+                f"FROM {fq} WHERE {where} ORDER BY `ts` {'DESC' if descending else 'ASC'} LIMIT {fetch_cap}"
             )
         except TDEngineError as exc:
             if _is_missing_td_object(exc):
@@ -631,7 +724,89 @@ class TDengineHistoryRepository:
                 )
             )
         points.sort(key=lambda p: (to_td_timestamp_us(p.event_time), p.id))
-        return points[:limit]
+        return points[-limit:] if descending else points[:limit]
+
+    async def _query_model_field_rows(
+        self,
+        binding: Mapping[str, Any],
+        *,
+        signal_id: UUID,
+        start: datetime,
+        end: datetime,
+        limit: int,
+        active_epoch: int,
+        unit: str | None = None,
+        cursor_tuple: tuple[int, str] | None = None,
+        newest: bool = False,
+    ) -> list[HistoricalPoint]:
+        """Rows of a Managed recording whose columns are the model-recorder audit schema
+        (``ts``/``value_*``/``quality``/``source_timestamp``), not the dataset schema.
+
+        ``newest=True`` (no cursor) reads back from the end of the window so a caller asking for the
+        most recent rows does not get the oldest ones; the returned list stays ascending.
+        """
+        db = str(binding["td_database"])
+        subtable = str(binding["td_subtable"])
+        field_key = str(binding["field_key"])
+        vtype = str(binding.get("value_type") or "float64")
+        fq = quote_fq_table(db, subtable)
+        col = quote_ident(field_key, kind="column")
+        start_us = to_td_timestamp_us(start)
+        end_us = to_td_timestamp_us(end)
+        where = f"`ts` >= {start_us} AND `ts` < {end_us} AND `data_epoch` >= {int(active_epoch)}"
+        if cursor_tuple is not None:
+            where += f" AND `ts` >= {cursor_tuple[0]}"
+        fetch_cap = min(limit + 8, 10_000)
+        descending = newest and cursor_tuple is None
+        try:
+            rows = await self._client.query_rows(
+                f"SELECT `ts`, {col} AS `val`, `source_timestamp`, `publish_timestamp`, `quality`, "
+                f"`quality_reason`, `is_null`, `data_epoch`, `event_key` "
+                f"FROM {fq} WHERE {where} ORDER BY `ts` {'DESC' if descending else 'ASC'} LIMIT {fetch_cap}"
+            )
+        except TDEngineError as exc:
+            if _is_missing_td_object(exc):
+                return []
+            raise
+
+        points: list[HistoricalPoint] = []
+        for r in rows:
+            ts_dt = _utc(r.get("ts"))
+            if ts_dt is None:
+                continue
+            ts_us = to_td_timestamp_us(ts_dt)
+            ev_uid = str(r.get("event_key") or "")
+            pt_id = _synthetic_point_id(signal_id, ts_us, ev_uid)
+            if cursor_tuple is not None and (ts_us, pt_id) <= cursor_tuple:
+                continue
+            if bool(r.get("is_null")):
+                continue  # a null-state transition carries no reading
+            pub_dt = _utc(r.get("publish_timestamp")) or ts_dt
+            src_dt = _utc(r.get("source_timestamp"))
+            points.append(
+                HistoricalPoint(
+                    id=pt_id,
+                    event_uid=ev_uid,
+                    signal_id=signal_id,
+                    event_time=ts_dt,
+                    received_time=pub_dt,
+                    source_time=src_dt,
+                    value_type=vtype,
+                    value=_decode_td_value(r.get("val"), vtype),
+                    unit=unit,
+                    quality=str(r.get("quality") or "GOOD"),
+                    reason_code=r.get("quality_reason"),
+                    origin="MANAGED",
+                    config_revision=1,
+                    data_epoch=int(r.get("data_epoch") or 1),
+                    record_kind="MANAGED_RECORDED",
+                    virtual=False,
+                    dataset_id=None,
+                )
+            )
+        points.sort(key=lambda p: (to_td_timestamp_us(p.event_time), p.id))
+        # A descending read fetched the newest rows; keep the newest `limit`, still ascending.
+        return points[-limit:] if descending else points[:limit]
 
     async def _pre_window_seed(
         self,
@@ -757,6 +932,43 @@ class TDengineHistoryRepository:
             if binding is None:
                 if dataset_id is not None:
                     raise AppError(404, "DATASET_NOT_FOUND", "Managed dataset binding not found for signal.")
+                # A Managed recording of a Data Model field has no dataset row; read its physical
+                # table by the model field that matches this signal's machine and name.
+                model_field = await self._model_field_binding(session, tenant_id, signal_id)
+                if model_field is not None:
+                    want_newest = order == "newest" and cursor_tuple is None
+                    pts = await self._query_model_field_rows(
+                        model_field,
+                        signal_id=signal_id,
+                        start=start_utc,
+                        end=end_utc,
+                        limit=bounded_limit + 1,
+                        active_epoch=eff_epoch,
+                        unit=unit,
+                        cursor_tuple=cursor_tuple,
+                        newest=want_newest,
+                    )
+                    next_cur = None
+                    notes = [
+                        "Recorded from the Data Model field "
+                        f"`{model_field['model_field_path']}` into "
+                        f"`{model_field['td_database']}.{model_field['td_subtable']}`."
+                    ]
+                    if len(pts) > bounded_limit:
+                        if want_newest:
+                            pts = pts[-bounded_limit:]
+                            notes.append(f"Showing the most recent {bounded_limit} rows of the window.")
+                        else:
+                            last_pt = pts[bounded_limit - 1]
+                            next_cur = _format_cursor(last_pt.event_time, last_pt.id)
+                            pts = pts[:bounded_limit]
+                    return HistoricalPage(
+                        items=pts,
+                        next_cursor=next_cur,
+                        downsampled=False,
+                        fidelity="managed_recorded",
+                        coverage_notes=notes,
+                    )
                 return HistoricalPage(
                     items=[],
                     next_cursor=None,
@@ -1248,3 +1460,88 @@ class TDengineHistoryRepository:
             "disk_bytes": disk_bytes,
             "approximate": False,
         }
+
+    async def query_replica_history(
+        self,
+        tenant_id: UUID,
+        *,
+        mapped_source_id: UUID,
+        stream_kinds: Sequence[str],
+        value_type: str | None,
+        active_epoch: int,
+        start_dt: datetime,
+        end_dt: datetime,
+        max_points: int,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Query Central TDengine replicated subtables (`rep_*`) for Historian/Dashboard (EDGE-004).
+
+        Returns ``(rows, truncated)`` where each row has ``event_time``, ``source_time``,
+        ``value``, ``source_quality``, ``stream_kind``, ``event_key``.
+        """
+        db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
+        start_us = to_td_timestamp_us(start_dt)
+        end_us = to_td_timestamp_us(end_dt)
+        limit_plus = max(1, int(max_points)) + 1
+
+        candidate_vts: list[str]
+        if value_type and str(value_type).lower() in REPLICA_STABLES:
+            candidate_vts = [str(value_type).lower()]
+        else:
+            candidate_vts = ["float64", "int64", "bool", "string", "json"]
+
+        collected: list[dict[str, Any]] = []
+        seen_subtables: set[str] = set()
+        for skind in stream_kinds:
+            for vt in candidate_vts:
+                sub = replica_subtable_name(skind, vt, mapped_source_id)
+                if sub in seen_subtables:
+                    continue
+                seen_subtables.add(sub)
+                fq = quote_fq_table(db, sub)
+                # quality_reason / is_null are optional on purpose (EDGE-024): a replica stable created
+                # before this protocol version is still readable and simply lacks the two columns.
+                try:
+                    raw_rows = await self._client.query_rows(
+                        f"SELECT `ts`, `event_key`, `val`, `source_time`, `raw_quality`, `quality_reason`, "
+                        f"`is_null`, `stream_kind` "
+                        f"FROM {fq} "
+                        f"WHERE `origin_epoch` >= {max(1, int(active_epoch))} "
+                        f"AND `ts` >= {start_us} AND `ts` < {end_us} "
+                        f"ORDER BY `ts` ASC, `event_key` ASC LIMIT {limit_plus}"
+                    )
+                except TDEngineError as exc:
+                    if not _is_missing_td_object(exc):
+                        raise
+                    try:
+                        raw_rows = await self._client.query_rows(
+                            f"SELECT `ts`, `event_key`, `val`, `source_time`, `raw_quality`, `stream_kind` "
+                            f"FROM {fq} "
+                            f"WHERE `origin_epoch` >= {max(1, int(active_epoch))} "
+                            f"AND `ts` >= {start_us} AND `ts` < {end_us} "
+                            f"ORDER BY `ts` ASC, `event_key` ASC LIMIT {limit_plus}"
+                        )
+                    except TDEngineError as inner:
+                        if _is_missing_td_object(inner):
+                            continue
+                        raise
+                for r in raw_rows:
+                    et = _utc(r.get("ts"))
+                    if et is None:
+                        continue
+                    val = _decode_td_value(r.get("val"), vt)
+                    collected.append(
+                        {
+                            "event_time": et,
+                            "source_time": _utc(r.get("source_time")),
+                            "value": val,
+                            "source_quality": str(r.get("raw_quality") or "UNKNOWN").upper(),
+                            "quality_reason": r.get("quality_reason"),
+                            "is_null": r.get("is_null"),
+                            "stream_kind": str(r.get("stream_kind") or skind),
+                            "event_key": str(r.get("event_key") or ""),
+                        }
+                    )
+
+        collected.sort(key=lambda item: (item["event_time"], item["event_key"]))
+        truncated = len(collected) > int(max_points)
+        return collected[: int(max_points)], truncated

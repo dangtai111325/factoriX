@@ -292,7 +292,7 @@ class PostgresExplorerService:
         if not col_rows:
             return None
 
-        # 2. Primary key columns
+        # 2. Primary key & foreign key columns
         pk_rows = await _ro_fetch_all(
             session,
             """
@@ -309,9 +309,38 @@ class PostgresExplorerService:
         )
         pk_cols = {str(r["column_name"]) for r in pk_rows}
 
+        fk_rows = await _ro_fetch_all(
+            session,
+            """
+            SELECT
+                src_att.attname AS column_name,
+                tgt_cls.relname AS foreign_table,
+                tgt_att.attname AS foreign_column
+            FROM pg_constraint con
+            JOIN pg_namespace nsp ON nsp.oid = con.connamespace
+            JOIN pg_class src_cls ON src_cls.oid = con.conrelid
+            JOIN pg_class tgt_cls ON tgt_cls.oid = con.confrelid
+            JOIN pg_attribute src_att ON src_att.attrelid = con.conrelid
+                                      AND src_att.attnum = ANY(con.conkey)
+            JOIN pg_attribute tgt_att ON tgt_att.attrelid = con.confrelid
+                                      AND tgt_att.attnum = ANY(con.confkey)
+            WHERE con.contype = 'f'
+              AND nsp.nspname = :schema
+              AND src_cls.relname = :table
+            """,
+            {"schema": schema, "table": table},
+        )
+        fk_map: dict[str, tuple[str, str]] = {}
+        for r in fk_rows:
+            ft = str(r["foreign_table"])
+            if ft.lower() in SENSITIVE_TABLES:
+                continue
+            fk_map[str(r["column_name"])] = (ft, str(r["foreign_column"]))
+
         columns = []
         for r in col_rows:
             cname = str(r["column_name"])
+            fk = fk_map.get(cname)
             columns.append({
                 "name": cname,
                 "column_name": cname,
@@ -321,11 +350,13 @@ class PostgresExplorerService:
                 "column_default": str(r["column_default"]) if r.get("column_default") else None,
                 "max_length": r.get("character_maximum_length"),
                 "is_primary_key": cname in pk_cols,
-                "is_foreign_key": False,
+                "is_foreign_key": fk is not None,
+                "foreign_table": fk[0] if fk else None,
+                "foreign_column": fk[1] if fk else None,
                 "is_sensitive": bool(SENSITIVE_COLUMN_PATTERNS.search(cname)),
             })
 
-        # 3. Indexes
+        # 3. Indexes (ordered key columns via unnest WITH ORDINALITY)
         idx_rows = await _ro_fetch_all(
             session,
             """
@@ -333,7 +364,14 @@ class PostgresExplorerService:
                 i.relname AS index_name,
                 ix.indisunique AS is_unique,
                 ix.indisprimary AS is_primary,
-                pg_get_indexdef(ix.indexrelid) AS index_definition
+                pg_get_indexdef(ix.indexrelid) AS index_definition,
+                ARRAY(
+                    SELECT a.attname
+                    FROM unnest(ix.indkey) WITH ORDINALITY AS k(attnum, ord)
+                    JOIN pg_attribute a ON a.attrelid = t.oid AND a.attnum = k.attnum
+                    WHERE k.attnum > 0
+                    ORDER BY k.ord
+                ) AS index_columns
             FROM pg_class t
             JOIN pg_namespace n ON n.oid = t.relnamespace
             JOIN pg_index ix ON t.oid = ix.indrelid
@@ -343,17 +381,22 @@ class PostgresExplorerService:
             """,
             {"schema": schema, "table": table},
         )
-        indexes = [
-            {
+        indexes = []
+        for r in idx_rows:
+            raw_cols = r.get("index_columns")
+            cols = [str(c) for c in raw_cols] if isinstance(raw_cols, (list, tuple)) else []
+            defn = str(r["index_definition"])
+            if not cols and "(" in defn and defn.endswith(")"):
+                inner = defn[defn.rfind("(") + 1 : -1]
+                cols = [c.strip() for c in inner.split(",") if c.strip()]
+            indexes.append({
                 "name": str(r["index_name"]),
                 "index_name": str(r["index_name"]),
                 "is_unique": bool(r["is_unique"]),
                 "is_primary": bool(r["is_primary"]),
-                "definition": str(r["index_definition"]),
-                "columns": [],
-            }
-            for r in idx_rows
-        ]
+                "definition": defn,
+                "columns": cols,
+            })
 
         return {
             "schema": schema,
@@ -405,6 +448,8 @@ class PostgresExplorerService:
             from_c = str(r["from_column"])
             to_t = str(r["to_table"])
             to_c = str(r["to_column"])
+            if from_t.lower() in SENSITIVE_TABLES or to_t.lower() in SENSITIVE_TABLES:
+                continue
             real_pairs.add((from_t, from_c, to_t))
             relationships.append({
                 "constraint_name": str(r["constraint_name"]),
@@ -437,10 +482,14 @@ class PostgresExplorerService:
             "SELECT table_name FROM information_schema.tables WHERE table_schema = :schema",
             {"schema": schema},
         )
-        existing_tables = {str(r["table_name"]) for r in all_tables_rows}
+        existing_tables = {
+            str(r["table_name"]) for r in all_tables_rows if str(r["table_name"]).lower() not in SENSITIVE_TABLES
+        }
 
         for c in cols_rows:
             tname = str(c["table_name"])
+            if tname.lower() in SENSITIVE_TABLES:
+                continue
             cname = str(c["column_name"])
             prefix = cname[:-3]  # strip '_id'
             # candidate target table: prefix or prefix + 's' (e.g. tenant -> tenants, resource -> resources)

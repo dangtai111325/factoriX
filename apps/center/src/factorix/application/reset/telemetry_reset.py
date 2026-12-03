@@ -570,11 +570,14 @@ async def stage_r4_clear_pg_runtime_caches(session: AsyncSession, run: ResetRun)
         del_record_outbox = await execute_rowcount(
             session, "DELETE FROM storage_record_outbox WHERE tenant_id = CAST(:tenant_id AS uuid)", p
         )
-    outbox_reset = await execute_rowcount(
-        session,
-        "UPDATE edge_nodes SET outbox_pending = 0 WHERE tenant_id = CAST(:tenant_id AS uuid) AND outbox_pending <> 0",
-        p,
-    )
+    outbox_reset = 0
+    has_edge = await fetch_one(session, "SELECT to_regclass('public.edge_nodes') IS NOT NULL AS has_edge", {})
+    if has_edge and has_edge.get("has_edge"):
+        outbox_reset = await execute_rowcount(
+            session,
+            "UPDATE edge_nodes SET outbox_pending = 0 WHERE tenant_id = CAST(:tenant_id AS uuid) AND outbox_pending <> 0",
+            p,
+        )
 
     # B-17: report what was really deleted (DELETE rowcount / subtables enumerated in R3), not
     # max(deleted, preflight count) which hid a short delete. The preflight counts are reported next
@@ -704,6 +707,46 @@ async def stage_r5_resume_and_audit(session: AsyncSession, run: ResetRun, eff_li
         "SELECT pg_notify('factorix_epoch_changed', CAST(:payload AS text))",
         {"payload": resume_payload},
     )
+
+    # EDGE-008: On an Edge node, durably queue epoch transition for Center & fence pre-reset outbox items
+    try:
+        prof_row = await fetch_one(session, "SELECT installation_id, role FROM installation_profile WHERE singleton_id = 1", {})
+        if prof_row is not None and str(prof_row.get("role") or "").upper() == "EDGE":
+            await execute(
+                session,
+                """
+                INSERT INTO replication_epoch_transitions (
+                    id, tenant_id, origin_installation_id, previous_epoch, new_epoch,
+                    cutoff_at, reason, state, created_at
+                )
+                VALUES (
+                    CAST(:id AS uuid), CAST(:tid AS uuid), CAST(:oid AS uuid), :prev_ep, :new_ep,
+                    CAST(:cutoff AS timestamptz), 'TELEMETRY_RESET', 'PENDING', CAST(:now AS timestamptz)
+                )
+                """,
+                {
+                    "id": uuid4(),
+                    "tid": tid,
+                    "oid": prof_row["installation_id"],
+                    "prev_ep": previous_epoch,
+                    "new_ep": new_epoch,
+                    "cutoff": completed_at,
+                    "now": completed_at,
+                },
+            )
+            await execute(
+                session,
+                """
+                UPDATE replication_outbox
+                SET state = 'FENCED', error_code = 'EPOCH_FENCED', updated_at = CAST(:now AS timestamptz)
+                WHERE tenant_id = CAST(:tid AS uuid)
+                  AND source_epoch < :new_ep
+                  AND state IN ('PREPARED', 'READY', 'IN_FLIGHT', 'RECEIPTED')
+                """,
+                {"tid": tid, "new_ep": new_epoch, "now": completed_at},
+            )
+    except SQLAlchemyError:
+        logger.debug("replication_epoch_transitions insert skipped (table unavailable)", exc_info=True)
 
     stages_completed.append("R5")
     stage_details["stages_completed"] = list(stages_completed)

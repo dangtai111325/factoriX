@@ -1140,7 +1140,13 @@ export const HistorianExplorerPage: React.FC = () => {
                 ) : !result ? (
                   <Skeleton className="h-64 w-full" />
                 ) : (
-                  <RecordsTable series={allSeries.filter((s) => s.status !== 'LOADING')} onInspect={(s, p) => setInspect({ s, p })} onZoomRaw={() => setRange({ kind: 'preset', preset: '15m' })} />
+                  <div className="space-y-2">
+                    <RecordsTable series={allSeries.filter((s) => s.status !== 'LOADING')} onInspect={(s, p) => setInspect({ s, p })} onZoomRaw={() => setRange({ kind: 'preset', preset: '15m' })} />
+                    {/* A capped recorded page ("most recent 1,500 rows") is only honest if the table says so. */}
+                    {notes.map((n) => (
+                      <p key={n} className="text-[11px] text-[#657794]">· {n}</p>
+                    ))}
+                  </div>
                 ))}
               {state.tab === 'events' && <EventsList events={eventRows} onJump={(e) => zoomAround(e.t)} />}
               {state.tab === 'exports' && (

@@ -242,3 +242,52 @@ def test_report_continuity_restarts_the_window_after_a_gap() -> None:
     assert collector_report_state(NOW, {}, NOW).state == "REPORTING"  # older acquisition build: heartbeat only
     late_state = collector_report_state(NOW, {**info, "last_report_at": (NOW - timedelta(seconds=40)).isoformat()}, NOW)
     assert late_state.state == "REPORT_LATE" and late_state.diagnostic().startswith("Collector not reporting connection status (last report 40 s ago)")
+
+
+@pytest.mark.asyncio
+async def test_list_connections_with_legacy_edge_id_reports_healthy_local_acquisition(monkeypatch: pytest.MonkeyPatch) -> None:
+    """P0 regression guard: connections carrying pre-P0 legacy edge_id must stay HEALTHY under Local Acquisition."""
+    from factorix.application.collector import connections as conn_mod
+
+    conn_id = uuid4()
+    legacy_edge_id = uuid4()
+    tenant_id = uuid4()
+
+    async def fake_fetch_all(session: Any, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "FROM collector_runtime_status" in sql:
+            return []
+        return [
+            {
+                "id": conn_id,
+                "name": "PC03 HTTP 443",
+                "protocol": "http",
+                "endpoint_redacted": "https://example.local",
+                "edge_id": legacy_edge_id,
+                "site_id": uuid4(),
+                "health": "HEALTHY",
+                "status": "ACTIVE",
+                "last_error": None,
+                "last_success_at": NOW - timedelta(seconds=2),
+                "version": 1,
+                "config_json": {},
+                "secret_configured": False,
+                "edge_name": None,
+                "edge_enrollment_status": None,
+                "edge_raw_health": None,
+                "edge_last_heartbeat": None,
+                "signal_count": 12,
+                "messages_per_min": 60,
+                "interval_ms": 1000,
+            }
+        ]
+
+    monkeypatch.setattr(conn_mod, "fetch_all", fake_fetch_all)
+    monkeypatch.setattr(conn_mod, "utcnow", lambda: NOW)
+
+    class _DummySession:
+        pass
+
+    rows = await conn_mod.list_connections(_DummySession(), tenant_id, protocol=None, site_id=None, status=None)  # type: ignore[arg-type]
+    assert len(rows) == 1
+    assert rows[0]["effective_health"] == "HEALTHY"
+    assert rows[0]["edge_name"] == "Local Acquisition"

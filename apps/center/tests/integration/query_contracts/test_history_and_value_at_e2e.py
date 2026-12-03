@@ -77,12 +77,13 @@ async def _wipe_pg_and_td() -> TDEngineClient:
                 """
                 TRUNCATE TABLE
                   tenants, sites, admin_accounts, sessions, login_throttle, password_reset_codes,
+                  installation_profile,
                   resource_types, resources, relation_types, resource_relations, type_adjacency,
                   hierarchy_templates, hierarchy_views,
-                  edge_nodes, edge_enrollment_tokens, secret_store, connections, acquisition_jobs,
+                  secret_store, connections, acquisition_jobs,
                   source_fields, signal_definitions, signal_bindings, mapping_definitions,
                   formula_definitions, formula_dependencies, output_groups, output_group_members, model_refs, model_snapshots, model_state,
-                  configuration_drafts, configuration_releases, deployment_events, commissioning_jobs,
+                  commissioning_jobs,
                   observations, ingest_dedup, latest_signal_state, observation_quarantine,
                   dashboards, dashboard_revisions, retention_policies, retention_jobs,
                   saved_queries, audit_events, export_jobs,
@@ -147,14 +148,12 @@ async def test_tdengine_history_aggregate_value_at_and_reconstructed_http_e2e() 
                 json={"type_key": "machine", "code": "M1", "name": "Machine 1", "site_id": site_id},
             )
             machine_id = UUID(machine.json()["id"])
-            edge = await client.post("/api/v1/edges", headers=headers, json={"name": "edge-01", "site_id": site_id})
             conn = await client.post(
                 "/api/v1/connections",
                 headers=headers,
                 json={
                     "name": "PLC 1",
                     "site_id": site_id,
-                    "edge_id": edge.json()["id"],
                     "protocol": "modbus_tcp",
                     "config": {"host": "127.0.0.1", "port": 1502, "unit_id": 1, "timeout_ms": 3000, "retries": 1},
                 },

@@ -226,29 +226,3 @@ class PgControlPlane:
                     (diagnostic or "")[:500] or None,
                     current_now,
                 )
-
-            if self._has_edge_table is None:
-                self._has_edge_table = await _table_exists(conn, "public.edge_nodes")
-            if self._has_edge_table:
-                # Transitional compatibility until S17 removes edge_nodes:
-                # keep legacy /overview and /edges status ONLINE + IN_SYNC when Acquisition runs cleanly.
-                await conn.execute(
-                    """
-                    UPDATE edge_nodes
-                    SET last_heartbeat = $1,
-                        health = CASE WHEN $2 = 'DEGRADED' THEN 'DEGRADED' ELSE 'CONFIG_VALIDATED' END,
-                        software_version = $3,
-                        outbox_pending = $4,
-                        queues_json = $5::jsonb,
-                        active_revision = CASE WHEN $6 > 0 AND $7 THEN GREATEST(active_revision, desired_revision) ELSE active_revision END,
-                        enrollment_status = CASE WHEN enrollment_status = 'UNENROLLED' THEN 'ENROLLED' ELSE enrollment_status END
-                    WHERE enrollment_status <> 'REVOKED'
-                    """,
-                    current_now,
-                    norm_health,
-                    software_version[:40],
-                    max(0, int(spool_pending)),
-                    json.dumps(queues, default=str),
-                    int(revision),
-                    bool(config_in_sync),
-                )

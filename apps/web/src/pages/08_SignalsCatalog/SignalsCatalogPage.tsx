@@ -46,6 +46,7 @@ import { indeterminateRef, useRangeSelection } from './useRangeSelection';
 import { useSubmit } from '../../lib/useSubmit';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { translateApiError } from '../../utils/apiErrors';
+import { useInstallation } from '../../features/installation';
 import { ModelUsageList, useModelUsage } from './ModelUsageList';
 
 interface CatalogTreeNodeProps {
@@ -212,6 +213,8 @@ export const SignalsCatalogPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
   const { signals, resources, connections, refresh, loadState } = useApp();
+  const { capabilities } = useInstallation();
+  const isReadOnlyCenter = !capabilities.can_collect_ot;
   const [bulkAddressOpen, setBulkAddressOpen] = useState(false);
   const [bulkPropertiesOpen, setBulkPropertiesOpen] = useState(false);
 
@@ -655,23 +658,25 @@ export const SignalsCatalogPage: React.FC = () => {
             Refresh
           </Button>
 
-          <Button
-            variant="primary"
-            size="sm"
-            onClick={() => {
-              // R2-AD-02: open the wizard on the resource the catalog is filtered by.
-              const target =
-                resourceFilter !== 'all'
-                  ? resourceFilter
-                  : selectedFilter !== 'all'
-                    ? selectedFilter.replace(/^data:/, '')
-                    : '';
-              navigate(target ? `/collector/add-data?resourceId=${encodeURIComponent(target)}` : '/collector/add-data');
-            }}
-          >
-            <Plus className="w-3.5 h-3.5 mr-1.5" />
-            Add data
-          </Button>
+          {!isReadOnlyCenter && (
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => {
+                // R2-AD-02: open the wizard on the resource the catalog is filtered by.
+                const target =
+                  resourceFilter !== 'all'
+                    ? resourceFilter
+                    : selectedFilter !== 'all'
+                      ? selectedFilter.replace(/^data:/, '')
+                      : '';
+                navigate(target ? `/collector/add-data?resourceId=${encodeURIComponent(target)}` : '/collector/add-data');
+              }}
+            >
+              <Plus className="w-3.5 h-3.5 mr-1.5" />
+              Add data
+            </Button>
+          )}
         </div>
       </div>
 
@@ -679,7 +684,7 @@ export const SignalsCatalogPage: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 items-start">
         {/* Left Column: Hierarchy Tree Filter */}
         <Card className="p-3 border border-[#CBD5E1] bg-white lg:col-span-1 space-y-2.5 lg:sticky lg:top-3 min-w-0">
-          <div className="flex items-center justify-between pb-2 border-b border-slate-100">
+          <div className="flex flex-wrap items-center justify-between gap-1.5 pb-2 border-b border-slate-100">
             <div className="flex items-center gap-1 text-xs font-bold text-[#0B2545]">
               <Layers className="w-3.5 h-3.5 text-[#134074]" />
               <span>Hierarchy</span>
@@ -879,7 +884,7 @@ export const SignalsCatalogPage: React.FC = () => {
           </Card>
 
           {/* Bulk actions for the selected signals */}
-          {selectedIds.length > 0 && (
+          {!isReadOnlyCenter && selectedIds.length > 0 && (
             <div role="toolbar" aria-label="Selected signals" className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl border border-blue-200 bg-blue-50/70 text-[12px] text-[#0B2545]">
               <span className="font-bold">
                 {selectedIds.length} selected
@@ -975,6 +980,11 @@ export const SignalsCatalogPage: React.FC = () => {
                           <div className="text-[11px] text-[#657794] font-mono truncate max-w-[150px]">
                             {res?.name || sig.resourcePath || '—'}
                           </div>
+                          {sig.originLabel && (
+                            <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600">
+                              Edge: {sig.originLabel}
+                            </span>
+                          )}
                         </div>
                         <button
                           onClick={(e) => {
@@ -1100,8 +1110,13 @@ export const SignalsCatalogPage: React.FC = () => {
                             </td>
                             {/* Strict variable naming: s.key in font-mono */}
                             <td className="py-2.5 px-3">
-                              <div className="font-mono font-bold text-xs text-[#0B2545]">
-                                {sig.key || sig.tag || sig.name}
+                              <div className="font-mono font-bold text-xs text-[#0B2545] flex items-center gap-1.5">
+                                <span>{sig.key || sig.tag || sig.name}</span>
+                                {sig.originLabel && (
+                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-sans font-semibold text-slate-600">
+                                    Edge: {sig.originLabel}
+                                  </span>
+                                )}
                               </div>
                               {sig.displayName && sig.displayName !== (sig.key || sig.tag) && (
                                 <div className="text-[10px] text-[#657794] truncate max-w-[160px]">
@@ -1158,17 +1173,21 @@ export const SignalsCatalogPage: React.FC = () => {
         isOpen={Boolean(selectedSignal)}
         resourceName={resources.find((r) => r.id === selectedSignal?.resourceId)?.name}
         connectionName={selectedSignal?.sourceConnectionName || connections.find((c) => c.id === selectedSignal?.sourceConnectionId)?.name}
-        edgeName={selectedSignal?.edgeName}
+        edgeName={selectedSignal?.originLabel || selectedSignal?.edgeName}
         onClose={() => setSelectedSignal(null)}
         onOpenHistorian={(sig) => navigate(historianLinkForSignal(sig.id))}
-        onEdit={(sig) => setEditTarget(sig)}
-        onToggleEnabled={handleToggleEnabled}
+        onEdit={isReadOnlyCenter || selectedSignal?.readOnly ? undefined : (sig) => setEditTarget(sig)}
+        onToggleEnabled={isReadOnlyCenter || selectedSignal?.readOnly ? undefined : handleToggleEnabled}
         togglePending={setEnabled.pending}
-        onDelete={(sig) => {
-          setDialogError(null);
-          setImpactSeq((n) => n + 1);
-          setDeleteTarget(sig);
-        }}
+        onDelete={
+          isReadOnlyCenter || selectedSignal?.readOnly
+            ? undefined
+            : (sig) => {
+                setDialogError(null);
+                setImpactSeq((n) => n + 1);
+                setDeleteTarget(sig);
+              }
+        }
       />
 
       {/* Signal Edit / Reassign Dialog */}

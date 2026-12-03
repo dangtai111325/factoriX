@@ -7,6 +7,7 @@ from typing import Any
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.replication import assert_not_mirrored_id
 from factorix.modules import resources
 from factorix.modules.common import as_uuid, fetch_one, parse_uuid
 from factorix.modules.resources import (
@@ -82,8 +83,19 @@ async def list_resources(
 
 @router.post("/api/v1/resources", status_code=201)
 async def create_resource(body: ResourceIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
     tenant_id, actor = _ids(principal)
-    return await resources.create_resource(session, tenant_id, actor, body, correlation_id(request))
+    res = await resources.create_resource(session, tenant_id, actor, body, correlation_id(request))
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="resource",
+        entity_id=parse_uuid(res["id"]),
+        operation="UPSERT",
+        payload={"name": res.get("name"), "code": res.get("code"), "origin_parent_id": res.get("parent_id"), "status": res.get("status"), "type_key": res.get("type_key")},
+    )
+    return res
 
 
 @router.get("/api/v1/resources/{resource_id}")
@@ -94,8 +106,21 @@ async def resource_detail(resource_id: str, principal: dict[str, Any] = Depends(
 
 @router.patch("/api/v1/resources/{resource_id}")
 async def patch_resource(resource_id: str, body: ResourcePatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
     tenant_id, actor = _ids(principal)
-    return await resources.patch_resource(session, tenant_id, actor, parse_uuid(resource_id), body, correlation_id(request))
+    rid = parse_uuid(resource_id)
+    await assert_not_mirrored_id(session, tenant_id, rid)
+    res = await resources.patch_resource(session, tenant_id, actor, rid, body, correlation_id(request))
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="resource",
+        entity_id=rid,
+        operation="UPSERT",
+        payload={"name": res.get("name"), "code": res.get("code"), "origin_parent_id": res.get("parent_id"), "status": res.get("status"), "type_key": res.get("type_key")},
+    )
+    return res
 
 
 @router.get("/api/v1/resources/{resource_id}/archive-impact")
@@ -106,22 +131,43 @@ async def resource_archive_impact(resource_id: str, principal: dict[str, Any] = 
 
 @router.post("/api/v1/resources/{resource_id}/archive")
 async def archive_resource(resource_id: str, request: Request, body: resources.ArchiveIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
     tenant_id, actor = _ids(principal)
-    return await resources.archive_resource(
-        session, tenant_id, actor, parse_uuid(resource_id), correlation_id(request), archive_models=bool(body and body.archive_models)
+    rid = parse_uuid(resource_id)
+    await assert_not_mirrored_id(session, tenant_id, rid)
+    res = await resources.archive_resource(
+        session, tenant_id, actor, rid, correlation_id(request), archive_models=bool(body and body.archive_models)
     )
+    await emit_catalog_change_safely(session, tenant_id=tenant_id, entity_kind="resource", entity_id=rid, operation="TOMBSTONE", payload={"status": "ARCHIVED"})
+    return res
 
 
 @router.post("/api/v1/resources/{resource_id}/restore")
 async def restore_resource(resource_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
     tenant_id, actor = _ids(principal)
-    return await resources.restore_resource(session, tenant_id, actor, parse_uuid(resource_id), correlation_id(request))
+    rid = parse_uuid(resource_id)
+    await assert_not_mirrored_id(session, tenant_id, rid)
+    res = await resources.restore_resource(session, tenant_id, actor, rid, correlation_id(request))
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="resource",
+        entity_id=rid,
+        operation="UPSERT",
+        payload={"name": res.get("name"), "code": res.get("code"), "origin_parent_id": res.get("parent_id"), "status": res.get("status"), "type_key": res.get("type_key")},
+    )
+    return res
 
 
 @router.post("/api/v1/resources/{resource_id}/move")
 async def move_resource(resource_id: str, body: MoveIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
-    return await resources.move_resource(session, tenant_id, actor, parse_uuid(resource_id), body, correlation_id(request))
+    rid = parse_uuid(resource_id)
+    await assert_not_mirrored_id(session, tenant_id, rid)
+    return await resources.move_resource(session, tenant_id, actor, rid, body, correlation_id(request))
 
 
 @router.post("/api/v1/resources/import")
@@ -139,10 +185,14 @@ async def import_resources_from_topics(body: TopicImportIn, request: Request, pr
 @router.post("/api/v1/resource-relations", status_code=201)
 async def create_relation(body: RelationIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
+    from_uuid = parse_uuid(body.from_id)
+    to_uuid = parse_uuid(body.to_id)
+    await assert_not_mirrored_id(session, tenant_id, from_uuid)
+    await assert_not_mirrored_id(session, tenant_id, to_uuid)
     from factorix.modules.resources import _aware, _link, _resource
 
-    source = await _resource(session, tenant_id, parse_uuid(body.from_id))
-    target = await _resource(session, tenant_id, parse_uuid(body.to_id))
+    source = await _resource(session, tenant_id, from_uuid)
+    target = await _resource(session, tenant_id, to_uuid)
     if body.relation_code == "CONTAINS":
         await resources._assert_contains(session, tenant_id, source["type_key"], target["type_key"], source, "CONTAINS")
     await _link(session, tenant_id, as_uuid(source["id"]), as_uuid(target["id"]), body.relation_code, _aware(body.valid_from))

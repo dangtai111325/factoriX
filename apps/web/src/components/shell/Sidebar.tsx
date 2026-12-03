@@ -6,6 +6,7 @@ import {
   Database,
   Layers,
   LayoutDashboard,
+  Network,
   Bell,
   LineChart,
   FileText,
@@ -16,6 +17,7 @@ import {
   X,
 } from 'lucide-react';
 import { useAuth } from '../../features/auth';
+import { useInstallation } from '../../features/installation';
 import { RevertToZeroModal } from '../modals/RevertToZeroModal';
 import factorixLogo from '../../assets/factorix_brand_logo.png';
 import { MOBILE_QUERY, setSidebarOpen, useSidebarOpen } from './sidebarState';
@@ -35,7 +37,7 @@ interface NavGroup {
   children?: NavChild[];
 }
 
-const mainNav: NavGroup[] = [
+const baseNav: NavGroup[] = [
   {
     id: 'overview',
     label: 'Overview',
@@ -140,6 +142,31 @@ const comingSoonNav: NavGroup[] = [
 export const Sidebar: React.FC = () => {
   const location = useLocation();
   const { signOut } = useAuth();
+  const { capabilities } = useInstallation();
+  const mainNav = React.useMemo<NavGroup[]>(() => {
+    const edgeGroup: NavGroup = capabilities.can_manage_fleet
+      ? {
+          id: 'edge',
+          label: 'Edge',
+          icon: Network,
+          children: [
+            { label: 'Edge Instances', path: '/edge/instances' },
+            { label: 'Synchronization', path: '/edge/sync' },
+            { label: 'Sync Health', path: '/edge/diagnostics' },
+          ],
+        }
+      : {
+          id: 'edge',
+          label: 'Edge',
+          icon: Network,
+          children: [
+            { label: 'Center Connection', path: '/edge/connection' },
+            { label: 'Synchronization', path: '/edge/sync' },
+            { label: 'Sync Health', path: '/edge/diagnostics' },
+          ],
+        };
+    return [...baseNav, edgeGroup];
+  }, [capabilities.can_manage_fleet]);
   const [revertModalOpen, setRevertModalOpen] = useState(false);
   // R3-UI-01: below 768 px the sidebar is an off-canvas drawer opened from the top bar.
   const drawerOpen = useSidebarOpen();
@@ -187,7 +214,7 @@ export const Sidebar: React.FC = () => {
   // Released groups are open by default. A remembered choice applies only to the groups it names:
   // a group added later (Historian & Storage) opens like the others instead of starting collapsed.
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
-    const defaults: Record<string, boolean> = { factory: true, collector: true, models: true, historian: true };
+    const defaults: Record<string, boolean> = { factory: true, collector: true, models: true, historian: true, edge: true };
     try {
       const saved = localStorage.getItem('fx.sidebar.groups');
       if (saved) {

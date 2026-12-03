@@ -176,8 +176,12 @@ class FakeConn:
             self.stats["notify_bytes"] += sum(len(p) for p in args[1])
         return "OK"
 
-    async def fetchval(self, *_: Any) -> Any:
-        return True
+    async def fetchval(self, sql: str = "", *_: Any) -> Any:
+        # The pipeline microbenchmark represents an installation without a paired Edge.
+        return "installation_profile" not in sql and "peer_trust" not in sql
+
+    async def fetchrow(self, sql: str = "", *_: Any) -> Any:
+        return None
 
 
 class _Acquire:

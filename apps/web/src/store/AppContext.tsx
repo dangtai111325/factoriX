@@ -143,8 +143,6 @@ interface AppContextType {
   commissionAcquisition: (connectionId: string) => Promise<{ passed: boolean; stages: Array<{ name: string; status: string; latency?: number }>; errorCode?: string }>
   activateAcquisition: (prepared: PreparedConnection, draft: AcquisitionDraft) => Promise<void>
   deleteConnection: (connectionId: string) => Promise<void>
-  issueEnrollmentToken: (edgeId: string) => Promise<{ enrollment_token: string; expires_at: string; expires_in_seconds: number; edge_id: string }>
-  queueApplianceEnroll: (edgeId: string) => Promise<{ status: string }>
   addSignal: (signal: Partial<SignalItem>) => void
   bulkDeleteSignals: (signalIds: string[]) => { count: number; undo: () => void }
   saveCalculatedSignal: (signal: Partial<SignalItem>) => void
@@ -268,6 +266,10 @@ function mapConnection(row: Record<string, unknown>): ConnectionItem {
     siteId: text(row.site_id),
     edgeId: text(row.edge_id),
     edgeName: text(row.edge_name) || undefined,
+    readOnly: Boolean(row.read_only),
+    originLabel: text(row.origin_label) || undefined,
+    originInstallationId: text(row.origin_installation_id) || undefined,
+    linkStatus: text(row.link_status) || undefined,
     latencyMs: 0,
     lastConnected: text(row.last_success_at),
     lastSuccessAt: text(row.last_success_at),
@@ -362,7 +364,11 @@ function mapSignal(row: Record<string, unknown>, connectionName: Map<string, str
     sourceConnectionId: connectionId,
     sourceConnectionName: text(row.connection_name) || connectionName.get(connectionId) || '',
     connectionProtocol: text(row.connection_protocol),
-    edgeName: text(row.edge_name) || undefined,
+    edgeName: text(row.edge_name || row.origin_label) || undefined,
+    readOnly: Boolean(row.read_only),
+    originLabel: text(row.origin_label) || undefined,
+    originInstallationId: text(row.origin_installation_id) || undefined,
+    linkStatus: text(row.link_status) || undefined,
     resourceId: text(row.resource_id),
     resourcePath: text(row.resource_name || row.resource_code),
     dataType: dataType === 'boolean' || dataType === 'bool' ? 'boolean' : signalType(dataType),
@@ -1085,31 +1091,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }
 
-  const ensureEdge = async (siteId: string) => {
-    const edgeRows = await api<{ items: Array<Record<string, unknown>> }>('/api/v1/edges')
-    const existing = (edgeRows.items || []).find((item) => text(item.site_id) === siteId)
-    if (existing) return text(existing.id)
-    const created = await api<{ id: string }>('/api/v1/edges', {
-      method: 'POST',
-      body: JSON.stringify({ site_id: siteId, name: 'Appliance edge' }),
-    })
-    await api(`/api/v1/edges/${created.id}/appliance`, { method: 'POST' })
-    return created.id
-  }
-
   const prepareAcquisition = async (draft: AcquisitionDraft): Promise<PreparedConnection> => {
     const resource = allResources.find((item) => item.id === draft.resourceId)
     const siteId = resource?.attributes?.siteId
     if (!resource || !siteId) throw new Error('Choose a machine that belongs to a site.')
     if (draft.protocol === 'mqtt' && !draft.extra.trim()) throw new Error('MQTT needs one topic.')
     if (!draft.host.trim()) throw new Error('The endpoint is required.')
-    const edgeId = await ensureEdge(siteId)
     const created = await api<{ id: string; jobs?: Array<{ id: string }> }>('/api/v1/connections', {
       method: 'POST',
       body: JSON.stringify({
         name: draft.name || `${draft.protocol} ${draft.host}`,
         site_id: siteId,
-        edge_id: edgeId,
         protocol: storedProtocol(draft.protocol),
         config: connectionConfig(draft),
       }),
@@ -1117,7 +1109,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const jobId = created.jobs?.[0]?.id
     if (!jobId) throw new Error('The collector did not create an acquisition job.')
     await refresh()
-    return { connectionId: created.id, jobId, edgeId }
+    return { connectionId: created.id, jobId, edgeId: '' }
   }
 
   const commissionAcquisition = async (connectionId: string) => {
@@ -1173,10 +1165,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })),
       }),
     })
-    await api('/api/v1/config-releases/publish', {
-      method: 'POST',
-      body: JSON.stringify({ edge_id: prepared.edgeId }),
-    })
     await refresh()
   }
 
@@ -1189,22 +1177,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const deleteConnection = async (connectionId: string) => {
     await api(`/api/v1/connections/${connectionId}`, { method: 'DELETE' })
     await refresh()
-  }
-
-  const issueEnrollmentToken = async (edgeId: string) => {
-    const issued = await api<{
-      enrollment_token: string
-      expires_at: string
-      expires_in_seconds: number
-      edge_id: string
-    }>(`/api/v1/edges/${edgeId}/enrollment-token`, { method: 'POST' })
-    return issued
-  }
-
-  const queueApplianceEnroll = async (edgeId: string) => {
-    const result = await api<{ status: string }>(`/api/v1/edges/${edgeId}/appliance`, { method: 'POST' })
-    await refresh()
-    return result
   }
 
   const value: AppContextType = {
@@ -1259,8 +1231,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     commissionAcquisition,
     activateAcquisition,
     deleteConnection,
-    issueEnrollmentToken,
-    queueApplianceEnroll,
     addSignal: () => undefined,
     bulkDeleteSignals: () => ({
       count: 0,

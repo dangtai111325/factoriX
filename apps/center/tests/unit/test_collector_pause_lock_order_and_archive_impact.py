@@ -12,7 +12,7 @@ from uuid import uuid4
 import pytest
 from factorix.domain.health import data_collection_status
 from factorix.domain.signal_state import evaluate_signal_state
-from factorix.modules import collect, data_models, edge_sync, models_engine, resources, telemetry, usage
+from factorix.modules import collect, data_models, models_engine, resources, telemetry, usage
 from factorix.platform.errors import AppError
 
 NOW = datetime(2026, 11, 9, 3, 0, tzinfo=timezone.utc)
@@ -48,7 +48,6 @@ def test_connection_rows_are_locked_in_id_order_and_after_model_composition() ->
 
     assert "note_samples(" in inspect.getsource(telemetry._mark_connections_live)
     assert "ORDER BY id\n            FOR UPDATE" in inspect.getsource(HS.note_samples).replace("\r\n", "\n")
-    assert "ORDER BY id\n        FOR UPDATE" in inspect.getsource(edge_sync._apply_connection_reports).replace("\r\n", "\n")
     store = inspect.getsource(telemetry._store_batch)
     assert "sorted(newest_per_signal(new_rows).values(), key=lambda row: str(row[1].signal_id))" in store
 
@@ -143,7 +142,7 @@ def _archive_patches(models: list[dict[str, Any]]):
         patch.object(resources, "audit", AsyncMock()),
         patch.object(resources, "get_resource", AsyncMock(return_value={"id": str(resource["id"])})),
         patch.object(usage, "models_using_resource", AsyncMock(return_value=models)),
-        patch("factorix.modules.collect.bump_edge_release", AsyncMock()),
+        patch("factorix.modules.collect._notify_config_changed", AsyncMock()),
     ]
 
 

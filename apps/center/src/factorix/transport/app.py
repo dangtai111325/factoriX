@@ -16,6 +16,10 @@ from factorix.transport._app_compat import *  # noqa: F401,F403
 from factorix.transport.http.routers import (
     probes as _probes_routes,
     auth as _auth_routes,
+    installation as _installation_routes,
+    fleet as _fleet_routes,
+    sync as _sync_routes,
+    replication as _replication_routes,
     sites_resources as _sites_resources_routes,
     graph as _graph_routes,
     connections as _connections_routes,
@@ -54,6 +58,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     )
     from factorix.platform.tdengine import TDEngineClient, TDEngineConfig
 
+    from factorix.transport.background.leader import BackgroundLeaderLock
+
     cfg = _settings()
     td_client: TDEngineClient | None = None
     if cfg.tdengine_dsn:
@@ -70,28 +76,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.history_provider = history_provider
         app.state.model_snapshot_provider = snapshot_provider
 
-    task = asyncio.create_task(_background_health_loop(), name="health-loop")
-    enroll_task = asyncio.create_task(_appliance_auto_enroll(), name="appliance-enroll")
-    notify_task = asyncio.create_task(_pg_notify_bridge_loop(), name="pg-notify-bridge")
+    leader_lock = BackgroundLeaderLock(cfg.database_url)
+    is_leader = bool(getattr(cfg, "run_background_workers", True)) and await leader_lock.acquire()
+    app.state.is_background_leader = is_leader
+
     _wire_hub_freshness()
     stream_heartbeat_task = asyncio.create_task(hub.heartbeat_loop(lambda: iso_ms(utcnow())), name="stream-heartbeat")
-    # Data Model v2: one sampling scheduler, the only writer of model_state / model_snapshots.
-    models_engine.ENGINE.start()
-    # Managed recording of Data Model fields into user subtables (outbox -> TDengine), WS-H.
-    from factorix.modules import storage_model_recorder
+    bg_tasks: list[asyncio.Task[Any]] = [stream_heartbeat_task]
+    if is_leader:
+        task = asyncio.create_task(_background_health_loop(), name="health-loop")
+        notify_task = asyncio.create_task(_pg_notify_bridge_loop(), name="pg-notify-bridge")
+        bg_tasks.extend([task, notify_task])
+        # Data Model v2: one sampling scheduler, the only writer of model_state / model_snapshots.
+        models_engine.ENGINE.start()
+        # Managed recording of Data Model fields into user subtables (outbox -> TDengine), WS-H.
+        from factorix.modules import storage_model_recorder
 
-    if td_client is not None:
-        storage_model_recorder.DISPATCHER.start(td_client)
-    app.state.background_tasks = (task, enroll_task, notify_task, stream_heartbeat_task)
+        if td_client is not None:
+            storage_model_recorder.DISPATCHER.start(td_client)
+    app.state.background_tasks = tuple(bg_tasks)
     try:
         yield
     finally:
         await _stop(stream_heartbeat_task)
-        await _stop(notify_task)
-        await _stop(enroll_task)
-        await models_engine.ENGINE.stop()
-        await storage_model_recorder.DISPATCHER.stop()
-        await _stop(task)
+        if is_leader:
+            for t in bg_tasks[1:]:
+                await _stop(t)
+            await models_engine.ENGINE.stop()
+            from factorix.modules import storage_model_recorder
+
+            await storage_model_recorder.DISPATCHER.stop()
+        await leader_lock.release()
         configure_live_state_provider(None)
         configure_history_provider(None)
         configure_model_snapshot_provider(None)
@@ -201,6 +216,10 @@ def _mount_spa() -> None:
 # Route tables replayed onto the app in the original registration order (B2; routes stay on app.router).
 _probes_routes.router.register(app)
 _auth_routes.router.register(app)
+_installation_routes.router.register(app)
+_fleet_routes.router.register(app)
+_sync_routes.router.register(app)
+_replication_routes.router.register(app)
 _sites_resources_routes.router.register(app)
 _graph_routes.router.register(app)
 _connections_routes.router.register(app)
@@ -229,10 +248,13 @@ _shims.forward_patches(
     "factorix.transport.http.deps",
     "factorix.transport.ws.stream",
     "factorix.transport.background.notify_bridge",
-    "factorix.transport.background.appliance_enroll",
     "factorix.transport.background.health_loop",
     "factorix.transport.http.routers.probes",
     "factorix.transport.http.routers.auth",
+    "factorix.transport.http.routers.installation",
+    "factorix.transport.http.routers.fleet",
+    "factorix.transport.http.routers.sync",
+    "factorix.transport.http.routers.replication",
     "factorix.transport.http.routers.sites_resources",
     "factorix.transport.http.routers.graph",
     "factorix.transport.http.routers.connections",

@@ -87,6 +87,10 @@ export interface ConnectionItem {
   site_id?: string;
   edgeId?: string;
   edge_id?: string;
+  readOnly?: boolean;
+  originLabel?: string;
+  originInstallationId?: string;
+  linkStatus?: string;
   health?: string;
   latencyMs: number;
   lastConnected: string;
@@ -168,6 +172,10 @@ export interface SignalItem {
   /** Position in the Center list (resource code, creation time, source ordinal). */
   listIndex?: number;
   edgeName?: string;
+  readOnly?: boolean;
+  originLabel?: string;
+  originInstallationId?: string;
+  linkStatus?: string;
   connectionProtocol?: string;
   sampleIntervalMs: number;
   bindingType?: SignalBindingType;

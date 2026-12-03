@@ -26,6 +26,15 @@ import { ResourceTypeIcon, resourceTypeLabel } from '../../components/common/Res
 import { useApp } from '../../store/AppContext';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useAuth } from '../../features/auth';
+import { useInstallation } from '../../features/installation';
+import {
+  attachOrMoveMount,
+  getMountedFactoryTree,
+  listFleetEdges,
+  type FleetEdgeItem,
+  type MountedResourceNode,
+} from '../../features/edge';
+import { ModalPortal } from '../../components/modals/ModalPortal';
 import { ApiError, api } from '../../api/client';
 import { ResourceNode, SignalItem } from '../../types';
 import { AddResourceModal, NewResourceInput } from '../../components/modals/AddResourceModal';
@@ -390,6 +399,7 @@ export const FactoryStructurePage: React.FC = () => {
     loadState,
   } = useApp();
   const { state: authState } = useAuth();
+  const { capabilities } = useInstallation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -421,7 +431,61 @@ export const FactoryStructurePage: React.FC = () => {
   const [detail, setDetail] = useState<ResourceDetail | null>(null);
   const [historyTick, setHistoryTick] = useState(0);
 
-  const resources = useMemo(() => enrichResourceCounts(rawResources, signals), [rawResources, signals]);
+  const [mountedNodes, setMountedNodes] = useState<MountedResourceNode[]>([]);
+  const [isAttachOpen, setIsAttachOpen] = useState(false);
+  const [fleetChoices, setFleetChoices] = useState<FleetEdgeItem[]>([]);
+  const [attachEdgeId, setAttachEdgeId] = useState('');
+  const [attachParentId, setAttachParentId] = useState('');
+  const [attachAlias, setAttachAlias] = useState('');
+  const [attaching, setAttaching] = useState(false);
+
+  const loadCenterMounts = useCallback(async () => {
+    if (!capabilities.can_manage_fleet) {
+      setMountedNodes([]);
+      return;
+    }
+    try {
+      const data = await getMountedFactoryTree();
+      setMountedNodes(data.resources || []);
+    } catch {
+      // Keep cached mounted nodes if transiently unavailable
+    }
+  }, [capabilities.can_manage_fleet]);
+
+  useEffect(() => {
+    void loadCenterMounts();
+  }, [loadCenterMounts]);
+
+  const mirroredById = useMemo(() => {
+    const map = new Map<string, MountedResourceNode>();
+    mountedNodes.forEach((m) => map.set(m.id, m));
+    return map;
+  }, [mountedNodes]);
+
+  const mirroredAsNodes = useMemo<ResourceNode[]>(() => {
+    return mountedNodes.map((m) => {
+      const k = m.type_key.toLowerCase();
+      const mappedType: ResourceNode['type'] =
+        k === 'site' || k === 'area' || k === 'work_center' || k === 'asset' || k === 'position' || k === 'machine' || k === 'line' || k === 'zone'
+          ? (k as ResourceNode['type'])
+          : 'machine';
+      return {
+        id: m.id,
+        name: m.name,
+        code: m.code,
+        type: mappedType,
+        status: m.link_status === 'ONLINE' ? ('running' as const) : ('offline' as const),
+        parentId: m.parent_id || undefined,
+        description: m.description,
+        attributes: { origin_edge: m.edge_label, read_only: 'true' },
+      };
+    });
+  }, [mountedNodes]);
+
+  const resources = useMemo(
+    () => enrichResourceCounts([...rawResources, ...mirroredAsNodes], signals),
+    [rawResources, mirroredAsNodes, signals],
+  );
 
   const showToast = useCallback((next: ToastSpec) => showToastSpec(next), [showToastSpec]);
   // One restore at a time per resource (in-flight guard for the Restore buttons and Undo).
@@ -442,10 +506,11 @@ export const FactoryStructurePage: React.FC = () => {
   const safeRefresh = useCallback(async () => {
     try {
       await refresh();
+      await loadCenterMounts();
     } catch (caught) {
       setPageError(`The model could not be reloaded: ${translateApiError(caught)}`);
     }
-  }, [refresh]);
+  }, [refresh, loadCenterMounts]);
 
   // R1-42: after a change, the tree must show it. A slower metadata reload that started before the
   // change can still land after ours with the old list; while the expected state is missing (up to
@@ -659,6 +724,13 @@ export const FactoryStructurePage: React.FC = () => {
     if (!selectedId) {
       setAuditRows([]);
       setDetail(null);
+      return;
+    }
+    const mirror = mirroredById.get(selectedId);
+    if (mirror) {
+      setAuditRows([]);
+      setAuditState('idle');
+      setDetail({ description: mirror.description });
       return;
     }
     let active = true;
@@ -1049,6 +1121,24 @@ export const FactoryStructurePage: React.FC = () => {
           >
             Add resource
           </Button>
+          {capabilities.can_manage_fleet && (
+            <Button
+              variant="secondary"
+              icon={<Share2 className="w-4 h-4" />}
+              onClick={() => {
+                setAttachParentId(selectedResource && !mirroredById.has(selectedResource.id) ? selectedResource.id : '');
+                setIsAttachOpen(true);
+                void listFleetEdges({ limit: 200 }).then((res) => {
+                  const activeEdges = res.items.filter((x) => x.enrollment_state !== 'REVOKED');
+                  setFleetChoices(activeEdges);
+                  if (activeEdges.length && !attachEdgeId) setAttachEdgeId(activeEdges[0].id);
+                }).catch(() => {});
+              }}
+              className="whitespace-nowrap"
+            >
+              Attach Edge
+            </Button>
+          )}
           <MenuButton
             label="More"
             ariaLabel="More hierarchy actions"
@@ -1324,7 +1414,7 @@ export const FactoryStructurePage: React.FC = () => {
         <div className="col-span-12 lg:col-span-5 min-w-0 space-y-3.5 lg:h-[calc(100vh-210px)] lg:min-h-[620px] lg:overflow-y-auto lg:pr-1">
           <section className="fx-card p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
+              <div className="min-w-0 flex-1 basis-[200px]">
                 <div className="flex items-center gap-2 min-w-0">
                   <span className="text-[#7A8AA3]">
                     <ResourceTypeIcon type={selectedResource.type} size={18} />
@@ -1340,8 +1430,24 @@ export const FactoryStructurePage: React.FC = () => {
                   <Badge variant={selectedStatus.variant} dot={selectedSignals.length > 0}>
                     {selectedStatus.label}
                   </Badge>
+                  {mirroredById.has(selectedResource.id) && (
+                    <Badge variant="neutral">
+                      Read-only Edge · {mirroredById.get(selectedResource.id)?.edge_label}
+                    </Badge>
+                  )}
                 </div>
               </div>
+              {mirroredById.has(selectedResource.id) ? (
+                <div className="flex items-center gap-2 shrink-0 flex-wrap">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={() => navigate(`/edge/instances/${encodeURIComponent(mirroredById.get(selectedResource.id)!.fleet_installation_id)}`)}
+                  >
+                    Open Origin Edge
+                  </Button>
+                </div>
+              ) : (
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
                 <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={goToAddData}>
                   Add data
@@ -1371,6 +1477,7 @@ export const FactoryStructurePage: React.FC = () => {
                   ]}
                 />
               </div>
+              )}
             </div>
           </section>
 
@@ -1537,6 +1644,67 @@ export const FactoryStructurePage: React.FC = () => {
         onClose={() => setArchiveTarget(null)}
         onConfirm={confirmArchive}
       />
+
+      {isAttachOpen && (
+        <ModalPortal>
+          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+            <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-md shadow-xl space-y-4">
+              <h2 className="text-[17px] font-bold text-[#111B37]">Attach Edge Subtree</h2>
+              <form
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!attachEdgeId) return;
+                  setAttaching(true);
+                  setPageError(null);
+                  try {
+                    await attachOrMoveMount(attachEdgeId, {
+                      center_parent_id: attachParentId || null,
+                      alias: attachAlias.trim() || null,
+                    });
+                    setIsAttachOpen(false);
+                    await loadCenterMounts();
+                    showToast({ message: 'Edge attached to Factory Model.', tone: 'info' });
+                  } catch (err) {
+                    setPageError(err instanceof Error ? translateApiError(err) : 'Could not attach Edge.');
+                  } finally {
+                    setAttaching(false);
+                  }
+                }}
+                className="space-y-3"
+              >
+                <div>
+                  <label className="block text-[12px] font-semibold text-[#334568] mb-1">Edge installation</label>
+                  <select value={attachEdgeId} onChange={(e) => setAttachEdgeId(e.target.value)} className="fx-input w-full" required>
+                    {fleetChoices.length === 0 && <option value="">No paired Edge available</option>}
+                    {fleetChoices.map((fc) => (
+                      <option key={fc.id} value={fc.id}>{fc.label} ({fc.link_status})</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center parent resource</label>
+                  <select value={attachParentId} onChange={(e) => setAttachParentId(e.target.value)} className="fx-input w-full">
+                    <option value="">Virtual enterprise root</option>
+                    {rawResources.map((r) => (
+                      <option key={r.id} value={r.id}>{r.name} ({r.code})</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="block text-[12px] font-semibold text-[#334568] mb-1">Mount alias (optional)</label>
+                  <input value={attachAlias} onChange={(e) => setAttachAlias(e.target.value)} className="fx-input w-full" maxLength={100} />
+                </div>
+                <div className="flex justify-end gap-2 pt-2">
+                  <Button variant="secondary" type="button" onClick={() => setIsAttachOpen(false)}>Cancel</Button>
+                  <Button variant="primary" type="submit" disabled={attaching || !attachEdgeId}>
+                    {attaching ? 'Attaching…' : 'Attach Edge'}
+                  </Button>
+                </div>
+              </form>
+            </div>
+          </div>
+        </ModalPortal>
+      )}
 
       {toastView}
     </div>

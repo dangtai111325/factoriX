@@ -24,7 +24,6 @@ COPY apps/center/pyproject.toml /opt/factorix/apps/center/pyproject.toml
 COPY apps/acquisition/src /opt/factorix/apps/acquisition/src
 COPY apps/acquisition/pyproject.toml /opt/factorix/apps/acquisition/pyproject.toml
 COPY apps/shared/src /opt/factorix/apps/shared/src
-COPY apps/edge/src /opt/factorix/apps/edge/src
 COPY infrastructure/postgres /opt/factorix/infrastructure/postgres
 COPY infrastructure/docker /opt/factorix/infrastructure/docker
 COPY --from=web /src/dist /opt/factorix/apps/web/dist
@@ -32,20 +31,13 @@ RUN sed -i 's/\r$//' /opt/factorix/infrastructure/docker/entrypoint.sh /opt/fact
     && chmod +x /opt/factorix/infrastructure/docker/entrypoint.sh /opt/factorix/infrastructure/docker/backup.sh
 ENV PATH="/usr/lib/postgresql/17/bin:${PATH}" \
     LANG=C.UTF-8 \
-    PYTHONPATH=/opt/factorix/apps/center/src:/opt/factorix/apps/acquisition/src:/opt/factorix/apps/edge/src:/opt/factorix/apps/shared/src \
+    PYTHONPATH=/opt/factorix/apps/center/src:/opt/factorix/apps/acquisition/src:/opt/factorix/apps/shared/src \
     FACTORIX_WEB_DIST=/opt/factorix/apps/web/dist \
     FACTORIX_APPLIANCE=true \
     FACTORIX_DATA_DIR=/data \
     FACTORIX_COLLECTOR_MODE=acquisition \
     FACTORIX_ACQUISITION_DIR=/data/acquisition \
-    FACTORIX_EDGE_WAIT=1 \
-    FACTORIX_CENTER_URL=http://127.0.0.1:8080 \
-    FACTORIX_OUTBOX_PATH=/data/outbox.sqlite \
-    FACTORIX_CREDENTIAL_PATH=/data/edge-credential \
-    FACTORIX_ENROLLMENT_FILE=/data/enrollment \
-    FACTORIX_CONFIG_PATH=/data/active-config.json \
-    FACTORIX_EDGE_HEALTH=/data/edge-health.json \
     FACTORIX_SCHEMA_SQL=/opt/factorix/infrastructure/postgres/001_schema.sql
-EXPOSE 8080
+EXPOSE 8080 8443
 VOLUME ["/data"]
 ENTRYPOINT ["/opt/factorix/infrastructure/docker/entrypoint.sh"]

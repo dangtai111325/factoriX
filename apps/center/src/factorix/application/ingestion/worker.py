@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 from collections import deque
 from dataclasses import replace
 import time
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import asyncpg
 
@@ -144,11 +145,24 @@ class IngestionWorker(
         self._heartbeat_task: asyncio.Task[None] | None = None
         self._notify_task: asyncio.Task[None] | None = None
         self._notify_conn: asyncpg.Connection | None = None
+        self._intent_owner_id = f"{self.instance_id}:{uuid4().hex}"
+        self._intent_owner_lock_key: int | None = None
+        self._intent_lock_conn: asyncpg.Connection | None = None
 
     async def start(self) -> None:
         self._stopping = False
         self._stop_event.clear()
         await self.pg.start()
+        if getattr(self.pg, "_pool", None) is not None and isinstance(getattr(self.pg, "_dsn", None), str):
+            key = (int.from_bytes(hashlib.sha256(self._intent_owner_id.encode()).digest()[:8], "big") & 0x7FFFFFFFFFFFFFFF) or 1
+            conn = await asyncpg.connect(self.pg._dsn, command_timeout=15.0)
+            try:
+                await conn.execute("SELECT pg_advisory_lock($1::bigint)", key)
+            except BaseException:
+                await conn.close()
+                raise
+            self._intent_lock_conn = conn
+            self._intent_owner_lock_key = key
         self._batcher_task = asyncio.create_task(self._batcher_loop(), name="ingestion-batcher")
         self._heartbeat_task = asyncio.create_task(self._heartbeat_loop(), name="ingestion-heartbeat")
         if self._notify_dsn:
@@ -206,6 +220,10 @@ class IngestionWorker(
             except Exception:  # noqa: BLE001
                 pass
             self._notify_conn = None
+        if self._intent_lock_conn is not None:
+            await self._intent_lock_conn.close()
+            self._intent_lock_conn = None
+            self._intent_owner_lock_key = None
         await self.pg.close()
 
     async def _heartbeat_loop(self) -> None:

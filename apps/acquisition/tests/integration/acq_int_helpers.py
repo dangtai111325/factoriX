@@ -127,6 +127,7 @@ async def reset_ephemeral_pg(pool: asyncpg.Pool) -> None:
             """
             TRUNCATE TABLE
                 tenants,
+                installation_profile,
                 login_throttle,
                 audit_events,
                 observations,
@@ -202,18 +203,6 @@ async def seed_5_protocols(
                 now,
             )
             await conn.execute(
-                """
-                INSERT INTO edge_nodes (
-                    id, tenant_id, site_id, name, enrollment_status, desired_revision, active_revision,
-                    health, software_version, outbox_pending, created_at
-                ) VALUES ($1, $2, $3, 'Local Collector', 'ENROLLED', 1, 1, 'CONFIG_VALIDATED', 'acq-v1', 0, $4)
-                """,
-                edge_id,
-                tenant_id,
-                site_id,
-                now,
-            )
-            await conn.execute(
                 "INSERT INTO secret_store (id, tenant_id, ciphertext, created_at) VALUES ($1, $2, $3, $4)",
                 http_secret_id,
                 tenant_id,
@@ -248,7 +237,7 @@ async def seed_5_protocols(
                     cid,
                     tenant_id,
                     site_id,
-                    edge_id,
+                    None,
                     proto,
                     name,
                     endpoint_redacted,

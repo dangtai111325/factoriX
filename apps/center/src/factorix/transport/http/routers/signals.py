@@ -8,6 +8,8 @@ from fastapi import Depends, Request
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.installation import require_capability
+from factorix.application.replication.adapters import list_replica_signals
 from factorix.modules import collect, telemetry
 from factorix.modules import usage
 from factorix.modules.collect import SignalBulkActionIn, SignalBulkIn, SignalPatch
@@ -20,28 +22,47 @@ from factorix.transport.http.routing import RouteTable
 from factorix.transport.http.deps import _ids, admin, db_session
 
 router = RouteTable()
+_require_ot = require_capability("can_collect_ot")
 
 
 @router.get("/api/v1/signals")
-async def signals(resource_id: str | None = None, q: str | None = None, limit: int = 200, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def signals(
+    resource_id: str | None = None,
+    q: str | None = None,
+    origin_installation_id: str | None = None,
+    limit: int = 200,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
-    return {"items": await collect.list_signals(session, tenant_id, resource_id=resource_id, query=q, limit=limit)}
+    items = list(await collect.list_signals(session, tenant_id, resource_id=resource_id, query=q, limit=limit))
+    if not origin_installation_id:
+        items.extend(
+            await list_replica_signals(
+                session, tenant_id, resource_id=resource_id, query=q, origin_installation_id=None, limit=limit
+            )
+        )
+    else:
+        items = await list_replica_signals(
+            session, tenant_id, resource_id=resource_id, query=q, origin_installation_id=origin_installation_id, limit=limit
+        )
+    return {"items": items[:max(1, min(limit, 1000))]}
 
 
 @router.post("/api/v1/signals/bulk", status_code=201)
-async def signal_bulk(body: SignalBulkIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def signal_bulk(body: SignalBulkIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.bulk_signals(session, tenant_id, actor, body, correlation_id(request))
 
 
 @router.patch("/api/v1/signals/{signal_id}")
-async def patch_signal(signal_id: str, body: SignalPatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def patch_signal(signal_id: str, body: SignalPatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.patch_signal(session, tenant_id, actor, parse_uuid(signal_id), body, correlation_id(request))
 
 
 @router.delete("/api/v1/signals/{signal_id}")
-async def delete_signal(signal_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def delete_signal(signal_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.delete_signal(session, tenant_id, actor, parse_uuid(signal_id), correlation_id(request))
 
@@ -72,20 +93,20 @@ async def signals_usage(body: SignalUsageIn, principal: dict[str, Any] = Depends
 
 
 @router.post("/api/v1/signals/bulk-properties")
-async def signal_bulk_properties(body: collect.SignalBulkPropertiesIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def signal_bulk_properties(body: collect.SignalBulkPropertiesIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     """Set unit, expected interval and/or round digits on many signals, all or nothing (R4-SG-02)."""
     tenant_id, actor = _ids(principal)
     return await collect.bulk_properties_signals(session, tenant_id, actor, body, correlation_id(request))
 
 
 @router.post("/api/v1/signals/bulk-address")
-async def signal_bulk_address(body: collect.SignalBulkAddressIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def signal_bulk_address(body: collect.SignalBulkAddressIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.bulk_address_signals(session, tenant_id, actor, body, correlation_id(request))
 
 
 @router.post("/api/v1/signals/bulk-action")
-async def signal_bulk_action(body: SignalBulkActionIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def signal_bulk_action(body: SignalBulkActionIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.bulk_action_signals(session, tenant_id, actor, body, correlation_id(request))
 

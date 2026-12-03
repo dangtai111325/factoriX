@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
+import { useInstallation } from '../../features/installation';
 import { ProtocolType, ResourceNode } from '../../types';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
@@ -145,6 +146,7 @@ export const AddDataWizardPage: React.FC = () => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
   const { resources, connections, edges, signals, refresh } = useApp();
+  const { capabilities } = useInstallation();
 
   const queryResourceId = searchParams.get('resourceId');
   const queryConnectionId = searchParams.get('connectionId');
@@ -795,9 +797,6 @@ export const AddDataWizardPage: React.FC = () => {
           results.push({ resourceId: target.resourceId, name: target.name, ok: false, message: error instanceof Error ? error.message : 'Request failed' });
         }
       }
-      if (results.some((r) => r.ok) && connDetail.edge_id) {
-        await api('/api/v1/config-releases/publish', { method: 'POST', body: JSON.stringify({ edge_id: connDetail.edge_id }) });
-      }
       await refresh().catch((error) => console.warn('Refresh after Start collecting failed', error));
       setOutcomes(results);
       if (results.every((r) => r.ok)) {
@@ -907,6 +906,24 @@ export const AddDataWizardPage: React.FC = () => {
     }
     return { ...rateBudget(paths.size, intervalMs, rateLimit), existing };
   })();
+
+  if (!capabilities.can_collect_ot) {
+    return (
+      <div className="max-w-2xl mx-auto py-12">
+        <Card className="p-6 space-y-3">
+          <h1 className="text-[18px] font-bold text-[#111B37]">Add Data Wizard Disabled on Center</h1>
+          <p className="text-[13px] text-[#657794] leading-relaxed">
+            Direct OT connection and field onboarding is available only on <strong>Edge</strong> installations. Center aggregates replicated catalogs and streams from paired Edge nodes.
+          </p>
+          <div className="pt-2">
+            <Button variant="primary" onClick={() => navigate('/overview')}>
+              Back to Overview
+            </Button>
+          </div>
+        </Card>
+      </div>
+    );
+  }
 
   return (
     <div className="max-w-6xl mx-auto space-y-6 pb-12">

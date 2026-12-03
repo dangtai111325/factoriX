@@ -20,6 +20,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.live.freshness_service import FreshnessService, freshness_service
+from factorix.application.replication.adapters import load_replica_catalog_groups
 from factorix.modules import storage_bindings as SB
 from factorix.modules.common import fetch_all, iso_ms, utcnow
 
@@ -194,6 +195,15 @@ async def sources_by_machine(session: AsyncSession, tenant_id: UUID, *, search: 
             })
 
     items = [g for g in groups.values() if g["signals"] or g["models"] or g["subtables"]]
+    replica_groups = await load_replica_catalog_groups(
+        session,
+        tenant_id,
+        search=search,
+        kinds=kinds,
+        now=now,
+        base_resources=resources,
+    )
+    items.extend(replica_groups)
     items.sort(key=lambda g: (g["resource"]["id"] is None, " / ".join(g["path"]), g["resource"]["name"]))
     return {
         "items": items,

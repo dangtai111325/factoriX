@@ -1,0 +1,747 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { Loader2, Pause, Play, Plus, RefreshCw, Save, Trash2, Zap } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Badge } from '../../components/common/Badge';
+import { Button } from '../../components/common/Button';
+import { Card } from '../../components/common/Card';
+import { useInstallation } from '../../features/installation';
+import {
+  cancelBackfillJob,
+  createBackfillJob,
+  getEdgePolicy,
+  getSyncProgress,
+  getSyncStatus,
+  listBackfillJobs,
+  pauseEdgeSync,
+  previewBackfillCoverage,
+  pushCatalogNow,
+  resumeEdgeSync,
+  runSyncNow,
+  saveEdgePolicy,
+  type BackfillCoveragePreview,
+  type BackfillJobItem,
+  type EdgeSyncPolicyResponse,
+  type PolicyMode,
+  type SyncPolicyRule,
+  type SyncProgressResponse,
+  type SyncStatusResponse,
+} from '../../features/edge';
+import { translateApiError } from '../../utils/apiErrors';
+
+import { backfillSelector, listBackfillSources, sourceKey, sourceKinds, sourceLabels, type BackfillMode, type SourceOption, type SourceScope } from './backfillSources';
+
+function localDateTime(time: number) {
+  const date = new Date(time);
+  return new Date(time - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
+type SyncTab = 'policies' | 'progress' | 'backfill';
+
+export const SynchronizationPage: React.FC = () => {
+  const navigate = useNavigate();
+  const { profile } = useInstallation();
+  const [tab, setTab] = useState<SyncTab>('policies');
+  const [status, setStatus] = useState<SyncStatusResponse | null>(null);
+  const [progress, setProgress] = useState<SyncProgressResponse | null>(null);
+  const [backfills, setBackfills] = useState<BackfillJobItem[]>([]);
+  const [selectedEdgeId, setSelectedEdgeId] = useState<string>('');
+  const [policy, setPolicy] = useState<EdgeSyncPolicyResponse | null>(null);
+  const [draftMode, setDraftMode] = useState<PolicyMode>('LATEST');
+  const [draftRules, setDraftRules] = useState<SyncPolicyRule[]>([]);
+  const [ruleKind, setRuleKind] = useState<'resource' | 'signal' | 'model'>('signal');
+  const [ruleId, setRuleId] = useState('');
+  const [ruleMode, setRuleMode] = useState<PolicyMode>('FULL_HISTORY');
+  const [bfOriginChoice, setBfOriginChoice] = useState('');
+  const [bfHistoryMode, setBfHistoryMode] = useState<BackfillMode>('signal_operational');
+  const [bfFromDate, setBfFromDate] = useState(() => localDateTime(Date.now() - 24 * 3600_000));
+  const [bfToDate, setBfToDate] = useState(() => localDateTime(Date.now()));
+  const [bfScope, setBfScope] = useState<SourceScope | ''>('');
+  const [bfSelected, setBfSelected] = useState<SourceOption[]>([]);
+  const [bfSearch, setBfSearch] = useState('');
+  const [bfCatalog, setBfCatalog] = useState<{ key: string; options: SourceOption[]; error?: string } | null>(null);
+  const [bfCatalogRevision, reloadBfCatalog] = useState(0);
+  const [bfPreview, setBfPreview] = useState<BackfillCoveragePreview | null>(null);
+  const previewGeneration = useRef(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const loadPolicy = useCallback(async (edgeId: string) => {
+    if (!edgeId) return;
+    try {
+      const p = await getEdgePolicy(edgeId);
+      setPolicy(p);
+      setDraftMode(p.default_mode);
+      setDraftRules(p.rules || []);
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Failed to load Edge policy.');
+    }
+  }, []);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [s, prog, bf] = await Promise.all([
+        getSyncStatus(),
+        getSyncProgress(),
+        listBackfillJobs(),
+      ]);
+      setStatus(s);
+      setProgress(prog);
+      setBackfills(bf.items || []);
+      const edges = s.edges || [];
+      const firstId = selectedEdgeId && edges.some((e) => e.id === selectedEdgeId) ? selectedEdgeId : edges[0]?.id || '';
+      if (firstId) {
+        setSelectedEdgeId(firstId);
+        await loadPolicy(firstId);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Failed to load synchronization status.');
+    } finally {
+      setLoading(false);
+    }
+  }, [selectedEdgeId, loadPolicy]);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleEdgeSelect = async (edgeId: string) => {
+    setSelectedEdgeId(edgeId);
+    setError(null);
+    await loadPolicy(edgeId);
+  };
+
+  const handleSavePolicy = async () => {
+    if (!selectedEdgeId || !policy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const saved = await saveEdgePolicy(selectedEdgeId, {
+        expected_revision: policy.revision,
+        default_mode: draftMode,
+        rules: draftRules,
+      });
+      setPolicy(saved);
+      setDraftMode(saved.default_mode);
+      setDraftRules(saved.rules || []);
+      setNotice(`Saved policy revision R${saved.revision} (desired -> Edge sync).`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Could not save policy.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleAddRule = () => {
+    const id = ruleId.trim();
+    if (!id) return;
+    setDraftRules((prev) => [
+      ...prev.filter((r) => !(r.selector_kind === ruleKind && r.selector_id === id)),
+      { selector_kind: ruleKind, selector_id: id, mode: ruleMode },
+    ]);
+    setRuleId('');
+  };
+
+  const handleEdgePauseToggle = async () => {
+    if (!status) return;
+    setBusy(true);
+    try {
+      const updated = status.local_paused ? await resumeEdgeSync() : await pauseEdgeSync();
+      setStatus(updated);
+      setNotice(updated.local_paused ? 'Local pause enabled.' : 'Local pause cleared.');
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Could not update pause state.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePushCatalog = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await pushCatalogNow();
+      setNotice(`Catalog snapshot applied on Center (revision ${String(res.applied_revision ?? 'latest')}).`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Catalog sync failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunSyncNow = async () => {
+    setBusy(true);
+    setError(null);
+    try {
+      await runSyncNow();
+      setNotice('Triggered immediate replication cycle.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Sync run failed.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const isCenter = (profile?.role || status?.role) === 'CENTER';
+  const bfEdge = bfOriginChoice ? status?.edges?.find((ed) => ed.origin_installation_id === bfOriginChoice) : status?.edges?.[0];
+  const bfOriginId = isCenter ? bfEdge?.origin_installation_id || '' : '';
+  const bfCatalogKey = JSON.stringify([isCenter, bfOriginId, bfHistoryMode, bfScope, bfCatalogRevision]);
+  const sourceCatalog = bfCatalog?.key === bfCatalogKey ? bfCatalog : null;
+  const bfOptions = sourceCatalog?.options ?? [];
+  const selectedKeys = new Set(bfSelected.map(sourceKey));
+  const options = bfOptions.filter((option) =>
+    selectedKeys.has(sourceKey(option)) || option.label.toLowerCase().includes(bfSearch.trim().toLowerCase()),
+  );
+  const selector = bfScope ? backfillSelector(bfScope, bfSelected) : null;
+  const canSubmitBackfill = (!isCenter || !!bfOriginId) && selector !== null &&
+    (bfScope === 'all' || (!!sourceCatalog && bfSelected.every((s) => bfOptions.some((o) => sourceKey(o) === sourceKey(s)))));
+
+  const clearPreview = () => {
+    previewGeneration.current += 1;
+    setBfPreview(null);
+  };
+
+  const resetBackfillSources = () => {
+    setBfSelected([]);
+    setBfSearch('');
+    clearPreview();
+  };
+
+  useEffect(() => {
+    if (tab !== 'backfill' || !bfScope || bfScope === 'all' || (isCenter && !bfOriginId)) return;
+    let current = true;
+    void listBackfillSources(bfScope, isCenter ? bfEdge?.id : undefined, bfOriginId).then(
+      (options) => { if (current) setBfCatalog({ key: bfCatalogKey, options }); },
+      (err: unknown) => {
+        if (current) setBfCatalog({ key: bfCatalogKey, options: [], error: err instanceof Error ? translateApiError(err) : 'Could not load sources.' });
+      },
+    );
+    return () => { current = false; };
+  }, [tab, isCenter, bfEdge?.id, bfOriginId, bfCatalogKey, bfScope]);
+
+  const backfillRequest = () => {
+    const from = new Date(bfFromDate);
+    const to = new Date(bfToDate);
+    if (!Number.isFinite(+from) || !Number.isFinite(+to) || from >= to) throw new Error('Enter a From time earlier than the To time.');
+    if (!canSubmitBackfill || selector === null) throw new Error('Choose an Origin Edge and select sources, or choose All sources.');
+    return { origin_installation_id: bfOriginId || undefined, history_mode: bfHistoryMode, from_ts: from.toISOString(), to_ts: to.toISOString(), selector };
+  };
+
+  const handlePreviewBackfill = async () => {
+    clearPreview();
+    const generation = previewGeneration.current;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await previewBackfillCoverage(backfillRequest());
+      if (previewGeneration.current === generation) setBfPreview(res);
+    } catch (err) {
+      if (previewGeneration.current === generation) setError(err instanceof Error ? translateApiError(err) : 'Could not preview backfill coverage.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCreateBackfill = async (e: React.FormEvent) => {
+    e.preventDefault();
+    clearPreview();
+    setBusy(true);
+    setError(null);
+    try {
+      await createBackfillJob(backfillRequest());
+      setNotice(`Created ${bfHistoryMode} backfill job.`);
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Could not create backfill job.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleCancelBackfill = async (jobId: string) => {
+    setBusy(true);
+    try {
+      await cancelBackfillJob(jobId);
+      setNotice('Backfill job canceled.');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Could not cancel backfill job.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5 pb-10 animate-in fade-in duration-200">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="fx-page-title">Synchronization</h1>
+          <p className="fx-page-subtitle">
+            {isCenter
+              ? 'Fleet replication policies, checkpoints, and historical backfill jobs.'
+              : 'Local Edge replication scope, catalog synchronization, and delivery checkpoints.'}
+          </p>
+        </div>
+        <div className="flex items-center gap-2">
+          <Button variant="primary" size="sm" icon={<Zap className="w-3.5 h-3.5" />} onClick={() => void handleRunSyncNow()} disabled={busy}>
+            Run Sync Now
+          </Button>
+          <Button variant="secondary" icon={<RefreshCw className="w-4 h-4" />} onClick={() => { resetBackfillSources(); setBfScope(''); reloadBfCatalog((revision) => revision + 1); void load(); }} disabled={loading || busy}>
+            Refresh
+          </Button>
+        </div>
+      </div>
+
+      {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">{notice}</div>}
+      {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
+
+      <div className="flex gap-2 border-b border-[#E3EAF3]">
+        {(['policies', 'progress', 'backfill'] as const).map((t) => (
+          <button
+            key={t}
+            type="button"
+            onClick={() => { clearPreview(); setTab(t); }}
+            className={`px-4 py-2 text-[13px] font-semibold capitalize border-b-2 transition ${
+              tab === t ? 'border-[#0B2545] text-[#0B2545]' : 'border-transparent text-[#657794] hover:text-[#111B37]'
+            }`}
+          >
+            {t}
+          </button>
+        ))}
+      </div>
+
+      {loading && !status ? (
+        <Card className="p-8 flex items-center justify-center gap-2 text-[13px] text-[#657794]">
+          <Loader2 className="w-4 h-4 animate-spin" /> Loading synchronization summary…
+        </Card>
+      ) : tab === 'policies' ? (
+        !isCenter ? (
+          !status?.paired ? (
+            <Card className="p-6 space-y-3">
+              <h2 className="text-[16px] font-bold text-[#111B37]">Edge Not Paired</h2>
+              <p className="text-[13px] text-[#657794]">
+                Local collection and storage run independently. Pair with a Center on Center Connection to start replication.
+              </p>
+              <Button variant="primary" onClick={() => navigate('/edge/connection')}>Open Center Connection</Button>
+            </Card>
+          ) : (
+            <Card className="p-6 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <h2 className="text-[16px] font-bold text-[#111B37]">Target: {status.center?.label}</h2>
+                    <Badge variant={status.effective_paused || status.paused ? 'warning' : 'good'}>
+                      {status.effective_paused || status.paused ? 'Effective Paused' : 'Active'}
+                    </Badge>
+                    {status.local_paused && <Badge variant="warning">Local Paused</Badge>}
+                    {status.center_paused && <Badge variant="warning">Center Paused</Badge>}
+                    {status.security_suspended && <Badge variant="error">Security Suspended</Badge>}
+                  </div>
+                  <p className="text-[12px] text-[#657794] font-mono mt-0.5">{status.center?.endpoint}</p>
+                </div>
+                <div className="flex gap-2">
+                  <Button variant="primary" size="sm" onClick={() => void handlePushCatalog()} disabled={busy || status.effective_paused || status.paused}>
+                    Push Catalog Snapshot
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    icon={status.local_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                    onClick={() => void handleEdgePauseToggle()}
+                    disabled={busy}
+                  >
+                    {status.local_paused ? 'Resume' : 'Pause'}
+                  </Button>
+                </div>
+              </div>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 pt-3 border-t border-[#E3EAF3] text-[12px]">
+                <div><span className="text-[#657794]">Scope mode:</span> <strong>{status.export_scope?.mode || 'ALL'}</strong></div>
+                <div><span className="text-[#657794]">Denied resources:</span> <strong>{status.export_scope?.denied_resource_ids.length ?? 0}</strong></div>
+                <div><span className="text-[#657794]">Denied signals:</span> <strong>{status.export_scope?.denied_signal_ids.length ?? 0}</strong></div>
+              </div>
+            </Card>
+          )
+        ) : (
+          <div className="space-y-5">
+            <Card className="p-5 space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h2 className="text-[15px] font-bold text-[#111B37]">Edge Replication Policy</h2>
+                  <p className="text-[12px] text-[#657794]">Select an Edge installation to configure default sync mode and per-source overrides.</p>
+                </div>
+                <select
+                  aria-label="Select Edge installation"
+                  value={selectedEdgeId}
+                  onChange={(e) => void handleEdgeSelect(e.target.value)}
+                  className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
+                >
+                  {(status?.edges || []).map((e) => (
+                    <option key={e.id} value={e.id}>{e.label} ({e.link_status})</option>
+                  ))}
+                </select>
+              </div>
+
+              {policy ? (
+                <div className="space-y-4 pt-2 border-t border-[#E3EAF3]">
+                  <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#657794]">
+                    <span>Desired revision: <strong className="text-[#111B37]">R{policy.desired_revision}</strong></span>
+                    <span>Applied revision: <strong className="text-[#111B37]">R{policy.applied_revision}</strong></span>
+                    <Badge variant={policy.applied_revision >= policy.desired_revision ? 'good' : 'warning'}>{policy.status}</Badge>
+                  </div>
+
+                  <div className="flex flex-wrap items-end gap-3">
+                    <div>
+                      <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">Default Mode</label>
+                      <select
+                        aria-label="Default policy mode"
+                        value={draftMode}
+                        onChange={(e) => setDraftMode(e.target.value as PolicyMode)}
+                        className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
+                      >
+                        <option value="LOCAL_ONLY">LOCAL_ONLY</option>
+                        <option value="LATEST">LATEST</option>
+                        <option value="FULL_HISTORY">FULL_HISTORY</option>
+                      </select>
+                    </div>
+                    <Button variant="primary" size="sm" icon={<Save className="w-3.5 h-3.5" />} onClick={() => void handleSavePolicy()} disabled={busy}>
+                      Save Policy
+                    </Button>
+                  </div>
+
+                  <div className="space-y-2 pt-2 border-t border-[#EEF2F7]">
+                    <div className="text-[12px] font-bold text-[#111B37]">Selector Overrides ({draftRules.length})</div>
+                    <div className="flex flex-wrap gap-2">
+                      <select value={ruleKind} onChange={(e) => setRuleKind(e.target.value as 'resource' | 'signal' | 'model')} className="px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]">
+                        <option value="signal">Signal UUID</option>
+                        <option value="resource">Resource UUID</option>
+                        <option value="model">Model UUID</option>
+                      </select>
+                      <input
+                        type="text"
+                        placeholder="Target UUID"
+                        value={ruleId}
+                        onChange={(e) => setRuleId(e.target.value)}
+                        className="px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px] font-mono w-72"
+                      />
+                      <select value={ruleMode} onChange={(e) => setRuleMode(e.target.value as PolicyMode)} className="px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]">
+                        <option value="LOCAL_ONLY">LOCAL_ONLY</option>
+                        <option value="LATEST">LATEST</option>
+                        <option value="FULL_HISTORY">FULL_HISTORY</option>
+                      </select>
+                      <Button variant="secondary" size="sm" icon={<Plus className="w-3.5 h-3.5" />} onClick={handleAddRule}>
+                        Add Rule
+                      </Button>
+                    </div>
+                    {draftRules.length > 0 && (
+                      <div className="divide-y divide-[#EEF2F7] border border-[#E3EAF3] rounded-lg">
+                        {draftRules.map((r, idx) => (
+                          <div key={`${r.selector_kind}:${r.selector_id}:${idx}`} className="px-3 py-2 flex items-center justify-between text-[12px]">
+                            <span className="font-mono">{r.selector_kind}: {r.selector_id} {'->'} <strong>{r.mode}</strong></span>
+                            <button type="button" onClick={() => setDraftRules((p) => p.filter((_, i) => i !== idx))} className="text-red-600 hover:underline flex items-center gap-1">
+                              <Trash2 className="w-3.5 h-3.5" /> Remove
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ) : (
+                <div className="text-[13px] text-[#94A3B8]">No paired Edge nodes available yet.</div>
+              )}
+            </Card>
+
+            <Card className="overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#E3EAF3] flex items-center justify-between">
+                <h2 className="text-[15px] font-bold text-[#111B37]">Fleet Synchronization Status</h2>
+                <span className="text-[12px] text-[#657794]">{status?.summary?.total ?? 0} Edges</span>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left text-[13px]">
+                  <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase tracking-wider text-[#657794]">
+                    <tr>
+                      <th className="px-4 py-2.5">Edge</th>
+                      <th className="px-4 py-2.5">Link</th>
+                      <th className="px-4 py-2.5">Sync State</th>
+                      <th className="px-4 py-2.5">Catalog Revision</th>
+                      <th className="px-4 py-2.5">Policy Rev</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#EEF2F7]">
+                    {(status?.edges || []).map((e) => (
+                      <tr key={e.id} onClick={() => navigate(`/edge/instances/${encodeURIComponent(e.id)}`)} className="hover:bg-[#F8FAFC] cursor-pointer">
+                        <td className="px-4 py-2.5 font-semibold text-[#111B37]">{e.label}</td>
+                        <td className="px-4 py-2.5"><Badge variant={e.link_status === 'ONLINE' ? 'good' : 'error'}>{e.link_status}</Badge></td>
+                        <td className="px-4 py-2.5">{e.sync_state}</td>
+                        <td className="px-4 py-2.5 font-mono">R{e.catalog_revision}</td>
+                        <td className="px-4 py-2.5 font-mono">{e.applied_policy_revision}/{e.desired_policy_revision}</td>
+                      </tr>
+                    ))}
+                    {(status?.edges?.length ?? 0) === 0 && (
+                      <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">No paired Edge nodes yet.</td></tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </Card>
+          </div>
+        )
+      ) : tab === 'progress' ? (
+        <div className="space-y-4">
+          <Card className="p-5 space-y-3">
+            <h2 className="text-[15px] font-bold text-[#111B37]">Stream Queues ({progress?.role || '—'})</h2>
+            {(progress?.stream_counts || []).length === 0 ? (
+              <div className="text-[13px] text-[#94A3B8]">No outbox/inbox items recorded yet.</div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                {(progress?.stream_counts || []).map((c, idx) => (
+                  <div key={`${c.stream_kind}:${c.state}:${idx}`} className="p-3 rounded-lg border border-[#E3EAF3] bg-[#F8FAFC] text-[12px]">
+                    <div className="font-mono font-bold text-[#111B37]">{c.stream_kind}</div>
+                    <div className="flex items-center justify-between mt-1">
+                      <Badge variant={c.state === 'APPLIED' || c.state === 'ACKED' ? 'good' : c.state === 'QUARANTINED' ? 'error' : 'info'}>{c.state}</Badge>
+                      <span className="font-mono font-bold">{c.cnt}</span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </Card>
+          <Card className="overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E3EAF3]">
+              <h2 className="text-[15px] font-bold text-[#111B37]">Contiguous Replication Checkpoints</h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[12px]">
+                <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase text-[#657794]">
+                  <tr>
+                    <th className="px-4 py-2.5">Stream Kind</th>
+                    <th className="px-4 py-2.5">Peer</th>
+                    <th className="px-4 py-2.5">Received Seq</th>
+                    <th className="px-4 py-2.5">Applied Seq</th>
+                    <th className="px-4 py-2.5">Next Send Seq</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EEF2F7]">
+                  {(progress?.checkpoints || []).map((ck, idx) => (
+                    <tr key={`${ck.stream_generation}:${idx}`}>
+                      <td className="px-4 py-2.5 font-mono font-semibold">{ck.stream_kind}</td>
+                      <td className="px-4 py-2.5 font-mono">{ck.peer_installation_id}</td>
+                      <td className="px-4 py-2.5 font-mono">{ck.contiguous_received}</td>
+                      <td className="px-4 py-2.5 font-mono">{ck.contiguous_applied}</td>
+                      <td className="px-4 py-2.5 font-mono">{ck.next_send_seq}</td>
+                    </tr>
+                  ))}
+                  {(progress?.checkpoints?.length ?? 0) === 0 && (
+                    <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">No active stream checkpoints yet.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      ) : (
+        <div className="space-y-4">
+          <Card className="p-5 space-y-4">
+            <h2 className="text-[15px] font-bold text-[#111B37]">New Backfill Job</h2>
+            <form onSubmit={(e) => void handleCreateBackfill(e)} className="space-y-3">
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {isCenter && (
+                  <div>
+                    <label htmlFor="bf-origin" className="block text-[12px] font-semibold text-[#465772] mb-1">Origin Edge</label>
+                    <select id="bf-origin" value={bfOriginId} onChange={(e) => { resetBackfillSources(); setBfScope(''); setBfOriginChoice(e.target.value); }} className="fx-input w-full" disabled={busy || !status?.edges?.length}>
+                      {!bfEdge && <option value="">{status?.edges?.length ? 'Choose an available Edge' : 'No paired Edge'}</option>}
+                      {(status?.edges || []).map((ed) => (
+                        <option key={ed.origin_installation_id} value={ed.origin_installation_id}>{ed.label}</option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+                <div>
+                  <label htmlFor="bf-mode" className="block text-[12px] font-semibold text-[#465772] mb-1">History representation</label>
+                  <select
+                    id="bf-mode"
+                    value={bfHistoryMode}
+                    onChange={(e) => { resetBackfillSources(); setBfScope(''); setBfHistoryMode(e.target.value as BackfillMode); }}
+                    className="fx-input w-full"
+                    disabled={busy}
+                  >
+                    <option value="signal_operational">Signal operational history</option>
+                    <option value="signal_recorded">Signal managed history</option>
+                    <option value="model_snapshot">Data Model snapshots</option>
+                    <option value="model_recorded">Recorded Model Fields</option>
+                  </select>
+                </div>
+                <div>
+                  <label htmlFor="bf-scope" className="block text-[12px] font-semibold text-[#465772] mb-1">Source scope</label>
+                  <select id="bf-scope" value={bfScope} className="fx-input w-full" disabled={busy || (isCenter && !bfOriginId)}
+                    onChange={(e) => { resetBackfillSources(); setBfScope(e.target.value as SourceScope); }}>
+                    <option value="" disabled>Choose source scope</option>
+                    {(['all', ...sourceKinds[bfHistoryMode]] as const).map((scope) => (
+                      <option key={scope} value={scope}>{sourceLabels[scope]}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {bfScope && bfScope !== 'all' && (!isCenter || bfOriginId) && (
+                <fieldset className="min-w-0 space-y-2 rounded-lg border border-[#E3EAF3] p-3" disabled={busy}>
+                  <legend className="px-1 text-[13px] font-semibold text-[#111B37]">Select {sourceLabels[bfScope].toLowerCase()}</legend>
+                  <p className="text-[12px] text-[#465772]">
+                    {bfScope === 'resource' ? 'A resource includes only its directly attached signals.' :
+                      bfScope === 'field' && isCenter ? 'The Edge catalog lists model fields. Only fields with a managed recording binding can be replayed.' :
+                      'Choose one or more sources.'}
+                  </p>
+                  {!sourceCatalog ? <p role="status" className="text-[12px]">Loading sources…</p> : sourceCatalog.error ? (
+                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                      <p role="alert">{sourceCatalog.error}</p>
+                      <Button type="button" variant="secondary" size="sm" onClick={() => reloadBfCatalog((revision) => revision + 1)}>Retry</Button>
+                    </div>
+                  ) : !bfOptions.length ? <p role="status" className="text-[12px]">No sources found in this catalog.</p> : (
+                    <>
+                      <div className="flex flex-wrap items-end justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <label htmlFor="bf-search" className="block text-[12px] font-semibold text-[#465772] mb-1">Search sources</label>
+                          <input id="bf-search" type="search" className="fx-input w-full" value={bfSearch}
+                            onChange={(e) => setBfSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
+                        </div>
+                        <span role="status" className="text-[12px] text-[#465772]">{bfSelected.length} selected</span>
+                      </div>
+                      {options.length ? (
+                        <ul className="max-h-48 overflow-auto" aria-label="Available sources">
+                          {options.map((option) => {
+                            const key = sourceKey(option);
+                            return (
+                              <li key={key}>
+                                <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] text-[#111B37] hover:bg-[#F8FAFC] focus-within:ring-2 focus-within:ring-inset focus-within:ring-[#0B2545]">
+                                  <input type="checkbox" checked={selectedKeys.has(key)} onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    clearPreview();
+                                    setBfSelected((selected) => checked ? [...selected, option] : selected.filter((item) => sourceKey(item) !== key));
+                                  }} />
+                                  <span className="min-w-0 break-words">{option.label}</span>
+                                </label>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : <p role="status" className="text-[12px]">No sources match your search.</p>}
+                    </>
+                  )}
+                </fieldset>
+              )}
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+                <div>
+                  <label htmlFor="bf-from" className="block text-[12px] font-semibold text-[#465772] mb-1">From (local time)</label>
+                  <input
+                    id="bf-from"
+                    type="datetime-local"
+                    required
+                    disabled={busy}
+                    value={bfFromDate}
+                    onChange={(e) => { clearPreview(); setBfFromDate(e.target.value); }}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="bf-to" className="block text-[12px] font-semibold text-[#465772] mb-1">To (local time)</label>
+                  <input
+                    id="bf-to"
+                    type="datetime-local"
+                    required
+                    disabled={busy}
+                    value={bfToDate}
+                    onChange={(e) => { clearPreview(); setBfToDate(e.target.value); }}
+                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <Button type="button" variant="secondary" size="sm" onClick={() => void handlePreviewBackfill()} disabled={busy || !canSubmitBackfill}>
+                    Preview
+                  </Button>
+                  <Button type="submit" variant="primary" size="sm" disabled={busy || !canSubmitBackfill}>
+                    Start Backfill
+                  </Button>
+                </div>
+              </div>
+            </form>
+
+            {bfPreview && (
+              <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-[12px] grid grid-cols-2 md:grid-cols-4 gap-3" role="status">
+                {bfScope !== 'all' && <p className="col-span-full text-[#465772]">Preview shows confirmed replication evidence for the selected sources and time window. A dash means no scoped evidence is available.</p>}
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-[#657794]">Local Retained Range</div>
+                  <div className="font-mono text-[#111B37]">
+                    {bfPreview.local_retained_range.from ? new Date(bfPreview.local_retained_range.from).toLocaleString() : '—'}
+                    {' → '}
+                    {bfPreview.local_retained_range.to ? new Date(bfPreview.local_retained_range.to).toLocaleString() : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-[#657794]">Already Replicated Range</div>
+                  <div className="font-mono text-[#111B37]">
+                    {bfPreview.already_replicated_range.from ? new Date(bfPreview.already_replicated_range.from).toLocaleString() : '—'}
+                    {' → '}
+                    {bfPreview.already_replicated_range.to ? new Date(bfPreview.already_replicated_range.to).toLocaleString() : '—'}
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-[#657794]">Estimated Missing Records</div>
+                  <div className="font-mono font-bold text-[#0B2545]">{bfPreview.estimated_missing_records ?? '—'}</div>
+                </div>
+                <div>
+                  <div className="text-[11px] font-bold uppercase text-[#657794]">Policy Exclusions</div>
+                  <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions ?? '—'}</div>
+                </div>
+              </div>
+            )}
+          </Card>
+
+          <Card className="overflow-hidden">
+            <div className="px-5 py-3.5 border-b border-[#E3EAF3]">
+              <h2 className="text-[15px] font-bold text-[#111B37]">Backfill Jobs</h2>
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-[12px]">
+                <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase text-[#657794]">
+                  <tr>
+                    <th className="px-4 py-2.5">Mode</th>
+                    <th className="px-4 py-2.5">Window</th>
+                    <th className="px-4 py-2.5">Status</th>
+                    <th className="px-4 py-2.5">Produced / Known</th>
+                    <th className="px-4 py-2.5 text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#EEF2F7]">
+                  {backfills.map((j) => (
+                    <tr key={j.id}>
+                      <td className="px-4 py-2.5 font-mono">{j.history_mode}</td>
+                      <td className="px-4 py-2.5">{new Date(j.from_ts).toLocaleString()} {'->'} {new Date(j.to_ts).toLocaleString()}</td>
+                      <td className="px-4 py-2.5"><Badge variant={j.status === 'COMPLETE' ? 'good' : j.status === 'FAILED' ? 'error' : 'info'}>{j.status}</Badge></td>
+                      <td className="px-4 py-2.5 font-mono">{j.produced_count} / {j.known_count ?? '—'}</td>
+                      <td className="px-4 py-2.5 text-right">
+                        {j.status === 'QUEUED' || j.status === 'RUNNING' ? (
+                          <Button variant="secondary" size="sm" onClick={() => void handleCancelBackfill(j.id)} disabled={busy}>Cancel</Button>
+                        ) : '—'}
+                      </td>
+                    </tr>
+                  ))}
+                  {backfills.length === 0 && (
+                    <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">No backfill jobs created yet.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Card>
+        </div>
+      )}
+    </div>
+  );
+};

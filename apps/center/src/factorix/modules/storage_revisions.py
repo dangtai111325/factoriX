@@ -682,17 +682,33 @@ class StorageRevisionService:
                     "SELECT id, key, data_type FROM signal_definitions WHERE tenant_id = :tenant_id AND id = :id AND status = 'ACTIVE'",
                     {"tenant_id": tenant_id, "id": sid_uuid},
                 )
+                source_data_type: str | None = str(sig["data_type"]) if sig else None
                 if not sig:
-                    err(i, "SIGNAL_NOT_FOUND", "The selected signal does not exist or is not active.")
-                    continue
-                ok, msg = SB.StorageBindingService().validate_binding("signal", str(sig["data_type"]), column.td_type)
+                    # A replicated Edge signal is a first-class source (EDGE-026): resolve it in
+                    # replica_signals, keep its mapped Center id as the identity and never fake a local id.
+                    rep = await fetch_one(
+                        session,
+                        "SELECT center_id, key, data_type, status, accessible FROM replica_signals "
+                        "WHERE tenant_id = :tenant_id AND center_id = :id",
+                        {"tenant_id": tenant_id, "id": sid_uuid},
+                    )
+                    if rep is None:
+                        err(i, "SIGNAL_NOT_FOUND", "The selected signal does not exist or is not active.")
+                        continue
+                    if not rep.get("accessible") or str(rep.get("status") or "") != "ACTIVE":
+                        err(i, "REPLICA_SIGNAL_UNAVAILABLE",
+                            "The replicated Edge signal is archived or no longer shared by its installation.")
+                        continue
+                    source_data_type = str(rep.get("data_type") or "float64")
+                ok, msg = SB.StorageBindingService().validate_binding("signal", str(source_data_type), column.td_type)
                 if not ok:
                     err(i, "TYPE_MISMATCH", msg or "Type mismatch.")
                     continue
                 out.append({
                     "source_kind": "signal", "canonical_id": f"sig:{sid_uuid}", "model_id": None,
                     "model_field_path": None, "signal_id": str(sid_uuid), "target_column": col,
-                    "source_data_type": str(sig["data_type"]), "column_type": column.td_type,
+                    "source_data_type": str(source_data_type), "column_type": column.td_type,
+                    "source_origin": "LOCAL" if sig else "REPLICA",
                 })
             else:
                 err(i, "SOURCE_KIND_REQUIRED", "Choose a Data Model field (or a signal) as the source.")
@@ -1383,7 +1399,7 @@ async def load_models(session: AsyncSession, tenant_id: UUID, model_ids: list[st
         """,
         {"tenant_id": tenant_id, "ids": valid_ids},
     )
-    return {
+    models = {
         str(r["id"]): {
             "name": r["display_name"], "kind": r.get("kind"), "version": int(r.get("version") or 1),
             "leaves": {leaf["path"]: leaf for leaf in SB.model_leaf_fields(r.get("spec_json"))},
@@ -1391,6 +1407,42 @@ async def load_models(session: AsyncSession, tenant_id: UUID, model_ids: list[st
         }
         for r in rows
     }
+    # Replicated Edge Data Models are bindable too (EDGE-026); their fields_json already carries the
+    # leaf list, so no local spec is fabricated.
+    replica_rows = await fetch_all(
+        session,
+        """
+        SELECT center_id AS id, name AS display_name, fields_json, mapped_resource_id AS resource_id
+        FROM replica_models
+        WHERE tenant_id = :tenant_id AND accessible = TRUE AND status <> 'ARCHIVED' AND center_id = ANY(:ids)
+        """,
+        {"tenant_id": tenant_id, "ids": valid_ids},
+    )
+    for r in replica_rows:
+        mid = str(r["id"])
+        if mid in models:
+            continue
+        leaves: dict[str, dict[str, Any]] = {}
+        for f in _json_list(r.get("fields_json")):
+            if not isinstance(f, dict):
+                continue
+            path = SB.normalize_field_path(f.get("path") or "")
+            if not path:
+                continue
+            data_type = str(f.get("data_type") or "float64").lower()
+            leaves[path] = {
+                "path": path,
+                "key": path.split("/")[-1],
+                "value_type": SB.signal_data_type_to_value_type(data_type),
+                "data_type": data_type,
+                "unit": f.get("unit"),
+            }
+        models[mid] = {
+            "name": r["display_name"], "kind": "STATE", "version": 1,
+            "leaves": leaves, "spec_json": None, "resource_id": r.get("resource_id"),
+            "origin": "REPLICA",
+        }
+    return models
 
 
 def _json_list(raw: Any) -> list[Any]:

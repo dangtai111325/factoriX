@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { useAuth } from '../../features/auth';
+import { useInstallation } from '../../features/installation';
 import { CollectorState, useCollectorHealth } from './collectorHealth';
 import { ChangePasswordModal } from '../modals/ChangePasswordModal';
 import { AboutFactorixModal } from '../modals/AboutFactorixModal';
@@ -32,6 +33,10 @@ const ROUTE_BREADCRUMBS: Record<string, { group?: string; title: string }> = {
   '/historian': { group: 'Historian & Storage', title: 'Storage Management' },
   '/historian/storage': { group: 'Historian & Storage', title: 'Storage Management' },
   '/historian/historian': { group: 'Historian & Storage', title: 'Historian' },
+  '/edge/connection': { group: 'Edge', title: 'Center Connection' },
+  '/edge/instances': { group: 'Edge', title: 'Edge Instances' },
+  '/edge/sync': { group: 'Edge', title: 'Synchronization' },
+  '/edge/diagnostics': { group: 'Edge', title: 'Sync Health' },
   '/alarms': { group: 'Coming soon', title: 'Alarms & Events' },
   '/analytics': { group: 'Coming soon', title: 'Analytics' },
   '/reports': { group: 'Coming soon', title: 'Reports' },
@@ -46,6 +51,7 @@ export const Topbar: React.FC = () => {
   useModelSync(refresh);
   const collector = useCollectorHealth();
   const { state, signOut } = useAuth();
+  const { profile, capabilities } = useInstallation();
   const navOpen = useSidebarOpen();
   const bannerRef = useRef<HTMLDivElement>(null);
 
@@ -164,8 +170,8 @@ export const Topbar: React.FC = () => {
       <div ref={bannerRef} className="fx-banner-stack">
       {/* R3-OV-01: browser offline / appliance unreachable / live stream interrupted. */}
       <ConnectivityBanner />
-      {/* Offline banner if an enrolled edge is offline */}
-      {offlineEdge && (
+      {/* Offline banner if an enrolled edge is offline (EDGE mode only) */}
+      {capabilities.can_collect_ot && offlineEdge && (
         <div className="bg-[#EF1B24] text-white text-[12px] font-semibold px-4 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 shadow-xs">
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0" />
@@ -216,7 +222,17 @@ export const Topbar: React.FC = () => {
 
           <span className="hidden md:inline text-[#CBD5E1] mx-1">|</span>
 
-          {/* Data Collection Status Chip */}
+          {profile && (
+            <span
+              className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold tracking-wide border border-[#D4DFEC] bg-[#F8FAFC] text-[#334568] whitespace-nowrap shrink-0"
+              title={`${profile.display_name} (${profile.role})`}
+            >
+              {profile.role === 'CENTER' ? 'Center' : 'Edge'}
+            </span>
+          )}
+
+          {/* Data Collection Status Chip (Edge mode only) */}
+          {capabilities.can_collect_ot && (
           <button
             type="button"
             onClick={() => navigate('/collector/connections')}
@@ -232,6 +248,7 @@ export const Topbar: React.FC = () => {
               Collector: {collector.state === 'waiting' ? 'waiting' : collector.state === 'unknown' ? 'unknown (no connection to appliance)' : collector.label.toLowerCase()}
             </span>
           </button>
+          )}
         </div>
 
         {/* Right Controls */}

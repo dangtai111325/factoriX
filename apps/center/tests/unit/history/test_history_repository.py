@@ -329,3 +329,141 @@ async def test_storage_overview_metrics_uses_first_last_and_probes_disk() -> Non
     client.query_rows.reset_mock()
     await repo.storage_overview_metrics(TENANT, active_epoch=1)
     assert not any("data_epoch" in call.args[0] for call in client.query_rows.call_args_list)
+
+
+async def test_history_repository_recorded_reads_model_field_physical_table() -> None:
+    """A model-field Managed recording has no dataset row (``output_groups.resource_id`` is NULL),
+    so the recorded lane must fall back to the binding's own physical table/column."""
+    client = _fake_client()
+    repo = TDengineHistoryRepository(client)
+    repo._managed_binding = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    repo._model_field_binding = AsyncMock(  # type: ignore[method-assign]
+        return_value={
+            "td_database": f"fx_t_{TENANT.hex}",
+            "td_subtable": "condition_aa10_01_ambient_temp",
+            "field_key": "value_f64",
+            "model_field_path": "ambient_temp",
+            "value_type": "float64",
+            "expected_interval_ms": 1000,
+            "recording_mode": "ON_CHANGE",
+        }
+    )
+    client.query_rows.return_value = [
+        {
+            "ts": T0 + timedelta(seconds=3),
+            "val": 30.87,
+            "source_timestamp": T0 + timedelta(seconds=3),
+            "publish_timestamp": T0 + timedelta(seconds=4),
+            "quality": "GOOD",
+            "quality_reason": None,
+            "is_null": False,
+            "data_epoch": 1,
+            "event_key": "ev-1",
+        },
+        {
+            "ts": T0 + timedelta(seconds=6),
+            "val": None,
+            "source_timestamp": None,
+            "publish_timestamp": T0 + timedelta(seconds=7),
+            "quality": "BAD",
+            "quality_reason": "COMM_TIMEOUT",
+            "is_null": True,
+            "data_epoch": 1,
+            "event_key": "ev-2",
+        },
+    ]
+
+    page = await repo.query_raw(
+        TENANT,
+        signal_id=SIG_F,
+        start=T0,
+        end=T0 + timedelta(minutes=5),
+        limit=100,
+        mode="recorded",
+        value_type="float64",
+        active_epoch=1,
+    )
+
+    assert page.fidelity == "managed_recorded"
+    assert len(page.items) == 1  # the null-state transition carries no reading
+    assert page.items[0].value == 30.87
+    assert page.items[0].quality == "GOOD"
+    assert page.items[0].record_kind == "MANAGED_RECORDED"
+    sql = client.query_rows.call_args.args[0]
+    assert "`condition_aa10_01_ambient_temp`" in sql
+    assert "`value_f64` AS `val`" in sql
+    assert "`is_null`" in sql
+    assert page.coverage_notes and "condition_aa10_01_ambient_temp" in page.coverage_notes[0]
+
+
+async def test_history_repository_recorded_newest_reads_from_window_end() -> None:
+    """``order=newest`` must read back from the end of the window (the operational lane does), not
+    replay the oldest rows, and must not hand out a forward cursor for that first page."""
+    client = _fake_client()
+    repo = TDengineHistoryRepository(client)
+    repo._managed_binding = AsyncMock(return_value=None)  # type: ignore[method-assign]
+    repo._model_field_binding = AsyncMock(  # type: ignore[method-assign]
+        return_value={
+            "td_database": f"fx_t_{TENANT.hex}",
+            "td_subtable": "condition_aa10_01_ambient_temp",
+            "field_key": "value_f64",
+            "model_field_path": "ambient_temp",
+            "value_type": "float64",
+            "expected_interval_ms": 1000,
+            "recording_mode": "ON_CHANGE",
+        }
+    )
+    client.query_rows.return_value = [
+        {
+            "ts": T0 + timedelta(minutes=4),
+            "val": 31.0,
+            "source_timestamp": T0 + timedelta(minutes=4),
+            "publish_timestamp": T0 + timedelta(minutes=4),
+            "quality": "GOOD",
+            "quality_reason": None,
+            "is_null": False,
+            "data_epoch": 1,
+            "event_key": "ev-newest",
+        },
+        {
+            "ts": T0 + timedelta(minutes=2),
+            "val": 29.0,
+            "source_timestamp": T0 + timedelta(minutes=2),
+            "publish_timestamp": T0 + timedelta(minutes=2),
+            "quality": "GOOD",
+            "quality_reason": None,
+            "is_null": False,
+            "data_epoch": 1,
+            "event_key": "ev-oldest",
+        },
+        {
+            "ts": T0 + timedelta(minutes=3),
+            "val": 30.0,
+            "source_timestamp": T0 + timedelta(minutes=3),
+            "publish_timestamp": T0 + timedelta(minutes=3),
+            "quality": "GOOD",
+            "quality_reason": None,
+            "is_null": False,
+            "data_epoch": 1,
+            "event_key": "ev-older",
+        },
+    ]
+
+    page = await repo.query_raw(
+        TENANT,
+        signal_id=SIG_F,
+        start=T0,
+        end=T0 + timedelta(minutes=5),
+        limit=2,
+        mode="recorded",
+        value_type="float64",
+        active_epoch=1,
+        order="newest",
+    )
+
+    sql = client.query_rows.call_args.args[0]
+    assert "ORDER BY `ts` DESC" in sql
+    assert "LIMIT 11" in sql  # (limit + 1) + 8 rows fetched, newest first
+    assert [p.value for p in page.items] == [30.0, 31.0]  # newest two, returned ascending
+    assert page.next_cursor is None
+    assert any("most recent" in note for note in page.coverage_notes)

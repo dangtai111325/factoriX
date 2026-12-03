@@ -14,6 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.live.freshness_service import FreshnessService, freshness_service
+from factorix.application.replication.adapters import load_replica_latest_states
 from factorix.modules.live_state import (
     compute_health_dimensions,
     extract_runtime_health,
@@ -492,6 +493,9 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
                     "storage_health": dims["storage_health"],
                 }
             )
+    missing_for_replica = [as_uuid(sid) for sid in signal_ids if as_uuid(sid) not in {as_uuid(r["signal_id"]) for r in out_rows}]
+    if missing_for_replica:
+        out_rows.extend(await load_replica_latest_states(session, tenant_id, missing_for_replica, now=now))
     return out_rows
 
 

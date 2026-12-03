@@ -803,7 +803,7 @@ async def move_resource(session: AsyncSession, tenant_id: UUID, actor: UUID, res
         },
     )
     from factorix.modules import collect
-    await collect.bump_edge_release(session, tenant_id, actor, correlation_id)
+    await collect._notify_config_changed(session, tenant_id)
 
     await audit(session, tenant_id=tenant_id, event_type="RESOURCE_MOVE", actor_id=actor, entity_type="resource", entity_id=resource_id, before={"parent_id": current.get("parent_id")}, after={"parent_id": str(parent["id"]), "path_code": new_path_code, "at": moment.isoformat()}, correlation_id=correlation_id)
     return await get_resource(session, tenant_id, resource_id)
@@ -904,7 +904,7 @@ async def archive_resource(
                 {"ids": enabled_binding_sig_ids},
             )
         from factorix.modules import collect
-        await collect.bump_edge_release(session, tenant_id, actor, correlation_id)
+        await collect._notify_config_changed(session, tenant_id)
 
     props = dict(current.get("properties_json") or {})
     props["_prior_archive_state"] = {
@@ -1004,7 +1004,7 @@ async def restore_resource(session: AsyncSession, tenant_id: UUID, actor: UUID, 
         )
     if restored:
         from factorix.modules import collect
-        await collect.bump_edge_release(session, tenant_id, actor, correlation_id)
+        await collect._notify_config_changed(session, tenant_id)
 
     await execute(
         session,

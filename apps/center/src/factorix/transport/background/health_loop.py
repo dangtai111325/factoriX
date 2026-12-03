@@ -5,23 +5,21 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import timedelta
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.modules import edge_sync, telemetry
+from factorix.modules import telemetry
 from factorix.application.health import broker_depth
 from factorix.application.health.health_service import report_continuity, sweep_no_data
 from factorix.application.live.freshness_service import FreshnessService
 from factorix.modules.live_state import get_pipeline_evidence, refresh_live_message  # noqa: F401
 from factorix.domain.health import (
-    EDGE_OFFLINE_AFTER_S,
     HEARTBEAT_PERIOD_S,
     connection_no_data_due,
-    edge_config_state,
-    effective_edge_health,
     heartbeat_fresh,
     no_data_message,
     no_data_threshold_s,
@@ -39,7 +37,6 @@ from factorix.modules.common import (
 )
 
 from factorix.transport.http.deps import _opt_time, _run_step, _settings, hub, logger
-from factorix.transport.background.appliance_enroll import _ensure_appliance_enrollment
 
 
 HEALTH_LOOP_PERIOD_S = HEARTBEAT_PERIOD_S
@@ -53,40 +50,67 @@ AUDIT_NOISE_KEEP = timedelta(days=30)
 AUDIT_NOISE_TYPES = ["INGEST_REJECTED", "CONNECTION_DEGRADED", "CONNECTION_RECOVERED", "EDGE_OFFLINE", "EDGE_ONLINE"]
 
 
+_last_checkpoint_reconcile = float("-inf")
+
+
 async def _evaluate_edges(session: AsyncSession) -> None:
-    """Edge OFFLINE comes only from heartbeat age (> 3 heartbeat periods)."""
-    cfg = _settings()
-    if cfg.collector_mode == "acquisition":
-        return
-    now = utcnow()
-    stale = await fetch_all(
-        session,
-        """
-        SELECT id, tenant_id, name, health, enrollment_status, last_heartbeat, desired_revision, active_revision
-        FROM edge_nodes
-        WHERE enrollment_status = 'ENROLLED'
-          AND health <> 'OFFLINE'
-          AND (last_heartbeat IS NULL OR last_heartbeat < :cutoff)
-        FOR UPDATE SKIP LOCKED
-        """,
-        {"cutoff": now - timedelta(seconds=EDGE_OFFLINE_AFTER_S)},
+    """Edge/Center fleet heartbeat, offline watchdog, catalog sync, backfill, sender, and materializer (P2.05 / P4)."""
+    from factorix.application.fleet.service import mark_stale_edges_offline, send_edge_heartbeat_once
+    from factorix.application.replication.catalog_export import run_edge_catalog_sync_cycle
+    from factorix.application.replication.capture import reconcile_capture_intents
+    from factorix.application.replication.delivery import (
+        poll_and_run_backfill_jobs_on_edge,
+        reconcile_checkpoints_with_center,
+        run_center_materializer_cycle,
+        run_edge_sender_cycle,
     )
-    for edge in stale:
-        await execute(session, "UPDATE edge_nodes SET health = 'OFFLINE' WHERE id = :id", {"id": edge["id"]})
-        await audit(
-            session,
-            tenant_id=as_uuid(edge["tenant_id"]),
-            event_type="EDGE_OFFLINE",
-            actor_id=None,
-            entity_type="edge",
-            entity_id=as_uuid(edge["id"]),
-            before={"health": edge["health"]},
-            after={"health": "OFFLINE", "last_heartbeat": iso_ms(edge.get("last_heartbeat"))},
-            correlation_id=f"health-{uuid4().hex[:8]}",
-            severity="WARN",
-        )
-        edge["health"] = "OFFLINE"
-        queue_stream_event(session, "health", edge["tenant_id"], edge_sync.edge_health_payload(edge, now))
+    from factorix.modules.history_repository import get_history_provider
+
+    try:
+        async with session.begin_nested():
+            await mark_stale_edges_offline(session)
+        await session.commit()
+    except Exception:
+        pass
+    try:
+        async with session.begin_nested():
+            await send_edge_heartbeat_once(session)
+    except Exception:
+        logger.debug("Edge heartbeat tick skipped or failed", exc_info=True)
+    try:
+        await run_edge_catalog_sync_cycle(session)
+    except Exception:
+        logger.debug("Edge catalog delta sync tick skipped or failed", exc_info=True)
+    try:
+        await poll_and_run_backfill_jobs_on_edge(session)
+    except Exception:
+        logger.debug("Edge backfill poll skipped or failed", exc_info=True)
+    try:
+        hp = get_history_provider()
+        td_client = getattr(hp, "client", None) or getattr(hp, "td", None)
+        await reconcile_capture_intents(session, td_client=td_client)
+    except Exception:
+        await session.rollback()
+        logger.warning("Edge capture intent reconciliation failed", exc_info=True)
+    global _last_checkpoint_reconcile
+    now = monotonic()
+    if now - _last_checkpoint_reconcile >= 60:
+        _last_checkpoint_reconcile = now
+        try:
+            await reconcile_checkpoints_with_center(session)
+        except Exception:
+            await session.rollback()
+            logger.warning("Center checkpoint reconciliation failed", exc_info=True)
+    try:
+        await run_edge_sender_cycle(session)
+    except Exception:
+        logger.debug("Edge sender tick skipped or failed", exc_info=True)
+    try:
+        hp = get_history_provider()
+        td_client = getattr(hp, "client", None) or getattr(hp, "td", None)
+        await run_center_materializer_cycle(session, td_client=td_client)
+    except Exception:
+        logger.debug("Center materializer tick skipped or failed", exc_info=True)
 
 
 async def _evaluate_connections(session: AsyncSession) -> None:
@@ -126,12 +150,9 @@ async def _evaluate_connections(session: AsyncSession) -> None:
         session,
         """
         SELECT c.id, c.tenant_id, c.edge_id, c.health, c.last_error, c.last_success_at, c.created_at, c.updated_at,
-               e.enrollment_status, e.health AS edge_health, e.last_heartbeat, e.desired_revision, e.active_revision,
-               (SELECT max(d.at) FROM deployment_events d WHERE d.edge_id = e.id AND d.state = 'ACTIVE') AS activated_at,
                bnd.active_bindings, bnd.bindings_since,
                (SELECT min(j.interval_ms) FROM acquisition_jobs j WHERE j.connection_id = c.id AND j.enabled = TRUE) AS interval_ms
         FROM connections c
-        LEFT JOIN edge_nodes e ON e.id = c.edge_id
         JOIN LATERAL (
             SELECT count(DISTINCT b.signal_id) AS active_bindings, max(b.valid_from) AS bindings_since
             FROM acquisition_jobs j
@@ -148,31 +169,18 @@ async def _evaluate_connections(session: AsyncSession) -> None:
     for row in rows:
         if int(row.get("active_bindings") or 0) <= 0:
             continue
-        if row.get("edge_id") is not None:
-            edge = {
-                "enrollment_status": row["enrollment_status"],
-                "health": row["edge_health"],
-                "last_heartbeat": row["last_heartbeat"],
-                "desired_revision": row["desired_revision"],
-                "active_revision": row["active_revision"],
-            }
-            if effective_edge_health(edge, now) != "ONLINE" or edge_config_state(edge) == "PENDING":
-                continue
-        else:
-            if acq_runtime is None or not heartbeat_fresh(acq_runtime.get("last_heartbeat"), now):
-                continue
-            if str(acq_runtime.get("health") or "").upper() in {"OFFLINE", "DOWN"}:
-                continue
-            if not report.current:
-                continue  # keep the last verdict; the collector status says "not reporting"
-            if str(row["id"]) in running:
-                continue
-        since_candidates = [row.get(key) for key in ("bindings_since", "created_at", "updated_at", "activated_at") if row.get(key)]
-        if row.get("edge_id") is None:
-            # Acquisition (re)start / promotion: evidence from before it is not "no samples".
-            since_candidates.extend(acq_since)
-            if report.reporting_since is not None:
-                since_candidates.append(report.reporting_since)
+        if acq_runtime is None or not heartbeat_fresh(acq_runtime.get("last_heartbeat"), now):
+            continue
+        if str(acq_runtime.get("health") or "").upper() in {"OFFLINE", "DOWN"}:
+            continue
+        if not report.current:
+            continue  # keep the last verdict; the collector status says "not reporting"
+        if str(row["id"]) in running:
+            continue
+        since_candidates = [row.get(key) for key in ("bindings_since", "created_at", "updated_at") if row.get(key)]
+        since_candidates.extend(acq_since)
+        if report.reporting_since is not None:
+            since_candidates.append(report.reporting_since)
         since = max(since_candidates) if since_candidates else None
         if not connection_no_data_due(last_success_at=row.get("last_success_at"), since=since, interval_ms=row.get("interval_ms"), now=now):
             continue
@@ -371,12 +379,10 @@ async def _background_health_loop() -> None:
             await _run_step(
                 "pipeline_evidence", lambda session, mapping=mapping: _refresh_pipeline_evidence(session, with_mapping=mapping)
             )
-            await _run_step("edge_health", _evaluate_edges)
             await _run_step("connection_health", _evaluate_connections)
+            await _run_step("edge_fleet_sync", _evaluate_edges)
             await _run_step("commissioning_reaper", _reap_commissioning)
             cfg = _settings()
-            if cfg.appliance and cfg.collector_mode != "acquisition":
-                await _run_step("appliance_enrollment", _ensure_appliance_enrollment)
             _maybe_probe_broker(cfg)
             if tick % PRUNE_EVERY_TICKS == 0:
                 await _run_step("prune", _prune)

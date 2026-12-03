@@ -8,6 +8,7 @@ from fastapi import Depends, Request, Response
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.installation import ensure_default_edge_profile
 from factorix.modules import identity
 from factorix.modules.common import as_uuid, fetch_one
 from factorix.modules.identity import (
@@ -43,8 +44,17 @@ app: Any = None
 
 @router.post("/api/v1/auth/bootstrap", status_code=201)
 async def bootstrap(request: Request, body: BootstrapIn, session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
-    require_bootstrap_token(_settings(), request.headers.get("x-bootstrap-token"))
-    return await bootstrap_admin(session, body, actor_ip_note="")
+    cfg = _settings()
+    require_bootstrap_token(cfg, request.headers.get("x-bootstrap-token"))
+    result = await bootstrap_admin(session, body, actor_ip_note="")
+    await ensure_default_edge_profile(
+        session,
+        tenant_id=as_uuid(result["tenant_id"]),
+        display_name=body.display_name or "My Workspace",
+        timezone_name=body.timezone or "UTC",
+        data_dir=cfg.data_dir,
+    )
+    return result
 
 
 @router.post("/api/v1/auth/login")
@@ -130,6 +140,8 @@ async def auth_status(request: Request, session: AsyncSession = Depends(db_sessi
         "bootstrap_enabled": (existing is None) and (bool(cfg.bootstrap_token) or open_first_run),
         "setup_code_required": bool(cfg.bootstrap_token),
         "appliance": cfg.appliance,
+        "initialized": existing is not None,
+        "setup_required": existing is None,
         "user": user,
     }
 

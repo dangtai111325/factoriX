@@ -562,40 +562,6 @@ def test_ingest_batch_flow_with_frozen_source_time() -> None:
     assert not any("SAVEPOINT fx_models" in sql or "model_state" in sql for sql in session.statements)
 
 
-def test_heartbeat_applies_connection_states_and_emits_health() -> None:
-    from uuid import uuid4
-
-    from factorix.modules import edge_sync
-
-    tenant, edge, conn = uuid4(), uuid4(), uuid4()
-    now = datetime.now(timezone.utc)
-    edge_row = {"id": edge, "enrollment_status": "ENROLLED", "health": "OFFLINE", "last_heartbeat": now - timedelta(minutes=5), "desired_revision": 2, "active_revision": 2}
-    fresh_row = {**edge_row, "health": "ACTIVE", "last_heartbeat": now, "queues_json": {}}
-    session = _FakeSession([])
-
-    async def execute(statement: object, params: dict | None = None) -> _Result:
-        sql = str(statement)
-        session.statements.append(sql)
-        if "FROM edge_nodes WHERE id = :id FOR UPDATE" in sql:
-            return _Result([edge_row])
-        if "FROM edge_nodes WHERE id" in sql:
-            return _Result([fresh_row])
-        if "FROM connections" in sql:
-            return _Result([{"id": conn, "status": "ACTIVE", "health": "HEALTHY", "last_error": None, "last_success_at": now - timedelta(seconds=10)}])
-        if "count(DISTINCT b.signal_id)" in sql:
-            return _Result([{"connection_id": conn, "active_bindings": 8}])
-        return _Result([], rowcount=1)
-
-    session.execute = execute  # type: ignore[method-assign]
-    body = {"health": "ACTIVE", "connections": {str(conn): {"state": "DOWN", "last_error_code": "ECONNREFUSED", "last_error": "Connection refused"}, "bad-key": {"state": "UP"}}}
-    result = asyncio.run(edge_sync.heartbeat(session, {"id": edge, "tenant_id": tenant}, body))
-    assert result["effective_health"] == "ONLINE"
-    events = session.info["fx_events"]
-    assert [(e["payload"]["entity"], e["payload"]["effective_health"]) for e in events] == [("edge", "ONLINE"), ("connection", "DEGRADED")]
-    assert events[1]["payload"]["last_error"] == "ECONNREFUSED: Connection refused"
-    assert any("CONNECTION_DEGRADED" in str(sql) or "INSERT INTO audit_events" in sql for sql in session.statements)
-
-
 def test_connected_but_silent_source_does_not_flap() -> None:
     degraded = {"status": "ACTIVE", "health": "DEGRADED", "last_error": no_data_message(1000), "last_success_at": NOW - timedelta(minutes=2)}
     assert apply_connection_report(degraded, {"state": "UP", "last_ok_at": (NOW - timedelta(minutes=2)).isoformat()}, NOW) is None

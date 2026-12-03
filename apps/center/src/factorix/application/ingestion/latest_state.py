@@ -111,12 +111,13 @@ class _LatestStateStore:
         shadow_pg_rows: Sequence[dict[str, Any]],
         now: datetime,
         connection_ids_for_notify: Iterable[Any] | None = None,
+        outbox_capture: dict[str, Any] | None = None,
     ) -> tuple[set[UUID], list[dict[str, Any]]]:
         """Atomically persist latest_signal_state + connection liveness + optional shadow PG + PG NOTIFY."""
         assert self._pool is not None
         replaced_signals: set[UUID] = set()
         health_events: list[dict[str, Any]] = []
-        if not (latest_rows or connection_sample_times or stream_events or shadow_pg_rows):
+        if not (latest_rows or connection_sample_times or stream_events or shadow_pg_rows or outbox_capture):
             return replaced_signals, health_events
 
         async with self._pool.acquire() as conn:
@@ -265,6 +266,28 @@ class _LatestStateStore:
                 if connection_sample_times:
                     # Sample evidence -> HealthService, the single writer of connections.health (R2-E C2).
                     health_events.extend(await note_samples_pg(conn, tenant_id, connection_sample_times, now))
+
+                if outbox_capture is not None:
+                    from factorix.application.replication.capture import (
+                        OutboxCapturePermanentError,
+                        _build_ingestion_capture_records,
+                        capture_ingestion_batch_in_conn,
+                        clear_capture_intents_in_conn,
+                    )
+
+                    try:
+                        capture = dict(outbox_capture)
+                        intents = capture.pop("intent_context", None)
+                        await capture_ingestion_batch_in_conn(conn, tenant_id=tenant_id, **capture)
+                        if intents is not None:
+                            records = _build_ingestion_capture_records(**capture)
+                            keys = [(r["stream_kind"], r["event_key"]) for r in records]
+                            await conn.execute("SET LOCAL synchronous_commit = on")
+                            await clear_capture_intents_in_conn(conn, tenant_id=tenant_id, captured_keys=keys, **intents)
+                    except Exception as exc:
+                        if self.is_retryable_pg_error(exc):
+                            raise
+                        raise OutboxCapturePermanentError("Durable outbox capture failed") from exc
 
                 if self.notify_format == "v2":
                     # Compact v2: committed signal ids only; the API bridge reads the rows itself

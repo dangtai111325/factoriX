@@ -9,6 +9,8 @@ import {
   ResetPasswordPage,
   useAuth,
 } from './features/auth';
+import { useInstallation } from './features/installation';
+import { SetupPage } from './pages/Setup/SetupPage';
 import { AppProvider } from './store/AppContext';
 import { Sidebar } from './components/shell/Sidebar';
 import { Topbar } from './components/shell/Topbar';
@@ -38,6 +40,11 @@ const ComingSoonPage = lazyNamed(() => import('./pages/FutureModules/ComingSoonP
 const DashboardListPage = lazyNamed(() => import('./pages/15_Dashboards/DashboardListPage'), 'DashboardListPage');
 const DashboardViewPage = lazyNamed(() => import('./pages/15_Dashboards/DashboardViewPage'), 'DashboardViewPage');
 const DashboardStudioPage = lazyNamed(() => import('./pages/15_Dashboards/studio/DashboardStudioPage'), 'DashboardStudioPage');
+const CenterConnectionPage = lazyNamed(() => import('./pages/16_Edge/CenterConnectionPage'), 'CenterConnectionPage');
+const EdgeInstancesPage = lazyNamed(() => import('./pages/16_Edge/EdgeInstancesPage'), 'EdgeInstancesPage');
+const EdgeDetailPage = lazyNamed(() => import('./pages/16_Edge/EdgeDetailPage'), 'EdgeDetailPage');
+const SynchronizationPage = lazyNamed(() => import('./pages/16_Edge/SynchronizationPage'), 'SynchronizationPage');
+const ReplicationHealthPage = lazyNamed(() => import('./pages/16_Edge/ReplicationHealthPage'), 'ReplicationHealthPage');
 
 const PageLoading: React.FC = () => (
   <div role="status" aria-live="polite" className="flex items-center justify-center py-16 text-[13px] text-[#657794]">
@@ -85,6 +92,11 @@ const ROUTE_TITLES: Record<string, string> = {
   '/analytics': 'Analytics',
   '/reports': 'Reports',
   '/admin': 'Administration',
+  '/edge/connection': 'Center Connection',
+  '/edge/instances': 'Edge Instances',
+  '/edge/sync': 'Synchronization',
+  '/edge/diagnostics': 'Sync Health',
+  '/setup': 'Initial Setup',
 };
 
 const PageTitleUpdater: React.FC = () => {
@@ -136,6 +148,13 @@ const ProtectedAppShell: React.FC = () => (
               <Route path="/historian/storage/edit/:objectId" element={<EditStorageObjectWizard />} />
               <Route path="/historian/storage/object/:objectId" element={<StorageObjectDetailPage />} />
               <Route path="/historian/historian" element={<HistorianExplorerPage />} />
+
+              {/* Edge & Fleet Replication Routes */}
+              <Route path="/edge/connection" element={<CenterConnectionPage />} />
+              <Route path="/edge/instances" element={<EdgeInstancesPage />} />
+              <Route path="/edge/instances/:edgeId" element={<EdgeDetailPage />} />
+              <Route path="/edge/sync" element={<SynchronizationPage />} />
+              <Route path="/edge/diagnostics" element={<ReplicationHealthPage />} />
 
               {/* Legacy query-preserving redirects */}
               <Route path="/historian/designer" element={<RedirectWithQuery to="/historian/storage" />} />
@@ -190,7 +209,8 @@ const ProtectedAppShell: React.FC = () => (
 
 const RootRedirect: React.FC = () => {
   const { state, isFirstRun } = useAuth();
-  if (state.status === 'checking') {
+  const { loading: installLoading, setupRequired } = useInstallation();
+  if (state.status === 'checking' || installLoading) {
     return (
       <div className="min-h-screen bg-[#F6F8FC] flex items-center justify-center text-[#657794]">
         Opening FactoriX…
@@ -198,11 +218,12 @@ const RootRedirect: React.FC = () => {
     );
   }
   if (state.status === 'authenticated') return <Navigate to="/overview" replace />;
-  return <Navigate to={isFirstRun ? '/register' : '/login'} replace />;
+  return <Navigate to={setupRequired ? '/setup' : isFirstRun ? '/register' : '/login'} replace />;
 };
 
 export const App: React.FC = () => (
   <Routes>
+    <Route path="/setup" element={<SetupPage />} />
     <Route path="/login" element={<GuestOnly><LoginPage /></GuestOnly>} />
     <Route path="/register" element={<GuestOnly><RegisterPage /></GuestOnly>} />
     <Route path="/forgot-password" element={<GuestOnly><ForgotPasswordPage /></GuestOnly>} />

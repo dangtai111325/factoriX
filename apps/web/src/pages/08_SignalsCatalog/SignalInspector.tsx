@@ -25,9 +25,9 @@ interface SignalInspectorProps {
   signal: SignalItem | null;
   isOpen: boolean;
   onClose: () => void;
-  onEdit: (signal: SignalItem) => void;
-  onToggleEnabled: (signal: SignalItem) => void;
-  onDelete: (signal: SignalItem) => void;
+  onEdit?: (signal: SignalItem) => void;
+  onToggleEnabled?: (signal: SignalItem) => void;
+  onDelete?: (signal: SignalItem) => void;
   onOpenHistorian?: (signal: SignalItem) => void;
   /** True while an enable / disable request runs (the button is disabled). */
   togglePending?: boolean;
@@ -212,34 +212,46 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
       </div>
 
       {/* Bottom Actions Bar (TC-UI-SG-10..12) */}
-      <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5">
-          <Button variant="outline" size="sm" onClick={() => onEdit(signal)}>
-            <Edit2 className="w-3.5 h-3.5 mr-1.5" />
-            Edit
-          </Button>
-        </div>
+      {(onEdit || onToggleEnabled || onDelete) && !signal.readOnly ? (
+        <div className="p-4 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            {onEdit && (
+              <Button variant="outline" size="sm" onClick={() => onEdit(signal)}>
+                <Edit2 className="w-3.5 h-3.5 mr-1.5" />
+                Edit
+              </Button>
+            )}
+          </div>
 
-        <div className="flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onToggleEnabled(signal)}
-            disabled={togglePending}
-          >
-            {togglePending ? (isEnabled ? 'Disabling…' : 'Enabling…') : isEnabled ? 'Disable…' : 'Enable'}
-          </Button>
+          <div className="flex items-center gap-2">
+            {onToggleEnabled && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => onToggleEnabled(signal)}
+                disabled={togglePending}
+              >
+                {togglePending ? (isEnabled ? 'Disabling…' : 'Enabling…') : isEnabled ? 'Disable…' : 'Enable'}
+              </Button>
+            )}
 
-          <Button
-            variant="danger"
-            size="sm"
-            onClick={() => onDelete(signal)}
-          >
-            <Trash2 className="w-3.5 h-3.5 mr-1.5" />
-            Delete
-          </Button>
+            {onDelete && (
+              <Button
+                variant="danger"
+                size="sm"
+                onClick={() => onDelete(signal)}
+              >
+                <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+                Delete
+              </Button>
+            )}
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="p-4 border-t border-slate-200 bg-slate-50 text-[11px] text-[#64748B]">
+          Read-only mirrored Edge signal. Manage signal definitions on the origin Edge installation.
+        </div>
+      )}
     </aside>
   );
 };

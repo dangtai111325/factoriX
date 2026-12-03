@@ -31,7 +31,7 @@ NOW = datetime(2026, 11, 18, 5, 0, 0, tzinfo=timezone.utc)
 # application/collector/commissioning; ``app`` -> transport/http/routers/connections + transport/background/notify_bridge;
 # ``ingestion_worker`` -> application/ingestion/{notify,catalog}.
 CHANNELS = {
-    "factorix_config_changed": ({"fleet", "storage_designs", "telemetry_reset", "connections"}, {"config_provider", "catalog"}),
+    "factorix_config_changed": ({"config_notify", "storage_designs", "telemetry_reset", "connections"}, {"config_provider", "catalog"}),
     "factorix_epoch_changed": ({"telemetry_reset"}, {"config_provider", "catalog", "notify_bridge"}),
     "factorix_stream_events": ({"notify"}, {"notify_bridge"}),
     # R2-E C2: acquisition's health push is written by HealthService (single writer of connections.health).

@@ -198,8 +198,11 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
   );
 
   const hasAnyData = data.series.some((s) => s.latest || (s.history && s.history.points.length));
+  const registryLoading = !def && (runtime?.defs.size ?? 0) === 0;
   let body: React.ReactNode;
-  if (!def) {
+  if (registryLoading) {
+    body = <div className="h-full w-full flex items-center justify-center text-[11px]" style={{ color: theme.text_muted }}>Loading…</div>;
+  } else if (!def) {
     body = <BodyNotice theme={theme} icon={<CircleAlert className="w-5 h-5" />} title="Unknown widget type" text={`“${widget.type}” is not in this server's widget library.`} />;
   } else if (data.status === 'unbound') {
     body =

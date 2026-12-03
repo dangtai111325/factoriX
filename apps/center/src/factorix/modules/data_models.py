@@ -16,7 +16,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.domain import body as B
@@ -373,6 +373,23 @@ async def signal_states(session: AsyncSession, tenant_id: UUID, signal_ids: Iter
             connection_id=str(row["connection_id"]) if row.get("connection_id") else None,
             connection_name=row.get("connection_name"),
         )
+    missing_rep = [str(u).lower() for u in ids if str(u).lower() not in out]
+    if missing_rep:
+        try:
+            from factorix.application.replication.adapters import load_replica_latest_states
+
+            rep_states = await load_replica_latest_states(session, tenant_id, [UUID(s) for s in missing_rep])
+            for rep in rep_states:
+                sid_s = str(rep["signal_id"]).lower()
+                provenance = rep.get("provenance") or {}
+                out[sid_s] = B.SignalStatus(
+                    status=str(rep.get("effective_status") or rep.get("quality") or "UNKNOWN").upper(),
+                    reason=rep.get("reason_code"),
+                    connection_id=None,
+                    connection_name=provenance.get("origin_label") or rep.get("origin_label"),
+                )
+        except SQLAlchemyError:
+            log.warning("Could not load mirrored signal status", exc_info=True)
     return out
 
 
@@ -589,7 +606,42 @@ async def create_model(session: AsyncSession, tenant_id: UUID, actor: UUID, body
         correlation_id=correlation_id,
     )
     _changed(session, tenant_id, model_id)
+    await _emit_model_catalog(session, tenant_id, model_id, name=name, state=state, version=1, stored=stored)
     return await get_model(session, tenant_id, model_id, catalog=catalog)
+
+
+async def _emit_model_catalog(
+    session: AsyncSession,
+    tenant_id: UUID,
+    model_id: UUID,
+    *,
+    name: str,
+    state: str,
+    version: int,
+    stored: dict[str, Any],
+) -> None:
+    """Mirror a Data Model mutation into the edge catalog journal (EDGE-029)."""
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+    from factorix.modules import storage_bindings as SB
+
+    fields = [
+        {"path": leaf["path"], "data_type": leaf.get("data_type") or "float64", "unit": leaf.get("unit")}
+        for leaf in SB.model_leaf_fields(stored)
+    ]
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="model",
+        entity_id=model_id,
+        payload={
+            "name": name,
+            "status": str(state or "RUNNING"),
+            "schema_version": int(stored.get("schema_version") or 1),
+            "fields": fields,
+            "safe_spec": {"output_policy": stored.get("output_policy") or "LATEST"},
+            "revision": int(version),
+        },
+    )
 
 
 def _version_conflict(current: int) -> AppError:
@@ -655,6 +707,10 @@ async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model
         correlation_id=correlation_id,
     )
     _changed(session, tenant_id, model_id)
+    await _emit_model_catalog(
+        session, tenant_id, model_id, name=name,
+        state=str(current.get("state") or "RUNNING"), version=int(current["version"]) + 1, stored=stored,
+    )
     return await get_model(session, tenant_id, model_id, catalog=catalog)
 
 
@@ -684,6 +740,12 @@ async def _archive(session: AsyncSession, tenant_id: UUID, actor: UUID | None, r
         correlation_id=correlation_id,
     )
     _changed(session, tenant_id, as_uuid(row["id"]))
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session, tenant_id=tenant_id, entity_kind="model", entity_id=as_uuid(row["id"]),
+        operation="TOMBSTONE", payload={"status": "ARCHIVED"},
+    )
 
 
 async def delete_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model_id: UUID, correlation_id: str, *, version: int | None = None) -> dict[str, Any]:
@@ -716,6 +778,10 @@ async def set_state(session: AsyncSession, tenant_id: UUID, actor: UUID, model_i
             correlation_id=correlation_id,
         )
         _changed(session, tenant_id, model_id)
+        await _emit_model_catalog(
+            session, tenant_id, model_id, name=str(current["display_name"]), state=state,
+            version=int(current["version"]) + 1, stored=_spec_of(current),
+        )
     return await get_model(session, tenant_id, model_id)
 
 

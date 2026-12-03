@@ -7,11 +7,11 @@ import pytest
 
 from factorix.domain.modbus_decode import SourceSpan, plan_reads
 from factorix.domain.network import parse_allowlist
-from factorix_edge.connectors.http_pull import HttpPullConnector
-from factorix_edge.connectors.modbus import ModbusConnector
-from factorix_edge.connectors.mqtt import MqttConnector, capture as mqtt_capture
-from factorix_edge.connectors.opcua import OpcUaConnector
-from factorix_edge.connectors.ws import WebSocketConnector
+from factorix_acquisition.connectors.http_pull import HttpPullConnector
+from factorix_acquisition.connectors.modbus import ModbusConnector
+from factorix_acquisition.connectors.mqtt import MqttConnector, capture as mqtt_capture
+from factorix_acquisition.connectors.opcua import OpcUaConnector
+from factorix_acquisition.connectors.ws import WebSocketConnector
 from tests.simulators import SimulatorSuite
 
 

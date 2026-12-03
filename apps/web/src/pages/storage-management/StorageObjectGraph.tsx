@@ -981,7 +981,7 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
           <Button
             size="sm"
             variant="outline"
-            aria-pressed={showSystem}
+            aria-pressed={!showSystem}
             icon={showSystem ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
             onClick={() => setShowSystem((v) => !v)}
             title="Show or hide FactoriX system supertables"

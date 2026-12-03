@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
+from time import monotonic
 from typing import Any
 from uuid import UUID
 
@@ -31,11 +32,13 @@ class _TdWriteStage:
         td_records: list[dict[str, Any]],
         *,
         record_kind: str = "RAW_OPERATIONAL",
+        on_retry_wait: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[set[str], dict[str, BatchWriteFailure], bool]:
         """Write to TDengine with backoff on retryable/schema errors; never exhaust x-delivery-limit=5."""
         if not td_records:
             return set(), {}, False
         pending = list(td_records)
+        next_renewal = 0.0
         succeeded_all: set[str] = set()
         perm_failures: dict[str, BatchWriteFailure] = {}
         delay = 0.25
@@ -78,6 +81,9 @@ class _TdWriteStage:
                     return succeeded_all, perm_failures, True
                 logger.warning("TDengine write failed cleanly (%s); retrying %d records in %.2fs", exc.code, len(pending), delay)
                 try:
+                    if on_retry_wait is not None and monotonic() >= next_renewal:
+                        await on_retry_wait()
+                        next_renewal = monotonic() + 30.0
                     await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
                     return succeeded_all, perm_failures, True
                 except asyncio.TimeoutError:
@@ -108,6 +114,9 @@ class _TdWriteStage:
             if self._stopping:
                 return succeeded_all, perm_failures, True
             try:
+                if on_retry_wait is not None and monotonic() >= next_renewal:
+                    await on_retry_wait()
+                    next_renewal = monotonic() + 30.0
                 await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
                 return succeeded_all, perm_failures, True
             except asyncio.TimeoutError:
@@ -127,6 +136,8 @@ class _TdWriteStage:
         self,
         tenant_id: UUID,
         writes: Sequence[ManagedSubtableWrite],
+        *,
+        on_retry_wait: Callable[[], Awaitable[None]] | None = None,
     ) -> tuple[set[str], dict[str, BatchWriteFailure], bool]:
         """Write Managed dataset rows cleanly via ``TDEngineClient.write_batch`` with retry isolation."""
         if not writes or not hasattr(self.td, "write_batch"):
@@ -144,6 +155,7 @@ class _TdWriteStage:
             item = w.to_subtable_item(ts_override=to_utc_datetime(ts_us))
             by_db.setdefault(w.target.td_database, []).append(item)
 
+        next_renewal = 0.0
         succeeded_all: set[str] = set()
         perm_failures: dict[str, BatchWriteFailure] = {}
         for db_name, db_items in by_db.items():
@@ -170,6 +182,9 @@ class _TdWriteStage:
                     if self._stopping:
                         return succeeded_all, perm_failures, True
                     try:
+                        if on_retry_wait is not None and monotonic() >= next_renewal:
+                            await on_retry_wait()
+                            next_renewal = monotonic() + 30.0
                         await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
                         return succeeded_all, perm_failures, True
                     except asyncio.TimeoutError:
@@ -194,6 +209,9 @@ class _TdWriteStage:
                 if self._stopping:
                     return succeeded_all, perm_failures, True
                 try:
+                    if on_retry_wait is not None and monotonic() >= next_renewal:
+                        await on_retry_wait()
+                        next_renewal = monotonic() + 30.0
                     await asyncio.wait_for(self._stop_event.wait(), timeout=delay)
                     return succeeded_all, perm_failures, True
                 except asyncio.TimeoutError:

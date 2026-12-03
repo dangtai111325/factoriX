@@ -125,6 +125,7 @@ class Settings(BrokerSettings):
     collector_mode: str = "acquisition"
     ot_allowlist: str = ""
     enable_destructive_tests: str = ""
+    run_background_workers: bool = True
 
     @field_validator("database_url")
     @classmethod

@@ -38,7 +38,7 @@ from factorix.platform.errors import AppError
 from factorix.platform.security import encrypt_secret
 
 from factorix.application.collector.schemas import ConnectionIn, ConnectionPatch, SUBSCRIBE_PROTOCOLS, _SECRET_AUTH
-from factorix.application.legacy_edge.fleet import _notify_config_changed, _owned_edge, bump_edge_release
+from factorix.application.collector.config_notify import notify_config_changed as _notify_config_changed
 
 
 async def _resolve_site_id(session: AsyncSession, tenant_id: UUID, raw_site_id: str) -> UUID:
@@ -117,41 +117,7 @@ async def create_connection(
     _require_secret(protocol, config, bool(body.secret_input))
     mode, interval = _job_defaults(protocol, interval_override)
 
-    from factorix.platform.settings import get_settings
-
-    edge = None
-    if body.edge_id:
-        edge = await _owned_edge(session, tenant_id, parse_uuid(body.edge_id))
-    elif get_settings().collector_mode != "acquisition":
-        edge = await fetch_one(
-            session,
-            "SELECT * FROM edge_nodes WHERE tenant_id = :tenant_id AND site_id = :site_id AND enrollment_status <> 'REVOKED' ORDER BY created_at LIMIT 1",
-            {"tenant_id": tenant_id, "site_id": site_id},
-        )
-        if edge is None:
-            site_row = await fetch_one(session, "SELECT name FROM sites WHERE id = :site_id AND tenant_id = :tenant_id", {"site_id": site_id, "tenant_id": tenant_id})
-            site_name = site_row["name"] if site_row else "Site"
-            edge_id = uuid4()
-            # A new collector is UNENROLLED until it presents an enrollment token (in appliance
-            # mode Center writes one for the local edge automatically). No fake HEALTHY state.
-            await execute(
-                session,
-                """
-                INSERT INTO edge_nodes (
-                    id, tenant_id, site_id, name, enrollment_status, desired_revision, active_revision, health, created_at
-                ) VALUES (
-                    :id, :tenant_id, :site_id, :name, 'UNENROLLED', 0, 0, 'UNKNOWN', :now
-                )
-                """,
-                {"id": edge_id, "tenant_id": tenant_id, "site_id": site_id, "name": f"Edge {site_name}"[:160], "now": utcnow()},
-            )
-            edge = await _owned_edge(session, tenant_id, edge_id)
-    if edge is not None:
-        body.edge_id = str(edge["id"])
-        if str(edge["site_id"]) != str(site_id):
-            raise AppError(422, "SCOPE", "Edge does not belong to the selected site.")
-    else:
-        body.edge_id = None
+    body.edge_id = None
     secret_ref = None
     if body.secret_input:
         if len(body.secret_input) > 4096:
@@ -182,7 +148,7 @@ async def create_connection(
             "id": connection_id,
             "tenant_id": tenant_id,
             "site_id": site_id,
-            "edge_id": as_uuid(edge["id"]) if edge is not None else None,
+            "edge_id": None,
             "protocol": protocol,
             "name": body.name.strip(),
             "endpoint": redacted_endpoint(protocol, config),
@@ -206,12 +172,23 @@ async def create_connection(
             "timeout_ms": int(config.get("timeout_ms") or 3000),
         },
     )
-    if edge is not None:
-        await bump_edge_release(session, tenant_id, actor, correlation_id, edge_id=as_uuid(edge["id"]))
-    else:
-        await _notify_config_changed(session, tenant_id)
+    await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="CONNECTION_CREATE", actor_id=actor, entity_type="connection", entity_id=connection_id, before=None, after={"name": body.name.strip(), "protocol": body.protocol}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="connection",
+        entity_id=connection_id,
+        payload={
+            "name": result.get("name"),
+            "protocol": result.get("protocol_key") or result.get("protocol"),
+            "status": result.get("status"),
+            "health": result.get("health") or "UNKNOWN",
+        },
+    )
     warnings = _connection_warnings(protocol, config, interval, path_count=1)
     if warnings:
         result["warnings"] = warnings
@@ -294,19 +271,9 @@ async def get_connection(session: AsyncSession, tenant_id: UUID, connection_id: 
         "SELECT id, mode, interval_ms, timeout_ms, enabled, version FROM acquisition_jobs WHERE connection_id = :id",
         {"id": connection_id},
     )
-    edge = None
-    if row.get("edge_id"):
-        edge = await fetch_one(
-            session,
-            "SELECT id, name, enrollment_status, health, last_heartbeat, desired_revision, active_revision FROM edge_nodes WHERE id = :id",
-            {"id": as_uuid(row["edge_id"])},
-        )
     counts = await _active_binding_counts(session, [connection_id])
-    if edge is not None:
-        row["edge_name"] = edge["name"]
-    else:
-        row.setdefault("edge_name", "Local Acquisition" if row.get("edge_id") is None else None)
-    return _decorate_connection(row, active_bindings=counts.get(str(connection_id), 0), edge=edge, now=utcnow())
+    row["edge_name"] = row.get("edge_name") or "Local Acquisition"
+    return _decorate_connection(row, active_bindings=counts.get(str(connection_id), 0), edge=None, now=utcnow())
 
 
 def _mask_config(cfg: Any) -> Any:
@@ -331,13 +298,12 @@ async def list_connections(session: AsyncSession, tenant_id: UUID, *, protocol: 
         SELECT c.id, c.name, c.protocol, c.endpoint_redacted, c.edge_id, c.site_id,
                c.health, c.status, c.last_error, c.last_success_at, c.version, c.config_json,
                c.secret_ref IS NOT NULL AS secret_configured,
-               e.name AS edge_name, e.enrollment_status AS edge_enrollment_status, e.health AS edge_raw_health,
-               e.last_heartbeat AS edge_last_heartbeat,
+               NULL::text AS edge_name, NULL::text AS edge_enrollment_status, NULL::text AS edge_raw_health,
+               NULL::timestamptz AS edge_last_heartbeat,
                COALESCE(sig.signal_count, 0) AS signal_count,
                0 AS messages_per_min,
                (SELECT j.interval_ms FROM acquisition_jobs j WHERE j.connection_id = c.id ORDER BY j.id LIMIT 1) AS interval_ms
         FROM connections c
-        LEFT JOIN edge_nodes e ON e.id = c.edge_id
         LEFT JOIN (
             SELECT j.connection_id, count(DISTINCT b.signal_id) AS signal_count
             FROM acquisition_jobs j
@@ -376,17 +342,11 @@ async def list_connections(session: AsyncSession, tenant_id: UUID, *, protocol: 
             pass
     now = utcnow()
     for row in rows:
-        edge_enrollment_status = row.pop("edge_enrollment_status", None)
-        edge_raw_health = row.pop("edge_raw_health", None)
-        edge_last_heartbeat = row.pop("edge_last_heartbeat", None)
+        row.pop("edge_enrollment_status", None)
+        row.pop("edge_raw_health", None)
+        row.pop("edge_last_heartbeat", None)
         edge = None
-        if row.get("edge_id"):
-            edge = {
-                "enrollment_status": edge_enrollment_status,
-                "health": edge_raw_health,
-                "last_heartbeat": edge_last_heartbeat,
-            }
-        elif not row.get("edge_name"):
+        if not row.get("edge_name"):
             row["edge_name"] = "Local Acquisition"
         row["signal_count"] = int(row.get("signal_count") or 0)
         row["messages_per_min"] = max(int(row.get("messages_per_min") or 0), conn_rates.get(str(row["id"]), 0))
@@ -425,12 +385,23 @@ async def pause_connection(session: AsyncSession, tenant_id: UUID, actor: UUID, 
         {"now": utcnow(), "id": connection_id},
     )
     await set_operator_state(session, connection_id, "PAUSED")
-    if current.get("edge_id"):
-        await bump_edge_release(session, tenant_id, actor, correlation_id, edge_id=as_uuid(current["edge_id"]))
-    else:
-        await _notify_config_changed(session, tenant_id)
+    await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="CONNECTION_PAUSE", actor_id=actor, entity_type="connection", entity_id=connection_id, before={"status": current["status"]}, after={"status": "PAUSED"}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="connection",
+        entity_id=connection_id,
+        payload={
+            "name": result.get("name"),
+            "protocol": result.get("protocol_key") or result.get("protocol"),
+            "status": result.get("status"),
+            "health": result.get("health") or "UNKNOWN",
+        },
+    )
     _queue_connection_health(session, tenant_id, result)
     return result
 
@@ -446,12 +417,23 @@ async def resume_connection(session: AsyncSession, tenant_id: UUID, actor: UUID,
         {"now": utcnow(), "id": connection_id},
     )
     await set_operator_state(session, connection_id, "ACTIVE")
-    if current.get("edge_id"):
-        await bump_edge_release(session, tenant_id, actor, correlation_id, edge_id=as_uuid(current["edge_id"]))
-    else:
-        await _notify_config_changed(session, tenant_id)
+    await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="CONNECTION_RESUME", actor_id=actor, entity_type="connection", entity_id=connection_id, before={"status": current["status"]}, after={"status": "ACTIVE"}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="connection",
+        entity_id=connection_id,
+        payload={
+            "name": result.get("name"),
+            "protocol": result.get("protocol_key") or result.get("protocol"),
+            "status": result.get("status"),
+            "health": result.get("health") or "UNKNOWN",
+        },
+    )
     _queue_connection_health(session, tenant_id, result)
     return result
 
@@ -540,12 +522,23 @@ async def patch_connection(
         """,
         {"connection_id": connection_id, "timeout_ms": int(config.get("timeout_ms") or 3000), **({"interval_ms": interval} if interval is not None else {})},
     )
-    if current.get("edge_id"):
-        await bump_edge_release(session, tenant_id, actor, correlation_id, edge_id=as_uuid(current["edge_id"]))
-    else:
-        await _notify_config_changed(session, tenant_id)
+    await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="CONNECTION_UPDATE", actor_id=actor, entity_type="connection", entity_id=connection_id, before={"version": current["version"]}, after={"version": int(current["version"]) + 1, "name": name}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session,
+        tenant_id=tenant_id,
+        entity_kind="connection",
+        entity_id=connection_id,
+        payload={
+            "name": result.get("name"),
+            "protocol": result.get("protocol_key") or result.get("protocol"),
+            "status": result.get("status"),
+            "health": result.get("health") or "UNKNOWN",
+        },
+    )
     paths = await fetch_one(
         session,
         """
@@ -590,10 +583,7 @@ async def archive_connection(session: AsyncSession, tenant_id: UUID, actor: UUID
         """,
         {"connection_id": connection_id},
     )
-    if current.get("edge_id"):
-        await bump_edge_release(session, tenant_id, actor, correlation_id, edge_id=as_uuid(current["edge_id"]))
-    else:
-        await _notify_config_changed(session, tenant_id)
+    await _notify_config_changed(session, tenant_id)
     await audit(
         session,
         tenant_id=tenant_id,
@@ -604,5 +594,11 @@ async def archive_connection(session: AsyncSession, tenant_id: UUID, actor: UUID
         before={"status": current["status"]},
         after={"status": "ARCHIVED"},
         correlation_id=correlation_id,
+    )
+    from factorix.application.replication.catalog_export import emit_catalog_change_safely
+
+    await emit_catalog_change_safely(
+        session, tenant_id=tenant_id, entity_kind="connection", entity_id=connection_id,
+        operation="TOMBSTONE", payload={"status": "ARCHIVED"},
     )
     return {"id": str(connection_id), "status": "ARCHIVED"}
