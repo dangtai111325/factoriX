@@ -60,6 +60,8 @@ class _FormulaStage:
         cat: TenantCatalog,
         triggers: list[_PreparedObs],
         overlay_latest: Mapping[UUID, dict[str, Any]],
+        *,
+        intent_hooks: tuple | None = None,
     ) -> tuple[list[dict[str, Any]], dict[UUID, dict[str, Any]], list[dict[str, Any]], bool]:
         """Compute published formulas up to depth 4 in causal chronological order and persist to TDengine."""
         # Seed pre-batch cache ONLY from already-committed live state (never future values in this batch!)
@@ -109,6 +111,7 @@ class _FormulaStage:
 
         calc_td_records: list[dict[str, Any]] = []
         calc_latest_rows: dict[UUID, dict[str, Any]] = {}
+        candidates: dict[str, dict[str, Any]] = {}
         calc_shadow_rows: list[dict[str, Any]] = []
 
         ordered_triggers = sorted(
@@ -215,30 +218,28 @@ class _FormulaStage:
                     if previous_output is None or previous_output[2] <= rx_time:
                         state_cache[output_id] = (val, qual, rx_time)
                     cand_sort_key = (data_epoch, rx_time, -1, calc_uid)
-                    prev_latest = calc_latest_rows.get(output_id)
-                    if prev_latest is None or cand_sort_key > prev_latest["_sort_key"]:
-                        calc_latest_rows[output_id] = {
-                            "_sort_key": cand_sort_key,
-                            "signal_id": output_id,
-                            "resource_id": resource_id,
-                            "observation_id": obs_id,
-                            "value_type": vtype,
-                            "value": val,
-                            "unit": formula.get("unit"),
-                            "quality": qual,
-                            "event_time": ev_time,
-                            "received_time": rx_time,
-                            "last_acquired_at": rx_time,
-                            "source_time": None,
-                            "config_revision": rev,
-                            "origin": Origin.CALCULATED.value,
-                            "data_epoch": data_epoch,
-                            "source_sequence": None,
-                            "reason_code": None,
-                            "event_uid": calc_uid,
-                            "expected_interval_ms": formula.get("expected_interval_ms"),
-                            "nullable": False,
-                        }
+                    candidates[calc_uid] = {
+                        "_sort_key": cand_sort_key,
+                        "signal_id": output_id,
+                        "resource_id": resource_id,
+                        "observation_id": obs_id,
+                        "value_type": vtype,
+                        "value": val,
+                        "unit": formula.get("unit"),
+                        "quality": qual,
+                        "event_time": ev_time,
+                        "received_time": rx_time,
+                        "last_acquired_at": rx_time,
+                        "source_time": None,
+                        "config_revision": rev,
+                        "origin": Origin.CALCULATED.value,
+                        "data_epoch": data_epoch,
+                        "source_sequence": None,
+                        "reason_code": None,
+                        "event_uid": calc_uid,
+                        "expected_interval_ms": formula.get("expected_interval_ms"),
+                        "nullable": False,
+                    }
                     if self.shadow_pg:
                         calc_shadow_rows.append(
                             {
@@ -264,10 +265,28 @@ class _FormulaStage:
                         queue.append((output_id, ev_time, rx_time, data_epoch, calc_uid, depth + 1))
 
         if calc_td_records:
+            options = {}
+            if intent_hooks is not None:
+                from factorix.application.replication.capture import build_signal_capture_intent
+
+                stage, abort, renew = intent_hooks
+                await stage([build_signal_capture_intent(row) for row in calc_td_records])
+                options["on_retry_wait"] = renew
             _succ, _perm, aborted = await self._write_td_with_retry(
-                tenant_id, calc_td_records, record_kind="RAW_OPERATIONAL"
+                tenant_id, calc_td_records, record_kind="RAW_OPERATIONAL", **options,
             )
+            if intent_hooks is not None:
+                await abort("signal_operational", _perm)
             if aborted:
                 return [], {}, [], True
+            calc_td_records = [r for r in calc_td_records if r["event_uid"] in _succ]
+            calc_shadow_rows = [r for r in calc_shadow_rows if r["event_uid"] in _succ]
+            for uid, candidate in candidates.items():
+                if uid not in _succ:
+                    continue
+                sid = candidate["signal_id"]
+                previous = calc_latest_rows.get(sid)
+                if previous is None or candidate["_sort_key"] > previous["_sort_key"]:
+                    calc_latest_rows[sid] = candidate
 
         return calc_td_records, calc_latest_rows, calc_shadow_rows, False

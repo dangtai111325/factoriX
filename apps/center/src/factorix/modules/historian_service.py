@@ -950,18 +950,45 @@ async def _pg_signal_points(session: AsyncSession, tenant_id: UUID, src: HSRC.Se
 async def _legacy_mode_points(provider: TDengineHistoryRepository, session: AsyncSession, tenant_id: UUID,
                               src: HSRC.SeriesSource, start_dt: datetime, end_dt: datetime, mode: str,
                               max_points: int, cursor: str | None, epoch: int) -> dict[str, Any]:
-    """Recorded / reconstructed signal history (designer datasets), paged to ``max_points``."""
+    """Recorded / reconstructed signal history (designer datasets), paged to ``max_points``.
+
+    A recorded series can hold far more rows than one page (e.g. 1,500 rows covered only the first
+    45 minutes of a 24 h window), so reading the window from its start made the Historian look as if
+    the series had stopped a day ago. ``recorded`` therefore returns the **most recent**
+    ``max_points`` stored rows and says so; ``reconstructed`` keeps the chronological walk because
+    it needs an unbroken step-hold timeline from the window start.
+    """
     pts: list[dict[str, Any]] = []
     notes: list[str] = []
-    cur = cursor
     win_end = min(end_dt, start_dt + timedelta(days=31))
     if win_end < end_dt:
         notes.append("Recorded/reconstructed views are limited to 31 days; showing the first 31 days.")
+    if mode == "recorded":
+        page = await provider.query_raw(
+            tenant_id, signal_id=src.signal_id, start=start_dt, end=win_end, limit=max_points,
+            mode=mode, session=session, value_type=src.value_type, active_epoch=epoch,  # type: ignore[arg-type]
+            order="newest",
+        )
+        notes = list(dict.fromkeys([*notes, *page.coverage_notes]))
+        # The repository adds its own "most recent" note when it trims the page; keep only the wording
+        # below so the panel shows one clear sentence instead of two near-duplicates.
+        notes = [n for n in notes if not n.startswith("Showing the most recent ")]
+        pts = [_point(src, p.event_time, p.value, p.quality, p.record_kind,
+                      {"source_time": iso_ms(p.source_time) if p.source_time else None,
+                       "reason_code": p.reason_code, "event_uid": p.event_uid, "virtual": p.virtual,
+                       "data_epoch": p.data_epoch})
+               for p in page.items]
+        if len(pts) >= max_points:
+            notes.append(
+                f"Showing the most recent {len(pts):,} stored rows of this window; "
+                "narrow the range to read older rows."
+            )
+        return {"points": pts, "total": len(pts), "next_cursor": None, "notes": notes}
     next_cursor = None
     while len(pts) < max_points:
         page = await provider.query_raw(
             tenant_id, signal_id=src.signal_id, start=start_dt, end=win_end, limit=min(2000, max_points - len(pts)),
-            cursor=cur, mode=mode, session=session, value_type=src.value_type, active_epoch=epoch,  # type: ignore[arg-type]
+            cursor=cursor, mode=mode, session=session, value_type=src.value_type, active_epoch=epoch,  # type: ignore[arg-type]
         )
         notes = list(dict.fromkeys([*notes, *page.coverage_notes]))
         for p in page.items:
@@ -971,10 +998,10 @@ async def _legacy_mode_points(provider: TDengineHistoryRepository, session: Asyn
                                "data_epoch": p.data_epoch}))
         if not page.next_cursor:
             break
-        cur = page.next_cursor
+        cursor = page.next_cursor
         next_cursor = page.next_cursor
     else:
-        next_cursor = cur
+        next_cursor = cursor
     return {"points": pts, "total": len(pts), "next_cursor": next_cursor if len(pts) >= max_points else None,
             "notes": notes}
 

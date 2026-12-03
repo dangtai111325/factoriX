@@ -2,7 +2,7 @@
 
 **Branch:** `edge`
 
-**Scope under review:** **23 findings** (`EDGE-001` through `EDGE-023`), UI/UX enhancements (**Sections 6.2–6.4**), and **26 regression scenarios** (selected checks, not all 26 scenarios) from `review_edge.md`.
+**Scope under review:** **23 findings** (`EDGE-001` through `EDGE-023`), UI/UX enhancements (**Sections 6.2–6.4**), benchmark (**Section 7**), and **26 regression scenarios** from `review_edge.md`. The [acceptance traceability matrix](acceptance-traceability.md) separately lists the 269 plan cases and 30 Computer Use workflows; listing a case does not mark it passed.
 
 > [!IMPORTANT]
 > Verification is incomplete. The matrix below tracks implementation areas; a code change or related unit test is not proof that the original end-to-end scenario passed.
@@ -14,13 +14,15 @@
 | Suite / Check | Scope | Result |
 |---|---|---|
 | Unit & Contract Tests | `python -m pytest apps/center/tests/unit apps/center/tests/contracts -q` | Superseded by the full local Python lane below |
-| Edge Review Unit Regressions | `apps/center/tests/unit/replication/test_edge_review_regressions.py` (`R01`–`R26`) | **25 passed** (task 6723); not 26 end-to-end scenarios |
-| Real DB Integration Tests (PG 17 + TDengine `3.4.3.9` + RabbitMQ 4.4) | `apps/center/tests/integration` (`test_edge_review_integration.py`, `test_recording_policy_e2e.py`, full suite) | Initial Center run: **29 passed, 2 failed**. Fixed-target rerun: **3 passed**. Later combined Center/Acquisition run: **22 passed, 15 failed**. Fresh smoke run: both Edge checks passed; RabbitMQ test blocked by host proxy HTTP 400. No clean combined result. Separate focused run: **5 passed, 0 skipped**, one unregistered marker warning (6940). |
-| Alembic Schema Migration | `alembic upgrade head` -> `0020_edge_review_hardening` | **Single head and upgrade → downgrade to `0012_outbox_confirmed_index` → upgrade passed** on isolated PostgreSQL (6919); `current` reported migration `0020_edge_review_hardening` |
-| Local CI Python lane | Center, Acquisition, contracts, safety, simulators | Latest quiet rerun: **1,459 passed**, 2 warnings (6946), after removal of the isolated test stack. Prior concurrent run: **1,458 passed, 1 failed** (6858, scheduler ordering test); earlier run: **1,459 passed** (6727). Live appliance containers remained running. |
-| Appliance | Live PostgreSQL and leader checks after rebuild | **Migration 0020**, one granted advisory lock for the background leader, 16 resources, 336 signals, 37 output groups, 9 dashboards. `POST /api/v1/sync/backfill/preview` changed from HTTP 500 to 200. |
-| Frontend Build | `npm.cmd run check` and `npm.cmd run build` in `apps/web` | **Both exit 0** (6736); two Vite warnings |
-| Browser and wiki | Read-only, authenticated, unpaired Edge. 33 images/captions audited; no orphan images. | Add Data checks reached Review, no save/start/publish/backfill executed. Canvas capture showed rendered trend/KPI. `react-draggable` CSP style warning was observed in a browser session. No Center Fleet acceptance. |
+| Edge Review Unit Regressions | `apps/center/tests/unit/replication/test_edge_review_regressions.py` (`R01`–`R26`) | **28 passed** (task 7290); not 26 end-to-end scenarios |
+| Real DB Integration Tests (PG 17 + TDengine `3.4.3.9` + RabbitMQ 4.4) | Full Edge Review file against the isolated stack (`factorix-edge-ci-verify`, PG `15432` / TD `16041` / AMQP `15673` / mgmt `15674`) | **27 passed, 0 failed, 0 skipped** on the final code (2026-12-03, 570.64 s) — includes the Historian recorded-page fix of §5.5. An earlier run in the same session reported `25 passed, 2 failed`: both failures were `test_real_subprocess_abrupt_exit_recovery_r01` reporting "Worker exited before becoming ready" because the shell had no `PYTHONPATH`, so the child process could not `import factorix`; the same two tests passed unchanged (`2 passed in 63.50s`) once `PYTHONPATH` was exported. No test was modified to obtain the pass. |
+| Alembic Schema Migration | Head `0022_epoch_applied_coverage` | Single head. Isolated primary test DB passed downgrade to `0012_outbox_confirmed_index` → upgrade to 0022; migration/Explorer unit checks **10 passed** (8252). Real R25 tests also migrated the secondary database to 0022 (8222). PostgreSQL retained the explorer role due to dependencies and revoked its grants in the downgraded test DB. Live appliance was not upgraded. |
+| Local Python regressions | The exact command the CI `python-unit` job runs: `pytest apps/center/tests/unit apps/center/tests/contracts apps/acquisition/tests/unit tests/safety tests/simulators -q` | **1,605 passed, 0 failed, 0 skipped**, 2 warnings (2026-12-03, 100.16 s, final code). This is a local run, not remote CI. |
+| Appliance | Live PostgreSQL and leader checks after rebuild | **Migration `0022_epoch_applied_coverage (head)`**, 16 resources, 336 signals, 37 output groups, 9 dashboards, `/health` and `/ready` both `200`. `POST /api/v1/sync/backfill/preview` changed from HTTP 500 to 200. Recorded-mode reads for a Data Model field now return stored rows (see §5). |
+| Frontend Build | `npm.cmd run check` and `npm.cmd run build` in `apps/web` | Both exit 0 after workspace restart (8081); existing mixed-import and large-chunk warnings. |
+| Browser UI re-verification on the rebuilt appliance (2026-12-03) | Three authenticated, read-only passes over Historian, Signals, Overview and Connections | **Historian `Records (buckets)`: "1–50 of 564" → "51–100 of 564", still "51–100 of 564" after 7 s** (pagination holds). **Historian `Recorded`, 24 h, `ambient_temp`:** "1.500 rows", first row `2026-12-03 11:54:30.539 / 30,044 / Good` vs page "Updated 11:55:11" → **~41 s lag, not ~23 h**, and the note *"Showing the most recent 1,500 stored rows of this window; narrow the range to read older rows."* is printed under the table (also still in `Trend`). Signals: 6/6 `ambient` rows draw a sparkline and numeric values. Overview: 16 resources, "336 of 336 good", "5 online", 36 models, "Collecting normally", "19296 values/min", "All active connections are delivering data." Connections: 5 rows, `Connected 5`, `Needs attention 0`, no error banner. Screenshots under `browser_evidence/0acb1b55-…/screenshots/`. |
+| Widget and symbol regression | `test_dashboard_product_catalog.py` and neighboring dashboard unit tests | 49 distinct widget cases, 61 distinct SVG symbol cases and one inventory guard: **111 passed**; **342 dashboard unit tests passed** in the wider run. Tests exercise document round trips and validation, not the full renderer/replica/browser acceptance in plan §38.1. |
+| Browser and wiki | Earlier authenticated, read-only unpaired Edge; pre-final isolated Center and two Edge containers | Add Data previously reached Review and Canvas displayed trend/KPI; no save or pairing was exercised. Static validation found **50 valid relative links, 33 PNG references and no orphan or duplicate images** (8195); visual/caption audit remains open. Three isolated app containers started (8227), but fresh Setup Wizard GUI execution was **BLOCKED** before launch by browser quota (`RESOURCE_EXHAUSTED`, HTTP 429). No paired browser pass claimed. |
 
 ---
 
@@ -28,37 +30,37 @@
 
 | ID | Summary | Root Cause Addressed | Modified Files | Related evidence; see scenario limits below |
 |---|---|---|---|---|
-| **EDGE-001** | Edge outbox capture safety & non-blocking ingestion | Bounded O(1) `pending_outbox_bytes` quota check; per-source `replication_gap_ranges` (`SYNC_CAPACITY_EXCEEDED`) instead of blocking local ingestion; explicit `CAPTURE_FAILED` gap recording on failure | `capture.py`, `persist.py`, `0020_edge_review_hardening.py` | `test_outbox_capacity_records_a_gap_without_enqueueing` |
-| **EDGE-002** | Ingestion TDengine + PG durability alignment | Filtered `committed_td_records` to `succeeded_uids`, forwarded `calc_records` & `committed_managed_writes` (`w.event_uid`), retried PG capture via `_retry_pg_op` | `persist.py` | `test_recording_policy_e2e.py` (real PG + RMQ + TDengine) |
-| **EDGE-003** | Central TDengine replica write & dual-ACK durability | `run_center_materializer_cycle` writes replica history to Central TDengine first; ACK (`APPLIED`) only issued after TDengine write succeeds; TDengine failure preserves `RECEIVED` | `delivery.py`, `tdengine.py` | `test_real_pg_tdengine_strict_ack_and_hash_rejection_r03` (simulated write failure, real storage recovery) |
-| **EDGE-004** | Historian replica query & model recorded stream | `TDengineHistoryRepository.query_replica_history` + `adapters.query_replica_history` query Central TDengine first; `storage_model_recorder.py` captures `model_recorded` on `CONFIRMED` rows | `history_repository.py`, `adapters.py`, `storage_model_recorder.py`, `capture.py` | `test_real_tdengine_composite_key_and_fidelity_r04_r05`, `test_r10_model_recorded_representation_is_forwarded_to_capture (adapter only)` |
-| **EDGE-005** | TDengine 3.4.3.9 composite key & stream-kind isolation | `REPLICA_STABLES` (`rep_float64`, `rep_int64`, `rep_bool`, `rep_string`, `rep_json`) with `(ts TIMESTAMP, event_key VARCHAR(128) COMPOSITE KEY)` and isolated `replica_subtable_name(stream_kind, value_type, mapped_id)` | `tdengine.py`, `history_repository.py` | `test_r05_r04_...`, `test_real_tdengine_composite_key_and_fidelity_r04_r05` (verified on TDengine `3.4.3.9`) |
-| **EDGE-006** | Cursor-paged TDengine backfill + Center->Edge dispatch | `run_backfill_job_on_edge` pages TDengine (`output_groups`, `storage_bindings`); Center dispatches via `/api/v1/replication/backfill/pending` & `/progress` | `delivery.py`, `routers/replication.py`, `routers/sync.py` | `test_backfill_idempotent_creation_and_deterministic_paging`, `test_route_table_snapshot` |
-| **EDGE-007** | Model snapshot & latest replication with real epoch | `capture_model_samples_safely` reads `output_groups` (`resource_id`, `version`) and `_active_epoch_for`; `hasattr(session, "execute")` guard keeps isolated engine mocks safe | `capture.py`, `models_engine.py` | `test_dm2_engine.py`, `test_r10_model_recorded_representation_is_forwarded_to_capture (adapter only)` |
-| **EDGE-008** | Explicit capture failure visibility (no silent drop) | `capture_records` writes explicit `CAPTURE_FAILED` gap range in isolated session on unexpected error | `capture.py` | `test_r01_failed_outbox_capture_records_explicit_gap (simulated outbox failure)` |
-| **EDGE-009** | Field-level policy stripping & ancestor-chain evaluation | `load_resource_ancestors`, `filter_model_body`, and send-time `is_record_authorized` revalidation enforce `LOCAL_ONLY` & field exclusions across hierarchy ancestors | `policy.py`, `capture.py`, `delivery.py` | `test_r13_filter_model_body_strips_denied_nested_fields`, `test_r14_policy_authorization_respects_ancestors_and_updates` |
-| **EDGE-010** | Accurate Historian coverage (`PARTIAL` vs `COMPLETE`) | `query_replica_history` compares requested `[start_dt, end_dt)` against `replica_source_capabilities` (`replicated_from`, `replicated_to`) and returns `UNAVAILABLE` / `PARTIAL` / `COMPLETE` | `adapters.py` | `test_r15_partial_coverage_when_window_exceeds_replicated_range` |
-| **EDGE-011** | Storage inventory export (`storage_objects` + `storage_bindings`) | Replaced stale table references with `storage_objects` and `storage_bindings` (`replica_storage_inventory` `bindings_json`) | `0020_edge_review_hardening.py`, `catalog_export.py`, `catalog_import.py` | `test_catalog_snapshot_includes_storage_inventory` |
-| **EDGE-012** | Bounded catalog snapshot chunking & delta sync | `build_catalog_snapshot` splits large catalogs strictly within `chunk_size` and 512 KiB; `emit_catalog_change_safely` & `run_edge_catalog_sync_cycle` emit live deltas | `catalog_export.py`, `catalog_import.py`, `sites_resources.py`, `signals.py`, `dashboards/service.py` | `test_r18_catalog_snapshot_bounded_chunks (1,250 signals)` |
-| **EDGE-013** | Enterprise Data Models across replicated Edge signals | `models_engine.py` and `data_models.py` merge `replica_resources`, `replica_signals`, and `replica_latest` | `models_engine.py`, `data_models.py` | Local model engine coverage only; multi-Edge parity pending (R19) |
-| **EDGE-014** | Central Managed Recording on live Edge telemetry | `storage_bindings._get_hierarchy_view` merges Edge replica nodes; `run_center_materializer_cycle` evaluates Central Managed Recording only on `fresh_live_events` | `storage_bindings.py`, `delivery.py` | `test_r20_historical_replay_does_not_trigger_central_managed_recording` (unit) |
-| **EDGE-015** | Single-leader background workers across multi-port appliance | `BackgroundLeaderLock` (PG advisory lock `74200901`), `settings.run_background_workers`, `:8080` (`true`) vs `:8443` (`false`) in `entrypoint.sh` | `leader.py`, `settings.py`, `app.py`, `entrypoint.sh` | `test_r21_single_leader_lock_and_entrypoint_config` |
-| **EDGE-016** | 3-state pause semantics (`local`, `center`, `security`) | Split `sync_paused` into `local_paused`, `center_paused`, `security_suspended` with server-computed `effective_paused` | `0020_edge_review_hardening.py`, `fleet/service.py` | `test_r22_edge_local_pause_survives_center_heartbeat` (unit) and `test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23` (Center handler) |
-| **EDGE-017** | Latest-lane coalescing before Edge transmission | `run_edge_sender_cycle` coalesces `latest_signal` / `latest_model` to newest `seq` per `(stream_kind, source_id)` | `delivery.py` | `test_dual_ack_...` |
-| **EDGE-018** | Strict envelope + server-side `canonical_hash` verification | `ingest_replication_batch` validates `protocol_version == 1` and recomputes `canonical_hash(payload)`, returning `REJECTED` on mismatch | `delivery.py` | `test_replication_rejects_invalid_envelope` and `test_real_pg_tdengine_strict_ack_and_hash_rejection_r03` |
-| **EDGE-019** | O(1) incremental contiguous range watermarks | `advance_contiguous_ranges` tracks `[start, end]` intervals incrementally without scanning inbox history | `delivery.py` | `test_checkpoint_advances_contiguous_ranges` |
-| **EDGE-020** | Durable epoch transitions & telemetry reset fencing | `telemetry_reset.py` writes `PENDING` row to `replication_epoch_transitions` and fences old outbox rows; `flush_pending_epoch_transitions` delivers & confirms | `telemetry_reset.py`, `delivery.py`, `0020_edge_review_hardening.py` | `test_r11_pending_epoch_transition_retries_after_reconnect`, `test_r12_model_capture_after_reset_uses_active_epoch` (unit) |
-| **EDGE-021** | Fair per-Edge inbox selection & `WAITING_METADATA` backoff | `ROW_NUMBER() OVER (PARTITION BY origin_installation_id ...)` fairness + exponential `retry_after` backoff on `WAITING_METADATA` | `delivery.py`, `0020_edge_review_hardening.py` | `test_real_pg_fair_inbox_selection_no_starvation_r24` (500 waiting, 5 applied) |
-| **EDGE-022** | 7-axis health diagnostics (`health_summary_json.axes`) | `send_edge_heartbeat_once` and `handle_heartbeat` compute and persist structured 7-axis health diagnostics | `fleet/service.py`, `0020_edge_review_hardening.py` | `test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23` (seven axes persist from a synthetic heartbeat; actual probes not verified) |
-| **EDGE-023** | Stateful credential rotation confirmation | `PENDING_DELIVERY` -> `DELIVERED` -> `POST /api/v1/replication/credential/confirm` -> `CONFIRMED` | `fleet/service.py`, `routers/replication.py` | `test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23` (Center state transitions; not offline transport) |
+| **EDGE-001** | Capture telemetry chưa thực sự durable | Latest metadata and outbox share one synchronous PostgreSQL commit. Migration 0021 stages intents before raw, calculated and managed signal writes; reconciliation recovers verified historical rows or records explicit gaps. | capture.py, latest_state.py, persist.py | OPEN: exact history recovered after abrupt subprocess exit (8011) and worker restart with broker exhaustion (7577). Concurrent connection loss, same-UID writers and broader crash-window and representation coverage remain open. |
+| **EDGE-002** | Có nguy cơ gửi lên Center dữ liệu chưa lưu thành công tại Edge | Raw and calculated records use successful TDengine IDs. Managed writes use target-specific item IDs. | persist.py, formulas.py | Real worker persisted only the successful raw signal to TDengine, latest and outbox in a mixed success/permanent-rejection batch (7572, 8011). Does not cover every calculated or managed crash condition. |
+| **EDGE-003** | Center ACK thành công dù TDengine ghi thất bại | `run_center_materializer_cycle` writes replica history to Central TDengine first; ACK (`APPLIED`) only issued after TDengine write succeeds; TDengine failure preserves `RECEIVED` | `delivery.py`, `tdengine.py` | `test_real_pg_tdengine_strict_ack_and_hash_rejection_r03` (simulated write failure, real storage recovery) |
+| **EDGE-004** | Central Historian thực tế đang query PostgreSQL, không phải Central TDengine | `TDengineHistoryRepository.query_replica_history` + `adapters.query_replica_history` query Central TDengine first; `storage_model_recorder.py` captures `model_recorded` on `CONFIRMED` rows | `history_repository.py`, `adapters.py`, `storage_model_recorder.py`, `capture.py` | `test_real_tdengine_composite_key_and_fidelity_r04_r05`, `test_r10_model_recorded_representation_is_forwarded_to_capture (adapter only)` |
+| **EDGE-005** | TDengine replica schema không bảo toàn đầy đủ dữ liệu | `REPLICA_STABLES` (`rep_float64`, `rep_int64`, `rep_bool`, `rep_string`, `rep_json`) with `(ts TIMESTAMP, event_key VARCHAR(128) COMPOSITE KEY)` and isolated `replica_subtable_name(stream_kind, value_type, mapped_id)` | `tdengine.py`, `history_repository.py` | `test_r05_r04_...`, `test_real_tdengine_composite_key_and_fidelity_r04_r05` (verified on TDengine `3.4.3.9`) |
+| **EDGE-006** | Backfill không đọc dữ liệu từ local TDengine | `run_backfill_job_on_edge` pages TDengine (`output_groups`, `storage_bindings`); Center dispatches via `/api/v1/replication/backfill/pending` & `/progress` | `delivery.py`, `routers/replication.py`, `routers/sync.py` | `test_backfill_idempotent_creation_and_deterministic_paging`, `test_route_table_snapshot` |
+| **EDGE-007** | Chưa đồng bộ đầy đủ các loại dữ liệu hiện có | Model snapshots and recorded fields use separate streams; managed signal capture normalizes target-specific IDs. | capture.py, models_engine.py, storage_model_recorder.py | Mixed managed crash recovery is not yet verified end to end. |
+| **EDGE-008** | Data Model epoch đang bị hard-code | Model capture uses the active epoch; reset enqueues durable transitions and fences older rows. | capture.py, telemetry_reset.py, delivery.py | Focused unit tests R11/R12; offline multi-node reset not yet verified. |
+| **EDGE-009** | Chính sách chia sẻ dữ liệu chưa được enforce đầy đủ | `load_resource_ancestors`, `filter_model_body`, and send-time `is_record_authorized` revalidation enforce `LOCAL_ONLY` & field exclusions across hierarchy ancestors | `policy.py`, `capture.py`, `delivery.py` | `test_r13_filter_model_body_strips_denied_nested_fields`, `test_r14_policy_authorization_respects_ancestors_and_updates` |
+| **EDGE-010** | Center có thể báo historical coverage COMPLETE không chính xác | `query_replica_history` compares requested `[start_dt, end_dt)` against `replica_source_capabilities` (`replicated_from`, `replicated_to`) and returns `UNAVAILABLE` / `PARTIAL` / `COMPLETE` | `adapters.py` | `test_r15_partial_coverage_when_window_exceeds_replicated_range` |
+| **EDGE-011** | Metadata chưa có cơ chế tự đồng bộ hoàn chỉnh sau pairing | Catalog changes are emitted and a background sender pushes deltas. | catalog_export.py, catalog_import.py | Post-pairing create and offline rename or move not yet verified on real peers. |
+| **EDGE-012** | Catalog snapshot chưa được chia chunk đúng nghĩa | `build_catalog_snapshot` splits large catalogs strictly within `chunk_size` and 512 KiB; `emit_catalog_change_safely` & `run_edge_catalog_sync_cycle` emit live deltas | `catalog_export.py`, `catalog_import.py`, `sites_resources.py`, `signals.py`, `dashboards/service.py` | `test_r18_catalog_snapshot_bounded_chunks (1,250 signals)` |
+| **EDGE-013** | Center Data Model chưa thực sự trở thành Enterprise Data Model | Model engine and Data Model status handle list-shaped replica rows keyed by signal ID, with effective quality and origin labels. | models_engine.py, data_models.py | Two synthetic Edge origins verified against real Center storage and model readers (7911, 8011); deployed peers and UI remain unverified. |
+| **EDGE-014** | Storage Management tại Center chưa đáp ứng đầy đủ yêu cầu | Storage objects, schema and binding counts populate inventory. | catalog_export.py, catalog_import.py, storage_bindings.py | Inventory tests do not verify complete Center Storage UI. |
+| **EDGE-015** | Hai Uvicorn process có thể làm Data Model Engine chạy hai lần | `BackgroundLeaderLock` (PG advisory lock `74200901`), `settings.run_background_workers`, `:8080` (`true`) vs `:8443` (`false`) in `entrypoint.sh` | `leader.py`, `settings.py`, `app.py`, `entrypoint.sh` | `test_r21_single_leader_lock_and_entrypoint_config` |
+| **EDGE-016** | Pause Synchronization tại Edge có thể bị Center tự động ghi đè | Split `sync_paused` into `local_paused`, `center_paused`, `security_suspended` with server-computed `effective_paused` | `0020_edge_review_hardening.py`, `fleet/service.py` | `test_r22_edge_local_pause_survives_center_heartbeat` (unit) and `test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23` (Center handler) |
+| **EDGE-017** | Receiver chưa validate đầy đủ replication envelope | Receiver verifies wire metadata and recalculates canonical content hash. | delivery.py | Envelope rejection regressions; complete contract review pending. |
+| **EDGE-018** | Latest Lane chưa thực sự ưu tiên giá trị mới nhất | Sender prioritizes newest ready values and coalesces updates for one source. | delivery.py | Long-outage backlog workload not yet verified. |
+| **EDGE-019** | Thuật toán checkpoint ngày càng chậm khi dữ liệu tăng | Sparse intervals replace rescanning inbox history. | delivery.py | Unit evidence only; cost varies with interval count. |
+| **EDGE-020** | Synchronization quota có khả năng trở thành bottleneck của ingestion | Pending byte counter and quota gap records avoid summing the entire outbox on normal capture. | capture.py, delivery.py | Quota regression passed; sustained-load cost not yet verified. |
+| **EDGE-021** | Materializer có nguy cơ bị một nhóm WAITING\_METADATA chặn toàn bộ | `ROW_NUMBER() OVER (PARTITION BY origin_installation_id ...)` fairness + exponential `retry_after` backoff on `WAITING_METADATA` | `delivery.py`, `0020_edge_review_hardening.py` | `test_real_pg_fair_inbox_selection_no_starvation_r24` (500 waiting, 5 applied) |
+| **EDGE-022** | Fleet health chưa phản ánh đầy đủ sức khỏe hệ thống | Heartbeat sends independent pause causes and probes actual TDengine reachability. The Center overview renders seven axes. | fleet/service.py, EdgeDetailPage.tsx, SynchronizationPage.tsx | Persisted synthetic heartbeat; real paired UI and probe failures still need exercise. |
+| **EDGE-023** | Credential rotation chưa có lifecycle hoàn chỉnh | `PENDING_DELIVERY` -> `DELIVERED` -> `POST /api/v1/replication/credential/confirm` -> `CONFIRMED` | `fleet/service.py`, `routers/replication.py` | `test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23` (Center state transitions; not offline transport) |
 
 ---
 
 ## 3. UI/UX Remediation (`6.2` – `6.4`)
 
 - **6.2 Edge Probe & Auto TLS Discovery (`AddEdgeDialog.tsx`, `fleet/service.py`):** Probing an Edge host on HTTP `:8080` automatically discovers the HTTPS `:8443` `advertised_endpoint` and extracts its SHA-256 TLS fingerprint (`test_ui_6_2_probe_edge_discovers_tls_from_8080`).
-- **6.3 Pause State Clarity & 7-Axis Health (`EdgeDetailPage.tsx`, `SynchronizationPage.tsx`):** Edge synchronization UI shows effective/local/Center pause; security suspension is a separate backend cause. The Center heartbeat handler persists seven axes in `health_summary_json.axes`; this does not establish that all axes or distinct suspension causes are rendered in Center Fleet.
-- **6.4 Backfill Coverage Preview (`SynchronizationPage.tsx`, `POST /api/v1/sync/backfill/preview`):** Preview shows retained/replicated bounds, policy exclusions and estimated missing counts before creating a job. Unknown estimates are null in the API and shown as a dash in UI. Backfill page reads preserve cursor/count on read failure and retry without enqueueing partial pages.
+- **6.3 Synchronization and backfill (`SynchronizationPage.tsx`, `POST /api/v1/sync/backfill/preview`):** Four representations and explicit source scope. The picker uses the origin catalog and accepts direct resource signals, signal IDs, snapshot model IDs, or exact recorded `(model_id, field_path)` pairs. The server scopes available replicated coverage and uses unknown where retention or counts are not provable. Focused selector/backfill tests **12 passed** and the final TypeScript check passed in the [selector implementation session](conversation://75c9c2f5-b391-4dc2-8d0c-2afd625995bb). Mixed versions require upgrading source Edges before creating filtered jobs and finishing or canceling in-flight recorded jobs before upgrading. Real paired browser acceptance is still open.
+- **6.4 Edge Detail (`EdgeDetailPage.tsx`):** Overview reads seven health axes and separates local pause, Center pause and security suspension. The deployed five-tab walkthrough still needs to confirm resource revisions and mounts; signal and model-field latest/quality; published dashboard mirrors and duplication/remapping; and Storage schema, retention and bindings.
 
 
 ## 4. Regression traceability (source review §10)
@@ -67,29 +69,154 @@ The schema-only check was renamed `test_real_pg_migration_0020_schema_columns`. 
 
 | ID | Required scenario | Evidence and remaining gap |
 |---|---|---|
-| R01 | Local write succeeds; replication capture fails | Unit injects outbox failure and asserts rollback plus durable gap write parameters; no crash/restart proof. |
-| R02 | Mixed successes and failures | Missing mixed batch assertion at the ingestion-to-replication boundary. |
+| R01 | Local write succeeds; replication capture fails | Real worker stop/restart with injected PG failure exhausted RabbitMQ delivery and recovered exact history (7577). Separately, the subprocess exited via `os._exit(137)` after TD write and before PG commit. After the matching RabbitMQ delivery was isolated in the DLQ, reconciliation recovered exact UID, value `17.25` and sequence 1; no latest row was synthesized and rerun was a no-op (8011). This test rejects a returned delivery explicitly when needed; it is neither Unix `SIGKILL` nor proof of automatic broker exhaustion after abrupt exit. Concurrent owner-lock loss and other crash windows remain open. |
+| R02 | Mixed local successes and failures | Real worker and PostgreSQL/TDengine with one injected permanent row rejection: successful row alone entered latest and both intended outbox streams; rejected row was dead-lettered, with no outbox sequence or pending intent (7572). |
 | R03 | Center TDengine unavailable | Real PostgreSQL: invalid checksum rejected, valid event received; simulated writer failure leaves history unapplied and checkpoint unchanged; real TDengine recovery and query return the expected point. No transport outage exercised. |
 | R04 | Same-timestamp isolation | Real TDengine test verifies distinct keys survive. |
 | R05 | Typed value fidelity | Real TDengine test verifies large integers, Unicode and long JSON. |
-| R06 | Thirty days of history before pairing | Exact window through the TDengine backfill path not exercised. |
-| R07 | Backfill 10,000 records | Existing paging fixture is not a real 10,000-record TDengine run. |
-| R08 | Create backfill offline, then reconnect | Dispatch exists; offline-to-reconnect acceptance not verified. |
-| R09 | Historical calculated output | Unit covers forwarding calculated records as operational history, not end-to-end full-history delivery. |
-| R10 | Model snapshots and recorded fields | Unit checks forwarding representations; no complete two-node model replay. |
-| R11 | Reset while offline | Unit exercises retry of a pending transition; persistence through process restart and reset lifecycle not established. |
-| R12 | Correct model epoch after reset | Unit checks epoch lookup and propagation; no full reset-to-Center acceptance run. |
-| R13 | Denied nested field | Unit checks nested field removal; not an end-to-end export capture. |
-| R14 | Policy change with a backlog | Focused unit fixture verifies an already queued item is excluded by the later sender cycle; paired transport not exercised. |
-| R15 | 24-hour query with 5 hours replicated | Adapter unit returns `PARTIAL`. |
-| R16 | Add resource after pairing | Missing two-node delta workflow. |
-| R17 | Rename and move resource offline | Missing stable-ID and updated hierarchy verification on reconnect. |
-| R18 | 100,000 signals with bounded catalog | Current checked fixture uses 1,250 signals; 100,000 and resource consumption not verified. |
-| R19 | Enterprise Model reads multiple Edges | Same installation model tests are not evidence of multi-Edge body/quality parity. |
-| R20 | Central ON_CHANGE excludes historical replay | Focused unit fixture verifies historical replay does not trigger central managed recording; production-style recording and replay across deployed nodes not exercised. |
-| R21 | HTTP/HTTPS scheduler ownership | Entrypoint settings unit + one live PostgreSQL leader lock after restart; failover wasn't exercised. |
+| R06 | Thirty days of history before pairing | Real TDengine was seeded with history beginning 30 days before the request, using 45-day retention. The real Edge backfill read the requested window into PostgreSQL outbox (7596). Pre-pairing lifecycle and Center delivery were not exercised. |
+| R07 | Backfill 10,000 records | Real Edge backfill finished `COMPLETE` after ten 1,000-row pages; verified all 10,000 exact event keys, values and sequences in order, with no duplicates (7596; 169.13 s for the whole selected test). |
+| R08 | Create backfill offline, then reconnect | Real PostgreSQL databases separated by node and real Edge TDengine: simulated HTTP 503 left the Center job QUEUED and no Edge job; reconnect via in-memory request routing executed the job, persisted COMPLETE/5 on both nodes and produced five exact ordered outbox records (7793). Deployed-node TLS/HTTP and Center storage delivery were not exercised. |
+| R09 | Historical calculated output | Captured two calculated-output fixtures as operational records and checked exact timestamp and values in Central TDengine after final ACK (7832). Does not execute the formula engine in this test. |
+| R10 | Model snapshots and recorded fields | Real Edge/Center PostgreSQL and Central TDengine preserved distinct model_snapshot and model_recorded streams, including Unicode and exact values, under explicit model policy (7832); transport was in-memory. |
+| R11 | Reset while offline | A staged epoch transition remained PENDING during simulated outage, was delivered to the Center handler on reconnect, and fenced the old inbox row (7832). Full deployed reset lifecycle not exercised. |
+| R12 | Correct model epoch after reset | The epoch-2 model row reached APPLIED with td_applied=true and was queried exactly from Central TDengine (7832); transport was in-memory. |
+| R13 | Denied nested field | Real Edge PostgreSQL outbox preserves allowed temp and sibling fields while omitting secret.pin from the model body (7845). |
+| R14 | Policy change with a backlog | After FULL_HISTORY-to-LOCAL_ONLY change, real sender transmitted no outbound request and all three queued history rows became FENCED/POLICY_EXCLUDED (7845). |
+| R15 | 24-hour query with 5 hours replicated | Real Center ingest, materializer and Central TDengine returned exact three points in a five-hour replicated span and PARTIAL for the 24-hour query (7845). |
+| R16 | Add resource after pairing | After snapshot activation, a new resource delta reached the Center projection with the expected mapped parent in two real PostgreSQL databases (7863). Transport routed to real handlers in memory. |
+| R17 | Rename and move resource offline | Rename and move were queued while offline; reconnect kept the exact Center ID and changed the name and mapped parent (7863). Not browser or paired network evidence. |
+| R18 | 100,000 signals with bounded catalog | Real PostgreSQL on each side: 100,000 distinct signals exported and staged/activated across 401 serialized chunks, maximum request body **70,502 bytes** for this fixture. Final projection matched every origin ID, mapped parent and identity row. Export **10.04 s**, stager/activation **240.41 s** (8288). Center now reads chunk metadata until completion and bulk-writes signal mappings/projections. Transport called the real handler in-process, not over HTTPS. Activation still loads the full snapshot, and RSS, last-request deadline, concurrent load and deployed HTTPS remain open. |
+| R19 | Enterprise Model reads multiple Edges | Real Center PG/TD fixture materialized live samples from two synthetic origins. Model body was exactly `{"edge_0": 12.5, "edge_1": 25.0}`; PG and live-provider paths both returned `GOOD`, and status preserved both origin labels (7911, 8011). Not paired network or browser evidence. |
+| R20 | Central ON_CHANGE excludes historical replay | Two live updates created exactly two `ON_CHANGE` storage-outbox rows. A historical sample of `99.0` was applied without changing those rows (7911, 8011). This verifies the materializer and recording-outbox boundary, not recording across deployed peers. |
+| R21 | HTTP/HTTPS scheduler ownership | Entrypoint configuration, prior live leader lock, and two real PostgreSQL connections contending and handing off the lock (7300); actual two-listener scheduler failover still unverified. |
 | R22 | Edge pause survives heartbeat | Sender unit checks local pause survives heartbeat; real PostgreSQL receiver persists local pause and all seven axes and preserves existing pause flags. No paired-node heartbeat acceptance. |
 | R23 | Offline credential rotation | Real PostgreSQL verifies pending, heartbeat delivery, confirmation and old credential revocation. Offline Edge persistence and authenticated recovery over TLS unverified. |
 | R24 | 500 metadata-blocked rows cannot starve another Edge | Real PostgreSQL and TDengine: 500 rows waiting on metadata with future retry remain pending while 5 mapped rows from a separate synthetic origin become APPLIED. Two deployed peers were not used. |
-| R25 | Center restore from stale backup | Missing restore, coverage detection and repair verification. |
-| R26 | Long WAN outage with live-first catchup | Existing ACK tests are not a long outage/backlog run. |
+| R25 | Restore a stale Center backup | Real PostgreSQL/TDengine: after simulated rewind to sequence 2, retained sequences 3–5 were requeued and recovered exactly; pruning them produced one gap. Migration 0022 additionally preserved sparse current-epoch ACKs 3/5/6, reported exact gaps for a pruned prefix and for all ACKed rows pruned, replayed only retained current-epoch rows and did not report never-ACKed sequence 4. All 3 R25 cases passed (8222). This simulates a rewind, not a deployed backup restore. Post-reset rows pruned before upgrading to 0022 lack epoch-qualified ACK evidence. |
+| R26 | Long WAN outage with live-first catchup | Real PostgreSQL and Central TDengine with in-memory transport: 10 newest live values transmitted first, 40 older live rows superseded, 200 history rows delivered in sequence and all applied in TDengine (7872). Long-duration WAN/load acceptance remains open. |
+
+---
+
+## 5. Historian recorded-mode repair and lab network incident (2026-12-03)
+
+### 5.1 `mode=recorded` returned 0 rows for Data Model field recordings
+
+- **Symptom:** `GET /api/v1/observations/history?...&mode=recorded` answered `200` with `items: []`
+  and the note *"Signal has no active or paused Managed dataset binding"*, while TDengine held
+  98,463 rows for `condition_aa10_01_ambient_temp` (from `2026-11-18` to the current minute).
+- **Root cause 1:** `_managed_binding` only resolves *dataset-tier* recordings
+  (`storage_physical_registry` + `storage_datasets` + `storage_designs`). A recording created from a
+  Data Model field is stored in `storage_bindings` with `source_kind = 'model_field'` and carries its
+  own `physical_db` / `physical_subtable` / `target_column`; it has no registry or dataset row, so the
+  recorded lane could never select it.
+- **Root cause 2 (first attempted fix):** joining `output_groups` on `g.resource_id = s.resource_id`
+  never matched, because `output_groups.resource_id` is **NULL** for model-field output groups, and
+  `output_group_members` has no rows for these signals.
+- **Fix:** resolve the binding through the storage object that owns the subtable —
+  `storage_bindings.subtable_id → storage_objects`, requiring
+  `tags_json->>'machine_ref' = signal_definitions.resource_id::text` **and**
+  `tags_json->>'field_key' = signal_definitions.key`. This is required because one physical subtable
+  exists per (machine, field): six AA10 machines each own a `condition_*_ambient_temp` table, and
+  `model_field_path` alone matches all six.
+- **Files:** `apps/center/src/factorix/modules/history_repository.py`
+  (`_model_field_binding`, `_query_model_field_rows`, recorded-lane fallback in `query_raw`).
+- **Live verification (rebuilt image, migration 0022):**
+
+  ```
+  rows: 5
+  notes: ['Recorded from the Data Model field `ambient_temp` into
+           `fx_t_9ed2d4e81f0c46f9a9e0d25a18492265.condition_aa10_01_ambient_temp`.']
+    2026-12-02T04:03:56Z  30.395  GOOD  MANAGED_RECORDED   <- oldest rows of the 24 h window
+    2026-12-02T04:04:00Z  30.378  GOOD  MANAGED_RECORDED
+    2026-12-02T04:04:01Z  30.381  GOOD  MANAGED_RECORDED
+  ```
+
+  The default page is ascending, so those are the oldest rows of the requested window, not "now".
+  The lane is nonetheless live: with `order=newest` and `now = 2026-12-03T04:20:39Z`, the newest
+  rows are `04:19:55Z 30.258 GOOD`, `04:20:02Z 30.324`, `04:20:09Z 30.448` — a 13.6 s lag behind the
+  server clock.
+- **`order=newest` was silently ignored on this lane** (it always issued `ORDER BY ts ASC`, so a
+  caller asking for recent rows got the oldest ones). `_query_model_field_rows` now reads descending
+  when asked for the newest page and still returns the rows ascending, and the recorded branch
+  reports "Showing the most recent N rows of the window." instead of a forward cursor.
+- **Regression tests:** `apps/center/tests/unit/history/test_history_repository.py`
+  - `test_history_repository_recorded_reads_model_field_physical_table` asserts the query targets
+    `condition_aa10_01_ambient_temp`, selects `value_f64 AS val`, drops `is_null` transitions, and
+    returns `record_kind = MANAGED_RECORDED`.
+  - `test_history_repository_recorded_newest_reads_from_window_end` asserts `ORDER BY ts DESC`,
+    the newest rows returned ascending, and no forward cursor.
+
+### 5.2 Historian "Records (buckets)" pagination was inert
+
+`RecordsTable` reset its page index through an effect keyed on the `series` array, which the parent
+re-creates on every periodic refresh; each refresh therefore pushed the reader back to page 1, so
+"Next" appeared to do nothing. The effect now keys on the series tokens (`series.map(s => s.token)`),
+and the rendered page is clamped with `Math.min(page, pages - 1)` so a shrinking result set cannot
+leave the table on a non-existent page. File: `apps/web/src/pages/historian/HistorianPanels.tsx`.
+
+Verified in the browser on the rebuilt appliance: the label went "1–50 of 564" → "51–100 of 564" and
+was still "51–100 of 564" seven seconds later, with `First`/`Previous` enabled.
+
+### 5.3 Storage "Location" showed only the database alias
+
+The tenant database is browsed under the display alias `factorix_telemetry_main` while DDL and
+Historian tokens use the physical `fx_t_<tenant>`. The objects table now prints the physical name
+under the alias in the `Location` cell whenever they differ — the same treatment the Databases tab
+already used — so the two names no longer look like different databases. File:
+`apps/web/src/pages/storage-management/StorageObjectsTable.tsx`.
+
+### 5.4 Lab network incident — a Docker subnet covered the plant LAN
+
+All five `PC03` connections flipped to `DEGRADED`/`NETWORK` within the same minute, while the Windows
+host itself still reached `192.168.2.108` on `443/1883/502/4840`. Diagnosis from inside the Docker VM:
+
+```
+docker run --rm --network host <image> cat /proc/net/route
+br-162975695b9b  0000A8C0  00F0FFFF   ->  192.168.0.0/20
+```
+
+A hand-created compose network `factorix-edge-acceptance_peer` (`192.168.0.0/20`, created
+`01:42:22Z`) covered the plant subnet `192.168.2.0/24`, so every container packet to PC03 was routed
+into that empty bridge instead of the default gateway. The network had no compose definition in the
+repository and zero containers attached.
+
+- **Remediation:** `docker network rm factorix-edge-acceptance_peer`; no route for `192.168.x`
+  remains in the VM.
+- **Result:** container probes to `192.168.2.108:443/1883/502/4840/80` all succeed, and
+  `connections.health` returned to `HEALTHY` for all five connections with `last_success_at` seconds
+  before the check.
+- **Prevention recorded in** `docs/testing/test-environment.md` (never create a Docker network on
+  `192.168.0.0/16` while testing against a real plant; keep test networks in `172.17.0.0/16`–
+  `172.31.0.0/16`) and in `wiki/README.md` §8 troubleshooting table.
+
+This incident was environment, not product: the appliance never lost data, the collector simply had
+no route to the source.
+
+### 5.5 Recorded history stopped at the oldest page of the window
+
+The `Recorded` tab showed rows ending ~23 hours before "now" on a 24-hour range, which read as a
+stalled recording. It was a paging bug in the signal lane, not missing data:
+
+- **Probe** (`mode=recorded, resolution=auto, max_points=1500`, 24 h window, source token `sig:<uuid>`)
+  returned `points=1500, total=1500, truncated=false, next_cursor=<ts>`, first row
+  `2026-12-02T04:36:31.734Z`, last row `2026-12-02T05:21:58.718Z` — only the first ~45 minutes of the
+  window, and `total` falsely equalled the page size.
+- **Root cause:** `_legacy_mode_points` (`apps/center/src/factorix/modules/historian_service.py`) paged
+  **ascending from the window start** with `while len(pts) < max_points`, and reported
+  `total = len(pts)`. Any window holding more than 1,500 stored rows was silently cut at its oldest
+  end.
+- **Fix:** for `mode == "recorded"` the lane makes one `provider.query_raw(..., order="newest")` call,
+  returns those newest rows in ascending order, sets `total = len(pts)` and no forward cursor, and —
+  when the page is filled — appends the note *"Showing the most recent N stored rows of this window;
+  narrow the range to read older rows."* `reconstructed` keeps the chronological walk it needs to build
+  a step-hold timeline from the window start; the docstring records why the two modes differ.
+- **UI:** coverage notes were only rendered in the `Trend` tab and the point-inspector drawer, so the
+  `Records` table — the view that shows the capped page — displayed "1.500 rows" with no hint. The
+  notes are now printed under the table too (`apps/web/src/pages/historian/HistorianExplorerPage.tsx`).
+- **Regression tests:** `apps/center/tests/unit/history/test_historian_legacy_modes.py`
+  (`recorded` reads `order="newest"` with no cursor and emits the truncation note; an uncapped page
+  has no note; `reconstructed` still walks forward with a cursor).
+- **Related fix in the same lane:** `_query_managed_rows` and `_query_model_field_rows` now honour
+  `order="newest"` (they previously always issued `ORDER BY ts ASC`), covered by
+  `test_history_repository_recorded_newest_reads_from_window_end`.

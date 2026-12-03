@@ -150,12 +150,13 @@ async def build_catalog_snapshot(
             if f_id in allowed_res and t_id in allowed_res:
                 parent_by_child[t_id] = f_id
 
+    type_keys = {str(rt["id"]): str(rt["key"]) for rt in rtypes}
     safe_resources = [
         {
             "origin_id": str(r["id"]),
             "origin_type_id": str(r["type_id"]),
             "origin_parent_id": parent_by_child.get(str(r["id"])),
-            "type_key": next((str(rt["key"]) for rt in rtypes if str(rt["id"]) == str(r["type_id"])), "CUSTOM"),
+            "type_key": type_keys.get(str(r["type_id"]), "CUSTOM"),
             "code": str(r["code"]),
             "name": str(r["name"]),
             "description": str(r.get("description") or ""),
@@ -386,23 +387,43 @@ async def build_catalog_snapshot(
             "omitted_relations_count": omitted_relations,
         }
 
-    raw_chunks: list[dict[str, Any]] = []
-    cur = _empty_chunk()
-    cur_count = 0
-    cur_bytes = len(canonical_json(cur).encode("utf-8"))
-    for bkey, items in buckets:
+    chunks: list[dict[str, Any]] = []
+    manifest_digest = hashlib.sha256(b"[")
+    count_limit = max(1, int(chunk_size))
+
+    def append_chunk(entries: list[tuple[str, dict[str, Any]]]) -> None:
+        payload = _empty_chunk()
+        for kind, item in entries:
+            payload[kind].append(item)
+        encoded = canonical_json(payload).encode("utf-8")
+        if len(encoded) > max_chunk_bytes:
+            if len(entries) <= 1:
+                kind = entries[0][0] if entries else "metadata"
+                raise AppError(422, "CATALOG_ITEM_TOO_LARGE", f"Catalog {kind} item exceeds the chunk payload limit.")
+            middle = len(entries) // 2
+            del encoded, payload
+            append_chunk(entries[:middle])
+            append_chunk(entries[middle:])
+            return
+        if chunks:
+            manifest_digest.update(b",")
+        manifest_digest.update(encoded)
+        chunks.append({
+            "chunk_index": len(chunks),
+            "chunk_hash": hashlib.sha256(encoded).hexdigest(),
+            "payload": payload,
+        })
+
+    pending: list[tuple[str, dict[str, Any]]] = []
+    for kind, items in buckets:
         for item in items:
-            item_bytes = len(canonical_json(item).encode("utf-8")) + 2
-            if cur_count > 0 and (cur_count >= max(1, int(chunk_size)) or cur_bytes + item_bytes > max_chunk_bytes):
-                raw_chunks.append(cur)
-                cur = _empty_chunk()
-                cur_count = 0
-                cur_bytes = len(canonical_json(cur).encode("utf-8"))
-            cur[bkey].append(item)
-            cur_count += 1
-            cur_bytes += item_bytes
-    if cur_count > 0 or not raw_chunks:
-        raw_chunks.append(cur)
+            pending.append((kind, item))
+            if len(pending) == count_limit:
+                append_chunk(pending)
+                pending.clear()
+    if pending or not chunks:
+        append_chunk(pending)
+    manifest_digest.update(b"]")
 
     manifest = {
         "snapshot_id": str(snapshot_id),
@@ -412,7 +433,7 @@ async def build_catalog_snapshot(
         "catalog_revision": catalog_revision,
         "high_water_seq": high_water,
         "schema_version": 1,
-        "chunk_count": len(raw_chunks),
+        "chunk_count": len(chunks),
         "counts_by_kind": {
             "resource_types": len(safe_types),
             "resources": len(safe_resources),
@@ -424,18 +445,11 @@ async def build_catalog_snapshot(
             "storage_inventory": len(safe_storage),
             "omitted_relations": omitted_relations,
         },
-        "content_hash": canonical_hash(raw_chunks),
+        "content_hash": manifest_digest.hexdigest(),
     }
 
-    chunks = [
-        {
-            "manifest": manifest,
-            "chunk_index": idx,
-            "chunk_hash": canonical_hash(chunk_payload),
-            "payload": chunk_payload,
-        }
-        for idx, chunk_payload in enumerate(raw_chunks)
-    ]
+    for chunk in chunks:
+        chunk["manifest"] = manifest
     return {"manifest": manifest, "chunks": chunks}
 
 

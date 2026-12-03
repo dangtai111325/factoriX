@@ -18,12 +18,71 @@ from factorix.modules.recording_policy import (
 from factorix.application.live.latest_api import latest_stream_payload
 from factorix.platform.broker import ConsumeOutcome
 
-from factorix.application.ingestion.common import _WorkerStoppingRetry, _utcnow
+from factorix.application.ingestion.common import _WorkerStoppingRetry, _utcnow, logger
 from factorix.application.ingestion.envelope import _PendingEnvelope, _PreparedObs
 
 
 class _PersistStage:
     """IngestionWorker part: per-tenant persist."""
+
+    async def _recover_managed_redelivery(
+        self,
+        inputs: list[tuple[CanonicalObservation, str | None, str | None, list[ManagedBindingTarget]]],
+        redelivered_uids: set[str],
+        committed: list[ManagedSubtableWrite],
+    ) -> None:
+        if not redelivered_uids or not hasattr(self.td, "query_rows"):
+            return
+        from factorix.platform.tdengine import is_missing_object_error, quote_fq_table, sql_literal, to_utc_datetime
+
+        groups: dict[tuple[UUID, str], tuple[ManagedBindingTarget, dict[str, CanonicalObservation]]] = {}
+        known = {(w.target.dataset_id, w.target.series_key, w.event_uid) for w in committed}
+        for obs, _quality, _reason, targets in inputs:
+            if obs.event_uid not in redelivered_uids:
+                continue
+            for target in targets:
+                key = target.dataset_id, target.series_key
+                if (*key, obs.event_uid) in known:
+                    continue
+                groups.setdefault(key, (target, {}))[1][obs.event_uid] = obs
+        for key, (target, by_uid) in groups.items():
+            uid_col = "source_event_uid" if target.user_columns else "event_uid"
+            if target.user_columns and uid_col not in target.user_columns:
+                continue
+            width = 256 if target.user_columns else 64
+            by_stored_uid: dict[str, CanonicalObservation | None] = {}
+            for uid, obs in by_uid.items():
+                stored = uid[:width]
+                by_stored_uid[stored] = obs if stored not in by_stored_uid else None
+            table = quote_fq_table(target.td_database, target.td_subtable)
+            keys = list(by_stored_uid)
+            for offset in range(0, len(keys), 100):
+                literals = ",".join(sql_literal(uid, value_type="string") for uid in keys[offset:offset + 100])
+                try:
+                    rows = await self.td.query_rows(f"SELECT * FROM {table} WHERE `{uid_col}` IN ({literals})")
+                except Exception as exc:
+                    if is_missing_object_error(exc):
+                        break
+                    raise
+                for row in rows:
+                    obs = by_stored_uid.get(str(row.get(uid_col)))
+                    ts_col = target.user_columns[0] if target.user_columns else "ts"
+                    ts = to_utc_datetime(row.get(ts_col))
+                    if obs is None or ts is None or int(row.get("data_epoch") or obs.data_epoch) != obs.data_epoch:
+                        continue
+                    item_key = (*key, obs.event_uid)
+                    if item_key in known:
+                        continue
+                    committed.append(ManagedSubtableWrite(
+                        target=target, ts=ts,
+                        acquired_at=to_utc_datetime(row.get("acquired_at")) or obs.acquired_at,
+                        source_time=to_utc_datetime(row.get("source_time") or row.get("source_timestamp")),
+                        raw_quality=str(row.get("raw_quality") or row.get("quality") or "UNKNOWN"),
+                        reason_code=row.get("reason_code") or row.get("quality_reason"),
+                        event_uid=obs.event_uid, data_epoch=obs.data_epoch, record_kind="REPLAY_RECOVERED",
+                        value=row.get(target.field_key), value_type=target.value_type,
+                    ))
+                    known.add(item_key)
 
     async def _persist_tenant_batch(
         self,
@@ -100,10 +159,50 @@ class _PersistStage:
                     }
                 )
 
+        from factorix.application.replication.capture import (
+            abort_capture_intents_in_pool,
+            build_managed_capture_intent,
+            build_signal_capture_intent,
+            renew_capture_intent_leases_in_pool,
+            stage_capture_intents_in_pool,
+        )
+
+        pool = getattr(self.pg, "_pool", None)
+        batch_id = uuid4()
+        owner_id = self._intent_owner_id
+        owned_keys: list[tuple[str, str]] = []
+        context = {"tenant_id": tenant_id, "batch_id": batch_id, "owner_id": owner_id}
+
+        async def stage(intents):
+            owned_keys.extend(await self._retry_pg_op(lambda: stage_capture_intents_in_pool(
+                pool, **context, owner_lock_key=self._intent_owner_lock_key, intents=intents,
+            )))
+
+        async def abort(kind, failed):
+            keys = [key for key in owned_keys if key[0] == kind and key[1] in failed]
+            if keys:
+                await self._retry_pg_op(lambda: abort_capture_intents_in_pool(pool, **context, keys=keys))
+                for key in keys:
+                    owned_keys.remove(key)
+
+        async def renew():
+            if not owned_keys:
+                return
+            try:
+                await renew_capture_intent_leases_in_pool(pool, **context)
+            except Exception as exc:
+                if not self.pg.is_retryable_pg_error(exc):
+                    raise
+                logger.debug("Capture intent lease renewal deferred", exc_info=True)
+
+        if pool is not None and td_records:
+            await stage([build_signal_capture_intent(row) for row in td_records])
         raw_write_started_at = time.monotonic()
         succeeded_uids, perm_failures, stopping_aborted = await self._write_td_with_retry(
-            tenant_id, td_records, record_kind="RAW_OPERATIONAL"
+            tenant_id, td_records, record_kind="RAW_OPERATIONAL",
+            **({"on_retry_wait": renew} if owned_keys else {}),
         )
+        await abort("signal_operational", perm_failures)
         if td_records:
             self.hist.record_batch_stage("tdengine_operational_write", raw_write_started_at)
         # Include any item where write_operational was False as succeeded for live state update
@@ -230,7 +329,8 @@ class _PersistStage:
         if formula_triggers:
             formula_started_at = time.monotonic()
             calc_td, calc_latest, calc_shadow, calc_stopped = await self._evaluate_formulas(
-                tenant_id, cat, formula_triggers, newest_map
+                tenant_id, cat, formula_triggers, newest_map,
+                **({"intent_hooks": (stage, abort, renew)} if pool is not None else {}),
             )
             self.hist.record_batch_stage("formula_evaluation_and_write", formula_started_at)
             if calc_stopped:
@@ -309,9 +409,14 @@ class _PersistStage:
                         if det.writes:
                             all_managed_writes.extend(det.writes)
 
+                    if pool is not None and all_managed_writes:
+                        resources = {str(p.obs.signal_id): str(p.owned["resource_id"]) for _e, p in committed_items if p.owned.get("resource_id")}
+                        resources.update({str(r["signal_id"]): str(r["resource_id"]) for r in calc_td if r.get("resource_id")})
+                        await stage([build_managed_capture_intent(w, resources) for w in all_managed_writes])
                     m_succ, m_perm, m_stopped = await self._write_managed_td_with_retry(
-                        tenant_id, all_managed_writes
+                        tenant_id, all_managed_writes, **({"on_retry_wait": renew} if owned_keys else {}),
                     )
+                    await abort("signal_recorded", m_perm)
                     if m_stopped:
                         self.recording_evaluator.invalidate_tenant(tenant_id)
                         for env, _prep in committed_items:
@@ -320,7 +425,14 @@ class _PersistStage:
                                 self.metrics.retried_total += 1
                         return
 
-                    committed_managed_writes = [w for w in all_managed_writes if w.event_uid in m_succ]
+                    committed_managed_writes = [
+                        w for w in all_managed_writes
+                        if f"{w.target.dataset_id}:{w.target.series_key}:{w.event_uid}" in m_succ
+                    ]
+                    redelivered_uids = {p.obs.event_uid for e, p in committed_items if e.delivery_count > 0}
+                    if redelivered_uids:
+                        redelivered_uids.update(str(row["event_uid"]) for row in calc_td)
+                        await self._recover_managed_redelivery(managed_inputs, redelivered_uids, committed_managed_writes)
                     self.metrics.managed_writes += len(m_succ)
                     self._sync_policy_metrics()
                     for item_id, fail in m_perm.items():
@@ -398,19 +510,59 @@ class _PersistStage:
                 }
             )
 
+        from factorix.application.replication.capture import (
+            OutboxCapturePermanentError,
+            _build_ingestion_capture_records,
+            record_capture_failed_gaps_in_pool,
+        )
+
+        committed_td_records = [r for r in td_records if str(r["event_uid"]) in succeeded_uids]
+        outbox_payload = None
+        if pool is not None and (
+            latest_list or committed_td_records or calc_td or committed_managed_writes or owned_keys
+        ):
+            outbox_payload = {
+                "latest_rows": latest_list,
+                "td_records": committed_td_records,
+                "calc_records": calc_td,
+                "managed_writes": committed_managed_writes,
+                "signal_resource_map": {
+                    str(p.obs.signal_id): str(p.owned["resource_id"])
+                    for _e, p in committed_items if p.owned.get("resource_id")
+                },
+            }
+
+        if outbox_payload is not None and owned_keys:
+            outbox_payload["intent_context"] = {"batch_id": batch_id, "owner_id": owner_id, "owned_keys": owned_keys}
+
+        def commit_metadata(outbox_capture: dict[str, Any] | None):
+            return self.pg.commit_batch_metadata(
+                tenant_id=tenant_id,
+                latest_rows=latest_list,
+                connection_sample_times=connection_sample_times,
+                stream_events=stream_events,
+                shadow_pg_rows=shadow_rows,
+                now=now_commit,
+                connection_ids_for_notify={p.owned.get("connection_id") for _e, p in committed_items},
+                outbox_capture=outbox_capture,
+            )
+
         metadata_started_at = time.monotonic()
         try:
-            replaced_signals, _health_events = await self._retry_pg_op(
-                lambda: self.pg.commit_batch_metadata(
-                    tenant_id=tenant_id,
-                    latest_rows=latest_list,
-                    connection_sample_times=connection_sample_times,
-                    stream_events=stream_events,
-                    shadow_pg_rows=shadow_rows,
-                    now=now_commit,
-                    connection_ids_for_notify={p.owned.get("connection_id") for _e, p in committed_items},
-                )
-            )
+            try:
+                replaced_signals, _health_events = await self._retry_pg_op(lambda: commit_metadata(outbox_payload))
+            except OutboxCapturePermanentError:
+                assert outbox_payload is not None
+                try:
+                    records = _build_ingestion_capture_records(**{k: v for k, v in outbox_payload.items() if k != "intent_context"})
+                    await self._retry_pg_op(
+                        lambda: record_capture_failed_gaps_in_pool(pool, tenant_id=tenant_id, records=records, **outbox_payload.get("intent_context", {}))
+                    )
+                except Exception as exc:
+                    logger.warning("Cannot persist replication gap for tenant %s; retrying ingestion", tenant_id)
+                    raise _WorkerStoppingRetry("Replication capture gap was not committed") from exc
+                logger.warning("Committed explicit replication capture gaps for tenant %s", tenant_id)
+                replaced_signals, _health_events = await self._retry_pg_op(lambda: commit_metadata(None))
         except _WorkerStoppingRetry:
             for env, _prep in committed_items:
                 if not env.future.done():
@@ -418,34 +570,6 @@ class _PersistStage:
                     self.metrics.retried_total += 1
             return
         self.hist.record_batch_stage("postgres_metadata_commit", metadata_started_at)
-
-        committed_td_records = [r for r in td_records if str(r["event_uid"]) in succeeded_uids]
-        if getattr(self.pg, "_pool", None) is not None and (
-            latest_list or committed_td_records or calc_td or committed_managed_writes
-        ):
-            from factorix.application.replication.capture import capture_ingestion_batch_safely
-
-            sig_res_map = {str(p.obs.signal_id): str(p.owned["resource_id"]) for _e, p in committed_items if p.owned.get("resource_id")}
-            try:
-                await self._retry_pg_op(
-                    lambda: capture_ingestion_batch_safely(
-                        tenant_id,
-                        latest_list,
-                        committed_td_records,
-                        calc_records=calc_td,
-                        managed_writes=committed_managed_writes,
-                        signal_resource_map=sig_res_map,
-                    )
-                )
-            except _WorkerStoppingRetry:
-                for env, _prep in committed_items:
-                    if not env.future.done():
-                        env.future.set_result(ConsumeOutcome.RETRY)
-                        self.metrics.retried_total += 1
-                return
-            except Exception:
-                # CAPTURE_FAILED gap range has already been persisted by capture_ingestion_batch_safely
-                pass
 
         t_cache = self._live_cache.setdefault(tenant_id, {})
         for sig_id, row in newest_map.items():

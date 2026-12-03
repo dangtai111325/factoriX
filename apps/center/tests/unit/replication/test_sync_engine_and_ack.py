@@ -256,6 +256,20 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
             return None
 
     async def fake_fetch_one(s: FakeSession, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        if "UPDATE replication_outbox" in sql and "RETURNING stream_kind" in sql:
+            for row in store["outbox"]:
+                if row["id"] != params["id"]:
+                    continue
+                if "ltok" in params and (row["state"] != "IN_FLIGHT" or row.get("lease_token") != params["ltok"]):
+                    assert "state = 'IN_FLIGHT'" in sql
+                    return None
+                if "ltok" not in params and row["state"] != "RECEIPTED":
+                    return None
+                row.update(state="ACKED", applied_at=params["now"], lease_token=None)
+                return {k: row[k] for k in ("stream_kind", "stream_generation", "source_epoch", "seq")}
+            return None
+        if s.role == "EDGE" and "FROM replication_checkpoints" in sql and "FOR UPDATE" in sql:
+            return store.get("edge_ckpts", {}).get((params["kind"], params["generation"]))
         if "FROM peer_trust" in sql:
             return store["trust"]
         if "FROM replication_inbox" in sql and "event_key = :ek" in sql:
@@ -312,6 +326,9 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
                         r["state"] = "QUARANTINED"
                     elif "SET state = :dst" in sql:
                         r["state"] = params["dst"]
+        elif "INSERT INTO replication_applied_coverage" in sql:
+            assert s.role == "EDGE" and params["tid"] == edge_tenant and params["ptid"] == ptid
+            store.setdefault("coverage_updates", []).append((params["epoch"], params["kind"], params["generation"], params["seqs"]))
         elif "INSERT INTO replication_inbox" in sql:
             store["inbox"].append(
                 {
@@ -334,7 +351,12 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
                 }
             )
         elif "INSERT INTO replication_checkpoints" in sql:
-            store["ckpts"][params["skind"]] = {"received": params["crec"], "applied": 0}
+            if "crec" in params:
+                store["ckpts"][params["skind"]] = {"received": params["crec"], "applied": 0}
+            else:
+                store.setdefault("edge_ckpts", {})[(params["kind"], params["generation"])] = {
+                    "contiguous_applied": params["ca"], "applied_ranges_json": json.loads(params["ranges"]),
+                }
         elif "UPDATE replication_checkpoints" in sql:
             if params["skind"] in store["ckpts"]:
                 store["ckpts"][params["skind"]]["applied"] = max(store["ckpts"][params["skind"]]["applied"], params["ca"])
@@ -368,9 +390,14 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
     center_s = FakeSession("CENTER")
     peer_ctx = {"tenant_id": center_tenant, "origin_installation_id": edge_inst, "origin_tenant_id": edge_tenant, "fleet_installation_id": None}
 
+    fence_during_batch = False
+
     async def peer_http(_base: str, path: str, *, method: str = "GET", json_body: Any = None, **_kw: Any) -> tuple[int, dict[str, Any], str]:
         if path == "/api/v1/replication/ingest/batch":
-            return 200, await ingest_replication_batch(center_s, peer=peer_ctx, body=json_body), "c" * 64  # type: ignore[arg-type]
+            response = await ingest_replication_batch(center_s, peer=peer_ctx, body=json_body)  # type: ignore[arg-type]
+            if fence_during_batch:
+                store["outbox"][0]["state"] = "FENCED"  # Reset preserves the old lease token.
+            return 200, response, "c" * 64
         if path.startswith("/api/v1/replication/ingest/acks"):
             keys = path.split("keys=", 1)[1]
             return 200, await query_ingest_acks(center_s, peer=peer_ctx, keys=keys), "c" * 64  # type: ignore[arg-type]
@@ -393,7 +420,22 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
         # Step 3: Edge sender polls final APPLIED ACKs -> advances RECEIPTED -> ACKED
         r2 = await run_edge_sender_cycle(edge_s)  # type: ignore[arg-type]
         assert r2["acked"] == 2
+        assert store["edge_ckpts"] == {
+            (kind, generation): {"contiguous_applied": 1, "applied_ranges_json": []}
+            for kind, generation in [("latest_signal", sgen_live), ("signal_operational", sgen_hist)]
+        }
         assert all(x["state"] == "ACKED" for x in store["outbox"])
+        assert store.pop("coverage_updates") == [
+            (1, "latest_signal", sgen_live, [1]), (1, "signal_operational", sgen_hist, [1]),
+        ]
+
+        # Replaying already-applied rows gets a direct ACK only if the lease still owns an IN_FLIGHT row.
+        for row in store["outbox"]:
+            row["state"] = "READY"
+        fence_during_batch = True
+        assert (await run_edge_sender_cycle(edge_s))["acked"] == 1  # type: ignore[arg-type]
+        assert store.pop("coverage_updates") == [(1, "signal_operational", sgen_hist, [1])]
+        assert store["outbox"][0]["state"] == "FENCED"
 
         # Step 4: Semantic dedup rejects same event_key with different valid payload/content_hash cleanly
         tampered_payload = {"protocol_version": 1, "event_time": now.isoformat(), "quality": "GOOD", "value": 999.0, "data_type": "float64"}

@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2, Pause, Play, Plus, RefreshCw, Save, Trash2, Zap } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Badge } from '../../components/common/Badge';
@@ -28,6 +28,13 @@ import {
 } from '../../features/edge';
 import { translateApiError } from '../../utils/apiErrors';
 
+import { backfillSelector, listBackfillSources, sourceKey, sourceKinds, sourceLabels, type BackfillMode, type SourceOption, type SourceScope } from './backfillSources';
+
+function localDateTime(time: number) {
+  const date = new Date(time);
+  return new Date(time - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+}
+
 type SyncTab = 'policies' | 'progress' | 'backfill';
 
 export const SynchronizationPage: React.FC = () => {
@@ -44,13 +51,17 @@ export const SynchronizationPage: React.FC = () => {
   const [ruleKind, setRuleKind] = useState<'resource' | 'signal' | 'model'>('signal');
   const [ruleId, setRuleId] = useState('');
   const [ruleMode, setRuleMode] = useState<PolicyMode>('FULL_HISTORY');
-  const [bfHours, setBfHours] = useState('24');
-  const [bfOriginId, setBfOriginId] = useState('');
-  const [bfHistoryMode, setBfHistoryMode] = useState<'signal_operational' | 'signal_recorded' | 'model_snapshot' | 'model_recorded'>('signal_operational');
-  const [bfFromDate, setBfFromDate] = useState(() => new Date(Date.now() - 24 * 3600_000).toISOString().slice(0, 16));
-  const [bfToDate, setBfToDate] = useState(() => new Date().toISOString().slice(0, 16));
-  const [bfSourceFilter, setBfSourceFilter] = useState('');
+  const [bfOriginChoice, setBfOriginChoice] = useState('');
+  const [bfHistoryMode, setBfHistoryMode] = useState<BackfillMode>('signal_operational');
+  const [bfFromDate, setBfFromDate] = useState(() => localDateTime(Date.now() - 24 * 3600_000));
+  const [bfToDate, setBfToDate] = useState(() => localDateTime(Date.now()));
+  const [bfScope, setBfScope] = useState<SourceScope | ''>('');
+  const [bfSelected, setBfSelected] = useState<SourceOption[]>([]);
+  const [bfSearch, setBfSearch] = useState('');
+  const [bfCatalog, setBfCatalog] = useState<{ key: string; options: SourceOption[]; error?: string } | null>(null);
+  const [bfCatalogRevision, reloadBfCatalog] = useState(0);
   const [bfPreview, setBfPreview] = useState<BackfillCoveragePreview | null>(null);
+  const previewGeneration = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -84,10 +95,6 @@ export const SynchronizationPage: React.FC = () => {
       const firstId = selectedEdgeId && edges.some((e) => e.id === selectedEdgeId) ? selectedEdgeId : edges[0]?.id || '';
       if (firstId) {
         setSelectedEdgeId(firstId);
-        if (!bfOriginId) {
-          const match = edges.find((e) => e.id === firstId);
-          if (match) setBfOriginId(match.origin_installation_id);
-        }
         await loadPolicy(firstId);
       }
     } catch (err) {
@@ -95,7 +102,7 @@ export const SynchronizationPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  }, [selectedEdgeId, bfOriginId, loadPolicy]);
+  }, [selectedEdgeId, loadPolicy]);
 
   useEffect(() => {
     void load();
@@ -144,9 +151,9 @@ export const SynchronizationPage: React.FC = () => {
     if (!status) return;
     setBusy(true);
     try {
-      const updated = status.paused ? await resumeEdgeSync() : await pauseEdgeSync();
+      const updated = status.local_paused ? await resumeEdgeSync() : await pauseEdgeSync();
       setStatus(updated);
-      setNotice(updated.paused ? 'Sync delivery paused.' : 'Sync delivery resumed.');
+      setNotice(updated.local_paused ? 'Local pause enabled.' : 'Local pause cleared.');
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not update pause state.');
     } finally {
@@ -182,30 +189,61 @@ export const SynchronizationPage: React.FC = () => {
     }
   };
 
+  const isCenter = (profile?.role || status?.role) === 'CENTER';
+  const bfEdge = bfOriginChoice ? status?.edges?.find((ed) => ed.origin_installation_id === bfOriginChoice) : status?.edges?.[0];
+  const bfOriginId = isCenter ? bfEdge?.origin_installation_id || '' : '';
+  const bfCatalogKey = JSON.stringify([isCenter, bfOriginId, bfHistoryMode, bfScope, bfCatalogRevision]);
+  const sourceCatalog = bfCatalog?.key === bfCatalogKey ? bfCatalog : null;
+  const bfOptions = sourceCatalog?.options ?? [];
+  const selectedKeys = new Set(bfSelected.map(sourceKey));
+  const options = bfOptions.filter((option) =>
+    selectedKeys.has(sourceKey(option)) || option.label.toLowerCase().includes(bfSearch.trim().toLowerCase()),
+  );
+  const selector = bfScope ? backfillSelector(bfScope, bfSelected) : null;
+  const canSubmitBackfill = (!isCenter || !!bfOriginId) && selector !== null &&
+    (bfScope === 'all' || (!!sourceCatalog && bfSelected.every((s) => bfOptions.some((o) => sourceKey(o) === sourceKey(s)))));
+
+  const clearPreview = () => {
+    previewGeneration.current += 1;
+    setBfPreview(null);
+  };
+
+  const resetBackfillSources = () => {
+    setBfSelected([]);
+    setBfSearch('');
+    clearPreview();
+  };
+
+  useEffect(() => {
+    if (tab !== 'backfill' || !bfScope || bfScope === 'all' || (isCenter && !bfOriginId)) return;
+    let current = true;
+    void listBackfillSources(bfScope, isCenter ? bfEdge?.id : undefined, bfOriginId).then(
+      (options) => { if (current) setBfCatalog({ key: bfCatalogKey, options }); },
+      (err: unknown) => {
+        if (current) setBfCatalog({ key: bfCatalogKey, options: [], error: err instanceof Error ? translateApiError(err) : 'Could not load sources.' });
+      },
+    );
+    return () => { current = false; };
+  }, [tab, isCenter, bfEdge?.id, bfOriginId, bfCatalogKey, bfScope]);
+
+  const backfillRequest = () => {
+    const from = new Date(bfFromDate);
+    const to = new Date(bfToDate);
+    if (!Number.isFinite(+from) || !Number.isFinite(+to) || from >= to) throw new Error('Enter a From time earlier than the To time.');
+    if (!canSubmitBackfill || selector === null) throw new Error('Choose an Origin Edge and select sources, or choose All sources.');
+    return { origin_installation_id: bfOriginId || undefined, history_mode: bfHistoryMode, from_ts: from.toISOString(), to_ts: to.toISOString(), selector };
+  };
+
   const handlePreviewBackfill = async () => {
+    clearPreview();
+    const generation = previewGeneration.current;
     setBusy(true);
     setError(null);
     try {
-      const fromTs = new Date(bfFromDate);
-      const toTs = new Date(bfToDate);
-      const selector: Record<string, unknown> = {};
-      if (bfSourceFilter.trim()) {
-        if (bfHistoryMode.startsWith('model_')) {
-          selector.model_ids = bfSourceFilter.split(',').map((s) => s.trim()).filter(Boolean);
-        } else {
-          selector.signal_ids = bfSourceFilter.split(',').map((s) => s.trim()).filter(Boolean);
-        }
-      }
-      const res = await previewBackfillCoverage({
-        origin_installation_id: bfOriginId || undefined,
-        history_mode: bfHistoryMode,
-        from_ts: fromTs.toISOString(),
-        to_ts: toTs.toISOString(),
-        selector,
-      });
-      setBfPreview(res);
+      const res = await previewBackfillCoverage(backfillRequest());
+      if (previewGeneration.current === generation) setBfPreview(res);
     } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Could not preview backfill coverage.');
+      if (previewGeneration.current === generation) setError(err instanceof Error ? translateApiError(err) : 'Could not preview backfill coverage.');
     } finally {
       setBusy(false);
     }
@@ -213,28 +251,12 @@ export const SynchronizationPage: React.FC = () => {
 
   const handleCreateBackfill = async (e: React.FormEvent) => {
     e.preventDefault();
+    clearPreview();
     setBusy(true);
     setError(null);
     try {
-      const fromTs = bfFromDate ? new Date(bfFromDate) : new Date(Date.now() - Math.max(1, Number(bfHours) || 24) * 3600_000);
-      const toTs = bfToDate ? new Date(bfToDate) : new Date();
-      const selector: Record<string, unknown> = {};
-      if (bfSourceFilter.trim()) {
-        if (bfHistoryMode.startsWith('model_')) {
-          selector.model_ids = bfSourceFilter.split(',').map((s) => s.trim()).filter(Boolean);
-        } else {
-          selector.signal_ids = bfSourceFilter.split(',').map((s) => s.trim()).filter(Boolean);
-        }
-      }
-      await createBackfillJob({
-        origin_installation_id: bfOriginId || undefined,
-        history_mode: bfHistoryMode,
-        from_ts: fromTs.toISOString(),
-        to_ts: toTs.toISOString(),
-        selector,
-      });
+      await createBackfillJob(backfillRequest());
       setNotice(`Created ${bfHistoryMode} backfill job.`);
-      setBfPreview(null);
       await load();
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not create backfill job.');
@@ -256,8 +278,6 @@ export const SynchronizationPage: React.FC = () => {
     }
   };
 
-  const isCenter = (profile?.role || status?.role) === 'CENTER';
-
   return (
     <div className="space-y-5 pb-10 animate-in fade-in duration-200">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -273,7 +293,7 @@ export const SynchronizationPage: React.FC = () => {
           <Button variant="primary" size="sm" icon={<Zap className="w-3.5 h-3.5" />} onClick={() => void handleRunSyncNow()} disabled={busy}>
             Run Sync Now
           </Button>
-          <Button variant="secondary" icon={<RefreshCw className="w-4 h-4" />} onClick={() => void load()} disabled={loading}>
+          <Button variant="secondary" icon={<RefreshCw className="w-4 h-4" />} onClick={() => { resetBackfillSources(); setBfScope(''); reloadBfCatalog((revision) => revision + 1); void load(); }} disabled={loading || busy}>
             Refresh
           </Button>
         </div>
@@ -287,7 +307,7 @@ export const SynchronizationPage: React.FC = () => {
           <button
             key={t}
             type="button"
-            onClick={() => setTab(t)}
+            onClick={() => { clearPreview(); setTab(t); }}
             className={`px-4 py-2 text-[13px] font-semibold capitalize border-b-2 transition ${
               tab === t ? 'border-[#0B2545] text-[#0B2545]' : 'border-transparent text-[#657794] hover:text-[#111B37]'
             }`}
@@ -322,21 +342,22 @@ export const SynchronizationPage: React.FC = () => {
                     </Badge>
                     {status.local_paused && <Badge variant="warning">Local Paused</Badge>}
                     {status.center_paused && <Badge variant="warning">Center Paused</Badge>}
+                    {status.security_suspended && <Badge variant="error">Security Suspended</Badge>}
                   </div>
                   <p className="text-[12px] text-[#657794] font-mono mt-0.5">{status.center?.endpoint}</p>
                 </div>
                 <div className="flex gap-2">
-                  <Button variant="primary" size="sm" onClick={() => void handlePushCatalog()} disabled={busy || status.paused}>
+                  <Button variant="primary" size="sm" onClick={() => void handlePushCatalog()} disabled={busy || status.effective_paused || status.paused}>
                     Push Catalog Snapshot
                   </Button>
                   <Button
                     variant="secondary"
                     size="sm"
-                    icon={status.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                    icon={status.local_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
                     onClick={() => void handleEdgePauseToggle()}
                     disabled={busy}
                   >
-                    {status.paused ? 'Resume' : 'Pause'}
+                    {status.local_paused ? 'Resume' : 'Pause'}
                   </Button>
                 </div>
               </div>
@@ -533,8 +554,9 @@ export const SynchronizationPage: React.FC = () => {
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
                 {isCenter && (
                   <div>
-                    <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">Origin Edge</label>
-                    <select value={bfOriginId} onChange={(e) => setBfOriginId(e.target.value)} className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]">
+                    <label htmlFor="bf-origin" className="block text-[12px] font-semibold text-[#465772] mb-1">Origin Edge</label>
+                    <select id="bf-origin" value={bfOriginId} onChange={(e) => { resetBackfillSources(); setBfScope(''); setBfOriginChoice(e.target.value); }} className="fx-input w-full" disabled={busy || !status?.edges?.length}>
+                      {!bfEdge && <option value="">{status?.edges?.length ? 'Choose an available Edge' : 'No paired Edge'}</option>}
                       {(status?.edges || []).map((ed) => (
                         <option key={ed.origin_installation_id} value={ed.origin_installation_id}>{ed.label}</option>
                       ))}
@@ -542,11 +564,13 @@ export const SynchronizationPage: React.FC = () => {
                   </div>
                 )}
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">History Representation</label>
+                  <label htmlFor="bf-mode" className="block text-[12px] font-semibold text-[#465772] mb-1">History representation</label>
                   <select
+                    id="bf-mode"
                     value={bfHistoryMode}
-                    onChange={(e) => setBfHistoryMode(e.target.value as typeof bfHistoryMode)}
-                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
+                    onChange={(e) => { resetBackfillSources(); setBfScope(''); setBfHistoryMode(e.target.value as BackfillMode); }}
+                    className="fx-input w-full"
+                    disabled={busy}
                   >
                     <option value="signal_operational">Signal operational history</option>
                     <option value="signal_recorded">Signal managed history</option>
@@ -555,40 +579,94 @@ export const SynchronizationPage: React.FC = () => {
                   </select>
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">Data Source IDs (optional)</label>
-                  <input
-                    value={bfSourceFilter}
-                    onChange={(e) => setBfSourceFilter(e.target.value)}
-                    placeholder="All sources (or comma-separated UUIDs)"
-                    className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
-                  />
+                  <label htmlFor="bf-scope" className="block text-[12px] font-semibold text-[#465772] mb-1">Source scope</label>
+                  <select id="bf-scope" value={bfScope} className="fx-input w-full" disabled={busy || (isCenter && !bfOriginId)}
+                    onChange={(e) => { resetBackfillSources(); setBfScope(e.target.value as SourceScope); }}>
+                    <option value="" disabled>Choose source scope</option>
+                    {(['all', ...sourceKinds[bfHistoryMode]] as const).map((scope) => (
+                      <option key={scope} value={scope}>{sourceLabels[scope]}</option>
+                    ))}
+                  </select>
                 </div>
               </div>
 
+              {bfScope && bfScope !== 'all' && (!isCenter || bfOriginId) && (
+                <fieldset className="min-w-0 space-y-2 rounded-lg border border-[#E3EAF3] p-3" disabled={busy}>
+                  <legend className="px-1 text-[13px] font-semibold text-[#111B37]">Select {sourceLabels[bfScope].toLowerCase()}</legend>
+                  <p className="text-[12px] text-[#465772]">
+                    {bfScope === 'resource' ? 'A resource includes only its directly attached signals.' :
+                      bfScope === 'field' && isCenter ? 'The Edge catalog lists model fields. Only fields with a managed recording binding can be replayed.' :
+                      'Choose one or more sources.'}
+                  </p>
+                  {!sourceCatalog ? <p role="status" className="text-[12px]">Loading sources…</p> : sourceCatalog.error ? (
+                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                      <p role="alert">{sourceCatalog.error}</p>
+                      <Button type="button" variant="secondary" size="sm" onClick={() => reloadBfCatalog((revision) => revision + 1)}>Retry</Button>
+                    </div>
+                  ) : !bfOptions.length ? <p role="status" className="text-[12px]">No sources found in this catalog.</p> : (
+                    <>
+                      <div className="flex flex-wrap items-end justify-between gap-2">
+                        <div className="min-w-0 flex-1">
+                          <label htmlFor="bf-search" className="block text-[12px] font-semibold text-[#465772] mb-1">Search sources</label>
+                          <input id="bf-search" type="search" className="fx-input w-full" value={bfSearch}
+                            onChange={(e) => setBfSearch(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault(); }} />
+                        </div>
+                        <span role="status" className="text-[12px] text-[#465772]">{bfSelected.length} selected</span>
+                      </div>
+                      {options.length ? (
+                        <ul className="max-h-48 overflow-auto" aria-label="Available sources">
+                          {options.map((option) => {
+                            const key = sourceKey(option);
+                            return (
+                              <li key={key}>
+                                <label className="flex min-h-10 cursor-pointer items-center gap-2 rounded-md px-2 text-[13px] text-[#111B37] hover:bg-[#F8FAFC] focus-within:ring-2 focus-within:ring-inset focus-within:ring-[#0B2545]">
+                                  <input type="checkbox" checked={selectedKeys.has(key)} onChange={(e) => {
+                                    const checked = e.target.checked;
+                                    clearPreview();
+                                    setBfSelected((selected) => checked ? [...selected, option] : selected.filter((item) => sourceKey(item) !== key));
+                                  }} />
+                                  <span className="min-w-0 break-words">{option.label}</span>
+                                </label>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      ) : <p role="status" className="text-[12px]">No sources match your search.</p>}
+                    </>
+                  )}
+                </fieldset>
+              )}
+
               <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">From</label>
+                  <label htmlFor="bf-from" className="block text-[12px] font-semibold text-[#465772] mb-1">From (local time)</label>
                   <input
+                    id="bf-from"
                     type="datetime-local"
+                    required
+                    disabled={busy}
                     value={bfFromDate}
-                    onChange={(e) => setBfFromDate(e.target.value)}
+                    onChange={(e) => { clearPreview(); setBfFromDate(e.target.value); }}
                     className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
                   />
                 </div>
                 <div>
-                  <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">To</label>
+                  <label htmlFor="bf-to" className="block text-[12px] font-semibold text-[#465772] mb-1">To (local time)</label>
                   <input
+                    id="bf-to"
                     type="datetime-local"
+                    required
+                    disabled={busy}
                     value={bfToDate}
-                    onChange={(e) => setBfToDate(e.target.value)}
+                    onChange={(e) => { clearPreview(); setBfToDate(e.target.value); }}
                     className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
                   />
                 </div>
                 <div className="flex gap-2">
-                  <Button type="button" variant="secondary" size="sm" onClick={() => void handlePreviewBackfill()} disabled={busy}>
+                  <Button type="button" variant="secondary" size="sm" onClick={() => void handlePreviewBackfill()} disabled={busy || !canSubmitBackfill}>
                     Preview
                   </Button>
-                  <Button type="submit" variant="primary" size="sm" disabled={busy}>
+                  <Button type="submit" variant="primary" size="sm" disabled={busy || !canSubmitBackfill}>
                     Start Backfill
                   </Button>
                 </div>
@@ -596,7 +674,8 @@ export const SynchronizationPage: React.FC = () => {
             </form>
 
             {bfPreview && (
-              <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-[12px] grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-[12px] grid grid-cols-2 md:grid-cols-4 gap-3" role="status">
+                {bfScope !== 'all' && <p className="col-span-full text-[#465772]">Preview shows confirmed replication evidence for the selected sources and time window. A dash means no scoped evidence is available.</p>}
                 <div>
                   <div className="text-[11px] font-bold uppercase text-[#657794]">Local Retained Range</div>
                   <div className="font-mono text-[#111B37]">
@@ -619,7 +698,7 @@ export const SynchronizationPage: React.FC = () => {
                 </div>
                 <div>
                   <div className="text-[11px] font-bold uppercase text-[#657794]">Policy Exclusions</div>
-                  <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions}</div>
+                  <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions ?? '—'}</div>
                 </div>
               </div>
             )}

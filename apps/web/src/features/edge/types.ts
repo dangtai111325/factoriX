@@ -161,7 +161,7 @@ export interface BackfillCoveragePreview {
   local_retained_range: { from: string | null; to: string | null };
   already_replicated_range: { from: string | null; to: string | null };
   estimated_missing_records: number | null;
-  policy_exclusions: number;
+  policy_exclusions: number | null;
 }
 
 export interface EdgeMountItem {

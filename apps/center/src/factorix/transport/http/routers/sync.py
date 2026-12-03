@@ -37,6 +37,7 @@ from factorix.application.replication import (
 )
 from factorix.modules.common import as_uuid, fetch_all, parse_uuid
 from factorix.modules.history_repository import get_history_provider
+from factorix.platform.errors import AppError
 from factorix.transport.http.deps import _commit_now, _ids, admin, db_session
 from factorix.transport.http.routing import RouteTable
 
@@ -274,7 +275,11 @@ async def sync_backfill_create(
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
     prof = await get_profile(session)
-    oiid = parse_uuid(body.origin_installation_id) if body.origin_installation_id else as_uuid(prof["installation_id"])
+    local_id = as_uuid(prof["installation_id"])
+    is_edge = str(prof["role"]).upper() == "EDGE"
+    oiid = parse_uuid(body.origin_installation_id) if body.origin_installation_id else local_id
+    if (is_edge and oiid != local_id) or (not is_edge and body.selector and oiid == local_id):
+        raise AppError(422, "INVALID_BACKFILL_ORIGIN", "Choose an Origin Edge for this backfill.")
     job = await create_backfill_job(
         session,
         tenant_id=tenant_id,
@@ -286,7 +291,7 @@ async def sync_backfill_create(
         from_ts=body.from_ts,
         to_ts=body.to_ts,
     )
-    if prof and str(prof["role"]).upper() == "EDGE":
+    if is_edge:
         job = await run_backfill_job_on_edge(session, tenant_id=tenant_id, job_id=parse_uuid(job["id"]))
     await _commit_now(session)
     return job

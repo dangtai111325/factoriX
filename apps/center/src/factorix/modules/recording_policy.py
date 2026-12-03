@@ -839,7 +839,7 @@ class DefaultRecordingPolicyEvaluator:
             last_source_revision=target.source_revision,
             last_data_epoch=row_epoch,
             last_policy_version=target.policy_version,
-            last_event_uid=str(row["event_uid"]) if row.get("event_uid") else None,
+            last_event_uid=str(uid) if (uid := row.get("event_uid") or row.get("source_event_uid")) else None,
             last_bucket_idx=bucket_idx,
             last_valid_value=norm_val if (norm_val is not None and qual == "GOOD") else None,
             last_valid_quality="GOOD" if (norm_val is not None and qual == "GOOD") else None,

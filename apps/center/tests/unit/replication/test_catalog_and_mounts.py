@@ -120,12 +120,24 @@ async def test_snapshot_activation_dual_origins_duplicate_codes_and_delta_gaps(m
         "resources": {},
         "signals": {},
         "tables": [],
+        "payload_reads": [],
     }
 
     async def fake_fetch_one(_s: Any, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
         if "FROM replica_catalog_staging" in sql:
-            k = (str(params["oiid"]), str(params["sid"]), params["cidx"])
-            return state["staging"].get(k)
+            scope = (str(params["tid"]), str(params["oiid"]), str(params["sid"]))
+            if "COUNT(*)" in sql:
+                assert "payload_json" not in sql
+                matching = [
+                    (index, row["chunk_count"])
+                    for (*key, index), row in state["staging"].items()
+                    if tuple(key) == scope
+                ]
+                return {
+                    "staged_chunks": len(matching),
+                    "matching_chunks": sum(index < params["ccount"] == count for index, count in matching),
+                }
+            return state["staging"].get((*scope, params["cidx"]))
         if "FROM replica_identity_map" in sql and "kind = :kind" in sql:
             k = (str(params["oiid"]), params["kind"], str(params["oid"]))
             cid = state["id_map"].get(k)
@@ -143,18 +155,22 @@ async def test_snapshot_activation_dual_origins_duplicate_codes_and_delta_gaps(m
         if "FROM replica_catalog_staging" in sql:
             import json
 
+            scope = (str(params["tid"]), str(params["oiid"]), str(params["sid"]))
+            state["payload_reads"].append(scope)
             rows = [
-                {"chunk_index": k[2], "payload_json": json.loads(v["payload_json"])}
+                {"chunk_index": k[3], "payload_json": json.loads(v["payload_json"])}
                 for k, v in state["staging"].items()
-                if k[0] == str(params["oiid"]) and k[1] == str(params["sid"])
+                if k[:3] == scope
             ]
             return sorted(rows, key=lambda r: r["chunk_index"])
         return []
 
     async def fake_execute(_s: Any, sql: str, params: dict[str, Any]) -> None:
         if "INSERT INTO replica_catalog_staging" in sql:
-            k = (str(params["oiid"]), str(params["sid"]), params["cidx"])
-            state["staging"][k] = {"chunk_hash": params["chash"], "payload_json": params["payload"]}
+            k = (str(params["tid"]), str(params["oiid"]), str(params["sid"]), params["cidx"])
+            state["staging"][k] = {
+                "chunk_hash": params["chash"], "chunk_count": params["ccount"], "payload_json": params["payload"]
+            }
         elif "INSERT INTO replica_identity_map" in sql:
             state["id_map"][(str(params["oiid"]), params["kind"], str(params["oid"]))] = params["cid"]
         elif "INSERT INTO replica_resources" in sql:
@@ -169,7 +185,8 @@ async def test_snapshot_activation_dual_origins_duplicate_codes_and_delta_gaps(m
         elif "UPDATE replica_catalog_state" in sql:
             state["cat_state"][str(params["oiid"])] = {"applied_revision": params["rev"]}
         elif "DELETE FROM replica_catalog_staging" in sql:
-            state["staging"] = {k: v for k, v in state["staging"].items() if not (k[0] == str(params["oiid"]) and k[1] == str(params["sid"]))}
+            scope = (str(params["tid"]), str(params["oiid"]), str(params["sid"]))
+            state["staging"] = {k: v for k, v in state["staging"].items() if k[:3] != scope}
 
     monkeypatch.setattr(ci, "fetch_one", fake_fetch_one)
     monkeypatch.setattr(ci, "fetch_all", fake_fetch_all)
@@ -189,10 +206,36 @@ async def test_snapshot_activation_dual_origins_duplicate_codes_and_delta_gaps(m
         await ingest_catalog_snapshot_chunk(SimpleNamespace(), peer={"tenant_id": center_tenant, "origin_installation_id": edge_a_inst, "origin_tenant_id": edge_a_tenant}, body=bad_chunk)  # type: ignore[arg-type]
     assert bad_exc.value.code == "CHUNK_HASH_MISMATCH"
 
-    # Both Edge A and Edge B with same code + same origin_id get DISTINCT center_ids
-    res_a = await ingest_catalog_snapshot_chunk(SimpleNamespace(), peer={"tenant_id": center_tenant, "origin_installation_id": edge_a_inst, "origin_tenant_id": edge_a_tenant}, body=snap_a)  # type: ignore[arg-type]
-    res_b = await ingest_catalog_snapshot_chunk(SimpleNamespace(), peer={"tenant_id": center_tenant, "origin_installation_id": edge_b_inst, "origin_tenant_id": edge_b_tenant}, body=snap_b)  # type: ignore[arg-type]
-    assert res_a["status"] == "APPLIED" and res_b["status"] == "APPLIED"
+    # Finish Edge A out of order; retries and another origin cannot complete its staging.
+    peer_a = {"tenant_id": center_tenant, "origin_installation_id": edge_a_inst, "origin_tenant_id": edge_a_tenant}
+    peer_b = {"tenant_id": center_tenant, "origin_installation_id": edge_b_inst, "origin_tenant_id": edge_b_tenant}
+    session = SimpleNamespace()
+    empty_payload: dict[str, Any] = {}
+    manifest_a = {**snap_a["manifest"], "chunk_count": 2, "content_hash": ce.canonical_hash([empty_payload, payload_a])}
+    chunk_one = {**snap_a, "manifest": manifest_a, "chunk_index": 1}
+    chunk_zero = {**chunk_one, "chunk_index": 0, "payload": empty_payload, "chunk_hash": ce.canonical_hash(empty_payload)}
+    expected_staged = {"status": "STAGED", "staged_chunks": 1, "chunk_count": 2}
+    assert await ingest_catalog_snapshot_chunk(session, peer=peer_a, body=chunk_one) == expected_staged
+    assert await ingest_catalog_snapshot_chunk(session, peer=peer_a, body=chunk_one) == expected_staged
+    with pytest.raises(AppError) as conflicting_hash:
+        await ingest_catalog_snapshot_chunk(session, peer=peer_a, body={**chunk_zero, "chunk_index": 1})
+    assert conflicting_hash.value.code == "CHUNK_HASH_MISMATCH"
+    with pytest.raises(AppError) as bad_index:
+        await ingest_catalog_snapshot_chunk(session, peer=peer_a, body={**chunk_zero, "chunk_index": 2})
+    assert bad_index.value.code == "CHUNK_INDEX_OUT_OF_RANGE"
+    # A duplicate cannot reinterpret an already-staged chunk with a different count.
+    with pytest.raises(AppError) as wrong_count:
+        await ingest_catalog_snapshot_chunk(session, peer=peer_a, body={**chunk_one, "manifest": {**manifest_a, "chunk_count": 3}})
+    assert wrong_count.value.code == "CHUNK_COUNT_MISMATCH"
+    assert not state["payload_reads"] and not state["resources"]
+
+    snap_b["manifest"]["snapshot_id"] = snap_a["manifest"]["snapshot_id"]
+    res_b = await ingest_catalog_snapshot_chunk(session, peer=peer_b, body=snap_b)
+    assert res_b["status"] == "APPLIED"
+    assert len(state["payload_reads"]) == 1 and len(state["staging"]) == 1
+    res_a = await ingest_catalog_snapshot_chunk(session, peer=peer_a, body=chunk_zero)
+    assert res_a["status"] == "APPLIED"
+    assert len(state["payload_reads"]) == 2 and not state["staging"]
     cid_a = state["id_map"][(str(edge_a_inst), "resource", str(shared_origin_res_id))]
     cid_b = state["id_map"][(str(edge_b_inst), "resource", str(shared_origin_res_id))]
     assert cid_a != cid_b

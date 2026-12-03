@@ -27,10 +27,20 @@ from factorix.application.replication.catalog_import import (
 )
 from factorix.application.replication.capture import (
     capture_baseline_latest_snapshot,
+    CaptureFailedWithDurableGapError,
+    CaptureGapUnpersistedError,
+    OutboxCapturePermanentError,
     capture_ingestion_batch_safely,
     capture_model_samples_safely,
     capture_records,
     confirm_prepared_records,
+    abort_capture_intents_in_pool,
+    build_managed_capture_intent,
+    build_signal_capture_intent,
+    clear_capture_intents_in_conn,
+    reconcile_capture_intents,
+    renew_capture_intent_leases_in_pool,
+    stage_capture_intents_in_pool,
 )
 from factorix.application.replication.delivery import (
     cancel_backfill_job,
@@ -48,6 +58,7 @@ from factorix.application.replication.delivery import (
     retry_quarantine_item,
     run_backfill_job_on_edge,
     run_center_materializer_cycle,
+    reconcile_checkpoints_with_center,
     run_edge_sender_cycle,
 )
 from factorix.application.replication.policy import (
@@ -72,11 +83,21 @@ __all__ = [
     "build_catalog_snapshot",
     "cancel_backfill_job",
     "capture_baseline_latest_snapshot",
+    "CaptureFailedWithDurableGapError",
+    "CaptureGapUnpersistedError",
+    "OutboxCapturePermanentError",
     "capture_ingestion_batch_safely",
     "capture_model_samples_safely",
     "capture_records",
     "center_fleet_overview",
     "confirm_prepared_records",
+    "abort_capture_intents_in_pool",
+    "build_managed_capture_intent",
+    "build_signal_capture_intent",
+    "clear_capture_intents_in_conn",
+    "reconcile_capture_intents",
+    "renew_capture_intent_leases_in_pool",
+    "stage_capture_intents_in_pool",
     "create_backfill_job",
     "detach_mount",
     "duplicate_edge_dashboard_to_center",
@@ -110,6 +131,7 @@ __all__ = [
     "retry_quarantine_item",
     "run_backfill_job_on_edge",
     "run_center_materializer_cycle",
+    "reconcile_checkpoints_with_center",
     "run_edge_sender_cycle",
     "save_desired_policy",
 ]

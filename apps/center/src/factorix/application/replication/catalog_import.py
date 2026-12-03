@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import hmac
-import json
 from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -82,6 +81,57 @@ async def resolve_or_create_center_id(
     return center_id
 
 
+_SIGNAL_BATCH_SIZE = 1000
+
+
+async def _resolve_snapshot_signal_ids(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    origin_installation_id: UUID,
+    origin_tenant_id: UUID,
+    signals: list[dict[str, Any]],
+) -> dict[tuple[str, str], UUID]:
+    scope = {"tid": tenant_id, "oiid": origin_installation_id, "otid": origin_tenant_id}
+    mapped: dict[tuple[str, str], UUID] = {}
+    for start in range(0, len(signals), _SIGNAL_BATCH_SIZE):
+        batch = signals[start : start + _SIGNAL_BATCH_SIZE]
+        revisions: dict[UUID, int] = {}
+        for signal in batch:
+            revisions.setdefault(
+                UUID(str(signal["origin_id"])),
+                int(signal.get("revision") or signal.get("version") or signal.get("published_revision") or 1),
+            )
+        params = {**scope, "oids": list(revisions)}
+        await execute(
+            session,
+            """
+            INSERT INTO replica_identity_map (
+                id, tenant_id, origin_installation_id, origin_tenant_id, kind, origin_id, center_id, origin_revision
+            )
+            SELECT gen_random_uuid(), :tid, :oiid, :otid, 'signal', origin_id, gen_random_uuid(), revision
+            FROM unnest(CAST(:oids AS uuid[]), CAST(:revisions AS integer[])) AS batch(origin_id, revision)
+            ON CONFLICT (tenant_id, origin_installation_id, origin_tenant_id, kind, origin_id) DO NOTHING
+            """,
+            {**params, "revisions": list(revisions.values())},
+        )
+        # A separate statement sees the persisted IDs even if a concurrent writer won a conflict.
+        rows = await fetch_all(
+            session,
+            """
+            SELECT origin_id, center_id FROM replica_identity_map
+            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id = :otid
+              AND kind = 'signal' AND origin_id = ANY(CAST(:oids AS uuid[]))
+            """,
+            params,
+        )
+        ids = {as_uuid(row["origin_id"]): as_uuid(row["center_id"]) for row in rows}
+        for signal in batch:
+            oid = str(signal["origin_id"])
+            mapped[("signal", oid)] = ids[UUID(oid)]
+    return mapped
+
+
 async def _activate_staged_snapshot(
     session: AsyncSession,
     *,
@@ -107,6 +157,7 @@ async def _activate_staged_snapshot(
             merged[k].extend(p.get(k) or [])
 
     # 1. Resolve immutable mapped IDs for every entity kind before writing projections
+    postgres = _is_postgres(session)
     id_cache: dict[tuple[str, str], UUID] = {}
     kind_pairs = (
         ("resource_type", "resource_types"),
@@ -119,6 +170,15 @@ async def _activate_staged_snapshot(
         ("storage", "storage_inventory"),
     )
     for map_kind, list_key in kind_pairs:
+        if postgres and map_kind == "signal":
+            id_cache.update(await _resolve_snapshot_signal_ids(
+                session,
+                tenant_id=tenant_id,
+                origin_installation_id=origin_installation_id,
+                origin_tenant_id=origin_tenant_id,
+                signals=merged[list_key],
+            ))
+            continue
         for item in merged[list_key]:
             oid_str = str(item["origin_id"])
             id_cache[(map_kind, oid_str)] = await resolve_or_create_center_id(
@@ -241,36 +301,44 @@ async def _activate_staged_snapshot(
             },
         )
 
+    signal_insert = """
+        INSERT INTO replica_signals (
+            center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id,
+            key, display_name, data_type, unit, expected_interval_ms, status, version, history_capable, accessible, updated_at
+        )
+        VALUES (:cid, :tid, :oiid, :oid, :rcid, :key, :dname, :dtype, :unit, :iv, :st, :ver, :hcap, TRUE, :now)
+    """
+    signal_statement = text(signal_insert)
+    signal_rows: list[dict[str, Any]] = []
     for sig in merged["signals"]:
         res_cid = id_cache.get(("resource", str(sig["origin_resource_id"])))
         if res_cid is None:
             continue
-        await execute(
-            session,
-            """
-            INSERT INTO replica_signals (
-                center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id,
-                key, display_name, data_type, unit, expected_interval_ms, status, version, history_capable, accessible, updated_at
-            )
-            VALUES (:cid, :tid, :oiid, :oid, :rcid, :key, :dname, :dtype, :unit, :iv, :st, :ver, :hcap, TRUE, :now)
-            """,
-            {
-                "cid": id_cache[("signal", str(sig["origin_id"]))],
-                "tid": tenant_id,
-                "oiid": origin_installation_id,
-                "oid": UUID(str(sig["origin_id"])),
-                "rcid": res_cid,
-                "key": str(sig["key"]),
-                "dname": str(sig["display_name"]),
-                "dtype": str(sig["data_type"]),
-                "unit": sig.get("unit"),
-                "iv": sig.get("expected_interval_ms"),
-                "st": str(sig.get("status") or "ACTIVE"),
-                "ver": int(sig.get("version") or 1),
-                "hcap": bool(sig.get("history_capable", True)),
-                "now": now,
-            },
-        )
+        row = {
+            "cid": id_cache[("signal", str(sig["origin_id"]))],
+            "tid": tenant_id,
+            "oiid": origin_installation_id,
+            "oid": UUID(str(sig["origin_id"])),
+            "rcid": res_cid,
+            "key": str(sig["key"]),
+            "dname": str(sig["display_name"]),
+            "dtype": str(sig["data_type"]),
+            "unit": sig.get("unit"),
+            "iv": sig.get("expected_interval_ms"),
+            "st": str(sig.get("status") or "ACTIVE"),
+            "ver": int(sig.get("version") or 1),
+            "hcap": bool(sig.get("history_capable", True)),
+            "now": now,
+        }
+        if not postgres:
+            await execute(session, signal_insert, row)
+            continue
+        signal_rows.append(row)
+        if len(signal_rows) == _SIGNAL_BATCH_SIZE:
+            await session.execute(signal_statement, signal_rows)
+            signal_rows = []
+    if signal_rows:
+        await session.execute(signal_statement, signal_rows)
 
     for mod in merged["models"]:
         res_oid = mod.get("origin_resource_id")
@@ -400,6 +468,8 @@ async def ingest_catalog_snapshot_chunk(session: AsyncSession, *, peer: dict[str
     manifest = body.get("manifest") or {}
     chunk_idx = int(body.get("chunk_index", 0))
     chunk_count = int(manifest.get("chunk_count", 1))
+    if not 0 <= chunk_idx < chunk_count:
+        raise AppError(409, "CHUNK_INDEX_OUT_OF_RANGE", "Snapshot chunk index is outside the declared range.")
     snapshot_id = UUID(str(manifest["snapshot_id"]))
     payload = body.get("payload") or {}
     presented_hash = str(body.get("chunk_hash") or "").lower()
@@ -450,6 +520,24 @@ async def ingest_catalog_snapshot_chunk(session: AsyncSession, *, peer: dict[str
             },
         )
 
+    scope = {"tid": tenant_id, "oiid": origin_inst_id, "sid": snapshot_id}
+    completeness = await fetch_one(
+        session,
+        """
+        SELECT COUNT(*) AS staged_chunks,
+               COUNT(CASE WHEN chunk_count = :ccount AND chunk_index < :ccount THEN 1 END) AS matching_chunks
+        FROM replica_catalog_staging
+        WHERE tenant_id = :tid AND origin_installation_id = :oiid AND snapshot_id = :sid
+        """,
+        {**scope, "ccount": chunk_count},
+    )
+    assert completeness is not None  # Aggregate SELECT always returns a row.
+    staged_count = completeness["staged_chunks"]
+    if completeness["matching_chunks"] != staged_count:
+        raise AppError(409, "CHUNK_COUNT_MISMATCH", "Snapshot chunks disagree on the declared chunk count.")
+    if staged_count < chunk_count:
+        return {"status": "STAGED", "staged_chunks": staged_count, "chunk_count": chunk_count}
+
     staged = await fetch_all(
         session,
         """
@@ -457,10 +545,8 @@ async def ingest_catalog_snapshot_chunk(session: AsyncSession, *, peer: dict[str
         WHERE tenant_id = :tid AND origin_installation_id = :oiid AND snapshot_id = :sid
         ORDER BY chunk_index ASC
         """,
-        {"tid": tenant_id, "oiid": origin_inst_id, "sid": snapshot_id},
+        scope,
     )
-    if len(staged) < chunk_count:
-        return {"status": "STAGED", "staged_chunks": len(staged), "chunk_count": chunk_count}
 
     return await _activate_staged_snapshot(
         session,
@@ -710,8 +796,28 @@ async def get_checkpoints(session: AsyncSession, *, peer: dict[str, Any]) -> dic
         "SELECT * FROM replica_catalog_state WHERE tenant_id = :tid AND origin_installation_id = :oiid",
         {"tid": peer["tenant_id"], "oiid": peer["origin_installation_id"]},
     )
+    checkpoints = await fetch_all(
+        session,
+        """
+        SELECT stream_kind, stream_generation, contiguous_received, contiguous_applied, applied_ranges_json
+        FROM replication_checkpoints
+        WHERE tenant_id = :tid AND peer_installation_id = :oiid
+        ORDER BY stream_kind, stream_generation
+        """,
+        {"tid": peer["tenant_id"], "oiid": peer["origin_installation_id"]},
+    )
     return {
         "origin_installation_id": str(peer["origin_installation_id"]),
+        "checkpoints": [
+            {
+                "stream_kind": row["stream_kind"],
+                "stream_generation": str(row["stream_generation"]),
+                "contiguous_received": int(row["contiguous_received"]),
+                "contiguous_applied": int(row["contiguous_applied"]),
+                "applied_ranges": list(row.get("applied_ranges_json") or []),
+            }
+            for row in checkpoints
+        ],
         "catalog": {
             "applied_revision": int((state or {}).get("applied_revision") or 0),
             "high_water_seq": int((state or {}).get("high_water_seq") or 0),

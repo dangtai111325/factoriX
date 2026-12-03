@@ -32,6 +32,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.domain import rules as R
@@ -327,6 +328,28 @@ def _evidence_kwargs(provider: Any, meta: Mapping[str, Any]) -> dict[str, Any]:
     return {"connection_id": meta.get("connection_id"), "job_interval_ms": meta.get("job_interval_ms")}
 
 
+async def _merge_replica_samples(
+    session: AsyncSession, tenant_id: UUID, ids: list[UUID],
+    samples: dict[str, R.Sample | None], qualities: dict[str, str | None], now: datetime,
+) -> None:
+    missing = [sid for sid in ids if str(sid).lower() not in samples]
+    if not missing or not isinstance(session, AsyncSession):
+        return
+    from factorix.application.replication.adapters import load_replica_latest_states
+
+    try:
+        rows = await load_replica_latest_states(session, tenant_id, missing, now=now)
+    except SQLAlchemyError:
+        log.warning("Could not load mirrored signal samples", exc_info=True)
+        return
+    for row in rows:
+        sid = str(row["signal_id"]).lower()
+        quality = str(row.get("effective_status") or row.get("quality") or "UNKNOWN").upper()
+        if quality != "NO_DATA":
+            samples[sid] = R.Sample(row.get("value"), quality, R.as_utc(row.get("source_time")), R.as_utc(row.get("event_time")))
+            qualities[sid] = quality
+
+
 async def load_samples(
     session: AsyncSession,
     tenant_id: UUID,
@@ -503,18 +526,7 @@ async def load_samples(
                 continue
             qualities_p[sid_key] = ev.effective_status
             samples_p[sid_key] = live_sample(rec, ev.effective_status, evaluated.last_good_source_time)
-        missing_rep_ids = [sid for sid in ids if str(sid).lower() not in samples_p]
-        if missing_rep_ids and isinstance(session, AsyncSession):
-            try:
-                from factorix.application.replication.adapters import load_replica_latest_states
-
-                rep_states = await load_replica_latest_states(session, tenant_id, missing_rep_ids)
-                for sid_s, rep in rep_states.items():
-                    q_eff = str(rep.get("quality") or "UNKNOWN").upper()
-                    samples_p[sid_s] = R.Sample(rep.get("value"), q_eff, R.as_utc(rep.get("source_time")), R.as_utc(rep.get("event_time")))
-                    qualities_p[sid_s] = q_eff
-            except Exception:
-                pass
+        await _merge_replica_samples(session, tenant_id, ids, samples_p, qualities_p, now)
         return samples_p, qualities_p
 
     rows = await fetch_all(
@@ -548,18 +560,7 @@ async def load_samples(
     for row in rows:
         sid = str(row["signal_id"]).lower()
         samples[sid], qualities[sid] = sample_from_latest(row, now=now)
-    missing_rep_ids = [sid for sid in ids if str(sid).lower() not in samples]
-    if missing_rep_ids and isinstance(session, AsyncSession):
-        try:
-            from factorix.application.replication.adapters import load_replica_latest_states
-
-            rep_states = await load_replica_latest_states(session, tenant_id, missing_rep_ids)
-            for sid_s, rep in rep_states.items():
-                q_eff = str(rep.get("quality") or "UNKNOWN").upper()
-                samples[sid_s] = R.Sample(rep.get("value"), q_eff, R.as_utc(rep.get("source_time")), R.as_utc(rep.get("event_time")))
-                qualities[sid_s] = q_eff
-        except Exception:
-            pass
+    await _merge_replica_samples(session, tenant_id, ids, samples, qualities, now)
     return samples, qualities
 
 

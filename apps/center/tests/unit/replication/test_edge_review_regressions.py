@@ -143,9 +143,33 @@ async def test_r18_catalog_snapshot_bounded_chunks(monkeypatch: pytest.MonkeyPat
         chunk_size=300,
     )
     assert snap["manifest"]["chunk_count"] == 5  # 1250 / 300 = 5 chunks
+    assert snap["manifest"]["content_hash"] == catalog_export.canonical_hash([ch["payload"] for ch in snap["chunks"]])
     for ch in snap["chunks"]:
         assert len(ch["payload"]["signals"]) <= 300
         assert len(catalog_export.canonical_json(ch["payload"]).encode("utf-8")) <= 512 * 1024
+        assert ch["chunk_hash"] == catalog_export.canonical_hash(ch["payload"])
+
+    # Escaped Unicode can exceed the byte limit even when the character count fits.
+    del fake_signals[2:]
+    for signal in fake_signals:
+        signal["display_name"] = "\u0111" * 50_000
+    split = await catalog_export.build_catalog_snapshot(None, tenant_id=tid, origin_installation_id=oiid)  # type: ignore[arg-type]
+    payloads = [ch["payload"] for ch in split["chunks"]]
+    assert split["manifest"]["content_hash"] == catalog_export.canonical_hash(payloads)
+    assert [s["origin_id"] for payload in payloads for s in payload["signals"]] == [str(s["id"]) for s in fake_signals]
+    assert sum(len(payload["resources"]) for payload in payloads) == 1
+    for ch in split["chunks"]:
+        payload = ch["payload"]
+        assert sum(len(rows) for rows in payload.values() if isinstance(rows, list)) <= 250
+        assert len(payload["signals"]) <= 1
+        assert len(catalog_export.canonical_json(payload).encode("utf-8")) <= 512 * 1024
+        assert ch["chunk_hash"] == catalog_export.canonical_hash(payload)
+
+    fake_signals[0]["display_name"] = "\u0111" * 100_000
+    from factorix.platform.errors import AppError
+
+    with pytest.raises(AppError, match="exceeds the chunk payload limit"):
+        await catalog_export.build_catalog_snapshot(None, tenant_id=tid, origin_installation_id=oiid)  # type: ignore[arg-type]
 
 
 @pytest.mark.asyncio
@@ -477,7 +501,7 @@ async def test_r01_failed_outbox_capture_records_explicit_gap(monkeypatch: pytes
     monkeypatch.setattr(capture, "capture_records", fail_capture)
     monkeypatch.setattr(capture, "execute", write_gap)
 
-    with pytest.raises(RuntimeError, match="Durable replication capture failed"):
+    with pytest.raises(capture.CaptureFailedWithDurableGapError, match="Durable replication capture failed") as error:
         await capture.capture_ingestion_batch_safely(
             tenant_id, [], [{"signal_id": signal_id, "event_uid": "fixture-1", "event_time": timestamp, "data_epoch": 7}]
         )
@@ -487,8 +511,9 @@ async def test_r01_failed_outbox_capture_records_explicit_gap(monkeypatch: pytes
     write_gap.assert_awaited_once()
     _, sql, params = write_gap.await_args.args
     assert "INSERT INTO replication_gap_ranges" in sql and "'CAPTURE_FAILED'" in sql
-    assert (params["tid"], params["oid"], params["skind"], params["ep"], params["cnt"]) == (
-        tenant_id, installation_id, "signal_operational", 7, 1
+    assert error.value.gap_count == 1
+    assert (params["tid"], params["oid"], params["sid"], params["stream"], params["epoch"], params["cnt"]) == (
+        tenant_id, installation_id, signal_id, "signal_operational", 7, 1
     )
     assert params["fts"] == params["tts"] == timestamp
 
@@ -893,3 +918,228 @@ async def test_r20_historical_replay_does_not_trigger_central_managed_recording(
     assert write.await_args.args[1][0]["event_key"] == "history-replay"
     evaluator.assert_not_called()
     assert not any("FROM storage_bindings" in call.args[1] for call in read_all.await_args_list)
+
+
+def test_ingestion_retry_classifier_understands_wrapped_postgres_errors() -> None:
+    import asyncpg
+    from sqlalchemy.exc import DBAPIError
+
+    from factorix.application.ingestion.pg_store import PgIngestionStore
+
+    wrapped = DBAPIError(None, None, asyncpg.ConnectionDoesNotExistError(), False)
+    assert PgIngestionStore.is_retryable_pg_error(wrapped)
+    wrapped = DBAPIError(None, None, asyncpg.UniqueViolationError(), False)
+    assert not PgIngestionStore.is_retryable_pg_error(wrapped)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('transient', [True, False])
+async def test_capture_does_not_claim_gap_was_committed_on_failure(monkeypatch, transient) -> None:
+    from contextlib import asynccontextmanager
+    from unittest.mock import AsyncMock
+
+    import asyncpg
+
+    from factorix.application.replication import capture
+    from factorix.platform import db
+
+    session = SimpleNamespace(commit=AsyncMock(), rollback=AsyncMock())
+
+    @asynccontextmanager
+    async def open_session():
+        yield session
+
+    failure = asyncpg.ConnectionDoesNotExistError() if transient else ValueError('fixture')
+    write_gap = AsyncMock(side_effect=RuntimeError('gap write fixture'))
+    monkeypatch.setattr(db, 'session_factory', lambda: open_session)
+    monkeypatch.setattr(capture, 'fetch_one', AsyncMock(return_value={'id': uuid4()}))
+    monkeypatch.setattr(capture, 'get_profile', AsyncMock(return_value={'installation_id': uuid4()}))
+    monkeypatch.setattr(capture, 'capture_records', AsyncMock(side_effect=failure))
+    monkeypatch.setattr(capture, 'execute', write_gap)
+    expected = type(failure) if transient else capture.CaptureGapUnpersistedError
+    with pytest.raises(expected) as caught:
+        await capture.capture_ingestion_batch_safely(uuid4(), [], [{'signal_id': uuid4(), 'event_uid': 'sample'}])
+    session.commit.assert_not_awaited()
+    assert session.rollback.await_count == (1 if transient else 2)
+    if transient:
+        assert caught.value is failure
+        write_gap.assert_not_awaited()
+    else:
+        write_gap.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("custom", [False, True])
+async def test_managed_redelivery_uses_schema_specific_identity(custom: bool) -> None:
+    from unittest.mock import AsyncMock
+
+    from factorix.application.ingestion.persist import _PersistStage
+
+    now = datetime.now(timezone.utc)
+    uid_col = "source_event_uid" if custom else "event_uid"
+    ts_col = "recorded_at" if custom else "ts"
+    target = SimpleNamespace(dataset_id=uuid4(), series_key="test", td_database="fixture_db", td_subtable="fixture_series",
+                             user_columns=[ts_col, uid_col, "reading"] if custom else (), field_key="reading", value_type="float64")
+    obs = SimpleNamespace(event_uid="fixture-event", data_epoch=2, acquired_at=now)
+    query = AsyncMock(return_value=[{uid_col: obs.event_uid, ts_col: now, "data_epoch": 2, "reading": 12.5}])
+    committed = []
+    await _PersistStage._recover_managed_redelivery(SimpleNamespace(td=SimpleNamespace(query_rows=query)),
+                                                     [(obs, "GOOD", None, [target])], {obs.event_uid}, committed)
+    assert f"`{uid_col}`" in query.await_args.args[0]
+    assert [(w.event_uid, w.value, w.ts, w.data_epoch) for w in committed] == [(obs.event_uid, 12.5, now, 2)]
+
+
+@pytest.mark.asyncio
+async def test_formula_latest_uses_older_success_when_newest_td_write_fails() -> None:
+    from unittest.mock import AsyncMock
+
+    from factorix.application.ingestion.formulas import _FormulaStage
+
+    tenant, signal, output, formula, resource = (uuid4() for _ in range(5))
+    now = datetime.now(timezone.utc)
+    config = {"formula_id": formula, "output_id": output, "expression_source": "x * 2", "revision": 1,
+              "resource_id": resource, "data_type": "float64"}
+    catalog = SimpleNamespace(active_epoch=1, formula_inputs={signal}, formulas_by_dep={signal: [config]},
+                              formula_aliases={formula: [{"dependency_signal_id": signal, "variable_alias": "x"}]})
+    async def write(_tenant, rows, **_kwargs):
+        assert [row["value"] for row in rows] == [20.0, 40.0]
+        return {rows[0]["event_uid"]}, {rows[1]["event_uid"]: object()}, False
+    worker = SimpleNamespace(_live_cache={}, _formula_ast_cache={}, shadow_pg=False, _write_td_with_retry=write,
+                             pg=SimpleNamespace(fetch_latest_values=AsyncMock(return_value={})), _retry_pg_op=lambda call: call())
+    triggers = [SimpleNamespace(obs=SimpleNamespace(signal_id=signal, event_uid=f"trigger-{i}", data_epoch=1,
+                                                    source_sequence=i, value=10.0 * i),
+                                event_time=now + timedelta(seconds=i), received_time=now + timedelta(seconds=i), norm_quality="GOOD")
+                for i in (1, 2)]
+    records, latest, shadow, stopped = await _FormulaStage._evaluate_formulas(worker, tenant, catalog, triggers, {})
+    assert not stopped and not shadow
+    assert [row["value"] for row in records] == [20.0]
+    assert latest[output]["event_uid"] == records[0]["event_uid"]
+
+
+@pytest.mark.asyncio
+async def test_r25_checkpoint_response_preserves_catalog_and_scopes_telemetry(monkeypatch) -> None:
+    from factorix.application.replication import catalog_import
+
+    tenant_id, origin_id, generation = uuid4(), uuid4(), uuid4()
+    session = object()
+    peer = {"tenant_id": tenant_id, "origin_installation_id": origin_id}
+
+    async def catalog_row(db, sql, params):
+        assert db is session and "replica_catalog_state" in sql
+        assert params == {"tid": tenant_id, "oiid": origin_id}
+        return {"applied_revision": 3, "high_water_seq": 4, "manifest_checksum": "manifest"}
+
+    async def telemetry_rows(db, sql, params):
+        assert db is session and "replication_checkpoints" in sql
+        assert "WHERE tenant_id = :tid AND peer_installation_id = :oiid" in sql
+        assert params == {"tid": tenant_id, "oiid": origin_id}
+        return [{"stream_kind": "signal_operational", "stream_generation": generation,
+                 "contiguous_received": 6, "contiguous_applied": 2, "applied_ranges_json": [[4, 5]]}]
+
+    monkeypatch.setattr(catalog_import, "fetch_one", catalog_row)
+    monkeypatch.setattr(catalog_import, "fetch_all", telemetry_rows)
+    assert await catalog_import.get_checkpoints(session, peer=peer) == {
+        "origin_installation_id": str(origin_id),
+        "catalog": {"applied_revision": 3, "high_water_seq": 4, "manifest_checksum": "manifest", "last_applied_at": None},
+        "checkpoints": [{"stream_kind": "signal_operational", "stream_generation": str(generation),
+                         "contiguous_received": 6, "contiguous_applied": 2, "applied_ranges": [[4, 5]]}],
+    }
+
+
+@pytest.mark.parametrize(('expected', 'actual', 'missing'), [
+    ([[1, 5]], [[1, 2], [4, 4]], [[3, 3], [5, 5]]),
+    ([[1, 10**9]], [[2, 10**9 - 1]], [[1, 1], [10**9, 10**9]]),
+    ([[1, 2], [5, 5]], [[1, 2], [5, 5]], []),
+    ([[1, 2], [5, 6]], [[2, 5]], [[1, 1], [6, 6]]),
+])
+def test_r25_sparse_checkpoint_difference(expected, actual, missing) -> None:
+    assert delivery._subtract_intervals(expected, actual) == missing
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['legacy', 'malformed', 'equal', 'regression', 'reset', 'pruned', 'no_evidence', 'reset_race'])
+async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
+    from unittest.mock import AsyncMock
+
+    tenant, origin, center, trust_id, outbox_id = (uuid4() for _ in range(5))
+    generation = delivery.default_stream_generation(trust_id, 'signal_operational')
+    other_generation = delivery.default_stream_generation(uuid4(), 'signal_operational')
+    old_epoch = case in {'legacy', 'malformed', 'equal', 'regression'}
+    remote = False
+    session = SimpleNamespace(commit=AsyncMock())
+    monkeypatch.setattr(delivery, 'get_profile', AsyncMock(return_value={'installation_id': origin, 'role': 'EDGE'}))
+    monkeypatch.setattr(delivery, 'flush_pending_epoch_transitions', AsyncMock(return_value=0))
+    monkeypatch.setattr(delivery, 'get_settings', lambda: SimpleNamespace(data_key='fixture'))
+    monkeypatch.setattr(delivery, 'decrypt_secret', lambda *_: 'fixture-token')
+    checkpoint = {'stream_kind': 'signal_operational', 'stream_generation': str(generation),
+                  'contiguous_applied': 2, 'applied_ranges': [[4, 4]] if case != 'equal' else [[5, 5]]}
+    if case == 'malformed':
+        checkpoint['applied_ranges'] = [[False, 5]]
+    body = {'catalog': {}} if case == 'legacy' else {'checkpoints': [checkpoint]}
+    async def peer_json(*args, **kwargs):
+        nonlocal remote
+        remote = True
+        return 200, body, None
+
+    monkeypatch.setattr(delivery, 'fetch_peer_json', peer_json)
+    gap_params, inspected = [], []
+
+    async def one(_, sql, args):
+        if 'FROM peer_trust' in sql:
+            return {'id': trust_id, 'tenant_id': tenant, 'peer_installation_id': center,
+                    'encrypted_token': b'fixture', 'peer_endpoint': 'https://center.test', 'peer_tls_fingerprint': 'fixture'}
+        if 'FROM replication_epoch_transitions' in sql:
+            return None
+        if 'FROM telemetry_generations' in sql:
+            return {'active_epoch': 1 if old_epoch else 3 if case == 'reset_race' and remote else 2,
+                    'lifecycle_state': 'ACTIVE'}
+        if 'COUNT(*)' in sql:
+            assert 'source_epoch = :epoch' in sql
+            inspected.append((args['lo'], args['hi'], args['epoch']))
+            return {'present': int(args['lo'] == 5 and case != 'pruned')}
+        if 'INSERT INTO replication_gap_ranges' in sql:
+            assert args['ptid'] == trust_id and args['generation'] == generation
+            gap_params.append(args)
+            return {'id': uuid4()}
+        pytest.fail(sql)
+
+    async def all_rows(_, sql, args):
+        if 'FROM replication_applied_coverage' in sql:
+            assert not remote and args['ptid'] == trust_id and args['tid'] == tenant
+            assert args['epoch'] == (1 if old_epoch else 2)
+            if old_epoch or case == 'no_evidence':
+                return []
+            return [{**checkpoint, 'stream_generation': generation, 'ranges': [[3, 5]]}]
+        if 'FROM replication_checkpoints' in sql:
+            assert old_epoch and args['pid'] == center
+            return [{**checkpoint, 'stream_generation': gen,
+                     'contiguous_applied': 2 if case == 'equal' else 5,
+                     'applied_ranges_json': [[5, 5]] if case == 'equal' else []}
+                    for gen in (generation, other_generation)]
+        if 'SELECT id, source_id, seq FROM replication_outbox' in sql:
+            assert 'source_epoch = :epoch' in sql and 'updated_at <= :snapshot_at' in sql
+            assert args['lo'] == args['hi']
+            return [{'id': outbox_id, 'source_id': uuid4(), 'seq': 5}] if args['lo'] == 5 and case != 'pruned' else []
+        if 'UPDATE replication_outbox' in sql:
+            assert args['ids'] == [outbox_id]
+            return [{'bytes': 17}]
+        pytest.fail(sql)
+
+    execute = AsyncMock()
+    monkeypatch.setattr(delivery, 'fetch_one', one)
+    monkeypatch.setattr(delivery, 'fetch_all', all_rows)
+    monkeypatch.setattr(delivery, 'execute', execute)
+    result = await delivery.reconcile_checkpoints_with_center(session)
+    if case in {'legacy', 'malformed', 'equal', 'no_evidence', 'reset_race'}:
+        assert result == dict(streams_checked=int(case == 'equal'), requeued=0, gaps_recorded=0)
+        assert not inspected and not gap_params
+        execute.assert_not_awaited()
+    else:
+        assert result == dict(streams_checked=1, requeued=int(case != 'pruned'), gaps_recorded=1)
+        epoch = 1 if case == 'regression' else 2
+        assert inspected == [(3, 3, epoch), (5, 5, epoch)]
+        assert [p['count'] for p in gap_params] == [2 if case == 'pruned' else 1]
+        if case == 'pruned':
+            execute.assert_not_awaited()
+        else:
+            assert execute.await_args.args[2] == {'ptid': trust_id, 'size': 17}

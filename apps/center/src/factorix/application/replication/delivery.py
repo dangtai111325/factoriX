@@ -20,6 +20,7 @@ from factorix.application.replication.capture import (
     HISTORY_STREAMS,
     LIVE_STREAMS,
     capture_records,
+    default_stream_generation,
 )
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
 from factorix.application.replication.policy import (
@@ -27,6 +28,7 @@ from factorix.application.replication.policy import (
     is_record_authorized,
     load_resource_ancestors,
 )
+from factorix.application.reset.inventory import _tenant_advisory_lock_key
 from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_one, utcnow
 from factorix.platform.errors import AppError
 from factorix.platform.security import decrypt_secret
@@ -96,6 +98,76 @@ def advance_contiguous_ranges(
         contig = max(contig, merged[0][1])
         merged.pop(0)
     return contig, merged
+
+
+def _coverage_intervals(contiguous: int, sparse_ranges: list[list[int]]) -> list[list[int]]:
+    contiguous, sparse = advance_contiguous_ranges(contiguous, sparse_ranges, [])
+    return ([[1, contiguous]] if contiguous else []) + sparse
+
+
+def _subtract_intervals(expected: list[list[int]], actual: list[list[int]]) -> list[list[int]]:
+    missing: list[list[int]] = []
+    j = 0
+    for lo, hi in expected:
+        while j < len(actual) and actual[j][1] < lo:
+            j += 1
+        while j < len(actual) and actual[j][0] <= hi:
+            start, end = actual[j]
+            if start > lo:
+                missing.append([lo, start - 1])
+            lo = max(lo, end + 1)
+            if lo > hi:
+                break
+            j += 1
+        if lo <= hi:
+            missing.append([lo, hi])
+    return missing
+
+
+async def _record_edge_applied_checkpoints(
+    session: AsyncSession, *, tenant_id: UUID, peer_installation_id: UUID,
+    peer_trust_id: UUID, acked_rows: list[dict[str, Any]], now: datetime,
+) -> None:
+    acked_by_stream: dict[tuple[str, UUID], list[int]] = {}
+    acked_by_epoch: dict[tuple[int, str, UUID], list[int]] = {}
+    for row in acked_rows:
+        kind, generation, seq = row["stream_kind"], row["stream_generation"], row["seq"]
+        acked_by_stream.setdefault((kind, generation), []).append(seq)
+        acked_by_epoch.setdefault((row["source_epoch"], kind, generation), []).append(seq)
+    for (epoch, kind, generation), seqs in sorted(acked_by_epoch.items()):
+        await execute(
+            session,
+            """INSERT INTO replication_applied_coverage
+                (tenant_id, peer_trust_id, source_epoch, stream_kind, stream_generation, acked_ranges)
+            SELECT :tid, :ptid, :epoch, :kind, :generation, range_agg(int8range(seq, seq, '[]'))
+                FROM unnest(CAST(:seqs AS bigint[])) AS rows(seq)
+            ON CONFLICT (tenant_id, peer_trust_id, source_epoch, stream_kind, stream_generation) DO UPDATE SET
+                acked_ranges = replication_applied_coverage.acked_ranges + EXCLUDED.acked_ranges""",
+            {"tid": tenant_id, "ptid": peer_trust_id, "epoch": epoch, "kind": kind, "generation": generation, "seqs": seqs},
+        )
+    for (kind, generation), seqs in sorted(acked_by_stream.items()):
+        params = {"tid": tenant_id, "pid": peer_installation_id, "kind": kind, "generation": generation}
+        row = await fetch_one(
+            session,
+            """SELECT contiguous_applied, applied_ranges_json FROM replication_checkpoints
+            WHERE tenant_id = :tid AND peer_installation_id = :pid
+                AND stream_kind = :kind AND stream_generation = :generation FOR UPDATE""",
+            params,
+        )
+        row = row or {}
+        contiguous, ranges = advance_contiguous_ranges(
+            row.get("contiguous_applied", 0), row.get("applied_ranges_json"), seqs,
+        )
+        await execute(
+            session,
+            """INSERT INTO replication_checkpoints (tenant_id, peer_installation_id, stream_kind,
+                stream_generation, contiguous_applied, applied_ranges_json, next_send_seq, updated_at)
+            VALUES (:tid, :pid, :kind, :generation, :ca, CAST(:ranges AS jsonb), :next_seq, :now)
+            ON CONFLICT (tenant_id, peer_installation_id, stream_kind, stream_generation) DO UPDATE SET
+                contiguous_applied = EXCLUDED.contiguous_applied,
+                applied_ranges_json = EXCLUDED.applied_ranges_json, updated_at = EXCLUDED.updated_at""",
+            {**params, "ca": contiguous, "ranges": canonical_json(ranges), "next_seq": max(seqs) + 1, "now": now},
+        )
 
 
 async def _decrement_pending_bytes(session: AsyncSession, peer_trust_id: UUID, outbox_ids: list[Any]) -> None:
@@ -186,6 +258,140 @@ async def flush_pending_epoch_transitions(session: AsyncSession) -> int:
 # ---------------------------------------------------------------------------
 # Edge Sender (claims READY fair live+history leases -> RECEIPTED -> ACKED)
 # ---------------------------------------------------------------------------
+
+
+async def reconcile_checkpoints_with_center(session: AsyncSession, *, batch_limit: int = 500) -> dict[str, int]:
+    """Replay retained ACKed records only where Center's applied coverage regressed."""
+    result = dict(streams_checked=0, requeued=0, gaps_recorded=0)
+    profile = await get_profile(session)
+    if not profile or profile["role"] != "EDGE":
+        return result
+    trust = await fetch_one(session, """SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER'
+        AND state IN ('ACTIVE', 'ROTATING') AND NOT sync_paused LIMIT 1""", {})
+    if not trust:
+        return result
+    tid, origin = as_uuid(trust["tenant_id"]), as_uuid(profile["installation_id"])
+    await flush_pending_epoch_transitions(session)
+    epoch_sql = "SELECT active_epoch, lifecycle_state FROM telemetry_generations WHERE tenant_id = :tid"
+    pending_sql = """SELECT id FROM replication_epoch_transitions
+        WHERE tenant_id = :tid AND origin_installation_id = :origin AND state = 'PENDING' LIMIT 1"""
+    epoch = await fetch_one(session, epoch_sql, {"tid": tid})
+    if (epoch and epoch["lifecycle_state"] != "ACTIVE") or await fetch_one(
+        session, pending_sql, {"tid": tid, "origin": origin},
+    ):
+        return result
+    epoch_id = int(epoch["active_epoch"]) if epoch else 1
+    # Snapshot local evidence before asking Center; newer ACKs are not evidence of a regression in this reply.
+    snapshot_at = utcnow()
+    params = {"tid": tid, "ptid": trust["id"], "epoch": epoch_id, "origin": origin, "snapshot_at": snapshot_at}
+    coverage_rows = await fetch_all(session, """SELECT stream_kind, stream_generation,
+            ARRAY(SELECT ARRAY[lower(r), upper(r) - 1] FROM unnest(acked_ranges) AS r ORDER BY lower(r)) AS ranges
+        FROM replication_applied_coverage
+        WHERE tenant_id = :tid AND peer_trust_id = :ptid AND source_epoch = :epoch""", params)
+    local_coverage = {(r["stream_kind"], r["stream_generation"]): r["ranges"] for r in coverage_rows}
+    if epoch_id == 1:
+        # Only an unreset tenant's legacy ACKs have a known epoch without retained outbox rows.
+        legacy_rows = await fetch_all(session, """SELECT stream_kind, stream_generation, contiguous_applied, applied_ranges_json
+            FROM replication_checkpoints WHERE tenant_id = :tid AND peer_installation_id = :pid
+                AND (contiguous_applied > 0 OR jsonb_array_length(applied_ranges_json) > 0)""",
+            {"tid": tid, "pid": trust["peer_installation_id"]})
+        for row in legacy_rows:
+            kind, generation = row["stream_kind"], row["stream_generation"]
+            if kind in ALL_STREAMS and generation == default_stream_generation(as_uuid(trust["id"]), kind):
+                local_coverage[kind, generation] = _coverage_intervals(
+                    row["contiguous_applied"], (row["applied_ranges_json"] or []) + local_coverage.get((kind, generation), []),
+                )
+    code, body, _ = await fetch_peer_json(
+        str(trust["peer_endpoint"]), "/api/v1/replication/checkpoints", method="GET",
+        headers={"Authorization": f"Bearer {decrypt_secret(get_settings().data_key, bytes(trust['encrypted_token']))}"},
+        expected_fingerprint=str(trust["peer_tls_fingerprint"]), timeout_s=8.0,
+    )
+    if code != 200 or not isinstance(body, dict) or not isinstance(body.get("checkpoints"), list):
+        return result
+    center_coverage: dict[tuple[str, UUID], list[list[int]]] = {}
+    for row in body["checkpoints"]:
+        if not isinstance(row, dict):
+            return result
+        kind, generation = row.get("stream_kind"), row.get("stream_generation")
+        contiguous, ranges = row.get("contiguous_applied"), row.get("applied_ranges", [])
+        if not isinstance(kind, str) or kind not in ALL_STREAMS or not isinstance(generation, str):
+            return result
+        if type(contiguous) is not int or not 0 <= contiguous < 2**63 or not isinstance(ranges, list):
+            return result
+        if any(not isinstance(r, list) or len(r) != 2 or any(type(v) is not int for v in r)
+               or not 1 <= r[0] <= r[1] < 2**63 for r in ranges):
+            return result
+        try:
+            key = (kind, UUID(generation))
+        except ValueError:
+            return result
+        if key in center_coverage:
+            return result
+        center_coverage[key] = _coverage_intervals(contiguous, ranges)
+
+    # Serialize local reconciliation writes with each other and the reset saga, not the HTTP request.
+    if _is_postgres(session):
+        lock = await fetch_one(session, "SELECT pg_try_advisory_xact_lock(:k) AS acquired", {"k": _tenant_advisory_lock_key(tid)})
+        if not lock or not lock["acquired"]:
+            return result
+    current_epoch = await fetch_one(session, epoch_sql, {"tid": tid})
+    current_trust = await fetch_one(session, """SELECT id FROM peer_trust WHERE id = :ptid AND tenant_id = :tid
+        AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') AND NOT sync_paused""", params)
+    if current_epoch != epoch or not current_trust or await fetch_one(session, pending_sql, {"tid": tid, "origin": origin}):
+        await session.commit()
+        return result
+    await _sync_tx(session)
+    params["now"] = utcnow()
+    remaining = max(0, batch_limit)
+    pending_bytes = 0
+    scope = """tenant_id = :tid AND peer_trust_id = :ptid AND stream_kind = :kind
+        AND stream_generation = :generation AND source_epoch = :epoch"""
+    for (kind, generation), coverage in sorted(local_coverage.items()):
+        result["streams_checked"] += 1
+        missing = _subtract_intervals(coverage, center_coverage.get((kind, generation), []))
+        stream_params = {**params, "kind": kind, "generation": generation}
+        candidates: list[dict[str, Any]] = []
+        unretained = 0
+        for lo, hi in missing:
+            span = {**stream_params, "lo": lo, "hi": hi}
+            if remaining:
+                rows = await fetch_all(session, f"""SELECT id, source_id, seq FROM replication_outbox
+                    WHERE {scope} AND state = 'ACKED' AND superseded_by_seq IS NULL
+                        AND updated_at <= :snapshot_at AND seq BETWEEN :lo AND :hi
+                    ORDER BY seq LIMIT :lim""", {**span, "lim": remaining})
+                candidates.extend(rows)
+                remaining -= len(rows)
+            if kind in HISTORY_STREAMS:
+                count = await fetch_one(session, f"""SELECT COUNT(*) AS present FROM replication_outbox
+                    WHERE {scope} AND seq BETWEEN :lo AND :hi""", span)
+                unretained += max(0, hi - lo + 1 - int((count or {}).get("present", 0)))
+        if kind in LIVE_STREAMS:
+            candidates = list({row["source_id"]: row for row in candidates}.values())
+        if candidates:
+            changed = await fetch_all(session, f"""UPDATE replication_outbox
+                SET state = 'READY', applied_at = NULL, lease_token = NULL, lease_until = NULL, updated_at = :now
+                WHERE {scope} AND id = ANY(:ids) AND state = 'ACKED' AND superseded_by_seq IS NULL
+                    AND updated_at <= :snapshot_at
+                RETURNING CASE WHEN payload_bytes > 0 THEN payload_bytes ELSE OCTET_LENGTH(payload_json::text) END AS bytes""",
+                {**stream_params, "ids": [row["id"] for row in candidates]})
+            result["requeued"] += len(changed)
+            pending_bytes += sum(row["bytes"] for row in changed)
+        if unretained:
+            gap = await fetch_one(session, """INSERT INTO replication_gap_ranges
+                (id, tenant_id, origin_installation_id, stream_kind, source_epoch, peer_trust_id, stream_generation,
+                    reason, estimated_count)
+                SELECT :id, :tid, :origin, :kind, :epoch, :ptid, :generation, 'CENTER_BACKUP_REGRESSION', :count
+                WHERE NOT EXISTS (SELECT 1 FROM replication_gap_ranges WHERE tenant_id = :tid
+                    AND origin_installation_id = :origin AND stream_kind = :kind AND source_epoch = :epoch
+                    AND peer_trust_id = :ptid AND stream_generation = :generation
+                    AND reason = 'CENTER_BACKUP_REGRESSION' AND resolution = 'UNRESOLVED') RETURNING id""",
+                {**stream_params, "id": uuid4(), "count": unretained})
+            result["gaps_recorded"] += int(gap is not None)
+    if pending_bytes:
+        await execute(session, """UPDATE peer_trust SET pending_outbox_bytes = pending_outbox_bytes + :size
+            WHERE id = :ptid""", {"ptid": trust["id"], "size": pending_bytes})
+    await session.commit()
+    return result
 
 
 def _pack_bounded_batches(rows: list[dict[str, Any]]) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
@@ -474,8 +680,11 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
             await session.commit()
             continue
 
+        await _sync_tx(session)
         sent += len(chunk)
         ts_now = utcnow()
+        applied: list[dict[str, Any]] = []
+        done_ids: list[Any] = []
         for res in resp.get("results") or []:
             key = (str(res["stream_kind"]), str(res["event_key"]))
             row = rows_by_key.get(key)
@@ -483,17 +692,21 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                 continue
             st = str(res.get("status") or "").upper()
             if st in {"APPLIED", "DUPLICATE_APPLIED"}:
-                await execute(
+                changed = await fetch_one(
                     session,
                     """
                     UPDATE replication_outbox
                     SET state = 'ACKED', receipt_at = COALESCE(receipt_at, :now), applied_at = :now,
                         lease_token = NULL, lease_until = NULL, error_code = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok
+                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
+                    RETURNING stream_kind, stream_generation, source_epoch, seq
                     """,
                     {"id": row["id"], "ltok": lease_token, "now": ts_now},
                 )
-                acked += 1
+                if changed is not None:
+                    applied.append(changed)
+                    done_ids.append(row["id"])
+                    acked += 1
             elif st in {"RECEIVED", "DUPLICATE_RECEIVED", "WAITING_METADATA"}:
                 await execute(
                     session,
@@ -539,13 +752,18 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                     {"id": row["id"], "ltok": lease_token, "now": ts_now},
                 )
                 requeued += 1
+        await _record_edge_applied_checkpoints(
+            session, tenant_id=tenant_id, peer_installation_id=as_uuid(trust["peer_installation_id"]),
+            peer_trust_id=ptid, acked_rows=applied, now=ts_now,
+        )
+        await _decrement_pending_bytes(session, ptid, done_ids)
         await session.commit()
 
     # 3. Poll final APPLIED ACKs for any RECEIPTED rows
     receipted_rows = await fetch_all(
         session,
         """
-        SELECT id, stream_kind, event_key FROM replication_outbox
+        SELECT id, stream_kind, stream_generation, seq, event_key FROM replication_outbox
         WHERE tenant_id = :tid AND peer_trust_id = :ptid AND state = 'RECEIPTED'
         ORDER BY seq ASC
         LIMIT 250
@@ -564,28 +782,39 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                 timeout_s=10.0,
             )
             if ack_code == 200:
+                await _sync_tx(session)
                 ack_map = {(str(a["stream_kind"]), str(a["event_key"])): str(a["status"]) for a in (ack_body.get("statuses") or [])}
                 ts_now = utcnow()
-                done_ids: list[Any] = []
+                done_ids = []
+                applied = []
                 for rr in receipted_rows:
                     dst = ack_map.get((str(rr["stream_kind"]), str(rr["event_key"])))
                     if dst == "APPLIED":
-                        await execute(
+                        changed = await fetch_one(
                             session,
-                            "UPDATE replication_outbox SET state = 'ACKED', applied_at = :now, updated_at = :now WHERE id = :id",
+                            """UPDATE replication_outbox SET state = 'ACKED', applied_at = :now, updated_at = :now
+                            WHERE id = :id AND state = 'RECEIPTED'
+                            RETURNING stream_kind, stream_generation, source_epoch, seq""",
                             {"id": rr["id"], "now": ts_now},
                         )
-                        acked += 1
-                        done_ids.append(rr["id"])
+                        if changed is not None:
+                            applied.append(changed)
+                            acked += 1
+                            done_ids.append(rr["id"])
                     elif dst in {"QUARANTINED", "FENCED"}:
-                        await execute(
+                        changed = await fetch_one(
                             session,
-                            "UPDATE replication_outbox SET state = :dst, updated_at = :now WHERE id = :id",
+                            """UPDATE replication_outbox SET state = :dst, updated_at = :now
+                            WHERE id = :id AND state = 'RECEIPTED' RETURNING id""",
                             {"id": rr["id"], "dst": dst, "now": ts_now},
                         )
-                        done_ids.append(rr["id"])
-                if done_ids:
-                    await _decrement_pending_bytes(session, ptid, done_ids)
+                        if changed is not None:
+                            done_ids.append(rr["id"])
+                await _record_edge_applied_checkpoints(
+                    session, tenant_id=tenant_id, peer_installation_id=as_uuid(trust["peer_installation_id"]),
+                    peer_trust_id=ptid, acked_rows=applied, now=ts_now,
+                )
+                await _decrement_pending_bytes(session, ptid, done_ids)
                 await session.commit()
         except AppError:
             pass
@@ -1358,6 +1587,56 @@ async def handle_epoch_transition(session: AsyncSession, *, peer: dict[str, Any]
     return {"status": "FENCED", "origin_installation_id": str(oiid), "current_epoch": new_epoch}
 
 
+def _backfill_selector(history_mode: str, selector: dict[str, Any] | None) -> dict[str, Any]:
+    allowed = {
+        "signal_operational": {"signal_ids", "resource_ids"},
+        "signal_recorded": {"signal_ids", "resource_ids"},
+        "model_snapshot": {"model_ids"},
+        "model_recorded": {"model_ids", "model_fields"},
+    }
+    if history_mode not in allowed or (selector is not None and not isinstance(selector, dict)):
+        raise AppError(422, "INVALID_BACKFILL_SELECTOR", "Invalid backfill history representation or selector.")
+    normalized: dict[str, Any] = {}
+    try:
+        for key, values in (selector or {}).items():
+            if key not in allowed[history_mode] or not isinstance(values, list) or not values:
+                raise ValueError
+            if key != "model_fields":
+                normalized[key] = list(dict.fromkeys(str(UUID(value)) for value in values if isinstance(value, str)))
+                if any(not isinstance(value, str) for value in values):
+                    raise ValueError
+                continue
+            fields = set()
+            for entry in values:
+                if not isinstance(entry, dict) or set(entry) != {"model_id", "field_path"}:
+                    raise ValueError
+                model_id, path = entry["model_id"], entry["field_path"]
+                if not isinstance(model_id, str) or not isinstance(path, str) or not path.strip() or "\x00" in path:
+                    raise ValueError
+                fields.add((str(UUID(model_id)), path))
+            normalized[key] = [{"model_id": mid, "field_path": path} for mid, path in sorted(fields)]
+    except ValueError:
+        raise AppError(422, "INVALID_BACKFILL_SELECTOR", "Use supported non-empty UUID lists or exact model and field pairs.") from None
+    return normalized
+
+
+def _selector_id_filter(selector: dict[str, Any], key: str, column: str, params: dict[str, Any]) -> str:
+    if key not in selector:
+        return ""
+    params[key] = [UUID(value) for value in selector[key]]
+    return f" AND {column} = ANY(:{key})"
+
+
+def _selector_field_filter(selector: dict[str, Any], model_column: str, path_column: str, params: dict[str, Any]) -> str:
+    if "model_fields" not in selector:
+        return ""
+    params["model_fields"] = canonical_json(selector["model_fields"])
+    return f""" AND EXISTS (
+        SELECT 1 FROM jsonb_to_recordset(CAST(:model_fields AS jsonb)) AS f(model_id uuid, field_path text)
+        WHERE f.model_id = {model_column} AND f.field_path = {path_column}
+    )"""
+
+
 async def create_backfill_job(
     session: AsyncSession,
     *,
@@ -1372,6 +1651,7 @@ async def create_backfill_job(
 ) -> dict[str, Any]:
     if from_ts >= to_ts:
         raise AppError(422, "INVALID_RANGE", "Backfill 'from_ts' must be strictly before 'to_ts'.")
+    selector = _backfill_selector(history_mode, selector)
     existing = await fetch_one(
         session,
         "SELECT * FROM replication_backfill_jobs WHERE tenant_id = :tid AND client_request_id = :crid",
@@ -1443,11 +1723,22 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
     )
     if job is None:
         raise AppError(404, "NOT_FOUND", "Backfill job not found.")
-    if job["status"] in {"CANCELED", "COMPLETE"}:
+    if job["status"] in {"CANCELED", "COMPLETE", "FAILED"}:
         return {**job, "id": str(job["id"]), "origin_installation_id": str(job["origin_installation_id"])}
 
-    sel = dict(job.get("selector_json") or {})
     hmode = str(job.get("history_mode") or "signal_operational")
+    try:
+        sel = _backfill_selector(hmode, job.get("selector_json"))
+    except AppError as exc:
+        await execute(
+            session,
+            "UPDATE replication_backfill_jobs SET status = 'FAILED', error_message = :err, updated_at = :now "
+            "WHERE id = :id AND tenant_id = :tid AND status IN ('QUEUED', 'RUNNING')",
+            {"err": exc.message, "now": utcnow(), "id": job_id, "tid": tenant_id},
+        )
+        row = await fetch_one(session, "SELECT * FROM replication_backfill_jobs WHERE id = :id AND tenant_id = :tid", {"id": job_id, "tid": tenant_id})
+        assert row is not None
+        return {**row, "id": str(row["id"]), "origin_installation_id": str(row["origin_installation_id"])}
     from_ts = job["from_ts"]
     to_ts = job["to_ts"]
     cursor = dict(job.get("cursor_json") or {})
@@ -1483,20 +1774,14 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
     done = False
 
     if hmode == "signal_operational":
-        sig_ids = [str(x) for x in (sel.get("signal_ids") or [])]
-        res_ids = [str(x) for x in (sel.get("resource_ids") or [])]
         q_sql = "SELECT id, resource_id, data_type, unit FROM signal_definitions WHERE tenant_id = :tid AND status <> 'ARCHIVED'"
         q_params: dict[str, Any] = {"tid": tenant_id}
-        if sig_ids:
-            q_sql += " AND id = ANY(:sids)"
-            q_params["sids"] = [UUID(s) for s in sig_ids]
-        elif res_ids:
-            q_sql += " AND resource_id = ANY(:rids)"
-            q_params["rids"] = [UUID(r) for r in res_ids]
+        q_sql += _selector_id_filter(sel, "signal_ids", "id", q_params)
+        q_sql += _selector_id_filter(sel, "resource_ids", "resource_id", q_params)
         q_sql += " ORDER BY id ASC"
         sig_rows = await fetch_all(session, q_sql, q_params)
 
-        if td_client is not None and sig_rows:
+        if td_client is not None:
             db = tenant_database_name(tenant_id, prefix=td_client.config.db_prefix)
             start_us = to_td_timestamp_us(from_ts)
             end_us = to_td_timestamp_us(to_ts)
@@ -1563,16 +1848,15 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                        o.value_type, o.value_json, s.unit, o.quality, o.event_uid
                 FROM observations o
                 JOIN signal_definitions s ON s.id = o.signal_id AND s.tenant_id = o.tenant_id
-                WHERE o.tenant_id = :tid AND o.event_time >= :fts AND o.event_time < :tts
+                WHERE o.tenant_id = :tid AND s.status <> 'ARCHIVED' AND o.event_time >= :fts AND o.event_time < :tts
             """
             params: dict[str, Any] = {"tid": tenant_id, "fts": from_ts, "tts": to_ts, "lim": page_limit + 1}
             if last_ts_us is not None:
                 obs_sql += " AND (o.event_time > :last_dt OR (o.event_time = :last_dt AND o.event_uid > :last_ek))"
                 params["last_dt"] = to_utc_datetime(int(last_ts_us))
                 params["last_ek"] = last_ek
-            if sig_ids:
-                obs_sql += " AND o.signal_id = ANY(:sids)"
-                params["sids"] = [UUID(s) for s in sig_ids]
+            obs_sql += _selector_id_filter(sel, "signal_ids", "o.signal_id", params)
+            obs_sql += _selector_id_filter(sel, "resource_ids", "s.resource_id", params)
             obs_sql += " ORDER BY o.event_time ASC, o.event_uid ASC LIMIT :lim"
             rows = await fetch_all(session, obs_sql, params)
             page_rows = rows[:page_limit]
@@ -1603,12 +1887,9 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
             next_cursor = {"source_index": 0, "last_ts_us": last_ts_us, "last_event_key": last_ek}
 
     elif hmode == "model_snapshot":
-        model_ids = [str(x) for x in (sel.get("model_ids") or [])]
         m_sql = "SELECT id, resource_id, version FROM output_groups WHERE tenant_id = :tid AND state <> 'ARCHIVED'"
         m_params: dict[str, Any] = {"tid": tenant_id}
-        if model_ids:
-            m_sql += " AND id = ANY(:mids)"
-            m_params["mids"] = [UUID(m) for m in model_ids]
+        m_sql += _selector_id_filter(sel, "model_ids", "id", m_params)
         m_sql += " ORDER BY id ASC"
         m_rows = await fetch_all(session, m_sql, m_params)
         if msp is not None and m_rows:
@@ -1667,19 +1948,27 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
             done = True
 
     elif hmode in {"signal_recorded", "model_recorded"}:
-        # Query managed TDengine subtables via storage_bindings
-        b_rows = await fetch_all(
-            session,
-            """
-            SELECT b.source_kind, COALESCE(b.signal_id, b.model_id) AS source_id, b.physical_db, b.physical_subtable, b.model_field_path AS field_path
+        is_signal = hmode == "signal_recorded"
+        target_sk = "signal" if is_signal else "model"
+        binding_kind = "signal" if is_signal else "model_field"
+        b_params: dict[str, Any] = {"tid": tenant_id, "kind": binding_kind}
+        b_sql = """
+            SELECT COALESCE(b.signal_id, b.model_id) AS source_id, COALESCE(s.resource_id, m.resource_id) AS resource_id,
+                   b.physical_db, b.physical_subtable, b.target_column, b.model_field_path AS field_path
             FROM storage_bindings b
-            WHERE b.tenant_id = :tid AND b.status = 'ACTIVE'
-            ORDER BY b.id ASC
-            """,
-            {"tid": tenant_id},
-        )
-        target_sk = "signal" if hmode == "signal_recorded" else "model"
-        filtered_b = [b for b in b_rows if str(b.get("source_kind") or "") == target_sk]
+            LEFT JOIN signal_definitions s ON s.tenant_id = b.tenant_id AND s.id = b.signal_id
+            LEFT JOIN output_groups m ON m.tenant_id = b.tenant_id AND m.id = b.model_id
+            WHERE b.tenant_id = :tid AND b.status = 'ACTIVE' AND b.source_kind = :kind
+        """
+        if is_signal:
+            b_sql += " AND s.id IS NOT NULL AND s.status <> 'ARCHIVED'"
+            b_sql += _selector_id_filter(sel, "signal_ids", "b.signal_id", b_params)
+            b_sql += _selector_id_filter(sel, "resource_ids", "s.resource_id", b_params)
+        else:
+            b_sql += " AND m.id IS NOT NULL AND m.state <> 'ARCHIVED'"
+            b_sql += _selector_id_filter(sel, "model_ids", "b.model_id", b_params)
+            b_sql += _selector_field_filter(sel, "b.model_id", "b.model_field_path", b_params)
+        filtered_b = await fetch_all(session, b_sql + " ORDER BY b.id ASC", b_params)
         if td_client is not None and filtered_b:
             start_us = to_td_timestamp_us(from_ts)
             end_us = to_td_timestamp_us(to_ts)
@@ -1700,16 +1989,24 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                 rem = page_limit - len(records)
                 for tr in trows[:rem]:
                     et = tr["ts"] if isinstance(tr["ts"], datetime) else to_utc_datetime(tr["ts"])
-                    ek = hashlib.sha256(f"rec:{br['source_id']}:{br['physical_subtable']}:{et.isoformat()}".encode("utf-8")).hexdigest()
+                    last_ts_us = to_td_timestamp_us(et)
+                    column = str(br["target_column"])
+                    if tr.get(column) is None:
+                        continue
+                    key = f"rec:{br['source_id']}:{br['physical_db']}.{br['physical_subtable']}.{column}:{et.isoformat()}"
+                    ek = hashlib.sha256(key.encode("utf-8")).hexdigest()
+                    value = tr[column]
                     records.append(
                         {
                             "stream_kind": hmode,
                             "source_kind": target_sk,
                             "source_id": br["source_id"],
+                            "resource_id": br["resource_id"],
+                            "ancestor_resource_ids": ancestors_map.get(str(br["resource_id"] or ""), []),
                             "field_path": br.get("field_path"),
                             "event_key": ek,
                             "value_type": "json",
-                            "value": {k: (v.isoformat() if isinstance(v, datetime) else v) for k, v in tr.items() if k != "ts"},
+                            "value": {column: value.isoformat() if isinstance(value, datetime) else value},
                             "quality": "GOOD",
                             "event_time": et,
                             "source_epoch": active_epoch,
@@ -1717,7 +2014,6 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                             "fidelity": "managed_recorded",
                         }
                     )
-                    last_ts_us = to_td_timestamp_us(et)
                 if len(trows) <= rem:
                     src_idx += 1
                     last_ts_us = None
@@ -1917,6 +2213,57 @@ async def preview_backfill_coverage(
 
     profile = await get_profile(session)
     role = str((profile or {}).get("role") or "EDGE").upper()
+    sel = _backfill_selector(history_mode, selector)
+    if sel:
+        params: dict[str, Any] = {"tid": tenant_id, "hm": history_mode, "fts": from_ts, "tts": to_ts}
+        joins = ""
+        if role == "EDGE":
+            local_origin = (profile or {}).get("installation_id")
+            if origin_installation_id is not None and (not local_origin or origin_installation_id != as_uuid(local_origin)):
+                raise AppError(422, "INVALID_BACKFILL_ORIGIN", "Choose this Edge as the backfill origin.")
+            source_id = "e.source_id"
+            evidence = "replication_outbox"
+            state = "ACKED"
+            verdict = ""
+            if "resource_ids" in sel:
+                joins = " JOIN signal_definitions s ON s.tenant_id = e.tenant_id AND s.id = e.source_id"
+                verdict += _selector_id_filter(sel, "resource_ids", "s.resource_id", params)
+        else:
+            if origin_installation_id is None:
+                raise AppError(422, "INVALID_BACKFILL_ORIGIN", "Choose an Origin Edge for a filtered backfill.")
+            params["oiid"] = origin_installation_id
+            source_id = "e.origin_source_id"
+            evidence = "replication_inbox"
+            state = "APPLIED"
+            verdict = " AND e.origin_installation_id = :oiid"
+            if "resource_ids" in sel:
+                joins = """
+                    JOIN replica_identity_map sm ON sm.tenant_id = e.tenant_id AND sm.origin_installation_id = e.origin_installation_id
+                        AND sm.origin_tenant_id = e.origin_tenant_id AND sm.origin_id = e.origin_source_id AND sm.kind = 'signal'
+                    JOIN replica_signals s ON s.tenant_id = e.tenant_id AND s.center_id = sm.center_id AND s.accessible = TRUE
+                    JOIN replica_identity_map r ON r.tenant_id = e.tenant_id AND r.origin_installation_id = e.origin_installation_id
+                        AND r.origin_tenant_id = e.origin_tenant_id AND r.center_id = s.mapped_resource_id AND r.kind = 'resource'
+                """
+                verdict += _selector_id_filter(sel, "resource_ids", "r.origin_id", params)
+        verdict += _selector_id_filter(sel, "signal_ids", source_id, params)
+        verdict += _selector_id_filter(sel, "model_ids", source_id, params)
+        verdict += _selector_field_filter(sel, source_id, "e.payload_json #>> '{source,field_path}'", params)
+        event_time = "NULLIF(e.payload_json->>'event_time', '')::timestamptz"
+        row = await fetch_one(
+            session,
+            f"SELECT MIN({event_time}) AS rf, MAX({event_time}) AS rt FROM {evidence} e{joins} "
+            f"WHERE e.tenant_id = :tid AND e.stream_kind = :hm AND e.state = '{state}' "
+            f"AND {event_time} >= :fts AND {event_time} < :tts{verdict}",
+            params,
+        ) or {}
+        # Origin-wide retention, gaps and policy counts don't prove coverage for selected sources.
+        return {
+            "history_mode": history_mode, "from_ts": from_ts.isoformat(), "to_ts": to_ts.isoformat(),
+            "local_retained_range": {"from": None, "to": None},
+            "already_replicated_range": {"from": row["rf"].isoformat() if row.get("rf") else None,
+                                         "to": row["rt"].isoformat() if row.get("rt") else None},
+            "estimated_missing_records": None, "policy_exclusions": None,
+        }
     local_retained_from: str | None = None
     local_retained_to: str | None = None
     replicated_from: str | None = None

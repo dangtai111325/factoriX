@@ -82,20 +82,34 @@ class PgIngestionStore(_CatalogStore, _LatestStateStore):
 
     @staticmethod
     def is_retryable_pg_error(exc: BaseException) -> bool:
-        return isinstance(
-            exc,
-            (
-                asyncpg.PostgresConnectionError,
-                asyncpg.CannotConnectNowError,
-                asyncpg.ConnectionDoesNotExistError,
-                asyncpg.InterfaceError,
-                asyncpg.TooManyConnectionsError,
-                asyncpg.DeadlockDetectedError,
-                asyncpg.SerializationError,
-                OSError,
-                TimeoutError,
-            ),
+        retryable_types = (
+            asyncpg.PostgresConnectionError,
+            asyncpg.CannotConnectNowError,
+            asyncpg.ConnectionDoesNotExistError,
+            asyncpg.InterfaceError,
+            asyncpg.TooManyConnectionsError,
+            asyncpg.DeadlockDetectedError,
+            asyncpg.SerializationError,
+            OSError,
+            TimeoutError,
         )
+        retryable_states = {"40001", "40P01", "57P01", "57P02", "57P03", "08000", "08003", "08006", "53300"}
+        pending = [exc]
+        seen: set[int] = set()
+        while pending and len(seen) < 16:
+            current = pending.pop()
+            if id(current) in seen:
+                continue
+            seen.add(id(current))
+            if isinstance(current, retryable_types) or any(
+                getattr(current, key, None) in retryable_states for key in ("sqlstate", "pgcode")
+            ):
+                return True
+            pending.extend(
+                wrapped for wrapped in (getattr(current, "orig", None), current.__cause__, current.__context__)
+                if isinstance(wrapped, BaseException)
+            )
+        return False
 
     async def write_quarantine(
         self,

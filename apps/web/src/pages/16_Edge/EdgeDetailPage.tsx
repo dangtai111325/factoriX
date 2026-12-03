@@ -177,6 +177,19 @@ export const EdgeDetailPage: React.FC = () => {
     );
   }
 
+  const health = (edge?.health_summary ?? {}) as Record<string, unknown>;
+  const axes = health.axes as Record<string, Record<string, unknown>> | undefined;
+  const axisValue = (axis: string, key: string, fallback?: unknown) => String(axes?.[axis]?.[key] ?? fallback ?? '—');
+  const axisHealth = (axis: string, key: string) => {
+    const value = axes?.[axis]?.[key];
+    return value === true ? 'OK' : value === false ? 'Unavailable' : '—';
+  };
+  const pauseReasons = [
+    health.local_paused && 'Local Paused',
+    health.center_paused && 'Center Paused',
+    health.security_suspended && 'Security Suspended',
+  ].filter(Boolean);
+
   return (
     <div className="space-y-5 pb-10 animate-in fade-in duration-200">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -256,19 +269,13 @@ export const EdgeDetailPage: React.FC = () => {
           <Card className="p-5 space-y-2 text-[13px]">
             <h2 className="text-[15px] font-bold text-[#111B37]">7-Axis Fleet &amp; Sync Health</h2>
             <div><strong>Link Health:</strong> {edge.link_status}</div>
-            <div><strong>Runtime Health:</strong> {edge.runtime_health}</div>
-            <div>
-              <strong>OT Connections:</strong>{' '}
-              {String((edge.health_summary as Record<string, unknown>)?.healthy_connections ?? '—')} /{' '}
-              {String((edge.health_summary as Record<string, unknown>)?.local_connections ?? '—')} healthy
-            </div>
-            <div>
-              <strong>Pause State:</strong>{' '}
-              {(edge.health_summary as Record<string, unknown>)?.effective_paused
-                ? ((edge.health_summary as Record<string, unknown>)?.local_paused ? 'Local Paused' : 'Center Paused')
-                : 'Active'}
-            </div>
-            <div><strong>Catalog Revision:</strong> R{mirrors?.catalog_revision ?? edge.catalog_revision}</div>
+            <div><strong>Runtime Health:</strong> {edge.runtime_health} · Acquisition {axisHealth('runtime_health', 'acquisition_ok')} · Ingestion {axisHealth('runtime_health', 'ingestion_ok')}</div>
+            <div><strong>OT Connections:</strong> {axisValue('ot_connection_health', 'healthy', health.healthy_connections)} / {axisValue('ot_connection_health', 'total', health.local_connections)} healthy</div>
+            <div><strong>Storage Health:</strong> PostgreSQL {axisHealth('storage_health', 'postgres_ok')} · TDengine {axisHealth('storage_health', 'tdengine_ok')}</div>
+            <div><strong>Sync Health:</strong> {axisValue('sync_health', 'pending_outbox')} pending · {axisValue('sync_health', 'pending_bytes')} bytes · {axisValue('sync_health', 'quarantined')} quarantined</div>
+            <div><strong>Metadata Health:</strong> Catalog revision {mirrors?.catalog_revision ?? edge.catalog_revision} · {axisValue('metadata_health', 'pushed_catalog_rev')} pushed</div>
+            <div><strong>Data Freshness:</strong> {axisValue('data_freshness', 'good_signals')} good · {axisValue('data_freshness', 'stale_or_bad_signals')} stale / bad</div>
+            <div><strong>Pause State:</strong> {pauseReasons.join(' · ') || (health.effective_paused ? 'Paused' : 'Active')}</div>
             <div><strong>Mount Status:</strong> {edge.mount_status} {edge.mount_alias ? `(${edge.mount_alias})` : ''}</div>
             <div><strong>Last Seen:</strong> {edge.last_seen_at ? new Date(edge.last_seen_at).toLocaleString() : 'Never'}</div>
             <div><strong>Last Catalog Sync:</strong> {mirrors?.last_catalog_sync_at ? new Date(mirrors.last_catalog_sync_at).toLocaleString() : 'Pending'}</div>

@@ -1,5 +1,8 @@
 # Edge-Center Implementation Status
 
+> [!IMPORTANT]
+> The table below summarizes historical implementation milestones, not the current release gate. Current verification and open gaps are recorded in the [review remediation report](evidence/review-remediation-report.md) and [acceptance traceability](evidence/acceptance-traceability.md). In particular, the P6 exercise on migration 0019 used simulated peers alongside two deployed Edges and does not satisfy the full Windows installer, ten-installation, or GUI acceptance requirements.
+
 ## Phase Summary
 
 | Phase | Scope | Status | Verification Evidence |

@@ -16,7 +16,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.domain import body as B
@@ -379,15 +379,17 @@ async def signal_states(session: AsyncSession, tenant_id: UUID, signal_ids: Iter
             from factorix.application.replication.adapters import load_replica_latest_states
 
             rep_states = await load_replica_latest_states(session, tenant_id, [UUID(s) for s in missing_rep])
-            for sid_s, rep in rep_states.items():
+            for rep in rep_states:
+                sid_s = str(rep["signal_id"]).lower()
+                provenance = rep.get("provenance") or {}
                 out[sid_s] = B.SignalStatus(
-                    status=str(rep.get("quality") or "UNKNOWN").upper(),
+                    status=str(rep.get("effective_status") or rep.get("quality") or "UNKNOWN").upper(),
                     reason=rep.get("reason_code"),
                     connection_id=None,
-                    connection_name=rep.get("origin_label"),
+                    connection_name=provenance.get("origin_label") or rep.get("origin_label"),
                 )
-        except Exception:
-            pass
+        except SQLAlchemyError:
+            log.warning("Could not load mirrored signal status", exc_info=True)
     return out
 
 

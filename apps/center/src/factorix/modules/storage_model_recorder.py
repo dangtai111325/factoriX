@@ -703,7 +703,7 @@ class RecordingDispatcher:
 
         1. claim: ``FOR UPDATE SKIP LOCKED`` + lease (``next_attempt_at = now() + CLAIM_LEASE_S``), COMMIT;
         2. write the batch to TDengine with no session open;
-        3. one short transaction: CONFIRMED / reschedule / FAILED.
+        3. one short transaction: CONFIRMED with its replication outbox write, reschedule, or FAILED.
 
         A crash between 2 and 3 replays the batch after the lease; ``(ts, event_key)`` makes it idempotent.
         """
@@ -759,7 +759,7 @@ class RecordingDispatcher:
                                 "model_id": eff_mid,
                                 "field_path": bound_fp,
                                 "event_key": cr["event_key"],
-                                "ts": cr.get("ts"),
+                                "ts": cr["ts"],
                                 "data_epoch": cr.get("data_epoch") or 1,
                                 "subtable": f"{cr.get('physical_db')}.{cr.get('physical_subtable')}",
                                 "value": payload,
@@ -768,10 +768,8 @@ class RecordingDispatcher:
                             }
                         )
                     for tid, mrecs in by_t.items():
-                        try:
-                            await capture_model_recorded_safely(session, tid, mrecs)
-                        except Exception:
-                            log.debug("capture_model_recorded_safely skipped or failed", exc_info=True)
+                        # A failed capture rolls back CONFIRMED; the durable claim is retried after its lease.
+                        await capture_model_recorded_safely(session, tid, mrecs)
             for rid, attempts, msg in retry:
                 if attempts + 1 >= MAX_ATTEMPTS:
                     failed.append((rid, msg))
@@ -813,7 +811,7 @@ class RecordingDispatcher:
                 FROM due
                 WHERE o.id = due.id
                 RETURNING o.id, o.tenant_id, o.physical_db, o.physical_subtable, o.event_key, o.data_epoch,
-                          o.payload_json, o.attempts,
+                          o.ts, o.payload_json, o.attempts,
                           COALESCE((SELECT g.active_epoch FROM telemetry_generations g WHERE g.tenant_id = o.tenant_id), 1)
                               AS active_epoch
                 """,

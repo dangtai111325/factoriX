@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import secrets
@@ -1587,6 +1588,8 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
         "acquisition_ok": bool(body.get("acquisition_ok", True)),
         "ingestion_ok": bool(body.get("ingestion_ok", True)),
         "local_paused": bool(body.get("local_paused", False)),
+        "center_paused": bool(body.get("center_paused", False)),
+        "security_suspended": bool(body.get("security_suspended", False)),
         "effective_paused": bool(body.get("effective_paused", False)),
         "axes": dict(body.get("axes") or {}),
     }
@@ -1697,11 +1700,23 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
     sec_p = bool(trust.get("security_suspended"))
     eff_p = local_p or center_p or sec_p
 
+    td_ok = False
+    if cfg.tdengine_dsn:
+        from factorix.modules.history_repository import get_history_provider
+
+        try:
+            history = get_history_provider()
+            client = getattr(history, "client", None) or getattr(history, "td", None)
+            if client is not None:
+                td_ok = bool(await asyncio.wait_for(client.ping(), timeout=2.0))
+        except Exception:
+            td_ok = False
+
     axes = {
         "link_health": "ONLINE",
         "runtime_health": {"acquisition_ok": acq_ok, "ingestion_ok": ing_ok},
         "ot_connection_health": {"total": total_conns, "healthy": healthy_conns, "degraded": degraded_conns},
-        "storage_health": {"postgres_ok": True, "tdengine_ok": bool(cfg.tdengine_dsn)},
+        "storage_health": {"postgres_ok": True, "tdengine_ok": td_ok},
         "sync_health": {
             "pending_outbox": int((sync_stats or {}).get("pending") or 0),
             "pending_bytes": int(trust.get("pending_outbox_bytes") or 0),
@@ -1721,6 +1736,8 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
         "acquisition_ok": acq_ok,
         "ingestion_ok": ing_ok,
         "local_paused": local_p,
+        "center_paused": center_p,
+        "security_suspended": sec_p,
         "effective_paused": eff_p,
         "axes": axes,
     }

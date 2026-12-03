@@ -463,6 +463,54 @@ async def test_dispatcher_writes_tdengine_with_no_transaction_open(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_dispatcher_retries_if_model_field_replication_capture_fails(monkeypatch):
+    from factorix.application.replication import capture
+    from factorix.modules import storage_model_recorder as REC
+
+    sessions = _Sessions()
+    sampled = datetime(2026, 11, 30, 12, tzinfo=timezone.utc)
+    claimed = {"id": 2, "tenant_id": TENANT, "physical_db": DB, "physical_subtable": "temperatures",
+               "ts": sampled, "event_key": "original", "data_epoch": 1, "active_epoch": 1,
+               "payload_json": {"reading": 17.25}, "attempts": 0}
+    writes, exported = [], []
+
+    async def fetch_all(_session, sql, _params):
+        if "FOR UPDATE SKIP LOCKED" in sql:
+            assert "o.ts" in sql
+            return [claimed]
+        return [{**claimed, "model_id": MODEL, "model_field_path": "temperature"}]
+
+    async def execute(_session, _sql, _params):
+        assert sessions.open == 1
+
+    async def write(rows):
+        assert sessions.open == 0
+        writes.extend((r["event_key"], r["ts"]) for r in rows)
+        return [r["id"] for r in rows], [], []
+
+    async def capture_recorded(_session, tid, records):
+        assert sessions.open == 1 and tid == TENANT
+        assert [(r["event_key"], r["ts"], r["field_path"]) for r in records] == [("original", sampled, "temperature")]
+        if not exported:
+            exported.append(False)
+            raise RuntimeError("injected capture failure")
+        exported.append(True)
+
+    dispatcher = REC.RecordingDispatcher(session_factory=sessions)
+    dispatcher.td = object()
+    monkeypatch.setattr(dispatcher, "_write", write)
+    monkeypatch.setattr(REC, "fetch_all", fetch_all)
+    monkeypatch.setattr(REC, "execute", execute)
+    monkeypatch.setattr(capture, "capture_model_recorded_safely", capture_recorded)
+    with pytest.raises(RuntimeError, match="injected capture failure"):
+        await dispatcher.run_once()
+    assert sessions.commits == 1 and dispatcher.stats["written"] == 0
+    assert await dispatcher.run_once() == 1
+    assert sessions.commits == 3 and dispatcher.stats["written"] == 1
+    assert writes == [("original", sampled)] * 2 and exported == [False, True]
+
+
+@pytest.mark.asyncio
 async def test_prune_deletes_in_bounded_batches(monkeypatch):
     from factorix.modules import storage_model_recorder as REC
 

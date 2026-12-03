@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import timedelta
+from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -49,12 +50,17 @@ AUDIT_NOISE_KEEP = timedelta(days=30)
 AUDIT_NOISE_TYPES = ["INGEST_REJECTED", "CONNECTION_DEGRADED", "CONNECTION_RECOVERED", "EDGE_OFFLINE", "EDGE_ONLINE"]
 
 
+_last_checkpoint_reconcile = float("-inf")
+
+
 async def _evaluate_edges(session: AsyncSession) -> None:
     """Edge/Center fleet heartbeat, offline watchdog, catalog sync, backfill, sender, and materializer (P2.05 / P4)."""
     from factorix.application.fleet.service import mark_stale_edges_offline, send_edge_heartbeat_once
     from factorix.application.replication.catalog_export import run_edge_catalog_sync_cycle
+    from factorix.application.replication.capture import reconcile_capture_intents
     from factorix.application.replication.delivery import (
         poll_and_run_backfill_jobs_on_edge,
+        reconcile_checkpoints_with_center,
         run_center_materializer_cycle,
         run_edge_sender_cycle,
     )
@@ -79,6 +85,22 @@ async def _evaluate_edges(session: AsyncSession) -> None:
         await poll_and_run_backfill_jobs_on_edge(session)
     except Exception:
         logger.debug("Edge backfill poll skipped or failed", exc_info=True)
+    try:
+        hp = get_history_provider()
+        td_client = getattr(hp, "client", None) or getattr(hp, "td", None)
+        await reconcile_capture_intents(session, td_client=td_client)
+    except Exception:
+        await session.rollback()
+        logger.warning("Edge capture intent reconciliation failed", exc_info=True)
+    global _last_checkpoint_reconcile
+    now = monotonic()
+    if now - _last_checkpoint_reconcile >= 60:
+        _last_checkpoint_reconcile = now
+        try:
+            await reconcile_checkpoints_with_center(session)
+        except Exception:
+            await session.rollback()
+            logger.warning("Center checkpoint reconciliation failed", exc_info=True)
     try:
         await run_edge_sender_cycle(session)
     except Exception:

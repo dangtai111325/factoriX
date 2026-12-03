@@ -22,6 +22,54 @@
 docker compose -p factorix-qa -f docker-compose.test.yml --profile acceptance --profile sim up -d --build
 ```
 
+### Docker subnet rules (must not collide with the plant LAN)
+
+The OT LAN in this lab is `192.168.2.0/24` and the host is `192.168.2.201`. A Docker network whose
+subnet *contains* that range silently steals container traffic: the packet is routed into the bridge
+instead of the default gateway, so every container connection to `pc03` times out while the host
+itself still reaches it. This happened on 2026-12-03 with a hand-made `192.168.0.0/20` network: all
+five PC03 connections went `DEGRADED/NETWORK` at the exact minute that network was created.
+
+Rules:
+- Never create a Docker network on `192.168.0.0/16` while testing against a real plant.
+- Keep test networks inside the Docker defaults (`172.17.0.0/16` … `172.31.0.0/16`).
+- Diagnose from inside the VM, not from the host: `docker run --rm --network host <image> cat /proc/net/route`
+  and delete any route that covers the plant LAN.
+
+### Local test runs behind a system HTTP proxy
+
+This host has `HTTP_PROXY/HTTPS_PROXY=http://127.0.0.1:56859` and an empty `NO_PROXY`, which makes
+loopback HTTP calls (e.g. the RabbitMQ management probe in the integration suite) return `400`
+`Direct IP access is not allowed`. Run local tests with:
+
+```powershell
+$env:NO_PROXY="127.0.0.1,localhost"; $env:HTTP_PROXY=""; $env:HTTPS_PROXY=""
+```
+
+This is a host setting; it must not be "fixed" by weakening the test or the appliance's proxy checks.
+
+### Integration runs must export `PYTHONPATH`
+
+Several Edge Review tests spawn a **child Python process** (abrupt-exit recovery, worker restart).
+That child inherits the environment, but not the parent's `sys.path`, so without `PYTHONPATH` it dies
+with `ModuleNotFoundError: No module named 'factorix'` and the test reports the misleading
+`Failed: Worker exited before becoming ready`. Export the source roots before running:
+
+```powershell
+$env:PYTHONPATH=".;apps/center/src;apps/acquisition/src;apps/shared/src"
+```
+
+Confirmed on 2026-12-03: the two `test_real_subprocess_abrupt_exit_recovery_r01` variants failed with
+that message and passed unchanged (`2 passed in 63.50s`) once `PYTHONPATH` was exported.
+
+### Integration runs must also override `.env`
+
+`apps/center/tests/integration/conftest.py` seeds defaults with `os.environ.setdefault`, so values
+already present — including the production `.env` — win. Point every URL at the isolated stack
+explicitly (`FACTORIX_DATABASE_URL`, `FACTORIX_RABBITMQ_URL`, `FACTORIX_RABBITMQ_MGMT_URL`,
+`FACTORIX_TDENGINE_DSN`) or the production-target guard refuses the run with
+`FACTORIX_RABBITMQ_MGMT_URL points at the production host 'factorix-rabbitmq'`.
+
 ---
 
 ## 2. Destructive Test Safety Guard (`tests/safety/test_destructive_guard.py`)

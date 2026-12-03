@@ -503,6 +503,14 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
     return map;
   }, [databases]);
 
+  // The tenant database is browsed under a friendly alias but DDL and Historian tokens use the
+  // physical name; show both in the Location cell so the two never look like different databases.
+  const dbPhysicalByName = useMemo(() => {
+    const map = new Map<string, string>();
+    databases.forEach((d) => map.set(displayLabelOf(d, d.physical_name), d.physical_name));
+    return map;
+  }, [databases]);
+
   const resolveBreadcrumb = useCallback(
     (row: StorageCatalogRow): { dbLabel: string; stableLabel: string } => {
       const dbName = parseDbFromObjectId(row.id);
@@ -930,6 +938,14 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
                           <span className="block truncate text-[12px] text-[#334568]" title={breadcrumb}>
                             {breadcrumb}
                           </span>
+                          {dbLabel && dbPhysicalByName.get(dbLabel) && dbPhysicalByName.get(dbLabel) !== dbLabel && (
+                            <span
+                              className="block truncate font-mono text-[10px] text-[#657794]"
+                              title={dbPhysicalByName.get(dbLabel)}
+                            >
+                              {dbPhysicalByName.get(dbLabel)}
+                            </span>
+                          )}
                         </td>
                         <td className="text-right tabular-nums text-[12px] text-[#657794] whitespace-nowrap">
                           {obj.object_type === 'database'
