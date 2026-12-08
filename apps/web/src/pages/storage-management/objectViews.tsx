@@ -11,7 +11,7 @@ import { CopyButton, EmptyState, TimeCell } from '../historian/hsUi';
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** A `*_ref` tag value is a Factory Model resource id: show "Name (CODE)" with the id in a tooltip (R2-19). */
+/** A `*_ref` tag value is an Asset Model resource id: show "Name (CODE)" with the id in a tooltip (R2-19). */
 export const ResourceRefValue: React.FC<{ value: string | null | undefined }> = ({ value }) => {
   const { resources } = useApp();
   const v = String(value ?? '');

@@ -12,13 +12,11 @@ import {
   FileText,
   Settings,
   ChevronDown,
-  RotateCcw,
   LogOut,
   X,
 } from 'lucide-react';
 import { useAuth } from '../../features/auth';
 import { useInstallation } from '../../features/installation';
-import { RevertToZeroModal } from '../modals/RevertToZeroModal';
 import factorixLogo from '../../assets/factorix_brand_logo.png';
 import { MOBILE_QUERY, setSidebarOpen, useSidebarOpen } from './sidebarState';
 
@@ -46,10 +44,10 @@ const baseNav: NavGroup[] = [
   },
   {
     id: 'factory',
-    label: 'Factory Model',
+    label: 'Asset Model',
     icon: Box,
     children: [
-      { label: 'Hierarchy Structure', path: '/factory/structure' },
+      { label: 'Asset Hierarchy', path: '/factory/structure' },
       { label: 'Knowledge Graph', path: '/factory/graph' },
     ],
   },
@@ -152,7 +150,6 @@ export const Sidebar: React.FC = () => {
           children: [
             { label: 'Edge Instances', path: '/edge/instances' },
             { label: 'Synchronization', path: '/edge/sync' },
-            { label: 'Sync Health', path: '/edge/diagnostics' },
           ],
         }
       : {
@@ -162,12 +159,10 @@ export const Sidebar: React.FC = () => {
           children: [
             { label: 'Center Connection', path: '/edge/connection' },
             { label: 'Synchronization', path: '/edge/sync' },
-            { label: 'Sync Health', path: '/edge/diagnostics' },
           ],
         };
     return [...baseNav, edgeGroup];
   }, [capabilities.can_manage_fleet]);
-  const [revertModalOpen, setRevertModalOpen] = useState(false);
   // R3-UI-01: below 768 px the sidebar is an off-canvas drawer opened from the top bar.
   const drawerOpen = useSidebarOpen();
   const asideRef = useRef<HTMLElement>(null);
@@ -321,6 +316,12 @@ export const Sidebar: React.FC = () => {
     if (path === '/models') {
       return location.pathname === '/models';
     }
+    if (path === '/factory/structure') {
+      return location.pathname === '/factory/structure' || location.pathname === '/assets/structure';
+    }
+    if (path === '/factory/graph') {
+      return location.pathname === '/factory/graph' || location.pathname === '/assets/graph';
+    }
     if (path === '/historian/storage') {
       return location.pathname.startsWith('/historian/storage');
     }
@@ -330,6 +331,13 @@ export const Sidebar: React.FC = () => {
         location.pathname === '/historian' ||
         location.pathname === '/historian/explorer'
       );
+    }
+    // Detail pages stay under their list item (/edge/instances/:id keeps Edge Instances active).
+    if (path === '/edge/instances') {
+      return location.pathname === '/edge/instances' || location.pathname.startsWith('/edge/instances/');
+    }
+    if (path === '/edge/sync') {
+      return location.pathname === '/edge/sync' || location.pathname === '/edge/diagnostics';
     }
     return location.pathname === path;
   };
@@ -596,16 +604,6 @@ export const Sidebar: React.FC = () => {
 
         {/* Footer Actions */}
         <div className="p-3 border-t border-[#E3EAF3] bg-[#F9FAFD] shrink-0">
-          <button
-            type="button"
-            onClick={() => setRevertModalOpen(true)}
-            className="w-full mb-2 flex items-center justify-center gap-2 py-1.5 px-3 rounded-lg text-[12px] font-medium text-[#EF1B24] border border-[#FAC6C9] hover:bg-white transition-colors"
-            title="Clears operational telemetry and historian observations while preserving all physical schemas, connections, data models, and configurations."
-          >
-            <RotateCcw className="w-3.5 h-3.5" />
-            <span>Revert To Zero</span>
-          </button>
-
           <div className="flex items-center justify-between px-1 pt-1 text-[11px] text-[#657794]">
             <span className="font-medium text-[#94A3B8]">FactoriX 1.0.0</span>
             <button
@@ -623,11 +621,6 @@ export const Sidebar: React.FC = () => {
           </div>
         </div>
       </aside>
-
-      <RevertToZeroModal
-        isOpen={revertModalOpen}
-        onClose={() => setRevertModalOpen(false)}
-      />
     </>
   );
 };

@@ -6,6 +6,8 @@
  *   {type:"health", entity:"edge"|"connection", id, health, effective_health, last_error, last_success_at}
  *   {type:"model_body", group_id, body}     body = exact ordered JSON text
  *   {type:"model_event", group_id, event_id, body}
+ *   {type:"subtable_row", subtable_key, ts, values}   one confirmed recorded row of a Storage subtable
+ *   {type:"catalog_changed", domain, ts}    the resource/signal/model/storage catalog changed
  *   {type:"subscribed", count, rejected?, heartbeat_s?}  ack for a signal subscription
  *   {type:"heartbeat", seq, server_time, pipeline?:{[connection_id]:{source_ok_at, delivered_at, delivery_lag_ms}}}
  *                                           every 5 s on every socket (liveness + server clock)
@@ -13,6 +15,7 @@
  * Client -> server:
  *   {op:"subscribe", signal_ids:[...]}      replaces the signal subscription of this socket
  *   {op:"subscribe_models", group_ids:[...]}
+ *   {op:"subscribe_subtables", subtable_keys:[...]}
  *   {op:"subscribe_health"}
  *   {op:"ping"}
  *
@@ -89,12 +92,30 @@ export interface ModelEventMsg {
   body: string
 }
 
+export interface SubtableRowMsg {
+  type: 'subtable_row'
+  /** `<database>.<subtable>` */
+  subtable_key: string
+  ts: string
+  values: Record<string, unknown>
+}
+
+export interface CatalogChangedMsg {
+  type: 'catalog_changed'
+  domain: string
+  ts?: string | null
+}
+
 type SignalCb = (msg: LatestMsg) => void
 type ModelCb = (msg: ModelBodyMsg | ModelEventMsg) => void
+type SubtableCb = (msg: SubtableRowMsg) => void
+type CatalogCb = (msg: CatalogChangedMsg) => void
 type HealthCb = (msg: HealthMsg) => void
 
 const signalSubs = new Map<string, Set<SignalCb>>()
 const modelSubs = new Map<string, Set<ModelCb>>()
+const subtableSubs = new Map<string, Set<SubtableCb>>()
+const catalogSubs = new Set<CatalogCb>()
 const healthSubs = new Set<HealthCb>()
 const statusListeners = new Set<() => void>()
 
@@ -134,7 +155,7 @@ function setStatus(next: StreamStatus): void {
 }
 
 function hasSubscribers(): boolean {
-  return signalSubs.size > 0 || modelSubs.size > 0 || healthSubs.size > 0
+  return signalSubs.size > 0 || modelSubs.size > 0 || subtableSubs.size > 0 || catalogSubs.size > 0 || healthSubs.size > 0
 }
 
 function streamUrl(): string {
@@ -155,6 +176,8 @@ function sendSubscriptions(): void {
   rejectedIds = new Set()
   send({ op: 'subscribe', signal_ids: lastRequestedSignalIds })
   if (modelSubs.size > 0) send({ op: 'subscribe_models', group_ids: Array.from(modelSubs.keys()) })
+  if (subtableSubs.size > 0) send({ op: 'subscribe_subtables', subtable_keys: Array.from(subtableSubs.keys()) })
+  if (catalogSubs.size > 0) send({ op: 'subscribe_catalog' })
   if (healthSubs.size > 0) send({ op: 'subscribe_health' })
   coverageListeners.forEach((listener) => listener())
 }
@@ -294,6 +317,15 @@ function dispatch(raw: unknown): void {
       if (subs) subs.forEach((cb) => cb(msg as unknown as ModelBodyMsg | ModelEventMsg))
       break
     }
+    case 'subtable_row': {
+      const key = String(msg.subtable_key ?? '')
+      const subs = subtableSubs.get(key)
+      if (subs) subs.forEach((cb) => cb(msg as unknown as SubtableRowMsg))
+      break
+    }
+    case 'catalog_changed':
+      catalogSubs.forEach((cb) => cb(msg as unknown as CatalogChangedMsg))
+      break
     case 'subscribed': {
       const count = Number(msg.count)
       acknowledgedCount = Number.isFinite(count) ? count : 0
@@ -398,6 +430,27 @@ export function subscribeHealth(cb: (msg: HealthMsg) => void): () => void {
   scheduleFlush()
   return () => {
     healthSubs.delete(cb)
+    scheduleFlush()
+  }
+}
+
+/** One confirmed recorded row of a Storage subtable (`<database>.<subtable>`). */
+export function subscribeSubtables(keys: string[], cb: SubtableCb): () => void {
+  const unique = Array.from(new Set(keys.filter(Boolean)))
+  unique.forEach((key) => addTo(subtableSubs, key, cb))
+  scheduleFlush()
+  return () => {
+    unique.forEach((key) => removeFrom(subtableSubs, key, cb))
+    scheduleFlush()
+  }
+}
+
+/** Catalog changes made by another tab, another admin or an Edge push. */
+export function subscribeCatalog(cb: CatalogCb): () => void {
+  catalogSubs.add(cb)
+  scheduleFlush()
+  return () => {
+    catalogSubs.delete(cb)
     scheduleFlush()
   }
 }

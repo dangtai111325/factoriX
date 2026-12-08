@@ -194,12 +194,12 @@ export const VariablesPanel: React.FC<{
           icon={<Plus className="w-3.5 h-3.5" />}
           disabled={doc.variables.length >= max}
           title={doc.variables.length >= max ? `At most ${max} variables per dashboard.` : undefined}
-          onClick={() => setEditing({ index: null, v: { id: '', label: '', type: 'resource', resource_type: typeKeys.includes('machine') ? 'machine' : null, default: null } })}
+          onClick={() => setEditing({ index: null, v: { id: '', label: '', type: 'resource', resource_type: null, default: null } })}
         >
           Add variable
         </Button>
         <p className="text-[10px] text-[#94A3B8] leading-snug">
-          A variable lets viewers pick a resource (e.g. a machine) in the header. Bind a widget source to it with “Bind to variable” in the Data tab.
+          A variable lets viewers pick a resource (e.g. a resource) in the header. Bind a widget source to it with “Bind to variable” in the Data tab.
         </p>
       </div>
       <ul className="flex-1 min-h-0 overflow-y-auto p-2 space-y-1.5">
@@ -325,7 +325,7 @@ const VariableDialog: React.FC<{
                   : cur,
               );
             }}
-            placeholder="Machine"
+            placeholder="e.g. a resource"
           />
           {labelError && v.label !== '' && <p className="text-[11px] text-red-700 mt-0.5">{labelError}</p>}
         </div>
@@ -341,7 +341,14 @@ const VariableDialog: React.FC<{
           <label htmlFor="var-type" className="block text-[12px] font-semibold text-[#334568] mb-1">
             Resource type
           </label>
-          <select id="var-type" className={inputCls} value={v.resource_type || ''} onChange={(e) => setV({ ...v, resource_type: e.target.value || null })}>
+          <select
+            id="var-type"
+            className={inputCls}
+            value={v.resource_type || ''}
+            title="Select a resource type"
+            aria-label="Select a resource type"
+            onChange={(e) => setV({ ...v, resource_type: e.target.value || null })}
+          >
             <option value="">Any resource</option>
             {typeKeys.map((t) => (
               <option key={t} value={t}>
@@ -350,6 +357,7 @@ const VariableDialog: React.FC<{
             ))}
             {v.resource_type && !typeKeys.includes(v.resource_type) && <option value={v.resource_type}>{v.resource_type}</option>}
           </select>
+          <p className="text-[10px] text-[#94A3B8] mt-0.5">Select a resource type to narrow the choices; “Any resource” offers every resource.</p>
         </div>
         <div>
           <span className="block text-[12px] font-semibold text-[#334568] mb-1">Default</span>
@@ -494,7 +502,7 @@ export const SymbolsPanel: React.FC<{
   return (
     <div className="flex flex-col min-h-0 h-full">
       <div className="p-2.5 border-b border-[#E3EAF3] space-y-1">
-        <SearchInput value={q} onChange={setQ} placeholder="Search 61 symbols" ariaLabel="Search industrial symbols" />
+        <SearchInput value={q} onChange={setQ} placeholder={catalog ? `Search ${catalog.symbol_types.length} symbols` : 'Search symbols'} ariaLabel="Search industrial symbols" />
         <p className="text-[10px] text-[#94A3B8]">Click or drag any P&ID / HMI symbol onto the Process Canvas.</p>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3">

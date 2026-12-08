@@ -11,6 +11,7 @@ import {
   type ProbeEdgeResponse,
 } from '../../features/edge';
 import { translateApiError } from '../../utils/apiErrors';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 
 interface AddEdgeDialogProps {
   open: boolean;
@@ -91,6 +92,7 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
         center_url: centerUrl.trim() || null,
       });
       setPairedFleetId(res.fleet_installation_id);
+      notifyCatalogChanged('edge');
       await onPaired();
       setStep(3);
     } catch (err) {
@@ -112,6 +114,7 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
         center_parent_id: mountParentId || null,
         alias: mountAlias.trim() || null,
       });
+      notifyCatalogChanged('edge');
       await onPaired();
       onClose();
     } catch (err) {
@@ -160,7 +163,7 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
                 <input
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
-                  placeholder="e.g. Factory A"
+                  placeholder="e.g. Site A"
                   className="fx-input w-full"
                   maxLength={100}
                 />
@@ -288,7 +291,7 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
         {step === 3 && (
           <div className="space-y-4">
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-[13px] text-emerald-800">
-              Edge paired cleanly and initial catalog pushed! Optionally mount its hierarchy into your Enterprise Factory Model now.
+              Edge paired cleanly and initial catalog pushed! Optionally mount its hierarchy into your enterprise asset hierarchy now.
             </div>
             <div>
               <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center parent resource (optional root)</label>
@@ -310,7 +313,7 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
               <input
                 value={mountAlias}
                 onChange={(e) => setMountAlias(e.target.value)}
-                placeholder="e.g. Hanoi Plant Line 1"
+                placeholder="e.g. Plant-01 Edge"
                 className="fx-input w-full"
               />
             </div>

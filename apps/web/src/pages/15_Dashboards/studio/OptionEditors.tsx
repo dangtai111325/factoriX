@@ -583,28 +583,16 @@ const ImageEditor: React.FC<{ id: string; value: string | null; onChange: (v: st
   );
 };
 
-let dashboardsCache: Promise<DashboardSummary[]> | null = null;
-function loadDashboardRefs(): Promise<DashboardSummary[]> {
-  if (!dashboardsCache) {
-    dashboardsCache = listDashboards({ includeArchived: false }).then((r) => r.items || []);
-    dashboardsCache.catch(() => {
-      dashboardsCache = null;
-    });
-    // Short-lived: a dashboard created meanwhile shows up on the next open.
-    window.setTimeout(() => {
-      dashboardsCache = null;
-    }, 30000);
-  }
-  return dashboardsCache;
-}
-
 const DashboardRefEditor: React.FC<{ id: string; value: string | null; onChange: (v: string | null) => void; currentId: string }> = ({ id, value, onChange, currentId }) => {
   const [items, setItems] = useState<DashboardSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // Refetched each time the editor is shown: a dashboard created meanwhile is in the list at once.
   useEffect(() => {
     let alive = true;
-    loadDashboardRefs()
-      .then((r) => alive && setItems(r))
+    setItems(null);
+    setError(null);
+    listDashboards()
+      .then((r) => alive && setItems(r.items || []))
       .catch(() => alive && setError('Could not load the dashboards.'));
     return () => {
       alive = false;
@@ -615,7 +603,7 @@ const DashboardRefEditor: React.FC<{ id: string; value: string | null; onChange:
     <div>
       <select id={id} className={inputCls} value={value || ''} onChange={(e) => onChange(e.target.value || null)} disabled={!items && !error}>
         <option value="">{items ? 'None' : 'Loading…'}</option>
-        {value && items && !known && <option value={value}>Unknown or archived dashboard</option>}
+        {value && items && !known && <option value={value}>Unknown dashboard</option>}
         {(items || [])
           .filter((d) => d.id !== currentId)
           .map((d) => (

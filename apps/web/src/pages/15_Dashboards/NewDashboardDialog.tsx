@@ -1,7 +1,7 @@
 /**
  * New dashboard: name + description, start from Blank or a template (`GET /dashboards/templates`,
  * built-in and tenant). A template with data roles goes through a mapping step where each role gets a
- * source from the Factory Model picker; required roles are marked, unmapped roles are allowed (their
+ * source from the Asset Hierarchy picker; required roles are marked, unmapped roles are allowed (their
  * widgets stay unbound) and nothing is mapped automatically by name.
  */
 import React, { useEffect, useMemo, useState } from 'react';
@@ -10,6 +10,7 @@ import { Button } from '../../components/common/Button';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { Dialog } from '../13_DataModels/ui';
 import { createDashboard, deleteTemplate, errorLine, listTemplates, patchDashboard } from '../../features/dashboard/api';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { SourcePicker, CapabilityChip } from '../../features/dashboard/components/SourcePicker';
 import { emptyCanvasDocument, sourceFromToken } from '../../features/dashboard/document';
 import { useSourceCatalog } from '../../features/dashboard/sources';
@@ -19,9 +20,11 @@ type Step = 'start' | 'map';
 
 export const NewDashboardDialog: React.FC<{
   open: boolean;
+  /** Start with this saved template selected (Templates tab → New dashboard). */
+  initialTemplateId?: string | null;
   onClose: () => void;
   onCreated: (d: DashboardDetail, warnings: string[]) => void;
-}> = ({ open, onClose, onCreated }) => {
+}> = ({ open, initialTemplateId = null, onClose, onCreated }) => {
   const [step, setStep] = useState<Step>('start');
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -45,7 +48,7 @@ export const NewDashboardDialog: React.FC<{
     setStep('start');
     setName('');
     setDescription('');
-    setTemplateId(null);
+    setTemplateId(initialTemplateId ?? null);
     setBlankMode('grid');
     setRoleMap({});
     setActiveRole(null);
@@ -53,7 +56,8 @@ export const NewDashboardDialog: React.FC<{
     setError(null);
     let alive = true;
     setTplError(null);
-    listTemplates()
+    // Only the user's saved templates: the modal itself offers the two blank starts.
+    listTemplates({ include_builtin: false })
       .then((r) => alive && setTemplates(r.items || []))
       .catch((e) => {
         if (!alive) return;
@@ -63,10 +67,9 @@ export const NewDashboardDialog: React.FC<{
     return () => {
       alive = false;
     };
-  }, [open]);
+  }, [open, initialTemplateId]);
 
-  const builtin = (templates || []).filter((t) => t.builtin);
-  const tenant = (templates || []).filter((t) => !t.builtin);
+  const saved = templates || [];
 
   const unmappedRequired = roles.filter((r) => r.required && !roleMap[r.id]);
   const canNext = name.trim().length > 0;
@@ -90,6 +93,7 @@ export const NewDashboardDialog: React.FC<{
         res = await patchDashboard(res.id, { version: res.version, document: emptyCanvasDocument() });
       }
       const warnings = (res.warnings || []).map((w) => (typeof w === 'string' ? w : w.message)).filter(Boolean);
+      notifyCatalogChanged('dashboards');
       onCreated(res, warnings);
     } catch (e) {
       setError(errorLine(e, 'Could not create the dashboard.'));
@@ -162,7 +166,7 @@ export const NewDashboardDialog: React.FC<{
                 <label htmlFor="dash-new-name" className="block text-[12px] font-semibold text-[#334568] mb-1">
                   Name <span className="text-red-600">*</span>
                 </label>
-                <input id="dash-new-name" className="fx-input" value={name} maxLength={160} onChange={(e) => setName(e.target.value)} placeholder="e.g. Line 2 overview" required />
+                <input id="dash-new-name" className="fx-input" value={name} maxLength={160} onChange={(e) => setName(e.target.value)} placeholder="e.g. Operations overview" required />
               </div>
               <div>
                 <label htmlFor="dash-new-desc" className="block text-[12px] font-semibold text-[#334568] mb-1">
@@ -197,16 +201,13 @@ export const NewDashboardDialog: React.FC<{
                   description="Coordinate schematic canvas for P&ID mimics, symbols, pipes, and layered widgets."
                 />
                 {templates === null && <div className="text-[12px] text-[#657794] p-3">Loading templates…</div>}
-                {builtin.map((t) => (
-                  <TemplateCard key={t.id} t={t} selected={templateId === t.id} onSelect={() => setTemplateId(t.id)} />
-                ))}
               </div>
               {tplError && <p className="mt-2 text-[12px] text-red-700">{tplError}</p>}
-              {tenant.length > 0 && (
+              {saved.length > 0 && (
                 <>
-                  <h4 className="text-[12px] font-bold text-[#111B37] mt-4 mb-2">Your templates</h4>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3" role="radiogroup" aria-label="Your templates">
-                    {tenant.map((t) => (
+                  <h4 className="text-[12px] font-bold text-[#111B37] mt-4 mb-2">Saved templates</h4>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3" role="radiogroup" aria-label="Saved templates">
+                    {saved.map((t) => (
                       <TemplateCard
                         key={t.id}
                         t={t}
@@ -221,8 +222,8 @@ export const NewDashboardDialog: React.FC<{
                   </div>
                 </>
               )}
-              {templates && !templates.length && !tplError && (
-                <p className="mt-2 text-[12px] text-[#657794]">No template yet. Use “Save as template” in the Studio to reuse a dashboard layout.</p>
+              {templates && !saved.length && !tplError && (
+                <p className="mt-2 text-[12px] text-[#657794]">No saved template yet. Use “Save as template” in the Studio to reuse a dashboard layout.</p>
               )}
             </div>
             {error && (
@@ -306,16 +307,35 @@ const TemplateCard: React.FC<{
       <div className="min-w-0 flex-1">
         <div className="text-[13px] font-bold text-[#111B37] truncate">{t?.label || title}</div>
         <div className="text-[11px] text-[#657794] line-clamp-2">{t?.description || description}</div>
-        {t && (
-          <div className="mt-1.5 flex flex-wrap gap-x-2 gap-y-0.5 text-[10px] text-[#657794]">
-            {t.category && <span className="font-semibold uppercase tracking-wide">{t.category}</span>}
-            <span>{t.widget_count} widget{t.widget_count === 1 ? '' : 's'}</span>
-            <span>
-              {t.roles.length} data role{t.roles.length === 1 ? '' : 's'}
-            </span>
-            {t.variables?.length ? <span>{t.variables.length} variable{t.variables.length === 1 ? '' : 's'}</span> : null}
-          </div>
-        )}
+        {t &&
+          (() => {
+            const canvas = t.layout_mode === 'canvas';
+            const count = canvas ? t.object_count ?? t.widget_count : t.widget_count;
+            return (
+              <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-[#657794]">
+                <span
+                  className={`inline-flex items-center rounded-full border px-1.5 py-[0.5px] font-bold uppercase tracking-wide ${
+                    canvas ? 'bg-violet-50 text-violet-800 border-violet-200' : 'bg-sky-50 text-sky-800 border-sky-200'
+                  }`}
+                >
+                  {canvas ? 'Canvas' : 'Grid'}
+                </span>
+                {t.category && <span className="font-semibold uppercase tracking-wide">{t.category}</span>}
+                <span>
+                  {count} {canvas ? 'object' : 'widget'}
+                  {count === 1 ? '' : 's'}
+                </span>
+                <span>
+                  {t.roles.length} data role{t.roles.length === 1 ? '' : 's'}
+                </span>
+                {t.variables?.length ? (
+                  <span>
+                    {t.variables.length} variable{t.variables.length === 1 ? '' : 's'}
+                  </span>
+                ) : null}
+              </div>
+            );
+          })()}
       </div>
     </div>
     {onDelete && (

@@ -77,7 +77,7 @@ export const ConnectionStatusCell: React.FC<{ conn: ConnectionItem; compact?: bo
       <div className="min-w-0">
         <span className={`font-bold text-[11px] ${p.text}`}>{p.label}</span>
         {p.detail && (
-          <div className={`text-[10px] font-medium ${tone} ${compact ? 'truncate max-w-[180px]' : 'break-words'}`}>{p.detail}</div>
+          <div className={`text-[10px] font-medium ${tone} ${compact ? 'break-words max-w-[260px] leading-snug' : 'break-words'}`}>{p.detail}</div>
         )}
       </div>
     </div>

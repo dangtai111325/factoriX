@@ -333,6 +333,12 @@ export interface DashboardTemplate {
   builtin: boolean;
   roles: TemplateRole[];
   widget_count: number;
+  /** `grid` (dashboard widgets) or `canvas` (Process Canvas objects). */
+  layout_mode?: 'grid' | 'canvas';
+  /** Widgets of a grid template, canvas objects of a canvas template. */
+  object_count?: number;
+  /** The dashboard this template was saved from (tenant templates). */
+  dashboard_id?: string | null;
   variables: DashboardVariable[];
 }
 
@@ -582,7 +588,7 @@ export interface RevisionDetail {
   document: DashboardDocument;
 }
 
-/** One Factory Model resource of `GET /dashboards/sources` (`resources[]`). */
+/** One Asset Model resource of `GET /dashboards/sources` (`resources[]`). */
 export interface SourceResource {
   id: string;
   name: string;
@@ -617,9 +623,38 @@ export interface SourceItem {
   capabilities: SourceCapabilities | null;
 }
 
+/**
+ * One independent Data Model of the `models[]` array (`GET /dashboards/sources`, `GET /storage/sources?view=models`).
+ * A model is listed once, whatever resource it is (or is not) attached to; only its fields are selectable.
+ */
+export interface ModelCatalogField {
+  /** Backend series token: `mod:<model id>:<field path>`. */
+  id: string;
+  label: string;
+  field_path: string;
+  value_type: string | null;
+  /** `mapping` = computed from a mapped signal, `calculated` = computed by the model itself. */
+  field_mode: 'mapping' | 'calculated' | null;
+  unit: string | null;
+  last_value: unknown;
+  quality: string | null;
+  state: string | null;
+}
+
+export interface ModelCatalogEntry {
+  id: string;
+  display_name: string;
+  description?: string | null;
+  state?: string | null;
+  sample_ms?: number | null;
+  fields: ModelCatalogField[];
+}
+
 export interface SourceCatalog {
   items: SourceItem[];
   resources: SourceResource[];
+  /** Every Data Model exactly once, independent of any resource. Empty on an older server. */
+  models: ModelCatalogEntry[];
 }
 
 export interface ResolveResponse { items: ResolvedSource[] }

@@ -36,6 +36,7 @@ import {
   type SyncStatusResponse,
 } from '../../features/edge';
 import { translateApiError } from '../../utils/apiErrors';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 
 const DEFAULT_SCOPE: ExportScope = {
   mode: 'ALL',
@@ -149,6 +150,7 @@ export const CenterConnectionPage: React.FC = () => {
     setError(null);
     try {
       const created = await createSyncPairingCode(scopeDraft);
+      notifyCatalogChanged('edge');
       setInvite(created);
       setCodeRevealed(true);
       await load();
@@ -163,6 +165,7 @@ export const CenterConnectionPage: React.FC = () => {
     setInvitePending(true);
     try {
       await revokeSyncPairingCode();
+      notifyCatalogChanged('edge');
       setInvite(null);
       setNotice('Pairing code revoked.');
       await load();
@@ -182,6 +185,7 @@ export const CenterConnectionPage: React.FC = () => {
         pairing_code: centerCode.trim(),
         export_scope: scopeDraft,
       });
+      notifyCatalogChanged('edge');
       setConnectOpen(false);
       setCenterCode('');
       setNotice('Connected to Center and pushed initial catalog.');
@@ -199,6 +203,7 @@ export const CenterConnectionPage: React.FC = () => {
     try {
       await updateSharingScope(scopeDraft);
       await pushCatalogNow().catch(() => {});
+      notifyCatalogChanged('edge');
       setSharingOpen(false);
       setNotice('Sharing scope updated and catalog re-synced.');
       await load();
@@ -234,6 +239,7 @@ export const CenterConnectionPage: React.FC = () => {
         await pauseEdgeSync();
         setNotice('Replication paused (local OT collection continues normally).');
       }
+      notifyCatalogChanged('edge');
       await load();
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not change sync pause state.');
@@ -247,6 +253,7 @@ export const CenterConnectionPage: React.FC = () => {
     setError(null);
     try {
       const res = await pushCatalogNow();
+      notifyCatalogChanged('edge');
       setNotice(`Catalog synchronized (revision ${String(res.applied_revision ?? 'latest')}).`);
       await load();
     } catch (err) {
@@ -260,6 +267,7 @@ export const CenterConnectionPage: React.FC = () => {
     setActionPending(true);
     try {
       await disconnectFromCenter();
+      notifyCatalogChanged('edge');
       setDisconnectOpen(false);
       setNotice('Disconnected from Center. Local data and acquisition continue uninterrupted.');
       await load();

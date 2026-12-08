@@ -29,15 +29,24 @@ import { CommissionResult, runConnectionTest } from '../lib/commissioning'
 import { displayFreshness, normalizeQuality, serverStaleAfterMs } from '../lib/format'
 import { endpointWithScheme } from '../lib/protocols'
 import { connectivityDelay, onConnectivityRestored, reportApiSuccess, useConnectivity } from '../lib/connectivity'
+import { useCatalogSync } from '../lib/catalogSync'
 
 const EMPTY_PLANT: PlantScope = {
   id: '',
-  name: 'No plant yet',
+  name: 'No site yet',
   code: '—',
-  zone: 'Build the factory model first',
+  zone: 'Define the asset hierarchy first',
   status: 'maintenance',
   assetsCount: 0,
 }
+
+/** Resource type keys that act as a site scope (``plant`` only exists on older installations). */
+const SITE_TYPE_KEYS = new Set(['site', 'plant'])
+/** Page size of the list endpoints (``/signals`` caps one page at 1000). */
+const RESOURCE_PAGE_SIZE = 200
+const SIGNAL_PAGE_SIZE = 1000
+/** Parallel requests used when a signals page comes back full (the endpoint has no cursor). */
+const SIGNAL_BACKFILL_CONCURRENCY = 8
 
 /** Server cap for one `/observations/latest` request. */
 const LATEST_CHUNK = 200
@@ -97,8 +106,6 @@ interface AppContextType {
   loadError: string | null
   /** Re-run the metadata load (Retry button). */
   retryLoad: () => Promise<void>
-  revertToZero: (confirm?: string, password?: string) => Promise<void>
-  refreshSystemState: () => Promise<void>
   refresh: () => Promise<void>
   isDemoMode: boolean
   demoScenario: 'healthy'
@@ -214,6 +221,79 @@ function scopeToPlant(all: ResourceNode[], plantId: string): ResourceNode[] {
     cursor = byId.get(cursor.parentId)
   }
   return all.filter((item) => keep.has(item.id))
+}
+
+/** Nearest ancestor (or the resource itself) that scopes a site: no ``plant`` type is required. */
+function nearestSiteOf(all: ResourceNode[], id: string): ResourceNode | undefined {
+  if (!id) return undefined
+  const byId = new Map(all.map((item) => [item.id, item]))
+  let cursor = byId.get(id)
+  const seen = new Set<string>()
+  while (cursor && !seen.has(cursor.id)) {
+    if (SITE_TYPE_KEYS.has(cursor.type)) return cursor
+    seen.add(cursor.id)
+    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined
+  }
+  return undefined
+}
+
+type ListPage = { items?: Array<Record<string, unknown>>; next_cursor?: string | null }
+
+/** Every page of ``/api/v1/resources?view=all``: cursor pagination until ``next_cursor`` is empty. */
+async function fetchEveryResource(): Promise<Array<Record<string, unknown>>> {
+  const rows: Array<Record<string, unknown>> = []
+  const seen = new Set<string>()
+  let cursor = ''
+  for (let page = 0; page < 500; page += 1) {
+    const query = new URLSearchParams({ view: 'all', limit: String(RESOURCE_PAGE_SIZE) })
+    if (cursor) query.set('cursor', cursor)
+    const result = await api<ListPage>(`/api/v1/resources?${query.toString()}`)
+    for (const row of result.items || []) {
+      const id = text(row.id)
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      rows.push(row)
+    }
+    const next = text(result.next_cursor)
+    if (!next || next === cursor) break
+    cursor = next
+  }
+  return rows
+}
+
+/**
+ * Every signal. ``/api/v1/signals`` has no cursor, only a page size: a full page means the list may
+ * be truncated, so the remainder is read per resource (bounded concurrency) and merged by id.
+ */
+async function fetchEverySignal(resourceIds: string[]): Promise<Array<Record<string, unknown>>> {
+  const rows: Array<Record<string, unknown>> = []
+  const seen = new Set<string>()
+  const push = (items: Array<Record<string, unknown>>) => {
+    for (const row of items) {
+      const id = text(row.id)
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      rows.push(row)
+    }
+  }
+  const first = await api<ListPage>(`/api/v1/signals?limit=${SIGNAL_PAGE_SIZE}`)
+  push(first.items || [])
+  if ((first.items || []).length < SIGNAL_PAGE_SIZE) return rows
+  for (let index = 0; index < resourceIds.length; index += SIGNAL_BACKFILL_CONCURRENCY) {
+    const chunk = resourceIds.slice(index, index + SIGNAL_BACKFILL_CONCURRENCY)
+    const pages = await Promise.all(
+      chunk.map((resourceId) =>
+        api<ListPage>(`/api/v1/signals?resource_id=${encodeURIComponent(resourceId)}&limit=${SIGNAL_PAGE_SIZE}`).catch(
+          (error) => {
+            console.warn('Signals of a resource could not be loaded', error)
+            return { items: [] } as ListPage
+          },
+        ),
+      ),
+    )
+    pages.forEach((page) => push(page.items || []))
+  }
+  return rows
 }
 
 /** Derive the connection display state from lifecycle status and the server-computed effective health. */
@@ -429,6 +509,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const signalIdsRef = useRef<string[]>([])
   const metaSeqRef = useRef(0)
   const metaAppliedRef = useRef(0)
+  // Latest selected resource, read by the metadata load without re-creating it on every selection.
+  const selectedResourceRef = useRef('')
+  selectedResourceRef.current = selectedResourceId
 
   const scheduleLiveFlush = useCallback(() => {
     if (flushTimer.current !== null) return
@@ -628,17 +711,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         console.warn(`Optional list ${path} could not be loaded`, error)
         return null
       })
-    const [resourcePage, connectionPage, signalPage, modelList, auditPage, edgePage] = await Promise.all([
-      api<Page>('/api/v1/resources?view=all&limit=200'),
+    // Resources first (signals are read per resource when the signal page is truncated), then the
+    // rest in parallel. Nothing is capped at one page any more.
+    const resourceRows = await fetchEveryResource()
+    const signalResourceIds = resourceRows.map((row) => text(row.id)).filter(Boolean)
+    const [connectionPage, signalRows, modelList, auditPage, edgePage] = await Promise.all([
       api<Page>('/api/v1/connections'),
-      api<Page>('/api/v1/signals?limit=1000'),
+      fetchEverySignal(signalResourceIds),
       optional('/api/v1/data-models'),
       optional('/api/v1/audit-events?limit=50'),
       api<Page>('/api/v1/edges'),
     ])
     if (seq < metaAppliedRef.current) return
     metaAppliedRef.current = seq
-    const mappedResources: ResourceNode[] = (resourcePage.items || []).map((row) => ({
+    const mappedResources: ResourceNode[] = resourceRows.map((row) => ({
       id: text(row.id),
       name: text(row.name),
       type: text(row.type_key) as ResourceNode['type'],
@@ -650,24 +736,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         version: text(row.version || 1),
       },
     }))
-    const plantRows = mappedResources.filter((item) => item.type === 'plant')
-    const nextPlants = plantRows.map((item) => ({
+    // Site scopes: any resource typed site (or legacy plant). The current site stays selected; for a
+    // fresh load it comes from the nearest site ancestor of the selected resource.
+    const siteRows = mappedResources.filter((item) => SITE_TYPE_KEYS.has(item.type))
+    const nextPlants = siteRows.map((item) => ({
       id: item.id,
       name: item.name,
       code: item.code,
-      zone: mappedResources.find((parent) => parent.id === item.parentId)?.name || 'Site',
+      zone: mappedResources.find((parent) => parent.id === item.parentId)?.name || 'Enterprise',
       status: 'operational' as const,
       assetsCount: descendants(mappedResources, item.id).size,
     }))
     setPlants(nextPlants)
-    setCurrentPlant((current) => nextPlants.find((item) => item.id === current.id) || nextPlants[0] || EMPTY_PLANT)
+    const selectedId = selectedResourceRef.current
+    setCurrentPlant((current) => {
+      const kept = nextPlants.find((item) => item.id === current.id)
+      if (kept) return kept
+      const ancestor = nearestSiteOf(mappedResources, selectedId)
+      const scoped = ancestor ? nextPlants.find((item) => item.id === ancestor.id) : undefined
+      return scoped || nextPlants[0] || EMPTY_PLANT
+    })
     setAllResources(mappedResources)
 
     const connectionRows = connectionPage.items || []
     const connectionName = new Map(connectionRows.map((row) => [text(row.id), text(row.name)]))
     setConnections(connectionRows.map(mapConnection))
 
-    const metas = (signalPage.items || []).map((row, index) => mapSignal(row, connectionName, index))
+    const metas = signalRows.map((row, index) => mapSignal(row, connectionName, index))
     const ids = metas.map((item) => item.id).filter(Boolean)
     signalIdsRef.current = ids
     // Forget live values of signals that no longer exist; keep everything else untouched.
@@ -762,6 +857,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       throw error
     }
   }, [loadMetadata])
+
+  // A catalog change (another tab, another admin, an Edge catalog push) reloads the lists too.
+  useCatalogSync(['resources', 'signals', 'connections', 'data_models'], () => {
+    void refresh().catch((error) => console.warn('Catalog sync refresh failed', error))
+  })
 
   const retryLoad = useCallback(async () => {
     if (!loadedOnceRef.current) setLoadState('loading')
@@ -937,41 +1037,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [fetchLatest, isStreaming])
 
-  const refreshSystemState = useCallback(async () => {
-    liveRef.current.clear()
-    await refresh()
-  }, [refresh])
-
-  const revertToZero = async (confirm = 'CLEAR TELEMETRY', password = '') => {
-    try {
-      await api('/api/v1/admin/telemetry-reset/execute', {
-        method: 'POST',
-        body: JSON.stringify({
-          confirm_phrase: confirm || 'CLEAR TELEMETRY',
-          password: password || undefined,
-        }),
-      })
-    } catch {
-      await api('/api/v1/admin/revert-to-zero', {
-        method: 'POST',
-        body: JSON.stringify({ confirm: confirm || 'CLEAR TELEMETRY' }),
-      })
-    }
-    // Telemetry-only reset: invalidate live observation caches and reload system metadata in place
-    await refreshSystemState()
-  }
-
   const addResource = async (resource: Partial<ResourceNode>) => {
     const typeKey = (resource.type || 'machine').toLowerCase()
     const name = resource.name || 'Resource'
     const code = codeFrom(resource.code || name)
     const parent = allResources.find((item) => item.id === resource.parentId)
     let siteId = parent?.attributes?.siteId || ''
+    // A custom/non-site resource created at the root (or under Enterprise) has no parent to inherit
+    // from: fall back to any site already in the workspace so the server accepts it.
+    if (!siteId && typeKey !== 'enterprise' && typeKey !== 'site') {
+      siteId = allResources.find((item) => item.attributes?.siteId)?.attributes?.siteId || ''
+    }
 
     if (typeKey === 'site') {
+      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
       const site = await api<{ id: string }>('/api/v1/sites', {
         method: 'POST',
-        body: JSON.stringify({ code, name, timezone: 'Asia/Ho_Chi_Minh' }),
+        body: JSON.stringify({ code, name, timezone }),
       })
       siteId = site.id
     }
@@ -989,8 +1071,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }),
     })
     // Site creation does not auto-create fake edge (Review 4 S5.1)
-    if (typeKey === 'site' || typeKey === 'plant' || typeKey === 'enterprise') {
-      await refresh() // sites and plants also change the scope lists
+    if (SITE_TYPE_KEYS.has(typeKey) || typeKey === 'enterprise') {
+      await refresh() // sites and plant-typed scopes also change the scope lists
     } else {
       // R4-HS-01: "Creating…" waited for the full metadata reload (resources, signals, models,
       // audit, …), seconds on a busy appliance. Show the new resource at once; reload behind it.
@@ -1007,7 +1089,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       void refresh().catch((error) => console.warn('Refresh after creating a resource failed', error))
     }
     setSelectedResourceId(created.id)
-    if (typeKey === 'plant') {
+    if (SITE_TYPE_KEYS.has(typeKey)) {
       setCurrentPlant({
         id: created.id,
         name,
@@ -1094,7 +1176,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const prepareAcquisition = async (draft: AcquisitionDraft): Promise<PreparedConnection> => {
     const resource = allResources.find((item) => item.id === draft.resourceId)
     const siteId = resource?.attributes?.siteId
-    if (!resource || !siteId) throw new Error('Choose a machine that belongs to a site.')
+    if (!resource || !siteId) throw new Error('Choose a resource that belongs to a site.')
     if (draft.protocol === 'mqtt' && !draft.extra.trim()) throw new Error('MQTT needs one topic.')
     if (!draft.host.trim()) throw new Error('The endpoint is required.')
     const created = await api<{ id: string; jobs?: Array<{ id: string }> }>('/api/v1/connections', {
@@ -1184,8 +1266,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     latestValuesLoaded,
     loadError,
     retryLoad,
-    revertToZero,
-    refreshSystemState,
     refresh,
     isDemoMode: false,
     demoScenario: 'healthy',

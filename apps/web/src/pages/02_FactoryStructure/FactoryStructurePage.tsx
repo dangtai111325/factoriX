@@ -10,7 +10,6 @@ import {
   ArrowRightLeft,
   Edit2,
   Archive,
-  ArchiveRestore,
   Share2,
   UploadCloud,
   MoreHorizontal,
@@ -49,6 +48,7 @@ import { ActionToast, ToastSpec, useActionToast } from '../../components/common/
 import { ImpactModel, archiveResourceWithModels } from '../../lib/impactApi';
 import { useConnectivity } from '../../lib/connectivity';
 import { notifyModelChanged } from '../../components/shell/modelSync';
+import { notifyCatalogChanged, useCatalogSync } from '../../lib/catalogSync';
 import {
   allowedChildTypes,
   ancestorPath,
@@ -150,48 +150,15 @@ function enrichResourceCounts(resources: ResourceNode[], signals: Array<{ resour
   }));
 }
 
-function text(value: unknown): string {
-  return value == null ? '' : String(value);
-}
-
-async function fetchArchivedResources(): Promise<ResourceNode[]> {
-  const result: ResourceNode[] = [];
-  let cursor: string | null = null;
-  for (let page = 0; page < 10; page += 1) {
-    const query: string = `/api/v1/resources?view=all&include_archived=true&limit=200${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
-    const res: { items?: Array<Record<string, unknown>>; next_cursor?: string | null } = await api(query);
-    for (const row of res.items || []) {
-      if (!row.archived_at) continue;
-      result.push({
-        id: text(row.id),
-        name: text(row.name),
-        code: text(row.code),
-        type: text(row.type_key) as ResourceNode['type'],
-        status: 'offline',
-        parentId: row.parent_id ? text(row.parent_id) : undefined,
-        attributes: { siteId: text(row.site_id), version: text(row.version || 1), archivedAt: text(row.archived_at) },
-      });
-    }
-    cursor = res.next_cursor || null;
-    if (!cursor) break;
-  }
-  return result;
-}
-
 /**
- * R1-20: the resource shown when the selected id is not (or no longer) in the active model, e.g. it
- * was archived in another tab. Never an unrelated resource picked silently: the nearest active
- * ancestor of what was shown, else the first resource (the initial default).
+ * R1-20: the resource shown when the selected id is not (or no longer) in the active model. Never an
+ * unrelated resource picked silently: the nearest active ancestor of what was shown, else the first
+ * resource (the initial default).
  */
-function fallbackSelection(
-  resources: ResourceNode[],
-  lastShown: ResourceNode | undefined,
-  archived: ResourceNode[],
-): ResourceNode | undefined {
+function fallbackSelection(resources: ResourceNode[], lastShown: ResourceNode | undefined): ResourceNode | undefined {
   if (!resources.length) return undefined;
   if (lastShown) {
     const active = new Map(resources.map((item) => [item.id, item]));
-    const known = new Map([...archived, ...resources].map((item) => [item.id, item]));
     const same = active.get(lastShown.id);
     if (same) return same;
     let parentId = lastShown.parentId;
@@ -200,7 +167,7 @@ function fallbackSelection(
       seen.add(parentId);
       const hit = active.get(parentId);
       if (hit) return hit;
-      parentId = known.get(parentId)?.parentId;
+      parentId = active.get(parentId)?.parentId;
     }
   }
   return resources[0];
@@ -215,13 +182,10 @@ interface TreeRowProps {
   node: HierarchyTreeNode;
   depth: number;
   selectedId: string;
-  archivedIds: Set<string>;
-  restoringId: string | null;
   expandedNodes: Record<string, boolean>;
   onToggle: (id: string) => void;
   onSelect: (id: string) => void;
   onSelectData: (id: string) => void;
-  onRestore: (resource: ResourceNode) => void;
   onKeyNavigate: (event: React.KeyboardEvent, node: HierarchyTreeNode) => void;
 }
 
@@ -229,19 +193,15 @@ const TreeRow: React.FC<TreeRowProps> = ({
   node,
   depth,
   selectedId,
-  archivedIds,
-  restoringId,
   expandedNodes,
   onToggle,
   onSelect,
   onSelectData,
-  onRestore,
   onKeyNavigate,
 }) => {
   const { resource, children } = node;
-  const archived = archivedIds.has(resource.id);
-  const isSelected = !archived && resource.id === selectedId;
-  const signalCount = archived ? 0 : resource.signalsCount ?? 0;
+  const isSelected = resource.id === selectedId;
+  const signalCount = resource.signalsCount ?? 0;
   const hasDirectData = signalCount > 0;
   const hasKids = children.length > 0 || hasDirectData;
   const isExpanded = expandedNodes[resource.id] ?? true;
@@ -251,32 +211,21 @@ const TreeRow: React.FC<TreeRowProps> = ({
     <>
       <div
         role="treeitem"
-        aria-label={
-          archived
-            ? `${resource.name}, ${typeLabel}, archived`
-            : `${resource.name}, ${typeLabel}${signalCount ? `, ${signalCount} signals` : ''}`
-        }
+        aria-label={`${resource.name}, ${typeLabel}${signalCount ? `, ${signalCount} signals` : ''}`}
         aria-level={depth + 1}
         aria-expanded={hasKids ? isExpanded : undefined}
         aria-selected={isSelected}
-        data-archived={archived || undefined}
         tabIndex={isSelected ? 0 : -1}
         style={{ paddingLeft: `${depth * 14 + 8}px` }}
-        className={`group flex items-center justify-between py-1.5 pr-2 rounded-lg text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#EF1B24]/40 ${
-          archived
-            ? 'text-[#94A3B8] cursor-default'
-            : isSelected
-              ? 'bg-[#FFF0F1] text-[#C8151D] font-semibold cursor-pointer'
-              : 'text-[#334568] hover:bg-[#F1F5FA] cursor-pointer'
+        className={`group flex items-start justify-between py-1.5 pr-2 rounded-lg text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#EF1B24]/40 ${
+          isSelected
+            ? 'bg-[#FFF0F1] text-[#C8151D] font-semibold cursor-pointer'
+            : 'text-[#334568] hover:bg-[#F1F5FA] cursor-pointer'
         }`}
-        onClick={() => {
-          if (!archived) onSelect(resource.id);
-        }}
-        onKeyDown={(event) => {
-          if (!archived) onKeyNavigate(event, node);
-        }}
+        onClick={() => onSelect(resource.id)}
+        onKeyDown={(event) => onKeyNavigate(event, node)}
       >
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+        <div className="flex items-start gap-1.5 min-w-0 flex-1">
           {hasKids ? (
             <button
               type="button"
@@ -286,51 +235,30 @@ const TreeRow: React.FC<TreeRowProps> = ({
                 e.stopPropagation();
                 onToggle(resource.id);
               }}
-              className="p-0.5 text-[#94A3B8] hover:text-[#111B37] flex-shrink-0"
+              className="mt-0.5 p-0.5 text-[#94A3B8] hover:text-[#111B37] flex-shrink-0"
             >
               {isExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
             </button>
           ) : (
             <span className="w-[18px] flex-shrink-0" />
           )}
-          <span className={isSelected ? 'text-current' : archived ? 'text-[#B6C2D3]' : 'text-[#7A8AA3]'}>
-            {archived ? <Archive className="w-3.5 h-3.5" aria-hidden="true" /> : <ResourceTypeIcon type={resource.type} />}
+          <span className={`mt-0.5 ${isSelected ? 'text-[#111B37]' : 'text-[#64748B]'}`}>
+            <ResourceTypeIcon type={resource.type} />
           </span>
-          {/* R3-HS-03: an archived row keeps its name (muted, italic); the tooltip says it is archived. */}
-          <span
-            className={`truncate ${archived ? 'italic text-[#8A9AB2] min-w-[3rem]' : ''}`}
-            title={archived ? `${resource.name} (${typeLabel.toLowerCase()}, archived${resource.code ? ` · ${resource.code}` : ''})` : resource.name}
-          >
+          {/* A long name wraps instead of being cut: the tree never shows a clipped resource name. */}
+          <span className="min-w-0 whitespace-normal break-words leading-snug" title={resource.name}>
             {resource.name}
           </span>
         </div>
-        {archived ? (
-          <span className="flex items-center gap-1.5 ml-2 flex-shrink-0">
-            <button
-              type="button"
-              onClick={(event) => {
-                event.stopPropagation();
-                if (restoringId !== resource.id) onRestore(resource);
-              }}
-              onKeyDown={(event) => event.stopPropagation()}
-              aria-busy={restoringId === resource.id || undefined}
-              aria-label={`Restore ${resource.name}`}
-              title={`Restore "${resource.name}" and its contents to the active hierarchy`}
-              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md border border-[#D4DFEC] bg-white text-[11px] font-semibold text-[#334568] hover:text-[#111B37] hover:bg-[#F1F5FA] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#EF1B24]/40"
-            >
-              <ArchiveRestore className={`w-3.5 h-3.5 ${restoringId === resource.id ? 'animate-pulse' : ''}`} aria-hidden="true" />
-              {restoringId === resource.id ? 'Restoring…' : 'Restore'}
-            </button>
-          </span>
-        ) : signalCount > 0 ? (
+        {signalCount > 0 && (
           <span
-            className="text-[11px] font-mono text-[#94A3B8] ml-2 flex-shrink-0"
+            className="text-[11px] font-mono text-[#94A3B8] ml-2 mt-0.5 flex-shrink-0"
             title={`${signalCount} ${signalCount === 1 ? 'signal' : 'signals'}`}
             aria-hidden="true"
           >
             {signalCount}
           </span>
-        ) : null}
+        )}
       </div>
       {isExpanded && (
         <div role="group">
@@ -370,13 +298,10 @@ const TreeRow: React.FC<TreeRowProps> = ({
               node={child}
               depth={depth + 1}
               selectedId={selectedId}
-              archivedIds={archivedIds}
-              restoringId={restoringId}
               expandedNodes={expandedNodes}
               onToggle={onToggle}
               onSelect={onSelect}
               onSelectData={onSelectData}
-              onRestore={onRestore}
               onKeyNavigate={onKeyNavigate}
             />
           ))}
@@ -416,10 +341,6 @@ export const FactoryStructurePage: React.FC = () => {
   const moveDeepLinkPending = useRef(searchParams.get('modal') === 'move');
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [archiveTarget, setArchiveTarget] = useState<ResourceNode | null>(null);
-
-  const [showArchived, setShowArchived] = useState(false);
-  const [archivedResources, setArchivedResources] = useState<ResourceNode[]>([]);
-  const [restoringId, setRestoringId] = useState<string | null>(null);
 
   // R3-HS-01: shared toast. An Undo toast stays at least 15 s, pauses on hover / focus, and its
   // action is a keyboard-reachable button (also Ctrl+Z).
@@ -488,20 +409,6 @@ export const FactoryStructurePage: React.FC = () => {
   );
 
   const showToast = useCallback((next: ToastSpec) => showToastSpec(next), [showToastSpec]);
-  // One restore at a time per resource (in-flight guard for the Restore buttons and Undo).
-  const restoringRef = useRef(new Set<string>());
-
-  const reloadArchived = useCallback(async () => {
-    try {
-      setArchivedResources(await fetchArchivedResources());
-    } catch (caught) {
-      setPageError(`Archived resources could not be loaded: ${translateApiError(caught)}`);
-    }
-  }, []);
-
-  useEffect(() => {
-    if (showArchived) void reloadArchived();
-  }, [showArchived, reloadArchived]);
 
   const safeRefresh = useCallback(async () => {
     try {
@@ -511,6 +418,11 @@ export const FactoryStructurePage: React.FC = () => {
       setPageError(`The model could not be reloaded: ${translateApiError(caught)}`);
     }
   }, [refresh, loadCenterMounts]);
+
+  // Another tab, another admin or an Edge catalog push changed the model: refetch what this page shows.
+  useCatalogSync(['resources', 'signals'], () => {
+    void safeRefresh();
+  });
 
   // R1-42: after a change, the tree must show it. A slower metadata reload that started before the
   // change can still land after ours with the old list; while the expected state is missing (up to
@@ -543,15 +455,8 @@ export const FactoryStructurePage: React.FC = () => {
     if (expectTimer.current !== null) window.clearTimeout(expectTimer.current);
   }, []);
 
-  // Archived resources the active model no longer lists (a restore makes them active again).
-  const visibleArchived = useMemo(() => {
-    if (!showArchived) return [];
-    const activeIds = new Set(resources.map((item) => item.id));
-    return archivedResources.filter((item) => !activeIds.has(item.id));
-  }, [showArchived, archivedResources, resources]);
-  const archivedIds = useMemo(() => new Set(visibleArchived.map((item) => item.id)), [visibleArchived]);
-
-  const treeSource = useMemo(() => [...resources, ...visibleArchived], [resources, visibleArchived]);
+  // The active tree: the model this page edits (archived rows are not part of it).
+  const treeSource = resources;
   const visibleResources = useMemo(() => filterResourcesWithAncestors(treeSource, searchTerm), [treeSource, searchTerm]);
   const tree = useMemo(() => buildResourceTree(visibleResources), [visibleResources]);
 
@@ -559,29 +464,26 @@ export const FactoryStructurePage: React.FC = () => {
     const order: HierarchyTreeNode[] = [];
     const walk = (nodes: HierarchyTreeNode[]) => {
       for (const node of nodes) {
-        if (!archivedIds.has(node.resource.id)) order.push(node);
+        order.push(node);
         const expanded = expandedNodes[node.resource.id] ?? true;
         if (expanded && node.children.length) walk(node.children);
       }
     };
     walk(tree);
     return order;
-  }, [tree, expandedNodes, archivedIds]);
+  }, [tree, expandedNodes]);
 
   // R1-20: the selection shown is the selection acted on. When the selected id is not in the active
   // model the page shows a fallback (see fallbackSelection) and commits it to the shared selection,
   // so the panel, the buttons and every dialog name the same resource.
   const lastShownRef = useRef<ResourceNode | undefined>(undefined);
-  // A resource to select once it appears in the reloaded model (after a restore). Until then the
-  // current selection stays: the page never jumps to an unrelated resource while it waits.
-  const pendingSelectRef = useRef<{ id: string; until: number } | null>(null);
   const selectedResource =
-    resources.find((r) => r.id === selectedResourceId) || fallbackSelection(resources, lastShownRef.current, archivedResources);
+    resources.find((r) => r.id === selectedResourceId) || fallbackSelection(resources, lastShownRef.current);
   if (selectedResource) lastShownRef.current = selectedResource;
   const selectedId = selectedResource?.id || '';
 
-  // Apply a deep link (?resourceId=) once per link, not on every data refresh; then a pending
-  // selection; otherwise commit the fallback.
+  // Apply a deep link (?resourceId=) once per link, not on every data refresh; otherwise commit the
+  // fallback so the shared selection names the resource shown.
   const appliedDeepLink = useRef<string | null>(null);
   useEffect(() => {
     const resourceId = searchParams.get('resourceId');
@@ -593,16 +495,6 @@ export const FactoryStructurePage: React.FC = () => {
         setMoveTargetId(resourceId);
       }
       return;
-    }
-    const pending = pendingSelectRef.current;
-    if (pending) {
-      if (resources.some((item) => item.id === pending.id)) {
-        pendingSelectRef.current = null;
-        setSelectedResourceId(pending.id);
-        return;
-      }
-      if (Date.now() < pending.until) return;
-      pendingSelectRef.current = null;
     }
     if (selectedId && selectedId !== selectedResourceId) setSelectedResourceId(selectedId);
     if (moveDeepLinkPending.current && !resourceId && selectedId) {
@@ -757,11 +649,11 @@ export const FactoryStructurePage: React.FC = () => {
 
   const nameLookup = useMemo(() => {
     const names = new Map<string, string>();
-    for (const item of [...resources, ...archivedResources]) names.set(item.id, item.name);
+    for (const item of resources) names.set(item.id, item.name);
     for (const item of connections) names.set(item.id, item.name);
     if (selectedId) names.set(selectedId, 'this resource');
     return names;
-  }, [resources, archivedResources, connections, selectedId]);
+  }, [resources, connections, selectedId]);
 
   const currentActorId = authState.status === 'authenticated' ? authState.user.admin_id : undefined;
   const historyItems = useMemo(
@@ -788,6 +680,7 @@ export const FactoryStructurePage: React.FC = () => {
     });
     if (input.parent_id) setExpandedNodes((prev) => ({ ...prev, [input.parent_id as string]: true }));
     notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
     showToast({ message: `Added "${input.name}"`, tone: 'info' });
   };
 
@@ -809,6 +702,7 @@ export const FactoryStructurePage: React.FC = () => {
       }
       expectModel((list) => list.find((item) => item.id === resource.id)?.parentId === parentId);
       notifyModelChanged('resource');
+      notifyCatalogChanged('resources');
       await safeRefresh();
       return { success: true };
     },
@@ -849,22 +743,16 @@ export const FactoryStructurePage: React.FC = () => {
     return { success: true };
   };
 
-  const restoreResource = useCallback(
-    async (target: ResourceNode, archivedModels: ImpactModel[] = []) => {
-      if (restoringRef.current.has(target.id)) return;
-      restoringRef.current.add(target.id);
-      setRestoringId(target.id);
+  /** Undo of an archive: put the resource back. A data model archived with it is not restored here. */
+  const undoArchive = useCallback(
+    async (target: ResourceNode, archivedModels: ImpactModel[]) => {
       try {
         await api(`/api/v1/resources/${encodeURIComponent(target.id)}/restore`, { method: 'POST' });
-        // R1-20: select the restored resource once the reloaded model lists it, not before: until
-        // then the current selection stays (no fallback to an unrelated resource).
-        pendingSelectRef.current = { id: target.id, until: Date.now() + 15000 };
         expectModel((list) => list.some((item) => item.id === target.id));
         notifyModelChanged('resource');
+        notifyCatalogChanged('resources');
         await safeRefresh();
-        if (showArchived) await reloadArchived();
         setHistoryTick((value) => value + 1);
-        // The Center has no restore for data models: models archived together stay archived.
         const kept = archivedModels.length;
         showToast({
           message: kept
@@ -875,18 +763,15 @@ export const FactoryStructurePage: React.FC = () => {
       } catch (caught) {
         let message = translateApiError(caught);
         if (caught instanceof ApiError && caught.code === 'ARCHIVED_PARENT') {
-          const parent = archivedResources.find((item) => item.id === target.parentId);
+          const parent = resources.find((item) => item.id === target.parentId);
           message = parent
             ? `Restore "${parent.name}" first; "${target.name}" is inside it.`
             : `The parent of "${target.name}" is archived. Restore the parent first.`;
         }
         showToast({ message: `Could not restore "${target.name}". ${message}`, tone: 'error' });
-      } finally {
-        restoringRef.current.delete(target.id);
-        setRestoringId(null);
       }
     },
-    [archivedResources, expectModel, reloadArchived, safeRefresh, showArchived, showToast],
+    [expectModel, resources, safeRefresh, showToast],
   );
 
   const confirmArchive = async (options: {
@@ -905,12 +790,11 @@ export const FactoryStructurePage: React.FC = () => {
       return { success: false, error: translateApiError(caught) };
     }
     // Keep the user in context: select the parent of the archived resource.
-    pendingSelectRef.current = null;
     setSelectedResourceId(target.parentId || '');
     expectModel((list) => !list.some((item) => item.id === target.id));
     notifyModelChanged('resource');
+    notifyCatalogChanged('resources', 'signals');
     await safeRefresh();
-    if (showArchived) await reloadArchived();
     setPageError(null);
     const keptModels = options.models.length - archivedModels.length;
     const parts = [
@@ -921,7 +805,7 @@ export const FactoryStructurePage: React.FC = () => {
     showToast({
       message: `Archived "${target.name}"${parts.length ? ` · ${parts.join(' · ')}` : ''}`,
       tone: 'info',
-      action: { label: 'Undo', run: () => restoreResource(target, archivedModels) },
+      action: { label: 'Undo', run: () => undoArchive(target, archivedModels) },
     });
     return { success: true };
   };
@@ -977,7 +861,7 @@ export const FactoryStructurePage: React.FC = () => {
       if (event.key === '*') {
         // Expand every sibling on this level that has children.
         event.preventDefault();
-        const siblings = treeSource.filter((item) => (item.parentId || '') === (resource.parentId || '') && !archivedIds.has(item.id));
+        const siblings = treeSource.filter((item) => (item.parentId || '') === (resource.parentId || ''));
         setExpandedNodes((prev) => {
           const next = { ...prev };
           for (const item of siblings) if (hasChildren(treeSource, item.id)) next[item.id] = true;
@@ -1018,7 +902,7 @@ export const FactoryStructurePage: React.FC = () => {
         }
       }
     },
-    [archivedIds, expandedNodes, flatVisibleOrder, setSelectedResourceId, toggleExpand, treeSource],
+    [expandedNodes, flatVisibleOrder, setSelectedResourceId, toggleExpand, treeSource],
   );
 
   const goToAddData = () => {
@@ -1032,11 +916,11 @@ export const FactoryStructurePage: React.FC = () => {
     return (
       <div className="space-y-4">
         <div>
-          <h1 className="fx-page-title">Hierarchy Structure</h1>
-          <p className="fx-page-subtitle">Sites, areas, lines and machines of the factory, and the data bound to them.</p>
+          <h1 className="fx-page-title">Asset Hierarchy</h1>
+          <p className="fx-page-subtitle">The levels and assets of your operation, and the data bound to them.</p>
         </div>
         <Card className="border border-[#E3EAF3]">
-          <LoadStateNotice subject="the factory model" />
+          <LoadStateNotice subject="the asset model" />
         </Card>
         {toastView}
       </div>
@@ -1047,9 +931,9 @@ export const FactoryStructurePage: React.FC = () => {
     return (
       <div className="space-y-4">
         <div>
-          <h1 className="fx-page-title">Hierarchy Structure</h1>
+          <h1 className="fx-page-title">Asset Hierarchy</h1>
           <p className="fx-page-subtitle">
-            The factory model is empty. Start with an enterprise, then add its sites, areas, lines and machines.
+            No levels or assets yet. Add a top-level resource, then the levels and assets below it.
           </p>
         </div>
         {pageError && (
@@ -1059,7 +943,7 @@ export const FactoryStructurePage: React.FC = () => {
         )}
         <div className="flex items-center gap-2.5">
           <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setIsAddModalOpen(true)}>
-            Add enterprise
+            Add resource
           </Button>
           <Button variant="secondary" icon={<UploadCloud className="w-4 h-4" />} onClick={() => setIsImportModalOpen(true)}>
             Import from MQTT topics
@@ -1077,6 +961,7 @@ export const FactoryStructurePage: React.FC = () => {
           onClose={() => setIsImportModalOpen(false)}
           onSuccess={async (count) => {
             await safeRefresh();
+            notifyCatalogChanged('resources', 'signals');
             showToast({ message: `Imported ${count} ${count === 1 ? 'resource' : 'resources'}`, tone: 'info' });
           }}
         />
@@ -1097,8 +982,8 @@ export const FactoryStructurePage: React.FC = () => {
       {/* Heading and page toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
-          <h1 className="fx-page-title">Hierarchy Structure</h1>
-          <p className="fx-page-subtitle">Sites, areas, lines and machines of the factory, and the data bound to them.</p>
+          <h1 className="fx-page-title">Asset Hierarchy</h1>
+          <p className="fx-page-subtitle">The levels and assets of your operation, and the data bound to them.</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap w-full sm:w-auto">
           <div className="relative w-full sm:w-56">
@@ -1156,7 +1041,6 @@ export const FactoryStructurePage: React.FC = () => {
                 icon: <RefreshCw className="w-4 h-4" />,
                 onSelect: () => {
                   void safeRefresh();
-                  if (showArchived) void reloadArchived();
                   setHistoryTick((value) => value + 1);
                 },
               },
@@ -1176,8 +1060,7 @@ export const FactoryStructurePage: React.FC = () => {
 
       <div className="grid grid-cols-12 gap-3.5">
         {/* Hierarchy tree */}
-        <div className="col-span-12 lg:col-span-3 min-w-0">
-          <Card className="h-[420px] lg:h-[calc(100vh-210px)] lg:min-h-[620px] flex flex-col p-0">
+        <div className="col-span-12 lg:col-span-4 min-w-0">          <Card className="h-[420px] lg:h-[calc(100vh-210px)] lg:min-h-[620px] flex flex-col p-0">
             <div className="px-3 py-2 border-b border-[#E3EAF3] flex items-center justify-between gap-2 bg-[#F9FAFD]">
               <span className="text-[12px] font-bold text-[#111B37] uppercase tracking-wider">Hierarchy</span>
               <div className="flex items-center gap-0.5">
@@ -1200,14 +1083,14 @@ export const FactoryStructurePage: React.FC = () => {
                   <ChevronsUp className="w-3.5 h-3.5" />
                 </button>
                 <span className="text-[11px] font-semibold text-[#657794] ml-1 tabular-nums" title="Resources shown">
-                  {visibleResources.filter((item) => !archivedIds.has(item.id)).length}
+                  {visibleResources.length}
                 </span>
               </div>
             </div>
             <div
-              className="p-2 overflow-y-auto flex-1 min-h-0"
+              className="p-2 overflow-auto flex-1 min-h-0"
               role="tree"
-              aria-label="Factory hierarchy"
+              aria-label="Asset hierarchy"
               aria-describedby="hierarchy-tree-keys"
             >
               {tree.length === 0 ? (
@@ -1219,8 +1102,6 @@ export const FactoryStructurePage: React.FC = () => {
                     node={node}
                     depth={0}
                     selectedId={selectedId}
-                    archivedIds={archivedIds}
-                    restoringId={restoringId}
                     expandedNodes={expandedNodes}
                     onToggle={toggleExpand}
                     onSelect={setSelectedResourceId}
@@ -1232,7 +1113,6 @@ export const FactoryStructurePage: React.FC = () => {
                         setSelectedResourceId(id);
                       }
                     }}
-                    onRestore={(resource) => void restoreResource(resource)}
                     onKeyNavigate={handleTreeKeyNavigate}
                   />
                 ))
@@ -1240,27 +1120,11 @@ export const FactoryStructurePage: React.FC = () => {
             </div>
             <p
               id="hierarchy-tree-keys"
-              className="px-3 pt-1.5 text-[10px] leading-snug text-[#94A3B8] border-t border-[#E3EAF3] bg-[#F9FAFD]"
+              className="px-3 py-1.5 text-[10px] leading-snug text-[#94A3B8] border-t border-[#E3EAF3] bg-[#F9FAFD]"
               title="Keyboard: arrows move and expand, Home / End jump, * expands the level, a letter jumps to a name, F2 edits, Insert adds under it, Delete asks to archive."
             >
               Keys: ↑↓←→ · * expand level · F2 edit · Ins add · Del archive
             </p>
-            <div className="px-3 py-2 bg-[#F9FAFD] flex items-center justify-between">
-              <label className="flex items-center gap-2 text-[12px] text-[#475569] cursor-pointer select-none">
-                <input
-                  type="checkbox"
-                  checked={showArchived}
-                  onChange={(event) => setShowArchived(event.target.checked)}
-                  className="rounded border-slate-300 text-[#EF1B24] focus:ring-[#EF1B24]/30"
-                />
-                Show archived
-              </label>
-              {showArchived && (
-                <span className="text-[11px] text-[#94A3B8]">
-                  {archivedIds.size === 0 ? 'None archived' : `${archivedIds.size} archived`}
-                </span>
-              )}
-            </div>
           </Card>
         </div>
 
@@ -1361,7 +1225,7 @@ export const FactoryStructurePage: React.FC = () => {
               ) : childResources.length === 0 ? (
                 <div className="text-center py-12 px-4 space-y-1.5">
                   <p className="text-[13px] font-semibold text-[#334568]">Nothing under {selectedResource.name} yet</p>
-                  <p className="text-[12px] text-[#94A3B8]">Use Add resource to add an area, line or machine here.</p>
+                  <p className="text-[12px] text-[#94A3B8]">Use Add resource to add a level or asset here.</p>
                   {allowedChildTypes(selectedResource.type).length > 0 && (
                     <Button
                       size="sm"
@@ -1411,7 +1275,7 @@ export const FactoryStructurePage: React.FC = () => {
         </div>
 
         {/* Inspector */}
-        <div className="col-span-12 lg:col-span-5 min-w-0 space-y-3.5 lg:h-[calc(100vh-210px)] lg:min-h-[620px] lg:overflow-y-auto lg:pr-1">
+        <div className="col-span-12 lg:col-span-4 min-w-0 space-y-3.5 lg:h-[calc(100vh-210px)] lg:min-h-[620px] lg:overflow-y-auto lg:pr-1">
           <section className="fx-card p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
               <div className="min-w-0 flex-1 basis-[200px]">
@@ -1602,6 +1466,7 @@ export const FactoryStructurePage: React.FC = () => {
         onClose={() => setIsImportModalOpen(false)}
         onSuccess={async (count) => {
           await safeRefresh();
+          notifyCatalogChanged('resources', 'signals');
           showToast({ message: `Imported ${count} ${count === 1 ? 'resource' : 'resources'}`, tone: 'info' });
         }}
       />
@@ -1620,6 +1485,7 @@ export const FactoryStructurePage: React.FC = () => {
             });
           }
           notifyModelChanged('resource');
+          notifyCatalogChanged('resources');
           await safeRefresh();
           setHistoryTick((value) => value + 1);
           showToast({ message: `Saved "${updated.name}"`, tone: 'info' });
@@ -1663,7 +1529,7 @@ export const FactoryStructurePage: React.FC = () => {
                     });
                     setIsAttachOpen(false);
                     await loadCenterMounts();
-                    showToast({ message: 'Edge attached to Factory Model.', tone: 'info' });
+                    showToast({ message: 'Edge attached to the asset hierarchy.', tone: 'info' });
                   } catch (err) {
                     setPageError(err instanceof Error ? translateApiError(err) : 'Could not attach Edge.');
                   } finally {

@@ -252,6 +252,36 @@ def _spec(raw: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------------------------
 
 
+def independent_models(groups: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Every Data Model of the picker payload exactly once, independent of the resource grouping.
+
+    Same shape (and the same builders) as the Storage source picker (``view=models``), so the browser lists
+    Data Models without walking machines: ``{id, display_name, description, state, sample_ms, fields[]}``.
+    """
+    seen: dict[str, dict[str, Any]] = {}
+    for group in groups:
+        for m in group.get("models") or []:
+            mid = str(m.get("model_id") or m.get("id") or "")
+            if not mid or mid in seen:
+                continue
+            seen[mid] = SB.independent_model(
+                model_id=mid,
+                display_name=m.get("name") or m.get("display_name") or mid,
+                description=m.get("description"),
+                state=m.get("state"),
+                sample_ms=m.get("sample_ms"),
+                fields=[
+                    SB.independent_model_field(
+                        model_id=mid, field_path=f["field_path"], label=f.get("label"),
+                        value_type=f.get("value_type"), field_mode=f.get("field_mode"), unit=f.get("unit"),
+                        last_value=f.get("last_value"), quality=f.get("quality"),
+                        state=f.get("state") or m.get("state"),
+                    ) for f in m.get("fields") or []
+                ],
+            )
+    return sorted(seen.values(), key=lambda m: (m["display_name"].lower(), m["id"]))
+
+
 async def catalog(session: AsyncSession, tenant_id: UUID, *, q: str | None = None) -> dict[str, Any]:
     picker = await historian_catalog.sources_by_machine(session, tenant_id, search=q, kinds={"signal", "model_field"})
     state = history_state()
@@ -290,6 +320,8 @@ async def catalog(session: AsyncSession, tenant_id: UUID, *, q: str | None = Non
                     f["capabilities"] = model_field_capabilities(recorded=(str(m["model_id"]).lower(), f["field_path"]) in bound, state=state)
     picker["total_series"] = sum(len(g["signals"]) + sum(len(m["fields"]) for m in g["models"]) for g in picker["items"])
     picker["resources"] = resources_payload(await load_resources(session, tenant_id))
+    # Additive: the Data Models once, independently of the resource grouping (equal to ``view=models``).
+    picker["models"] = independent_models(picker["items"])
     return picker
 
 

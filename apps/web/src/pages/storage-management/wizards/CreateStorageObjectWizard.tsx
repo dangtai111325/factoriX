@@ -46,6 +46,7 @@ import {
   SubtableWizardData,
 } from './SubtableWizardSteps';
 import { ApiError } from '../../../api/client';
+import { notifyCatalogChanged } from '../../../lib/catalogSync';
 import { descriptionLengthError, nameLengthError, NameCheckResult, useServerNameCheck } from './useServerNameCheck';
 import {
   createDatabase,
@@ -92,7 +93,7 @@ const INITIAL_STABLE_DATA: StableWizardData = {
     { name: 'value', td_type: 'DOUBLE', nullable: true },
   ],
   tags: [
-    { name: 'machine_ref', td_type: 'VARCHAR(36)' },
+    { name: 'resource_ref', td_type: 'VARCHAR(36)' },
   ],
   source_mapping_template: [],
   default_recording_mode: 'ON_CHANGE',
@@ -509,6 +510,8 @@ export const CreateStorageObjectWizard: React.FC = () => {
     const finish = (op: StorageOperation) => {
       const key = String((op as unknown as { object_key?: string }).object_key || op.object_name || '');
       const objectId = kind === 'database' ? `db:${key}` : `${kind}:${key}`;
+      // The object list changed; a subtable also changes the "recorded in …" status of Data Model fields.
+      notifyCatalogChanged('storage', ...(kind === 'subtable' ? (['data_models'] as const) : []));
       setCreated({ kind: kind || 'object', name: key, objectId });
       setServerDraft(null);
       if (draftParam) {
@@ -787,7 +790,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
   if (!kind || !['database', 'stable', 'subtable'].includes(kind)) {
     const cards = [
       { k: 'database', icon: <Database className="w-5 h-5" />, title: 'Database', text: 'A TDengine database with its own timestamp precision and retention (KEEP). Usually one is enough.' },
-      { k: 'stable', icon: <Layers className="w-5 h-5" />, title: 'Supertable', text: 'The shared schema (columns + tags) for a family of identical tables, e.g. one per field and machine.' },
+      { k: 'stable', icon: <Layers className="w-5 h-5" />, title: 'Supertable', text: 'The shared schema (columns + tags) for a family of identical tables, e.g. one per resource field.' },
       { k: 'subtable', icon: <Table className="w-5 h-5" />, title: 'Subtable', text: 'One table of a supertable with its tag values, bound to a Data Model field that it records.' },
     ];
     return (

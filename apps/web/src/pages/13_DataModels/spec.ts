@@ -585,8 +585,8 @@ export function buildAutoMap(index: CatalogIndex, resourceId: string, opts: MapA
 
   if (opts.includeTimestamps && sigs.length) {
     // Every mapped signal contributes its raw group's timestamp (ts); the body takes the latest.
-    // R4-DM-02: with several machines in per-machine objects (nested / grouped), each object gets its
-    // own source_timestamp over its own signals (that is the clean-body semantics per machine and keeps
+    // R4-DM-02: with several resources in per-resource objects (nested / grouped), each object gets its
+    // own source_timestamp over its own signals (that is the clean-body semantics per resource and keeps
     // every rule short); a flat body keeps one root source_timestamp over all mapped signals.
     const refsOf = (list: CatalogSignal[]) => list.map((s) => signalRef(index, s.id)).filter(Boolean) as string[];
     const perObject = opts.layout !== 'flat' && owners.length > 1;
@@ -597,7 +597,7 @@ export function buildAutoMap(index: CatalogIndex, resourceId: string, opts: MapA
           const own = n.children.filter((c) => !isContainer(c) && c.mode === 'mapping' && c.signalId) as FieldNode[];
           const ownIds = new Set(own.map((c) => c.signalId));
           const grouped = n.children.filter(isContainer).every((c) => c.children.every((x) => !isContainer(x)));
-          // nested: the object holds the machine's signals directly; grouped: one object per owner holding source groups.
+          // nested: the object holds the resource's signals directly; grouped: one object per owner holding source groups.
           const signalsHere =
             own.length > 0 ? sigs.filter((s) => ownIds.has(s.id)) : opts.layout === 'grouped' && grouped ? sigs.filter((s) => collectIds(n).has(s.id)) : [];
           if (signalsHere.length) n.children.unshift(newRule('source_timestamp', `latest_ts(${refsOf(signalsHere).join(', ')})`, 'timestamp'));
@@ -669,23 +669,29 @@ export interface SkeletonStats {
 }
 
 /**
- * Event-style body (R4-DM-03): the body describes an event (a piece / lot completed) and carries the
- * order context valid at that moment. Generic vocabulary only, no customer data:
- *   trigger keys  — count / identity of the produced unit (qty, count, lot, serial, batch, barcode…);
- *   context keys  — the order / job the unit belongs to (so, wo, order, job, item, product…).
- * With the option, context fields become value_at(ref, ts(<first trigger>)) and source_timestamp
+ * Event-style body (R4-DM-03): detected from the SHAPE of the sample, never from field names, so the
+ * same rule works in any vertical:
+ *   event body      — a root object with no array at its root and at least two sibling leaves;
+ *   trigger leaf    — a counter-like leaf: an integer number (or an all-digit string) among those siblings;
+ *   carried context — the other sibling leaves: they describe the moment, not the increment.
+ * With the option, carried fields become value_at(ref, ts(<first trigger>)) and source_timestamp
  * becomes latest_ts(<triggers>), so a context change right after the event is not reported with it.
  */
-const TRIGGER_TOKENS = new Set(['qty', 'quantity', 'count', 'counter', 'pcs', 'pieces', 'piece', 'lot', 'serial', 'sn', 'batch', 'barcode', 'scrap', 'reject', 'rejects', 'good', 'ng']);
-const CONTEXT_TOKENS = new Set(['so', 'wo', 'mo', 'po', 'order', 'orders', 'job', 'item', 'sku', 'product', 'part', 'material', 'recipe']);
+const isCounterLeaf = (node: JNode): boolean => {
+  if (node.kind === 'number') return Number.isInteger(node.value) && Math.abs(node.value) < 1e15;
+  // A counter that arrives as text: digits only (delimited ids and dates stay carried context).
+  if (node.kind === 'string') return /^\d{1,15}$/.test(node.value.trim());
+  return false;
+};
 
-const keyTokens = (key: string) => key.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+const isTimestampLeaf = (node: JNode): boolean => node.kind === 'string' && /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(node.value.trim());
 
-export function eventKeyRole(key: string): 'trigger' | 'context' | null {
-  const tokens = keyTokens(key);
-  if (tokens.some((t) => CONTEXT_TOKENS.has(t))) return 'context';
-  if (tokens.some((t) => TRIGGER_TOKENS.has(t))) return 'trigger';
-  return null;
+/** Role of a leaf inside an event body, from its sample value only (the key is kept for callers' convenience). */
+export function eventKeyRole(_key: string, sample?: JNode): 'trigger' | 'context' | null {
+  if (!sample) return null;
+  if (sample.kind === 'object' || sample.kind === 'array') return null;
+  if (isTimestampLeaf(sample)) return null;
+  return isCounterLeaf(sample) ? 'trigger' : 'context';
 }
 
 export interface EventOption {
@@ -696,27 +702,33 @@ export interface EventOption {
 }
 
 /**
+ * Event-style candidates of a sample, or null when its shape is not an event body. Shape only: a flat
+ * (array-free) root with a counter-like leaf and at least one further sibling leaf; the candidates are
+ * then reduced to the keys that map to a signal of the scope.
+ */
+export function detectEventBody(sample: JNode, index: CatalogIndex | null, scopeId: string | null): EventOption | null {
+  if (sample.kind !== 'object') return null;
+  // An array at the root describes a collection (a batch of readings), not one event.
+  if (sample.entries.some(([, value]) => value.kind === 'array')) return null;
+  const leaves = sample.entries.filter(([, value]) => value.kind !== 'object');
+  if (leaves.length < 2) return null;
+  const roles = leaves.map(([key, value]) => ({ key, role: eventKeyRole(key, value) }));
+  const triggers = roles.filter((r) => r.role === 'trigger').map((r) => r.key);
+  const context = roles.filter((r) => r.role === 'context').map((r) => r.key);
+  if (!triggers.length || !context.length) return null;
+  // Only keys that resolve to a signal of the scope can be snapshotted at the event time.
+  const { nodes } = buildSkeleton(sample, index, scopeId, true);
+  const mapped = new Set(nodes.filter((n) => !isContainer(n) && n.mode === 'mapping' && n.signalId).map((n) => n.key));
+  const usedTriggers = triggers.filter((key) => mapped.has(key));
+  const snapshots = context.filter((key) => mapped.has(key));
+  return usedTriggers.length && snapshots.length ? { triggers: usedTriggers, snapshots } : null;
+}
+
+/**
  * Build body nodes from a sample: leaves are matched to signals of the scope resource (exact key, then
  * case/punctuation-insensitive); `<type>_name` / `<type>_code` keys become context rules when the scope
  * has a resource of that type in its path; `source_timestamp` / `publish_timestamp` become timestamp rules.
  */
-/** Event-style candidates of a sample (keys matched to signals of the scope), or null when it does not look like one. */
-export function detectEventBody(sample: JNode, index: CatalogIndex | null, scopeId: string | null): EventOption | null {
-  const { nodes } = buildSkeleton(sample, index, scopeId, true);
-  const triggers: string[] = [];
-  const snapshots: string[] = [];
-  const walk = (list: BodyNode[]) =>
-    list.forEach((n) => {
-      if (isContainer(n)) return walk(n.children);
-      if (n.mode !== 'mapping' || !n.signalId) return;
-      const role = eventKeyRole(n.key);
-      if (role === 'trigger' && !triggers.includes(n.key)) triggers.push(n.key);
-      if (role === 'context' && !snapshots.includes(n.key)) snapshots.push(n.key);
-    });
-  walk(nodes);
-  return triggers.length && snapshots.length ? { triggers, snapshots } : null;
-}
-
 export function buildSkeleton(
   sample: JNode,
   index: CatalogIndex | null,
@@ -845,7 +857,7 @@ export function wireSignalIds(spec: ApiSpec): string[] {
   return Array.from(ids);
 }
 
-/** Resources owning the referenced signals (candidates for "source" in Duplicate to machines). */
+/** Resources owning the referenced signals (candidates for "source" in Duplicate to resources). */
 export function wireOwners(spec: ApiSpec, index: CatalogIndex): string[] {
   const owners = new Set<string>();
   wireSignalIds(spec).forEach((id) => {

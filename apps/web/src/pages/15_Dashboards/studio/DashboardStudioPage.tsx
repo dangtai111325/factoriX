@@ -49,7 +49,6 @@ import { useNow } from '../../13_DataModels/ui';
 import { EmptyState, ErrorBanner, LoadingBlock } from '../../historian/hsUi';
 import { useLeaveGuard } from '../../06_AddDataWizard/useLeaveGuard';
 import {
-  archiveDashboard,
   createTemplate,
   downloadJson,
   errorInfo,
@@ -557,9 +556,6 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   const [revisionsOpen, setRevisionsOpen] = useState(false);
   const [templateOpen, setTemplateOpen] = useState(false);
   const [dupOpen, setDupOpen] = useState(false);
-  const [archiveOpen, setArchiveOpen] = useState(false);
-  const [archiveError, setArchiveError] = useState<string | null>(null);
-
   const doExport = async () => {
     try {
       const data = await exportDashboard(dashboardId);
@@ -719,7 +715,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
             </ToolIcon>
             <span className="w-px h-6 bg-[#E3EAF3] mx-1" aria-hidden="true" />
             <span className="hidden lg:inline-flex items-center px-2 py-1 rounded-md text-[11px] font-semibold bg-slate-100 text-[#475569] border border-slate-200">
-              12-column grid
+              {isCanvas ? `Process Canvas (${doc.settings.canvas?.width ?? 1920}×${doc.settings.canvas?.height ?? 1080})` : '12-column grid'}
             </span>
             <ToolIcon label={zoom === 'fit' ? 'Zoom: fit (click for 100%)' : 'Zoom: 100% (click to fit)'} onClick={() => setZoom(zoom === 'fit' ? '100' : 'fit')} pressed={zoom === '100'} disabled={preview}>
               <ZoomIn className="w-4 h-4" />
@@ -731,6 +727,20 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
           <div className="flex items-center gap-1.5 shrink-0">
             <Button size="sm" variant={preview ? 'secondary' : 'outline'} icon={preview ? <Pencil className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />} onClick={() => setPreview(!preview)} aria-pressed={preview}>
               <span className="hidden xl:inline">{preview ? 'Back to editing' : 'Preview'}</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              icon={<FileStack className="w-3.5 h-3.5" />}
+              onClick={() => setTemplateOpen(true)}
+              disabled={doc.widgets.length === 0 && (doc.objects?.length ?? 0) === 0}
+              title={
+                doc.widgets.length === 0 && (doc.objects?.length ?? 0) === 0
+                  ? 'Add a widget or a canvas object first'
+                  : 'Save this layout as a reusable template'
+              }
+            >
+              <span className="hidden xl:inline">Save as template</span>
             </Button>
             <Button
               size="sm"
@@ -774,18 +784,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                 { key: 'rev', label: 'Revisions…', icon: <History className="w-3.5 h-3.5" />, onSelect: () => setRevisionsOpen(true) },
                 { key: 'view', label: 'Open published view', icon: <Eye className="w-3.5 h-3.5" />, onSelect: () => navigate(`/dashboards/${dashboardId}`), disabled: !meta.published_revision },
                 { key: 'export', label: 'Export JSON', icon: <Download className="w-3.5 h-3.5" />, onSelect: () => void doExport() },
-                { key: 'tpl', label: 'Save as template…', icon: <FileStack className="w-3.5 h-3.5" />, onSelect: () => setTemplateOpen(true), disabled: doc.widgets.length === 0 },
                 { key: 'dup', label: 'Duplicate…', icon: <Copy className="w-3.5 h-3.5" />, onSelect: () => setDupOpen(true) },
-                {
-                  key: 'arch',
-                  label: 'Archive…',
-                  icon: <Archive className="w-3.5 h-3.5" />,
-                  danger: true,
-                  onSelect: () => {
-                    setArchiveError(null);
-                    setArchiveOpen(true);
-                  },
-                },
               ]}
             />
           </div>
@@ -1163,26 +1162,6 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
             tone: 'success',
             action: { label: 'Edit copy', run: () => navigate(`/dashboards/${id}/edit`) },
           });
-        }}
-      />
-      <ConfirmDialog
-        isOpen={archiveOpen}
-        title={`Archive “${present.name}”?`}
-        message={`It disappears from the list and its links stop opening. Nothing is deleted; unarchive it from the Archived filter.${dirty ? ' Unsaved changes are lost.' : ''}`}
-        confirmLabel="Archive"
-        busyLabel="Archiving…"
-        variant="warning"
-        error={archiveError}
-        onCancel={() => setArchiveOpen(false)}
-        onConfirm={async () => {
-          try {
-            await archiveDashboard(dashboardId, meta.version);
-            guard.allowNext();
-            setArchiveOpen(false);
-            navigate('/dashboards');
-          } catch (e) {
-            setArchiveError(errorLine(e, 'Could not archive the dashboard.'));
-          }
         }}
       />
       <ConfirmDialog

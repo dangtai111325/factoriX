@@ -1,6 +1,9 @@
 import { ResourceNode } from '../types'
 
-/** ISA-95 CONTAINS adjacency (mirrors backend catalog CONTAINS_PAIRS). */
+/**
+ * ISA-95 CONTAINS adjacency. Guidance only: it orders the suggested types in the UI. The Center
+ * validates what a tenant's own model allows, so nothing here may filter a choice away.
+ */
 export const CONTAINS_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['enterprise', 'site'],
   ['site', 'plant'],
@@ -42,17 +45,46 @@ export function allowedChildTypes(parentType: string): string[] {
   return CONTAINS_PAIRS.filter(([parent]) => parent === key).map(([, child]) => child)
 }
 
-/** Parent types that may contain the given child type (Move Resource). */
+/** Parent types that are commonly used for the given child type (a hint, never a rule). */
 export function allowedParentTypes(childType: string): string[] {
   const key = childType.toLowerCase()
   return CONTAINS_PAIRS.filter(([, child]) => child === key).map(([parent]) => parent)
 }
 
-/** True when parentType may contain childType per ISA-95 adjacency. */
+/** True when parentType commonly contains childType per ISA-95 adjacency. A hint, never a gate. */
 export function isValidParentFor(childType: string, parentType: string): boolean {
   const child = childType.toLowerCase()
   const parent = parentType.toLowerCase()
   return CONTAINS_PAIRS.some(([p, c]) => p === parent && c === child)
+}
+
+/** True when `candidateId` sits anywhere below `ancestorId` (or is the ancestor itself). */
+export function isWithinSubtree(
+  all: ResourceNode[],
+  ancestorId: string,
+  candidateId: string,
+): boolean {
+  const byId = new Map(all.map((item) => [item.id, item]))
+  const seen = new Set<string>()
+  let cursor: ResourceNode | undefined = byId.get(candidateId)
+  while (cursor && !seen.has(cursor.id)) {
+    if (cursor.id === ancestorId) return true
+    seen.add(cursor.id)
+    cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined
+  }
+  return false
+}
+
+/**
+ * Parents a resource may be moved under: every resource except itself and its own descendants
+ * (a cycle). Type compatibility is a hint in the UI; the Center decides what is valid.
+ */
+export function possibleParents(all: ResourceNode[], resourceId: string): ResourceNode[] {
+  const blocked = descendantIds(all, resourceId)
+  return all
+    .filter((item) => !blocked.has(item.id))
+    .slice()
+    .sort(compareResourcesByName)
 }
 
 /** Collect id of resource and all descendants (for cycle prevention). */

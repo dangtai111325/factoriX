@@ -1459,7 +1459,47 @@ class TDengineHistoryRepository:
             "newest": newest,
             "disk_bytes": disk_bytes,
             "approximate": False,
+            "hourly_ingestion_24h": await self._hourly_ingestion_24h(db, active_epoch=active_epoch),
         }
+
+    async def _hourly_ingestion_24h(
+        self, database: str, *, active_epoch: int = 1
+    ) -> list[dict[str, Any]]:
+        """Committed samples per clock hour over the last 24 h, across every operational STable.
+
+        Purely presentational: any TDengine error (missing table, refused connection, unexpected
+        result shape) yields an empty list so the Overview falls back to its compact stat grid.
+        The caller (``_compute_observation_totals``) already caches this for 5 minutes, so the
+        extra per-STable aggregate costs nothing on page refreshes.
+        """
+        buckets: dict[datetime, int] = {}
+        try:
+            start_us = to_td_timestamp_us(_utcnow() - timedelta(hours=24))
+            epoch_filter = f" AND `data_epoch` >= {int(active_epoch)}" if int(active_epoch) > 1 else ""
+            for stable in OP_STABLE_COL_TYPES:
+                fq_st = quote_fq_table(database, stable)
+                try:
+                    rows = await self._client.query_rows(
+                        f"SELECT _WSTART AS `bucket_start`, COUNT(*) AS `cnt` FROM {fq_st} "
+                        f"WHERE `ts` >= {start_us}{epoch_filter} "
+                        f"INTERVAL(3600000a) ORDER BY `bucket_start` ASC"
+                    )
+                except TDEngineError as exc:
+                    if _is_missing_td_object(exc):
+                        continue
+                    raise
+                for row in rows or []:
+                    bucket = _utc(row.get("bucket_start"))
+                    if bucket is None:
+                        continue
+                    buckets[bucket] = buckets.get(bucket, 0) + int(row.get("cnt") or 0)
+        except Exception:  # noqa: BLE001 - a trend chart must never break the storage totals
+            logger.debug("hourly ingestion trend unavailable", exc_info=True)
+            return []
+        return [
+            {"ts": bucket.isoformat().replace("+00:00", "Z"), "hour": bucket.strftime("%H:00"), "count": count}
+            for bucket, count in sorted(buckets.items())
+        ]
 
     async def query_replica_history(
         self,

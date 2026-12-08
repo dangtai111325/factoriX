@@ -1,4 +1,4 @@
-"""PG NOTIFY bridge: stream/health/epoch channels -> live cache, pipeline evidence and the hub.
+"""PG NOTIFY bridge: stream/health/epoch/config channels -> live cache, pipeline evidence and the hub.
 
 Moved from ``factorix.transport.app`` (R2-E B2). R2-E C6: payloads are decoded with the typed contract
 ``factorix_core.contracts.notify`` (by ``v`` / ``kind``, no substring sniffing, CT-04); the v2
@@ -9,6 +9,7 @@ is not seeded as GOOD (CT-02).
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 from typing import Any
@@ -31,6 +32,7 @@ from factorix_core.contracts.notify import (
     HealthChanged,
     LatestIdsV2,
     StreamEventsV1,
+    parse_config_changed,
     parse_epoch_changed,
     parse_health_changed,
     parse_stream_events,
@@ -225,6 +227,70 @@ def _parse_latest_ids(payload: str) -> tuple[str, list[str]] | None:
     return _latest_ids_request(msg)
 
 
+# ------------------------------------------------------------------------------------------------
+# factorix_config_changed -> catalog_changed push (the browser refreshes its catalog lists)
+# ------------------------------------------------------------------------------------------------
+
+CATALOG_COALESCE_S = 0.25
+#: NOTIFY payloads that do not say which part of the catalog changed; the storage tree is the default.
+CATALOG_DEFAULT_DOMAIN = "resources"
+
+
+def _catalog_event(tenant_id: str, domain: str) -> dict[str, Any]:
+    """Hub event of a catalog change: every socket of the tenant that subscribed to catalog changes."""
+    return {"kind": "catalog_changed", "tenant_id": str(tenant_id),
+            "payload": {"type": "catalog_changed", "domain": domain}}
+
+
+def _config_changed_request(payload: str) -> tuple[str | None, str]:
+    """``(tenant_id, domain)`` of a ``factorix_config_changed`` NOTIFY; ``None`` = every tenant."""
+    domain = CATALOG_DEFAULT_DOMAIN
+    try:
+        data = json.loads(payload) if payload else {}
+    except ValueError:
+        data = {}
+    if isinstance(data, dict):
+        raw = data.get("domain")
+        if raw:
+            domain = str(raw)
+    return parse_config_changed(payload).tenant_id, domain
+
+
+def _dispatch_catalog_changed(tenant_id: str | None, domain: str) -> None:
+    """Push the (coalesced) catalog change to the tenant's subscribed sockets."""
+    tenants = [str(tenant_id)] if tenant_id else sorted({ch.tenant_id for ch in hub.channels})
+    if tenants:
+        hub.dispatch([_catalog_event(tid, domain) for tid in tenants])
+
+
+def _catalog_coalesce_delay_s() -> float:
+    if os.environ.get("FACTORIX_ENVIRONMENT") == "test":
+        return 0.0
+    try:
+        return max(0.0, float(os.environ.get("FACTORIX_CATALOG_COALESCE_S", str(CATALOG_COALESCE_S))))
+    except (TypeError, ValueError):
+        return CATALOG_COALESCE_S
+
+
+async def _catalog_changed_worker(queue: "asyncio.Queue[tuple[str | None, str]]") -> None:
+    """Debounce a burst of config NOTIFYs (~250 ms) into one frame per tenant and domain."""
+    while True:
+        tenant_id, domain = await queue.get()
+        delay = _catalog_coalesce_delay_s()
+        if delay > 0:
+            await asyncio.sleep(delay)
+        merged: list[tuple[str | None, str]] = [(tenant_id, domain)]
+        while not queue.empty():  # coalesce a burst into one push
+            item = queue.get_nowait()
+            if item not in merged:
+                merged.append(item)
+        for tid, dom in merged:
+            try:
+                _dispatch_catalog_changed(tid, dom)
+            except Exception:  # noqa: BLE001 - the bridge keeps running
+                logger.debug("Catalog change push failed", exc_info=True)
+
+
 def _hub_events(channel: str, msg: StreamEventsV1 | HealthChanged | LatestIdsV2 | None) -> list[dict[str, Any]]:
     """Typed payload -> hub events (the shapes ``hub.parse_pg_notify_events`` produces)."""
     if isinstance(msg, StreamEventsV1):
@@ -250,6 +316,8 @@ async def _pg_notify_bridge_loop() -> None:
     backoff = 0.5
     ids_queue: asyncio.Queue[tuple[str, list[str]]] = asyncio.Queue(maxsize=10_000)
     worker = asyncio.create_task(_latest_ids_worker(ids_queue), name="pg-notify-latest-ids")
+    catalog_queue: asyncio.Queue[tuple[str | None, str]] = asyncio.Queue(maxsize=1_000)
+    catalog_worker = asyncio.create_task(_catalog_changed_worker(catalog_queue), name="pg-notify-catalog")
     had_connection = False
     try:
         while True:
@@ -269,6 +337,13 @@ async def _pg_notify_bridge_loop() -> None:
                                 provider.invalidate_epoch_sync(tid_u, epoch_msg.active_epoch)
                             except (TypeError, ValueError):
                                 pass
+                        return
+                    if channel == Channel.CONFIG_CHANGED:
+                        # A configuration change only invalidates browser catalog lists: debounce it.
+                        try:
+                            catalog_queue.put_nowait(_config_changed_request(payload))
+                        except asyncio.QueueFull:
+                            logger.debug("Catalog change queue full; dropping one notification")
                         return
                     msg = parse_stream_events(payload) if channel == Channel.STREAM_EVENTS else parse_health_changed(payload)
                     if isinstance(msg, LatestIdsV2):
@@ -291,6 +366,7 @@ async def _pg_notify_bridge_loop() -> None:
                 await conn.add_listener("factorix_stream_events", _on_notify)
                 await conn.add_listener("factorix_health_changed", _on_notify)
                 await conn.add_listener("factorix_epoch_changed", _on_notify)
+                await conn.add_listener("factorix_config_changed", _on_notify)
                 backoff = 0.5
                 _bridge_state["connected"] = True
                 _bridge_state["last_error"] = None
@@ -324,7 +400,12 @@ async def _pg_notify_bridge_loop() -> None:
                         conn.terminate()
     finally:
         worker.cancel()
+        catalog_worker.cancel()
         try:
             await worker
+        except (asyncio.CancelledError, Exception):  # noqa: BLE001
+            pass
+        try:
+            await catalog_worker
         except (asyncio.CancelledError, Exception):  # noqa: BLE001
             pass

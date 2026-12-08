@@ -2,6 +2,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../../store/AppContext';
 import { subscribeModels, subscribeSignals, useStreamStatus } from '../../lib/liveStream';
+import { useCatalogSync } from '../../lib/catalogSync';
 import { errorText, getCatalog, getLatest, getLatestValues, isNotFound, listModels, normErrors, previewSpec, validateSpec } from './api';
 import { CatalogIndex, indexCatalog } from './rules';
 import type { ApiSpec, Catalog, FieldError, LatestBody, ModelListItem, PreviewResult, ValidateResult } from './types';
@@ -105,8 +106,8 @@ export function useCatalog() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const reload = useCallback(async () => {
-    setLoading(true);
+  const reload = useCallback(async (quiet = false) => {
+    if (!quiet) setLoading(true);
     try {
       setRemote(await getCatalog());
       setUnsupported(false);
@@ -134,6 +135,19 @@ export function useCatalog() {
         .join('|')}`,
     [resources, signals],
   );
+
+  // A structural change (new resource, renamed key, new signal) also invalidates the server catalog:
+  // refetch it so `remote` never describes a previous hierarchy.
+  const structureSeen = useRef(structureKey);
+  useEffect(() => {
+    if (structureSeen.current === structureKey) return;
+    structureSeen.current = structureKey;
+    if (unsupported) return;
+    void reload(true);
+  }, [structureKey, unsupported, reload]);
+
+  // Catalog mutations elsewhere in the app (another tab, another admin, an Edge push) refetch too.
+  useCatalogSync(['resources', 'signals'], () => void reload(true));
 
   const fallback = useMemo<Catalog>(() => {
     const { resources: res, signals: sigs } = latest.current;

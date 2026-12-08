@@ -37,7 +37,7 @@ function show(value: unknown): string {
 
 /**
  * "Edit source address…" for the selected signals: set one address field from a per-signal pattern
- * ({machine}, {ns}, …) or find/replace text in address fields. Every row is previewed; the change is
+ * ({resource}, {ns}, …) or find/replace text in address fields. Every row is previewed; the change is
  * sent in one all-or-nothing request (POST /api/v1/signals/bulk-address).
  */
 export const BulkAddressDialog: React.FC<BulkAddressDialogProps> = ({ isOpen, signals, resources, onClose, onApplied }) => {
@@ -254,7 +254,7 @@ export const BulkAddressDialog: React.FC<BulkAddressDialogProps> = ({ isOpen, si
                           onChange={(e) => setPattern(e.target.value)}
                           placeholder={
                             field === 'timestamp_node_id'
-                              ? 'ns={ns};s=Devices.{machine}.Group.source_timestamp'
+                              ? 'ns={ns};s=Devices.{resource}.Group.source_timestamp'
                               : field === 'timestamp_path'
                                 ? '$.meta.source_timestamp'
                                 : selectedSpec?.placeholder
@@ -282,7 +282,7 @@ export const BulkAddressDialog: React.FC<BulkAddressDialogProps> = ({ isOpen, si
                         <label htmlFor={`${titleId}-replace`} className={labelCls}>
                           Replace with
                         </label>
-                        <input id={`${titleId}-replace`} value={replace} onChange={(e) => setReplace(e.target.value)} className={`${inputCls} font-mono`} placeholder="{machine}" />
+                        <input id={`${titleId}-replace`} value={replace} onChange={(e) => setReplace(e.target.value)} className={`${inputCls} font-mono`} placeholder="{resource}" />
                       </div>
                     </div>
                   )}

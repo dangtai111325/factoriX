@@ -6,8 +6,7 @@ import { ResourceTypeIcon, resourceTypeLabel } from '../common/ResourceTypeIcon'
 import { useDialogA11y } from './useDialogA11y';
 import {
   allowedParentTypes,
-  descendantIds,
-  isValidParentFor,
+  possibleParents,
 } from '../../utils/resourceHierarchy';
 import { ModalPortal } from './ModalPortal';
 import { Button } from '../common/Button';
@@ -27,28 +26,18 @@ export const MoveResourceModal: React.FC<MoveResourceModalProps> = ({
   allResources,
   onMoveResource,
 }) => {
-  const blockedIds = useMemo(
-    () => descendantIds(allResources, selectedResource.id),
+  // Any resource that is neither this one nor one of its descendants can be the new parent: a
+  // tenant's model may nest whatever it needs, and the Center validates the move. The ISA-95 matrix
+  // is only used to word the hint below.
+  const candidateParents = useMemo(
+    () => possibleParents(allResources, selectedResource.id),
     [allResources, selectedResource.id],
   );
 
-  const parentTypeKeys = useMemo(
+  // Types that commonly hold this kind of resource (a hint, not a filter).
+  const typicalParentKeys = useMemo(
     () => new Set(allowedParentTypes(selectedResource.type)),
     [selectedResource.type],
-  );
-
-  const candidateParents = useMemo(
-    () =>
-      allResources
-        .filter(
-          (r) =>
-            !blockedIds.has(r.id) &&
-            parentTypeKeys.has(r.type.toLowerCase()) &&
-            isValidParentFor(selectedResource.type, r.type),
-        )
-        .slice()
-        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })),
-    [allResources, blockedIds, parentTypeKeys, selectedResource.type],
   );
 
   const currentParentId = selectedResource.parentId || '';
@@ -211,7 +200,7 @@ export const MoveResourceModal: React.FC<MoveResourceModalProps> = ({
               </span>
               {candidateParents.length === 0 ? (
                 <p className="text-xs text-slate-500 py-4 text-center border border-dashed border-slate-200 rounded-lg">
-                  No other resource in the model can contain a {resourceTypeLabel(selectedResource.type).toLowerCase()}.
+                  There is no other resource to move this one under yet.
                 </p>
               ) : (
                 <>
@@ -268,6 +257,14 @@ export const MoveResourceModal: React.FC<MoveResourceModalProps> = ({
                     </label>
                   ))}
                 </div>
+                {selectedTargetId && !typicalParentKeys.has(
+                  (allResources.find((item) => item.id === selectedTargetId)?.type || '').toLowerCase(),
+                ) && (
+                  <p className="mt-2 text-[11px] text-[#657794]">
+                    This parent type is unusual for a {resourceTypeLabel(selectedResource.type).toLowerCase()}. It is
+                    allowed if your model needs it; the server validates the move.
+                  </p>
+                )}
                 </>
               )}
             </div>

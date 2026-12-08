@@ -16,6 +16,7 @@ import type {
   DashboardTemplate,
   HistorianQueryRequest,
   HistorianQueryResponseRaw,
+  ModelCatalogEntry,
   ModelLatest,
   PublishedDashboard,
   ResolveResponse,
@@ -137,9 +138,10 @@ export function unarchiveDashboard(id: string, version: number): Promise<Dashboa
   return api<DashboardDetail>(`${BASE}/${enc(id)}/unarchive`, { method: 'POST', body: json({ version }) });
 }
 
-/** Permanently delete an archived dashboard and all its revisions (409 NOT_ARCHIVED for an active one). */
-export function deleteDashboard(id: string): Promise<void> {
-  return api<void>(`${BASE}/${enc(id)}`, { method: 'DELETE' });
+/** Permanently delete a dashboard and all its revisions (`force=true` skips the archived state check). */
+export function deleteDashboard(id: string, opts: { force?: boolean } = {}): Promise<void> {
+  const qs = opts.force ? '?force=true' : '';
+  return api<void>(`${BASE}/${enc(id)}${qs}`, { method: 'DELETE' });
 }
 
 export function exportDashboard(id: string): Promise<DashboardExport> {
@@ -164,8 +166,20 @@ export function getThemes(signal?: AbortSignal): Promise<{ items: ThemePreset[] 
   return api<{ items: ThemePreset[] }>(`${BASE}/themes`, { signal });
 }
 
-export function listTemplates(signal?: AbortSignal): Promise<{ items: DashboardTemplate[] }> {
-  return api<{ items: DashboardTemplate[] }>(`${BASE}/templates`, { signal });
+export function listTemplates(params: { include_builtin?: boolean } = {}, signal?: AbortSignal): Promise<{ items: DashboardTemplate[] }> {
+  const qs = params.include_builtin === false ? '?include_builtin=false' : '';
+  return api<{ items: DashboardTemplate[] }>(`${BASE}/templates${qs}`, { signal });
+}
+
+export function getTemplate(id: string, signal?: AbortSignal): Promise<DashboardTemplate> {
+  return api<DashboardTemplate>(`${BASE}/templates/${enc(id)}`, { signal });
+}
+
+export function updateTemplate(
+  id: string,
+  body: { name?: string; description?: string; category?: string; dashboard_id?: string },
+): Promise<DashboardTemplate> {
+  return api<DashboardTemplate>(`${BASE}/templates/${enc(id)}`, { method: 'PATCH', body: json(body) });
 }
 
 export function createTemplate(body: { dashboard_id: string; name: string; description?: string; category?: string }): Promise<DashboardTemplate> {
@@ -259,27 +273,81 @@ function fieldItem(r: Raw, resourceId: string | null, model: { id: string; name:
  * (`items[]` grouped by machine with `signals[]` and `models[].fields[]`), restricted to signals and model
  * fields, each with `capabilities`, plus `resources[]`. A flat `items[]` with `kind` is accepted as well.
  */
+/**
+ * `GET /dashboards/sources?q=` → normalised catalog. Signals and model fields come from `items[]` (grouped by
+ * resource, with `capabilities`); `models[]` lists every Data Model exactly once, independent of any resource
+ * (`{id, display_name, fields:[{id:"mod:<mid>:<path>", …}]}`). A flat `items[]` with `kind` is accepted as well.
+ */
 export async function getSourceCatalog(q?: string, signal?: AbortSignal): Promise<SourceCatalog> {
   const qs = q ? `?q=${enc(q)}` : '';
   const res = await api<Raw>(`${BASE}/sources${qs}`, { signal });
   const items: SourceItem[] = [];
+  const seen = new Set<string>();
+  const push = (item: SourceItem) => {
+    if (!item.token || seen.has(item.token)) return;
+    seen.add(item.token);
+    items.push(item);
+  };
+  // 1) The independent Data Models: one entry per model, whatever resource it belongs to.
+  const models: ModelCatalogEntry[] = arr(res?.models).map((m) => ({
+    id: str(m.id),
+    display_name: str(m.display_name || m.name || m.id),
+    description: strOrNull(m.description),
+    state: strOrNull(m.state),
+    sample_ms: typeof m.sample_ms === 'number' ? m.sample_ms : null,
+    fields: arr(m.fields).map((f) => ({
+      id: str(f.id),
+      label: str(f.label || f.field_path || f.id),
+      field_path: str(f.field_path),
+      value_type: strOrNull(f.value_type),
+      field_mode: f.field_mode === 'calculated' ? 'calculated' : f.field_mode === 'mapping' ? 'mapping' : null,
+      unit: strOrNull(f.unit),
+      last_value: f.last_value === undefined ? null : f.last_value,
+      quality: strOrNull(f.quality),
+      state: strOrNull(f.state),
+    })),
+  })).filter((m) => m.id && m.fields.length > 0) as ModelCatalogEntry[];
+  for (const m of models) {
+    for (const f of m.fields) {
+      const model = { id: m.id, name: m.display_name };
+      push(
+        fieldItem(
+          {
+            token: f.id,
+            label: f.label,
+            value_type: f.value_type,
+            unit: f.unit,
+            last_value: f.last_value,
+            has_last_value: f.last_value !== null && f.last_value !== undefined,
+            quality: f.quality,
+            field_path: f.field_path,
+            model_id: m.id,
+            model_name: m.display_name,
+          },
+          null,
+          model,
+        ),
+      );
+    }
+  }
+  // 2) The resource-grouped read model (signals, plus model fields on an older server).
   for (const g of arr(res?.items)) {
     if (g.kind === 'signal') {
-      items.push(signalItem(g, null));
+      push(signalItem(g, null));
       continue;
     }
     if (g.kind === 'model_field') {
-      items.push(fieldItem(g, null, null));
+      push(fieldItem(g, null, null));
       continue;
     }
     const resource = g.resource && typeof g.resource === 'object' ? (g.resource as Raw) : null;
     const rid = resource && resource.id && resource.id !== 'unassigned' ? str(resource.id) : null;
-    for (const s of arr(g.signals)) items.push(signalItem(s, rid));
+    for (const s of arr(g.signals)) push(signalItem(s, rid));
     for (const m of arr(g.models)) {
       const model = { id: str(m.model_id || m.id), name: str(m.name || m.display_name) };
-      for (const f of arr(m.fields)) items.push(fieldItem(f, rid, model));
+      for (const f of arr(m.fields)) push(fieldItem(f, rid, model));
     }
-    for (const f of arr(g.fields)) items.push(fieldItem(f, rid, null));
+    for (const f of arr(g.fields)) push(fieldItem(f, rid, null));
   }
   const resources: SourceResource[] = arr(res?.resources).map((r) => ({
     id: str(r.id),
@@ -289,7 +357,7 @@ export async function getSourceCatalog(q?: string, signal?: AbortSignal): Promis
     path: Array.isArray(r.path) ? (r.path as unknown[]).map(str) : strOrNull(r.path),
     parent_id: strOrNull(r.parent_id),
   }));
-  return { items: items.filter((i) => i.token), resources: resources.filter((r) => r.id) };
+  return { items, resources: resources.filter((r) => r.id), models };
 }
 
 export function resolveSources(

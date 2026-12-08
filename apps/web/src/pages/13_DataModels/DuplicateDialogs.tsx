@@ -1,4 +1,4 @@
-// "Duplicate…" (plain copy) and "Duplicate to machines…" (one re-pointed copy per target resource).
+// "Duplicate…" (plain copy) and "Duplicate to resources…" (one re-pointed copy per target resource).
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, CheckCircle2, Loader2, Search } from 'lucide-react';
 import { Button } from '../../components/common/Button';
@@ -101,7 +101,7 @@ interface TargetPlan {
 const DRY_RUN_CHUNK = 100; // server MAX_TARGETS
 
 /**
- * "Duplicate to machines…" for one or several models (UX#2): one copy per model and target. Every
+ * "Duplicate to resources…" for one or several models (UX#2): one copy per model and target. Every
  * reference to the model's source moves to the signal with the same key on the target. Targets that
  * do not have every referenced signal are disabled by default (UX#3); allowing them needs an explicit
  * confirmation, because such a copy keeps reading the source for those fields (R4-DM-15).
@@ -280,7 +280,7 @@ export const DuplicateToMachinesDialog: React.FC<{
       onClose={results ? finish : onClose}
       busy={submit.pending}
       width="lg"
-      title={single ? 'Duplicate to machines' : `Duplicate ${models?.length || 0} models to machines`}
+      title={single ? 'Duplicate to resources' : `Duplicate ${models?.length || 0} models to resources`}
       subtitle={
         models && models.length
           ? `One copy ${single ? `of “${models[0].name}”` : 'of each model'} per target. Every reference to the source moves to the signal with the same key on the target.`

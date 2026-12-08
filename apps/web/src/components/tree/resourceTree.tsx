@@ -4,7 +4,7 @@
  * (Extracted from pages/06_AddDataWizard/AddDataWizardPage.tsx without behaviour change.)
  */
 import React from 'react';
-import { Cpu, FolderTree, Layers, Network } from 'lucide-react';
+import { ResourceTypeIcon } from '../common/ResourceTypeIcon';
 
 export interface TreeResource {
   id: string;
@@ -40,18 +40,7 @@ export function resourceTreeMatches<R extends TreeResource>(node: ResourceTreeNo
   return node.children.some((child) => resourceTreeMatches(child, query));
 }
 
-/** Icon of a resource type, as used by the hierarchy trees. */
+/** Icon of a resource type, as used by the hierarchy trees (monochrome, distinct per type). */
 export function resourceTypeGlyph(type: string): React.ReactElement {
-  switch ((type || '').toLowerCase()) {
-    case 'site':
-    case 'plant':
-      return <Network className="w-4 h-4 text-emerald-600 shrink-0" />;
-    case 'area':
-      return <FolderTree className="w-4 h-4 text-amber-600 shrink-0" />;
-    case 'line':
-    case 'machine':
-      return <Cpu className="w-4 h-4 text-slate-600 shrink-0" />;
-    default:
-      return <Layers className="w-4 h-4 text-slate-500 shrink-0" />;
-  }
+  return <ResourceTypeIcon type={type} size={15} className="text-slate-700" />;
 }

@@ -734,11 +734,12 @@ class StorageRevisionService:
         *,
         ctx: dict[str, Any] | None = None,
     ) -> list[dict[str, Any]]:
-        """R2-09 / guide K1 (no cross-machine rows): a tag whose value is a *machine* of the Factory
-        Model must be the machine the bound source belongs to (the model's machine, or the signal's
-        resource). Tags that are not machine ids (lines, zones, free text) are not checked, and a
-        source whose machine cannot be determined is not guessed. ``ctx`` caches the resource index /
-        signal map / model rows across calls (bulk)."""
+        """R2-09 / guide K1 (no cross-asset rows): a tag whose value is a *leaf* resource of the Factory
+        Model (an asset that owns no child: a machine, a cell, a compressor, a meter…) must be the resource
+        the bound source belongs to (the model's resource, or the signal's resource). Tags on a branch
+        resource (line, zone, site, free text) are not checked, and a source whose asset cannot be
+        determined is not guessed. Any leaf type is validated, not only ``machine``. ``ctx`` caches the
+        resource index / signal map / model rows across calls (bulk)."""
         if not bindings or not sub.tag_values:
             return []
         tag_ids: dict[str, str] = {}
@@ -754,11 +755,15 @@ class StorageRevisionService:
             ctx["resources"] = await SB.load_resource_index(session, tenant_id)
         resources: dict[str, dict[str, Any]] = ctx["resources"]
 
-        def is_machine(rid: str | None) -> bool:
-            return bool(rid) and rid in resources and "machine" in resources[rid]["type_key"].lower()
+        parents = {str(r["parent_id"]) for r in resources.values() if r.get("parent_id")}
 
-        machine_tags = {k: v for k, v in tag_ids.items() if is_machine(v)}
-        if not machine_tags:
+        def is_leaf(rid: str | None) -> bool:
+            """The finest resource of a branch (a machine, a cell, a compressor, a meter…): one row set
+            belongs to it. A branch resource (line, zone, site) aggregates many of them."""
+            return bool(rid) and rid in resources and rid not in parents
+
+        leaf_tags = {k: v for k, v in tag_ids.items() if is_leaf(v)}
+        if not leaf_tags:
             return []
         if "signals" not in ctx:
             ctx["signals"] = await SB.signal_resource_map(session, tenant_id)
@@ -774,13 +779,13 @@ class StorageRevisionService:
             if b.get("model_id"):
                 m = model_rows.get(str(b["model_id"])) or {}
                 rid = str(m["resource_id"]) if m.get("resource_id") else None
-                owner = rid if is_machine(rid) else SB.model_resource_id(m.get("spec_json"), resources, signal_res)
+                owner = rid if is_leaf(rid) else SB.model_resource_id(m.get("spec_json"), resources, signal_res)
                 label = f"{m.get('name') or b.get('model_name') or 'model'} · {b.get('model_field_path')}"
             elif b.get("signal_id"):
                 owner = signal_res.get(str(b["signal_id"]).lower())
-            if not is_machine(owner):
+            if not is_leaf(owner):
                 continue
-            for tag, rid in machine_tags.items():
+            for tag, rid in leaf_tags.items():
                 if rid != owner:
                     errors.append({
                         "field": f"tag_values.{tag}", "code": "TAG_MACHINE_MISMATCH",

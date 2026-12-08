@@ -15,17 +15,22 @@ export const MAX_SERIES = 8;
 /** Distinct, colour-blind-friendly order (blue, orange, green, purple, cyan, magenta, olive, brown). */
 export const SERIES_COLORS = ['#2563EB', '#EA7A12', '#0E9F6E', '#8B5CF6', '#0891B2', '#DB2777', '#65A30D', '#92400E'] as const;
 
+/**
+ * The three history modes of the toolbar. The labels are deliberately distinct from the picker tabs
+ * (Signals / Data Models / Database): Raw = every reading, Stored = the rows your recording rules kept,
+ * Reconstructed = those rows drawn as a continuous timeline.
+ */
 export const MODES: { id: HistorianMode; label: string; short: string; explain: string }[] = [
   {
     id: 'operational',
-    label: 'Raw readings',
+    label: 'Raw',
     short: 'Raw',
     explain: 'Every value the collector read, exactly as stored in the raw time-series store (kept for the raw retention period).',
   },
   {
     id: 'recorded',
-    label: 'Recorded',
-    short: 'Recorded',
+    label: 'Stored',
+    short: 'Stored',
     explain:
       'Only the rows your recording rules stored (on change, every reading or at an interval) in the tables of Storage Management. Dots are stored rows; the line holds each value until the next row.',
   },
@@ -34,7 +39,7 @@ export const MODES: { id: HistorianMode; label: string; short: string; explain: 
     label: 'Reconstructed',
     short: 'Reconstructed',
     explain:
-      'The recorded rows drawn as a continuous timeline: each value holds until the next stored change. Periods where the source was stale or bad stay empty instead of being filled in.',
+      'The stored rows drawn as a continuous timeline: each value holds until the next stored change. Periods where the source was stale or bad stay empty instead of being filled in.',
   },
 ];
 
@@ -76,6 +81,35 @@ export function normalizeToken(raw: string, kindHint?: string | null): string | 
   if (kindHint === 'subtable') return `subtable:${t}`;
   if (kindHint === 'model_field' && t.includes(':')) return `mod:${t}`;
   return t;
+}
+
+/**
+ * Server coverage notes are engineer-facing in places. This turns the internal ones into plain language
+ * before anything reaches the screen (unknown notes pass through untouched).
+ */
+export function plainNote(note: string): string {
+  const n = note.trim();
+  if (!n) return n;
+  if (/no\s+managed\s+dataset\s+binding/i.test(n))
+    return 'No recording rule stores this series, so this view is rebuilt from every raw reading the collector kept.';
+  if (/reconstructed\s+from\s+full\s+operational\s+history/i.test(n) && /reconstruct/i.test(n))
+    return 'Rebuilt from every raw reading the collector kept (no recording rule for this series).';
+  return n;
+}
+
+/** `<database>.<subtable>:<column>` of a `subtable:` series token (null for any other kind). */
+export function subtableKeyOfToken(token: string): { key: string; column: string } | null {
+  if (!token.startsWith('subtable:')) return null;
+  const body = token.slice('subtable:'.length);
+  const cut = body.lastIndexOf(':');
+  if (cut <= 0) return { key: body, column: '' };
+  return { key: body.slice(0, cut), column: body.slice(cut + 1) };
+}
+
+/** `mod:<model id>:<field path>` of a Data Model series token. */
+export function modelTokenOf(token: string): { modelId: string; path: string } | null {
+  const m = /^mod:([^:]+):(.+)$/.exec(token || '');
+  return m ? { modelId: m[1], path: m[2] } : null;
 }
 
 // ------------------------------------------------------------------ view state (URL <-> state)
@@ -238,11 +272,6 @@ export function compareOffsetMs(c: CompareOffset, spanMs: number): number {
   return 0;
 }
 
-/** Poll interval of live follow mode: about 1/100 of the window, between 5 s and 60 s. */
-export function liveIntervalMs(spanMs: number): number {
-  return Math.min(60e3, Math.max(5e3, Math.round(spanMs / 100 / 5e3) * 5e3));
-}
-
 export function rangeLabel(r: RangeState): string {
   if (r.kind === 'preset') return `Last ${r.preset}`;
   return `${formatDateTime(r.startMs)} → ${formatDateTime(r.endMs)}`;
@@ -302,12 +331,7 @@ export function formatDuration(ms: number | null | undefined): string {
   return `${Math.floor(s / 86400)} d${Math.floor((s % 86400) / 3600) ? ` ${Math.floor((s % 86400) / 3600)} h` : ''}`;
 }
 
-export function formatBytes(n: number | null | undefined): string {
-  if (n == null || !Number.isFinite(n)) return '—';
-  if (n < 1024) return `${n} B`;
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} kB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
-}
+export { formatBytes } from '../../lib/format';
 
 // ------------------------------------------------------------------ values
 
@@ -441,7 +465,7 @@ export function normalizeSeries(sr: HistorianSeriesResult, color: string, fallba
     downsampled: !!sr.downsampled,
     bucketMs: sr.bucket_ms ?? null,
     truncated: !!sr.truncated,
-    notes: sr.coverage_notes || [],
+    notes: (sr.coverage_notes || []).map(plainNote),
     points,
     serverStats: sr.stats || null,
     // Compare-period segments keep their original timestamps (only points are shifted): not drawn.

@@ -81,7 +81,7 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
   const items = [
     { key: 'edit', label: 'Edit', icon: <Pencil className="w-3.5 h-3.5" />, onSelect: () => actions.edit(model) },
     { key: 'dup', label: 'Duplicate…', icon: <Copy className="w-3.5 h-3.5" />, onSelect: () => actions.duplicate(model) },
-    { key: 'dupm', label: 'Duplicate to machines…', icon: <CopyPlus className="w-3.5 h-3.5" />, onSelect: () => actions.duplicateToMachines(model) },
+    { key: 'dupm', label: 'Duplicate to resources…', icon: <CopyPlus className="w-3.5 h-3.5" />, onSelect: () => actions.duplicateToMachines(model) },
     {
       key: 'run',
       label: running ? 'Pause' : 'Resume',
@@ -233,13 +233,13 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
               type="search"
               value={q}
               onChange={(e) => setQ(e.target.value)}
-              placeholder="Search by name, description or machine"
+              placeholder="Search by name, description or resource"
               aria-label="Search data models"
               className="w-full h-8 pl-8 pr-2 border border-[#D4DFEC] rounded-lg text-[12px] focus:outline-none focus:border-blue-500"
             />
           </div>
-          <select value={machine} onChange={(e) => setMachine(e.target.value)} className={selectCls} aria-label="Filter by machine">
-            <option value="">All machines</option>
+          <select value={machine} onChange={(e) => setMachine(e.target.value)} className={selectCls} aria-label="Filter by resource">
+            <option value="">All resources</option>
             {machineOptions.map((m) => (
               <option key={m} value={m}>
                 {m}
@@ -294,7 +294,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
                 Resume
               </Button>
               <Button size="sm" variant="outline" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => bulk.duplicateToMachines(selectedModels)}>
-                Duplicate to machines…
+                Duplicate to resources…
               </Button>
               <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => bulk.remove(selectedModels)}>
                 Delete…
@@ -341,7 +341,7 @@ const EmptyState: React.FC<{ onCreate: () => void }> = ({ onCreate }) => (
         </div>
         <h2 className="text-[18px] font-bold text-[#111B37]">Build your first data model</h2>
         <p className="mt-2 text-[13px] text-[#334568] leading-relaxed">
-          A data model is a JSON body you design: any keys, any nesting, values from any machines, lines or zones. Map a key to a signal, or compute it with a rule
+          A data model is a JSON body you design: any keys, any nesting, values from any resources in your hierarchy. Map a key to a signal, or compute it with a rule
           (constants, names from the hierarchy, timestamps, math, filters).
         </p>
         <ul className="mt-3 space-y-1.5 text-[12px] text-[#334568]">
@@ -349,13 +349,13 @@ const EmptyState: React.FC<{ onCreate: () => void }> = ({ onCreate }) => (
             <strong>1.</strong> Name it and pick a sampling rate (default 1 s).
           </li>
           <li>
-            <strong>2.</strong> Click signals in the data tree — or “Map all” on a machine, or paste a sample body.
+            <strong>2.</strong> Click signals in the data tree — or “Map all” on a resource, or paste a sample body.
           </li>
           <li>
             <strong>3.</strong> Save &amp; run: every sample the model reads the latest value of each signal and produces a new body you can watch live.
           </li>
           <li>
-            <strong>4.</strong> “Duplicate to machines…” clones it for other machines in two clicks.
+            <strong>4.</strong> “Duplicate to resources…” clones it for other resources in two clicks.
           </li>
         </ul>
         <Button className="mt-5" variant="primary" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>

@@ -1,7 +1,7 @@
 /**
  * View mode (/dashboards/:dashboardId): the published revision, read-only. Variables and the time range
  * are kept in the URL (`?var-<id>=<uuid>&range=1h` or `from`/`to`), validated against the document and
- * the Factory Model. Kiosk (`?kiosk=1`) shows the canvas alone, optionally in browser full screen.
+ * the Asset Hierarchy. Kiosk (`?kiosk=1`) shows the canvas alone, optionally in browser full screen.
  * Widgets offer read-only actions only (data table, full-screen widget); links go through the allowlist.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -159,7 +159,7 @@ const PublishedView: React.FC<{ dashboardId: string; dash: PublishedDashboard; d
   const [variables, setVariables] = useState<Record<string, string | null>>(() => variablesFrom(doc, params, null));
   const kiosk = params.get('kiosk') === '1';
 
-  // Re-validate URL variables once the Factory Model is known (unknown / wrong-type ids fall back to the default).
+  // Re-validate URL variables once the Asset Hierarchy is known (unknown / wrong-type ids fall back to the default).
   const validatedRef = useRef(false);
   useEffect(() => {
     if (!catalog || validatedRef.current) return;

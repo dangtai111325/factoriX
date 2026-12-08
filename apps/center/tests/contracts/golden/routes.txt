@@ -39,6 +39,8 @@ GET /api/v1/dashboards/symbol-types
 GET /api/v1/dashboards/templates
 POST /api/v1/dashboards/templates
 DELETE /api/v1/dashboards/templates/{template_id}
+GET /api/v1/dashboards/templates/{template_id}
+PATCH /api/v1/dashboards/templates/{template_id}
 GET /api/v1/dashboards/themes
 GET /api/v1/dashboards/widget-types
 DELETE /api/v1/dashboards/{dashboard_id}
@@ -127,6 +129,7 @@ GET /api/v1/historian/latest
 GET /api/v1/historian/query
 POST /api/v1/historian/query
 GET /api/v1/historian/sources
+GET /api/v1/historian/sources/database
 GET /api/v1/historian/sources/recorded
 GET /api/v1/historian/views
 POST /api/v1/historian/views

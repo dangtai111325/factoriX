@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Loader2, Pause, Play, Plus, RefreshCw, Save, Trash2, Zap } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { CheckCircle2, Loader2, Pause, Play, Plus, RefreshCw, RotateCcw, Save, ShieldAlert, Trash2, Zap } from 'lucide-react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
@@ -12,21 +12,27 @@ import {
   getSyncProgress,
   getSyncStatus,
   listBackfillJobs,
+  listGaps,
+  listQuarantine,
   pauseEdgeSync,
   previewBackfillCoverage,
   pushCatalogNow,
   resumeEdgeSync,
+  retryQuarantineItem,
   runSyncNow,
   saveEdgePolicy,
   type BackfillCoveragePreview,
   type BackfillJobItem,
   type EdgeSyncPolicyResponse,
   type PolicyMode,
+  type QuarantineItem,
+  type ReplicationGapItem,
   type SyncPolicyRule,
   type SyncProgressResponse,
   type SyncStatusResponse,
 } from '../../features/edge';
 import { translateApiError } from '../../utils/apiErrors';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 
 import { backfillSelector, listBackfillSources, sourceKey, sourceKinds, sourceLabels, type BackfillMode, type SourceOption, type SourceScope } from './backfillSources';
 
@@ -35,12 +41,25 @@ function localDateTime(time: number) {
   return new Date(time - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-type SyncTab = 'policies' | 'progress' | 'backfill';
+type SyncTab = 'policies' | 'progress' | 'backfill' | 'health';
+
+const SYNC_TABS: Array<{ id: SyncTab; label: string }> = [
+  { id: 'policies', label: 'Policies' },
+  { id: 'progress', label: 'Progress' },
+  { id: 'backfill', label: 'Backfill' },
+  { id: 'health', label: 'Sync Health' },
+];
+
+function isSyncTab(value: string | null): value is SyncTab {
+  return value === 'policies' || value === 'progress' || value === 'backfill' || value === 'health';
+}
 
 export const SynchronizationPage: React.FC = () => {
   const navigate = useNavigate();
   const { profile } = useInstallation();
-  const [tab, setTab] = useState<SyncTab>('policies');
+  const [searchParams, setSearchParams] = useSearchParams();
+  const requestedTab = (searchParams.get('tab') || '').toLowerCase();
+  const tab: SyncTab = isSyncTab(requestedTab) ? requestedTab : 'policies';
   const [status, setStatus] = useState<SyncStatusResponse | null>(null);
   const [progress, setProgress] = useState<SyncProgressResponse | null>(null);
   const [backfills, setBackfills] = useState<BackfillJobItem[]>([]);
@@ -129,6 +148,7 @@ export const SynchronizationPage: React.FC = () => {
       setDraftMode(saved.default_mode);
       setDraftRules(saved.rules || []);
       setNotice(`Saved policy revision R${saved.revision} (desired -> Edge sync).`);
+      notifyCatalogChanged('edge');
       await load();
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not save policy.');
@@ -154,6 +174,7 @@ export const SynchronizationPage: React.FC = () => {
       const updated = status.local_paused ? await resumeEdgeSync() : await pauseEdgeSync();
       setStatus(updated);
       setNotice(updated.local_paused ? 'Local pause enabled.' : 'Local pause cleared.');
+      notifyCatalogChanged('edge');
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not update pause state.');
     } finally {
@@ -167,6 +188,7 @@ export const SynchronizationPage: React.FC = () => {
     try {
       const res = await pushCatalogNow();
       setNotice(`Catalog snapshot applied on Center (revision ${String(res.applied_revision ?? 'latest')}).`);
+      notifyCatalogChanged('edge');
       await load();
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Catalog sync failed.');
@@ -206,6 +228,11 @@ export const SynchronizationPage: React.FC = () => {
   const clearPreview = () => {
     previewGeneration.current += 1;
     setBfPreview(null);
+  };
+
+  const selectTab = (next: SyncTab) => {
+    clearPreview();
+    setSearchParams(next === 'policies' ? {} : { tab: next }, { replace: true });
   };
 
   const resetBackfillSources = () => {
@@ -257,6 +284,7 @@ export const SynchronizationPage: React.FC = () => {
     try {
       await createBackfillJob(backfillRequest());
       setNotice(`Created ${bfHistoryMode} backfill job.`);
+      notifyCatalogChanged('edge');
       await load();
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not create backfill job.');
@@ -270,6 +298,7 @@ export const SynchronizationPage: React.FC = () => {
     try {
       await cancelBackfillJob(jobId);
       setNotice('Backfill job canceled.');
+      notifyCatalogChanged('edge');
       await load();
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not cancel backfill job.');
@@ -302,22 +331,24 @@ export const SynchronizationPage: React.FC = () => {
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">{notice}</div>}
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
 
-      <div className="flex gap-2 border-b border-[#E3EAF3]">
-        {(['policies', 'progress', 'backfill'] as const).map((t) => (
+      <div className="flex gap-2 border-b border-[#E3EAF3]" role="tablist">
+        {SYNC_TABS.map(({ id, label }) => (
           <button
-            key={t}
+            key={id}
             type="button"
-            onClick={() => { clearPreview(); setTab(t); }}
-            className={`px-4 py-2 text-[13px] font-semibold capitalize border-b-2 transition ${
-              tab === t ? 'border-[#0B2545] text-[#0B2545]' : 'border-transparent text-[#657794] hover:text-[#111B37]'
+            role="tab"
+            aria-selected={tab === id}
+            onClick={() => selectTab(id)}
+            className={`px-4 py-2 text-[13px] font-semibold border-b-2 transition ${
+              tab === id ? 'border-[#0B2545] text-[#0B2545]' : 'border-transparent text-[#657794] hover:text-[#111B37]'
             }`}
           >
-            {t}
+            {label}
           </button>
         ))}
       </div>
 
-      {loading && !status ? (
+      {loading && !status && tab !== 'health' ? (
         <Card className="p-8 flex items-center justify-center gap-2 text-[13px] text-[#657794]">
           <Loader2 className="w-4 h-4 animate-spin" /> Loading synchronization summary…
         </Card>
@@ -546,7 +577,7 @@ export const SynchronizationPage: React.FC = () => {
             </div>
           </Card>
         </div>
-      ) : (
+      ) : tab === 'backfill' ? (
         <div className="space-y-4">
           <Card className="p-5 space-y-4">
             <h2 className="text-[15px] font-bold text-[#111B37]">New Backfill Job</h2>
@@ -741,7 +772,185 @@ export const SynchronizationPage: React.FC = () => {
             </div>
           </Card>
         </div>
+      ) : (
+        <ReplicationHealthPanel />
       )}
+    </div>
+  );
+};
+
+type HealthState = {
+  status: SyncStatusResponse | null;
+  gaps: ReplicationGapItem[];
+  quarantine: QuarantineItem[];
+};
+
+const EMPTY_HEALTH: HealthState = { status: null, gaps: [], quarantine: [] };
+
+const ReplicationHealthPanel: React.FC = () => {
+  const [health, setHealth] = useState<HealthState>(EMPTY_HEALTH);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [busyId, setBusyId] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
+    try {
+      const [st, gp, qt] = await Promise.all([getSyncStatus(), listGaps(), listQuarantine()]);
+      setHealth({ status: st, gaps: gp.items || [], quarantine: qt.items || [] });
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Could not load replication health.');
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const handleRetryQuarantine = async (itemId: string) => {
+    setBusyId(itemId);
+    setError(null);
+    setNotice(null);
+    try {
+      await retryQuarantineItem(itemId);
+      setNotice('Re-queued quarantined item for delivery.');
+      notifyCatalogChanged('edge');
+      await load();
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Could not retry quarantined item.');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const { status, gaps, quarantine } = health;
+  const incidents = (status?.edges || []).filter(
+    (e) => e.link_status !== 'ONLINE' || e.enrollment_state === 'REVOKED' || e.mount_status === 'SCOPE_CONFLICT',
+  );
+  const replicationLabel = status?.role === 'EDGE'
+    ? (status.paired ? status.link_status : 'Standalone (unpaired)')
+    : `${status?.summary?.online ?? 0} / ${status?.summary?.total ?? 0} online`;
+
+  return (
+    <div className="space-y-4">
+      {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">{notice}</div>}
+      {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
+
+      <Card className="p-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">
+        <div className="flex items-center gap-3">
+          <span className="text-[11px] font-bold uppercase text-[#657794]">Replication status</span>
+          <span className="font-bold text-[#111B37]">{replicationLabel}</span>
+        </div>
+        <Button variant="secondary" size="sm" icon={<RefreshCw className="w-4 h-4" />} onClick={() => void load()} disabled={loading}>
+          {loading ? 'Refreshing…' : 'Refresh'}
+        </Button>
+      </Card>
+
+      <Card className="p-5 space-y-3">
+        <h2 className="text-[15px] font-bold text-[#111B37]">Active Link &amp; Security Findings</h2>
+        {incidents.length === 0 ? (
+          <div className="flex items-center gap-2 text-[13px] text-emerald-700 py-3">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>No synchronization or trust issues detected.</span>
+          </div>
+        ) : (
+          <div className="divide-y divide-[#EEF2F7]">
+            {incidents.map((e) => (
+              <div key={e.id} className="py-3 flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                <div className="flex items-center gap-2">
+                  <ShieldAlert className="w-4 h-4 text-amber-600 shrink-0" />
+                  <div>
+                    <div className="font-semibold text-[#111B37]">{e.label}</div>
+                    <div className="text-[12px] text-[#657794] font-mono">{e.peer_endpoint}</div>
+                  </div>
+                </div>
+                <div className="flex gap-2">
+                  <Badge variant="error">{e.link_status}</Badge>
+                  {e.mount_status === 'SCOPE_CONFLICT' && <Badge variant="warning">SCOPE_CONFLICT</Badge>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </Card>
+
+      <Card className="overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E3EAF3] flex items-center justify-between">
+          <h2 className="text-[15px] font-bold text-[#111B37]">Replication Gaps</h2>
+          <span className="text-[12px] text-[#657794]">{gaps.length} recorded</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-[12px]">
+            <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase text-[#657794]">
+              <tr>
+                <th className="px-4 py-2.5">Stream</th>
+                <th className="px-4 py-2.5">Origin</th>
+                <th className="px-4 py-2.5">Window / Seq</th>
+                <th className="px-4 py-2.5">Reason</th>
+                <th className="px-4 py-2.5">Resolution</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EEF2F7]">
+              {gaps.map((g) => (
+                <tr key={g.id}>
+                  <td className="px-4 py-2.5 font-mono">{g.stream_kind}</td>
+                  <td className="px-4 py-2.5 font-mono">{g.origin_installation_id}</td>
+                  <td className="px-4 py-2.5 font-mono">
+                    {g.from_ts ? `${new Date(g.from_ts).toLocaleString()} - ${g.to_ts ? new Date(g.to_ts).toLocaleString() : 'now'}` : `${g.from_seq ?? '?'}..${g.to_seq ?? '?'}`}
+                  </td>
+                  <td className="px-4 py-2.5">{g.reason}</td>
+                  <td className="px-4 py-2.5"><Badge variant={g.resolution === 'RECOVERED' ? 'good' : 'warning'}>{g.resolution}</Badge></td>
+                </tr>
+              ))}
+              {gaps.length === 0 && (
+                <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">No replication gaps recorded.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
+
+      <Card className="overflow-hidden">
+        <div className="px-5 py-3.5 border-b border-[#E3EAF3] flex items-center justify-between">
+          <h2 className="text-[15px] font-bold text-[#111B37]">Quarantined Records</h2>
+          <span className="text-[12px] text-[#657794]">{quarantine.length} quarantined</span>
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-[12px]">
+            <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase text-[#657794]">
+              <tr>
+                <th className="px-4 py-2.5">Stream</th>
+                <th className="px-4 py-2.5">Seq</th>
+                <th className="px-4 py-2.5">Event Key</th>
+                <th className="px-4 py-2.5">Error</th>
+                <th className="px-4 py-2.5 text-right">Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#EEF2F7]">
+              {quarantine.map((q) => (
+                <tr key={q.id}>
+                  <td className="px-4 py-2.5 font-mono">{q.stream_kind}</td>
+                  <td className="px-4 py-2.5 font-mono">{q.seq}</td>
+                  <td className="px-4 py-2.5 font-mono truncate max-w-[200px]">{q.event_key}</td>
+                  <td className="px-4 py-2.5 text-red-700">{q.error_code || 'QUARANTINED'}{q.error_message ? `: ${q.error_message}` : ''}</td>
+                  <td className="px-4 py-2.5 text-right">
+                    <Button variant="secondary" size="sm" icon={<RotateCcw className="w-3.5 h-3.5" />} onClick={() => void handleRetryQuarantine(q.id)} disabled={busyId === q.id}>
+                      Retry
+                    </Button>
+                  </td>
+                </tr>
+              ))}
+              {quarantine.length === 0 && (
+                <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">Quarantine queue is empty.</td></tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Card>
     </div>
   );
 };

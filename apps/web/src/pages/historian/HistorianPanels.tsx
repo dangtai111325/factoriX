@@ -683,7 +683,7 @@ export const SaveViewDialog: React.FC<{
           <label htmlFor="hv-name" className={labelCls}>
             Name <span className="text-red-600">*</span>
           </label>
-          <input id="hv-name" className={fieldCls} value={name} maxLength={120} onChange={(e) => setName(e.target.value)} placeholder="e.g. AA10 spindle speeds, last 24 h" />
+          <input id="hv-name" className={fieldCls} value={name} maxLength={120} onChange={(e) => setName(e.target.value)} placeholder="e.g. Pump discharge pressure, last 24 h" />
         </div>
         <div>
           <label htmlFor="hv-desc" className={labelCls}>

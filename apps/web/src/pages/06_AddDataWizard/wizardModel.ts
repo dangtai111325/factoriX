@@ -567,7 +567,7 @@ export function staleReferences(
   const needles = Array.from(new Set([rewrite.find, sourceCode].filter((n) => n && n !== rewrite.replace)));
   Object.entries(rewritten).forEach(([field, value]) => {
     if (typeof value !== 'string' || ENUM_ADDRESS_KEYS.has(field) || !value) return;
-    // A needle contained in the target identifier itself (e.g. "AA10-1" in "AA10-12") is not a stale reference.
+    // A needle contained in the target identifier itself (e.g. "AST-01" in "AST-012") is not a stale reference.
     const hit = needles.find((needle) => value.split(rewrite.replace).join('').includes(needle));
     if (hit) {
       out.push({ field, value, reason: `still contains "${hit}" of the source machine` });

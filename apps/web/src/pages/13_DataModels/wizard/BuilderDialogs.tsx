@@ -6,6 +6,7 @@ import { CatalogIndex, resourceLabel, signalsUnder } from '../rules';
 import { BodyNode, CatalogResource, DEPTH_MAX, isContainer } from '../types';
 import { EventOption, MapLayout, SkeletonError, SkeletonStats, buildAutoMap, buildSkeleton, contextLevels, detectEventBody, parseSkeleton } from '../spec';
 import { Dialog } from '../ui';
+import { useRootTypeKeys } from './rootTypes';
 
 function countFields(nodes: BodyNode[]): number {
   return nodes.reduce((n, node) => n + (isContainer(node) ? countFields(node.children) : 1), 0);
@@ -22,11 +23,9 @@ function outline(nodes: BodyNode[], depth = 0, out: string[] = [], limit = 14): 
 
 const LAYOUTS: Array<{ id: MapLayout; title: string; hint: string }> = [
   { id: 'flat', title: 'Flat', hint: 'Keys = signal keys. When two resources share a key, the key is prefixed with the resource name.' },
-  { id: 'nested', title: 'Nested by hierarchy', hint: 'One object per child resource, e.g. { "<machine>": { status, … }, … }.' },
+  { id: 'nested', title: 'Nested by hierarchy', hint: 'One object per child resource, e.g. { "<resource>": { status, … }, … }.' },
   { id: 'grouped', title: 'Grouped by source', hint: 'One object per raw source group (topic / JSON object / connection).' },
 ];
-
-const DEFAULT_SKIPPED_CONTEXT = new Set(['enterprise', 'site', 'plant']);
 
 export const MapAllDialog: React.FC<{
   resource: CatalogResource | null;
@@ -41,13 +40,24 @@ export const MapAllDialog: React.FC<{
   const [includeTimestamps, setIncludeTimestamps] = useState(true);
 
   const levels = useMemo(() => (resource ? contextLevels(index, resource.id) : []), [resource, index]);
+  const { rootKeys } = useRootTypeKeys();
   useEffect(() => {
     if (!resource) return;
-    // Default: the resource itself and its two nearest ancestors (e.g. zone, line, machine).
-    setContextTypes(levels.filter((l) => !DEFAULT_SKIPPED_CONTEXT.has(l.type)).slice(-3).map((l) => l.type));
+    // Default: the resource itself and its two nearest ancestors (e.g. zone, line, resource). The root
+    // levels of the tenant's own hierarchy are left out: they name the organisation, not the equipment.
+    const skip = new Set(levels.slice(0, 2).map((l) => l.type));
+    if (rootKeys.size) {
+      const roots = levels.filter((l) => rootKeys.has(l.type.toLowerCase())).map((l) => l.type);
+      // Keep at least the resource itself selectable: skip at most every level above it.
+      if (roots.length < levels.length) {
+        skip.clear();
+        roots.forEach((type) => skip.add(type));
+      }
+    }
+    setContextTypes(levels.filter((l) => !skip.has(l.type)).slice(-3).map((l) => l.type));
     const owners = new Set(signalsUnder(index, resource.id).map((s) => s.resourceId));
     setLayout(owners.size > 1 ? 'nested' : 'flat');
-  }, [resource, levels, index]);
+  }, [resource, levels, index, rootKeys]);
 
   const nodes = useMemo(
     () => (resource ? buildAutoMap(index, resource.id, { layout, contextTypes: includeContext ? contextTypes : [], includeTimestamps }) : []),
@@ -148,7 +158,7 @@ export const PasteJsonDialog: React.FC<{
   open: boolean;
   index: CatalogIndex;
   targetLabel: string;
-  /** Suggested machine scope (e.g. the resource used most by the body). */
+  /** Suggested resource scope (e.g. the resource used most by the body). */
   defaultScopeId: string;
   onClose: () => void;
   onApply: (nodes: BodyNode[]) => void;
@@ -272,10 +282,10 @@ export const PasteJsonDialog: React.FC<{
             <label className="flex items-start gap-2 font-semibold text-[#111B37] cursor-pointer">
               <input type="checkbox" checked={eventOn} onChange={(e) => setEventOn(e.target.checked)} className="mt-0.5" />
               <span>
-                This looks like an event body. Snapshot the order context at the event time?
+                This looks like an event body. Snapshot the carried context at the event time?
                 <span className="block text-[11px] font-normal text-[#657794]">
                   Context keys become <code className="font-mono">value_at(key, ts(trigger))</code> and source_timestamp becomes{' '}
-                  <code className="font-mono">latest_ts(triggers)</code>, so an order change right after the event is not reported with it.
+                  <code className="font-mono">latest_ts(triggers)</code>, so a context change right after the event is not reported with it.
                 </span>
               </span>
             </label>

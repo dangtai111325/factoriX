@@ -14,6 +14,7 @@ import {
   resumeStorageObject,
   retireStorageObject,
 } from '../../lib/storagePhysicalApi';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 
 export interface LifecycleTarget {
   id: string; // canonical id: db:<name> | stable:<db>.<name> | subtable:<db>.<name>
@@ -52,6 +53,7 @@ export const StorageLifecycleDialog: React.FC<{
       if (action === 'resume') await resumeStorageObject(target.id);
       if (action === 'retire') await retireStorageObject(target.id);
       if (action === 'purge') await purgeStorageObject(target.id, confirm);
+      notifyCatalogChanged('storage');
       const noun = target.kind === 'stable' ? 'supertable' : target.kind;
       onDone(
         action === 'purge' ? `Deleted ${noun} ${target.name}` : action === 'retire' ? `Retired ${noun} ${target.name}` :

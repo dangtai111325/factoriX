@@ -1,8 +1,8 @@
 """PostgreSQL access of the Dashboard context (``dashboards``, ``dashboard_revisions``, ``dashboard_templates``).
 
 SQL only; every statement is tenant-scoped (revisions through their dashboard). Revisions are immutable:
-this module never updates a ``dashboard_revisions`` row and deletes them only together with their (archived)
-dashboard in :func:`delete_archived_dashboard`. Mutations of ``dashboards`` are
+this module never updates a ``dashboard_revisions`` row and deletes them only together with their dashboard
+in :func:`delete_archived_dashboard` (archive first) or :func:`delete_dashboard_permanently` (``force``). Mutations of ``dashboards`` are
 optimistic (``WHERE version = :expected``) and report whether a row was changed.
 """
 
@@ -188,6 +188,28 @@ async def delete_archived_dashboard(session: AsyncSession, tenant_id: UUID, dash
     return revisions if deleted == 1 else None
 
 
+async def delete_dashboard_permanently(session: AsyncSession, tenant_id: UUID, dashboard_id: UUID) -> int | None:
+    """Permanently delete a dashboard **in any state** (``?force=true``) and its revisions.
+
+    The row is locked first (``FOR UPDATE``) so a concurrent write waits; deliberately deletes a draft that
+    is not archived. Returns the number of deleted revisions, or ``None`` when no dashboard with that id
+    exists in the tenant.
+    """
+    row = await fetch_one(
+        session,
+        "SELECT id FROM dashboards WHERE id = :id AND tenant_id = :tenant_id FOR UPDATE",
+        {"id": dashboard_id, "tenant_id": tenant_id},
+    )
+    if row is None:
+        return None
+    revisions = await execute_rowcount(session, "DELETE FROM dashboard_revisions WHERE dashboard_id = :id", {"id": dashboard_id})
+    deleted = await execute_rowcount(
+        session, "DELETE FROM dashboards WHERE id = :id AND tenant_id = :tenant_id",
+        {"id": dashboard_id, "tenant_id": tenant_id},
+    )
+    return revisions if deleted == 1 else None
+
+
 async def dashboard_states(session: AsyncSession, tenant_id: UUID, ids: list[UUID]) -> dict[str, bool]:
     """``dashboard id -> archived`` for the given ids that exist in the tenant."""
     if not ids:
@@ -247,4 +269,32 @@ async def delete_template(session: AsyncSession, tenant_id: UUID, template_id: U
     return await execute_rowcount(
         session, "DELETE FROM dashboard_templates WHERE tenant_id = :tenant_id AND id = :id",
         {"tenant_id": tenant_id, "id": template_id},
+    ) == 1
+
+
+async def update_template(session: AsyncSession, tenant_id: UUID, template_id: UUID, *, now: datetime,
+                          name: str | None = None, description: str | None = None, category: str | None = None,
+                          document: dict[str, Any] | None = None, roles: list[dict[str, Any]] | None = None) -> bool:
+    """Update the sent fields only (``None`` = unchanged); returns whether the template still existed."""
+    sets = ["updated_at = :now"]
+    params: dict[str, Any] = {"tenant_id": tenant_id, "id": template_id, "now": now}
+    if name is not None:
+        sets.append("name = :name")
+        params["name"] = name
+    if description is not None:
+        sets.append("description = :description")
+        params["description"] = description
+    if category is not None:
+        sets.append("category = :category")
+        params["category"] = category
+    if document is not None:
+        sets.append("document_json = CAST(:document AS jsonb)")
+        params["document"] = jsonb(document)
+    if roles is not None:
+        sets.append("roles_json = CAST(:roles AS jsonb)")
+        params["roles"] = jsonb(roles)
+    return await execute_rowcount(
+        session,
+        f"UPDATE dashboard_templates SET {', '.join(sets)} WHERE tenant_id = :tenant_id AND id = :id",
+        params,
     ) == 1

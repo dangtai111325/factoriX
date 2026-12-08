@@ -306,6 +306,8 @@ async def storage_overview(session: AsyncSession, tenant_id: UUID) -> dict[str, 
         "dedup_keys": int(dedup["count"]) if dedup else 0,
         "backlog": backlog,
         "disk_bytes": disk_bytes,
+        # Forwarded so the Overview can draw the real 24 h ingestion profile.
+        "hourly_ingestion_24h": list(totals.get("hourly_ingestion_24h") or []),
         "approximate": bool(totals.get("approximate")),
         "note": (
             "TDengine storage metrics active."

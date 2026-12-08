@@ -39,7 +39,7 @@ class BootstrapIn(BaseModel):
     display_name: str = Field(default="My Workspace", max_length=120)
     tenant_code: str | None = Field(default=None, max_length=64)
     locale: str = "en"
-    timezone: str = "Asia/Ho_Chi_Minh"
+    timezone: str = "UTC"
 
 
 class ForgotIn(BaseModel):

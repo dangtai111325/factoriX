@@ -14,6 +14,7 @@ import {
   type PairingCodeResponse,
 } from '../../features/edge';
 import { translateApiError } from '../../utils/apiErrors';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { AddEdgeDialog } from './AddEdgeDialog';
 
 function linkBadgeVariant(status: string): 'good' | 'warning' | 'error' | 'neutral' {
@@ -86,6 +87,7 @@ export const EdgeInstancesPage: React.FC = () => {
   const handleCenterInvite = async () => {
     try {
       const res = await createCenterPairingCode();
+      notifyCatalogChanged('edge');
       setInvite(res);
       setInviteOpen(true);
     } catch (err) {

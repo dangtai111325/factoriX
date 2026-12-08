@@ -2,7 +2,7 @@
  * "Generate subtables from Data Models" (review §4.1, guide H7/H8).
  *
  * Supertable x (models x fields) matrix -> one subtable per (model, field) — or one per model in
- * "On new event" mode — named from a template, tags filled from the Factory Model, target column
+ * "On new event" mode — named from a template, tags filled from the Asset Model, target column
  * suggested from the field type. Every row goes through the same backend saga as the single
  * wizard (validation, DDL, read-back, registry), one idempotent operation per row, in chunks.
  */
@@ -24,6 +24,7 @@ import {
   listStables,
 } from '../../../lib/storagePhysicalApi';
 import { autoTagValues, suggestColumn, typeCompatible, valueColumns } from './SubtableWizardSteps';
+import { useCatalogSync, notifyCatalogChanged } from '../../../lib/catalogSync';
 import { useStorageBackTarget } from './WizardShared';
 import { useApp } from '../../../store/AppContext';
 import { Button } from '../../../components/common/Button';
@@ -82,7 +83,7 @@ function slug(text: string): string {
 }
 
 function defaultPrefix(stableName: string): string {
-  const s = stableName.replace(/^st_/, '').replace(/^machine_/, '');
+  const s = stableName.replace(/^st_/, '');
   return s.split('_')[0] || s;
 }
 
@@ -178,10 +179,21 @@ export const BulkSubtablesWizard: React.FC = () => {
   const stable = stables.find((s) => s.id === stableId) || null;
   const cols = valueColumns(stable);
   const atomic = mode === 'ON_NEW_EVENT';
+  // Recording mode: only the user's explicit selection and the column shape decide. A supertable with a
+  // value_* measure column records one subtable per field (ON_CHANGE); one without any measure column is
+  // event-shaped, so its rows are assembled atomically (ON_NEW_EVENT). No field or table names are read.
+  const modeChosen = React.useRef(false);
   useEffect(() => {
     if (stable && !prefix) setPrefix(prefixFor(stable));
-    if (stable && stable.columns.some((c) => ['so', 'wo', 'qty', 'lot_serial'].includes(c.name)) && !cols.some((c) => c.name.startsWith('value_'))) setMode('ON_NEW_EVENT');
   }, [stable]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!stable || modeChosen.current) return;
+    const hasMeasure = valueColumns(stable).some((c) => c.name.startsWith('value_'));
+    setMode(hasMeasure ? 'ON_CHANGE' : 'ON_NEW_EVENT');
+  }, [stable]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Catalog changes elsewhere (Data Models, resources, signals, storage) re-plan against fresh data.
+  useCatalogSync(['resources', 'signals', 'data_models', 'storage'], () => void loadSources(false));
 
   const shownModels = useMemo(() => {
     const q = modelSearch.trim().toLowerCase();
@@ -218,22 +230,22 @@ export const BulkSubtablesWizard: React.FC = () => {
   useEffect(() => {
     if (!stable) { setRows([]); return; }
     const planned: PlannedRow[] = [];
-    const machineOf = (g: ModelSourceGroup) => slug(g.resource?.code || g.resource?.name || g.display_name);
-    // On new event: one subtable per model -> `{prefix}_{machine}` when the machine has one selected model,
-    // `{prefix}_{machine}_{model}` when it has several (lead decision, tdengine_guide §I.7).
-    const modelsPerMachine = new Map<string, number>();
+    const resourceOf = (g: ModelSourceGroup) => slug(g.resource?.code || g.resource?.name || g.display_name);
+    // On new event: one subtable per model -> `{prefix}_{resource}` when the resource has one selected model,
+    // `{prefix}_{resource}_{model}` when it has several (lead decision, tdengine_guide §I.7).
+    const modelsPerResource = new Map<string, number>();
     for (const g of chosenGroups)
-      if (g.fields.some((f) => selectedFields.has(f.field_path as string))) modelsPerMachine.set(machineOf(g), (modelsPerMachine.get(machineOf(g)) || 0) + 1);
+      if (g.fields.some((f) => selectedFields.has(f.field_path as string))) modelsPerResource.set(resourceOf(g), (modelsPerResource.get(resourceOf(g)) || 0) + 1);
     const modelSlug = (g: ModelSourceGroup) => {
       const own = g.resource?.name ? g.display_name.replace(new RegExp(`^${g.resource.name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*·\\s*`), '') : g.display_name;
       return slug(own) || slug(g.display_name);
     };
     for (const g of chosenGroups) {
-      const machine = machineOf(g);
+      const resource = resourceOf(g);
       const leaves = g.fields.filter((f) => selectedFields.has(f.field_path as string));
       if (atomic) {
         if (!leaves.length) continue;
-        const name = ((modelsPerMachine.get(machine) || 0) > 1 ? `${prefix}_${machine}_${modelSlug(g)}` : `${prefix}_${machine}`).slice(0, 63);
+        const name = ((modelsPerResource.get(resource) || 0) > 1 ? `${prefix}_${resource}_${modelSlug(g)}` : `${prefix}_${resource}`).slice(0, 63);
         const fields = leaves.map((leaf) => ({ leaf, column: columnFor[leaf.field_path as string] || '' }));
         const problem = fields.find((f) => !f.column)?.leaf.field_path;
         planned.push({ key: `${g.id}`, name, group: g, fields, tags: autoTagValues(stable.tags, [], g, null),
@@ -244,7 +256,7 @@ export const BulkSubtablesWizard: React.FC = () => {
           const column = columnFor[path] || '';
           const col = cols.find((c) => c.name === column);
           const key = String(leaf.key || path.split('/').pop());
-          const name = `${prefix}_${machine}_${slug(key)}`.slice(0, 63);
+          const name = `${prefix}_${resource}_${slug(key)}`.slice(0, 63);
           let problem: string | undefined;
           if (!col) problem = 'Choose a target column';
           else if (!typeCompatible(leaf.value_type, col)) problem = `${leaf.value_type} does not fit ${col.td_type}`;
@@ -330,6 +342,7 @@ export const BulkSubtablesWizard: React.FC = () => {
       setSummary(tally);
     }
     if (!dryRun && (tally.created || tally.exists)) {
+      notifyCatalogChanged('storage');
       // Refresh the Data Models: their fields now carry "recorded in …" (statuses update without a reload).
       setReloading(true);
       await loadSources(false);
@@ -376,6 +389,7 @@ export const BulkSubtablesWizard: React.FC = () => {
           if (j.status === 'INTERRUPTED') setJobGone(j.error || 'The Center restarted while this job was running. Press Validate: subtables already created show as Exists.');
           writeStoredJob(null);
           if ((sm.CREATED || 0) + (sm.EXISTS || 0) > 0) {
+            notifyCatalogChanged('storage');
             setReloading(true);
             await loadSources(false);
             setReloading(false);
@@ -404,7 +418,7 @@ export const BulkSubtablesWizard: React.FC = () => {
     stable: stable?.id,
     model_id: r.group.id,
     model: r.group.display_name,
-    machine: r.group.resource?.name,
+    resource: r.group.resource?.name,
     fields: r.fields.map((f) => ({ field_path: f.leaf.field_path, target_column: f.column })),
     tags: Object.fromEntries(r.tags.map((t) => [t.tag_name, t.value])),
     recording_mode: mode,
@@ -414,9 +428,9 @@ export const BulkSubtablesWizard: React.FC = () => {
   }));
 
   const downloadCsv = () => {
-    const head = ['subtable', 'stable', 'model_id', 'model', 'machine', 'field_path', 'target_column', 'status', 'operation_id', 'error'];
+    const head = ['subtable', 'stable', 'model_id', 'model', 'resource', 'field_path', 'target_column', 'status', 'operation_id', 'error'];
     const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
-    const lines = manifest().map((m) => [m.subtable, m.stable, m.model_id, m.model, m.machine,
+    const lines = manifest().map((m) => [m.subtable, m.stable, m.model_id, m.model, m.resource,
       m.fields.map((f) => f.field_path).join('|'), m.fields.map((f) => f.target_column).join('|'), m.status, m.operation_id, m.error].map(esc).join(','));
     download('storage-subtables-manifest.csv', 'text/csv', [head.join(','), ...lines].join('\r\n'));
   };
@@ -437,7 +451,7 @@ export const BulkSubtablesWizard: React.FC = () => {
         onBack={() => navigate(backTarget)}
         title="Subtables from Data Models"
         chip={<DraftChip state={counts.CREATED ? 'saved' : 'new'} label={counts.CREATED ? `${counts.CREATED} created` : undefined} />}
-        note={<span>One subtable per machine and field, through the same checks as the single wizard.</span>}
+        note={<span>One subtable per resource field, through the same checks as the single wizard.</span>}
         stepper={
           <WizardStepper
             steps={[{ id: 'st', label: 'Supertable' }, { id: 'models', label: 'Data Models' }, { id: 'fields', label: 'Fields' }, { id: 'review', label: 'Review' }]}
@@ -495,11 +509,11 @@ export const BulkSubtablesWizard: React.FC = () => {
             <label className="block text-[12px] font-semibold text-[#334568]">Name prefix
               <input value={prefix} onChange={(e) => setPrefix(slug(e.target.value))} className="mt-1 w-full h-9 px-2 rounded-lg border border-[#D4DFEC] text-[13px] font-mono focus:outline-none focus:border-blue-500" />
             </label>
-            <p className="text-[11px] text-[#657794]">Name = <span className="font-mono">{atomic ? `${prefix || 'prefix'}_<machine>` : `${prefix || 'prefix'}_<machine>_<field>`}</span>, e.g. <span className="font-mono">{atomic ? `${prefix}_aa10_01` : `${prefix}_aa10_01_status`}</span></p>
+            <p className="text-[11px] text-[#657794]">Name = <span className="font-mono">{atomic ? `${prefix || 'prefix'}_<resource>` : `${prefix || 'prefix'}_<resource>_<field>`}</span>, e.g. <span className="font-mono">{atomic ? `${prefix}_equipment_state` : `${prefix}_equipment_state_t101`}</span></p>
             <div className="space-y-1.5">
               {(['ON_CHANGE', 'ON_NEW_EVENT', 'EVERY_ACQUISITION'] as RecordingMode[]).map((m) => (
                 <label key={m} className="flex items-center gap-2 text-[13px] text-[#334568]">
-                  <input type="radio" checked={mode === m} onChange={() => setMode(m)} />
+                  <input type="radio" checked={mode === m} onChange={() => { modeChosen.current = true; setMode(m); }} />
                   {m === 'ON_CHANGE' ? 'On change (one subtable per field)' : m === 'ON_NEW_EVENT' ? 'On new event (one subtable per model, atomic rows)' : 'Every model sample'}
                 </label>
               ))}
@@ -531,7 +545,7 @@ export const BulkSubtablesWizard: React.FC = () => {
                     setSelectedModels(n);
                   }} />
                   <span className="font-semibold text-[#111B37] truncate">{g.display_name}</span>
-                  <span className="text-[#657794] truncate">{g.resource?.name || 'no machine'}</span>
+                  <span className="text-[#657794] truncate">{g.resource?.name || 'no resource'}</span>
                   <span className="ml-auto text-[#94A3B8]">{g.fields_count}</span>
                 </label>
               ))}
@@ -667,7 +681,7 @@ export const BulkSubtablesWizard: React.FC = () => {
                           {resultOf(r)!.status === 'CREATED' && <CheckCircle2 className="w-3.5 h-3.5 inline mr-1" />}
                           {(resultOf(r)!.status === 'FAILED' || resultOf(r)!.status === 'INVALID') && <AlertTriangle className="w-3.5 h-3.5 inline mr-1" />}
                           {STATUS_TEXT[resultOf(r)!.status] || resultOf(r)!.status}
-                          {resultOf(r)!.errors?.some((e) => e.code === 'TAG_MACHINE_MISMATCH') && ': machine tag mismatch'}
+                          {resultOf(r)!.errors?.some((e) => e.code === 'TAG_MACHINE_MISMATCH') && ': resource tag mismatch'}
                           {(resultOf(r)!.message || resultOf(r)!.errors?.length) && (
                             <div className="font-normal text-[11px] text-[#657794] max-w-[280px]">
                               {resultOf(r)!.code ? `${resultOf(r)!.code}: ` : ''}

@@ -93,7 +93,7 @@ def validate_timezone(timezone_name: str) -> str:
             422,
             "INVALID_TIMEZONE",
             "Timezone must be a valid IANA timezone identifier.",
-            field_errors={"timezone": "Provide a valid IANA timezone (e.g. Asia/Ho_Chi_Minh, UTC)."},
+            field_errors={"timezone": "Provide a valid IANA timezone (e.g. Europe/Berlin, UTC)."},
         )
     try:
         ZoneInfo(cleaned)
@@ -102,7 +102,7 @@ def validate_timezone(timezone_name: str) -> str:
             422,
             "INVALID_TIMEZONE",
             f"Unknown timezone '{cleaned}'.",
-            field_errors={"timezone": "Provide a valid IANA timezone (e.g. Asia/Ho_Chi_Minh, UTC)."},
+            field_errors={"timezone": "Provide a valid IANA timezone (e.g. Europe/Berlin, UTC)."},
         ) from exc
     return cleaned
 

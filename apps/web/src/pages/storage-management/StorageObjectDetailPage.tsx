@@ -9,6 +9,7 @@ import { getStorageObject, TDStable, TDSubtable } from '../../lib/storagePhysica
 import { ErrorBanner, LoadingBlock, WizardHeader, cardCls } from '../historian/hsUi';
 import { StorageLifecycleDialog, LifecycleTarget, lifecycleTargetOf, isProtectedTarget } from './StorageLifecycleDialog';
 import { useStorageBackTarget } from './wizards/WizardShared';
+import { useCatalogSync } from '../../lib/catalogSync';
 import {
   BindingsList,
   ColumnsTable,
@@ -58,6 +59,9 @@ export const StorageObjectDetailPage: React.FC = () => {
   useEffect(() => {
     fetchObject();
   }, [fetchObject, reloadKey]);
+
+  // The object, its bindings or its recording state changed elsewhere: refetch this page too.
+  useCatalogSync(['resources', 'signals', 'data_models', 'storage'], fetchObject);
 
   const kind = objectData?.object_type || kindOfId(objectId);
   const target = lifecycleTargetOf(objectId, objectData?.status);

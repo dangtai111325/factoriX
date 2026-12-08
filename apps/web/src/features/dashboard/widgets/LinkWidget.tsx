@@ -10,8 +10,8 @@ import { clamp, ensureWidgetStyles, fontScale, hexAlpha, optBool, optColor, optE
 
 const PAGES: Record<string, string> = {
   overview: 'Overview',
-  factory_structure: 'Factory structure',
-  factory_graph: 'Factory graph',
+  factory_structure: 'Asset Hierarchy',
+  factory_graph: 'Knowledge Graph',
   connections: 'Connections',
   signals: 'Signals',
   models: 'Data models',

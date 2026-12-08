@@ -270,12 +270,22 @@ BUILTIN: tuple[dict[str, Any], ...] = (
 BUILTIN_BY_ID = {t["id"]: t for t in BUILTIN}
 
 
+def layout_mode_of(document: dict[str, Any]) -> str:
+    """``"grid"`` or ``"canvas"``: how the template lays its content out (contract §3)."""
+    settings = document.get("settings") or {}
+    mode = str(settings.get("layout_mode") or "").strip().lower()
+    if mode in ("grid", "canvas"):
+        return mode
+    return "canvas" if (document.get("objects") or int(document.get("schema_version") or 1) >= 2) else "grid"
+
+
 def template_item(*, template_id: str, label: str, description: str, category: str, builtin: bool,
                   roles: list[dict[str, Any]], document: dict[str, Any], created_at: Any = None) -> dict[str, Any]:
     return {
         "id": template_id, "label": label, "description": description, "category": category, "builtin": builtin,
         "roles": [{k: r.get(k) for k in ("id", "label", "value_kinds", "required", "description")} for r in roles],
         "widget_count": len(document.get("widgets") or []), "variables": copy.deepcopy(document.get("variables") or []),
+        "layout_mode": layout_mode_of(document), "object_count": len(document.get("objects") or []),
         "created_at": created_at,
     }
 

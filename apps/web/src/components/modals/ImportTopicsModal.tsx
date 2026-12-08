@@ -19,9 +19,11 @@ interface PreviewRow {
   parent?: string;
 }
 
+const DEFAULT_LEVEL_TYPES = ['enterprise', 'site', 'area', 'zone', 'line', 'machine'];
+
 const EXAMPLE = [
-  'uns/Enterprise/Site/Area/Line-01/Machine-01/state',
-  'uns/Enterprise/Site/Area/Line-01/Machine-02/state',
+  'uns/Acme/Operations/Zone-A/Asset-01/state',
+  'uns/Acme/Operations/Zone-A/Asset-02/state',
 ].join('\n');
 
 function topicLines(text: string): string[] {
@@ -31,9 +33,18 @@ function topicLines(text: string): string[] {
     .filter(Boolean);
 }
 
+/** "enterprise, site, zone" -> ['enterprise', 'site', 'zone'] (order kept, empties dropped). */
+export function parseLevelTypes(text: string): string[] {
+  return text
+    .split(/[,\n]/)
+    .map((item) => item.trim().toLowerCase().replace(/\s+/g, '_'))
+    .filter(Boolean);
+}
+
 export const ImportTopicsModal: React.FC<ImportTopicsModalProps> = ({ isOpen, onClose, onSuccess }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
   const [topicsText, setTopicsText] = useState('');
+  const [levelTypesText, setLevelTypesText] = useState(DEFAULT_LEVEL_TYPES.join(', '));
   const [loading, setLoading] = useState<'preview' | 'import' | null>(null);
   // In-flight guard: one preview / import request at a time, even on a double click.
   const busyRef = useRef(false);
@@ -47,6 +58,7 @@ export const ImportTopicsModal: React.FC<ImportTopicsModalProps> = ({ isOpen, on
   useEffect(() => {
     if (!isOpen) return;
     setTopicsText('');
+    setLevelTypesText(DEFAULT_LEVEL_TYPES.join(', '));
     setError(null);
     setPreview(null);
     setLoading(null);
@@ -55,6 +67,7 @@ export const ImportTopicsModal: React.FC<ImportTopicsModalProps> = ({ isOpen, on
   if (!isOpen) return null;
 
   const lines = topicLines(topicsText);
+  const levelTypes = parseLevelTypes(levelTypesText);
 
   const request = (dryRun: boolean) =>
     api<{
@@ -63,7 +76,13 @@ export const ImportTopicsModal: React.FC<ImportTopicsModalProps> = ({ isOpen, on
       conflicts?: unknown;
     }>('/api/v1/resources/import/from-topics', {
       method: 'POST',
-      body: JSON.stringify({ topics: lines, dry_run: dryRun, prefix_levels: 1, skip_suffix_levels: 1 }),
+      body: JSON.stringify({
+        topics: lines,
+        dry_run: dryRun,
+        prefix_levels: 1,
+        skip_suffix_levels: 1,
+        level_types: levelTypes,
+      }),
     });
 
   const handlePreview = async () => {
@@ -182,8 +201,48 @@ export const ImportTopicsModal: React.FC<ImportTopicsModalProps> = ({ isOpen, on
               />
               <p className="mt-1.5 text-[11px] text-slate-500 leading-relaxed">
                 Press Ctrl+Enter to preview, then again to import. The first level (for example <span className="font-mono">uns</span>) and the last level (the data
-                group, for example <span className="font-mono">state</span>) are skipped. The remaining levels become
-                enterprise, site, area, zone, line and machine, in that order. Resources that already exist are kept.
+                group, for example <span className="font-mono">state</span>) are skipped. The remaining levels become{' '}
+                {levelTypes.length ? (
+                  <span className="font-semibold text-slate-700">{levelTypes.join(', ')}</span>
+                ) : (
+                  'the level types below'
+                )}
+                , in that order. Resources that already exist are kept.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="import-level-types" className="block text-xs font-semibold text-slate-700 mb-1">
+                Level types, in order
+              </label>
+              <input
+                id="import-level-types"
+                type="text"
+                value={levelTypesText}
+                onChange={(event) => {
+                  setLevelTypesText(event.target.value);
+                  setPreview(null);
+                }}
+                placeholder="enterprise, site, area, zone, line, machine"
+                className="w-full h-9 px-3 bg-white border border-slate-200 rounded-lg font-mono text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#EF1B24]/20 focus:border-[#EF1B24]"
+              />
+              {levelTypes.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                  {levelTypes.map((type, index) => (
+                    <span
+                      key={`${type}-${index}`}
+                      className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border border-slate-200 bg-slate-50 text-[10px] text-slate-700"
+                    >
+                      <span className="text-slate-400 tabular-nums">{index + 1}</span>
+                      <span className="font-mono">{type}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <p className="mt-1.5 text-[11px] text-slate-500">
+                Comma separated. Level 1 of the topic (after the skipped prefix) gets the first type. Use the key of a
+                resource type (built-in or your own), for example{' '}
+                <span className="font-mono">zone</span> or <span className="font-mono">storage_tank</span>.
               </p>
             </div>
 

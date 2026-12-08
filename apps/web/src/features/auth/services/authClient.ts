@@ -2,6 +2,14 @@ import { readCookie } from './csrf'
 
 const API_BASE = '/api/v1'
 
+function detectTimezone(): string {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
+  } catch {
+    return 'UTC'
+  }
+}
+
 export type AuthApiError = {
   status: number
   code: string
@@ -102,7 +110,7 @@ export const bootstrap = (body: {
       full_name: body.full_name,
       display_name: 'My Workspace',
       locale: 'en',
-      timezone: 'Asia/Ho_Chi_Minh',
+      timezone: detectTimezone(),
     }),
   })
 }

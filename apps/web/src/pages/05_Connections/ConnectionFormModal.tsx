@@ -725,7 +725,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
       : protocol === 'websocket'
         ? 'Latest values are emitted at most once per interval, only when a frame arrived.'
         : 'How often the collector reads the source.'
-  } Applies to the whole connection job: every machine read through this connection. ${pollIntervalMin(protocol)}–86 400 000 ms.`;
+  } Applies to the whole connection job: every resource read through this connection. ${pollIntervalMin(protocol)}–86 400 000 ms.`;
 
   return (
     <ModalPortal>
@@ -810,7 +810,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
                   if (fieldErrors.name) setFieldErrors(({ name: _stale, ...rest }) => rest);
                 }}
                 aria-invalid={Boolean(fieldErrors.name)}
-                placeholder="e.g. Line PLC gateway"
+                placeholder="e.g. Site gateway"
                 className={inputCls.replace('font-mono', 'font-semibold')}
               />
               {err('name')}
@@ -834,7 +834,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
                   </option>
                 ))}
               </select>
-              {siteOptions.length === 0 && sitesLoaded && <p className="text-[11px] text-amber-700 mt-0.5">Create a site in the Factory Model first.</p>}
+              {siteOptions.length === 0 && sitesLoaded && <p className="text-[11px] text-amber-700 mt-0.5">Create a site under Asset Hierarchy first.</p>}
               {err('site')}
             </div>
           </div>
@@ -844,7 +844,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
               <div className="grid grid-cols-3 gap-3">
                 <div className="col-span-2">
                   <label className={labelCls}>Host*</label>
-                  <input value={modbusHost} onChange={(e) => { setModbusHost(e.target.value); markDirty(); }} placeholder="plc.example.local" className={inputCls} />
+                  <input value={modbusHost} onChange={(e) => { setModbusHost(e.target.value); markDirty(); }} placeholder="broker.example.local" className={inputCls} />
                   {err('modbusHost')}
                 </div>
                 <div>
@@ -857,7 +857,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
                 <div>
                   <label className={labelCls}>Default unit ID (0–247)</label>
                   <input type="number" value={unitId} onChange={(e) => { setUnitId(Number(e.target.value)); markDirty(); }} className={inputCls} />
-                  <p className="text-[10px] text-[#64748B] mt-0.5">Fields can override it per machine.</p>
+                  <p className="text-[10px] text-[#64748B] mt-0.5">Fields can override it per resource.</p>
                   {err('unitId')}
                 </div>
                 <div>
@@ -1100,7 +1100,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
                     setTestResult(null);
                     markDirty();
                   }}
-                  placeholder="/api/v1/machines/<machine>/status"
+                  placeholder="/api/v1/assets/<asset>/status"
                   className={`${inputCls} font-mono`}
                 />
                 <p className="text-[10px] text-[#64748B] mt-0.5">

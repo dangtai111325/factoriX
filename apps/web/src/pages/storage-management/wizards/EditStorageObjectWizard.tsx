@@ -48,6 +48,7 @@ import {
   isSystemStorageName,
 } from '../../../lib/storagePhysicalApi';
 import { displayLabelOf } from '../objectViews';
+import { notifyCatalogChanged } from '../../../lib/catalogSync';
 import { StableSchemaEditor } from './StableSchemaEditor';
 
 // ============================================================================
@@ -399,6 +400,8 @@ export const EditStorageObjectWizard: React.FC = () => {
       if (objectKind === 'database') dbDraft.clearDraft();
       if (objectKind === 'stable') stableDraft.clearDraft();
       if (objectKind === 'subtable') subtableDraft.clearDraft();
+      // The object changed; a subtable also changes the "recorded in …" status of Data Model fields.
+      notifyCatalogChanged('storage', ...(objectKind === 'subtable' ? (['data_models'] as const) : []));
 
       // Check if operation needs polling
       if (res && 'id' in res && 'operation_kind' in res) {

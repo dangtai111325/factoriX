@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { once } from '../../lib/useSubmit';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { deleteModel, errorText, setRunning } from './api';
 import { DuplicateDialog, DuplicateToMachinesDialog } from './DuplicateDialogs';
 import { useModelList } from './hooks';
@@ -53,6 +54,7 @@ export const DataModelsPage: React.FC = () => {
       await once(`dm-run:${m.id}`, () => setRunning(m.id, resume));
       list.setModels((prev) => prev.map((x) => (x.id === m.id ? { ...x, state: resume ? 'RUNNING' : 'PAUSED' } : x)));
       setRefreshToken((n) => n + 1);
+      notifyCatalogChanged('data_models');
       show({ message: `${resume ? 'Resumed' : 'Paused'} “${m.name}”.`, tone: 'success' });
     } catch (err) {
       show({ message: errorText(err, `Could not ${resume ? 'resume' : 'pause'} the model.`), tone: 'error' });
@@ -117,6 +119,7 @@ export const DataModelsPage: React.FC = () => {
     else list.setModels((prev) => prev.map((m) => (ids.has(m.id) && !failed.some((f) => f.startsWith(`${m.name}:`)) ? { ...m, state: kind === 'resume' ? 'RUNNING' : 'PAUSED' } : m)));
     void list.reload(true);
     setRefreshToken((n) => n + 1);
+    notifyCatalogChanged('data_models');
     const verb = kind === 'delete' ? 'Deleted' : kind === 'pause' ? 'Paused' : 'Resumed';
     if (failed.length) {
       setBulkError(`${verb} ${done} of ${models.length}. Failed: ${failed.slice(0, 3).join('; ')}${failed.length > 3 ? ' …' : ''}`);
@@ -138,6 +141,7 @@ export const DataModelsPage: React.FC = () => {
           onSaved={(id, message) => {
             void list.reload(true);
             setRefreshToken((n) => n + 1);
+            notifyCatalogChanged('data_models');
             show({ message, tone: 'success' });
             go({ model: id });
           }}
@@ -179,6 +183,7 @@ export const DataModelsPage: React.FC = () => {
         onDone={(id, message) => {
           setDup(null);
           void list.reload(true);
+          notifyCatalogChanged('data_models');
           show({ message, tone: 'success' });
           if (id) go({ model: id });
         }}
@@ -190,6 +195,7 @@ export const DataModelsPage: React.FC = () => {
           setDupMachines(null);
           setSelection(new Set());
           void list.reload(true);
+          if (ids.length) notifyCatalogChanged('data_models');
           if (ids.length) show({ message, tone: 'success' });
           if (ids.length) go({});
         }}
@@ -197,7 +203,7 @@ export const DataModelsPage: React.FC = () => {
       <ConfirmDialog
         isOpen={Boolean(toDelete)}
         title={`Delete “${toDelete?.name || ''}”?`}
-        message="The model stops sampling and leaves the catalog. Its recent snapshots are discarded. Signals and machines are not affected."
+        message="The model stops sampling and leaves the catalog. Its recent snapshots are discarded. Signals and resources are not affected."
         confirmLabel="Delete model"
         busyLabel="Deleting…"
         error={deleteError}
@@ -212,6 +218,7 @@ export const DataModelsPage: React.FC = () => {
             setToDelete(null);
             list.setModels((prev) => prev.filter((m) => m.id !== id));
             void list.reload(true);
+            notifyCatalogChanged('data_models');
             show({ message: `Deleted “${name}”.`, tone: 'success' });
             if (modelParam === id || editParam === id) go({});
           } catch (err) {
@@ -236,7 +243,7 @@ export const DataModelsPage: React.FC = () => {
             : bulkOp.models.length === 0
             ? `None of the selected models can be ${bulkOp.kind === 'pause' ? 'paused (all are paused already)' : 'resumed (all are running already)'}.`
             : bulkOp.kind === 'delete'
-            ? 'They stop sampling and leave the catalog. Their recent snapshots are discarded. Signals and machines are not affected.'
+            ? 'They stop sampling and leave the catalog. Their recent snapshots are discarded. Signals and resources are not affected.'
             : bulkOp.kind === 'pause'
             ? 'They stop producing bodies until resumed. Their definitions are kept.'
             : 'They start sampling again at their own rate.'

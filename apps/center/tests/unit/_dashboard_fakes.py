@@ -205,6 +205,13 @@ class DashboardStore:
         del self.dashboards[str(dashboard_id)]
         return len(self.revisions.pop(str(dashboard_id), []))
 
+    async def delete_dashboard_permanently(self, _s: Any, tenant_id: UUID, dashboard_id: UUID) -> int | None:
+        row = self.dashboards.get(str(dashboard_id))
+        if row is None or row["tenant_id"] != tenant_id:
+            return None
+        del self.dashboards[str(dashboard_id)]
+        return len(self.revisions.pop(str(dashboard_id), []))
+
     async def list_templates(self, _s: Any, tenant_id: UUID) -> list[dict[str, Any]]:
         return [copy.deepcopy(t) for t in self.templates.values() if t["tenant_id"] == tenant_id]
 
@@ -225,6 +232,25 @@ class DashboardStore:
         del self.templates[str(template_id)]
         return True
 
+    async def update_template(self, _s: Any, tenant_id: UUID, template_id: UUID, *, now: datetime,
+                              name: str | None = None, description: str | None = None, category: str | None = None,
+                              document: dict[str, Any] | None = None, roles: list[dict[str, Any]] | None = None) -> bool:
+        t = self.templates.get(str(template_id))
+        if t is None or t["tenant_id"] != tenant_id:
+            return False
+        if name is not None:
+            t["name"] = name
+        if description is not None:
+            t["description"] = description
+        if category is not None:
+            t["category"] = category
+        if document is not None:
+            t["document_json"] = json.loads(json.dumps(document))
+        if roles is not None:
+            t["roles_json"] = copy.deepcopy(roles)
+        t["updated_at"] = now
+        return True
+
     async def audit(self, _s: Any, **kw: Any) -> None:
         self.audits.append(kw)
 
@@ -233,8 +259,8 @@ def install_store(monkeypatch: Any, store_fake: DashboardStore) -> None:
     from factorix.application.dashboards import service, store
 
     for name in ("list_dashboards", "get_dashboard", "insert_dashboard", "update_dashboard", "next_revision", "insert_revision",
-                 "list_revisions", "get_revision", "dashboard_states", "delete_archived_dashboard", "list_templates", "get_template", "insert_template",
-                 "delete_template"):
+                 "list_revisions", "get_revision", "dashboard_states", "delete_archived_dashboard", "delete_dashboard_permanently",
+                 "list_templates", "get_template", "insert_template", "delete_template", "update_template"):
         monkeypatch.setattr(store, name, getattr(store_fake, name))
     monkeypatch.setattr(service, "audit", store_fake.audit)
 

@@ -78,13 +78,17 @@ export const DonutChart: React.FC<DonutChartProps> = ({
 
         {/* Legend */}
         <div className="space-y-1.5">
-          {segments.map((seg, idx) => (
-            <div key={idx} className="flex items-center gap-2 text-[12px]">
-              <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: seg.color }} />
-              <span className="text-[#657794] min-w-[70px]">{seg.label}</span>
-              <span className="font-bold text-[#111B37] tabular-nums">{seg.value}</span>
-            </div>
-          ))}
+          {segments.map((seg, idx) => {
+            const pct = total > 0 ? Math.round((seg.value / total) * 100) : 0;
+            return (
+              <div key={idx} className="flex items-center gap-2 text-[12px]">
+                <span className="w-2.5 h-2.5 rounded-full flex-shrink-0" style={{ backgroundColor: seg.color }} />
+                <span className="text-[#657794] min-w-[70px]">{seg.label}</span>
+                <span className="font-bold text-[#111B37] tabular-nums">{seg.value}</span>
+                <span className="text-[11px] text-[#94A3B8] tabular-nums">({pct}%)</span>
+              </div>
+            );
+          })}
         </div>
       </div>
     </div>

@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules import storage_bindings as SB
 from factorix.modules.common import fetch_all, iso_ms, utcnow
+from factorix.modules.storage_objects import friendly_system_display_name, is_system_stable
 
 MAX_PAGE_SIZE = 500
 
@@ -127,6 +128,135 @@ async def recorded_items(session: AsyncSession, tenant_id: UUID) -> list[dict[st
     return out
 
 
+async def _declared_objects(session: AsyncSession, tenant_id: UUID) -> dict[str, list[dict[str, Any]]]:
+    """Registered databases / stables / subtables (``storage_objects``), grouped by kind."""
+    rows = await fetch_all(
+        session,
+        """
+        SELECT object_type, physical_db, physical_name, parent_name, display_name, status
+        FROM storage_objects
+        WHERE tenant_id = :tenant_id AND object_type IN ('database', 'stable', 'subtable') AND status <> 'PURGED'
+        ORDER BY physical_db, physical_name
+        """,
+        {"tenant_id": tenant_id},
+    )
+    out: dict[str, list[dict[str, Any]]] = {"database": [], "stable": [], "subtable": []}
+    for r in rows:
+        out.setdefault(str(r.get("object_type") or ""), []).append(dict(r))
+    return out
+
+
+def _source_label(row: dict[str, Any]) -> str:
+    """What feeds a recorded column: the Data Model field, else the signal key (never a machine)."""
+    if row.get("model_id"):
+        name = str(row.get("model_name") or "model")
+        return f"{name} · {SB.normalize_field_path(row.get('model_field_path'))}"
+    if row.get("signal_key"):
+        return str(row["signal_key"])
+    if row.get("signal_id"):
+        return str(row["signal_id"])
+    return ""
+
+
+def _column_entry(row: dict[str, Any]) -> dict[str, Any]:
+    """One recorded value column, with the Historian series token the browser plots."""
+    db, name, col = str(row["physical_db"]), str(row["physical_name"]), str(row["target_column"])
+    return {
+        "column": col,
+        "token": f"subtable:{db}.{name}:{col}",
+        "value_type": row.get("source_data_type"),
+        "unit": row.get("unit"),
+        "source_label": _source_label(row),
+        "binding_status": row.get("binding_status"),
+    }
+
+
+async def database_tree(session: AsyncSession, tenant_id: UUID, *, include_system: bool = False) -> dict[str, Any]:
+    """``database -> stable -> subtable -> bound column`` tree of the recorded storage.
+
+    Built from the storage metadata only (``storage_objects`` + ``storage_bindings``): no TDengine call and
+    nothing derived from the Factory Model, so a Data Model or a machine never appears here and the same
+    table is listed once. Every column carries its Historian series token
+    ``subtable:<db>.<subtable>:<column>``. System tables (``op_*`` / ``ms_*``) are the raw store and are
+    hidden unless ``include_system`` is set.
+    """
+    declared = await _declared_objects(session, tenant_id)
+    bindings = await _rows(session, tenant_id)
+
+    columns_of: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    binding_of: dict[tuple[str, str], dict[str, Any]] = {}
+    for r in bindings:
+        key = (str(r["physical_db"]), str(r["physical_name"]))
+        columns_of.setdefault(key, []).append(_column_entry(r))
+        binding_of.setdefault(key, r)
+
+    dbs: dict[str, dict[str, Any]] = {}
+
+    def database_entry(name: str) -> dict[str, Any]:
+        entry = dbs.get(name)
+        if entry is None:
+            entry = dbs[name] = {
+                "database": name,
+                "display_name": friendly_system_display_name("database", name),
+                "stables": [],
+            }
+        return entry
+
+    for row in declared["database"]:
+        entry = database_entry(str(row["physical_name"]))
+        if row.get("display_name"):
+            entry["display_name"] = str(row["display_name"])
+
+    stable_display = {
+        (str(r["physical_db"]), str(r["physical_name"])): str(r.get("display_name") or "")
+        for r in declared["stable"]
+    }
+
+    subtables: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for row in declared["subtable"]:
+        db, name = str(row["physical_db"]), str(row["physical_name"])
+        subtables[(db, str(row.get("parent_name") or ""), name)] = {
+            "subtable": name,
+            "display_name": str(row.get("display_name") or name),
+            "recording_status": str(row.get("status") or "ACTIVE").upper(),
+            "columns": sorted(columns_of.get((db, name), []), key=lambda c: c["column"]),
+        }
+    for (db, name), columns in columns_of.items():  # recorded but not registered: still visible
+        binding = binding_of.get((db, name)) or {}
+        key = (db, str(binding.get("parent_name") or ""), name)
+        if key not in subtables:
+            subtables[key] = {
+                "subtable": name,
+                "display_name": str(binding.get("display_name") or name),
+                "recording_status": str(binding.get("object_status") or "ACTIVE").upper(),
+                "columns": sorted(columns, key=lambda c: c["column"]),
+            }
+
+    stables: dict[tuple[str, str], dict[str, Any]] = {}
+    for (db, stable, _name), sub in sorted(subtables.items()):
+        if not include_system and is_system_stable(stable):
+            continue
+        key = (db, stable)
+        entry = stables.get(key)
+        if entry is None:
+            entry = stables[key] = {
+                "stable": stable,
+                "display_name": stable_display.get(key) or friendly_system_display_name("stable", stable),
+                "is_system": is_system_stable(stable),
+                "subtables": [],
+            }
+        entry["subtables"].append(sub)
+
+    for (db, _stable), entry in stables.items():
+        database_entry(db)["stables"].append(entry)
+
+    for entry in dbs.values():
+        entry["stables"].sort(key=lambda s: (s["display_name"].lower(), s["stable"]))
+        for stable in entry["stables"]:
+            stable["subtables"].sort(key=lambda s: (s["display_name"].lower(), s["subtable"]))
+    return {"databases": sorted(dbs.values(), key=lambda d: (d["display_name"].lower(), d["database"]))}
+
+
 def _matches(item: dict[str, Any], q: str) -> bool:
     hay = " ".join(str(v) for v in (
         item["subtable"], item["label"], item["stable"], item["column"], item["field_path"], item["model_name"],
@@ -183,7 +313,7 @@ async def search_recorded(
 
 async def recorded_for_signals(session: AsyncSession, tenant_id: UUID, signal_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
     """``signal id -> recorded series`` that store it: bound directly, or through a Data Model field that
-    maps exactly that signal (R2-17: "Recorded as other_aa10_01_speed_1")."""
+    maps exactly that signal (R2-17: "Recorded as other_asset_speed")."""
     wanted = {str(s).lower() for s in signal_ids if s}
     if not wanted:
         return {}

@@ -1,7 +1,7 @@
 /**
  * Historian — explore time-series values, state changes and stored records (plan §8.3).
  *
- * Layout follows the other navs: page header with actions, one toolbar card, a Factory Model source picker
+ * Layout follows the other navs: page header with actions, one toolbar card, an Asset Hierarchy source picker
  * on the left and the trend workspace on the right (Trend · Records · Events · Exports tabs).
  * The full state (series, range or absolute window, mode, live, compare, layout, hidden, tab) lives in the
  * URL, so a copied link reopens exactly the same view; saved views store the same state on the server.
@@ -35,6 +35,8 @@ import { MenuButton } from '../../components/common/MenuButton';
 import { Tabs } from '../../components/common/Tabs';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { useApp } from '../../store/AppContext';
+import { subscribeModels, subscribeSignals, subscribeSubtables, serverNowMs } from '../../lib/liveStream';
+import { extractField } from '../../features/dashboard/runtime/modelPath';
 import {
   createExportJob,
   deleteView,
@@ -67,11 +69,12 @@ import {
   Gap,
   HistorianTab,
   indexResponse,
+  isDiscreteType,
   kindOfToken,
-  liveIntervalMs,
   MAX_RANGE_MS,
   MAX_SERIES,
   MODES,
+  modelTokenOf,
   normalizeSeries,
   paramsFromState,
   rangeIssueFromParams,
@@ -87,6 +90,7 @@ import {
   stateFromParams,
   stateFromSpec,
   statusText,
+  subtableKeyOfToken,
   toLocalInput,
   TZ_LABEL,
   ViewState,
@@ -196,6 +200,12 @@ export const HistorianExplorerPage: React.FC = () => {
   const [slow, setSlow] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const [events, setEvents] = useState<HistorianEvent[]>([]);
+  /** Points pushed by the live stream since the last REST answer, per series token (~250 ms coalesced). */
+  const [livePoints, setLivePoints] = useState<Map<string, Pt[]>>(() => new Map());
+  /** Server clock of the last pushed point: the window ends here while following live. */
+  const [clock, setClock] = useState(() => serverNowMs());
+  const pendingLive = useRef(new Map<string, Pt[]>());
+  const flushTimer = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const seq = useRef(0);
   const rangeKey = state.range.kind === 'preset' ? state.range.preset : `${state.range.startMs}-${state.range.endMs}`;
@@ -280,20 +290,159 @@ export const HistorianExplorerPage: React.FC = () => {
   }, [run]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => () => abortRef.current?.abort(), []);
 
-  // Live follow: re-query after each answer (never overlapping), paused while the tab is hidden.
+  // Live follow. Each selected series is subscribed on the shared stream socket and pushed points are appended
+  // to the chart (~250 ms coalesced, deduplicated by timestamp, trimmed to the visible span); the window ends at
+  // the server's clock. A 45 s reconcile query repairs gaps and downsampled buckets — the whole window is never
+  // re-read on a push.
   const liveOn = state.live && state.range.kind === 'preset' && state.sources.length > 0;
-  useEffect(() => {
-    if (!liveOn || loading || error) return;
-    const span = result ? result.endMs - result.startMs : 3600e3;
-    const t = window.setTimeout(function tick() {
-      if (document.hidden) {
-        window.setTimeout(tick, 2000);
-        return;
+  const livePreset = state.range.kind === 'preset' ? state.range.preset : null;
+  const liveSpan = (livePreset ? RANGE_PRESETS.find((p) => p.id === livePreset)?.ms : 0) ?? 3600e3;
+
+  const flushLive = useCallback(() => {
+    flushTimer.current = null;
+    if (!pendingLive.current.size) return;
+    const now = serverNowMs();
+    const from = liveSpan > 0 ? now - liveSpan : 0;
+    const batch = pendingLive.current;
+    pendingLive.current = new Map();
+    setLivePoints((prev) => {
+      const next = new Map(prev);
+      batch.forEach((pts, token) => {
+        const byTs = new Map<number, Pt>();
+        for (const p of next.get(token) || []) if (p.t >= from) byTs.set(p.t, p);
+        // A pushed point wins over a queried one at the same instant (it is the same row, only newer).
+        for (const p of pts) if (p.t >= from) byTs.set(p.t, p);
+        next.set(token, Array.from(byTs.values()).sort((a, b) => a.t - b.t));
+      });
+      return next;
+    });
+    setClock(now);
+  }, [liveSpan]);
+  const flushRef = useRef(flushLive);
+  flushRef.current = flushLive;
+
+  const queueLive = useCallback((token: string, pt: Pt) => {
+    const list = pendingLive.current.get(token);
+    if (list) list.push(pt);
+    else pendingLive.current.set(token, [pt]);
+    if (flushTimer.current === null) flushTimer.current = window.setTimeout(() => flushRef.current(), 250);
+  }, []);
+
+  const liveTokens = useMemo(() => {
+    const signalsOut: string[] = [];
+    const modelsOut: string[] = [];
+    const tablesOut: string[] = [];
+    for (const token of state.sources) {
+      const kind = kindOfToken(token);
+      if (kind === 'signal') signalsOut.push(token);
+      else if (kind === 'model_field') {
+        const m = modelTokenOf(token);
+        if (m) modelsOut.push(m.modelId);
+      } else {
+        const s = subtableKeyOfToken(token);
+        if (s) tablesOut.push(s.key);
       }
+    }
+    return { signals: signalsOut, models: Array.from(new Set(modelsOut)), tables: Array.from(new Set(tablesOut)) };
+  }, [state.sources.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
+  const liveSignalsKey = liveTokens.signals.join(',');
+  const liveModelsKey = liveTokens.models.join(',');
+  const liveTablesKey = liveTokens.tables.join(',');
+
+  const numOf = (v: unknown): number | null => {
+    if (typeof v === 'number') return Number.isFinite(v) ? v : null;
+    if (typeof v === 'boolean') return v ? 1 : 0;
+    if (typeof v === 'string' && v.trim() !== '' && !Number.isNaN(Number(v))) return Number(v);
+    return null;
+  };
+  /** A pushed point: text / boolean / JSON series carry no numeric value (they are drawn as state bands). */
+  const pushedPoint = (token: string, t: number, value: unknown, q: string, kind: string, sourceTime?: string | null): Pt => ({
+    t,
+    v: isDiscreteType(catalog.current.get(token)?.valueType) ? null : numOf(value),
+    raw: value,
+    q,
+    kind,
+    sourceTime: sourceTime ?? null,
+  });
+
+  useEffect(() => {
+    if (!liveOn) return;
+    const off: Array<() => void> = [];
+    if (liveTokens.signals.length > 0) {
+      off.push(
+        subscribeSignals(liveTokens.signals, (msg) => {
+          const at = Date.parse(String(msg.received_time || msg.source_time || msg.evaluated_at || ''));
+          queueLive(
+            String(msg.signal_id),
+            pushedPoint(String(msg.signal_id), Number.isFinite(at) ? at : serverNowMs(), msg.value, String(msg.quality || '').toUpperCase(), 'LATEST', msg.source_time ?? null),
+          );
+        }),
+      );
+    }
+    if (liveTokens.models.length > 0) {
+      off.push(
+        subscribeModels(liveTokens.models, (msg) => {
+          if (msg.type !== 'model_body') return;
+          const at = msg.sampled_at ? Date.parse(msg.sampled_at) : NaN;
+          const t = Number.isFinite(at) ? at : serverNowMs();
+          let body: unknown = null;
+          try {
+            body = msg.body ? JSON.parse(msg.body) : null;
+          } catch {
+            return;
+          }
+          for (const token of state.sources) {
+            const m = modelTokenOf(token);
+            if (!m || m.modelId !== msg.group_id) continue;
+            const found = extractField(body, m.path);
+            if (!found.found) continue;
+            queueLive(token, pushedPoint(token, t, found.value, '', 'MODEL_SAMPLE'));
+          }
+        }),
+      );
+    }
+    if (liveTokens.tables.length > 0) {
+      off.push(
+        subscribeSubtables(liveTokens.tables, (msg) => {
+          const at = Date.parse(String(msg.ts || ''));
+          const t = Number.isFinite(at) ? at : serverNowMs();
+          for (const token of state.sources) {
+            const s = subtableKeyOfToken(token);
+            if (!s || s.key !== msg.subtable_key) continue;
+            if (!s.column || !(s.column in (msg.values || {}))) continue;
+            const value = msg.values[s.column];
+            queueLive(token, pushedPoint(token, t, value, '', 'MANAGED_RECORDED'));
+          }
+        }),
+      );
+    }
+    return () => {
+      off.forEach((fn) => fn());
+      pendingLive.current.clear();
+      if (flushTimer.current !== null) {
+        window.clearTimeout(flushTimer.current);
+        flushTimer.current = null;
+      }
+    };
+  }, [liveOn, liveSignalsKey, liveModelsKey, liveTablesKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Reconcile: repair gaps and downsampled ranges of the window at a low frequency (never on a push).
+  useEffect(() => {
+    if (!liveOn) return;
+    const t = window.setInterval(() => {
+      if (document.hidden) return;
       void run({ silent: true });
-    }, liveIntervalMs(span));
-    return () => window.clearTimeout(t);
-  }, [liveOn, loading, error, result, run]);
+    }, 45000);
+    // Coming back to a hidden tab leaves a hole: fill it as soon as the tab is visible again.
+    const onVisible = () => {
+      if (!document.hidden) void run({ silent: true });
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  }, [liveOn, run]);
 
   const cancel = () => {
     abortRef.current?.abort();
@@ -305,15 +454,16 @@ export const HistorianExplorerPage: React.FC = () => {
 
   // ------------------------------------------------------------------ derived series
   // An absolute window (zoom, pan, custom) applies at once to the points already loaded; a relative one
-  // follows the last answer so "last 15 min" does not drift between refreshes.
-  const win =
-    state.range.kind === 'abs'
-      ? { startMs: state.range.startMs, endMs: state.range.endMs }
-      : result
-        ? { startMs: result.startMs, endMs: result.endMs }
-        : resolveRange(state.range);
+  // follows the last answer so "last 15 min" does not drift between refreshes — except while following live,
+  // where the window ends at the server clock of the newest pushed point.
+  const win = useMemo(() => {
+    if (state.range.kind === 'abs') return { startMs: state.range.startMs, endMs: state.range.endMs };
+    if (liveOn) return { startMs: clock - liveSpan, endMs: clock };
+    if (result) return { startMs: result.startMs, endMs: result.endMs };
+    return resolveRange(state.range);
+  }, [state.range, liveOn, clock, liveSpan, result]);
   const byToken = useMemo(() => indexResponse(result?.res), [result]);
-  const allSeries: Series[] = useMemo(
+  const baseSeries: Series[] = useMemo(
     () =>
       state.sources.map((tok) => {
         const sr = byToken.get(tok);
@@ -342,6 +492,24 @@ export const HistorianExplorerPage: React.FC = () => {
       }),
     [state.sources, byToken, labelOf, colorOf],
   );
+  /**
+   * The queried history plus the points the stream pushed since that answer. Pushed points are inserted by
+   * timestamp (a push replaces a queried point of the same instant), trimmed to the visible window and never
+   * merged into the REST state: a reconcile replaces the query, the pushes stay on top.
+   */
+  const allSeries: Series[] = useMemo(() => {
+    if (livePoints.size === 0) return baseSeries;
+    const from = win.startMs - 1;
+    return baseSeries.map((s) => {
+      const extra = livePoints.get(s.token);
+      if (!extra || extra.length === 0) return s;
+      const byTs = new Map<number, Pt>();
+      for (const p of s.points) if (p.t >= from) byTs.set(p.t, p);
+      for (const p of extra) if (p.t >= from) byTs.set(p.t, p);
+      const points = Array.from(byTs.values()).sort((a, b) => a.t - b.t);
+      return { ...s, points, total: Math.max(s.total, points.length), status: s.status === 'LOADING' && points.length > 0 ? 'OK' : s.status };
+    });
+  }, [baseSeries, livePoints, win.startMs]);
   const visible = allSeries.filter((s) => !state.hidden.includes(s.token) && s.status !== 'LOADING');
   const compareSeries: Series[] = useMemo(() => {
     if (!result?.compare) return [];
@@ -787,7 +955,7 @@ export const HistorianExplorerPage: React.FC = () => {
           icon={<Radio className={`w-3.5 h-3.5 ${liveOn ? 'animate-pulse' : ''}`} />}
           aria-pressed={liveOn}
           disabled={state.range.kind !== 'preset' || !state.sources.length}
-          title={state.range.kind !== 'preset' ? 'Live follow works with “last …” ranges' : `Refresh every ${liveIntervalMs(win.endMs - win.startMs) / 1000} s and keep the window ending now`}
+          title={state.range.kind !== 'preset' ? 'Live follow works with “last …” ranges' : 'Stream new values as they arrive and keep the window ending now (history is re-read every 45 s to fill gaps)'}
           onClick={() => patch({ live: !state.live })}
         >
           {liveOn ? 'Live' : 'Follow live'}
@@ -962,7 +1130,7 @@ export const HistorianExplorerPage: React.FC = () => {
             }
           >
             No stored rows for the selected series in this window.
-            {state.mode !== 'operational' && ' Recorded and reconstructed views only show what your recording rules stored — try Raw readings to see every reading.'}
+            {state.mode !== 'operational' && ' Stored and Reconstructed views only show what your recording rules kept — try Raw to see every reading.'}
           </Banner>
         )}
         <HistorianTrendChart
@@ -1111,7 +1279,7 @@ export const HistorianExplorerPage: React.FC = () => {
               }
             >
               <p>
-                Tick signals, Data Model fields or recorded tables in the Factory Model on the left (up to {MAX_SERIES}). Series with different units get their own axis;
+                Tick signals, Data Model fields or storage columns in the picker on the left (up to {MAX_SERIES}). Series with different units get their own axis;
                 text and on/off values are drawn as state bands.
               </p>
               <p className="mt-1">Tip: “Open in Historian” on a signal or a recorded table opens it here directly.</p>

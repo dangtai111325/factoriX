@@ -63,7 +63,7 @@ export const DatabaseBasicsStep: React.FC<StepProps> = ({ data, onChange, errors
               type="text"
               value={data.physical_name}
               onChange={(e) => onChange({ physical_name: e.target.value.toLowerCase().trim() })}
-              placeholder="e.g. factory_telemetry_db"
+              placeholder="e.g. site_telemetry_db"
               className={`w-full h-9 px-3 rounded-lg border text-[13px] font-mono transition-colors focus:outline-none focus:ring-2 ${
                 errors.physical_name
                   ? 'border-[#EF1B24] focus:ring-red-100'
@@ -92,7 +92,7 @@ export const DatabaseBasicsStep: React.FC<StepProps> = ({ data, onChange, errors
             type="text"
             value={data.display_name}
             onChange={(e) => onChange({ display_name: e.target.value })}
-            placeholder="e.g. Plant 1 Factory Telemetry"
+            placeholder="e.g. Operations telemetry"
             className="w-full h-9 px-3 rounded-lg border border-[#D4DFEC] text-[13px] transition-colors focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
           />
           <p className="text-[11px] text-[#657794] mt-1">
@@ -110,7 +110,7 @@ export const DatabaseBasicsStep: React.FC<StepProps> = ({ data, onChange, errors
             maxLength={DESCRIPTION_MAX_LENGTH}
             onChange={(e) => onChange({ description: e.target.value })}
             rows={3}
-            placeholder="Document what data streams this database holds, retention expectations, and plant context…"
+            placeholder="Document what data streams this database holds, retention expectations, and hierarchy context…"
             className={`w-full p-3 rounded-lg border text-[13px] transition-colors focus:outline-none focus:ring-2 resize-none ${
               errors.description ? 'border-[#EF1B24] focus:ring-red-100' : 'border-[#D4DFEC] focus:border-blue-500 focus:ring-blue-100'
             }`}
@@ -170,7 +170,7 @@ export const DatabaseSettingsStep: React.FC<StepProps> = ({ data, onChange, erro
               {
                 id: 'ms',
                 label: 'Milliseconds (ms)',
-                desc: 'Standard for machinery, SCADA, PLC telemetry (1,000 pts/sec)',
+                desc: 'Standard for operations and equipment telemetry (1,000 pts/sec)',
                 recommended: true,
               },
               {

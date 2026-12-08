@@ -1641,7 +1641,7 @@ null = auto, display), `show_quality` (boolean, true, display).
 
 | type | category | bindings / roles | history | type-specific options (key = default) |
 |---|---|---|---|---|
-| `kpi` | value | 1, number/any | optional | `value_mode`=latest (latest min max avg sum count delta first) · `prefix`="" · `suffix`="" · `show_unit`=true · `compact`=false · `sparkline`=false · `color_mode`=value (value background none) · `font_size`=lg (sm md lg xl) · `icon`=none (none activity gauge thermometer zap droplet fan cpu factory) · `null_text`="—" · `thresholds`=[] |
+| `kpi` | value | 1, number/any | optional | `value_mode`=latest (latest min max avg sum count delta first) · `prefix`="" · `suffix`="" · `show_unit`=true · `compact`=false · `sparkline`=false · `color_mode`=value (value background none) · `font_size`=lg (sm md lg xl) · `icon`=none (none activity gauge thermometer zap droplet fan cpu factory building layers box globe flame sun shield truck) · `null_text`="—" · `thresholds`=[] |
 | `gauge` | value | 1, number | none | `variant`=radial (radial semicircle horizontal vertical) · `min`=0 · `max`=100 · `target`=null · `show_value`=true · `show_ticks`=true · `thresholds`=[] |
 | `progress` | value | roles actual (req) + target (opt), number | none | `target_value`=100 (used without a target binding) · `min`=0 · `direction`=horizontal (horizontal vertical) · `show_percent`=true · `show_values`=true · `thresholds`=[] (on percent) |
 | `status` | status | 1, any | none | `variant`=pill (led pill tile text) · `mappings`=[] · `show_raw`=false · `show_time`=true · `unknown_label`="Unknown" · `unknown_color`="#94A3B8" · `blink`=off (off slow) |

@@ -145,7 +145,7 @@ export const SearchModal: React.FC = () => {
 
     const limit = (items: ResultItem[], idle: number) => items.slice(0, hasQuery ? SECTION_LIMIT : idle);
     const all: Section[] = [
-      { key: 'resources', label: 'Factory Resources', icon: <Box className="w-3.5 h-3.5 text-[#2A82E7]" />, items: limit(resourceItems, 3), total: resourceItems.length },
+      { key: 'resources', label: 'Asset Resources', icon: <Box className="w-3.5 h-3.5 text-slate-600" />, items: limit(resourceItems, 3), total: resourceItems.length },
       { key: 'signals', label: 'Signals', icon: <Activity className="w-3.5 h-3.5 text-[#0DBA67]" />, items: limit(signalItems, 3), total: signalItems.length },
       { key: 'connections', label: 'Connections', icon: <Database className="w-3.5 h-3.5 text-[#8858EA]" />, items: limit(connectionItems, 2), total: connectionItems.length },
       { key: 'models', label: 'Data Models', icon: <Layers className="w-3.5 h-3.5 text-[#7C3AED]" />, items: limit(modelItems, 2), total: modelItems.length },

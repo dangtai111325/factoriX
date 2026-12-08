@@ -26,7 +26,7 @@ interface SimilarResourcesDialogProps {
   source: ResourceNode;
   candidates: ResourceNode[];
   rows: FieldRow[];
-  /** Address settings of the source machine (source time node / path, QoS…); rewritten per target. */
+  /** Address settings of the source resource (source time node / path, QoS…); rewritten per target. */
   settings: AddressSettings;
   sourceUnitId: number;
   /** Rewrites confirmed earlier (edited again when the dialog reopens). */
@@ -36,8 +36,8 @@ interface SimilarResourcesDialogProps {
 }
 
 /**
- * "Apply to similar machines": the user picks target machines and reviews the generated addresses.
- * Text protocols rewrite the machine identifier (and the OPC namespace index); Modbus needs the target
+ * "Apply to similar resources": the user picks target resources and reviews the generated addresses.
+ * Text protocols rewrite the resource identifier (and the OPC namespace index); Modbus needs the target
  * unit ID and an offset per field. Nothing is confirmed while a target would reuse the source addresses.
  */
 export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
@@ -134,7 +134,7 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
       setSelected((prev) => ({ ...prev, [rw.resourceId]: { ...prev[rw.resourceId], offsets: { ...prev[rw.resourceId].offsets, ...map } } }));
       applied += 1;
     });
-    setMatrixInfo(applied ? `Offsets filled for ${applied} machine(s). Review them below.` : 'No line starts with the code of a selected machine.');
+    setMatrixInfo(applied ? `Offsets filled for ${applied} resource(s). Review them below.` : 'No line starts with the code of a selected resource.');
   };
 
   const textInput = 'px-2 py-1 border border-slate-300 rounded text-[11px] font-mono';
@@ -145,9 +145,9 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
       <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="w-full max-w-5xl max-h-[90vh] bg-white border border-slate-300 shadow-xl rounded-xl flex flex-col overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex items-start justify-between gap-3">
           <div>
-            <h3 id={titleId} className="text-[14px] font-bold text-[#111B37]">Apply to similar machines</h3>
+            <h3 id={titleId} className="text-[14px] font-bold text-[#111B37]">Apply to similar resources</h3>
             <p className="text-[12px] text-[#657794] mt-0.5">
-              Create the same {rows.length} signal(s) on other machines. Every target needs its own source addresses: review the generated table before confirming.
+              Create the same {rows.length} signal(s) on other resources. Every target needs its own source addresses: review the generated table before confirming.
             </p>
           </div>
           <button type="button" aria-label="Close" onClick={onCancel} className="p-1 text-slate-400 hover:text-slate-700">
@@ -157,9 +157,9 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
 
         <div className="flex-1 overflow-y-auto p-4 space-y-4 text-[12px]">
           <fieldset>
-            <legend className="text-[11px] font-bold uppercase text-[#657794] mb-1.5">Target machines</legend>
+            <legend className="text-[11px] font-bold uppercase text-[#657794] mb-1.5">Target resources</legend>
             {candidates.length === 0 ? (
-              <p className="text-[#657794]">No other {source.type} exists in this site.</p>
+              <p className="text-[#657794]">No other {source.type} exists in this model.</p>
             ) : (
               <div className="flex flex-wrap gap-2">
                 {candidates.map((res) => (
@@ -178,7 +178,7 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
               <p className="text-[11px] text-[#657794]">
                 Every address of <span className="font-mono">{source.code}</span>, including the source time {protocol === 'opcua' ? 'node' : 'path'}, is
                 rewritten by replacing the text below{protocol === 'opcua' ? ' and the namespace index (ns=…)' : ''}. Adjust when the source uses another
-                identifier for the machine. Addresses that would still point at {source.code} are marked red and block the confirmation.
+                identifier for the resource. Addresses that would still point at {source.code} are marked red and block the confirmation.
               </p>
               {ordered.map((rw) => (
                 <div key={rw.resourceId} className="border border-slate-200 rounded-lg">
@@ -252,8 +252,8 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
           {ordered.length > 0 && protocol === 'modbus' && (
             <div className="space-y-3">
               <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg text-[11px] text-amber-900">
-                Modbus register maps differ per machine. Enter the unit ID and the start offset of every field for each target, or paste an offset table
-                (one machine per line: machine code followed by the offsets in field order; ranges such as 714–721 use their start).
+                Modbus register maps differ per resource. Enter the unit ID and the start offset of every field for each target, or paste an offset table
+                (one resource per line: resource code followed by the offsets in field order; ranges such as 714–721 use their start).
               </div>
               <div className="space-y-1.5">
                 <textarea
@@ -334,7 +334,7 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
 
         <div className="p-4 border-t border-slate-200 flex items-center justify-between gap-2">
           <span className="text-[11px] text-[#657794]">
-            {ordered.length} machine(s) × {rows.length} field(s) = {ordered.length * rows.length} additional signal(s)
+            {ordered.length} resource(s) × {rows.length} field(s) = {ordered.length * rows.length} additional signal(s)
           </span>
           <div className="flex gap-2">
             <Button variant="outline" size="sm" onClick={onCancel}>
@@ -347,7 +347,7 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
               title={blocking ? 'Fix the problems marked red first.' : undefined}
               onClick={() => onConfirm(ordered)}
             >
-              {ordered.length ? 'Confirm addresses' : 'Apply to no other machine'}
+              {ordered.length ? 'Confirm addresses' : 'Apply to no other resource'}
             </Button>
           </div>
         </div>
@@ -358,7 +358,7 @@ export const SimilarResourcesDialog: React.FC<SimilarResourcesDialogProps> = ({
 };
 
 const StaleMark: React.FC = () => (
-  <AlertTriangle role="img" aria-label="Still points at the source machine" className="inline w-3 h-3 ml-1 align-[-2px]" />
+  <AlertTriangle role="img" aria-label="Still points at the source resource" className="inline w-3 h-3 ml-1 align-[-2px]" />
 );
 
 /** Confirmation-table row for the source time node / path shared by every field of the target. */

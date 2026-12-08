@@ -1,26 +1,31 @@
 /**
- * Historian source picker = the Factory Model tree (site → … → machine), and under each machine its
- * signals, its Data Model fields (grouped by model) and the recorded tables bound to it.
+ * Historian series picker with three independent tabs:
  *
- * Signals come from the app store (already loaded, live quality); Data Model fields from
- * `GET /storage/sources?view=models` (one ~1 s call, cached for the session); recorded tables from
- * `GET /historian/sources?kinds=subtable` (every bound table, grouped by the machine it records, R2-03), or on
- * older servers `GET /storage/td/subtables` paged by 500 (system op_* / ms_* tables are hidden: they are the raw
- * store itself). When that list is incomplete, a search also asks the server.
- * Search switches to a flat result list grouped by machine.
+ *   Signals     — the Asset Hierarchy tree (site → … → machine) with the signals of each resource.
+ *   Data Models — every Data Model exactly once (`models[]` of `GET /storage/sources?view=models`), expanded
+ *                 to its fields, each field showing whether it is `mapped` from a signal or a `formula`
+ *                 computed by the model. Models are never bucketed under a machine.
+ *   Database    — the physical storage tree of the Center (`GET /historian/sources/database`):
+ *                 Database → Supertable → Subtable → Column. A column is the series token
+ *                 `subtable:<database>.<subtable>:<column>`.
+ *
+ * Nothing is cached across mounts: the two server catalogues are fetched on mount and again when
+ * `useCatalogSync` reports a resource / signal / Data Model / storage change. Search is per tab and flat.
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, Database, Layers, RefreshCw, Table2 } from 'lucide-react';
+import { ChevronDown, ChevronRight, Database as DatabaseIcon, HardDrive, Layers, RefreshCw, Table2 } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { buildResourceTree, ResourceTreeNode, resourceTypeGlyph } from '../../components/tree/resourceTree';
-import { getHistorianSources, getSources, isSystemStorageName, listRecordedSeries, listSubtables, ModelSourceGroup, RecordedSeriesItem, SourceRef, TDSubtable } from '../../lib/storagePhysicalApi';
+import { useCatalogSync } from '../../lib/catalogSync';
+import type { ModelCatalogEntry } from '../../features/dashboard/types';
+import { getHistorianDatabaseSources, getModelSources, type HistorianSourceDatabase } from './historianSources';
 import { MAX_SERIES, SeriesKind } from './historianModel';
 import { SearchInput, Segmented } from './hsUi';
 
 export interface PickItem {
   token: string;
   kind: SeriesKind;
-  /** Full label, e.g. "AA10-01 · speed_1". */
+  /** Full label, e.g. "Asset-01 · speed". */
   label: string;
   name: string;
   sub: string;
@@ -31,127 +36,15 @@ export interface PickItem {
   freshness?: string | null;
   group?: string;
   recorded?: boolean;
-  /** Recorded table: the series it records (`<signal uuid>` or `mod:<model>:<path>`) and its physical name. */
+  /** Recorded column: the series it records (`<signal uuid>` or `mod:<model>:<path>`) when the server says. */
   source?: string | null;
+  /** Recorded column: the database.subtable it belongs to. */
   physical?: string;
+  /** Data Model field: `mapping` = reads a mapped signal, `calculated` = computed by the model. */
+  fieldMode?: 'mapping' | 'calculated' | null;
 }
 
-interface TableRow {
-  token: string;
-  label: string;
-  physical: string;
-  stable?: string | null;
-  column?: string | null;
-  mode?: string | null;
-  status?: string | null;
-  resourceId: string | null;
-  source?: string | null;
-}
-
-function rowFromSubtable(t: TDSubtable, machineOf: (t: TDSubtable) => string | null): TableRow {
-  return {
-    token: `subtable:${t.database_name}.${t.physical_name}`,
-    label: t.display_name || t.physical_name,
-    physical: t.physical_name,
-    stable: t.stable_name,
-    mode: t.recording_mode,
-    status: t.status,
-    resourceId: machineOf(t),
-    source: null,
-  };
-}
-
-interface ModelGroup {
-  id: string;
-  name: string;
-  machineId: string | null;
-  fields: PickItem[];
-}
-
-// ---------------------------------------------------------------- session cache of the slow lists
-let modelsCache: { at: number; promise: Promise<ModelSourceGroup[]> } | null = null;
-function loadModels(force = false): Promise<ModelSourceGroup[]> {
-  if (!force && modelsCache && Date.now() - modelsCache.at < 120_000) return modelsCache.promise;
-  const promise = getSources({ view: 'models' }).then((res) => ((res as unknown as { items?: ModelSourceGroup[] }).items || []) as ModelSourceGroup[]);
-  modelsCache = { at: Date.now(), promise };
-  promise.catch(() => {
-    modelsCache = null;
-  });
-  return promise;
-}
-interface TableList {
-  rows: TableRow[];
-  /** False when only part of the list could be loaded (older server, page cap): searches also ask the server. */
-  complete: boolean;
-  /** Subtables of the fallback path still need their machine resolved from tags. */
-  raw?: TDSubtable[];
-  /** Loaded from the H-R4.1 catalogue: the server search uses it too. */
-  recordedApi?: boolean;
-}
-let tablesCache: { at: number; promise: Promise<TableList> } | null = null;
-function rowFromRecorded(t: RecordedSeriesItem): TableRow {
-  return {
-    token: t.token,
-    label: t.label || t.subtable,
-    physical: t.subtable,
-    stable: t.stable,
-    column: t.column,
-    status: t.recording,
-    resourceId: t.machine?.id || null,
-    source: t.source || null,
-  };
-}
-
-async function fetchTables(): Promise<TableList> {
-  // 1) H-R4.1 recorded catalogue (paged, ≤ 500 per page; at most 10 pages, then the server search takes over)
-  try {
-    const rows: TableRow[] = [];
-    let more = true;
-    for (let page = 1; page <= 10 && more; page++) {
-      const res = await listRecordedSeries({ page, page_size: 500 });
-      rows.push(...(res.items || []).map(rowFromRecorded));
-      more = !!res.has_more;
-    }
-    return { rows, complete: !more, recordedApi: true };
-  } catch (err) {
-    const status = (err as { status?: number }).status;
-    if (status !== 404 && status !== 405) throw err;
-  }
-  // 2) H8 sources-by-machine (complete list, no paging)
-  try {
-    const res = await getHistorianSources({ kinds: ['subtable'] });
-    const rows: TableRow[] = [];
-    for (const g of res.items || []) {
-      const rid = g.resource?.id && g.resource.id !== 'unassigned' ? g.resource.id : null;
-      for (const t of g.subtables || [])
-        rows.push({ token: t.token, label: t.label || t.subtable, physical: t.subtable, column: t.column, status: t.recording, resourceId: rid, source: t.source || null });
-    }
-    return { rows, complete: true };
-  } catch (err) {
-    const status = (err as { status?: number }).status;
-    if (status !== 404 && status !== 405) throw err;
-  }
-  // Older Center: page through the subtable list (500 per page, at most 10 pages).
-  const raw: TDSubtable[] = [];
-  let cursor: string | undefined;
-  for (let page = 0; page < 10; page++) {
-    const res = await listSubtables({ limit: 500, cursor });
-    raw.push(...(res?.items || []));
-    cursor = res?.next_cursor || undefined;
-    if (!cursor) break;
-  }
-  const user = raw.filter((t) => !isSystemStorageName(t.physical_name) && !isSystemStorageName(t.stable_name));
-  return { rows: [], raw: user, complete: !cursor };
-}
-function loadTables(force = false): Promise<TableList> {
-  if (!force && tablesCache && Date.now() - tablesCache.at < 120_000) return tablesCache.promise;
-  const promise = fetchTables();
-  tablesCache = { at: Date.now(), promise };
-  promise.catch(() => {
-    tablesCache = null;
-  });
-  return promise;
-}
+type PickerTab = 'signal' | 'model' | 'database';
 
 /** Quality dot: quality AND freshness; unknown (grey) when offline or not reported (R1-15). */
 export function qualityDot(quality?: string | null, freshness?: string | null): { cls: string; title: string } {
@@ -167,7 +60,20 @@ export function qualityDot(quality?: string | null, freshness?: string | null): 
   return { cls: 'bg-[#CBD5E1]', title: q ? `Quality ${q}` : 'Unknown' };
 }
 
-type KindFilter = 'all' | 'signal' | 'model_field' | 'subtable';
+const FIELD_MODE_BADGE: Record<'mapping' | 'calculated', { text: string; cls: string; title: string }> = {
+  mapping: { text: 'mapped', cls: 'bg-sky-50 text-sky-800 border-sky-200', title: 'Reads a signal mapped in the Data Model' },
+  calculated: { text: 'formula', cls: 'bg-violet-50 text-violet-800 border-violet-200', title: 'Computed by the Data Model itself' },
+};
+
+const FieldModeChip: React.FC<{ mode: 'mapping' | 'calculated' | null | undefined }> = ({ mode }) => {
+  if (!mode) return null;
+  const b = FIELD_MODE_BADGE[mode];
+  return (
+    <span title={b.title} className={`shrink-0 inline-flex items-center rounded-full border px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide ${b.cls}`}>
+      {b.text}
+    </span>
+  );
+};
 
 export const SeriesPicker: React.FC<{
   selected: string[];
@@ -178,35 +84,38 @@ export const SeriesPicker: React.FC<{
   onCatalog?: (items: PickItem[]) => void;
   className?: string;
 }> = ({ selected, colorOf, onToggle, onClear, onCatalog, className = '' }) => {
-  const { resources, signals, dataModels, loadState } = useApp();
+  const { resources, signals, loadState, refresh } = useApp();
   const [query, setQuery] = useState('');
-  const [kind, setKind] = useState<KindFilter>('all');
-  const [models, setModels] = useState<ModelSourceGroup[] | null>(null);
+  const [tab, setTab] = useState<PickerTab>('signal');
+  const [models, setModels] = useState<ModelCatalogEntry[] | null>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
-  const [tables, setTables] = useState<TableList | null>(null);
-  const [tablesError, setTablesError] = useState<string | null>(null);
-  const [searchTables, setSearchTables] = useState<TDSubtable[]>([]);
-  const [searchRecorded, setSearchRecorded] = useState<TableRow[]>([]);
-  const [expanded, setExpanded] = useState<Set<string> | null>(null);
-  const [openGroups, setOpenGroups] = useState<Set<string>>(new Set());
+  const [databases, setDatabases] = useState<HistorianSourceDatabase[] | null>(null);
+  const [databasesError, setDatabasesError] = useState<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
+  const [expanded, setExpanded] = useState<Set<string> | null>(null);
+  const [openModels, setOpenModels] = useState<Set<string>>(new Set());
+  const [openNodes, setOpenNodes] = useState<Set<string>>(new Set());
+
+  // Mount + explicit reload + every catalog change (this tab, another tab, another client, an Edge push).
+  useCatalogSync(['resources', 'signals', 'data_models', 'storage'], () => setReloadKey((k) => k + 1));
 
   useEffect(() => {
     let alive = true;
     setModelsError(null);
-    loadModels(reloadKey > 0)
+    setDatabasesError(null);
+    getModelSources()
       .then((m) => alive && setModels(m))
-      .catch((e) => alive && setModelsError(e?.message || 'Could not load Data Model fields'));
-    loadTables(reloadKey > 0)
-      .then((t) => {
-        if (!alive) return;
-        setTables(t);
-        setTablesError(null);
-      })
       .catch((e) => {
         if (!alive) return;
-        setTables({ rows: [], complete: true });
-        setTablesError(e?.message || 'Could not load the recorded tables');
+        setModels([]);
+        setModelsError(e?.message || 'Could not load the Data Models');
+      });
+    getHistorianDatabaseSources({ includeSystem: false })
+      .then((d) => alive && setDatabases(d))
+      .catch((e) => {
+        if (!alive) return;
+        setDatabases([]);
+        setDatabasesError(e?.message || 'Could not load the storage database tree');
       });
     return () => {
       alive = false;
@@ -215,6 +124,7 @@ export const SeriesPicker: React.FC<{
 
   const resById = useMemo(() => new Map(resources.map((r) => [r.id, r])), [resources]);
 
+  // ------------------------------------------------------------------ Signals (Asset Hierarchy)
   const signalItems: PickItem[] = useMemo(
     () =>
       signals.map((s) => {
@@ -240,141 +150,37 @@ export const SeriesPicker: React.FC<{
     [signals, resById],
   );
 
-  const modelGroups: ModelGroup[] = useMemo(() => {
-    if (!models) return [];
-    return models.map((g) => {
-      const dm = dataModels.find((m) => m.id === g.id);
-      const machineId = g.resource?.id || dm?.machineIds?.find((id) => resById.has(id)) || null;
-      return {
-        id: g.id,
-        name: g.display_name || g.name,
-        machineId,
-        fields: (g.fields || []).map((f: SourceRef) => ({
-          token: f.id,
-          kind: 'model_field' as const,
-          label: `${g.display_name || g.name} · ${f.field_path || f.key || f.name}`,
-          name: String(f.field_path || f.key || f.name || f.id),
-          sub: [String(f.value_type || f.data_type || '').toLowerCase(), f.unit, f.bound_to ? 'recorded' : ''].filter(Boolean).join(' · '),
-          unit: f.unit || '',
-          valueType: String(f.value_type || f.data_type || ''),
-          resourceId: machineId,
-          quality: f.quality || null,
-          freshness: f.freshness || null,
-          group: g.display_name || g.name,
-          recorded: Boolean(f.bound_to),
-        })),
-      };
-    });
-  }, [models, dataModels, resById]);
-
-  // Server-side search when the table list is incomplete (older server / page cap).
-  useEffect(() => {
-    const qq = query.trim();
-    if (!tables || tables.complete || qq.length < 2) {
-      setSearchTables([]);
-      setSearchRecorded([]);
-      return;
-    }
-    let alive = true;
-    const t = window.setTimeout(() => {
-      if (tables.recordedApi) {
-        listRecordedSeries({ q: qq, page_size: 200 })
-          .then((res) => alive && setSearchRecorded((res.items || []).map(rowFromRecorded)))
-          .catch(() => alive && setSearchRecorded([]));
-        return;
-      }
-      listSubtables({ search: qq, limit: 200 })
-        .then((res) => alive && setSearchTables((res?.items || []).filter((x) => !isSystemStorageName(x.physical_name) && !isSystemStorageName(x.stable_name))))
-        .catch(() => alive && setSearchTables([]));
-    }, 350);
-    return () => {
-      alive = false;
-      window.clearTimeout(t);
-    };
-  }, [query, tables]);
-
-  const tableItems: PickItem[] = useMemo(() => {
-    const machineOf = (t: TDSubtable) => {
-      const ref = (t.tag_values || []).find((tv) => /machine/.test(tv.name) && tv.value && resById.has(String(tv.value)));
-      return ref ? String(ref.value) : null;
-    };
-    const rows = new Map<string, TableRow>();
-    for (const r of [...(tables?.rows || []), ...searchRecorded]) rows.set(r.token, r);
-    for (const t of [...(tables?.raw || []), ...searchTables]) {
-      const r = rowFromSubtable(t, machineOf);
-      if (!rows.has(r.token)) rows.set(r.token, r);
-    }
-    return Array.from(rows.values())
-      .sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true }))
-      .map((r) => ({
-        token: r.token,
-        kind: 'subtable' as const,
-        label: r.label,
-        name: r.label,
-        // the physical name is searchable even when a display name is shown (R2-03)
-        sub: [r.label !== r.physical ? r.physical : '', r.stable, r.column, r.mode ? r.mode.toLowerCase().replace(/_/g, ' ') : ''].filter(Boolean).join(' · '),
-        unit: '',
-        valueType: '',
-        resourceId: r.resourceId,
-        quality: !r.status || r.status === 'ACTIVE' ? 'GOOD' : r.status,
-        freshness: null,
-        recorded: true,
-        source: r.source ?? null,
-        physical: r.physical,
-      }));
-  }, [tables, searchTables, searchRecorded, resById]);
-
-  const allItems = useMemo(() => [...signalItems, ...modelGroups.flatMap((g) => g.fields), ...tableItems], [signalItems, modelGroups, tableItems]);
-  useEffect(() => {
-    onCatalog?.(allItems);
-  }, [allItems]); // eslint-disable-line react-hooks/exhaustive-deps
-
-  const byResource = useMemo(() => {
-    const m = new Map<string, { signals: PickItem[]; models: ModelGroup[]; tables: PickItem[] }>();
-    const get = (id: string) => {
-      let v = m.get(id);
-      if (!v) m.set(id, (v = { signals: [], models: [], tables: [] }));
-      return v;
-    };
-    signalItems.forEach((s) => s.resourceId && get(s.resourceId).signals.push(s));
-    modelGroups.forEach((g) => g.machineId && get(g.machineId).models.push(g));
-    tableItems.forEach((t) => t.resourceId && get(t.resourceId).tables.push(t));
-    m.forEach((v) => v.signals.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })));
-    return m;
-  }, [signalItems, modelGroups, tableItems]);
-
   const tree = useMemo(
-    () =>
-      buildResourceTree(
-        resources.map((r) => ({ id: r.id, parentId: r.parentId || r.parent_id || null, name: r.name, code: r.code, type: String(r.type || '') })),
-      ),
+    () => buildResourceTree(resources.map((r) => ({ id: r.id, parentId: r.parentId || r.parent_id || null, name: r.name, code: r.code, type: String(r.type || '') }))),
     [resources],
   );
+
+  const signalsByResource = useMemo(() => {
+    const m = new Map<string, PickItem[]>();
+    for (const s of signalItems) if (s.resourceId) m.set(s.resourceId, [...(m.get(s.resourceId) || []), s]);
+    m.forEach((list) => list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })));
+    return m;
+  }, [signalItems]);
 
   const countUnder = useMemo(() => {
     const memo = new Map<string, number>();
     const walk = (n: ResourceTreeNode): number => {
-      const own = byResource.get(n.resource.id);
-      const c =
-        (kind === 'all' || kind === 'signal' ? own?.signals.length || 0 : 0) +
-        (kind === 'all' || kind === 'model_field' ? own?.models.reduce((a, g) => a + g.fields.length, 0) || 0 : 0) +
-        (kind === 'all' || kind === 'subtable' ? own?.tables.length || 0 : 0) +
-        n.children.reduce((a, ch) => a + walk(ch), 0);
+      const c = (signalsByResource.get(n.resource.id)?.length || 0) + n.children.reduce((a, ch) => a + walk(ch), 0);
       memo.set(n.resource.id, c);
       return c;
     };
     tree.forEach(walk);
     return memo;
-  }, [tree, byResource, kind]);
+  }, [tree, signalsByResource]);
 
-  // Default expansion: every node above a node that owns sources, plus the machines of the selection.
+  // Default expansion: every node above a node that owns signals, plus the owners of the selection.
   useEffect(() => {
     if (expanded || !tree.length || !signals.length) return;
     const open = new Set<string>();
-    const selRes = new Set(allItems.filter((i) => selected.includes(i.token)).map((i) => i.resourceId).filter(Boolean) as string[]);
+    const selectedResources = new Set(signalItems.filter((i) => selected.includes(i.token)).map((i) => i.resourceId).filter(Boolean) as string[]);
     const walk = (n: ResourceTreeNode, path: string[]) => {
-      if (byResource.has(n.resource.id)) path.forEach((p) => open.add(p));
-      if (selRes.has(n.resource.id)) {
+      if (signalsByResource.has(n.resource.id)) path.forEach((p) => open.add(p));
+      if (selectedResources.has(n.resource.id)) {
         open.add(n.resource.id);
         path.forEach((p) => open.add(p));
       }
@@ -382,25 +188,105 @@ export const SeriesPicker: React.FC<{
     };
     tree.forEach((n) => walk(n, []));
     setExpanded(open);
-  }, [tree, signals.length, byResource, allItems, selected, expanded]);
+  }, [tree, signals.length, signalsByResource, signalItems, selected, expanded]);
 
-  const toggleNode = (id: string) =>
-    setExpanded((prev) => {
-      const next = new Set(prev || []);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+  // ------------------------------------------------------------------ Data Models (flat, one entry each)
+  const modelGroups = useMemo(
+    () =>
+      (models || [])
+        .map((m) => ({
+          id: m.id,
+          name: m.display_name,
+          description: m.description || '',
+          state: m.state || null,
+          fields: m.fields.map((f) => ({
+            token: f.id,
+            kind: 'model_field' as const,
+            label: `${m.display_name} · ${f.field_path}`,
+            name: f.field_path || f.label,
+            sub: [String(f.value_type || '').toLowerCase(), f.unit, f.field_mode === 'calculated' ? 'formula' : f.field_mode === 'mapping' ? 'mapped' : '']
+              .filter(Boolean)
+              .join(' · '),
+            unit: f.unit || '',
+            valueType: String(f.value_type || ''),
+            resourceId: null,
+            quality: f.quality || null,
+            freshness: null,
+            group: m.display_name,
+            fieldMode: f.field_mode,
+          })),
+        }))
+        .filter((m) => m.fields.length > 0),
+    [models],
+  );
+
+  // Open the models that hold a selected field, or all of them when the list is short.
+  useEffect(() => {
+    if (!models) return;
+    setOpenModels((prev) => {
+      if (prev.size) return prev;
+      const open = new Set<string>();
+      for (const g of modelGroups) if (g.fields.some((f) => selected.includes(f.token)) || modelGroups.length <= 3) open.add(g.id);
+      return open;
     });
-  const toggleGroup = (id: string) =>
-    setOpenGroups((prev) => {
-      const next = new Set(prev);
-      if (next.has(id)) next.delete(id);
-      else next.add(id);
-      return next;
+  }, [models, modelGroups, selected]);
+
+  // ------------------------------------------------------------------ Database (physical tree)
+  const columnItems = useMemo(() => {
+    const out: PickItem[] = [];
+    for (const db of databases || []) {
+      for (const stable of db.stables) {
+        for (const sub of stable.subtables) {
+          for (const col of sub.columns) {
+            out.push({
+              token: col.token,
+              kind: 'subtable',
+              label: `${sub.display_name}.${col.column}`,
+              name: col.column,
+              sub: [db.database, stable.stable, String(col.value_type || '').toLowerCase(), col.unit, col.source_label || ''].filter(Boolean).join(' · '),
+              unit: col.unit || '',
+              valueType: col.value_type || '',
+              resourceId: null,
+              quality: !sub.recording_status || sub.recording_status === 'ACTIVE' ? 'GOOD' : sub.recording_status,
+              freshness: null,
+              recorded: true,
+              source: null,
+              physical: `${db.database}.${sub.subtable}`,
+              group: db.display_name,
+            });
+          }
+        }
+      }
+    }
+    return out;
+  }, [databases]);
+
+  // Open the databases/supertables that hold a selected column.
+  useEffect(() => {
+    if (!databases) return;
+    setOpenNodes((prev) => {
+      if (prev.size) return prev;
+      const open = new Set<string>();
+      for (const token of selected) {
+        if (!token.startsWith('subtable:')) continue;
+        const key = token.slice('subtable:'.length).replace(/:[^:]*$/, '');
+        const dot = key.lastIndexOf('.');
+        if (dot > 0) {
+          open.add(`db:${key.slice(0, key.indexOf('.'))}`);
+          open.add(`st:${key.slice(0, dot)}`);
+        }
+      }
+      return open;
     });
+  }, [databases, selected]);
 
-  const kindOk = (k: SeriesKind) => kind === 'all' || kind === k;
+  // ------------------------------------------------------------------ catalogue for labels
+  const allItems = useMemo(() => [...signalItems, ...modelGroups.flatMap((g) => g.fields), ...columnItems], [signalItems, modelGroups, columnItems]);
+  useEffect(() => {
+    onCatalog?.(allItems);
+  }, [allItems]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // ------------------------------------------------------------------ shared rows
   const leaf = (it: PickItem, depth: number) => {
     const on = selected.includes(it.token);
     const color = on ? colorOf(it.token) : undefined;
@@ -425,10 +311,17 @@ export const SeriesPicker: React.FC<{
           style={on ? { background: color } : undefined}
           aria-hidden="true"
         >
-          {on && <svg viewBox="0 0 12 12" className="w-2.5 h-2.5"><path d="M2.5 6.2l2.3 2.3 4.7-4.9" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>}
+          {on && (
+            <svg viewBox="0 0 12 12" className="w-2.5 h-2.5">
+              <path d="M2.5 6.2l2.3 2.3 4.7-4.9" fill="none" stroke="#fff" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate">{it.name}</span>
+          <span className="flex items-center gap-1.5 min-w-0">
+            <span className="block truncate">{it.name}</span>
+            {it.fieldMode && <FieldModeChip mode={it.fieldMode} />}
+          </span>
           {it.sub && <span className="block truncate text-[10px] font-normal text-[#94A3B8] font-mono">{it.sub}</span>}
         </span>
         <span className={`w-2 h-2 rounded-full shrink-0 ${dot.cls}`} aria-hidden="true" />
@@ -436,55 +329,59 @@ export const SeriesPicker: React.FC<{
     );
   };
 
-  const subHeader = (id: string, icon: React.ReactNode, label: string, count: number, depth: number) => (
+  const groupHeader = (
+    key: string,
+    icon: React.ReactNode,
+    label: string,
+    count: number,
+    depth: number,
+    onToggleGroup: () => void,
+    open: boolean,
+    title?: string,
+  ) => (
     <button
+      key={key}
       type="button"
-      aria-expanded={openGroups.has(id)}
-      onClick={() => toggleGroup(id)}
+      aria-expanded={open}
+      onClick={onToggleGroup}
       style={{ paddingLeft: 8 + depth * 14 }}
+      title={title}
       className="w-full flex items-center gap-1.5 pr-2 py-1 rounded-md text-left text-[11px] font-semibold text-[#657794] hover:bg-[#F8FAFC]"
     >
-      {openGroups.has(id) ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
+      {open ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
       {icon}
       <span className="truncate flex-1">{label}</span>
       <span className="text-[10px] font-semibold text-[#94A3B8]">{count}</span>
     </button>
   );
 
-  const renderOwn = (rid: string, depth: number) => {
-    const own = byResource.get(rid);
-    if (!own) return null;
-    return (
-      <>
-        {kindOk('signal') && own.signals.map((s) => leaf(s, depth))}
-        {kindOk('model_field') &&
-          own.models.map((g) => (
-            <div key={g.id}>
-              {subHeader(`m:${g.id}`, <Layers className="w-3 h-3 shrink-0 text-[#8858EA]" />, g.name, g.fields.length, depth)}
-              {openGroups.has(`m:${g.id}`) && g.fields.map((f) => leaf(f, depth + 1))}
-            </div>
-          ))}
-        {kindOk('subtable') && own.tables.length > 0 && (
-          <div>
-            {subHeader(`t:${rid}`, <Table2 className="w-3 h-3 shrink-0 text-[#2A82E7]" />, 'Recorded tables', own.tables.length, depth)}
-            {openGroups.has(`t:${rid}`) && own.tables.map((t) => leaf(t, depth + 1))}
-          </div>
-        )}
-      </>
-    );
-  };
+  const toggleSet = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, key: string) =>
+    setter((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
 
-  const renderNode = (n: ResourceTreeNode, depth: number): React.ReactNode => {
+  // ------------------------------------------------------------------ Signals tree
+  const renderSignalNode = (n: ResourceTreeNode, depth: number): React.ReactNode => {
     const count = countUnder.get(n.resource.id) || 0;
-    if (!count) return null;
+    const ownSignals = signalsByResource.get(n.resource.id) || [];
     const open = expanded?.has(n.resource.id);
-    const selectedHere = allItems.filter((i) => i.resourceId === n.resource.id && selected.includes(i.token)).length;
+    const selectedHere = signalItems.filter((i) => i.resourceId === n.resource.id && selected.includes(i.token)).length;
     return (
       <div key={n.resource.id}>
         <button
           type="button"
           aria-expanded={open}
-          onClick={() => toggleNode(n.resource.id)}
+          onClick={() =>
+            setExpanded((prev) => {
+              const next = new Set(prev || []);
+              if (next.has(n.resource.id)) next.delete(n.resource.id);
+              else next.add(n.resource.id);
+              return next;
+            })
+          }
           style={{ paddingLeft: 4 + depth * 14 }}
           className="w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-md text-left hover:bg-[#F8FAFC]"
           title={`${n.resource.name} (${n.resource.code})`}
@@ -493,12 +390,17 @@ export const SeriesPicker: React.FC<{
           {resourceTypeGlyph(n.resource.type)}
           <span className="text-[12px] font-semibold text-[#111B37] truncate flex-1">{n.resource.name}</span>
           {selectedHere > 0 && <span className="text-[10px] font-bold text-[#2A82E7]">{selectedHere}✓</span>}
-          <span className="text-[10px] font-semibold text-[#657794] bg-[#F1F5FA] px-1.5 rounded">{count}</span>
+          <span className={`text-[10px] font-semibold bg-[#F1F5FA] px-1.5 rounded ${count ? 'text-[#657794]' : 'text-[#94A3B8]'}`}>{count}</span>
         </button>
         {open && (
           <div>
-            {renderOwn(n.resource.id, depth + 1)}
-            {n.children.map((c) => renderNode(c, depth + 1))}
+            {ownSignals.map((s) => leaf(s, depth + 1))}
+            {!ownSignals.length && !n.children.length && (
+              <div className="py-1 text-[11px] italic text-[#94A3B8]" style={{ paddingLeft: 26 + depth * 14 }}>
+                No signals yet
+              </div>
+            )}
+            {n.children.map((c) => renderSignalNode(c, depth + 1))}
           </div>
         )}
       </div>
@@ -506,32 +408,177 @@ export const SeriesPicker: React.FC<{
   };
 
   const orphanSignals = signalItems.filter((s) => !s.resourceId || !resById.has(s.resourceId));
-  const orphanModels = modelGroups.filter((g) => !g.machineId);
-  const orphanTables = tableItems.filter((t) => !t.resourceId);
 
-  // ---------------------------------------------------------------- search results (flat, grouped by machine)
+  // ------------------------------------------------------------------ Database tree
+  const renderDatabaseTree = () =>
+    (databases || []).map((db) => {
+      const dbKey = `db:${db.database}`;
+      const dbOpen = openNodes.has(dbKey);
+      const dbCount = db.stables.reduce((a, s) => a + s.subtables.reduce((b, t) => b + t.columns.length, 0), 0);
+      return (
+        <div key={dbKey}>
+          {groupHeader(dbKey, <HardDrive className="w-3 h-3 shrink-0 text-[#134074]" />, db.display_name, dbCount, 0, () => toggleSet(setOpenNodes, dbKey), dbOpen, db.database)}
+          {dbOpen &&
+            db.stables.map((stable) => {
+              const stKey = `st:${db.database}.${stable.stable}`;
+              const stOpen = openNodes.has(stKey);
+              const stCount = stable.subtables.reduce((a, t) => a + t.columns.length, 0);
+              return (
+                <div key={stKey}>
+                  {groupHeader(stKey, <Table2 className="w-3 h-3 shrink-0 text-[#2A82E7]" />, stable.display_name, stCount, 1, () => toggleSet(setOpenNodes, stKey), stOpen, stable.stable)}
+                  {stOpen &&
+                    stable.subtables.map((sub) => {
+                      const subKey = `sub:${db.database}.${sub.subtable}`;
+                      const subOpen = openNodes.has(subKey);
+                      const items = columnItems.filter((c) => c.physical === `${db.database}.${sub.subtable}`);
+                      return (
+                        <div key={subKey}>
+                          {groupHeader(
+                            subKey,
+                            <DatabaseIcon className="w-3 h-3 shrink-0 text-[#0DBA67]" />,
+                            sub.display_name,
+                            items.length,
+                            2,
+                            () => toggleSet(setOpenNodes, subKey),
+                            subOpen,
+                            [sub.subtable, sub.recording_status ? `recording ${sub.recording_status.toLowerCase()}` : ''].filter(Boolean).join(' · '),
+                          )}
+                          {subOpen && items.map((c) => leaf(c, 3))}
+                        </div>
+                      );
+                    })}
+                </div>
+              );
+            })}
+        </div>
+      );
+    });
+
+  // ------------------------------------------------------------------ search (per tab, flat)
   const q = query.trim().toLowerCase();
-  const results = useMemo(() => {
-    if (!q) return null;
-    const words = q.split(/\s+/).filter(Boolean);
-    const hits = allItems.filter((it) => kindOk(it.kind) && words.every((w) => `${it.label} ${it.sub} ${it.group || ''}`.toLowerCase().includes(w)));
+  const words = q ? q.split(/\s+/).filter(Boolean) : [];
+  const matches = (it: PickItem) => words.every((w) => `${it.label} ${it.sub} ${it.group || ''}`.toLowerCase().includes(w));
+
+  const searchResults = (() => {
+    if (!words.length) return null;
+    const pool = tab === 'signal' ? signalItems : tab === 'model' ? modelGroups.flatMap((g) => g.fields) : columnItems;
+    const hits = pool.filter(matches);
     const groups = new Map<string, PickItem[]>();
     for (const h of hits) {
-      const res = h.resourceId ? resById.get(h.resourceId) : undefined;
-      const g = res
-        ? res.name
-        : h.kind === 'signal'
-          ? h.group || 'Unassigned signals'
-          : h.kind === 'subtable'
-            ? 'Recorded tables'
-            : 'Data models';
+      const g = tab === 'signal' ? (h.resourceId ? resById.get(h.resourceId)?.name || h.group || 'Unassigned signals' : 'Unassigned signals') : h.group || '';
       groups.set(g, [...(groups.get(g) || []), h]);
     }
-    return { total: hits.length, groups: Array.from(groups.entries()) };
-  }, [q, allItems, kind, resById]); // eslint-disable-line react-hooks/exhaustive-deps
+    // The Signals tab lists the Asset Hierarchy: a resource that matches but owns no signal yet
+    // still appears (muted), so a freshly created asset is never "not found".
+    let emptyMatches = 0;
+    if (tab === 'signal') {
+      for (const r of resources) {
+        if (!words.every((w) => `${r.name} ${r.code}`.toLowerCase().includes(w))) continue;
+        if (groups.has(r.name)) continue;
+        groups.set(r.name, []);
+        emptyMatches += 1;
+      }
+    }
+    return { total: hits.length + emptyMatches, groups: Array.from(groups.entries()) };
+  })();
 
-  let shown = 0;
   const LIMIT = 300;
+  let shown = 0;
+
+  const body = () => {
+    if (tab === 'signal' && loadState !== 'ready' && !signals.length) {
+      return (
+        <div className="py-10 text-center text-[12px] text-[#657794]">
+          <RefreshCw className="w-4 h-4 animate-spin mx-auto mb-2 text-[#94A3B8]" />
+          Loading the Asset Hierarchy…
+        </div>
+      );
+    }
+    if (searchResults) {
+      if (searchResults.total === 0) return <p className="py-8 text-center text-[12px] text-[#657794]">Nothing matches “{query}”.</p>;
+      return (
+        <>
+          {searchResults.groups.map(([g, items]) => {
+            if (shown >= LIMIT) return null;
+            const take = items.slice(0, LIMIT - shown);
+            shown += take.length;
+            return (
+              <div key={g} className="mb-1">
+                <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">{g}</div>
+                {take.length === 0 && <div className="px-2 py-0.5 text-[11px] italic text-[#94A3B8]">No signals yet</div>}
+                {take.map((it) => leaf(it, 0))}
+              </div>
+            );
+          })}
+          {searchResults.total > LIMIT && <p className="px-2 py-2 text-[11px] text-[#657794]">{searchResults.total - LIMIT} more — refine the search.</p>}
+        </>
+      );
+    }
+    if (tab === 'signal') {
+      return (
+        <>
+          {tree.map((n) => renderSignalNode(n, 0))}
+          {orphanSignals.length > 0 && (
+            <div className="mt-1">
+              {groupHeader(
+                'orphans-signals',
+                <DatabaseIcon className="w-3 h-3 shrink-0 text-[#0DBA67]" />,
+                'Signals (no resource)',
+                orphanSignals.length,
+                0,
+                () => toggleSet(setOpenNodes, 'orphans-signals'),
+                openNodes.has('orphans-signals'),
+              )}
+              {openNodes.has('orphans-signals') && orphanSignals.map((s) => leaf(s, 1))}
+            </div>
+          )}
+        </>
+      );
+    }
+    if (tab === 'model') {
+      if (modelsError) return <p className="px-3 py-4 text-[12px] text-red-700">{modelsError}</p>;
+      if (models === null) return <p className="px-3 py-4 text-[12px] text-[#657794]">Loading the Data Models…</p>;
+      if (!modelGroups.length)
+        return (
+          <p className="px-3 py-6 text-center text-[12px] text-[#657794] leading-relaxed">
+            No Data Model with a field yet. Create one in Data Models and its fields appear here.
+          </p>
+        );
+      return modelGroups.map((g) => {
+        const open = openModels.has(g.id);
+        return (
+          <div key={g.id} className="mb-0.5">
+            <button
+              type="button"
+              aria-expanded={open}
+              onClick={() => toggleSet(setOpenModels, g.id)}
+              className="w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-left hover:bg-[#F8FAFC]"
+              title={g.description || g.name}
+            >
+              {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794] shrink-0" />}
+              <Layers className="w-3.5 h-3.5 shrink-0 text-[#8858EA]" aria-hidden="true" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[12px] font-semibold text-[#111B37] truncate">{g.name}</span>
+                {g.description && <span className="block text-[10px] text-[#94A3B8] truncate">{g.description}</span>}
+              </span>
+              <span className="text-[10px] font-semibold text-[#657794] bg-[#F1F5FA] px-1.5 rounded">{g.fields.length}</span>
+            </button>
+            {open && <div>{g.fields.map((f) => leaf(f, 1))}</div>}
+          </div>
+        );
+      });
+    }
+    // Database
+    if (databasesError) return <p className="px-3 py-4 text-[12px] text-red-700">{databasesError}</p>;
+    if (databases === null) return <p className="px-3 py-4 text-[12px] text-[#657794]">Loading the storage tree…</p>;
+    if (!databases.length)
+      return (
+        <p className="px-3 py-6 text-center text-[12px] text-[#657794] leading-relaxed">
+          No storage database yet. Create databases, supertables and subtables in Storage Management; their columns appear here.
+        </p>
+      );
+    return renderDatabaseTree();
+  };
 
   return (
     <div className={`flex flex-col min-h-0 ${className}`}>
@@ -547,90 +594,35 @@ export const SeriesPicker: React.FC<{
                 Clear
               </button>
             )}
-            <button type="button" onClick={() => setReloadKey((k) => k + 1)} title="Reload model fields and recorded tables" aria-label="Reload source list" className="p-1 rounded hover:bg-slate-100">
-              <RefreshCw className={`w-3 h-3 ${models === null && !modelsError ? 'animate-spin' : ''}`} />
+            <button
+              type="button"
+              onClick={() => {
+                setReloadKey((k) => k + 1);
+                void refresh();
+              }}
+              title="Reload the Data Models and the storage tree"
+              aria-label="Reload source list"
+              className="p-1 rounded hover:bg-slate-100"
+            >
+              <RefreshCw className={`w-3 h-3 ${models === null || databases === null ? 'animate-spin' : ''}`} />
             </button>
           </div>
         </div>
-        <SearchInput value={query} onChange={setQuery} placeholder="Search machine, signal or field" ariaLabel="Search series" />
-        <Segmented<KindFilter>
+        <SearchInput value={query} onChange={setQuery} placeholder="Search resources, signals, models or tables" ariaLabel="Search series" />
+        <Segmented<PickerTab>
           ariaLabel="Source type"
           size="sm"
-          value={kind}
-          onChange={setKind}
+          value={tab}
+          onChange={setTab}
           options={[
-            { id: 'all', label: 'All' },
             { id: 'signal', label: 'Signals' },
-            { id: 'model_field', label: 'Model fields' },
-            { id: 'subtable', label: 'Recorded' },
+            { id: 'model', label: 'Data Models' },
+            { id: 'database', label: 'Database' },
           ]}
         />
       </div>
-      <div className="flex-1 min-h-0 overflow-y-auto p-1.5" role="group" aria-label="Factory Model sources">
-        {loadState !== 'ready' && !signals.length ? (
-          <div className="py-10 text-center text-[12px] text-[#657794]">
-            <RefreshCw className="w-4 h-4 animate-spin mx-auto mb-2 text-[#94A3B8]" />
-            Loading the Factory Model…
-          </div>
-        ) : results ? (
-          results.total === 0 ? (
-            <p className="py-8 text-center text-[12px] text-[#657794]">Nothing matches “{query}”.</p>
-          ) : (
-            <>
-              {results.groups.map(([g, items]) => {
-                if (shown >= LIMIT) return null;
-                const take = items.slice(0, LIMIT - shown);
-                shown += take.length;
-                return (
-                  <div key={g} className="mb-1">
-                    <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">{g}</div>
-                    {take.map((it) => leaf(it, 0))}
-                  </div>
-                );
-              })}
-              {results.total > LIMIT && <p className="px-2 py-2 text-[11px] text-[#657794]">{results.total - LIMIT} more — refine the search.</p>}
-            </>
-          )
-        ) : (
-          <>
-            {tree.map((n) => renderNode(n, 0))}
-            {kindOk('signal') && orphanSignals.length > 0 && (
-              <div className="mt-1">
-                {subHeader('orphans-s', <Database className="w-3 h-3 shrink-0 text-[#0DBA67]" />, 'Signals (unassigned)', orphanSignals.length, 0)}
-                {openGroups.has('orphans-s') && orphanSignals.map((s) => leaf(s, 1))}
-              </div>
-            )}
-            {kindOk('model_field') && orphanModels.length > 0 && (
-              <div className="mt-1">
-                {subHeader('orphans-m', <Layers className="w-3 h-3 shrink-0 text-[#8858EA]" />, 'Data models (no machine)', orphanModels.reduce((a, g) => a + g.fields.length, 0), 0)}
-                {openGroups.has('orphans-m') &&
-                  orphanModels.map((g) => (
-                    <div key={g.id}>
-                      {subHeader(`m:${g.id}`, <Layers className="w-3 h-3 shrink-0 text-[#8858EA]" />, g.name, g.fields.length, 1)}
-                      {openGroups.has(`m:${g.id}`) && g.fields.map((f) => leaf(f, 2))}
-                    </div>
-                  ))}
-              </div>
-            )}
-            {kindOk('subtable') && orphanTables.length > 0 && (
-              <div className="mt-1">
-                {subHeader('orphans-t', <Database className="w-3 h-3 shrink-0 text-[#2A82E7]" />, 'Recorded tables', orphanTables.length, 0)}
-                {openGroups.has('orphans-t') && orphanTables.map((t) => leaf(t, 1))}
-              </div>
-            )}
-            {kindOk('subtable') && tablesError && <p className="px-3 py-3 text-[12px] text-red-700">{tablesError}</p>}
-            {kind === 'subtable' && tables && !tables.complete && (
-              <p className="px-3 py-2 text-[11px] text-[#657794]">Showing the first {tableItems.length.toLocaleString()} recorded tables; search to find others.</p>
-            )}
-            {kind === 'subtable' && tables && !tablesError && tableItems.length === 0 && (
-              <p className="px-3 py-6 text-center text-[12px] text-[#657794] leading-relaxed">
-                No recorded tables yet. Create supertables and subtables in Storage Management to record Data Model fields; they appear here.
-              </p>
-            )}
-            {kind === 'model_field' && modelsError && <p className="px-3 py-4 text-[12px] text-red-700">{modelsError}</p>}
-            {kind === 'model_field' && models === null && !modelsError && <p className="px-3 py-4 text-[12px] text-[#657794]">Loading Data Model fields…</p>}
-          </>
-        )}
+      <div className="flex-1 min-h-0 overflow-y-auto p-1.5" role="group" aria-label="Historian sources">
+        {body()}
       </div>
     </div>
   );

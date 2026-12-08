@@ -122,9 +122,11 @@ async def test_health_probe_avoids_coalesce_and_runs_on_separate_probe_executor(
         if "ins_databases" in sql:
             return ["cnt"], [(2,)]
         if "ins_disk_usage" in sql:
+            # ``raw_data`` (uncompressed logical size) and ``cache_rdb`` (in-memory buffer) are not disk
+            # usage: the probe must ignore them, otherwise the reported size is ~100x too large.
             return (
-                ["wal", "data1", "data2", "data3", "cache_rdb", "table_meta"],
-                [(10, 20, None, 0, 5, 1), (0, 4, None, None, None, None)],
+                ["wal", "data1", "data2", "data3", "cache_rdb", "table_meta", "ss", "raw_data"],
+                [(10, 20, None, 0, 5, 1, 0, 999999), (0, 4, None, None, None, None, None, 500000)],
             )
         raise AssertionError(f"Unexpected probe SQL: {sql}")
 
@@ -143,7 +145,7 @@ async def test_health_probe_avoids_coalesce_and_runs_on_separate_probe_executor(
 
         health = await asyncio.wait_for(client.health_probe(), timeout=4.0)
         assert health.reachable is True
-        assert health.disk_used_bytes == (10 + 20 + 5 + 1 + 4) * 1024
+        assert health.disk_used_bytes == (10 + 20 + 1 + 4) * 1024
         assert health.tenant_db_count == 2
         assert probe_threads and all(name.startswith("fx-td-probe") for name in probe_threads)
 

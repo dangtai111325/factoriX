@@ -4,7 +4,7 @@ import { useApp } from '../../store/AppContext';
 import { Button } from './Button';
 
 interface LoadStateNoticeProps {
-  /** What is being loaded, e.g. "the factory model". */
+  /** What is being loaded, e.g. "the asset model". */
   subject: string;
   className?: string;
 }

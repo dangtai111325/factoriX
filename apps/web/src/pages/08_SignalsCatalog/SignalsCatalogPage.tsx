@@ -26,6 +26,7 @@ import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { SignalItem, ResourceNode } from '../../types';
 import { Button } from '../../components/common/Button';
+import { ResourceTypeIcon } from '../../components/common/ResourceTypeIcon';
 import { Card } from '../../components/common/Card';
 import { StatusBadge } from '../../components/common/StatusBadge';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
@@ -46,6 +47,7 @@ import { indeterminateRef, useRangeSelection } from './useRangeSelection';
 import { useSubmit } from '../../lib/useSubmit';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { translateApiError } from '../../utils/apiErrors';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { useInstallation } from '../../features/installation';
 import { ModelUsageList, useModelUsage } from './ModelUsageList';
 
@@ -99,13 +101,13 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
             onSelect(node.resource.id);
           }
         }}
-        className={`flex items-center justify-between py-1 px-1.5 rounded-lg cursor-pointer transition ${
+        className={`flex items-start justify-between gap-1.5 py-1 px-1.5 rounded-lg cursor-pointer transition ${
           isSelected
             ? 'bg-[#0B2545] text-white font-bold shadow-xs'
             : 'hover:bg-slate-100 text-slate-700'
         }`}
       >
-        <div className="flex items-center gap-1 min-w-0 pr-1">
+        <div className="flex items-start gap-1.5 min-w-0 flex-1">
           {hasExpandable ? (
             <button
               type="button"
@@ -123,10 +125,13 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
           ) : (
             <span className="w-4 shrink-0" />
           )}
-          <span className="truncate">{node.resource.name}</span>
+          <span className={`mt-0.5 shrink-0 ${isSelected ? 'text-white' : 'text-slate-600'}`}>
+            <ResourceTypeIcon type={node.resource.type} size={14} />
+          </span>
+          <span className="min-w-0 flex-1 break-words leading-snug">{node.resource.name}</span>
         </div>
         <span
-          className={`text-[10px] font-mono px-1.5 py-0.2 rounded font-semibold shrink-0 ${
+          className={`mt-0.5 text-[10px] font-mono px-1.5 py-0.2 rounded font-semibold shrink-0 ${
             isSelected
               ? 'bg-white/20 text-white'
               : 'bg-slate-100 text-slate-500'
@@ -139,7 +144,7 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
 
       {/* Expanded Sub-tree: Special Data Nav + Child Units */}
       {hasExpandable && isExpanded && (
-        <div role="group" className="pl-3 border-l border-slate-200 ml-2 mt-0.5 space-y-0.5">
+        <div role="group" className="pl-2 border-l border-slate-200 ml-1.5 mt-0.5 space-y-0.5">
           {/* Distinct Special Data Nav Child */}
           {hasDirectData && (
             <div
@@ -156,13 +161,13 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
                   onSelect(dataFilterKey);
                 }
               }}
-              className={`flex items-center justify-between py-1 px-1.5 rounded-lg cursor-pointer transition ${
+              className={`flex items-start justify-between gap-1.5 py-1 px-1.5 rounded-lg cursor-pointer transition ${
                 isDataSelected
                   ? 'bg-emerald-700 text-white font-bold shadow-xs'
                   : 'hover:bg-emerald-50/80 text-emerald-800 bg-emerald-50/40'
               }`}
             >
-              <div className="flex items-center gap-1.5 min-w-0 pr-1">
+              <div className="flex items-center gap-1.5 pr-1">
                 <Activity className={`w-3.5 h-3.5 shrink-0 ${isDataSelected ? 'text-white' : 'text-emerald-600 animate-pulse'}`} />
                 <span className="truncate font-bold text-[11px]">
                   Signals
@@ -498,6 +503,7 @@ export const SignalsCatalogPage: React.FC = () => {
         selection.clear();
       }
       await refresh().catch((error) => console.warn('Refresh after the bulk action failed', error));
+      notifyCatalogChanged('signals');
       const n = result?.affected ?? ids.length;
       showToast(`${n} signal${n === 1 ? '' : 's'} ${action === 'enable' ? 'enabled' : action === 'disable' ? 'disabled' : 'deleted'}`);
     } catch (error) {
@@ -526,6 +532,7 @@ export const SignalsCatalogPage: React.FC = () => {
         body: JSON.stringify({ version: sig.version ?? 1, enabled: nextEnabled }),
       });
       await refresh().catch((error) => console.warn('Refresh after the signal update failed', error));
+      notifyCatalogChanged('signals');
       showToast(`Signal ${sig.key || sig.name} ${nextEnabled ? 'enabled' : 'disabled'}`);
       return true;
     } catch (error) {
@@ -565,6 +572,7 @@ export const SignalsCatalogPage: React.FC = () => {
       setTrendSignals((prev) => prev.filter((s) => s.id !== sig.id));
       setSelectedIds((prev) => prev.filter((id) => id !== sig.id));
       await refresh().catch((error) => console.warn('Refresh after the signal delete failed', error));
+      notifyCatalogChanged('signals');
       showToast(`Signal ${sig.key || sig.name} deleted`);
     } catch (error) {
       setDialogError(`Could not delete ${sig.key || sig.name}: ${translateApiError(error)}`);
@@ -681,9 +689,9 @@ export const SignalsCatalogPage: React.FC = () => {
       </div>
 
       {/* 2-Column Layout: Hierarchy Tree Filter on Left, Signals on Right */}
-      <div className="grid grid-cols-1 lg:grid-cols-4 gap-4 items-start">
+      <div className="flex flex-col lg:flex-row gap-4 items-start">
         {/* Left Column: Hierarchy Tree Filter */}
-        <Card className="p-3 border border-[#CBD5E1] bg-white lg:col-span-1 space-y-2.5 lg:sticky lg:top-3 min-w-0">
+        <Card className="w-full lg:w-[290px] xl:w-[310px] shrink-0 p-3 border border-[#CBD5E1] bg-white space-y-2.5 lg:sticky lg:top-3 min-w-0">
           <div className="flex flex-wrap items-center justify-between gap-1.5 pb-2 border-b border-slate-100">
             <div className="flex items-center gap-1 text-xs font-bold text-[#0B2545]">
               <Layers className="w-3.5 h-3.5 text-[#134074]" />
@@ -722,7 +730,8 @@ export const SignalsCatalogPage: React.FC = () => {
             </div>
           </div>
 
-          <div role="tree" aria-label="Filter signals by resource" className="max-h-[40vh] lg:max-h-none lg:h-[calc(100vh-260px)] lg:min-h-[550px] overflow-y-auto space-y-1 pr-1">
+          <div role="tree" aria-label="Filter signals by resource" className="max-h-[40vh] lg:max-h-none lg:h-[calc(100vh-260px)] lg:min-h-[550px] overflow-y-auto overflow-x-hidden pr-1">
+            <div className="space-y-1">
             {(() => {
               // Build tree roots
               const map = new Map<string, any>();
@@ -756,11 +765,12 @@ export const SignalsCatalogPage: React.FC = () => {
                 />
               ));
             })()}
+            </div>
           </div>
         </Card>
 
         {/* Right Column: Filter Bar & Signals Content */}
-        <div className="lg:col-span-3 space-y-3 min-w-0">
+        <div className="flex-1 min-w-0 w-full space-y-3">
           {/* Active Hierarchy Filter Banner */}
           {selectedFilter !== 'all' && (
             <div className="flex items-center justify-between px-3 py-1.5 rounded-xl bg-blue-50/80 border border-blue-200 text-xs text-[#0B2545]">
@@ -1043,7 +1053,7 @@ export const SignalsCatalogPage: React.FC = () => {
                 </div>
               ) : (
                 <div className="overflow-x-auto">
-                  <table className="w-full min-w-[760px] text-left text-[12px]">
+                  <table className="w-full min-w-[1040px] text-left text-[12px]">
                     <thead className="bg-[#F8FAFC] border-b border-[#CBD5E1] text-[#657794] font-semibold uppercase text-[10px] tracking-wider">
                       <tr>
                         <th className="py-2.5 px-3 w-8">
@@ -1199,6 +1209,7 @@ export const SignalsCatalogPage: React.FC = () => {
           onSaved={() => {
             setEditTarget(null);
             void refresh();
+            notifyCatalogChanged('signals');
           }}
         />
       )}
@@ -1209,6 +1220,7 @@ export const SignalsCatalogPage: React.FC = () => {
         onClose={() => setBulkPropertiesOpen(false)}
         onApplied={(updated, unchanged) => {
           void refresh().catch((error) => console.warn('Refresh after the property change failed', error));
+          notifyCatalogChanged('signals');
           showToast(`Properties updated on ${updated} signal${updated === 1 ? '' : 's'}${unchanged ? `; ${unchanged} already had these values` : ''}.`);
         }}
       />
@@ -1220,6 +1232,7 @@ export const SignalsCatalogPage: React.FC = () => {
         onClose={() => setBulkAddressOpen(false)}
         onApplied={(updated, unchanged) => {
           void refresh().catch((error) => console.warn('Refresh after the address change failed', error));
+          notifyCatalogChanged('signals');
           showToast(`Source address updated on ${updated} signal${updated === 1 ? '' : 's'}${unchanged ? `; ${unchanged} unchanged` : ''}. The collector receives the new configuration.`);
         }}
       />

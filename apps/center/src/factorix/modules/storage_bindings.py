@@ -416,7 +416,7 @@ class StorageBindingService:
         rows = await fetch_all(
             session,
             """
-            SELECT m.id, m.display_name, m.key, m.status, m.state, m.kind, m.version, m.sample_ms,
+            SELECT m.id, m.display_name, m.description, m.key, m.status, m.state, m.kind, m.version, m.sample_ms,
                    m.spec_json, m.resource_id, s.sampled_at, s.error_count, s.body_text
             FROM output_groups m
             LEFT JOIN model_state s ON s.group_id = m.id
@@ -512,10 +512,12 @@ class StorageBindingService:
                     "selectable": False,
                     "name": dname,
                     "display_name": dname,
+                    "description": str(r.get("description") or ""),
                     "key": str(r.get("key") or ""),
                     "model_kind": str(r.get("kind") or "STATE"),
                     "status": str(r["status"]),
                     "state": str(r.get("state") or ""),
+                    "sample_ms": int(r.get("sample_ms") or 0),
                     "model_revision": int(r.get("version") or 1),
                     "resource": machine,
                     "ancestors": context["ancestors"],
@@ -535,6 +537,21 @@ class StorageBindingService:
             "leaves": flat_leaves,
             "total": len(models),
             "leaf_total": len(flat_leaves),
+            # Every Data Model exactly once, independent of the resource grouping (same shape as the
+            # Dashboard source catalog): the picker never needs a machine to list a model's fields.
+            "models": [
+                independent_model(
+                    model_id=m["id"], display_name=m["display_name"], description=m.get("description"),
+                    state=m.get("state"), sample_ms=m.get("sample_ms"),
+                    fields=[
+                        independent_model_field(
+                            model_id=m["id"], field_path=f["field_path"], label=f["display_name"],
+                            value_type=f["value_type"], field_mode=f["field_mode"], unit=f["unit"],
+                            last_value=f["last_value"], quality=f["quality"], state=m.get("state"),
+                        ) for f in m["fields"]
+                    ],
+                ) for m in models
+            ],
         }
 
     # ------------------------------------------------------------------
@@ -588,6 +605,42 @@ _VALUE_TYPE_TO_DATA_TYPE = {
     "timestamp": "timestamp", "json": "json", "auto": "auto",
 }
 _TIMESTAMP_KEYS = frozenset({"source_timestamp", "publish_timestamp"})
+
+
+def model_field_token(model_id: Any, field_path: Any) -> str:
+    """Historian series token of a Data Model field (``mod:<model id>:<field path>``)."""
+    return f"mod:{model_id}:{normalize_field_path(field_path)}"
+
+
+def independent_model(*, model_id: Any, display_name: Any, fields: list[dict[str, Any]], description: Any = None,
+                      state: Any = None, sample_ms: Any = None) -> dict[str, Any]:
+    """One Data Model of the *independent* listing (no resource, no machine): the shape shared by the
+    Storage source picker (``view=models``) and the Dashboard source catalog."""
+    return {
+        "id": str(model_id),
+        "display_name": str(display_name or model_id),
+        "description": str(description or ""),
+        "state": None if state is None else str(state),
+        "sample_ms": int(sample_ms) if sample_ms else None,
+        "fields": list(fields),
+    }
+
+
+def independent_model_field(*, model_id: Any, field_path: Any, label: Any = None, value_type: Any = None,
+                            field_mode: Any = None, unit: Any = None, last_value: Any = None, quality: Any = None,
+                            state: Any = None) -> dict[str, Any]:
+    """One field of an independent Data Model listing (same keys on every endpoint)."""
+    return {
+        "id": model_field_token(model_id, field_path),
+        "label": str(label or field_path),
+        "field_path": normalize_field_path(field_path),
+        "value_type": value_type,
+        "field_mode": field_mode,
+        "unit": unit,
+        "last_value": last_value,
+        "quality": quality,
+        "state": None if state is None else str(state),
+    }
 
 
 def _spec_dict(raw: Any) -> dict[str, Any]:

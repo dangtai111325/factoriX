@@ -1195,10 +1195,13 @@ class TDEngineClient:
                     "SELECT * FROM information_schema.ins_disk_usage",
                     use_probe_pool=True,
                 )
+                # Only real on-disk columns: ``raw_data`` is the uncompressed logical size of the
+                # rows (≈100× the stored bytes) and ``cache_rdb`` is an in-memory buffer, so counting
+                # either of them reported a database many times larger than the disk it occupies.
                 used_kb = sum(
                     int(row.get(col) or 0)
                     for row in disk_rows
-                    for col in ("wal", "wal_size", "data1", "data2", "data3", "cache_rdb", "table_meta", "raw_data")
+                    for col in ("wal", "wal_size", "data1", "data2", "data3", "table_meta", "ss")
                 )
                 disk_used = used_kb * 1024
             except Exception:

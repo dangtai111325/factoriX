@@ -3,8 +3,8 @@
  *
  * - Bind Sources picks a Data Model FIELD (leaf), never a whole model; the binding carries
  *   source_kind=model_field + model_id + field_path (review P0-1, guide G-02/G-04).
- * - Tag values are picked from the Factory Model context of the bound model (machine / line /
- *   zone), never typed from invented examples (P1-6).
+ * - Tag values are picked from the FactoriX resource context of the bound model (the resource itself and
+ *   its ancestors), never typed from invented examples (P1-6).
  * - Recording is off until the user starts it; "On new event" writes one atomic row per event (G-06).
  * - The Review step shows the DDL and binding resolution computed by the backend (P1-4).
  * - No simulated rows are shown anywhere (G-09).
@@ -112,9 +112,11 @@ export function suggestColumn(valueType: string | null | undefined, cols: TDColu
 }
 
 /**
- * Tag values derived from the Factory Model context of a bound model field:
- * `machine*` -> the model's resource, `line*` / `zone*` / `area*` / `site*` -> the nearest ancestor
- * of that type, `field_key` -> the field key. Only empty tags are filled.
+ * Tag values derived from the resource context of a bound model field, matched structurally: the tag name
+ * says WHICH level it wants (`<type_key>_ref`, e.g. any level the tenant defines — site, area, line, zone,
+ * plant, workshop, cell, utility system, custom…) and the resource tree supplies that level. `resource` /
+ * `parent` are the fallbacks: the model's own resource, and its nearest ancestor. `field_key` is the leaf.
+ * Only empty tags are filled.
  */
 export function autoTagValues(
   tags: { name: string }[],
@@ -123,20 +125,26 @@ export function autoTagValues(
   leaf: SourceRef | null | undefined,
 ): TagValueAssignment[] {
   const byName = new Map(current.map((t) => [t.tag_name, t.value]));
-  const ancestorOf = (needle: string): FactoryRef | undefined =>
-    group?.ancestors.find((a) => a.type_key.toLowerCase().includes(needle));
+  const norm = (text: string) => text.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
+  const squashed = (text: string) => norm(text).replace(/_/g, '');
+  // Candidates, nearest first: the model's own resource, then its ancestors from the closest one up.
+  const ancestors = [...(group?.ancestors || [])].reverse();
+  const candidates = [group?.resource, ...ancestors].filter((r): r is FactoryRef => Boolean(r));
+  const ancestorOfType = (hint: string): FactoryRef | undefined => {
+    if (!hint) return undefined;
+    const exact = candidates.find((c) => norm(c.type_key) === hint);
+    if (exact) return exact;
+    return candidates.find((c) => squashed(c.type_key).includes(squashed(hint)));
+  };
   return tags.map((t) => {
     const existing = byName.get(t.name) || '';
     if (existing.trim()) return { tag_name: t.name, value: existing };
-    const n = t.name.toLowerCase();
+    // The type the tag points at: the name without its reference suffix (site_ref → site, work_center_id → work_center).
+    const hint = norm(t.name).replace(/_(ref|id|key|code|name)$/, '');
     let value = '';
-    if (n.startsWith('machine') && group?.resource) value = group.resource.id;
-    else if (n.startsWith('resource') && group?.resource) value = group.resource.id;
-    else if (n.startsWith('line')) value = ancestorOf('line')?.id || '';
-    else if (n.startsWith('zone')) value = ancestorOf('zone')?.id || '';
-    else if (n.startsWith('area')) value = ancestorOf('area')?.id || '';
-    else if (n.startsWith('site')) value = ancestorOf('site')?.id || '';
-    else if (n === 'field_key' && leaf) value = String(leaf.key || leaf.field_path || '').split('/').pop() || '';
+    if (hint === 'field' && leaf) value = String(leaf.key || leaf.field_path || '').split('/').pop() || '';
+    else if (hint === 'parent') value = ancestors[0]?.id || '';
+    else value = ancestorOfType(hint)?.id || candidates[0]?.id || '';
     return { tag_name: t.name, value };
   });
 }
@@ -260,7 +268,7 @@ export const SubtableIdentityStep: React.FC<SubtableStepProps> = ({ data, onChan
 };
 
 // ============================================================================
-// Factory Model resource choices (machine / line / zone) from the models view
+// Asset Model resource choices (resource / line / zone) from the models view
 // ============================================================================
 
 function useModelGroups(): { groups: ModelSourceGroup[]; loading: boolean; error: string | null } {
@@ -291,21 +299,17 @@ function factoryChoices(groups: ModelSourceGroup[]): FactoryRef[] {
 // Step 2: Tag values
 // ============================================================================
 
-/** Resource types a reference tag usually points at, from its name (machine_ref → machine, line_ref → line…). */
+/** Resource types a reference tag points at, from its name (any `<type_key>_ref`, e.g. site, area, line, cell, custom…). */
 function refTypesFor(tagName: string): string[] {
-  const n = tagName.toLowerCase();
-  if (n.startsWith('machine') || n.startsWith('resource') || n.startsWith('equipment')) return ['machine', 'equipment', 'cell'];
-  if (n.startsWith('line')) return ['line'];
-  if (n.startsWith('zone') || n.startsWith('area')) return ['zone', 'area'];
-  if (n.startsWith('site') || n.startsWith('plant')) return ['site', 'plant'];
-  return [];
+  const hint = tagName.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/_(ref|id|key|code|name)$/, '');
+  return hint ? [hint] : [];
 }
 
 export const SubtableTagValuesStep: React.FC<SubtableStepProps> = ({ data, onChange, errors = {}, parentStable }) => {
   const { groups } = useModelGroups();
   const { resources, refresh, loadState } = useApp();
   const [refreshing, setRefreshing] = useState(false);
-  // The whole Factory Model (live store, so resources created a minute ago are there — R2-19), plus any
+  // The whole Asset Hierarchy (live store, so resources created a minute ago are there — R2-19), plus any
   // resource the Data Models know that the store has not loaded.
   const choices = useMemo(() => {
     const m = new Map<string, FactoryRef>();
@@ -337,7 +341,7 @@ export const SubtableTagValuesStep: React.FC<SubtableStepProps> = ({ data, onCha
   return (
     <div className="space-y-6">
       <StepHeader title="Tag values"
-        subtitle="Static identity of this subtable. Reference tags (machine, line, zone) store the Factory Model id; pick it instead of typing it." />
+        subtitle="Static identity of this subtable. Reference tags name a resource type (site, area, line, cell, any) and store that resource id; pick it instead of typing it." />
       {errors.tag_values && <p className="text-[12px] text-[#F2343B]">{errors.tag_values}</p>}
       <div className="space-y-4 max-w-2xl">
         {tags.map((t) => {
@@ -350,18 +354,18 @@ export const SubtableTagValuesStep: React.FC<SubtableStepProps> = ({ data, onCha
           const label = (c: FactoryRef) => `${c.name}${c.code && c.code !== c.name ? ` (${c.code})` : ''} · ${c.type_key}`;
           return (
             <Field key={t.name} label={`${t.name} (${t.td_type}${t.length ? `(${t.length})` : ''})`}
-              hint={picked ? `${picked.name}${picked.code ? ` · ${picked.code}` : ''} · ${picked.type_key} · id ${picked.id}` : isRef && value ? 'This id is not in the Factory Model.' : isRef ? 'Pick a Factory Model resource, or paste its id.' : undefined}>
+              hint={picked ? `${picked.name}${picked.code ? ` · ${picked.code}` : ''} · ${picked.type_key} · id ${picked.id}` : isRef && value ? 'This id is not in the Asset Hierarchy.' : isRef ? 'Pick a resource, or paste its id.' : undefined}>
               <div className="flex flex-wrap gap-2">
                 {isRef ? (
                   <>
                     <select
-                      aria-label={`Pick ${t.name} from Factory Model`}
+                      aria-label={`Pick a resource for ${t.name}`}
                       value={picked ? picked.id : ''}
                       onFocus={reloadResources}
                       onChange={(e) => setValue(t.name, e.target.value)}
                       className={`${inputCls} flex-1 min-w-[220px]`}
                     >
-                      <option value="">{loadState !== 'ready' || refreshing ? 'Loading the Factory Model…' : 'Pick from Factory Model…'}</option>
+                      <option value="">{loadState !== 'ready' || refreshing ? 'Loading resources…' : 'Pick a resource…'}</option>
                       {suggested.length > 0 && (
                         <optgroup label={`Suggested (${wanted.join(' / ')})`}>
                           {suggested.map((c) => <option key={c.id} value={c.id}>{label(c)}</option>)}
@@ -383,7 +387,7 @@ export const SubtableTagValuesStep: React.FC<SubtableStepProps> = ({ data, onCha
         })}
       </div>
       <p className="text-[12px] text-[#657794] flex items-center gap-1.5"><Info className="w-3.5 h-3.5" />
-        Binding a Data Model field in the next step fills empty machine / line / zone / field_key tags from that model.
+        Binding a Data Model field in the next step fills empty resource / ancestor / field_key tags from that model.
       </p>
     </div>
   );
@@ -451,7 +455,7 @@ export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onC
           <div className="p-3 border-b border-[#E3EAF3]">
             <div className="relative">
               <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search model, machine or field"
+              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search model, resource or field"
                 className="w-full pl-8 pr-2 h-8 rounded-lg border border-[#D4DFEC] text-[12px] focus:outline-none focus:border-blue-500" />
             </div>
           </div>
@@ -677,7 +681,7 @@ export const SubtableReviewStep: React.FC<SubtableStepProps> = ({ data, onChange
           {mismatches.size > 0 && (
             <p className="text-[12px] text-[#F2343B] flex items-center gap-1.5">
               <AlertTriangle className="w-3.5 h-3.5" />
-              A machine tag does not match the machine of the bound field. Fix it below before creating.
+              A reference tag does not match the resource of the bound field. Fix it below before creating.
             </p>
           )}
           {plan.warnings.length > 0 && (
@@ -707,7 +711,7 @@ export const SubtableReviewStep: React.FC<SubtableStepProps> = ({ data, onChange
                         <span className="text-[12px] text-[#B3261E] flex items-start gap-1">
                           <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-0.5" />
                           {mm.expected
-                            ? `This tag points to machine ${machineName(tv.value)} but the bound field belongs to machine ${machineName(mm.expected)}.`
+                            ? `This tag points to ${machineName(tv.value)} but the bound field belongs to ${machineName(mm.expected)}.`
                             : mm.message}
                         </span>
                         {mm.expected && (

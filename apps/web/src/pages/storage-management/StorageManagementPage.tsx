@@ -12,6 +12,7 @@ import { PostgresExplorerView } from './PostgresExplorerView';
 import { RecordingFailuresDrawer } from './RecordingFailuresDrawer';
 import { Dialog, EmptyState, ErrorBanner, LoadingBlock, PageHeader, Segmented, TimeCell } from '../historian/hsUi';
 import { StorageObjectData, kindOfId, KIND_LABEL } from './objectViews';
+import { useCatalogSync } from '../../lib/catalogSync';
 import {
   TopologyNode,
   TopologyEdge,
@@ -325,6 +326,13 @@ export const StorageManagementPage: React.FC = () => {
     if (engine === 'tdengine') void loadTDengineData();
     return () => loadController.current?.abort();
   }, [engine, loadTDengineData]);
+
+  // Resources, signals, Data Models or storage changed anywhere (another tab, another admin, a bulk job):
+  // refetch so the table, graph and counters never describe a stale catalog.
+  useCatalogSync(['resources', 'signals', 'data_models', 'storage'], () => {
+    setRefreshVersion((v) => v + 1);
+    if (engine === 'tdengine') void loadTDengineData();
+  });
   useEffect(() => loadDrafts(), [loadDrafts]);
 
   useEffect(() => {
@@ -361,7 +369,7 @@ export const StorageManagementPage: React.FC = () => {
     { key: 'db', label: 'Database', hint: 'Precision and retention', icon: <Database className="w-4 h-4 text-[#111B37]" />, to: '/historian/storage/create?kind=database' },
     { key: 'st', label: 'Supertable', hint: 'Columns and tags for a family of tables', icon: <Layers className="w-4 h-4 text-[#2A82E7]" />, to: '/historian/storage/create?kind=stable' },
     { key: 'sub', label: 'Subtable', hint: 'One table bound to a Data Model field', icon: <Table className="w-4 h-4 text-[#8858EA]" />, to: '/historian/storage/create?kind=subtable' },
-    { key: 'bulk', label: 'Subtables from Data Models', hint: 'Machines × fields in one go', icon: <Rows3 className="w-4 h-4 text-[#657794]" />, to: '/historian/storage/bulk' },
+    { key: 'bulk', label: 'Subtables from Data Models', hint: 'Resources × fields in one go', icon: <Rows3 className="w-4 h-4 text-[#657794]" />, to: '/historian/storage/bulk' },
   ];
   const draftCount = localDrafts.length + serverDrafts.length;
 

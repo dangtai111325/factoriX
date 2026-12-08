@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, FolderPlus, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { X, FolderPlus, AlertCircle, CheckCircle2, Plus, Loader2 } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { ResourceNode } from '../../types';
 import { translateApiError } from '../../utils/apiErrors';
@@ -35,7 +35,6 @@ interface ResourceTypeOption {
 }
 
 const TOP_LEVEL = '';
-const TOP_LEVEL_TYPES = ['enterprise', 'site'];
 const FALLBACK_TYPES: ResourceTypeOption[] = [
   'enterprise',
   'site',
@@ -52,24 +51,24 @@ const FALLBACK_TYPES: ResourceTypeOption[] = [
 
 const CODE_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/;
 
-/** Generic examples per resource type (never customer data). */
+/** Generic examples per resource type (never customer data, never industry-specific). */
 const EXAMPLES: Record<string, { name: string; code: string }> = {
-  enterprise: { name: 'e.g. Acme Manufacturing', code: 'e.g. ENT-01' },
+  enterprise: { name: 'e.g. Acme Operations', code: 'e.g. ENT-01' },
   site: { name: 'e.g. North site', code: 'e.g. SITE-01' },
   plant: { name: 'e.g. Plant 1', code: 'e.g. PLANT-01' },
-  area: { name: 'e.g. Assembly area', code: 'e.g. AREA-01' },
+  area: { name: 'e.g. Zone A', code: 'e.g. AREA-01' },
   zone: { name: 'e.g. Zone A', code: 'e.g. ZONE-01' },
-  line: { name: 'e.g. Assembly line 1', code: 'e.g. LINE-01' },
+  line: { name: 'e.g. Line 1', code: 'e.g. LINE-01' },
   workshop: { name: 'e.g. Workshop 1', code: 'e.g. WS-01' },
   cell: { name: 'e.g. Cell 1', code: 'e.g. CELL-01' },
   utility_system: { name: 'e.g. Compressed air', code: 'e.g. UTIL-01' },
-  machine: { name: 'e.g. Press 1', code: 'e.g. MC-01' },
+  machine: { name: 'e.g. Asset-01', code: 'e.g. AST-01' },
   sensor: { name: 'e.g. Temperature sensor 1', code: 'e.g. SENS-01' },
 };
 
 /** Name and code placeholders for a resource type. */
 export function resourceExamples(type: string): { name: string; code: string } {
-  return EXAMPLES[type.toLowerCase()] || { name: 'e.g. Unit 1', code: 'e.g. UNIT-01' };
+  return EXAMPLES[type.toLowerCase()] || { name: 'e.g. Asset-01', code: 'e.g. AST-01' };
 }
 
 /** Neutral focus style: the brand red is reserved for errors and primary actions. */
@@ -172,6 +171,13 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
   const [codeUserEdited, setCodeUserEdited] = useState(false);
   const [type, setType] = useState('');
   const [availableTypes, setAvailableTypes] = useState<ResourceTypeOption[]>(FALLBACK_TYPES);
+  // Inline "new resource type": a tenant can model any level or asset without leaving this dialog.
+  const [newTypeOpen, setNewTypeOpen] = useState(false);
+  const [newTypeName, setNewTypeName] = useState('');
+  const [newTypeKey, setNewTypeKey] = useState('');
+  const [newTypeKeyEdited, setNewTypeKeyEdited] = useState(false);
+  const [newTypeError, setNewTypeError] = useState('');
+  const [newTypeBusy, setNewTypeBusy] = useState(false);
   const [description, setDescription] = useState('');
   const [error, setError] = useState('');
   const [nameError, setNameError] = useState('');
@@ -203,6 +209,12 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
     setNameError('');
     setCodeError('');
     setAddedNames([]);
+    setNewTypeOpen(false);
+    setNewTypeName('');
+    setNewTypeKey('');
+    setNewTypeKeyEdited(false);
+    setNewTypeError('');
+    setNewTypeBusy(false);
     let active = true;
     api<{ items?: Array<{ key: string; name?: string }> }>('/api/v1/resource-types')
       .then((res) => {
@@ -213,7 +225,7 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
         if (items.length) setAvailableTypes(items);
       })
       .catch(() => {
-        // The built-in ISA-95 list stays in place when the catalog cannot be read.
+        // The built-in list stays in place when the catalog cannot be read.
       });
     return () => {
       active = false;
@@ -236,29 +248,64 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
     return names.join(' › ');
   }, [parent, resources]);
 
+  // Any type may be created at any level: the ISA-95 matrix only suggests, the Center validates.
   const { recommended, others } = useMemo(() => {
     const byKey = new Map(availableTypes.map((item) => [item.key.toLowerCase(), item]));
     if (!parent) {
-      return {
-        recommended: TOP_LEVEL_TYPES.map((key) => byKey.get(key)).filter(Boolean) as ResourceTypeOption[],
-        others: [] as ResourceTypeOption[],
-      };
+      return { recommended: [] as ResourceTypeOption[], others: availableTypes };
     }
     const allowed = allowedChildTypes(parent.type);
     const rec = allowed.map((key) => byKey.get(key)).filter(Boolean) as ResourceTypeOption[];
     const recKeys = new Set(rec.map((item) => item.key.toLowerCase()));
-    const rest = availableTypes.filter(
-      (item) => !recKeys.has(item.key.toLowerCase()) && !TOP_LEVEL_TYPES.includes(item.key.toLowerCase()),
-    );
+    const rest = availableTypes.filter((item) => !recKeys.has(item.key.toLowerCase()));
     return { recommended: rec, others: rest };
   }, [availableTypes, parent]);
 
   // Keep the selected type valid for the chosen parent.
   useEffect(() => {
     if (!isOpen) return;
-    const valid = [...recommended, ...others].some((item) => item.key === type);
-    if (!valid) setType(recommended[0]?.key || others[0]?.key || '');
-  }, [isOpen, recommended, others, type]);
+    const valid = availableTypes.some((item) => item.key === type);
+    if (!valid) setType(recommended[0]?.key || others[0]?.key || availableTypes[0]?.key || '');
+  }, [isOpen, availableTypes, recommended, others, type]);
+
+  // The key of a new type follows its name until the user edits it.
+  useEffect(() => {
+    if (newTypeKeyEdited) return;
+    setNewTypeKey(slugifyResourceCode(newTypeName).toLowerCase().replace(/[.-]+/g, '_'));
+  }, [newTypeName, newTypeKeyEdited]);
+
+  const createType = async () => {
+    const name = newTypeName.trim();
+    const key = newTypeKey.trim().toLowerCase();
+    if (newTypeBusy) return;
+    if (!name) {
+      setNewTypeError('Enter a name for the new type.');
+      return;
+    }
+    if (!/^[a-z][a-z0-9_]{0,47}$/.test(key)) {
+      setNewTypeError('The key starts with a letter; use lower-case letters, digits and underscore (max 48).');
+      return;
+    }
+    setNewTypeBusy(true);
+    setNewTypeError('');
+    try {
+      await api('/api/v1/resource-types', {
+        method: 'POST',
+        body: JSON.stringify({ key, name, category: 'CUSTOM' }),
+      });
+      const option: ResourceTypeOption = { key, name };
+      setAvailableTypes((prev) => (prev.some((item) => item.key === key) ? prev : [...prev, option]));
+      setType(key);
+      setNewTypeOpen(false);
+      setNewTypeName('');
+      setNewTypeKey('');
+      setNewTypeKeyEdited(false);
+    } catch (caught) {
+      setNewTypeError(translateApiError(caught));
+    } finally {
+      setNewTypeBusy(false);
+    }
+  };
 
   // The suggested code follows the name. A new suggestion replaces the value, so an error about the
   // previous value is stale (R3-HS-04); it is checked again on submit.
@@ -359,7 +406,7 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
                   Add resource
                 </h2>
                 <p id="add-resource-desc" className="text-xs text-slate-500">
-                  Add an enterprise, site, area, line, machine or other unit to the factory model.
+                  Add a level or asset anywhere in your hierarchy, at any depth.
                 </p>
               </div>
             </div>
@@ -435,7 +482,7 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
                   className={`${FIELD_BASE} ${FIELD_OK}`}
                 >
                   {recommended.length > 0 && (
-                    <optgroup label={parent ? `Recommended under ${resourceTypeLabel(parent.type).toLowerCase()}` : 'Top level'}>
+                    <optgroup label={`Suggested under ${resourceTypeLabel(parent?.type).toLowerCase()}`}>
                       {recommended.map((item) => (
                         <option key={item.key} value={item.key}>
                           {item.name}
@@ -444,7 +491,7 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
                     </optgroup>
                   )}
                   {others.length > 0 && (
-                    <optgroup label={recommended.length > 0 ? 'Other types' : 'Types'}>
+                    <optgroup label={recommended.length > 0 ? 'All other types' : 'Types'}>
                       {others.map((item) => (
                         <option key={item.key} value={item.key}>
                           {item.name}
@@ -453,10 +500,77 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
                     </optgroup>
                   )}
                 </select>
-                {parent && recommended.length === 0 && (
-                  <p className="mt-1 text-[11px] text-amber-700">
-                    A {resourceTypeLabel(parent.type).toLowerCase()} normally has nothing under it. Choose a type only if your
-                    model needs it.
+                <button
+                  type="button"
+                  onClick={() => {
+                    setNewTypeOpen((open) => !open);
+                    setNewTypeError('');
+                  }}
+                  className="mt-1 inline-flex items-center gap-1 text-[11px] font-semibold text-[#2A82E7] hover:underline"
+                >
+                  <Plus className="w-3 h-3" aria-hidden="true" />
+                  New resource type
+                </button>
+                {newTypeOpen && (
+                  <div className="mt-2 p-2.5 rounded-lg border border-slate-200 bg-slate-50 space-y-2">
+                    <div className="grid grid-cols-2 gap-2">
+                      <input
+                        type="text"
+                        value={newTypeName}
+                        onChange={(event) => {
+                          setNewTypeName(event.target.value);
+                          if (newTypeError) setNewTypeError('');
+                        }}
+                        maxLength={80}
+                        placeholder="e.g. Storage tank"
+                        aria-label="Name of the new resource type"
+                        className="h-8 px-2 bg-white border border-slate-200 rounded-md text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7]"
+                      />
+                      <input
+                        type="text"
+                        value={newTypeKey}
+                        onChange={(event) => {
+                          setNewTypeKey(event.target.value);
+                          setNewTypeKeyEdited(true);
+                          if (newTypeError) setNewTypeError('');
+                        }}
+                        maxLength={48}
+                        placeholder="storage_tank"
+                        aria-label="Key of the new resource type"
+                        className="h-8 px-2 bg-white border border-slate-200 rounded-md font-mono text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7]"
+                      />
+                    </div>
+                    {newTypeError ? (
+                      <p role="alert" className="text-[11px] text-red-600">
+                        {newTypeError}
+                      </p>
+                    ) : (
+                      <p className="text-[11px] text-slate-500">The key is used in imports and paths; it cannot be changed later.</p>
+                    )}
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setNewTypeOpen(false)}
+                        disabled={newTypeBusy}
+                        className="px-2 py-1 rounded-md text-[11px] font-semibold text-slate-600 hover:bg-slate-200/70"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void createType()}
+                        disabled={newTypeBusy}
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-[#2A82E7] text-white text-[11px] font-semibold hover:bg-[#1f6fca] disabled:opacity-60"
+                      >
+                        {newTypeBusy ? <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> : <Plus className="w-3 h-3" aria-hidden="true" />}
+                        Create type
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {parent && recommended.length === 0 && !newTypeOpen && (
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    No type is suggested under a {resourceTypeLabel(parent.type).toLowerCase()}; any type can still be used.
                   </p>
                 )}
               </div>

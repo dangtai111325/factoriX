@@ -44,7 +44,6 @@ const CenterConnectionPage = lazyNamed(() => import('./pages/16_Edge/CenterConne
 const EdgeInstancesPage = lazyNamed(() => import('./pages/16_Edge/EdgeInstancesPage'), 'EdgeInstancesPage');
 const EdgeDetailPage = lazyNamed(() => import('./pages/16_Edge/EdgeDetailPage'), 'EdgeDetailPage');
 const SynchronizationPage = lazyNamed(() => import('./pages/16_Edge/SynchronizationPage'), 'SynchronizationPage');
-const ReplicationHealthPage = lazyNamed(() => import('./pages/16_Edge/ReplicationHealthPage'), 'ReplicationHealthPage');
 
 const PageLoading: React.FC = () => (
   <div role="status" aria-live="polite" className="flex items-center justify-center py-16 text-[13px] text-[#657794]">
@@ -78,8 +77,10 @@ const LegacyCatalogRedirect: React.FC = () => {
 
 const ROUTE_TITLES: Record<string, string> = {
   '/overview': 'Overview',
-  '/factory/structure': 'Hierarchy Structure',
+  '/factory/structure': 'Asset Hierarchy',
   '/factory/graph': 'Knowledge Graph',
+  '/assets/structure': 'Asset Hierarchy',
+  '/assets/graph': 'Knowledge Graph',
   '/collector/connections': 'Connections',
   '/collector/add-data': 'Add Data',
   '/collector/signals': 'Signals',
@@ -95,7 +96,6 @@ const ROUTE_TITLES: Record<string, string> = {
   '/edge/connection': 'Center Connection',
   '/edge/instances': 'Edge Instances',
   '/edge/sync': 'Synchronization',
-  '/edge/diagnostics': 'Sync Health',
   '/setup': 'Initial Setup',
 };
 
@@ -128,6 +128,9 @@ const ProtectedAppShell: React.FC = () => (
               <Route path="/overview" element={<OverviewPage />} />
               <Route path="/factory/structure" element={<FactoryStructurePage />} />
               <Route path="/factory/graph" element={<KnowledgeGraphPage />} />
+              {/* Asset model aliases: same pages as the /factory/* routes. */}
+              <Route path="/assets/structure" element={<FactoryStructurePage />} />
+              <Route path="/assets/graph" element={<KnowledgeGraphPage />} />
               <Route path="/collector/connections" element={<ConnectionsPage />} />
               <Route path="/collector/signals" element={<SignalsCatalogPage />} />
               <Route path="/collector/add-data" element={<AddDataWizardPage />} />
@@ -154,7 +157,8 @@ const ProtectedAppShell: React.FC = () => (
               <Route path="/edge/instances" element={<EdgeInstancesPage />} />
               <Route path="/edge/instances/:edgeId" element={<EdgeDetailPage />} />
               <Route path="/edge/sync" element={<SynchronizationPage />} />
-              <Route path="/edge/diagnostics" element={<ReplicationHealthPage />} />
+              {/* Sync Health is the fourth tab of Synchronization. */}
+              <Route path="/edge/diagnostics" element={<Navigate to="/edge/sync?tab=health" replace />} />
 
               {/* Legacy query-preserving redirects */}
               <Route path="/historian/designer" element={<RedirectWithQuery to="/historian/storage" />} />

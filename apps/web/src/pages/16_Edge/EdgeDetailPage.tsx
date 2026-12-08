@@ -29,6 +29,7 @@ import {
   type EdgeMirrorTabsResponse,
   type FleetEdgeItem,
 } from '../../features/edge';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { translateApiError } from '../../utils/apiErrors';
 
 type DetailTab = 'overview' | 'resources' | 'data' | 'dashboards' | 'storage';
@@ -99,6 +100,7 @@ export const EdgeDetailPage: React.FC = () => {
     try {
       const updated = edge.desired_paused ? await resumeFleetEdge(edgeId) : await pauseFleetEdge(edgeId);
       setEdge(updated);
+      notifyCatalogChanged('edge');
       setNotice(updated.desired_paused ? 'Sync paused for this Edge.' : 'Sync resumed for this Edge.');
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not update sync state.');
@@ -112,6 +114,7 @@ export const EdgeDetailPage: React.FC = () => {
     setBusy(true);
     try {
       const res = await rotateFleetEdgeCredential(edgeId);
+      notifyCatalogChanged('edge');
       setNotice(`Rotated credential to key version ${String(res.key_version)}.`);
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Rotation failed.');
@@ -126,6 +129,7 @@ export const EdgeDetailPage: React.FC = () => {
     try {
       const updated = await revokeFleetEdge(edgeId);
       setEdge(updated);
+      notifyCatalogChanged('edge');
       setRevokeOpen(false);
       setNotice('Edge trust revoked. Historical replicas were retained.');
     } catch (err) {
@@ -145,6 +149,7 @@ export const EdgeDetailPage: React.FC = () => {
         center_parent_id: mountParentId || null,
         alias: mountAlias.trim() || null,
       });
+      notifyCatalogChanged('edge');
       setMountOpen(false);
       setNotice('Edge hierarchy mount updated cleanly with stable mapped IDs.');
       await load();
@@ -160,6 +165,7 @@ export const EdgeDetailPage: React.FC = () => {
     setBusy(true);
     try {
       await detachMount(edgeId);
+      notifyCatalogChanged('edge');
       setNotice('Edge detached from Center hierarchy (mapped replicas preserved).');
       await load();
     } catch (err) {
@@ -297,7 +303,7 @@ export const EdgeDetailPage: React.FC = () => {
                 </Button>
               )}
               <Button variant="primary" size="sm" onClick={() => setMountOpen(true)}>
-                {edge?.mount_status === 'ACTIVE' ? 'Move / Edit Mount' : 'Attach to Factory Model'}
+                {edge?.mount_status === 'ACTIVE' ? 'Move / Edit Mount' : 'Attach to Asset Hierarchy'}
               </Button>
             </div>
           </div>
@@ -453,7 +459,7 @@ export const EdgeDetailPage: React.FC = () => {
         <ConfirmDialog
           isOpen={revokeOpen}
           title={`Revoke "${edge.label}"?`}
-          message="Revoking invalidates all machine tokens for this Edge immediately. Historical replicated data and mappings stay intact."
+          message="Revoking invalidates every credential for this Edge immediately. Historical replicated data and mappings stay intact."
           confirmLabel="Revoke trust"
           variant="danger"
           onConfirm={() => void handleRevoke()}

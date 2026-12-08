@@ -24,6 +24,7 @@ from factorix.application.dashboards.requests import (
     ResolveIn,
     RestoreIn,
     TemplateIn,
+    TemplatePatch,
     ValidateIn,
     VersionIn,
 )
@@ -75,9 +76,25 @@ async def dashboard_themes(principal: dict[str, Any] = Depends(admin)) -> dict[s
 
 
 @router.get(f"{_BASE}/templates")
-async def dashboard_templates(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def dashboard_templates(include_builtin: bool = True, principal: dict[str, Any] = Depends(admin),
+                              session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
-    return await dashboard_service.list_templates(session, tenant_id)
+    return await dashboard_service.list_templates(session, tenant_id, include_builtin=include_builtin)
+
+
+@router.get(f"{_BASE}/templates/{{template_id}}")
+async def dashboard_template(template_id: str, principal: dict[str, Any] = Depends(admin),
+                            session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    tenant_id, _actor = _ids(principal)
+    return await dashboard_service.get_template(session, tenant_id, template_id)
+
+
+@router.patch(f"{_BASE}/templates/{{template_id}}")
+async def patch_dashboard_template(template_id: str, body: TemplatePatch, request: Request,
+                                  principal: dict[str, Any] = Depends(admin),
+                                  session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    tenant_id, actor = _ids(principal)
+    return await dashboard_service.patch_template(session, tenant_id, actor, template_id, body, correlation_id(request))
 
 
 @router.post(f"{_BASE}/templates", status_code=201)
@@ -134,10 +151,11 @@ async def patch_dashboard(dashboard_id: str, body: DashboardPatch, request: Requ
 
 
 @router.delete(f"{_BASE}/{{dashboard_id}}", status_code=204)
-async def delete_dashboard(dashboard_id: str, request: Request, principal: dict[str, Any] = Depends(admin),
+async def delete_dashboard(dashboard_id: str, request: Request, force: bool = False, principal: dict[str, Any] = Depends(admin),
                            session: AsyncSession = Depends(db_session)) -> Response:
     tenant_id, actor = _ids(principal)
-    await dashboard_service.delete_dashboard(session, tenant_id, actor, parse_uuid(dashboard_id), correlation_id(request))
+    await dashboard_service.delete_dashboard(session, tenant_id, actor, parse_uuid(dashboard_id), correlation_id(request),
+                                             force=force)
     return Response(status_code=204)
 
 

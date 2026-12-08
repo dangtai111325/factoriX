@@ -97,7 +97,7 @@ export const ADDRESS_FIELDS: Record<ProtocolType, AddressFieldSpec[]> = {
     ...COMMON,
   ],
   mqtt: [
-    { key: 'topic', label: 'Topic', kind: 'text', textual: true, required: true, placeholder: 'plant/line/machine/telemetry' },
+    { key: 'topic', label: 'Topic', kind: 'text', textual: true, required: true, placeholder: 'site/area/asset/telemetry' },
     { key: 'jsonpath', label: 'JSONPath', kind: 'text', textual: true, required: true, placeholder: '$.field' },
     TIMESTAMP_PATH,
     {
@@ -224,8 +224,8 @@ export function addressPatch(current: Record<string, unknown>, edited: Record<st
 
 // ---------------------------------------------------------------------------------------------
 // Bulk rules: set a field from a per-signal pattern, or find/replace text in address fields.
-// Placeholders: {machine} = code of the signal's resource, {resource} = its name, {ns} = namespace
-// index of the signal's own node_id, {key} = signal key.
+// Placeholders: {resource} = code of the signal's resource ({machine} is an accepted alias of it),
+// {resource_name} = its name, {ns} = namespace index of the signal's own node_id, {key} = signal key.
 // ---------------------------------------------------------------------------------------------
 
 export type BulkRule =
@@ -233,8 +233,12 @@ export type BulkRule =
   | { mode: 'replace'; field: string; find: string; replace: string };
 
 export interface PlaceholderContext {
-  machine: string;
+  /** Code of the signal's resource ({resource} and its alias {machine}). */
   resource: string;
+  /** Accepted alias of {resource}. */
+  machine: string;
+  /** Name of the signal's resource ({resource_name}). */
+  resource_name: string;
   key: string;
   ns: string;
 }
@@ -242,19 +246,20 @@ export interface PlaceholderContext {
 export function placeholderContext(signal: SignalItem, resourceCode: string, resourceName: string): PlaceholderContext {
   const nodeId = String((signal.addressJson || {}).node_id || '');
   const ns = /^ns=(\d+);/.exec(nodeId)?.[1] || '';
-  return { machine: resourceCode, resource: resourceName, key: signal.key || '', ns };
+  return { resource: resourceCode, machine: resourceCode, resource_name: resourceName, key: signal.key || '', ns };
 }
 
 export const PLACEHOLDERS: Array<{ token: string; description: string }> = [
-  { token: '{machine}', description: 'code of the signal’s resource' },
-  { token: '{resource}', description: 'name of the signal’s resource' },
+  { token: '{resource}', description: 'code of the signal’s resource' },
+  { token: '{machine}', description: 'alias of {resource}' },
+  { token: '{resource_name}', description: 'name of the signal’s resource' },
   { token: '{ns}', description: 'namespace index of the signal’s node ID' },
   { token: '{key}', description: 'signal key' },
 ];
 
 export function expandPattern(pattern: string, ctx: PlaceholderContext): { value: string; missing: string[] } {
   const missing: string[] = [];
-  const value = pattern.replace(/\{(machine|resource|ns|key)\}/g, (_match, token: keyof PlaceholderContext) => {
+  const value = pattern.replace(/\{(resource_name|machine|resource|ns|key)\}/g, (_match, token: keyof PlaceholderContext) => {
     if (!ctx[token]) missing.push(`{${token}}`);
     return ctx[token];
   });

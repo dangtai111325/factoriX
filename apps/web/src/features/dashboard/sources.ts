@@ -1,28 +1,16 @@
 /**
- * Source catalog (`GET /dashboards/sources`): signals and Data Model fields with their capabilities, and
- * the Factory Model resources used by variables and the equipment widget. Loaded once per page load and
- * shared (module cache); `reload()` fetches it again.
+ * Source catalog (`GET /dashboards/sources`): signals and Data Model fields with their capabilities, the
+ * independent Data Models (`models[]`) and the Asset Model resources used by variables and the equipment
+ * widget.
+ *
+ * Nothing is cached across mounts: the catalog is fetched when a consumer mounts and again whenever the
+ * resource / signal / Data Model / storage catalog changes in this tab, another tab or on another client
+ * (`useCatalogSync`). `reload()` refetches on demand.
  */
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCatalogSync } from '../../lib/catalogSync';
 import { getSourceCatalog } from './api';
-import type { SourceCapabilities, SourceCatalog, SourceItem, SourceResource } from './types';
-
-let catalogPromise: Promise<SourceCatalog> | null = null;
-let catalogValue: SourceCatalog | null = null;
-const listeners = new Set<() => void>();
-
-function load(force = false): Promise<SourceCatalog> {
-  if (!force && catalogPromise) return catalogPromise;
-  const p = getSourceCatalog();
-  catalogPromise = p;
-  p.then((v) => {
-    catalogValue = v;
-    listeners.forEach((l) => l());
-  }).catch(() => {
-    if (catalogPromise === p) catalogPromise = null;
-  });
-  return p;
-}
+import type { ModelCatalogEntry, SourceCapabilities, SourceCatalog, SourceItem, SourceResource } from './types';
 
 export interface CatalogState {
   catalog: SourceCatalog | null;
@@ -31,27 +19,22 @@ export interface CatalogState {
   reload: () => void;
   byToken: Map<string, SourceItem>;
   resourcesById: Map<string, SourceResource>;
+  /** Every Data Model exactly once (empty on a server without the `models[]` array). */
+  models: ModelCatalogEntry[];
 }
 
 export function useSourceCatalog(enabled = true): CatalogState {
-  const [catalog, setCatalog] = useState<SourceCatalog | null>(() => catalogValue);
-  const [loading, setLoading] = useState(!catalogValue && enabled);
+  const [catalog, setCatalog] = useState<SourceCatalog | null>(null);
+  const [loading, setLoading] = useState(enabled);
   const [error, setError] = useState<unknown>(null);
   const [nonce, setNonce] = useState(0);
-
-  useEffect(() => {
-    const onChange = () => setCatalog(catalogValue);
-    listeners.add(onChange);
-    return () => {
-      listeners.delete(onChange);
-    };
-  }, []);
+  const reload = useCallback(() => setNonce((n) => n + 1), []);
 
   useEffect(() => {
     if (!enabled) return;
     let alive = true;
     setLoading(true);
-    load(nonce > 0)
+    getSourceCatalog()
       .then((c) => {
         if (!alive) return;
         setCatalog(c);
@@ -64,10 +47,13 @@ export function useSourceCatalog(enabled = true): CatalogState {
     };
   }, [enabled, nonce]);
 
+  // A resource, signal, model or storage change makes this catalog stale.
+  useCatalogSync(['resources', 'signals', 'data_models', 'storage'], reload);
+
   const byToken = useMemo(() => new Map((catalog?.items || []).map((i) => [i.token, i])), [catalog]);
   const resourcesById = useMemo(() => new Map((catalog?.resources || []).map((r) => [r.id, r])), [catalog]);
-  const reload = useCallback(() => setNonce((n) => n + 1), []);
-  return { catalog, loading, error, reload, byToken, resourcesById };
+  const models = useMemo(() => catalog?.models || [], [catalog]);
+  return { catalog, loading, error, reload, byToken, resourcesById, models };
 }
 
 /** Ancestor names of a resource (from `path` when the server sends it, else from the parent chain). */

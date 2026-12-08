@@ -85,7 +85,7 @@ class TypeIn(BaseModel):
 class SiteIn(BaseModel):
     code: str
     name: str
-    timezone: str = "Asia/Ho_Chi_Minh"
+    timezone: str = "UTC"
 
 
 class RelationIn(BaseModel):
@@ -262,7 +262,19 @@ async def create_resource(
                 site_id = as_uuid(site_row["id"])
 
     if type_row["key"] != "enterprise" and site_id is None:
-        raise AppError(422, "SITE_REQUIRED", "This resource requires a site.")
+        # Domain-neutral: a workspace can model assets before it has created any site. Prefer the
+        # tenant's first site so the resource still belongs to a physical location; when the tenant
+        # has no site at all, only a custom resource type may exist on its own (the same allowance
+        # ``enterprise`` already has).
+        first_site = await fetch_one(
+            session,
+            "SELECT id FROM sites WHERE tenant_id = :tenant_id ORDER BY created_at ASC LIMIT 1",
+            {"tenant_id": tenant_id},
+        )
+        if first_site:
+            site_id = as_uuid(first_site["id"])
+        elif str(type_row.get("category") or "").upper() != "CUSTOM":
+            raise AppError(422, "SITE_REQUIRED", "This resource requires a site.")
 
     parent_id_val = as_uuid(parent["id"]) if parent else None
     if parent_id_val is None:
@@ -330,7 +342,7 @@ async def create_resource(
         if not existing_site:
             await execute(
                 session,
-                "INSERT INTO sites (id, tenant_id, code, name, timezone, created_at) VALUES (:id, :tenant_id, :code, :name, 'Asia/Ho_Chi_Minh', :now)",
+                "INSERT INTO sites (id, tenant_id, code, name, timezone, created_at) VALUES (:id, :tenant_id, :code, :name, 'UTC', :now)",
                 {"id": resource_id, "tenant_id": tenant_id, "code": code, "name": body.name.strip(), "now": now},
             )
 

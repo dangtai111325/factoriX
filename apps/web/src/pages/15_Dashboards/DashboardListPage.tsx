@@ -1,39 +1,47 @@
 /**
- * Dashboards (/dashboards): every dashboard of the tenant as cards with search, status filter and sort;
- * New dashboard (blank or template), Import, and per-card Open / Edit / Duplicate / Export / Archive;
- * archived cards offer Unarchive and Delete permanently (typed-name confirmation).
+ * Dashboards (/dashboards): the tenant's dashboards as cards with search, status filter and sort, and a
+ * Templates tab for the layouts saved from a dashboard.
+ *
+ * A new dashboard always starts blank (grid or Process Canvas) or from one of the user's saved templates;
+ * the modal shows those alone. Per-card actions are Open / Edit / Duplicate / Export / Save as template /
+ * Delete — Delete is permanent (`DELETE /dashboards/{id}?force=true`) behind the typed-name confirmation.
+ * A template can be created from (with role mapping), renamed, updated from another dashboard, or deleted.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import {
-  Archive,
-  ArchiveRestore,
-  Copy,
-  Download,
-  EllipsisVertical,
-  Eye,
-  LayoutDashboard,
-  Palette,
-  Pencil,
-  Plus,
-  RefreshCw,
-  Trash2,
-  Upload,
-} from 'lucide-react';
+import { Copy, Download, EllipsisVertical, Eye, FileStack, LayoutDashboard, Palette, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
+import { Tabs } from '../../components/common/Tabs';
 import { Dialog, IconMenu, Skeleton, timeAgo, useNow } from '../13_DataModels/ui';
 import { ErrorBanner, FilterBar, PageHeader, SearchInput, selectCls } from '../historian/hsUi';
-import { archiveDashboard, deleteDashboard, downloadJson, duplicateDashboard, errorLine, exportDashboard, listDashboards, safeFileName, unarchiveDashboard } from '../../features/dashboard/api';
+import {
+  createTemplate,
+  deleteDashboard,
+  deleteTemplate,
+  downloadJson,
+  duplicateDashboard,
+  errorLine,
+  exportDashboard,
+  listDashboards,
+  listTemplates,
+  safeFileName,
+  updateTemplate,
+} from '../../features/dashboard/api';
 import { DashboardStatusChip } from '../../features/dashboard/components/controls';
 import { THEME_PRESET_LABEL } from '../../features/dashboard/theme';
-import type { DashboardSummary, ThemePresetId } from '../../features/dashboard/types';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
+import type { DashboardSummary, DashboardTemplate, ThemePresetId } from '../../features/dashboard/types';
 import { NewDashboardDialog } from './NewDashboardDialog';
 import { ImportDashboardDialog } from './ImportDashboardDialog';
+import { SaveTemplateDialog } from './studio/StudioDialogs';
 
-type StatusFilter = 'all' | 'draft' | 'published' | 'changes' | 'archived';
+type StatusFilter = 'all' | 'draft' | 'published' | 'changes';
 type SortKey = 'updated' | 'name';
+type ViewTab = 'dashboards' | 'templates';
+
+const LAYOUT_LABEL: Record<string, string> = { grid: 'Grid', canvas: 'Canvas' };
 
 export const DashboardListPage: React.FC = () => {
   const navigate = useNavigate();
@@ -44,11 +52,12 @@ export const DashboardListPage: React.FC = () => {
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
   const [sort, setSort] = useState<SortKey>('updated');
+  const [view, setView] = useState<ViewTab>('dashboards');
   const [newOpen, setNewOpen] = useState(false);
+  const [newTemplateId, setNewTemplateId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
   const [dup, setDup] = useState<DashboardSummary | null>(null);
-  const [toArchive, setToArchive] = useState<DashboardSummary | null>(null);
-  const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [tplFor, setTplFor] = useState<DashboardSummary | null>(null);
   const [toDelete, setToDelete] = useState<DashboardSummary | null>(null);
   const [deleteTyped, setDeleteTyped] = useState('');
   const [deleteError, setDeleteError] = useState<string | null>(null);
@@ -58,7 +67,7 @@ export const DashboardListPage: React.FC = () => {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const res = await listDashboards({ includeArchived: true });
+      const res = await listDashboards();
       setItems(res.items || []);
       setError(null);
       setLoaded(true);
@@ -72,13 +81,9 @@ export const DashboardListPage: React.FC = () => {
     void load();
   }, [load]);
 
-  const active = items.filter((d) => !d.archived_at);
   const needle = q.trim().toLowerCase();
   const filtered = useMemo(() => {
     const out = items.filter((d) => {
-      if (status === 'archived') {
-        if (!d.archived_at) return false;
-      } else if (d.archived_at) return false;
       if (status === 'draft' && d.published_revision) return false;
       if (status === 'published' && !d.published_revision) return false;
       if (status === 'changes' && !(d.published_revision && d.has_unpublished_changes)) return false;
@@ -90,9 +95,6 @@ export const DashboardListPage: React.FC = () => {
     return out;
   }, [items, status, needle, sort]);
   const filtersActive = Boolean(needle) || status !== 'all';
-  const archivedCount = items.length - active.length;
-
-  const replace = (d: { id: string } & Partial<DashboardSummary>) => setItems((prev) => prev.map((x) => (x.id === d.id ? { ...x, ...pickSummary(d) } : x)));
 
   const doExport = async (d: DashboardSummary) => {
     try {
@@ -104,15 +106,9 @@ export const DashboardListPage: React.FC = () => {
     }
   };
 
-  const doUnarchive = async (d: DashboardSummary) => {
-    try {
-      const res = await unarchiveDashboard(d.id, d.version);
-      replace(res);
-      show({ message: `Restored “${d.name}” from the archive.`, tone: 'success' });
-    } catch (e) {
-      show({ message: errorLine(e, 'Could not unarchive the dashboard.'), tone: 'error' });
-      void load();
-    }
+  const openNew = (templateId: string | null = null) => {
+    setNewTemplateId(templateId);
+    setNewOpen(true);
   };
 
   return (
@@ -125,90 +121,115 @@ export const DashboardListPage: React.FC = () => {
             <Button variant="outline" icon={<Upload className="w-4 h-4" />} onClick={() => setImportOpen(true)}>
               Import
             </Button>
-            <Button variant="primary" size="lg" icon={<Plus className="w-4 h-4" />} onClick={() => setNewOpen(true)}>
+            <Button variant="primary" size="lg" icon={<Plus className="w-4 h-4" />} onClick={() => openNew()}>
               New dashboard
             </Button>
           </>
         }
       />
 
+      <Tabs
+        activeTab={view}
+        onChange={(id) => setView(id as ViewTab)}
+        tabs={[
+          { id: 'dashboards', label: 'Dashboards', count: items.length },
+          { id: 'templates', label: 'Templates' },
+        ]}
+      />
+
       {error ? <ErrorBanner error={error} subject="the dashboards" onRetry={() => void load()} /> : null}
 
-      {(items.length > 0 || filtersActive) && (
-        <FilterBar>
-          <SearchInput value={q} onChange={setQ} placeholder="Search by name or description" ariaLabel="Search dashboards" className="flex-1 min-w-[220px]" />
-          <select value={status} onChange={(e) => setStatus(e.target.value as StatusFilter)} className={selectCls} aria-label="Filter by status">
-            <option value="all">All dashboards</option>
-            <option value="draft">Draft (never published)</option>
-            <option value="published">Published</option>
-            <option value="changes">Unpublished changes</option>
-            <option value="archived">Archived{archivedCount ? ` (${archivedCount})` : ''}</option>
-          </select>
-          <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className={selectCls} aria-label="Sort">
-            <option value="updated">Last updated</option>
-            <option value="name">Name</option>
-          </select>
-          {filtersActive && (
-            <Button size="sm" variant="ghost" onClick={() => { setQ(''); setStatus('all'); }}>
-              Clear
-            </Button>
+      {view === 'dashboards' ? (
+        <>
+          {(items.length > 0 || filtersActive) && (
+            <FilterBar>
+              <SearchInput value={q} onChange={setQ} placeholder="Search by name or description" ariaLabel="Search dashboards" className="flex-1 min-w-[220px]" />
+              <select value={status} onChange={(e) => setStatus(e.target.value as StatusFilter)} className={selectCls} aria-label="Filter by status">
+                <option value="all">All dashboards</option>
+                <option value="draft">Draft (never published)</option>
+                <option value="published">Published</option>
+                <option value="changes">Unpublished changes</option>
+              </select>
+              <select value={sort} onChange={(e) => setSort(e.target.value as SortKey)} className={selectCls} aria-label="Sort">
+                <option value="updated">Last updated</option>
+                <option value="name">Name</option>
+              </select>
+              {filtersActive && (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() => {
+                    setQ('');
+                    setStatus('all');
+                  }}
+                >
+                  Clear
+                </Button>
+              )}
+              <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
+                {filtersActive ? `${filtered.length} of ${items.length}` : items.length} dashboard{items.length === 1 ? '' : 's'}
+              </span>
+              <button type="button" onClick={() => void load()} disabled={loading} aria-label="Reload" title="Reload" className="p-1.5 rounded text-slate-500 hover:bg-slate-100 disabled:opacity-50">
+                <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </FilterBar>
           )}
-          <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
-            {filtersActive ? `${filtered.length} of ${status === 'archived' ? archivedCount : active.length}` : active.length} dashboard{active.length === 1 ? '' : 's'}
-          </span>
-          <button type="button" onClick={() => void load()} disabled={loading} aria-label="Reload" title="Reload" className="p-1.5 rounded text-slate-500 hover:bg-slate-100 disabled:opacity-50">
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          </button>
-        </FilterBar>
-      )}
 
-      {!loaded && loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" aria-busy="true" aria-label="Loading dashboards">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <div key={i} className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-3">
-              <Skeleton className="h-4 w-1/2" />
-              <Skeleton className="h-3 w-2/3" />
-              <Skeleton className="h-16 w-full" />
+          {!loaded && loading ? (
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" aria-busy="true" aria-label="Loading dashboards">
+              {Array.from({ length: 6 }).map((_, i) => (
+                <div key={i} className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-3">
+                  <Skeleton className="h-4 w-1/2" />
+                  <Skeleton className="h-3 w-2/3" />
+                  <Skeleton className="h-16 w-full" />
+                </div>
+              ))}
             </div>
-          ))}
-        </div>
-      ) : loaded && active.length === 0 && !filtersActive ? (
-        <ListEmptyState onCreate={() => setNewOpen(true)} onImport={() => setImportOpen(true)} archived={archivedCount} onShowArchived={() => setStatus('archived')} />
-      ) : loaded && filtered.length === 0 ? (
-        <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">
-          {status === 'archived' ? 'No archived dashboard.' : 'No dashboard matches the filters.'}
-        </div>
+          ) : loaded && items.length === 0 && !filtersActive ? (
+            <ListEmptyState onCreate={() => openNew()} onImport={() => setImportOpen(true)} />
+          ) : loaded && filtered.length === 0 ? (
+            <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No dashboard matches the filters.</div>
+          ) : (
+            <div role="list" aria-label="Dashboards" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {filtered.map((d) => (
+                <DashboardCard
+                  key={d.id}
+                  d={d}
+                  now={now}
+                  onOpen={() => navigate(`/dashboards/${d.id}`)}
+                  onEdit={() => navigate(`/dashboards/${d.id}/edit`)}
+                  onDuplicate={() => setDup(d)}
+                  onExport={() => void doExport(d)}
+                  onSaveTemplate={() => setTplFor(d)}
+                  onDelete={() => {
+                    setDeleteError(null);
+                    setDeleteTyped('');
+                    setToDelete(d);
+                  }}
+                />
+              ))}
+            </div>
+          )}
+        </>
       ) : (
-        <div role="list" aria-label="Dashboards" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {filtered.map((d) => (
-            <DashboardCard
-              key={d.id}
-              d={d}
-              now={now}
-              onOpen={() => navigate(`/dashboards/${d.id}`)}
-              onEdit={() => navigate(`/dashboards/${d.id}/edit`)}
-              onDuplicate={() => setDup(d)}
-              onExport={() => void doExport(d)}
-              onArchive={() => {
-                setArchiveError(null);
-                setToArchive(d);
-              }}
-              onUnarchive={() => void doUnarchive(d)}
-              onDelete={() => {
-                setDeleteError(null);
-                setDeleteTyped('');
-                setToDelete(d);
-              }}
-            />
-          ))}
-        </div>
+        <TemplatesPanel
+          dashboards={items}
+          onCreateFrom={(id) => openNew(id)}
+          onChanged={() => notifyCatalogChanged('dashboards')}
+          onShowToast={(message, tone) => show({ message, tone })}
+        />
       )}
 
       <NewDashboardDialog
         open={newOpen}
-        onClose={() => setNewOpen(false)}
+        initialTemplateId={newTemplateId}
+        onClose={() => {
+          setNewOpen(false);
+          setNewTemplateId(null);
+        }}
         onCreated={(d, warnings) => {
           setNewOpen(false);
+          setNewTemplateId(null);
           // The list unmounts on navigation: the Studio shows the creation notes.
           navigate(`/dashboards/${d.id}/edit`, { state: warnings.length ? { createdWarnings: warnings } : undefined });
         }}
@@ -231,27 +252,18 @@ export const DashboardListPage: React.FC = () => {
           show({ message: `Created “${name}”.`, tone: 'success', action: { label: 'Edit', run: () => navigate(`/dashboards/${id}/edit`) } });
         }}
       />
-      <ConfirmDialog
-        isOpen={!!toArchive}
-        title={`Archive “${toArchive?.name ?? ''}”?`}
-        message="Archived dashboards disappear from the list and their links stop opening. Nothing is deleted: you can unarchive it from the Archived filter."
-        confirmLabel="Archive"
-        busyLabel="Archiving…"
-        variant="warning"
-        error={archiveError}
-        onCancel={() => setToArchive(null)}
-        onConfirm={async () => {
-          if (!toArchive) return;
-          try {
-            const res = await archiveDashboard(toArchive.id, toArchive.version);
-            replace({ ...res, archived_at: res.archived_at || new Date().toISOString() });
-            const name = toArchive.name;
-            const archived = { ...toArchive, version: res.version };
-            setToArchive(null);
-            show({ message: `Archived “${name}”.`, tone: 'success', action: { label: 'Undo', run: () => doUnarchive(archived) } });
-          } catch (e) {
-            setArchiveError(errorLine(e, 'Could not archive the dashboard.'));
-          }
+      <SaveTemplateDialog
+        open={!!tplFor}
+        defaultName={tplFor ? `${tplFor.name} template` : ''}
+        dirty={false}
+        onClose={() => setTplFor(null)}
+        onSave={async (name, description, category) => {
+          if (!tplFor) return;
+          await createTemplate({ dashboard_id: tplFor.id, name, description: description || undefined, category: category || undefined });
+          show({ message: `Template “${name}” saved. It appears in Templates and in New dashboard.`, tone: 'success' });
+          notifyCatalogChanged('dashboards');
+          setTplFor(null);
+          setView('templates');
         }}
       />
       <ConfirmDialog
@@ -267,10 +279,11 @@ export const DashboardListPage: React.FC = () => {
         onConfirm={async () => {
           if (!toDelete || deleteTyped.trim() !== toDelete.name.trim()) return;
           try {
-            await deleteDashboard(toDelete.id);
+            await deleteDashboard(toDelete.id, { force: true });
             const { id, name } = toDelete;
             setItems((prev) => prev.filter((x) => x.id !== id));
             setToDelete(null);
+            notifyCatalogChanged('dashboards');
             show({ message: `Deleted “${name}” permanently.`, tone: 'success' });
           } catch (e) {
             setDeleteError(errorLine(e, 'Could not delete the dashboard.'));
@@ -295,10 +308,306 @@ export const DashboardListPage: React.FC = () => {
   );
 };
 
+// ------------------------------------------------------------------ templates tab
+
+const TemplatesPanel: React.FC<{
+  dashboards: DashboardSummary[];
+  onCreateFrom: (templateId: string) => void;
+  onChanged: () => void;
+  onShowToast: (message: string, tone?: 'success' | 'error') => void;
+}> = ({ dashboards, onCreateFrom, onChanged, onShowToast }) => {
+  const [templates, setTemplates] = useState<DashboardTemplate[] | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<unknown>(null);
+  const [renaming, setRenaming] = useState<DashboardTemplate | null>(null);
+  const [renameValue, setRenameValue] = useState('');
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [renameBusy, setRenameBusy] = useState(false);
+  const [updating, setUpdating] = useState<DashboardTemplate | null>(null);
+  const [updateFrom, setUpdateFrom] = useState('');
+  const [updateError, setUpdateError] = useState<string | null>(null);
+  const [updateBusy, setUpdateBusy] = useState(false);
+  const [toDelete, setToDelete] = useState<DashboardTemplate | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+
+  const load = useCallback(async () => {
+    setLoading(true);
+    try {
+      const res = await listTemplates({ include_builtin: false });
+      setTemplates(res.items || []);
+      setError(null);
+    } catch (e) {
+      setError(e);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    void load();
+  }, [load]);
+
+  const rename = async () => {
+    if (!renaming || !renameValue.trim() || renameBusy) return;
+    setRenameBusy(true);
+    setRenameError(null);
+    try {
+      const updated = await updateTemplate(renaming.id, { name: renameValue.trim() });
+      setTemplates((prev) => (prev || []).map((t) => (t.id === updated.id ? updated : t)));
+      setRenaming(null);
+      onChanged();
+      onShowToast(`Renamed the template to “${updated.label || renameValue.trim()}”.`, 'success');
+    } catch (e) {
+      setRenameError(errorLine(e, 'Could not rename the template.'));
+    } finally {
+      setRenameBusy(false);
+    }
+  };
+
+  const updateContent = async () => {
+    if (!updating || !updateFrom || updateBusy) return;
+    setUpdateBusy(true);
+    setUpdateError(null);
+    try {
+      const updated = await updateTemplate(updating.id, { dashboard_id: updateFrom });
+      setTemplates((prev) => (prev || []).map((t) => (t.id === updated.id ? updated : t)));
+      setUpdating(null);
+      onChanged();
+      onShowToast('Template content replaced with that dashboard’s layout.', 'success');
+    } catch (e) {
+      setUpdateError(errorLine(e, 'Could not update the template.'));
+    } finally {
+      setUpdateBusy(false);
+    }
+  };
+
+  return (
+    <div className="space-y-3">
+      <div className="bg-[#F8FAFC] border border-[#E3EAF3] rounded-xl px-3 py-2.5 text-[12px] text-[#334568] flex flex-wrap items-center gap-2">
+        <FileStack className="w-4 h-4 text-[#134074]" aria-hidden="true" />
+        <span className="flex-1 min-w-[220px]">
+          A template keeps a dashboard layout (grid widgets or Process Canvas objects) so a new dashboard can start from it. Data sources become roles that
+          are mapped when the dashboard is created.
+        </span>
+        <Button size="sm" variant="outline" icon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />} onClick={() => void load()}>
+          Reload
+        </Button>
+      </div>
+
+      {error ? <ErrorBanner error={error} subject="the templates" onRetry={() => void load()} /> : null}
+
+      {!templates && loading ? (
+        <div className="space-y-2" aria-busy="true" aria-label="Loading templates">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Skeleton key={i} className="h-16 w-full" />
+          ))}
+        </div>
+      ) : templates && templates.length === 0 ? (
+        <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 px-6 text-center text-[13px] text-[#657794]">
+          No saved template yet. Open a dashboard, use <span className="font-semibold text-[#334568]">Save as template</span> in its card menu or in the Studio,
+          and it appears here.
+        </div>
+      ) : (
+        <ul className="space-y-2" aria-label="Saved templates">
+          {(templates || []).map((t) => {
+            const canvas = t.layout_mode === 'canvas';
+            const count = canvas ? t.object_count ?? t.widget_count : t.widget_count;
+            return (
+              <li key={t.id} className="bg-white border border-[#CBD5E1] rounded-xl p-3 flex flex-wrap items-start gap-3">
+                <span className="w-9 h-9 rounded-lg bg-[#EEF5FF] text-[#134074] flex items-center justify-center shrink-0" aria-hidden="true">
+                  <FileStack className="w-4 h-4" />
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-[13px] font-bold text-[#111B37] truncate">{t.label}</h3>
+                    <span
+                      className={`inline-flex items-center rounded-full border px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide ${
+                        canvas ? 'bg-violet-50 text-violet-800 border-violet-200' : 'bg-sky-50 text-sky-800 border-sky-200'
+                      }`}
+                    >
+                      {LAYOUT_LABEL[canvas ? 'canvas' : 'grid']}
+                    </span>
+                    {t.category && <span className="text-[10px] font-semibold uppercase tracking-wide text-[#94A3B8]">{t.category}</span>}
+                  </div>
+                  {t.description && <p className="text-[11px] text-[#657794] line-clamp-2">{t.description}</p>}
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[10px] text-[#657794]">
+                    <span>
+                      {count} {canvas ? 'object' : 'widget'}
+                      {count === 1 ? '' : 's'}
+                    </span>
+                    <span>
+                      {t.roles.length} data role{t.roles.length === 1 ? '' : 's'}
+                    </span>
+                    {t.variables?.length ? (
+                      <span>
+                        {t.variables.length} variable{t.variables.length === 1 ? '' : 's'}
+                      </span>
+                    ) : null}
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                  <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => onCreateFrom(t.id)}>
+                    New dashboard
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    icon={<Pencil className="w-3.5 h-3.5" />}
+                    onClick={() => {
+                      setRenameError(null);
+                      setRenameValue(t.label);
+                      setRenaming(t);
+                    }}
+                  >
+                    Rename
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => {
+                      setUpdateError(null);
+                      setUpdateFrom('');
+                      setUpdating(t);
+                    }}
+                    disabled={dashboards.length === 0}
+                    title={dashboards.length === 0 ? 'Create a dashboard first' : 'Replace the template content with a dashboard layout'}
+                  >
+                    Update from dashboard…
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    icon={<Trash2 className="w-3.5 h-3.5" />}
+                    onClick={() => {
+                      setDeleteError(null);
+                      setToDelete(t);
+                    }}
+                    aria-label={`Delete template ${t.label}`}
+                  >
+                    Delete
+                  </Button>
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+
+      <Dialog
+        open={!!renaming}
+        onClose={() => setRenaming(null)}
+        busy={renameBusy}
+        title="Rename template"
+        subtitle="Dashboards already created from it are not changed."
+        width="sm"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setRenaming(null)} disabled={renameBusy}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={() => void rename()} loading={renameBusy} disabled={!renameValue.trim()}>
+              Rename
+            </Button>
+          </>
+        }
+      >
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void rename();
+          }}
+        >
+          <label htmlFor="tpl-rename" className="block text-[12px] font-semibold text-[#334568] mb-1">
+            Template name
+          </label>
+          <input id="tpl-rename" className="fx-input" value={renameValue} maxLength={120} onChange={(e) => setRenameValue(e.target.value)} />
+          {renameError && (
+            <p role="alert" className="mt-2 text-[12px] text-red-700">
+              {renameError}
+            </p>
+          )}
+        </form>
+      </Dialog>
+
+      <Dialog
+        open={!!updating}
+        onClose={() => setUpdating(null)}
+        busy={updateBusy}
+        title={`Update “${updating?.label ?? ''}” from a dashboard`}
+        subtitle="The template’s layout, widgets and data roles are replaced with those of the dashboard you pick. Dashboards already created from it are not changed."
+        width="sm"
+        footer={
+          <>
+            <Button variant="outline" onClick={() => setUpdating(null)} disabled={updateBusy}>
+              Cancel
+            </Button>
+            <Button variant="primary" onClick={() => void updateContent()} loading={updateBusy} disabled={!updateFrom}>
+              Update template
+            </Button>
+          </>
+        }
+      >
+        <label htmlFor="tpl-update-from" className="block text-[12px] font-semibold text-[#334568] mb-1">
+          Dashboard
+        </label>
+        <select id="tpl-update-from" className="fx-input" value={updateFrom} onChange={(e) => setUpdateFrom(e.target.value)}>
+          <option value="">Choose a dashboard…</option>
+          {dashboards.map((d) => (
+            <option key={d.id} value={d.id}>
+              {d.name}
+            </option>
+          ))}
+        </select>
+        {updateError && (
+          <p role="alert" className="mt-2 text-[12px] text-red-700">
+            {updateError}
+          </p>
+        )}
+      </Dialog>
+
+      <ConfirmDialog
+        isOpen={!!toDelete}
+        title={`Delete template “${toDelete?.label ?? ''}”?`}
+        message="Dashboards already created from it are not changed. This cannot be undone."
+        confirmLabel="Delete template"
+        busyLabel="Deleting…"
+        variant="danger"
+        error={deleteError}
+        onCancel={() => setToDelete(null)}
+        onConfirm={async () => {
+          if (!toDelete) return;
+          try {
+            await deleteTemplate(toDelete.id);
+            setTemplates((prev) => (prev || []).filter((t) => t.id !== toDelete.id));
+            setToDelete(null);
+            onChanged();
+            onShowToast('Template deleted.', 'success');
+          } catch (e) {
+            setDeleteError(errorLine(e, 'Could not delete the template.'));
+          }
+        }}
+      />
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------ helpers
+
 function pickSummary(d: Partial<DashboardSummary> & { document?: { widgets?: unknown[]; settings?: { theme?: { preset?: string } } } }): Partial<DashboardSummary> {
   const out: Partial<DashboardSummary> = {};
   const keys: Array<keyof DashboardSummary> = [
-    'id', 'name', 'description', 'status', 'draft_revision', 'published_revision', 'published_at', 'has_unpublished_changes', 'widget_count', 'theme_preset', 'version', 'updated_at', 'archived_at',
+    'id',
+    'name',
+    'description',
+    'status',
+    'draft_revision',
+    'published_revision',
+    'published_at',
+    'has_unpublished_changes',
+    'widget_count',
+    'theme_preset',
+    'version',
+    'updated_at',
+    'archived_at',
   ];
   for (const k of keys) if (d[k] !== undefined) (out as Record<string, unknown>)[k] = d[k];
   if (out.widget_count === undefined && Array.isArray(d.document?.widgets)) out.widget_count = d.document!.widgets!.length;
@@ -331,54 +640,39 @@ const DashboardCard: React.FC<{
   onEdit: () => void;
   onDuplicate: () => void;
   onExport: () => void;
-  onArchive: () => void;
-  onUnarchive: () => void;
+  onSaveTemplate: () => void;
   onDelete: () => void;
-}> = ({ d, now, onOpen, onEdit, onDuplicate, onExport, onArchive, onUnarchive, onDelete }) => {
-  const archived = !!d.archived_at;
-  const items = [
-    { key: 'open', label: 'Open', icon: <Eye className="w-3.5 h-3.5" />, onSelect: onOpen, disabled: archived },
-    { key: 'edit', label: 'Edit', icon: <Pencil className="w-3.5 h-3.5" />, onSelect: onEdit, disabled: archived },
+}> = ({ d, now, onOpen, onEdit, onDuplicate, onExport, onSaveTemplate, onDelete }) => {
+  const menu = [
+    { key: 'open', label: 'Open', icon: <Eye className="w-3.5 h-3.5" />, onSelect: onOpen },
+    { key: 'edit', label: 'Edit', icon: <Pencil className="w-3.5 h-3.5" />, onSelect: onEdit },
     { key: 'dup', label: 'Duplicate…', icon: <Copy className="w-3.5 h-3.5" />, onSelect: onDuplicate, separator: true },
     { key: 'export', label: 'Export JSON', icon: <Download className="w-3.5 h-3.5" />, onSelect: onExport },
-    ...(archived
-      ? [
-          { key: 'unarchive', label: 'Unarchive', icon: <ArchiveRestore className="w-3.5 h-3.5" />, onSelect: onUnarchive, separator: true },
-          { key: 'delete', label: 'Delete permanently…', icon: <Trash2 className="w-3.5 h-3.5" />, onSelect: onDelete, danger: true },
-        ]
-      : [{ key: 'archive', label: 'Archive…', icon: <Archive className="w-3.5 h-3.5" />, onSelect: onArchive, separator: true }]),
+    { key: 'tpl', label: 'Save as template…', icon: <FileStack className="w-3.5 h-3.5" />, onSelect: onSaveTemplate },
+    { key: 'delete', label: 'Delete permanently…', icon: <Trash2 className="w-3.5 h-3.5" />, onSelect: onDelete, danger: true, separator: true },
   ];
   const themeLabel = THEME_PRESET_LABEL[d.theme_preset as ThemePresetId] || d.theme_preset || '—';
   return (
-    <div role="listitem" className={`group flex flex-col bg-white border rounded-xl shadow-sm hover:shadow-md transition focus-within:ring-2 focus-within:ring-blue-300 border-[#CBD5E1] hover:border-[#9FB4D1] ${archived ? 'opacity-75' : ''}`}>
+    <div
+      role="listitem"
+      className="group flex flex-col bg-white border rounded-xl shadow-sm hover:shadow-md transition focus-within:ring-2 focus-within:ring-blue-300 border-[#CBD5E1] hover:border-[#9FB4D1]"
+    >
       <div className="flex items-start gap-2 px-4 pt-3.5">
         <span className="mt-0.5 w-8 h-8 rounded-lg bg-[#EEF5FF] text-[#134074] flex items-center justify-center shrink-0" aria-hidden="true">
           <LayoutDashboard className="w-4 h-4" />
         </span>
-        {/* The title opens (or edits) an active dashboard; on an archived card it is plain text: a click must never mutate. */}
-        {archived ? (
-          <div className="min-w-0 flex-1">
-            <h3 className="text-[14px] font-bold text-[#111B37] truncate" title={d.name}>
-              {d.name}
-            </h3>
-            <p className="text-[12px] text-[#657794] line-clamp-2 min-h-[32px]" title={d.description}>
-              {d.description || <span className="text-[#94A3B8]">No description</span>}
-            </p>
-          </div>
-        ) : (
-          <button type="button" onClick={d.published_revision ? onOpen : onEdit} className="min-w-0 flex-1 text-left outline-none" aria-label={`${d.published_revision ? 'Open' : 'Edit'} ${d.name}`}>
-            <h3 className="text-[14px] font-bold text-[#111B37] truncate group-hover:text-[#134074]" title={d.name}>
-              {d.name}
-            </h3>
-            <p className="text-[12px] text-[#657794] line-clamp-2 min-h-[32px]" title={d.description}>
-              {d.description || <span className="text-[#94A3B8]">No description</span>}
-            </p>
-          </button>
-        )}
-        <IconMenu label={`Actions for ${d.name}`} icon={<EllipsisVertical className="w-4 h-4" />} items={items} />
+        <button type="button" onClick={d.published_revision ? onOpen : onEdit} className="min-w-0 flex-1 text-left outline-none" aria-label={`${d.published_revision ? 'Open' : 'Edit'} ${d.name}`}>
+          <h3 className="text-[14px] font-bold text-[#111B37] truncate group-hover:text-[#134074]" title={d.name}>
+            {d.name}
+          </h3>
+          <p className="text-[12px] text-[#657794] line-clamp-2 min-h-[32px]" title={d.description}>
+            {d.description || <span className="text-[#94A3B8]">No description</span>}
+          </p>
+        </button>
+        <IconMenu label={`Actions for ${d.name}`} icon={<EllipsisVertical className="w-4 h-4" />} items={menu} />
       </div>
       <div className="px-4 mt-2">
-        <DashboardStatusChip published_revision={d.published_revision} has_unpublished_changes={d.has_unpublished_changes} archived_at={d.archived_at} />
+        <DashboardStatusChip published_revision={d.published_revision} has_unpublished_changes={d.has_unpublished_changes} />
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 mt-2.5 text-[11px] text-[#334568]">
         <span>
@@ -392,26 +686,13 @@ const DashboardCard: React.FC<{
         </span>
       </div>
       <div className="mt-auto flex items-center gap-2 px-4 py-3 border-t border-[#F1F5F9] mt-3">
-        {archived ? (
-          <>
-            <Button size="sm" variant="outline" icon={<ArchiveRestore className="w-3.5 h-3.5" />} onClick={onUnarchive}>
-              Unarchive
-            </Button>
-            <Button size="sm" variant="danger" className="ml-auto" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={onDelete}>
-              Delete permanently
-            </Button>
-          </>
-        ) : (
-          <>
-            <Button size="sm" variant="outline" icon={<Eye className="w-3.5 h-3.5" />} onClick={onOpen} disabled={!d.published_revision} title={d.published_revision ? undefined : 'Publish the dashboard first'}>
-              Open
-            </Button>
-            <Button size="sm" variant="outline" icon={<Pencil className="w-3.5 h-3.5" />} onClick={onEdit}>
-              Edit
-            </Button>
-          </>
-        )}
-        {d.published_at && !archived && (
+        <Button size="sm" variant="outline" icon={<Eye className="w-3.5 h-3.5" />} onClick={onOpen} disabled={!d.published_revision} title={d.published_revision ? undefined : 'Publish the dashboard first'}>
+          Open
+        </Button>
+        <Button size="sm" variant="outline" icon={<Pencil className="w-3.5 h-3.5" />} onClick={onEdit}>
+          Edit
+        </Button>
+        {d.published_at && (
           <span className="ml-auto text-[10px] text-[#94A3B8]" title={new Date(d.published_at).toLocaleString()}>
             Published {timeAgo(d.published_at, now)}
           </span>
@@ -421,7 +702,7 @@ const DashboardCard: React.FC<{
   );
 };
 
-const ListEmptyState: React.FC<{ onCreate: () => void; onImport: () => void; archived: number; onShowArchived: () => void }> = ({ onCreate, onImport, archived, onShowArchived }) => (
+const ListEmptyState: React.FC<{ onCreate: () => void; onImport: () => void }> = ({ onCreate, onImport }) => (
   <div className="bg-white border border-[#CBD5E1] rounded-xl p-8 md:p-10">
     <div className="max-w-3xl mx-auto">
       <div className="w-11 h-11 rounded-xl bg-[#EEF5FF] text-[#134074] flex items-center justify-center mb-4">
@@ -429,17 +710,17 @@ const ListEmptyState: React.FC<{ onCreate: () => void; onImport: () => void; arc
       </div>
       <h2 className="text-[18px] font-bold text-[#111B37]">Build your first dashboard</h2>
       <p className="mt-2 text-[13px] text-[#334568] leading-relaxed">
-        A dashboard shows data FactoriX already collects — Data Collector signals and Data Model fields — as values, gauges, trends, tables and equipment
-        cards. It only reads data: it never writes to a device.
+        A dashboard shows data FactoriX already collects — Data Collector signals and Data Model fields — as values, gauges, trends, tables and equipment cards. It
+        only reads data: it never writes to a device.
       </p>
       <ol className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-3 text-[12px] text-[#334568]">
         <li className="rounded-lg border border-[#E3EAF3] bg-[#F9FAFD] p-3">
           <strong className="block text-[#111B37] mb-0.5">1. Create</strong>
-          Start blank or from a template; a template asks you to map its data roles to your own sources.
+          Start blank (grid or Process Canvas) or from one of your saved templates.
         </li>
         <li className="rounded-lg border border-[#E3EAF3] bg-[#F9FAFD] p-3">
           <strong className="block text-[#111B37] mb-0.5">2. Design</strong>
-          In the Studio, drag widgets onto the grid and choose their data from the Factory Model tree.
+          In the Studio, drag widgets onto the grid or symbols onto the canvas and choose their data from the picker.
         </li>
         <li className="rounded-lg border border-[#E3EAF3] bg-[#F9FAFD] p-3">
           <strong className="block text-[#111B37] mb-0.5">3. Publish</strong>
@@ -453,11 +734,6 @@ const ListEmptyState: React.FC<{ onCreate: () => void; onImport: () => void; arc
         <Button variant="outline" onClick={onImport} icon={<Upload className="w-4 h-4" />}>
           Import JSON
         </Button>
-        {archived > 0 && (
-          <Button variant="ghost" onClick={onShowArchived}>
-            Show {archived} archived
-          </Button>
-        )}
       </div>
     </div>
   </div>

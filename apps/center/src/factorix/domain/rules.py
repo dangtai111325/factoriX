@@ -35,7 +35,7 @@ from factorix_core.time import as_utc as _core_as_utc
 
 # Rule size limits (R4-DM-02). The character budget measures what the user writes: every data
 # point / resource reference counts as ONE character, whatever its stored token or display length
-# (``{{sig:<uuid>}}`` is 44 characters, ``$machine[AA10-01].machine_temp_1`` 32). Without that a
+# (``{{sig:<uuid>}}`` is 44 characters, ``$machine[AST-01].temp_1`` 28). Without that a
 # generated ``latest_ts(<336 refs>)`` failed the 4000-character limit although it is trivially
 # simple. Complexity is bounded by the AST node cap (references excluded) and the reference cap;
 # MAX_TEXT_LEN is only a hard parser guard.
@@ -1078,13 +1078,13 @@ _fn("count_changes", "filter", 1, 1, "count_changes(x)", "Number of changes of x
 FUNCTIONS: Mapping[str, FnSpec] = _FN
 
 EXAMPLES: list[dict[str, str]] = [
-    {"label": "Constant", "expr": '"ASSY"'},
+    {"label": "Constant", "expr": '"NOMINAL"'},
     {"label": "Sum", "expr": "$machine[M1].energy_1 + $machine[M1].energy_2"},
     {"label": "Average", "expr": "(a + b) / 2  # replace a, b with $references"},
     {"label": "If / else", "expr": 'if($machine[M1].status == 1, "RUN", "STOP")'},
     {"label": "Debounce", "expr": "debounce($machine[M1].status, 3000)"},
-    {"label": "Latest source timestamp", "expr": "latest_ts($machine[M1].status, $machine[M1].employee)"},
-    {"label": "Value at completion time", "expr": "value_at($machine[M1].so, ts($machine[M1].lot_serial))"},
+    {"label": "Latest source timestamp", "expr": "latest_ts($machine[M1].status, $machine[M1].speed)"},
+    {"label": "Value at completion time", "expr": "value_at($machine[M1].temperature, ts($machine[M1].status))"},
     {"label": "Zone name", "expr": "$machine[M1].@zone.@name"},
 ]
 

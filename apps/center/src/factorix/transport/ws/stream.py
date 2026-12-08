@@ -1,8 +1,10 @@
-"""WebSocket ``/stream``: subscribe signals/models/health, initial snapshot, ``latest`` frames. Moved verbatim from ``factorix.transport.app`` (R2-E B2, move-only)."""
+"""WebSocket ``/stream``: subscribe signals/models/recorded tables/catalog/health, initial snapshot,
+``latest`` frames. Moved verbatim from ``factorix.transport.app`` (R2-E B2, move-only)."""
 
 from __future__ import annotations
 
 import asyncio
+import re
 from typing import Any
 from uuid import UUID
 
@@ -24,6 +26,11 @@ router = RouteTable()
 
 STREAM_MAX_SIGNALS = 5000
 STREAM_MAX_GROUPS = 500
+
+
+#: Recorded table keys are ``<database>.<subtable>`` (TDengine identifiers).
+_SUBTABLE_KEY = re.compile(r"^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
+STREAM_MAX_SUBTABLES = 200
 
 
 def _stream_ids(values: Any, limit: int) -> list[UUID]:
@@ -108,6 +115,18 @@ async def _stream_subscribe_models(channel: Channel, tenant_id: UUID, message: d
     return len(channel.groups)
 
 
+def _stream_subtable_keys(values: Any, limit: int = STREAM_MAX_SUBTABLES) -> list[str]:
+    """Valid ``<database>.<subtable>`` keys of a ``subscribe_subtables`` message (invalid ones dropped)."""
+    if not isinstance(values, list):
+        return []
+    keys: list[str] = []
+    for item in values[:limit]:
+        text = str(item).strip()
+        if _SUBTABLE_KEY.match(text) and text not in keys:
+            keys.append(text)
+    return keys
+
+
 @router.websocket("/stream")
 async def stream(socket: WebSocket) -> None:
     cfg = _settings()
@@ -145,6 +164,16 @@ async def stream(socket: WebSocket) -> None:
             elif op == "subscribe_models":
                 count = await _stream_subscribe_models(channel, tenant_id, message)
                 channel.offer({"type": "subscribed_models", "count": count})
+            elif op == "subscribe_subtables":
+                # Recorded rows of user subtables: the browser is pushed the newest row per subtable.
+                keys = _stream_subtable_keys(message.get("subtables"))
+                channel.subtables.clear()
+                channel.subtables.update(keys)
+                channel.offer({"type": "subscribed", "subtable_count": len(channel.subtables)})
+            elif op == "subscribe_catalog":
+                # Catalog changes (storage objects, signals, models) of this tenant.
+                channel.catalog = True
+                channel.offer({"type": "catalog_subscribed"})
             elif op == "subscribe_health":
                 # Health events are delivered to every socket of the tenant; acknowledged for clients.
                 channel.offer({"type": "subscribed_health"})

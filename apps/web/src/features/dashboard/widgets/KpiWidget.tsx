@@ -11,7 +11,7 @@
  * - prefix/suffix/show_unit/compact/decimals/font_size/icon/sparkline (gaps are not joined).
  */
 import React, { useId } from 'react';
-import { Activity, Cpu, Droplet, Factory, Fan, Gauge, Thermometer, Zap, type LucideIcon } from 'lucide-react';
+import { Activity, Box, Building, Cpu, Droplet, Factory, Fan, Flame, Gauge, Globe, Layers, Shield, Sun, Thermometer, Truck, Zap, type LucideIcon } from 'lucide-react';
 import type { WidgetRendererProps } from '../types';
 import { formatValue, isNumber, thresholdColor, thresholdLabel, type ValueMode } from '../format';
 import { modeValue, numericPoints, VALUE_MODES, withGaps } from './data';
@@ -45,6 +45,14 @@ const ICONS: Record<string, LucideIcon | null> = {
   fan: Fan,
   cpu: Cpu,
   factory: Factory,
+  building: Building,
+  layers: Layers,
+  box: Box,
+  globe: Globe,
+  flame: Flame,
+  sun: Sun,
+  shield: Shield,
+  truck: Truck,
 };
 
 const SIZE_FACTOR = { sm: 0.36, md: 0.48, lg: 0.6, xl: 0.76 } as const;

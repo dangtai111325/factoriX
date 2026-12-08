@@ -232,7 +232,7 @@ export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, er
             type="text"
             value={data.physical_name}
             onChange={(e) => onChange({ physical_name: e.target.value.toLowerCase().trim() })}
-            placeholder="e.g. cnc_spindle_telemetry"
+            placeholder="e.g. equipment_state_telemetry"
             className={`w-full h-9 px-3 rounded-lg border text-[13px] font-mono transition-colors focus:outline-none focus:ring-2 ${
               errors.physical_name
                 ? 'border-[#EF1B24] focus:ring-red-100'
@@ -260,7 +260,7 @@ export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, er
             type="text"
             value={data.display_name}
             onChange={(e) => onChange({ display_name: e.target.value })}
-            placeholder="e.g. CNC Spindle Telemetry Template"
+            placeholder="e.g. Equipment State Telemetry Template"
             className="w-full h-9 px-3 rounded-lg border border-[#D4DFEC] text-[13px] transition-colors focus:outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
           />
         </div>
@@ -275,7 +275,7 @@ export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, er
             maxLength={DESCRIPTION_MAX_LENGTH}
             onChange={(e) => onChange({ description: e.target.value })}
             rows={3}
-            placeholder="Describe the machinery family, sensor payload, or telemetry archetype…"
+            placeholder="Describe the equipment family or payload, the sensor set, or the telemetry archetype…"
             className={`w-full p-3 rounded-lg border text-[13px] transition-colors focus:outline-none focus:ring-2 resize-none ${
               errors.description ? 'border-[#EF1B24] focus:ring-red-100' : 'border-[#D4DFEC] focus:border-blue-500 focus:ring-blue-100'
             }`}
@@ -300,7 +300,7 @@ export const StableTargetStep: React.FC<StableStepProps> = ({ data, onChange, er
           <div className="font-semibold text-[#111B37]">What is a TDengine Supertable (STable)?</div>
           <div>
             A Supertable defines a shared schema (time-series columns) and static tag dimensions for
-            a class of identical IoT devices. Individual machines instantiate this STable as
+            a class of identical IoT devices. Individual resources instantiate this STable as
             subtables.
           </div>
         </div>

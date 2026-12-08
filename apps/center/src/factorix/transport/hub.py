@@ -10,6 +10,10 @@ with ``factorix.platform.after_commit.queue``; ``kind`` and ``tenant_id`` are re
 
 * ``kind == "latest"``  -> sockets of the tenant subscribed to ``signal_id``.
 * ``kind == "health"``  -> every socket of the tenant.
+* ``kind == "subtable_row"`` -> sockets of the tenant subscribed to that recorded table with
+  ``{"op": "subscribe_subtables"}`` (``subtable_key`` = ``<db>.<subtable>``); the newest row per
+  subtable replaces an older pending one.
+* ``kind == "catalog_changed"`` -> every socket of the tenant that sent ``{"op": "subscribe_catalog"}``.
 * any other kind with a ``group_id`` (``model_body``, ``model_event``, ...) -> sockets of the
   tenant subscribed to that group with ``{"op": "subscribe_models"}``.
 
@@ -61,11 +65,21 @@ def _group_id(event: dict[str, Any]) -> str | None:
     return None if value is None else str(value)
 
 
+def subtable_key_of(event: dict[str, Any]) -> str | None:
+    """``subtable_key`` of a ``subtable_row`` event, read from the event or from its payload."""
+    value = event.get("subtable_key")
+    if value is None and isinstance(event.get("payload"), dict):
+        value = event["payload"].get("subtable_key")
+    return None if value is None else str(value)
+
+
 def coalesce_key(message: dict[str, Any]) -> tuple[str, ...] | None:
     """Key under which a newer message replaces an older pending one; None means never coalesce."""
     kind = str(message.get("type") or "")
     if kind == "latest" and message.get("signal_id") is not None:
         return ("latest", str(message["signal_id"]))
+    if kind == "subtable_row" and message.get("subtable_key") is not None:
+        return ("subtable_row", str(message["subtable_key"]))
     if kind == "model_body" and message.get("group_id") is not None:
         return ("model_body", str(message["group_id"]))
     if kind == "health" and message.get("id") is not None:
@@ -88,6 +102,10 @@ class Channel:
         self.sent_frames = 0
         self.signals: set[str] = set()
         self.groups: set[str] = set()
+        # ``<db>.<subtable>`` keys of the recorded tables this socket watches (``subscribe_subtables``).
+        self.subtables: set[str] = set()
+        # ``True`` once the socket asked for catalog changes (``subscribe_catalog``).
+        self.catalog = False
         self.max_pending = max_pending
         self.dropped = 0
         self.closed = False
@@ -204,6 +222,17 @@ class Hub:
                 targets = [ch for ch in self.channels if ch.tenant_id == tenant and signal_id in ch.signals]
             elif kind == "health":
                 targets = [ch for ch in self.channels if ch.tenant_id == tenant]
+            elif kind == "subtable_row":
+                subtable_key = subtable_key_of(event)
+                if subtable_key is None:
+                    continue
+                # The browser needs the key to place the row; when it only travelled on the event (as
+                # ``group_id`` does for model bodies) copy it into the pushed message.
+                if message.get("subtable_key") != subtable_key:
+                    message = {**message, "subtable_key": subtable_key}
+                targets = [ch for ch in self.channels if ch.tenant_id == tenant and subtable_key in ch.subtables]
+            elif kind == "catalog_changed":
+                targets = [ch for ch in self.channels if ch.tenant_id == tenant and ch.catalog]
             else:
                 group_id = _group_id(event)
                 if group_id is None:

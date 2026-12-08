@@ -197,7 +197,7 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
                     <li>No signals are bound to this {typeLabel}, so no data collection stops.</li>
                   )}
                   <li>It disappears from the hierarchy and the knowledge graph. Stored history is kept.</li>
-                  <li>You can restore it later with “Show archived” in the hierarchy tree.</li>
+                  <li>You can undo immediately from the confirmation toast after archiving.</li>
                 </ul>
 
                 {/* R3-HS-01: data models defined on this resource. */}

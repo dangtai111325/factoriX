@@ -20,11 +20,16 @@ import { AboutFactorixModal } from '../modals/AboutFactorixModal';
 import { ConnectivityBanner } from './ConnectivityBanner';
 import { toggleSidebar, useSidebarOpen } from './sidebarState';
 import { useModelSync } from './modelSync';
+import { api } from '../../api/client';
+import { timeAgo } from '../../lib/format';
+import { ACCOUNT_EVENTS, AuditRow, describeAudit } from '../../utils/auditText';
 
 const ROUTE_BREADCRUMBS: Record<string, { group?: string; title: string }> = {
   '/overview': { title: 'Overview' },
-  '/factory/structure': { group: 'Factory Model', title: 'Hierarchy Structure' },
-  '/factory/graph': { group: 'Factory Model', title: 'Knowledge Graph' },
+  '/factory/structure': { group: 'Asset Model', title: 'Asset Hierarchy' },
+  '/factory/graph': { group: 'Asset Model', title: 'Knowledge Graph' },
+  '/assets/structure': { group: 'Asset Model', title: 'Asset Hierarchy' },
+  '/assets/graph': { group: 'Asset Model', title: 'Knowledge Graph' },
   '/collector/connections': { group: 'Data Collector', title: 'Connections' },
   '/collector/signals': { group: 'Data Collector', title: 'Signals' },
   '/collector/add-data': { group: 'Data Collector', title: 'Add Data' },
@@ -36,17 +41,19 @@ const ROUTE_BREADCRUMBS: Record<string, { group?: string; title: string }> = {
   '/edge/connection': { group: 'Edge', title: 'Center Connection' },
   '/edge/instances': { group: 'Edge', title: 'Edge Instances' },
   '/edge/sync': { group: 'Edge', title: 'Synchronization' },
-  '/edge/diagnostics': { group: 'Edge', title: 'Sync Health' },
   '/alarms': { group: 'Coming soon', title: 'Alarms & Events' },
   '/analytics': { group: 'Coming soon', title: 'Analytics' },
   '/reports': { group: 'Coming soon', title: 'Reports' },
   '/administration': { group: 'Coming soon', title: 'Administration' },
 };
 
+/** How many activity rows the bell popover lists. */
+const BELL_LIMIT = 8;
+
 export const Topbar: React.FC = () => {
   const location = useLocation();
   const navigate = useNavigate();
-  const { setSearchOpen, resources, refresh } = useApp();
+  const { setSearchOpen, resources, connections, refresh } = useApp();
   // R1-42: a change made in another tab (or while this tab was hidden) reloads the lists here.
   useModelSync(refresh);
   const collector = useCollectorHealth();
@@ -76,8 +83,14 @@ export const Topbar: React.FC = () => {
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [aboutModalOpen, setAboutModalOpen] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
+  // Recent faults / activity popover: fetched lazily the first time it is opened.
+  const [bellOpen, setBellOpen] = useState(false);
+  const [bellRows, setBellRows] = useState<AuditRow[] | null>(null);
+  const [bellError, setBellError] = useState<string | null>(null);
 
   const userMenuRef = useRef<HTMLDivElement>(null);
+  const bellRef = useRef<HTMLDivElement>(null);
+  const bellButtonRef = useRef<HTMLButtonElement>(null);
 
   const operatorName =
     state.status === 'authenticated'
@@ -88,8 +101,23 @@ export const Topbar: React.FC = () => {
   const breadcrumb = useMemo(() => {
     const matched = ROUTE_BREADCRUMBS[location.pathname];
     if (matched) return matched;
-    if (location.pathname.startsWith('/factory/structure')) {
-      return { group: 'Factory Model', title: 'Hierarchy Structure' };
+    if (location.pathname.startsWith('/factory/structure') || location.pathname.startsWith('/assets/structure')) {
+      return { group: 'Asset Model', title: 'Asset Hierarchy' };
+    }
+    if (location.pathname.startsWith('/factory/graph') || location.pathname.startsWith('/assets/graph')) {
+      return { group: 'Asset Model', title: 'Knowledge Graph' };
+    }
+    if (location.pathname.startsWith('/factory/') || location.pathname.startsWith('/assets/')) {
+      return { group: 'Asset Model', title: 'Asset Hierarchy' };
+    }
+    if (location.pathname.startsWith('/edge/instances')) {
+      return { group: 'Edge', title: 'Edge Instances' };
+    }
+    if (location.pathname.startsWith('/edge/sync')) {
+      return { group: 'Edge', title: 'Synchronization' };
+    }
+    if (location.pathname.startsWith('/edge/connection')) {
+      return { group: 'Edge', title: 'Center Connection' };
     }
     if (location.pathname.startsWith('/collector/signals')) {
       return { group: 'Data Collector', title: 'Signals' };
@@ -117,7 +145,7 @@ export const Topbar: React.FC = () => {
 
   // Sites (used for offline edge banner label)
   const sites = useMemo(() => {
-    return resources.filter((r) => r.type === 'site');
+    return resources.filter((r) => r.type === 'site' || r.type === 'plant');
   }, [resources]);
 
   // Data collector status (TC-UI-NAV-08): effective edge health, updated by polling and the live stream.
@@ -139,10 +167,65 @@ export const Topbar: React.FC = () => {
       if (userMenuRef.current && !userMenuRef.current.contains(e.target as Node)) {
         setUserMenuOpen(false);
       }
+      if (bellRef.current && !bellRef.current.contains(e.target as Node)) {
+        setBellOpen(false);
+      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
+
+  // The bell lists the latest faults and changes; nothing is requested until it is opened.
+  useEffect(() => {
+    if (!bellOpen || bellRows !== null) return;
+    let active = true;
+    setBellError(null);
+    void api<{ items?: AuditRow[] }>(`/api/v1/audit-events?limit=${BELL_LIMIT}`)
+      .then((page) => {
+        if (active) setBellRows(page.items || []);
+      })
+      .catch((error) => {
+        console.warn('Recent activity could not be loaded', error);
+        if (active) {
+          setBellRows([]);
+          setBellError('Recent activity is not available.');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [bellOpen, bellRows]);
+
+  // R4-UI-01: Esc closes the open popover and returns focus to the bell.
+  useEffect(() => {
+    if (!bellOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      setBellOpen(false);
+      bellButtonRef.current?.focus();
+    };
+    document.addEventListener('keydown', onKey);
+    return () => document.removeEventListener('keydown', onKey);
+  }, [bellOpen]);
+
+  // Names for the activity rows (resources, connections and Edge nodes).
+  const activityNames = useMemo(() => {
+    const map = new Map<string, string>();
+    resources.forEach((item) => map.set(item.id, item.name));
+    connections.forEach((item) => map.set(item.id, item.name));
+    collector.edges.forEach((item) => map.set(item.id, item.name));
+    return map;
+  }, [resources, connections, collector.edges]);
+  const activityEntries = useMemo(
+    () =>
+      (bellRows || [])
+        .filter((row) => !ACCOUNT_EVENTS.has(row.event_type))
+        .slice(0, BELL_LIMIT)
+        .map((row) => ({ row, text: describeAudit(row, { names: activityNames, currentActorName: 'You' }) })),
+    [bellRows, activityNames],
+  );
+  const activityAlarm = activityEntries.some((entry) => entry.text.tone === 'error' || entry.text.tone === 'warning');
 
   // R4-UI-01: Esc closes the open menu and returns focus to its button.
   const userMenuButtonRef = useRef<HTMLButtonElement>(null);
@@ -196,7 +279,7 @@ export const Topbar: React.FC = () => {
       </div>
 
       <header className="fx-topbar select-none relative z-30">
-        {/* Left: Breadcrumbs & Plant Selector */}
+        {/* Left: Breadcrumbs & Site Selector */}
         <div className="flex items-center gap-2 md:gap-3 min-w-0">
           {/* R3-UI-01: hamburger for the off-canvas navigation below 768 px. */}
           <button
@@ -274,16 +357,81 @@ export const Topbar: React.FC = () => {
             </kbd>
           </button>
 
-          {/* Activity / Notification Bell */}
-          <button
-            type="button"
-            onClick={() => navigate('/overview')}
-            className="w-9 h-9 rounded-lg border border-[#E3EAF3] bg-white hover:bg-[#F9FAFD] flex items-center justify-center text-[#334568] transition-colors"
-            title="Overview and recent activity"
-            aria-label="Overview and recent activity"
-          >
-            <Bell className="w-4 h-4" />
-          </button>
+          {/* Recent activity / faults popover (no navigation) */}
+          <div className="relative" ref={bellRef}>
+            <button
+              ref={bellButtonRef}
+              type="button"
+              onClick={() => setBellOpen((open) => !open)}
+              className="w-9 h-9 rounded-lg border border-[#E3EAF3] bg-white hover:bg-[#F9FAFD] flex items-center justify-center text-[#334568] transition-colors relative"
+              title="Recent faults and activity"
+              aria-label="Recent faults and activity"
+              aria-haspopup="menu"
+              aria-expanded={bellOpen}
+            >
+              <Bell className="w-4 h-4" />
+              {activityAlarm && (
+                <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-[#EF1B24]" aria-hidden="true" />
+              )}
+            </button>
+
+            {bellOpen && (
+              <div className="absolute right-0 top-full mt-1.5 w-[320px] sm:w-[360px] rounded-xl bg-white border border-[#D4DFEC] shadow-xl z-50 animate-in fade-in slide-in-from-top-1 duration-150 overflow-hidden">
+                <div className="px-3.5 py-2.5 border-b border-[#F1F5F9] flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-bold text-[#111B37]">Recent activity</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setBellOpen(false);
+                      navigate('/overview');
+                    }}
+                    className="text-[11px] font-semibold text-[#2A82E7] hover:underline"
+                  >
+                    Overview
+                  </button>
+                </div>
+                {bellRows === null ? (
+                  <div className="px-3.5 py-4 text-[12px] text-[#657794]">Loading…</div>
+                ) : bellError ? (
+                  <div className="px-3.5 py-4 text-[12px] text-[#657794]">{bellError}</div>
+                ) : activityEntries.length === 0 ? (
+                  <div className="px-3.5 py-4 text-[12px] text-[#657794]">No faults or changes recorded.</div>
+                ) : (
+                  <ol className="max-h-[320px] overflow-y-auto divide-y divide-[#F1F5F9]">
+                    {activityEntries.map(({ row, text: entry }) => (
+                      <li key={row.id} className="px-3.5 py-2.5 flex items-start gap-2.5">
+                        <span
+                          aria-hidden="true"
+                          className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
+                            entry.tone === 'error'
+                              ? 'bg-[#EF1B24]'
+                              : entry.tone === 'warning'
+                                ? 'bg-[#F59E0B]'
+                                : entry.tone === 'success'
+                                  ? 'bg-[#0DBA67]'
+                                  : 'bg-[#94A3B8]'
+                          }`}
+                        />
+                        <div className="min-w-0 flex-1">
+                          <p className="text-[12px] text-[#111B37] break-words">
+                            <span className="font-semibold">{entry.actor}</span> {entry.action}
+                          </p>
+                          <div className="flex items-center justify-between gap-2 text-[11px] text-[#657794] mt-0.5">
+                            <span className="truncate" title={entry.detail}>
+                              {entry.detail || ''}
+                            </span>
+                            <time dateTime={row.occurred_at} className="whitespace-nowrap shrink-0">
+                              {timeAgo(row.occurred_at)}
+                            </time>
+                          </div>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </div>
+            )}
+          </div>
 
           {/* User Menu Dropdown */}
           <div className="relative pl-1 sm:pl-2 border-l border-[#E2E8F0]" ref={userMenuRef}>

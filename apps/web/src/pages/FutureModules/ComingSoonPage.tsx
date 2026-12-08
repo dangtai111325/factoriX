@@ -27,16 +27,16 @@ interface ComingSoonModule {
 const COMING_SOON_MODULES: Record<string, ComingSoonModule> = {
   '/dashboards': {
     title: 'Dashboards',
-    valueProp: 'Build real-time supervisory dashboards, operational KPI tiles, and production wallboards.',
+    valueProp: 'Build live operational dashboards, KPI tiles, and shared wallboards from collected telemetry.',
     icon: LayoutDashboard,
     projectedFeatures: [
-      'Configurable multi-metric gauges, line supervisory views, and equipment cards',
+      'Configurable multi-metric gauges, process views, and asset cards',
       'Drag-and-drop grid canvas with responsive layout scaling',
       'Real-time streaming telemetry powered by the collector pipeline',
-      'Role-based dashboard workspaces and plant kiosk display modes',
+      'Role-based dashboard workspaces and kiosk display modes',
     ],
     inTheMeantime: {
-      text: 'View live machine telemetry and trend charts in the Live Monitor.',
+      text: 'Inspect live telemetry and trend charts in the Signals Live Monitor.',
       actionText: 'Open Signals Live Monitor',
       path: '/collector/signals?view=live',
     },
@@ -75,13 +75,13 @@ const COMING_SOON_MODULES: Record<string, ComingSoonModule> = {
   },
   '/analytics': {
     title: 'Analytics',
-    valueProp: 'Overall Equipment Effectiveness (OEE), cycle time statistics, and anomaly detection models.',
+    valueProp: 'Throughput, cycle-time statistics, statistical process control, and anomaly detection models.',
     icon: LineChart,
     projectedFeatures: [
-      'Automated OEE calculations: Availability, Performance, and Quality metrics',
-      'Machine cycle time distribution and micro-stoppage root cause analysis',
+      'Automated throughput and availability metrics across assets and processes',
+      'Cycle-time distribution and variability root cause analysis',
       'Statistical process control (SPC) run charts with rule violation alerts',
-      'Comparative line throughput benchmarks and shift productivity summaries',
+      'Comparative throughput benchmarks and period-over-period summaries',
     ],
     inTheMeantime: {
       text: 'Review message ingestion throughput and data quality in Overview.',
@@ -91,12 +91,12 @@ const COMING_SOON_MODULES: Record<string, ComingSoonModule> = {
   },
   '/reports': {
     title: 'Reports',
-    valueProp: 'Scheduled shift production reports, compliance summaries, and automated PDF delivery.',
+    valueProp: 'Scheduled operational reports, compliance summaries, and automated delivery.',
     icon: FileText,
     projectedFeatures: [
-      'Automated shift changeover reports and machine downtime tallies',
-      'Pre-built PDF and Excel report templates for plant managers',
-      'Scheduled recurring report generation with automated email delivery',
+      'Automated interval reports and asset availability tallies',
+      'Pre-built PDF and Excel report templates for operations teams',
+      'Scheduled recurring report generation with automated delivery',
       'Compliance and data audit certification summaries',
     ],
     inTheMeantime: {
@@ -107,7 +107,7 @@ const COMING_SOON_MODULES: Record<string, ComingSoonModule> = {
   },
   '/administration': {
     title: 'Administration',
-    valueProp: 'Centralized plant administration, access control management, and appliance system diagnostics.',
+    valueProp: 'Centralized administration, access control management, and appliance system diagnostics.',
     icon: Settings,
     projectedFeatures: [
       'Enterprise role-based access control (RBAC) and operator group permissions',
@@ -158,7 +158,7 @@ export const ComingSoonPage: React.FC = () => {
   const moduleInfo =
     COMING_SOON_MODULES[matchedKey] || {
       title: 'Module Under Construction',
-      valueProp: 'This industrial capability is planned for an upcoming FactoriX release.',
+      valueProp: 'This capability is planned for an upcoming FactoriX release.',
       icon: Clock,
       projectedFeatures: [
         'Dedicated industrial workflow configuration',
@@ -166,8 +166,8 @@ export const ComingSoonPage: React.FC = () => {
         'Enterprise access control and audit logging',
       ],
       inTheMeantime: {
-        text: 'Explore your factory structure and real-time data collection.',
-        actionText: 'Go to Factory Structure',
+        text: 'Explore your asset hierarchy and live data collection.',
+        actionText: 'Go to Asset Hierarchy',
         path: '/factory/structure',
       },
     };

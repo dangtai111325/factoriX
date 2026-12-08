@@ -62,7 +62,7 @@ def test_sidebar_navigation_matches_strict_spec() -> None:
 
     # Required items per §0.1
     assert "Overview" in sidebar_text
-    assert "Hierarchy Structure" in sidebar_text
+    assert "Asset Hierarchy" in sidebar_text
     assert "Knowledge Graph" in sidebar_text
     assert "Connections" in sidebar_text
     assert "Signals" in sidebar_text

@@ -208,6 +208,18 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
             raise AppError(422, "INVALID_KINDS", "kinds must be a comma list of signal, model_field, subtable.")
         return await HC.sources_by_machine(session, tenant_id, search=search, kinds=wanted)
 
+    @router.get("/api/v1/historian/sources/database", tags=["historian"])
+    async def historian_database_sources(
+        include_system: bool = Query(False, description="also list the system tables (op_* / ms_*)"),
+        principal: dict[str, Any] = Depends(admin_dep),
+        session: AsyncSession = Depends(db_dep),
+    ) -> dict[str, Any]:
+        """Recorded storage as ``database -> stable -> subtable -> column``, straight from the storage
+        metadata (no Factory Model, no machine): every column carries the Historian series token
+        ``subtable:<db>.<subtable>:<column>`` the frontend plots."""
+        tenant_id, _actor = ids(principal)
+        return await HR.database_tree(session, tenant_id, include_system=include_system)
+
     @router.get("/api/v1/historian/sources/recorded", tags=["historian"])
     async def historian_recorded_sources(
         q: str | None = Query(None, max_length=200),

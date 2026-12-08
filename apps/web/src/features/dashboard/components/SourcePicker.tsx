@@ -1,8 +1,10 @@
 /**
- * Source picker of the Studio and the template role mapping: Data Collector signals and Data Model
- * fields from `GET /dashboards/sources`, organised by the Factory Model tree (same layout as the
- * Historian SeriesPicker), with search, value-kind filter, live value + quality/freshness preview and the
- * backend capability badge ("Recorded history", "Recent snapshots only", "No history").
+ * Source picker of the Studio and the template role mapping: Data Collector signals from the Asset Model
+ * tree and independent Data Models (`models[]` of `GET /dashboards/sources`, each listed once with its own
+ * fields) — with search, value-kind filter, live value + quality/freshness preview and the backend
+ * capability badge ("Recorded history", "Recent snapshots only", "No history").
+ *
+ * Data Models are never grouped under a resource here: a model belongs to the tenant, not to a machine.
  */
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Database, Layers, RefreshCw } from 'lucide-react';
@@ -14,9 +16,9 @@ import { getModelLatest } from '../api';
 import { formatAge, formatValue } from '../format';
 import { capabilityBadge, kindAccepted, preferredKind, useSourceCatalog, valueKindOf, type ValueKindFilter } from '../sources';
 import { extractField } from '../runtime/modelPath';
-import type { SourceItem, SourceResource } from '../types';
+import type { ModelCatalogEntry, SourceItem, SourceResource } from '../types';
 
-type Tab = 'signal' | 'model_field';
+type Tab = 'signal' | 'model';
 
 const BADGE_CLS: Record<string, string> = {
   good: 'bg-emerald-50 text-emerald-800 border-emerald-200',
@@ -46,6 +48,22 @@ export const CapabilityChip: React.FC<{ item: Pick<SourceItem, 'capabilities'> |
   );
 };
 
+/** `mapped` = the field reads one mapped signal, `formula` = the model computes it. */
+const FieldModeBadge: React.FC<{ mode: 'mapping' | 'calculated' | null | undefined }> = ({ mode }) => {
+  if (!mode) return null;
+  const calculated = mode === 'calculated';
+  return (
+    <span
+      title={calculated ? 'Calculated by the Data Model itself' : 'Mapped from a signal'}
+      className={`inline-flex items-center rounded-full border px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide whitespace-nowrap ${
+        calculated ? 'bg-violet-50 text-violet-800 border-violet-200' : 'bg-sky-50 text-sky-800 border-sky-200'
+      }`}
+    >
+      {calculated ? 'formula' : 'mapped'}
+    </span>
+  );
+};
+
 export interface SourcePickerProps {
   /** Value kinds the target accepts (registry `value_kinds`); other items are shown but disabled. */
   acceptKinds?: string[];
@@ -62,7 +80,7 @@ export interface SourcePickerProps {
 }
 
 export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], selectedToken, onSelect, onPick, actions, usedTokens, className = '', compact }) => {
-  const { catalog, loading, error, reload, byToken } = useSourceCatalog();
+  const { catalog, loading, error, reload, byToken, models } = useSourceCatalog();
   const [tab, setTab] = useState<Tab>('signal');
   const [query, setQuery] = useState('');
   // The first accepted kind of the target is the preferred filter (contract §4).
@@ -80,11 +98,8 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
     [resources],
   );
   const items = useMemo(
-    () =>
-      (catalog?.items || []).filter(
-        (i) => i.kind === tab && (kind === 'all' || itemKind(i) === kind),
-      ),
-    [catalog, tab, kind],
+    () => (catalog?.items || []).filter((i) => i.kind === 'signal' && (kind === 'all' || itemKind(i) === kind)),
+    [catalog, kind],
   );
   const byResource = useMemo(() => {
     const m = new Map<string, SourceItem[]>();
@@ -94,7 +109,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
       if (arr) arr.push(it);
       else m.set(k, [it]);
     }
-    m.forEach((arr) => arr.sort((a, b) => (a.model_name || '').localeCompare(b.model_name || '') || a.label.localeCompare(b.label, undefined, { numeric: true })));
+    m.forEach((arr) => arr.sort((a, b) => a.label.localeCompare(b.label, undefined, { numeric: true })));
     return m;
   }, [items]);
   const counts = useMemo(() => {
@@ -137,7 +152,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
 
   const selected = selectedToken ? byToken.get(selectedToken) || null : null;
 
-  const leaf = (it: SourceItem, depth: number) => {
+  const leaf = (it: SourceItem, depth: number, fieldMode?: 'mapping' | 'calculated' | null) => {
     const itemKind = itemKind_(it);
     const ok = kindAccepted(itemKind, acceptKinds);
     const on = it.token === selectedToken;
@@ -168,7 +183,10 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
       >
         <span className={`w-2 h-2 rounded-full shrink-0 ${dot.cls}`} aria-hidden="true" />
         <span className="min-w-0 flex-1">
-          <span className="block truncate">{name}</span>
+          <span className="flex items-center gap-1.5 min-w-0">
+            <span className="block truncate">{name}</span>
+            {it.kind === 'model_field' && <FieldModeBadge mode={fieldMode} />}
+          </span>
           {sub && <span className="block truncate text-[10px] font-normal text-[#94A3B8] font-mono">{sub}</span>}
         </span>
         {used && <span className="text-[9px] font-bold uppercase text-[#2A82E7] shrink-0">in use</span>}
@@ -177,47 +195,9 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
     );
   };
 
-  const renderOwn = (rid: string, depth: number) => {
-    const own = byResource.get(rid);
-    if (!own) return null;
-    if (tab === 'signal') return own.map((s) => leaf(s, depth));
-    const groups = new Map<string, SourceItem[]>();
-    own.forEach((f) => {
-      const k = f.model_id || 'model';
-      groups.set(k, [...(groups.get(k) || []), f]);
-    });
-    return Array.from(groups.entries()).map(([mid, fields]) => {
-      const open = openModels.has(mid) || fields.some((f) => f.token === selectedToken);
-      return (
-        <div key={mid}>
-          <button
-            type="button"
-            aria-expanded={open}
-            onClick={() =>
-              setOpenModels((prev) => {
-                const n = new Set(prev);
-                if (n.has(mid)) n.delete(mid);
-                else n.add(mid);
-                return n;
-              })
-            }
-            style={{ paddingLeft: 8 + depth * 14 }}
-            className="w-full flex items-center gap-1.5 pr-2 py-1 rounded-md text-left text-[11px] font-semibold text-[#657794] hover:bg-[#F8FAFC]"
-          >
-            {open ? <ChevronDown className="w-3 h-3 shrink-0" /> : <ChevronRight className="w-3 h-3 shrink-0" />}
-            <Layers className="w-3 h-3 shrink-0 text-[#8858EA]" aria-hidden="true" />
-            <span className="truncate flex-1">{fields[0].model_name || 'Data model'}</span>
-            <span className="text-[10px] text-[#94A3B8]">{fields.length}</span>
-          </button>
-          {open && fields.map((f) => leaf(f, depth + 1))}
-        </div>
-      );
-    });
-  };
-
   const renderNode = (n: ResourceTreeNode, depth: number): React.ReactNode => {
     const count = counts.get(n.resource.id) || 0;
-    if (!count) return null;
+    const ownItems = byResource.get(n.resource.id) || [];
     const open = expanded?.has(n.resource.id);
     return (
       <div key={n.resource.id}>
@@ -232,11 +212,16 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
           {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794] shrink-0" />}
           {resourceTypeGlyph(n.resource.type)}
           <span className="text-[12px] font-semibold text-[#111B37] truncate flex-1">{n.resource.name}</span>
-          <span className="text-[10px] font-semibold text-[#657794] bg-[#F1F5FA] px-1.5 rounded">{count}</span>
+          <span className={`text-[10px] font-semibold bg-[#F1F5FA] px-1.5 rounded ${count ? 'text-[#657794]' : 'text-[#94A3B8]'}`}>{count}</span>
         </button>
         {open && (
           <div>
-            {renderOwn(n.resource.id, depth + 1)}
+            {ownItems.map((s) => leaf(s, depth + 1))}
+            {!ownItems.length && !n.children.length && (
+              <div className="py-1 text-[11px] italic text-[#94A3B8]" style={{ paddingLeft: 26 + depth * 14 }}>
+                No matching signals
+              </div>
+            )}
             {n.children.map((c) => renderNode(c, depth + 1))}
           </div>
         )}
@@ -244,28 +229,83 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
     );
   };
 
+  // ------------------------------------------------------------------ Data Models (flat, one entry per model)
   const q = query.trim().toLowerCase();
-  const results = useMemo(() => {
-    if (!q) return null;
-    const words = q.split(/\s+/).filter(Boolean);
-    const resById = new Map(resources.map((r) => [r.id, r]));
-    const hits = items.filter((it) => {
-      const res = it.resource_id ? resById.get(it.resource_id) : undefined;
-      const hay = `${it.label} ${it.key} ${it.field_path || ''} ${it.model_name || ''} ${res?.name || ''} ${res?.code || ''}`.toLowerCase();
-      return words.every((w) => hay.includes(w));
-    });
-    const groups = new Map<string, SourceItem[]>();
-    for (const h of hits) {
-      const res = h.resource_id ? resById.get(h.resource_id) : undefined;
-      const g = res ? res.name : h.kind === 'model_field' ? h.model_name || 'Data models' : 'No resource';
-      groups.set(g, [...(groups.get(g) || []), h]);
+  const words = q ? q.split(/\s+/).filter(Boolean) : [];
+
+  /** Models whose name/description matches, or that own a matching field; fields filtered by search + kind. */
+  const modelList = useMemo(() => {
+    const out: { model: ModelCatalogEntry; fields: SourceItem[] }[] = [];
+    for (const m of models) {
+      const modelHit = !words.length || words.every((w) => `${m.display_name} ${m.description || ''}`.toLowerCase().includes(w) || m.fields.some((f) => `${f.label} ${f.field_path}`.toLowerCase().includes(w)));
+      if (!modelHit) continue;
+      const fields: SourceItem[] = [];
+      for (const f of m.fields) {
+        const item = byToken.get(f.id);
+        if (!item) continue;
+        if (kind !== 'all' && itemKind(item) !== kind) continue;
+        if (words.length) {
+          const hay = `${m.display_name} ${m.description || ''} ${f.label} ${f.field_path}`.toLowerCase();
+          if (!words.every((w) => hay.includes(w))) continue;
+        }
+        fields.push(item);
+      }
+      if (!fields.length && words.length) continue;
+      out.push({ model: m, fields });
     }
-    return { total: hits.length, groups: Array.from(groups.entries()) };
-  }, [q, items, resources]);
+    return out.sort((a, b) => a.model.display_name.localeCompare(b.model.display_name, undefined, { numeric: true, sensitivity: 'base' }));
+  }, [models, byToken, words.join(' '), kind]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const modeOf = (token: string): 'mapping' | 'calculated' | null => {
+    for (const m of models) {
+      const f = m.fields.find((x) => x.id === token);
+      if (f) return f.field_mode;
+    }
+    return null;
+  };
+
+  const renderModels = () => {
+    if (!modelList.length) {
+      return (
+        <p className="px-3 py-8 text-center text-[12px] text-[#657794] leading-relaxed">
+          {words.length ? `No Data Model field matches “${query}”.` : kind === 'all' ? 'No Data Model yet. Create one in Data Models first.' : 'No Data Model field of this value type.'}
+        </p>
+      );
+    }
+    return modelList.map(({ model, fields }) => {
+      const open = openModels.has(model.id) || fields.some((f) => f.token === selectedToken) || (!!words.length && fields.length <= 8);
+      return (
+        <div key={model.id} className="mb-0.5">
+          <button
+            type="button"
+            aria-expanded={open}
+            onClick={() =>
+              setOpenModels((prev) => {
+                const n = new Set(prev);
+                if (n.has(model.id)) n.delete(model.id);
+                else n.add(model.id);
+                return n;
+              })
+            }
+            className="w-full flex items-center gap-1.5 px-2 py-1 rounded-md text-left hover:bg-[#F8FAFC]"
+            title={model.description || model.display_name}
+          >
+            {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794] shrink-0" />}
+            <Layers className="w-3.5 h-3.5 shrink-0 text-[#8858EA]" aria-hidden="true" />
+            <span className="min-w-0 flex-1">
+              <span className="block text-[12px] font-semibold text-[#111B37] truncate">{model.display_name}</span>
+              {model.description && <span className="block text-[10px] text-[#94A3B8] truncate">{model.description}</span>}
+            </span>
+            {model.state && model.state !== 'ACTIVE' && <span className="text-[9px] font-bold uppercase text-[#94A3B8] shrink-0">{model.state}</span>}
+            <span className="text-[10px] font-semibold text-[#657794] bg-[#F1F5FA] px-1.5 rounded shrink-0">{model.fields.length}</span>
+          </button>
+          {open && <div>{fields.map((f) => leaf(f, 1, modeOf(f.token)))}</div>}
+        </div>
+      );
+    });
+  };
 
   const orphans = byResource.get('__none__') || [];
-  const LIMIT = 300;
-  let shown = 0;
 
   return (
     <div className={`flex flex-col min-h-0 ${className}`}>
@@ -278,14 +318,19 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
             onChange={setTab}
             options={[
               { id: 'signal', label: 'Data Collector', icon: <Database className="w-3 h-3" /> },
-              { id: 'model_field', label: 'Data Models', icon: <Layers className="w-3 h-3" /> },
+              { id: 'model', label: 'Data Models', icon: <Layers className="w-3 h-3" /> },
             ]}
           />
           <button type="button" onClick={reload} className="p-1 rounded text-[#657794] hover:bg-slate-100" aria-label="Reload sources" title="Reload sources">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
         </div>
-        <SearchInput value={query} onChange={setQuery} placeholder={tab === 'signal' ? 'Search machine or signal' : 'Search model or field'} ariaLabel="Search sources" />
+        <SearchInput
+          value={query}
+          onChange={setQuery}
+          placeholder={tab === 'signal' ? 'Search resources or signals' : 'Search models or fields'}
+          ariaLabel="Search sources"
+        />
         <Segmented<ValueKindFilter>
           ariaLabel="Value type"
           size="sm"
@@ -302,41 +347,42 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
       <div className={`flex-1 min-h-0 overflow-y-auto p-1.5 ${compact ? 'max-h-[320px]' : ''}`} role="listbox" aria-label="Sources">
         {error && !catalog ? (
           <div className="p-3 text-[12px] text-red-700">
-            Could not load the sources. <button type="button" className="underline font-semibold" onClick={reload}>Retry</button>
+            Could not load the sources.{' '}
+            <button type="button" className="underline font-semibold" onClick={reload}>
+              Retry
+            </button>
           </div>
         ) : !catalog ? (
           <div className="py-10 text-center text-[12px] text-[#657794]">
             <RefreshCw className="w-4 h-4 animate-spin mx-auto mb-2 text-[#94A3B8]" aria-hidden="true" />
             Loading sources…
           </div>
-        ) : results ? (
-          results.total === 0 ? (
-            <p className="py-8 text-center text-[12px] text-[#657794]">Nothing matches “{query}”.</p>
-          ) : (
-            <>
-              {results.groups.map(([g, list]) => {
-                if (shown >= LIMIT) return null;
-                const take = list.slice(0, LIMIT - shown);
-                shown += take.length;
-                return (
-                  <div key={g} className="mb-1">
-                    <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">{g}</div>
-                    {take.map((it) => leaf(it, 0))}
-                  </div>
-                );
-              })}
-              {results.total > LIMIT && <p className="px-2 py-2 text-[11px] text-[#657794]">{results.total - LIMIT} more — refine the search.</p>}
-            </>
-          )
+        ) : tab === 'model' ? (
+          renderModels()
+        ) : words.length ? (
+          (() => {
+            const hits = items.filter((it) => {
+              const res = it.resource_id ? resources.find((r) => r.id === it.resource_id) : undefined;
+              const hay = `${it.label} ${it.key} ${res?.name || ''} ${res?.code || ''}`.toLowerCase();
+              return words.every((w) => hay.includes(w));
+            });
+            if (!hits.length) return <p className="py-8 text-center text-[12px] text-[#657794]">Nothing matches “{query}”.</p>;
+            const groups = new Map<string, SourceItem[]>();
+            for (const h of hits) {
+              const res = h.resource_id ? resources.find((r) => r.id === h.resource_id) : undefined;
+              const g = res ? res.name : 'Not assigned to a resource';
+              groups.set(g, [...(groups.get(g) || []), h]);
+            }
+            return Array.from(groups.entries()).map(([g, list]) => (
+              <div key={g} className="mb-1">
+                <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">{g}</div>
+                {list.slice(0, 300).map((it) => leaf(it, 0))}
+              </div>
+            ));
+          })()
         ) : items.length === 0 ? (
           <p className="px-3 py-8 text-center text-[12px] text-[#657794] leading-relaxed">
-            {tab === 'signal'
-              ? kind === 'all'
-                ? 'No signals yet. Add data in the Data Collector first.'
-                : 'No signal of this value type.'
-              : kind === 'all'
-                ? 'No Data Model fields yet. Create a model in Data Models first.'
-                : 'No model field of this value type.'}
+            {kind === 'all' ? 'No signals yet. Add data in the Data Collector first.' : 'No signal of this value type.'}
           </p>
         ) : (
           <>
@@ -344,7 +390,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
             {orphans.length > 0 && (
               <div className="mt-1">
                 <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">Not assigned to a resource</div>
-                {renderOwn('__none__', 0)}
+                {orphans.map((s) => leaf(s, 0))}
               </div>
             )}
           </>
@@ -408,7 +454,8 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; a
             {item.kind === 'model_field' ? item.field_path : item.key || item.label}
           </div>
           <div className="text-[10px] text-[#657794] truncate">
-            {item.kind === 'model_field' ? `${item.model_name || 'Data model'}${res ? ` · ${res.name}` : ''}` : res ? res.name : 'Signal'}
+            {item.kind === 'model_field' ? item.model_name || 'Data model' : res ? res.name : 'Signal'}
+            {item.kind === 'model_field' && res ? ` · ${res.name}` : ''}
           </div>
         </div>
         <CapabilityChip item={item} />

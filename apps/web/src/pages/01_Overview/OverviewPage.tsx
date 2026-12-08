@@ -9,6 +9,10 @@ import {
   ArrowRight,
   Plus,
   RefreshCw,
+  Activity,
+  Timer,
+  HardDrive,
+  ShieldCheck,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
@@ -16,26 +20,76 @@ import { useAuth } from '../../features/auth';
 import { Button } from '../../components/common/Button';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { DonutChart } from '../../components/charts/DonutChart';
-import { StatusBadge } from '../../components/common/StatusBadge';
 import { refreshCollectorHealth, useCollectorHealth } from '../../components/shell/collectorHealth';
 import { useInstallation } from '../../features/installation';
 import { api } from '../../api/client';
 import { ACCOUNT_EVENTS, AuditRow, describeAudit } from '../../utils/auditText';
-import { formatTimestamp, formatCurrentSignalValue, normalizeQuality, timeAgo } from '../../lib/format';
+import { formatBytes, formatTimestamp, timeAgo } from '../../lib/format';
 import { connectivityDelay, onConnectivityRestored, useConnectivity } from '../../lib/connectivity';
+import { useCatalogSync } from '../../lib/catalogSync';
 import { qualityLine, summarizeQualities, useValuesReady } from './signalSummary';
 
-/** Local wall-clock time of a timestamp (today: HH:MM:SS, else date and time), for "last known" values. */
-function clockTime(iso: string | null | undefined): string {
-  if (!iso) return '—';
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return '—';
-  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-  return date.toDateString() === new Date().toDateString() ? time : `${date.toLocaleDateString()} ${time}`;
+/** Overview is a calm page: one reload every 30 s plus an explicit Refresh. */
+const REFRESH_MS = 30000;
+
+interface ResourceTypeCount {
+  key: string;
+  name: string;
+  count: number;
+}
+
+interface ResourcesSummary {
+  total: number;
+  with_signals: number;
+  by_type: ResourceTypeCount[];
+}
+
+interface InfrastructureHealth {
+  collector_status: string;
+  broker_health: string;
+  storage_health: string;
+  ingest_per_minute: number;
+  backlog_messages: number;
+  quarantine_count: number;
+}
+
+interface StorageGrowth {
+  total_observations: number;
+  /** Historian (time-series) + control-plane database: one true footprint for the card. */
+  disk_bytes: number;
+  historian_bytes?: number;
+  metadata_bytes?: number;
+  oldest_at: string | null;
+  newest_at: string | null;
+  growth_per_day: number;
+  recording_active: number;
+  recording_paused: number;
+  recording_error: number;
+  outbox_pending: number;
+  outbox_failed: number;
+  hourly_ingestion_24h: Array<Record<string, unknown>>;
+}
+
+interface DegradedConnection {
+  id: string;
+  name: string;
+  protocol: string;
+  last_error: string | null;
+  last_success_at: string | null;
+}
+
+interface ReliabilitySummary {
+  disconnects_24h: number;
+  disconnects_7d: number;
+  recoveries_24h: number;
+  failed_writes_24h: number;
+  degraded_connections: DegradedConnection[];
+  recent_incidents: Array<{ event_type: string; occurred_at: string | null; entity_id: string | null; detail: string | null }>;
 }
 
 interface OverviewStats {
   resources: number;
+  /** Legacy key: kept by the API, not shown (the page reads `resources_summary`). */
   machines: number;
   active_connections: number;
   connections_online: number;
@@ -59,6 +113,10 @@ interface OverviewStats {
     mirrored_signals: number;
     mirrored_connections: number;
   } | null;
+  resources_summary?: ResourcesSummary | null;
+  infrastructure_health?: InfrastructureHealth | null;
+  storage_growth?: StorageGrowth | null;
+  reliability_summary?: ReliabilitySummary | null;
 }
 
 const CHECKLIST_KEY = 'fx.getStarted.hidden';
@@ -147,6 +205,49 @@ const TONE_DOT: Record<Tone, string> = {
   neutral: 'bg-[#94A3B8]',
 };
 
+const TONE_TEXT: Record<Tone, string> = {
+  good: 'text-[#0DBA67]',
+  warning: 'text-[#B45309]',
+  error: 'text-[#EF4444]',
+  neutral: 'text-[#657794]',
+};
+
+/** Neutral tone of a server health word (never an alarm for an unknown value). */
+function healthTone(value: string | null | undefined): Tone {
+  const key = String(value || '').toUpperCase();
+  if (key === 'HEALTHY' || key === 'ONLINE' || key === 'UP' || key === 'ACTIVE') return 'good';
+  if (key === 'DEGRADED' || key === 'PENDING' || key === 'WARNING' || key === 'RATE_LIMITED') return 'warning';
+  if (key === 'OFFLINE' || key === 'DOWN' || key === 'ERROR' || key === 'AUTH_FAILED') return 'error';
+  return 'neutral';
+}
+
+function healthText(value: string | null | undefined): string {
+  const key = String(value || '').trim().toUpperCase();
+  if (!key || key === 'UNKNOWN') return 'Unknown';
+  return key.charAt(0) + key.slice(1).toLowerCase();
+}
+
+const NUMBER = new Intl.NumberFormat();
+
+function formatCount(value: number | null | undefined): string {
+  if (value == null || !Number.isFinite(Number(value))) return '—';
+  return NUMBER.format(Math.max(0, Math.trunc(Number(value))));
+}
+
+interface HourPoint {
+  label: string;
+  value: number;
+}
+
+/** `hourly_ingestion_24h` is empty today; accept a few plausible point shapes when it is not. */
+function toHourPoints(raw: Array<Record<string, unknown>> | null | undefined): HourPoint[] {
+  return (raw || []).map((point, index) => {
+    const value = Number(point.count ?? point.observations ?? point.value ?? point.messages ?? 0);
+    const label = String(point.hour ?? point.ts ?? point.at ?? point.label ?? `${index}:00`);
+    return { label, value: Number.isFinite(value) && value > 0 ? value : 0 };
+  });
+}
+
 interface ChecklistStep {
   key: string;
   title: string;
@@ -154,6 +255,30 @@ interface ChecklistStep {
   done: boolean;
   action: { label: string; to: string };
 }
+
+const Metric: React.FC<{ label: string; value: React.ReactNode; hint?: React.ReactNode; title?: string }> = ({
+  label,
+  value,
+  hint,
+  title,
+}) => (
+  <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100 min-w-0" title={title}>
+    <div className="text-[10px] leading-snug text-[#657794] uppercase font-semibold">{label}</div>
+    <div className="text-[18px] font-bold text-[#111B37] mt-1 tabular-nums truncate">{value}</div>
+    {hint ? <div className="text-[10px] text-[#657794] mt-0.5 truncate">{hint}</div> : null}
+  </div>
+);
+
+const StatusLine: React.FC<{ value: string | null | undefined; label: string }> = ({ value, label }) => {
+  const tone = healthTone(value);
+  return (
+    <div className="flex items-center gap-2 min-w-0">
+      <span className={`w-2 h-2 rounded-full shrink-0 ${TONE_DOT[tone]}`} aria-hidden="true" />
+      <span className="text-[11px] text-[#657794] uppercase font-semibold shrink-0">{label}</span>
+      <span className={`text-[12px] font-semibold truncate ${TONE_TEXT[tone]}`}>{healthText(value)}</span>
+    </div>
+  );
+};
 
 export const OverviewPage: React.FC = () => {
   const navigate = useNavigate();
@@ -163,7 +288,7 @@ export const OverviewPage: React.FC = () => {
   const { capabilities } = useInstallation();
   const isCenterReadOnly = !capabilities.can_collect_ot;
   // R3-OV-01: nothing on this page is current while the appliance cannot be reached.
-  const { lost: connectionLost, lastOkAt } = useConnectivity();
+  const { lost: connectionLost } = useConnectivity();
   // R4-OV-01: relative times ("12 s ago") are computed at render; tick so they keep counting even
   // when no new data arrives (offline, the page otherwise froze at "0 s ago").
   const [, setClockTick] = useState(0);
@@ -175,6 +300,8 @@ export const OverviewPage: React.FC = () => {
 
   const [stats, setStats] = useState<OverviewStats | null>(null);
   const [auditRows, setAuditRows] = useState<AuditRow[] | null>(null);
+  const [lastUpdatedAt, setLastUpdatedAt] = useState<string | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
   const [checklistDismissed, setChecklistDismissed] = useState<boolean>(() => readFlag(CHECKLIST_KEY));
   const [checklistCompleted, setChecklistCompleted] = useState<boolean>(() => readFlag(CHECKLIST_DONE_KEY));
   // Names of resources that are no longer in the live model (e.g. archived), resolved on demand.
@@ -190,9 +317,10 @@ export const OverviewPage: React.FC = () => {
     else console.warn('Overview statistics could not be loaded', overview.reason);
     if (audit.status === 'fulfilled') setAuditRows(audit.value.items || []);
     else console.warn('Recent activity could not be loaded', audit.reason);
+    setLastUpdatedAt(new Date().toISOString());
   }, []);
 
-  // Every 10 s; backs off while the appliance is unreachable and reloads at once when it is back.
+  // Every 30 s; backs off while the appliance is unreachable and reloads at once when it is back.
   useEffect(() => {
     let active = true;
     let timer: number | null = null;
@@ -202,10 +330,10 @@ export const OverviewPage: React.FC = () => {
       timer = window.setTimeout(async () => {
         timer = null;
         await loadOverview();
-        schedule(connectivityDelay(10000));
+        schedule(connectivityDelay(REFRESH_MS));
       }, delay);
     };
-    void loadOverview().finally(() => schedule(connectivityDelay(10000)));
+    void loadOverview().finally(() => schedule(connectivityDelay(REFRESH_MS)));
     const offRestored = onConnectivityRestored(() => schedule(0));
     return () => {
       active = false;
@@ -213,6 +341,20 @@ export const OverviewPage: React.FC = () => {
       if (timer !== null) window.clearTimeout(timer);
     };
   }, [loadOverview]);
+
+  // A catalog change (another tab, another admin, an Edge push) refreshes the page's own data too.
+  useCatalogSync(['resources', 'signals', 'connections', 'data_models'], () => {
+    void loadOverview();
+    refreshCollectorHealth();
+  });
+
+  const handleRefresh = () => {
+    setRefreshing(true);
+    void Promise.allSettled([refresh(), loadOverview()]).finally(() => {
+      refreshCollectorHealth();
+      setRefreshing(false);
+    });
+  };
 
   // ---- quality (paused / disabled signals are neutral, not problems) ----
   const qualityCounts = useMemo(() => summarizeQualities(signals), [signals]);
@@ -223,18 +365,34 @@ export const OverviewPage: React.FC = () => {
   const totalConnections = conn.total;
   const onlineConnections = conn.online;
 
+  // ---- resources (server summary; client fallback) ----
+  const resourceSummary = stats?.resources_summary || null;
+  const resourceTotal = resourceSummary?.total ?? resources.length;
+  const typeBreakdown = (resourceSummary?.by_type || []).filter((row) => row.count > 0).slice(0, 3);
+  const typeBreakdownText = typeBreakdown.length
+    ? typeBreakdown.map((row) => `${row.count} ${row.name.toLowerCase()}`).join(' · ')
+    : 'All resource types';
+
   // ---- getting started (real progress, in the order the product works) ----
-  const modelDone = resources.some((r) => r.type === 'machine' || r.type === 'line');
+  const signalResourceIds = useMemo(
+    () => new Set(signals.map((signal) => signal.resourceId).filter(Boolean)),
+    [signals],
+  );
+  const resourcesWithSignals = useMemo(
+    () => resources.filter((resource) => signalResourceIds.has(resource.id)).length,
+    [resources, signalResourceIds],
+  );
+  const modelDone = resourcesWithSignals > 0;
   const connectionDone = totalConnections > 0;
   const collectorDone = collector.state === 'online';
   const valuesDone = qualityCounts.good > 0;
   const steps: ChecklistStep[] = [
     {
       key: 'model',
-      title: 'Model your factory',
+      title: 'Model your assets',
       description: modelDone
-        ? `${resources.length} ${resources.length === 1 ? 'resource' : 'resources'} in the model.`
-        : 'Add your sites, areas, lines and machines.',
+        ? `${resourcesWithSignals} ${resourcesWithSignals === 1 ? 'resource has' : 'resources have'} signals.`
+        : 'Add your sites, areas and assets, then bind signals to them.',
       done: modelDone,
       action: { label: 'Open hierarchy', to: '/factory/structure' },
     },
@@ -341,7 +499,7 @@ export const OverviewPage: React.FC = () => {
           return {
             tone: 'warning',
             label: 'Data delayed',
-            hint: `${qualityCounts.delayed} of ${countText(qualityCounts.active, 'signal is', 'signals are')} read normally, but the values reach the appliance late. The last received values are shown.`,
+            hint: `${qualityCounts.delayed} of ${countText(qualityCounts.active, 'signal is', 'signals are')} read normally, but the values reach the appliance late.`,
           };
         }
         if (collector.state === 'degraded') return { tone: 'warning', label: 'Attention needed', hint: collector.detail };
@@ -349,18 +507,14 @@ export const OverviewPage: React.FC = () => {
     }
   })();
 
-  const maxSignalAt = signals.reduce<string>((latest, s) => (s.lastUpdated && s.lastUpdated > latest ? s.lastUpdated : latest), '');
-  const lastDataAt = [stats?.last_data_at, maxSignalAt].filter(Boolean).sort().pop() || null;
-  const messagesPerMin = stats?.messages_per_min || 0;
-
-  const latestSignals = useMemo(
-    () =>
-      [...signals]
-        .filter((s) => Boolean(s.lastUpdated))
-        .sort((a, b) => new Date(b.lastUpdated).getTime() - new Date(a.lastUpdated).getTime())
-        .slice(0, 6),
-    [signals],
-  );
+  // ---- pipeline & storage summaries ----
+  const infra = stats?.infrastructure_health || null;
+  const growth = stats?.storage_growth || null;
+  const reliability = stats?.reliability_summary || null;
+  const hourPoints = toHourPoints(growth?.hourly_ingestion_24h);
+  const maxHour = hourPoints.reduce((max, point) => (point.value > max ? point.value : max), 0);
+  const showChart = hourPoints.length > 0 && maxHour > 0;
+  const injected = !connectionLost && (infra?.ingest_per_minute ?? stats?.messages_per_min ?? 0) > 0;
 
   // ---- recent activity ----
   const names = useMemo(() => {
@@ -415,6 +569,8 @@ export const OverviewPage: React.FC = () => {
 
   const kpiClass =
     'text-left bg-white border border-[#CBD5E1] rounded-xl p-4 hover:border-blue-400 hover:shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/50';
+  const sectionTitle = 'text-[14px] font-bold text-[#111B37]';
+  const sectionHint = 'text-[12px] text-[#657794]';
 
   return (
     <div className="space-y-6">
@@ -426,15 +582,15 @@ export const OverviewPage: React.FC = () => {
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <span className="text-[11px] text-[#657794] mr-1">
+            {lastUpdatedAt ? `Updated ${timeAgo(lastUpdatedAt)}` : 'Not updated yet'}
+          </span>
           <Button
             variant="outline"
             size="sm"
-            icon={<RefreshCw className="w-3.5 h-3.5" />}
-            onClick={() => {
-              void refresh().catch((error) => console.warn('Refresh failed', error));
-              void loadOverview();
-              refreshCollectorHealth();
-            }}
+            icon={<RefreshCw className={`w-3.5 h-3.5 ${refreshing ? 'animate-spin' : ''}`} />}
+            onClick={handleRefresh}
+            disabled={refreshing}
           >
             Refresh
           </Button>
@@ -523,389 +679,437 @@ export const OverviewPage: React.FC = () => {
 
       {loadState === 'ready' && (
         <>
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <button type="button" onClick={() => navigate('/factory/structure')} className={kpiClass}>
-          <div className="flex items-center justify-between text-[#657794]">
-            <span className="text-[12px] font-semibold uppercase tracking-wider">Resources</span>
-            <Layers className="w-4 h-4 text-blue-600" aria-hidden="true" />
-          </div>
-          <div className="text-[26px] font-extrabold text-[#111B37] mt-2 tabular-nums">{resources.length}</div>
-          <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between">
-            <span>{stats ? `${stats.machines} ${stats.machines === 1 ? 'machine' : 'machines'}` : 'Hierarchy nodes'}</span>
-            <span className="text-blue-600 text-[11px] font-medium flex items-center">
-              View hierarchy <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
-            </span>
-          </div>
-        </button>
-
-        <button type="button" onClick={() => navigate('/collector/signals')} className={kpiClass}>
-          <div className="flex items-center justify-between text-[#657794]">
-            <span className="text-[12px] font-semibold uppercase tracking-wider">Signals</span>
-            <Radio className="w-4 h-4 text-emerald-600" aria-hidden="true" />
-          </div>
-          <div
-            className="text-[26px] font-extrabold text-[#111B37] mt-2 tabular-nums"
-            aria-busy={signalLine.tone === 'loading' || undefined}
-          >
-            {qualityCounts.total === 0 ? (
-              '0'
-            ) : signalLine.tone === 'loading' ? (
-              <span className="inline-block h-7 w-36 max-w-full rounded-md bg-slate-200 animate-pulse align-middle" aria-label="Loading" />
-            ) : signalLine.tone === 'unknown' ? (
-              <span className="text-[20px] text-[#657794]">Unknown</span>
-            ) : qualityCounts.active === 0 ? (
-              `${qualityCounts.total}`
-            ) : (
-              `${qualityCounts.good} of ${qualityCounts.active} good`
-            )}
-          </div>
-          <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between gap-2">
-            <span className="min-w-0">
-              {qualityCounts.total === 0
-                ? 'No signals yet'
-                : signalLine.tone === 'loading'
-                  ? 'Loading signal values…'
-                  : signalLine.tone === 'unknown'
-                    ? 'No connection to appliance'
-                    : qualityCounts.active === 0
-                      ? signalLine.text
-                      : `${Math.round((qualityCounts.good / qualityCounts.active) * 100)}% good quality${
-                          qualityCounts.paused ? ` · ${qualityCounts.paused} paused` : ''
-                        }${qualityCounts.disabled ? ` · ${qualityCounts.disabled} disabled` : ''}`}
-            </span>
-            <span className="text-blue-600 text-[11px] font-medium flex items-center">
-              View signals <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
-            </span>
-          </div>
-        </button>
-
-        <button type="button" onClick={() => navigate('/collector/connections')} className={kpiClass}>
-          <div className="flex items-center justify-between text-[#657794]">
-            <span className="text-[12px] font-semibold uppercase tracking-wider">Connections</span>
-            <Network className="w-4 h-4 text-indigo-600" aria-hidden="true" />
-          </div>
-          <div className="text-[26px] font-extrabold text-[#111B37] mt-2 tabular-nums">
-            {totalConnections === 0 ? (
-              '0'
-            ) : connectionLost ? (
-              <span className="text-[20px] text-[#657794]">Unknown</span>
-            ) : (
-              `${onlineConnections} online`
-            )}
-          </div>
-          <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between gap-2">
-            <span className="min-w-0">
-              {totalConnections} configured
-              {conn.idle ? ` · ${conn.idle} idle` : ''}
-              {conn.paused ? ` · ${conn.paused} paused` : ''}
-            </span>
-            <span className="text-blue-600 text-[11px] font-medium flex items-center">
-              Manage <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
-            </span>
-          </div>
-        </button>
-
-        <button type="button" onClick={() => navigate('/models')} className={kpiClass}>
-          <div className="flex items-center justify-between text-[#657794]">
-            <span className="text-[12px] font-semibold uppercase tracking-wider">Data models</span>
-            <Database className="w-4 h-4 text-purple-600" aria-hidden="true" />
-          </div>
-          <div className="text-[26px] font-extrabold text-[#111B37] mt-2 tabular-nums">{dataModels.length}</div>
-          <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between">
-            <span>
-              {dataModels.length === 1 ? 'Model defined' : 'Models defined'}
-              {dataModels.length > 0 && ` · ${dataModels.filter((m) => m.state === 'RUNNING').length} running`}
-            </span>
-            <span className="text-blue-600 text-[11px] font-medium flex items-center">
-              Model catalog <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
-            </span>
-          </div>
-        </button>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section className="fx-card lg:col-span-2 p-5 border border-[#CBD5E1] bg-white">
-          <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="text-[14px] font-bold text-[#111B37]">{capabilities.can_manage_fleet ? 'Edge fleet summary' : 'Data collection'}</h3>
-              <p className="text-[12px] text-[#657794]">
-                {capabilities.can_manage_fleet ? 'Paired Edge nodes and replicated telemetry health' : 'Collector and connection status'}
-              </p>
-            </div>
-            {capabilities.can_manage_fleet ? (
-              <button
-                type="button"
-                onClick={() => navigate('/edge/instances')}
-                className="text-[12px] font-semibold text-blue-600 hover:text-blue-700 flex items-center"
-              >
-                Manage Edges <ArrowRight className="w-3 h-3 ml-1" aria-hidden="true" />
-              </button>
-            ) : (
-              <div className="flex items-center gap-2" title={collection.hint}>
-                <span className={`w-2.5 h-2.5 rounded-full ${TONE_DOT[collection.tone]}`} aria-hidden="true" />
-                <span className="text-[12px] font-medium text-[#111B37]">{collection.label}</span>
+          {/* Row 1 — neutral KPIs */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <button type="button" onClick={() => navigate('/factory/structure')} className={kpiClass}>
+              <div className="flex items-center justify-between text-[#657794]">
+                <span className="text-[12px] font-semibold uppercase tracking-wider">Resources</span>
+                <Layers className="w-4 h-4 text-blue-600" aria-hidden="true" />
               </div>
-            )}
-          </div>
-
-          {capabilities.can_manage_fleet && stats?.fleet_summary ? (
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-4">
-              <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
-                <div className="text-[11px] text-[#657794] uppercase font-semibold">Edges online</div>
-                <div className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums">
-                  {stats.fleet_summary.online} / {stats.fleet_summary.total}
-                </div>
+              <div className="text-[26px] font-extrabold text-[#111B37] mt-2 tabular-nums">{formatCount(resourceTotal)}</div>
+              <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate" title={typeBreakdownText}>
+                  {typeBreakdownText}
+                </span>
+                <span className="text-blue-600 text-[11px] font-medium flex items-center shrink-0">
+                  Hierarchy <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
+                </span>
               </div>
-              <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
-                <div className="text-[11px] text-[#657794] uppercase font-semibold">Offline / Catch-up</div>
-                <div className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums">
-                  {stats.fleet_summary.offline} / {stats.fleet_summary.catching_up}
-                </div>
-              </div>
-              <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
-                <div className="text-[11px] text-[#657794] uppercase font-semibold">Mirrored signals</div>
-                <div className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums">
-                  {stats.fleet_summary.mirrored_signals}
-                </div>
-              </div>
-              <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
-                <div className="text-[11px] text-[#657794] uppercase font-semibold">Pending inbox</div>
-                <div className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums">
-                  {stats.fleet_summary.pending_inbox}
-                </div>
-              </div>
-            </div>
-          ) : (<>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-4 mt-4">
-            <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
-              <div className="text-[11px] text-[#657794] uppercase font-semibold">Collectors online</div>
-              <div className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums">
-                {collector.total === 0 || collector.state === 'unknown' ? '—' : `${collector.online}/${collector.total}`}
-              </div>
-            </div>
-            <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
-              <div className="text-[11px] text-[#657794] uppercase font-semibold">Connections online</div>
-              <div
-                className="text-[20px] font-bold text-[#111B37] mt-1 tabular-nums"
-                title={inactiveNote ? `Idle and paused connections are not counted: ${inactiveNote}.` : undefined}
-              >
-                {totalConnections === 0 || connectionLost
-                  ? '—'
-                  : conn.working === 0
-                    ? '0/0'
-                    : `${onlineConnections}/${conn.working}`}
-              </div>
-              {!connectionLost && (conn.idle > 0 || conn.paused > 0) && (
-                <div className="text-[10px] text-[#657794] mt-0.5">
-                  {[conn.idle ? `${conn.idle} idle` : '', conn.paused ? `${conn.paused} paused` : ''].filter(Boolean).join(' · ')}
-                </div>
-              )}
-            </div>
-            <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
-              <div className="text-[11px] text-[#657794] uppercase font-semibold">Last data received</div>
-              <div className="text-[18px] font-bold text-[#111B37] mt-1" title={lastDataAt ? formatTimestamp(lastDataAt) : undefined}>
-                {connectionLost ? '—' : lastDataAt ? timeAgo(lastDataAt) : '—'}
-              </div>
-              {connectionLost && (
-                <div className="text-[10px] text-[#657794] mt-0.5">
-                  {lastDataAt ? `Last known: ${clockTime(lastDataAt)}` : 'Unknown while offline'}
-                </div>
-              )}
-            </div>
-            <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100">
-              <div className="text-[11px] text-[#657794] uppercase font-semibold">Ingestion rate</div>
-              <div className="text-[18px] font-bold text-[#111B37] mt-1 tabular-nums">
-                {!connectionLost && messagesPerMin > 0 ? `${messagesPerMin} values/min` : '—'}
-              </div>
-              {connectionLost && <div className="text-[10px] text-[#657794] mt-0.5">Unknown while offline</div>}
-            </div>
-          </div>
-
-          <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-[12px]">
-            <span className="text-[#657794]">{collection.hint}</span>
-            <Button size="sm" variant="outline" className="h-7 text-[11px] shrink-0" onClick={() => navigate('/collector/connections')}>
-              View connections
-            </Button>
-          </div>
-          </>)}
-        </section>
-
-        <section className="fx-card p-5 border border-[#CBD5E1] bg-white flex flex-col justify-between">
-          <div>
-            <h3 className="text-[14px] font-bold text-[#111B37] mb-1">Data quality</h3>
-            <p className="text-[12px] text-[#657794] mb-3">Current quality of all signals</p>
-          </div>
-
-          {qualityCounts.total === 0 ? (
-            <div className="py-8 text-center my-auto">
-              <p className="text-[13px] font-medium text-[#111B37]">No signals yet</p>
-              <p className="text-[12px] text-[#657794] mt-1">Quality appears here once signals are bound to the model.</p>
-            </div>
-          ) : signalLine.tone === 'loading' ? (
-            <div className="py-8 my-auto flex flex-col items-center gap-3" aria-busy="true">
-              <div className="w-32 h-32 rounded-full border-[14px] border-slate-100 animate-pulse" aria-hidden="true" />
-              <p className="text-[12px] text-[#657794]">Loading signal values…</p>
-            </div>
-          ) : signalLine.tone === 'unknown' ? (
-            <div className="py-8 text-center my-auto">
-              <p className="text-[13px] font-medium text-[#111B37]">Unknown</p>
-              <p className="text-[12px] text-[#657794] mt-1">
-                No connection to the appliance. The quality is shown again when the connection is back.
-              </p>
-            </div>
-          ) : (
-            <DonutChart
-              title=""
-              total={qualityCounts.total}
-              centerLabel="signals"
-              segments={[
-                { label: 'Good', value: qualityCounts.good, color: '#0DBA67' },
-                { label: 'Uncertain', value: qualityCounts.uncertain, color: '#F59E0B' },
-                { label: 'Bad', value: qualityCounts.bad, color: '#EF4444' },
-                { label: 'Stale', value: qualityCounts.stale, color: '#64748B' },
-                { label: 'No data', value: qualityCounts.nodata, color: '#94A3B8' },
-                { label: 'Paused', value: qualityCounts.paused, color: '#A5B4C8' },
-                { label: 'Disabled', value: qualityCounts.disabled, color: '#CBD5E1' },
-              ].filter((s) => s.value > 0)}
-            />
-          )}
-
-          <div className="pt-3 border-t border-slate-100 text-[11px] text-[#657794] flex justify-end">
-            <button type="button" onClick={() => navigate('/collector/signals')} className="text-blue-600 font-medium hover:underline">
-              View signals
             </button>
-          </div>
-        </section>
-      </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-        <section className="fx-card lg:col-span-2 p-5 border border-[#CBD5E1] bg-white">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <div>
-              <h3 className="text-[14px] font-bold text-[#111B37]">{connectionLost ? 'Last known values' : 'Latest values'}</h3>
-              <p className="text-[12px] text-[#657794]">
-                {connectionLost
-                  ? `No connection to the appliance${lastOkAt ? ` since ${clockTime(new Date(lastOkAt).toISOString())}` : ''}; these values may be out of date.`
-                  : 'Most recently updated signals'}
-              </p>
-            </div>
-            <button
-              type="button"
-              onClick={() => navigate('/collector/signals')}
-              className="text-[12px] font-semibold text-blue-600 hover:text-blue-700 flex items-center"
-            >
-              View all signals <ArrowRight className="w-3 h-3 ml-1" aria-hidden="true" />
+            <button type="button" onClick={() => navigate('/collector/signals')} className={kpiClass}>
+              <div className="flex items-center justify-between text-[#657794]">
+                <span className="text-[12px] font-semibold uppercase tracking-wider">Signals</span>
+                <Radio className="w-4 h-4 text-emerald-600" aria-hidden="true" />
+              </div>
+              <div className="text-[26px] font-extrabold text-[#111B37] mt-2 tabular-nums" aria-busy={signalLine.tone === 'loading' || undefined}>
+                {qualityCounts.total === 0 ? (
+                  '0'
+                ) : signalLine.tone === 'loading' ? (
+                  <span className="inline-block h-7 w-36 max-w-full rounded-md bg-slate-200 animate-pulse align-middle" aria-label="Loading" />
+                ) : signalLine.tone === 'unknown' ? (
+                  <span className="text-[20px] text-[#657794]">Unknown</span>
+                ) : qualityCounts.active === 0 ? (
+                  formatCount(qualityCounts.total)
+                ) : (
+                  `${qualityCounts.good} / ${qualityCounts.active}`
+                )}
+              </div>
+              <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate">
+                  {qualityCounts.total === 0
+                    ? 'No signals bound yet'
+                    : signalLine.tone === 'loading'
+                      ? 'Loading signal values…'
+                      : signalLine.tone === 'unknown'
+                        ? 'No connection to appliance'
+                        : qualityCounts.active === 0
+                          ? signalLine.text
+                          : `${Math.round((qualityCounts.good / qualityCounts.active) * 100)}% good quality${
+                              qualityCounts.paused ? ` · ${qualityCounts.paused} paused` : ''
+                            }${qualityCounts.disabled ? ` · ${qualityCounts.disabled} disabled` : ''}`}
+                </span>
+                <span className="text-blue-600 text-[11px] font-medium flex items-center shrink-0">
+                  Signals <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
+                </span>
+              </div>
+            </button>
+
+            <button type="button" onClick={() => navigate('/collector/connections')} className={kpiClass}>
+              <div className="flex items-center justify-between text-[#657794]">
+                <span className="text-[12px] font-semibold uppercase tracking-wider">Connections</span>
+                <Network className="w-4 h-4 text-indigo-600" aria-hidden="true" />
+              </div>
+              <div className="text-[26px] font-extrabold text-[#111B37] mt-2 tabular-nums">
+                {totalConnections === 0 || connectionLost ? formatCount(totalConnections) : `${onlineConnections} online`}
+              </div>
+              <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate">
+                  {totalConnections} configured
+                  {conn.idle ? ` · ${conn.idle} idle` : ''}
+                  {conn.paused ? ` · ${conn.paused} paused` : ''}
+                  {conn.degraded ? ` · ${conn.degraded} degraded` : ''}
+                </span>
+                <span className="text-blue-600 text-[11px] font-medium flex items-center shrink-0">
+                  Manage <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
+                </span>
+              </div>
+            </button>
+
+            <button type="button" onClick={() => navigate('/models')} className={kpiClass}>
+              <div className="flex items-center justify-between text-[#657794]">
+                <span className="text-[12px] font-semibold uppercase tracking-wider">Data models</span>
+                <Database className="w-4 h-4 text-purple-600" aria-hidden="true" />
+              </div>
+              <div className="text-[26px] font-extrabold text-[#111B37] mt-2 tabular-nums">{dataModels.length}</div>
+              <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between gap-2">
+                <span className="min-w-0 truncate">
+                  {dataModels.length === 1 ? 'Model defined' : 'Models defined'}
+                  {dataModels.length > 0 && ` · ${dataModels.filter((m) => m.state === 'RUNNING').length} running`}
+                </span>
+                <span className="text-blue-600 text-[11px] font-medium flex items-center shrink-0">
+                  Catalog <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
+                </span>
+              </div>
             </button>
           </div>
 
-          {latestSignals.length === 0 ? (
-            <div className="py-8 text-center text-[#657794] text-[13px]">No values received yet.</div>
-          ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full table-fixed min-w-[760px] text-left text-[12px] mt-2">
-                <colgroup>
-                  <col className="w-[21%]" />
-                  <col className="w-[25%]" />
-                  <col className="w-[31%]" />
-                  <col className="w-[11%]" />
-                  <col className="w-[12%]" />
-                </colgroup>
-                <thead>
-                  <tr className="border-b border-slate-100 text-[#657794] font-semibold">
-                    <th className="py-2.5 px-3 whitespace-nowrap">Signal</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Resource</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Value</th>
-                    <th className="py-2.5 px-3 whitespace-nowrap">Quality</th>
-                    <th className="py-2.5 px-3 text-right whitespace-nowrap">Updated</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {latestSignals.map((sig) => {
-                    const res = resources.find((r) => r.id === sig.resourceId);
-                    const label = sig.displayName || sig.name || sig.key || '';
-                    const resourceName = res?.name || sig.resourcePath || '—';
-                    return (
-                      <tr
-                        key={sig.id}
-                        tabIndex={0}
-                        onClick={() => navigate(`/collector/signals?signalId=${encodeURIComponent(sig.id)}`)}
-                        onKeyDown={(event) => {
-                          if (event.key === 'Enter') navigate(`/collector/signals?signalId=${encodeURIComponent(sig.id)}`);
-                        }}
-                        className="hover:bg-slate-50 cursor-pointer transition focus:outline-none focus-visible:bg-slate-50"
-                      >
-                        <td className="py-2.5 px-3 font-medium text-[#111B37] whitespace-nowrap overflow-hidden text-ellipsis" title={label}>
-                          {label}
-                        </td>
-                        <td className="py-2.5 px-3 text-[#657794] whitespace-nowrap overflow-hidden text-ellipsis" title={resourceName}>
-                          {resourceName}
-                        </td>
-                        <td className={`py-2.5 px-3 font-semibold tabular-nums font-mono whitespace-nowrap overflow-hidden text-ellipsis ${connectionLost ? 'text-[#94A3B8]' : 'text-[#111B37]'}`}>
-                          {formatCurrentSignalValue(sig.value, connectionLost ? 'NO_CONNECTION' : sig.quality)}
-                          {/* Unit next to a shown value (as in the accepted release). */}
-                          {sig.unit && formatCurrentSignalValue(sig.value, connectionLost ? 'NO_CONNECTION' : sig.quality) !== '—' ? (
-                            <span className="font-normal font-sans text-[#657794] text-[11px] ml-1">{sig.unit}</span>
-                          ) : null}
-                        </td>
-                        <td className="py-2.5 px-3 whitespace-nowrap">
-                          <StatusBadge status={normalizeQuality(sig.quality)} />
-                        </td>
-                        <td className="py-2.5 px-3 text-right text-[#657794] whitespace-nowrap tabular-nums" title={formatTimestamp(sig.lastUpdated)}>
-                          {connectionLost ? clockTime(sig.lastUpdated) : timeAgo(sig.lastUpdated)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-        </section>
+          {/* Row 2 — pipeline & infrastructure beside data quality */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <section className="fx-card lg:col-span-2 p-5 border border-[#CBD5E1] bg-white">
+              <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className={sectionTitle}>Pipeline &amp; infrastructure health</h3>
+                  <p className={sectionHint}>Collector, broker, storage and queue depth</p>
+                </div>
+                <div className="flex items-center gap-2" title={collection.hint}>
+                  <span className={`w-2.5 h-2.5 rounded-full ${TONE_DOT[collection.tone]}`} aria-hidden="true" />
+                  <span className="text-[12px] font-medium text-[#111B37]">{collection.label}</span>
+                </div>
+              </div>
 
-        <section className="fx-card p-5 border border-[#CBD5E1] bg-white">
-          <div className="flex items-center justify-between pb-3 border-b border-slate-100">
-            <h3 className="text-[14px] font-bold text-[#111B37]">Recent activity</h3>
-          </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
+                <StatusLine label="Collector" value={connectionLost ? 'unknown' : infra?.collector_status || collector.state} />
+                <StatusLine label="Broker" value={connectionLost ? 'unknown' : infra?.broker_health} />
+                <StatusLine label="Storage" value={connectionLost ? 'unknown' : infra?.storage_health} />
+                <div className="flex items-center gap-2 min-w-0">
+                  <Activity className="w-3.5 h-3.5 text-[#657794] shrink-0" aria-hidden="true" />
+                  <span className="text-[11px] text-[#657794] uppercase font-semibold shrink-0">Ingestion</span>
+                  <span className="text-[12px] font-semibold text-[#111B37] truncate">
+                    {injected ? `${formatCount(infra?.ingest_per_minute ?? stats?.messages_per_min)} values/min` : '—'}
+                  </span>
+                </div>
+              </div>
 
-          {auditRows === null ? (
-            <div className="py-8 text-center text-[#657794] text-[12px]">Loading…</div>
-          ) : recentActivities.length === 0 ? (
-            <div className="py-8 text-center text-[#657794] text-[12px]">No changes recorded yet.</div>
-          ) : (
-            <ol className="divide-y divide-slate-100 mt-1">
-              {recentActivities.map(({ row, text: entry }) => (
-                <li key={row.id} className="py-2.5 flex items-start gap-2.5">
-                  <span
-                    aria-hidden="true"
-                    className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
-                      entry.tone === 'error'
-                        ? 'bg-[#EF4444]'
-                        : entry.tone === 'warning'
-                          ? 'bg-[#F59E0B]'
-                          : entry.tone === 'success'
-                            ? 'bg-[#0DBA67]'
-                            : 'bg-[#94A3B8]'
-                    }`}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <p className="text-[12px] text-[#111B37] break-words">
-                      <span className="font-semibold">{entry.actor}</span> {entry.action}
-                    </p>
-                    <div className="flex items-center justify-between gap-2 text-[11px] text-[#657794] mt-0.5">
-                      <span className="truncate" title={entry.detail}>
-                        {entry.detail || ''}
-                      </span>
-                      <time dateTime={row.occurred_at} title={formatTimestamp(row.occurred_at)} className="whitespace-nowrap shrink-0">
-                        {timeAgo(row.occurred_at)}
-                      </time>
-                    </div>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
+                <Metric
+                  label="Collectors online"
+                  value={collector.total === 0 || collector.state === 'unknown' ? '—' : `${collector.online}/${collector.total}`}
+                />
+                <Metric
+                  label="Queue backlog"
+                  value={formatCount(infra?.backlog_messages)}
+                  hint={(infra?.backlog_messages ?? 0) > 0 ? 'Messages waiting' : 'Nothing waiting'}
+                />
+                <Metric
+                  label="Quarantine"
+                  value={formatCount(infra?.quarantine_count)}
+                  hint={(infra?.quarantine_count ?? 0) > 0 ? 'Records held back' : 'Empty'}
+                />
+                <Metric
+                  label="Connections online"
+                  value={totalConnections === 0 || connectionLost ? '—' : conn.working === 0 ? '0/0' : `${onlineConnections}/${conn.working}`}
+                  hint={[conn.idle ? `${conn.idle} idle` : '', conn.paused ? `${conn.paused} paused` : ''].filter(Boolean).join(' · ') || undefined}
+                />
+              </div>
+
+              {capabilities.can_manage_fleet && stats?.fleet_summary ? (
+                <div className="mt-4 pt-3 border-t border-slate-100">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] text-[#657794] uppercase font-semibold">Edge fleet</span>
+                    <button
+                      type="button"
+                      onClick={() => navigate('/edge/instances')}
+                      className="text-[12px] font-semibold text-blue-600 hover:text-blue-700 flex items-center"
+                    >
+                      Manage Edges <ArrowRight className="w-3 h-3 ml-1" aria-hidden="true" />
+                    </button>
                   </div>
-                </li>
-              ))}
-            </ol>
-          )}
-        </section>
-      </div>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-2">
+                    <Metric label="Edges online" value={`${stats.fleet_summary.online} / ${stats.fleet_summary.total}`} />
+                    <Metric label="Offline" value={formatCount(stats.fleet_summary.offline)} />
+                    <Metric label="Catching up" value={formatCount(stats.fleet_summary.catching_up)} />
+                    <Metric
+                      label="Mirrored signals"
+                      value={formatCount(stats.fleet_summary.mirrored_signals)}
+                      hint={`${formatCount(stats.fleet_summary.pending_inbox)} pending inbox`}
+                    />
+                  </div>
+                </div>
+              ) : (
+                <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-[12px]">
+                  <span className="text-[#657794]">{collection.hint}</span>
+                  <Button size="sm" variant="outline" className="h-7 text-[11px] shrink-0" onClick={() => navigate('/collector/connections')}>
+                    View connections
+                  </Button>
+                </div>
+              )}
+            </section>
+
+            <section className="fx-card p-5 border border-[#CBD5E1] bg-white flex flex-col justify-between">
+              <div>
+                <h3 className={`${sectionTitle} mb-1`}>Data quality</h3>
+                <p className={`${sectionHint} mb-3`}>Current quality of all signals</p>
+              </div>
+
+              {qualityCounts.total === 0 ? (
+                <div className="py-8 text-center my-auto">
+                  <p className="text-[13px] font-medium text-[#111B37]">No signals yet</p>
+                  <p className="text-[12px] text-[#657794] mt-1">Quality appears here once signals are bound to the model.</p>
+                </div>
+              ) : signalLine.tone === 'loading' ? (
+                <div className="py-8 my-auto flex flex-col items-center gap-3" aria-busy="true">
+                  <div className="w-32 h-32 rounded-full border-[14px] border-slate-100 animate-pulse" aria-hidden="true" />
+                  <p className="text-[12px] text-[#657794]">Loading signal values…</p>
+                </div>
+              ) : signalLine.tone === 'unknown' ? (
+                <div className="py-8 text-center my-auto">
+                  <p className="text-[13px] font-medium text-[#111B37]">Unknown</p>
+                  <p className="text-[12px] text-[#657794] mt-1">
+                    No connection to the appliance. The quality is shown again when the connection is back.
+                  </p>
+                </div>
+              ) : (
+                <DonutChart
+                  title=""
+                  total={qualityCounts.total}
+                  centerLabel="signals"
+                  segments={[
+                    { label: 'Good', value: qualityCounts.good, color: '#0DBA67' },
+                    { label: 'Uncertain', value: qualityCounts.uncertain, color: '#F59E0B' },
+                    { label: 'Bad', value: qualityCounts.bad, color: '#EF4444' },
+                    { label: 'Stale', value: qualityCounts.stale, color: '#64748B' },
+                    { label: 'No data', value: qualityCounts.nodata, color: '#94A3B8' },
+                    { label: 'Paused', value: qualityCounts.paused, color: '#A5B4C8' },
+                    { label: 'Disabled', value: qualityCounts.disabled, color: '#CBD5E1' },
+                  ].filter((s) => s.value > 0)}
+                />
+              )}
+
+              <div className="pt-3 border-t border-slate-100 text-[11px] text-[#657794] flex justify-end">
+                <button type="button" onClick={() => navigate('/collector/signals')} className="text-blue-600 font-medium hover:underline">
+                  View signals
+                </button>
+              </div>
+            </section>
+          </div>
+
+          {/* Row 3 — growth & storage + recent activity on the left, reliability on the right */}
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
+            <div className="lg:col-span-2 flex flex-col gap-6 min-w-0">
+            <section className="fx-card p-5 border border-[#CBD5E1] bg-white">
+              <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className={sectionTitle}>Data growth &amp; storage</h3>
+                  <p className={sectionHint}>Historian volume and recording state</p>
+                </div>
+                <span
+                  className="text-[12px] text-[#657794] flex items-center gap-1.5"
+                  title={`Historian ${formatBytes(growth?.historian_bytes)} · Metadata ${formatBytes(growth?.metadata_bytes)}`}
+                >
+                  <HardDrive className="w-3.5 h-3.5" aria-hidden="true" />
+                  {formatBytes(growth?.disk_bytes)} total
+                </span>
+              </div>
+
+              {showChart && (
+                <div className="mt-4">
+                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#657794]">
+                    <span>Hourly observations (last 24 h)</span>
+                    <span className="font-mono tabular-nums">Peak {formatCount(maxHour)}/h</span>
+                  </div>
+                  <div className="flex items-end gap-1.5 h-28" role="img" aria-label="Ingestion per hour over the last 24 hours">
+                    {hourPoints.map((point, index) => (
+                      <div
+                        key={`${point.label}-${index}`}
+                        className="flex-1 min-w-0 h-full flex flex-col justify-end"
+                        title={`${point.label}: ${formatCount(point.value)}`}
+                      >
+                        {point.value > 0 ? (
+                          <div
+                            className="w-full rounded-t bg-blue-500/80"
+                            style={{ height: `${Math.max(4, (point.value / maxHour) * 100)}%` }}
+                          />
+                        ) : (
+                          <div className="w-full h-[2px] rounded-t bg-slate-200/80" />
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-1.5 flex justify-between text-[10px] text-[#94A3B8]">
+                    <span>24 h ago</span>
+                    <span>now</span>
+                  </div>
+                </div>
+              )}
+
+              <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
+                <Metric label="Total observations" value={formatCount(growth?.total_observations)} />
+                <Metric
+                  label="Growth per day"
+                  value={(growth?.growth_per_day ?? 0) > 0 ? formatCount(growth?.growth_per_day) : '—'}
+                  hint="Avg. observations"
+                />
+                <Metric
+                  label="Historian DB"
+                  value={formatBytes(growth?.historian_bytes ?? growth?.disk_bytes)}
+                  hint="Time-series on disk"
+                />
+                <Metric label="Metadata DB" value={formatBytes(growth?.metadata_bytes)} hint="Config & state" />
+                <Metric
+                  label="Oldest data"
+                  value={growth?.oldest_at ? timeAgo(growth.oldest_at) : '—'}
+                  title={growth?.oldest_at ? formatTimestamp(growth.oldest_at) : undefined}
+                />
+                <Metric
+                  label="Newest data"
+                  value={growth?.newest_at ? timeAgo(growth.newest_at) : '—'}
+                  title={growth?.newest_at ? formatTimestamp(growth.newest_at) : undefined}
+                />
+              </div>
+
+              <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
+                <div className="flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-[#0DBA67]" aria-hidden="true" />
+                  <span className="text-[#657794]">Recording</span>
+                  <span className="font-semibold text-[#111B37] tabular-nums">{formatCount(growth?.recording_active)}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-[#F59E0B]" aria-hidden="true" />
+                  <span className="text-[#657794]">Paused</span>
+                  <span className="font-semibold text-[#111B37] tabular-nums">{formatCount(growth?.recording_paused)}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="w-2 h-2 rounded-full bg-[#EF4444]" aria-hidden="true" />
+                  <span className="text-[#657794]">Error</span>
+                  <span className="font-semibold text-[#111B37] tabular-nums">{formatCount(growth?.recording_error)}</span>
+                </div>
+                <div className="flex items-center gap-2" title="Records written but not yet confirmed by the historian">
+                  <span className="w-2 h-2 rounded-full bg-[#94A3B8]" aria-hidden="true" />
+                  <span className="text-[#657794]">Outbox</span>
+                  <span className="font-semibold text-[#111B37] tabular-nums">{formatCount(growth?.outbox_pending)}</span>
+                  <span className="text-[#94A3B8]">/ {formatCount(growth?.outbox_failed)} failed</span>
+                </div>
+              </div>
+            </section>
+
+            {/* Recent activity — right under the growth panel, so the wide column has no empty gap */}
+            <section className="fx-card p-5 border border-[#CBD5E1] bg-white">
+              <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+                <div>
+                  <h3 className={sectionTitle}>Recent activity</h3>
+                  <p className={sectionHint}>Changes recorded on this installation</p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate('/factory/structure')}
+                  className="text-[12px] font-semibold text-blue-600 hover:text-blue-700 flex items-center"
+                >
+                  Open hierarchy <ArrowRight className="w-3 h-3 ml-1" aria-hidden="true" />
+                </button>
+              </div>
+
+              {auditRows === null ? (
+                <div className="py-8 text-center text-[#657794] text-[12px]">Loading…</div>
+              ) : recentActivities.length === 0 ? (
+                <div className="py-8 text-center text-[#657794] text-[12px]">No changes recorded yet.</div>
+              ) : (
+                <ol className="divide-y divide-slate-100 mt-1">
+                  {recentActivities.map(({ row, text: entry }) => (
+                    <li key={row.id} className="py-2.5 flex items-start gap-2.5">
+                      <span
+                        aria-hidden="true"
+                        className={`mt-1.5 w-1.5 h-1.5 rounded-full shrink-0 ${
+                          entry.tone === 'error'
+                            ? 'bg-[#EF4444]'
+                            : entry.tone === 'warning'
+                              ? 'bg-[#F59E0B]'
+                              : entry.tone === 'success'
+                                ? 'bg-[#0DBA67]'
+                                : 'bg-[#94A3B8]'
+                        }`}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <p className="text-[12px] text-[#111B37] break-words">
+                          <span className="font-semibold">{entry.actor}</span> {entry.action}
+                        </p>
+                        <div className="flex items-center justify-between gap-2 text-[11px] text-[#657794] mt-0.5">
+                          <span className="truncate" title={entry.detail}>
+                            {entry.detail || ''}
+                          </span>
+                          <time dateTime={row.occurred_at} title={formatTimestamp(row.occurred_at)} className="whitespace-nowrap shrink-0">
+                            {timeAgo(row.occurred_at)}
+                          </time>
+                        </div>
+                      </div>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </section>
+            </div>
+
+            <section className="fx-card p-5 border border-[#CBD5E1] bg-white min-w-0">
+              <div className="pb-3 border-b border-slate-100">
+                <h3 className={sectionTitle}>Reliability &amp; faults</h3>
+                <p className={sectionHint}>Disconnects, failed writes and degraded connections</p>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 mt-3">
+                <Metric label="Disconnects 24 h" value={formatCount(reliability?.disconnects_24h)} />
+                <Metric label="Disconnects 7 d" value={formatCount(reliability?.disconnects_7d)} />
+                <Metric label="Recoveries 24 h" value={formatCount(reliability?.recoveries_24h)} />
+                <Metric label="Failed writes 24 h" value={formatCount(reliability?.failed_writes_24h)} />
+              </div>
+
+              <div className="mt-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-[11px] text-[#657794] uppercase font-semibold">Degraded connections</span>
+                  <span className="text-[11px] text-[#657794] tabular-nums">
+                    {reliability?.degraded_connections?.length ?? 0}
+                  </span>
+                </div>
+                {(reliability?.degraded_connections?.length ?? 0) === 0 ? (
+                  <div className="flex items-center gap-2 text-[12px] text-[#0DBA67] py-3">
+                    <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>No degraded connections.</span>
+                  </div>
+                ) : (
+                  <ul className="divide-y divide-slate-100 mt-1">
+                    {(reliability?.degraded_connections || []).map((item) => (
+                      <li key={item.id || item.name} className="py-2 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => navigate('/collector/connections')}
+                          className="text-[12px] font-semibold text-[#111B37] hover:text-blue-600 truncate max-w-full text-left"
+                        >
+                          {item.name || 'Connection'}
+                        </button>
+                        <div className="text-[11px] text-[#657794] truncate" title={item.last_error || undefined}>
+                          {item.last_error || 'No error reported'}
+                        </div>
+                        <div className="text-[10px] text-[#94A3B8] flex items-center gap-1.5 mt-0.5">
+                          <Timer className="w-3 h-3" aria-hidden="true" />
+                          {item.last_success_at ? `Last good ${timeAgo(item.last_success_at)}` : 'No successful read yet'}
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </section>
+          </div>
+
         </>
       )}
     </div>

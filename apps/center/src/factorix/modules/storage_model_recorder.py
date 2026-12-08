@@ -58,7 +58,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from factorix_core.tdengine.sql import parse_aware_ts, quote_str, ts_int_literal, typed_literal
 
 from factorix.modules import storage_bindings as SB
-from factorix.modules.common import execute, execute_rowcount, fetch_all, fetch_one, iso_ms, utcnow
+from factorix.modules.common import execute, execute_rowcount, fetch_all, fetch_one, iso_ms, queue_stream_event, utcnow
 
 log = logging.getLogger(__name__)
 
@@ -560,6 +560,46 @@ def decode_columns(raw: Mapping[str, Any]) -> dict[str, Any]:
     return out
 
 
+#: At most this many ``subtable_row`` events per dispatcher round: a browser only needs the newest row of
+#: each recorded table (the rest of the history is read from TDengine by the Historian).
+SUBROW_EVENTS_PER_BATCH = 50
+
+
+def subtable_row_events(
+    confirmed_rows: Iterable[Mapping[str, Any]], *, limit: int = SUBROW_EVENTS_PER_BATCH
+) -> list[tuple[str, dict[str, Any]]]:
+    """``(tenant_id, payload)`` of the coalesced ``subtable_row`` pushes of a confirmed batch.
+
+    One event per recorded table (``<db>.<subtable>``), the newest row winning; ``values`` holds only the
+    row's own columns (the row timestamp is the event's ``ts``). Pure: no database, never raises for one
+    malformed row.
+    """
+    newest: dict[tuple[str, str], tuple[datetime, dict[str, Any]]] = {}
+    for row in confirmed_rows:
+        try:
+            tenant_id = str(row["tenant_id"])
+            database = str(row.get("physical_db") or "")
+            subtable = str(row.get("physical_subtable") or "")
+            if not database or not subtable:
+                continue
+            columns = decode_columns(_json(row.get("payload_json")) or {})
+            ts = columns.get("ts") or row.get("ts")
+            if not isinstance(ts, datetime):
+                continue
+            key = (tenant_id, f"{database}.{subtable}")
+            held = newest.get(key)
+            if held is not None and held[0] >= ts:
+                continue
+            values = {k: (iso_ms(v) if isinstance(v, datetime) else v) for k, v in columns.items() if k != "ts"}
+            newest[key] = (ts, {
+                "type": "subtable_row", "subtable_key": key[1], "ts": iso_ms(ts), "values": values,
+            })
+        except Exception:  # noqa: BLE001 - a malformed row must not break the push
+            log.debug("Recorded-row stream event skipped", exc_info=True)
+    events = [(tenant_id, payload) for (tenant_id, _key), (_ts, payload) in newest.items()]
+    return events[:limit]
+
+
 async def capture_safely(session: AsyncSession, tenant_id: UUID, results: Sequence[ModelResult]) -> int:
     """Engine entry point: a recorder problem never stops the model engine; it is logged and counted
     (visible through :func:`recording_status`) and the savepoint keeps model_state committable."""
@@ -717,6 +757,7 @@ class RecordingDispatcher:
         fenced_set = set(fenced)
         live = [r for r in rows if r["id"] not in fenced_set]
         ok_ids, retry, failed = await self._write(live) if live else ([], [], [])
+        stream_events: list[tuple[str, dict[str, Any]]] = []
         async with self._session() as session:
             if fenced:
                 await self._mark(session, fenced, "FAILED", "EPOCH_FENCED: written before a telemetry reset")
@@ -770,6 +811,15 @@ class RecordingDispatcher:
                     for tid, mrecs in by_t.items():
                         # A failed capture rolls back CONFIRMED; the durable claim is retried after its lease.
                         await capture_model_recorded_safely(session, tid, mrecs)
+                # Recorded rows -> ``/stream`` (queued on this transaction, sent after its commit).
+                # Additive push only: a problem here is logged at debug and never blocks the write.
+                try:
+                    stream_events = subtable_row_events(confirmed_rows)
+                    for tenant_id, payload in stream_events:
+                        queue_stream_event(session, "subtable_row", tenant_id, payload)
+                except Exception:  # noqa: BLE001
+                    stream_events = []
+                    log.debug("Recorded-row stream events not queued", exc_info=True)
             for rid, attempts, msg in retry:
                 if attempts + 1 >= MAX_ATTEMPTS:
                     failed.append((rid, msg))
@@ -788,6 +838,13 @@ class RecordingDispatcher:
             for rid, msg in failed:
                 await self._mark(session, [rid], "FAILED", msg)
             await session.commit()
+            if stream_events:
+                try:
+                    from factorix.platform.after_commit import flush as flush_after_commit
+
+                    await flush_after_commit(session)
+                except Exception:  # noqa: BLE001 - the push must never block the writer
+                    log.debug("Recorded-row push failed after commit", exc_info=True)
         if ok_ids:
             self.stats["written"] += len(ok_ids)
             self.stats["last_write_at"] = iso_ms(utcnow())

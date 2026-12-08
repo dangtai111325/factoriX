@@ -14,9 +14,9 @@ type AuthShowcaseProps = {
 
 const SHOWCASE_DATA = {
   login: {
-    headline: 'The complete IIoT platform for smart manufacturing',
+    headline: 'The complete IIoT platform for industrial data operations',
     subtitle:
-      'Connect devices, collect industrial data, monitor signals, and optimize production operations from one unified platform.',
+      'Connect devices, collect operational data, monitor signals, and keep asset data flowing from one unified platform.',
     benefits: [
       {
         icon: Database,
@@ -26,11 +26,11 @@ const SHOWCASE_DATA = {
       {
         icon: Activity,
         title: 'Signal monitoring & analytics',
-        body: 'Track equipment health, detect issues early, and reduce downtime',
+        body: 'Track asset health, detect issues early, and act on anomalies',
       },
       {
         icon: ChartNoAxesColumnIncreasing,
-        title: 'Centralized factory operations',
+        title: 'Centralized asset operations',
         body: 'From assets to signals to runtime operations — everything in one place',
       },
     ],
@@ -38,7 +38,7 @@ const SHOWCASE_DATA = {
   register: {
     headline: 'Create your FactoriX account',
     subtitle:
-      'Start your digital manufacturing journey with a unified IIoT platform for data collection, signal monitoring, and operational visibility.',
+      'Start with a unified IIoT platform for data collection, signal monitoring, and operational visibility.',
     benefits: [
       {
         icon: Zap,
@@ -48,12 +48,12 @@ const SHOWCASE_DATA = {
       {
         icon: Settings,
         title: 'Flexible configuration',
-        body: 'Adapt devices, signals, and permissions to your factory needs',
+        body: 'Adapt devices, signals, and permissions to your operational needs',
       },
       {
         icon: ChartNoAxesColumnIncreasing,
         title: 'Built to scale',
-        body: 'Grow from one production line to multiple plants with ease',
+        body: 'Grow from a single site to a distributed fleet with ease',
       },
     ],
   },
@@ -89,7 +89,7 @@ export const AuthShowcase: React.FC<AuthShowcaseProps> = ({ variant = 'login' })
         </div>
       </div>
       <div className="sr-only" aria-hidden="true">
-        Decorative factory illustration
+        Decorative platform illustration
       </div>
     </aside>
   )

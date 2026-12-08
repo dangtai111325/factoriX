@@ -36,6 +36,7 @@ import {
 } from '../../lib/storagePhysicalApi';
 import { StorageLifecycleDialog, LifecycleTarget, lifecycleTargetOf, isProtectedTarget } from './StorageLifecycleDialog';
 import { EmptyState, ErrorBanner, FilterBar, LoadingBlock, SearchInput, TimeCell, selectCls } from '../historian/hsUi';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { StorageStatusBadge, StorageTypeIcon, displayLabelOf, historianLinkFor, recordingText } from './objectViews';
 
 const PAGE_SIZE = 25;
@@ -656,6 +657,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
     }
     setBulkBusy(null);
     setSelection(new Map());
+    if (ok) notifyCatalogChanged('storage');
     onNotice(
       `${action === 'pause' ? 'Recording paused' : 'Recording started'} for ${ok} of ${targets.length} subtable${targets.length === 1 ? '' : 's'}${
         failed.length ? `. Failed: ${failed.slice(0, 5).join(', ')}${failed.length > 5 ? '…' : ''}` : ''
@@ -763,7 +765,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
             setSearch(v.slice(0, 200));
             setPage(1);
           }}
-          placeholder="Search by name, e.g. state_aa10_01"
+          placeholder="Search by name, e.g. st_equipment_state_t101"
           ariaLabel="Search storage objects"
         />
         <select aria-label="Filter by type" value={typeFilter} onChange={(e) => onTypeFilter(e.target.value as ObjectTypeFilter)} className={selectCls}>

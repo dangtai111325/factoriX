@@ -373,7 +373,7 @@ _MANIFESTS: tuple[SymbolManifest, ...] = (
          (_port("left", 8, 72), _port("right", 102, 72)),
          _EQUIP_ROLES, _STATE_PROPS,
          (_p_rect(14, 12, 82, 22, rx=3), _p_rect(14, 86, 82, 22, rx=3), _p_line(22, 34, 22, 86, role="stroke", stroke_w=3), _p_line(88, 34, 88, 86, role="stroke", stroke_w=3), _p_rect(34, 46, 42, 22, rx=2, role="accent"))),
-    _sym("workstation", "manufacturing", "Assembly Station", ("station", "assembly", "bench"),
+    _sym("workstation", "manufacturing", "Workstation / Station", ("station", "assembly", "bench"),
          (0, 0, 130, 100), (130, 100),
          (_port("in", 6, 56), _port("out", 124, 56)),
          _EQUIP_ROLES, _SIMPLE_PROPS,

@@ -9,7 +9,8 @@ Rules:
 * drafts are stored *normalized* (schema v1, defaults filled); a legacy draft is upgraded on read;
 * published revisions are immutable: publish appends a revision (and still writes ``breakpoints_json`` /
   ``widget_configs_json`` for older readers), restore copies a revision into the draft;
-* an archived dashboard can be deleted permanently (with its revisions); an active one cannot (409 ``NOT_ARCHIVED``);
+* an archived dashboard can be deleted permanently (with its revisions); an active one cannot (409
+  ``NOT_ARCHIVED``) unless the caller asks for ``?force=true``;
 * create/update/publish/restore/archive/unarchive/delete/duplicate/import and template changes are audited.
 """
 
@@ -42,6 +43,7 @@ from factorix.application.dashboards.requests import (
     ResolveIn,
     RestoreIn,
     TemplateIn,
+    TemplatePatch,
     ValidateIn,
     VersionIn,
 )
@@ -434,12 +436,20 @@ async def set_archived(session: AsyncSession, tenant_id: UUID, actor: UUID, dash
     return await _detail(session, tenant_id, dashboard_id)
 
 
-async def delete_dashboard(session: AsyncSession, tenant_id: UUID, actor: UUID, dashboard_id: UUID, correlation_id: str) -> None:
-    """Permanently delete an archived dashboard and its revisions; audited as ``DASHBOARD_DELETE``."""
+async def delete_dashboard(session: AsyncSession, tenant_id: UUID, actor: UUID, dashboard_id: UUID, correlation_id: str,
+                           *, force: bool = False) -> None:
+    """Permanently delete a dashboard and its revisions; audited as ``DASHBOARD_DELETE``.
+
+    ``force=False`` (default) keeps the archive-first rule: only an archived dashboard can be deleted
+    (409 ``NOT_ARCHIVED``). ``force=True`` (``DELETE ...?force=true``) deletes a dashboard in any state.
+    """
     current = await _load(session, tenant_id, dashboard_id)
-    if current.get("archived_at") is None:
+    if current.get("archived_at") is not None:
+        revisions = await store.delete_archived_dashboard(session, tenant_id, dashboard_id)
+    elif force:
+        revisions = await store.delete_dashboard_permanently(session, tenant_id, dashboard_id)
+    else:
         raise AppError(409, "NOT_ARCHIVED", "Only an archived dashboard can be deleted permanently. Archive it first.")
-    revisions = await store.delete_archived_dashboard(session, tenant_id, dashboard_id)
     if revisions is None:  # unarchived (or deleted) concurrently
         raise AppError(409, "NOT_ARCHIVED", "Only an archived dashboard can be deleted permanently. Archive it first.")
     document, _notes = draft_document(current)
@@ -503,9 +513,74 @@ def _tenant_template_item(row: dict[str, Any]) -> dict[str, Any]:
                            created_at=iso_ms(row.get("created_at")))
 
 
-async def list_templates(session: AsyncSession, tenant_id: UUID) -> dict[str, Any]:
+def _builtin_template(template_id: str) -> dict[str, Any] | None:
+    """The item of a built-in template, or ``None`` when the id is not built-in."""
+    t = T.BUILTIN_BY_ID.get(template_id)
+    if t is None:
+        return None
+    return T.template_item(template_id=t["id"], label=t["label"], description=t["description"], category=t["category"],
+                           builtin=True, roles=t["roles"], document=t["document"])
+
+
+async def _tenant_template_row(session: AsyncSession, tenant_id: UUID, template_id: str) -> dict[str, Any] | None:
+    canonical = R.canonical_uuid(template_id)
+    return await store.get_template(session, tenant_id, UUID(canonical)) if canonical else None
+
+
+async def list_templates(session: AsyncSession, tenant_id: UUID, *, include_builtin: bool = True) -> dict[str, Any]:
     rows = await store.list_templates(session, tenant_id)
-    return {"items": T.builtin_items() + [_tenant_template_item(r) for r in rows]}
+    items = [_tenant_template_item(r) for r in rows]
+    return {"items": (T.builtin_items() + items) if include_builtin else items}
+
+
+async def get_template(session: AsyncSession, tenant_id: UUID, template_id: str) -> dict[str, Any]:
+    """One template (built-in or tenant-owned), in the same shape as the list items."""
+    builtin = _builtin_template(template_id)
+    if builtin is not None:
+        return builtin
+    row = await _tenant_template_row(session, tenant_id, template_id)
+    if row is None:
+        raise AppError(404, "TEMPLATE_NOT_FOUND", "Template not found.")
+    return _tenant_template_item(row)
+
+
+async def patch_template(session: AsyncSession, tenant_id: UUID, actor: UUID, template_id: str, body: "TemplatePatch",
+                         correlation_id: str) -> dict[str, Any]:
+    """Rename / re-describe / re-categorize a tenant template, optionally refreshing its snapshot from a
+    dashboard (``dashboard_id``). Built-in templates are read-only (409 ``TEMPLATE_BUILTIN``)."""
+    if template_id in T.BUILTIN_BY_ID:
+        raise AppError(409, "TEMPLATE_BUILTIN", "Built-in templates cannot be changed; save a copy from a dashboard.")
+    row = await _tenant_template_row(session, tenant_id, template_id)
+    if row is None:
+        raise AppError(404, "TEMPLATE_NOT_FOUND", "Template not found.")
+    changes: dict[str, Any] = {}
+    if body.name is not None:
+        changes["name"] = _name(body.name)
+    if body.description is not None:
+        changes["description"] = body.description
+    if body.category is not None:
+        changes["category"] = body.category.strip() or "custom"
+    if body.dashboard_id is not None:
+        source = await _load(session, tenant_id, _uuid(body.dashboard_id))
+        raw, _notes = draft_document(source)
+        document, issues = validate_structure(raw)
+        if document is None:
+            raise _invalid(issues)
+        template_doc, roles = T.template_from_document(document)
+        checked, issues = validate_structure(template_doc)
+        if checked is None:  # pragma: no cover - template_from_document keeps a valid document valid
+            raise _invalid(issues)
+        changes["document"] = checked
+        changes["roles"] = roles
+    if not await store.update_template(session, tenant_id, UUID(str(row["id"])), now=utcnow(), **changes):
+        raise AppError(404, "TEMPLATE_NOT_FOUND", "Template not found.")
+    updated = await store.get_template(session, tenant_id, UUID(str(row["id"]))) or row
+    await _audit(session, tenant_id, actor, "DASHBOARD_TEMPLATE_UPDATE", UUID(str(row["id"])), correlation_id,
+                 entity_type="dashboard_template",
+                 before={"name": row["name"], "category": row.get("category")},
+                 after={"name": changes.get("name", row["name"]), "category": changes.get("category", row.get("category")),
+                        "document_refreshed": "document" in changes})
+    return _tenant_template_item(updated)
 
 
 async def create_template(session: AsyncSession, tenant_id: UUID, actor: UUID, body: TemplateIn, correlation_id: str) -> dict[str, Any]:

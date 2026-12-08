@@ -40,7 +40,6 @@ const ROLE_STORAGE_KEY = 'fx_setup_role';
 
 const COMMON_TIMEZONES = [
   'UTC',
-  'Asia/Ho_Chi_Minh',
   'Asia/Singapore',
   'Asia/Tokyo',
   'Europe/London',
@@ -56,6 +55,11 @@ function detectTimezone(): string {
   } catch {
     return 'UTC';
   }
+}
+
+function timezoneSuggestions(): string[] {
+  const detected = detectTimezone();
+  return [detected, ...COMMON_TIMEZONES.filter((tz) => tz !== detected)].slice(0, 4);
 }
 
 function readStoredRole(): InstallationRole {
@@ -154,7 +158,7 @@ export const SetupPage: React.FC = () => {
       next.displayName = 'Enter an installation name (1–100 printable characters).';
     }
     if (!timezone.trim()) {
-      next.timezone = 'Enter a valid IANA timezone (e.g. Asia/Ho_Chi_Minh, UTC).';
+      next.timezone = 'Enter a valid IANA timezone (e.g. Europe/Berlin, UTC).';
     }
     if (role === 'CENTER' && advertisedEndpoint.trim()) {
       try {
@@ -264,7 +268,7 @@ export const SetupPage: React.FC = () => {
         </h1>
         <p className="mt-2 max-w-[560px] text-[14px] text-[#657794]">
           {step === 1
-            ? 'Select the permanent role for this FactoriX node. Edge operates autonomously at a plant or line; Center aggregates multiple Edge installations.'
+            ? 'Select the permanent role for this FactoriX node. Edge operates autonomously at a site; Center aggregates multiple Edge installations.'
             : step === 2
               ? 'Name this installation and create the initial administrator account.'
               : readyDetail}
@@ -368,7 +372,7 @@ export const SetupPage: React.FC = () => {
               label="Installation name"
               value={displayName}
               onChange={setDisplayName}
-              placeholder={role === 'CENTER' ? 'e.g. HQ Enterprise Center' : 'e.g. Line 1 Edge'}
+              placeholder={role === 'CENTER' ? 'e.g. HQ Enterprise Center' : 'e.g. Site 1 Edge'}
               error={errors.displayName}
               icon={Building2}
               autoFocus
@@ -379,12 +383,12 @@ export const SetupPage: React.FC = () => {
                 label="Timezone (IANA)"
                 value={timezone}
                 onChange={setTimezone}
-                placeholder="Asia/Ho_Chi_Minh"
+                placeholder={detectTimezone()}
                 error={errors.timezone}
                 icon={Clock3}
               />
               <div className="mt-1 flex flex-wrap gap-1">
-                {COMMON_TIMEZONES.slice(0, 4).map((tz) => (
+                {timezoneSuggestions().map((tz) => (
                   <button
                     key={tz}
                     type="button"

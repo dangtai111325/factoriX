@@ -368,7 +368,7 @@ export const BodyTable: React.FC<Props> = ({
         // Outside the scrolling table so it is never clipped on narrow screens (R4-UI-03).
         <div className="mb-2 px-4 py-6 text-center text-[12px] text-[#657794] border border-dashed border-slate-200 rounded-xl">
           <p className="font-semibold text-[#334568] mb-1">The body is empty.</p>
-          <p>Click a signal in the data tree, use “Map all” on a machine, or paste a sample JSON body.</p>
+          <p>Click a signal in the data tree, use “Map all” on a resource, or paste a sample JSON body.</p>
         </div>
       )}
 

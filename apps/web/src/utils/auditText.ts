@@ -94,6 +94,35 @@ const EVENTS: Record<string, Verb> = {
   DASHBOARD_CREATE: { verb: 'created dashboard', noun: '' },
   DASHBOARD_DRAFT: { verb: 'saved dashboard', noun: '' },
   DASHBOARD_PUBLISH: { verb: 'published dashboard', noun: '' },
+  DASHBOARD_DUPLICATE_FROM_EDGE: { verb: 'copied an Edge dashboard as', noun: '' },
+  // Storage model objects.
+  STORAGE_DESIGN_CREATED: { verb: 'created storage object', noun: '' },
+  STORAGE_DESIGN_UPDATED: { verb: 'updated storage object', noun: '' },
+  STORAGE_DESIGN_PUBLISHED: { verb: 'published storage object', noun: '', tone: 'success' },
+  STORAGE_DESIGN_PAUSED: { verb: 'paused recording on storage object', noun: '', tone: 'warning' },
+  STORAGE_DESIGN_RESUMED: { verb: 'resumed recording on storage object', noun: '', tone: 'success' },
+  STORAGE_DESIGN_ARCHIVED: { verb: 'archived storage object', noun: '', tone: 'warning' },
+  STORAGE_DESIGN_RESTORED: { verb: 'restored storage object', noun: '', tone: 'success' },
+  // Edge / fleet replication.
+  EDGE_CONNECTED_TO_CENTER: { verb: 'connected this Edge to Center', noun: '' },
+  EDGE_DISCONNECTED: { verb: 'disconnected this Edge from Center', noun: '', tone: 'warning' },
+  EDGE_PAIR_INITIATED: { verb: 'started Edge pairing', noun: '' },
+  EDGE_SHARING_UPDATED: { verb: 'updated the Edge sharing scope', noun: '' },
+  EDGE_SYNC_PAUSED: { verb: 'paused Edge sync', noun: '', tone: 'warning' },
+  EDGE_MOUNT_UPDATED: { verb: 'updated the hierarchy mount of', noun: 'Edge node' },
+  EDGE_MOUNT_DETACHED: { verb: 'detached from the hierarchy', noun: 'Edge node', tone: 'warning' },
+  FLEET_EDGE_UPDATED: { verb: 'updated Edge node', noun: '' },
+  FLEET_EDGE_PAUSED: { verb: 'paused sync for Edge node', noun: '', tone: 'warning' },
+  FLEET_EDGE_REVOKED: { verb: 'revoked the trust of Edge node', noun: '', tone: 'error' },
+  FLEET_CREDENTIAL_ROTATED: { verb: 'rotated the Edge credential', noun: '' },
+  SYNC_POLICY_SAVED: { verb: 'saved the synchronization policy', noun: '' },
+  BACKFILL_CREATED: { verb: 'started a backfill job', noun: '' },
+  PAIRING_CODE_CREATED: { verb: 'generated a pairing code', noun: '' },
+  PAIRING_CODE_REVOKED: { verb: 'revoked the pairing code', noun: '', tone: 'warning' },
+  INSTALLATION_SETUP: { verb: 'completed the installation setup', noun: '', tone: 'success' },
+  INSTALLATION_SETTINGS_UPDATED: { verb: 'updated the installation settings', noun: '' },
+  CAPABILITY_DENIED: { verb: 'was denied an action', noun: '', system: true, tone: 'warning' },
+  EPOCH_FENCED_DROP: { verb: 'dropped late data from an older epoch', noun: '', system: true, tone: 'warning' },
   INGEST_REJECTED: { verb: 'rejected incoming data from collector', noun: '', system: true, tone: 'warning' },
   AUTH_LOGIN: { verb: 'signed in', noun: '' },
   ADMIN_BOOTSTRAP: { verb: 'created the administrator account', noun: '' },
@@ -117,6 +146,22 @@ const NO_TARGET = new Set([
   'RETENTION_CREATE',
   'RETENTION_ENABLE',
   'RETENTION_EXECUTE',
+  // Events about this installation or a token, not about a named resource.
+  'EDGE_CONNECTED_TO_CENTER',
+  'EDGE_DISCONNECTED',
+  'EDGE_PAIR_INITIATED',
+  'EDGE_SHARING_UPDATED',
+  'EDGE_SYNC_PAUSED',
+  'FLEET_CREDENTIAL_ROTATED',
+  'SYNC_POLICY_SAVED',
+  'BACKFILL_CREATED',
+  'PAIRING_CODE_CREATED',
+  'PAIRING_CODE_REVOKED',
+  'INSTALLATION_SETUP',
+  'INSTALLATION_SETTINGS_UPDATED',
+  'CAPABILITY_DENIED',
+  'EPOCH_FENCED_DROP',
+  'INGEST_REJECTED',
 ]);
 
 /** Events about the session or the account; they are noise in an asset change log. */
@@ -133,6 +178,180 @@ function str(value: unknown): string {
 
 function humanize(code: string): string {
   return code.toLowerCase().replace(/_/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+/** Trim the stray quotes/space a raw payload value can carry. */
+function clean(value: string): string {
+  return value.replace(/^["'\s]+|["'\s]+$/g, '');
+}
+
+/**
+ * Nouns an unmapped audit code can name. An event the Center adds later still reads like a
+ * sentence ("archived a dashboard") instead of echoing its raw code.
+ */
+const ENTITY_NOUNS: Record<string, string> = {
+  DATA_MODEL: 'data model',
+  MODEL_TEMPLATE: 'data model template',
+  MODEL: 'model',
+  OUTPUT_GROUP: 'data model',
+  STORAGE_DESIGN: 'storage object',
+  STORAGE_OBJECT: 'storage object',
+  STORAGE: 'storage',
+  RESOURCE_TYPE: 'resource type',
+  TYPE: 'resource type',
+  RESOURCE: 'resource',
+  SITE: 'site',
+  SIGNAL: 'signal',
+  CONNECTION: 'connection',
+  DASHBOARD: 'dashboard',
+  TEMPLATE: 'template',
+  FLEET: 'Edge node',
+  EDGE: 'Edge node',
+  ADMIN: 'administrator',
+  USER: 'administrator',
+  REPORT: 'report',
+  ALARM: 'alarm rule',
+  BACKFILL: 'backfill job',
+  PAIRING_CODE: 'pairing code',
+  RETENTION: 'retention policy',
+  INSTALLATION: 'installation',
+  CAPABILITY: 'permission',
+  POLICY: 'policy',
+};
+
+/** Action tokens looked for inside an unmapped code, so the entity name can be read off it. */
+const ACTION_TOKENS = new Set([
+  'CREATE',
+  'CREATED',
+  'UPDATE',
+  'UPDATED',
+  'DELETE',
+  'DELETED',
+  'ARCHIVE',
+  'ARCHIVED',
+  'RESTORE',
+  'RESTORED',
+  'MOVE',
+  'MOVED',
+  'PAUSE',
+  'PAUSED',
+  'RESUME',
+  'RESUMED',
+  'PUBLISH',
+  'PUBLISHED',
+  'UNPUBLISH',
+  'UNPUBLISHED',
+  'DUPLICATE',
+  'DUPLICATED',
+  'SAVE',
+  'SAVED',
+  'APPLY',
+  'APPLIED',
+  'ENABLE',
+  'ENABLED',
+  'DISABLE',
+  'DISABLED',
+  'REVOKE',
+  'REVOKED',
+  'ROTATE',
+  'ROTATED',
+  'ATTACH',
+  'ATTACHED',
+  'DETACH',
+  'DETACHED',
+  'ASSIGN',
+  'ASSIGNED',
+  'GRANT',
+  'GRANTED',
+  'EXPORT',
+  'EXPORTED',
+  'IMPORT',
+  'IMPORTED',
+  'START',
+  'STARTED',
+  'STOP',
+  'STOPPED',
+  'CANCEL',
+  'CANCELLED',
+  'RETRY',
+  'RESET',
+  'TEST',
+  'TESTED',
+  'RUN',
+  'SET',
+  'RENAME',
+  'RENAMED',
+  'CONNECT',
+  'CONNECTED',
+  'DISCONNECT',
+  'DISCONNECTED',
+  'LINK',
+  'UNLINK',
+  'INITIATE',
+  'INITIATED',
+  'COPY',
+  'CLONE',
+  'CLONED',
+  'VALIDATE',
+  'VALIDATED',
+  'APPROVE',
+  'APPROVED',
+  'REJECT',
+  'REJECTED',
+]);
+
+const IRREGULAR_VERBS: Record<string, string> = {
+  run: 'ran',
+  set: 'set',
+  put: 'put',
+  reset: 'reset',
+  send: 'sent',
+  build: 'built',
+  make: 'made',
+  read: 'read',
+  bind: 'bound',
+  sync: 'synced',
+  undo: 'undid',
+};
+
+/** Past tense of an action word ("archive" -> "archived", "apply" -> "applied"). */
+function pastTense(word: string): string {
+  const key = clean(word).toLowerCase();
+  if (!key) return 'changed';
+  if (IRREGULAR_VERBS[key]) return IRREGULAR_VERBS[key];
+  if (key.endsWith('e')) return `${key}d`;
+  if (/[^aeiou]y$/.test(key)) return `${key.slice(0, -1)}ied`;
+  return `${key}ed`;
+}
+
+function article(noun: string): string {
+  return /^[aeiou]/i.test(noun) ? 'an' : 'a';
+}
+
+function humanNoun(code: string): string {
+  return ENTITY_NOUNS[code] ?? humanize(code);
+}
+
+/**
+ * Sentence for a code the EVENTS table does not name: the action token becomes a past-tense verb and
+ * the leading tokens name the object, e.g. `DASHBOARD_ARCHIVE` -> "archived a dashboard".
+ */
+function describeUnknownEvent(eventType: string, target: string): string {
+  const tokens = eventType.split('_').filter(Boolean);
+  if (tokens.length === 0) return target ? `changed ${target}` : 'made a change';
+  const actionIndex = tokens.findIndex((token) => ACTION_TOKENS.has(token));
+  const withTarget = (verb: string, entity: string) =>
+    entity ? `${verb} ${entity}${target ? ` ${target}` : ''}` : target ? `${verb} ${target}` : verb;
+  if (actionIndex === -1) {
+    const verb = pastTense(tokens[0]);
+    const entity = tokens.length > 1 ? humanize(tokens.slice(1).join(' ')) : '';
+    return withTarget(verb, entity);
+  }
+  const verb = pastTense(tokens[actionIndex]);
+  const entityCode = tokens.slice(0, actionIndex).join('_');
+  const entity = entityCode ? humanNoun(entityCode) : '';
+  if (!entity) return withTarget(verb, '');
+  return target ? `${verb} ${entity} ${target}` : `${verb} ${article(entity)} ${entity}`;
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -182,8 +401,8 @@ function changeSummary(before: Record<string, unknown>, after: Record<string, un
   const keys = Array.from(new Set([...Object.keys(before), ...Object.keys(after)]));
   for (const key of keys) {
     if (IGNORED_CHANGE_KEYS.has(key) || !(key in before) || !(key in after) || same(before[key], after[key])) continue;
-    if (key === nameKey) parts.unshift(`renamed from "${str(before[key])}"`);
-    else if (key === 'code') parts.push(`code ${str(before.code)} → ${str(after.code)}`);
+    if (key === nameKey) parts.unshift(`renamed from ${clean(str(before[key]))}`);
+    else if (key === 'code') parts.push(`code ${clean(str(before.code))} → ${clean(str(after.code))}`);
     else parts.push(`${FIELD_LABEL[key] || humanize(key)} changed`);
   }
   return parts.length ? parts.join(' · ') : undefined;
@@ -219,10 +438,10 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
   // Best available display name for the target entity.
   const knownName = entityId ? lookups.names.get(entityId) : undefined;
   const payloadName = str(after.name) || str(after.display_name) || str(before.name) || str(before.display_name);
-  let target = knownName || payloadName;
+  let target = clean(knownName || payloadName);
   if (!target && entityId) {
     const code = str(after.code) || str(before.code) || str(after.key) || str(before.key);
-    target = code || '';
+    target = clean(code);
   }
 
   const tone = spec?.tone || (row.severity === 'ERROR' ? 'error' : row.severity === 'WARN' ? 'warning' : 'info');
@@ -231,18 +450,18 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
   if (!spec && eventType.startsWith('SIGNAL_BULK_')) {
     const action = str(after.action || eventType.slice('SIGNAL_BULK_'.length)).toLowerCase();
     const count = countOf(after.count ?? after.updated ?? after.ids ?? after.signal_ids);
-    const verb = BULK_VERB[action] || `applied "${humanize(action)}" to`;
+    const verb = BULK_VERB[action] || pastTense(action);
+    const amount = count > 0 ? plural(count, 'signal', 'signals') : 'several signals';
     return {
       actor,
-      action: `${verb} ${count > 0 ? plural(count, 'signal', 'signals') : 'several signals'}`,
+      action: `${verb} ${amount}`,
       tone: action === 'delete' || action === 'disable' ? 'warning' : 'info',
     };
   }
 
   if (!spec) {
-    // Unknown event type: still a sentence, e.g. 'You performed "calibrate sensor" on Line 1'.
-    const what = humanize(eventType) || 'an action';
-    return { actor, action: `performed "${what}"${target ? ` on ${target}` : ''}`, tone };
+    // Unknown event type: the code is still turned into a sentence, e.g. 'calibrated sensor Line 1'.
+    return { actor, action: describeUnknownEvent(eventType, target), tone };
   }
 
   if (eventType === 'MODEL_TEMPLATE_APPLY') {
@@ -329,7 +548,7 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
       break;
     case 'OUTPUT_GROUP_DUPLICATE': {
       const resourceName = lookups.names.get(str(after.resource_id));
-      if (!knownName && after.key) action = `${spec.verb} "${str(after.key)}"`;
+      if (!knownName && after.key) action = `${spec.verb} ${clean(str(after.key))}`;
       detail = resourceName ? `on ${resourceName}` : undefined;
       break;
     }
@@ -339,7 +558,7 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
       break;
     }
     case 'EDGE_RENAME':
-      if (before.name) detail = `previously "${str(before.name)}"`;
+      if (before.name) detail = `previously ${clean(str(before.name))}`;
       break;
     case 'CONFIG_PUBLISH':
       if (after.desired) detail = `revision ${str(after.desired)}`;

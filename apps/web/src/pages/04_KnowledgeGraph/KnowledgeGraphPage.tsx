@@ -13,7 +13,7 @@ import {
   ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Activity, Cable, ChevronRight, Crosshair, ListTree, Loader2, Map as MapIcon, Maximize, RotateCcw, X } from 'lucide-react';
+import { Activity, Cable, ChevronRight, Crosshair, History, ListTree, Loader2, Map as MapIcon, Maximize, RotateCcw, Search, X } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { Button } from '../../components/common/Button';
@@ -25,6 +25,7 @@ import { qualityLine, summarizeQualities, useValuesReady } from '../01_Overview/
 import { translateApiError } from '../../utils/apiErrors';
 import { ancestorPath, compareResourcesByName, descendantIds } from '../../utils/resourceHierarchy';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
+import { useCatalogSync } from '../../lib/catalogSync';
 import { layoutGraph } from './graphLayout';
 import { LabeledEdge, relationVerb } from './LabeledEdge';
 import {
@@ -37,16 +38,16 @@ import {
 } from './CustomNodes';
 
 /**
- * Frame the graph without shrinking it below a readable size: large models overflow and are panned
- * (the overview map, toggled from the controls, helps to navigate).
+ * Frame the whole graph: the first paint shows every node with padding, never a clipped edge, even at
+ * 1280×800 where a wide hierarchy used to lose its right-hand (data) nodes.
  */
-const FIT_VIEW_OPTIONS = { padding: 0.08, minZoom: 0.75, maxZoom: 1.25, duration: 300 };
-/** The Fit button shows every node (R4-KG-01: the readable minimum zoom cut nodes at both edges). */
-const FIT_ALL_OPTIONS = { padding: 0.06, minZoom: 0.1, maxZoom: 1.25, duration: 300 };
+const FIT_ALL_OPTIONS = { padding: 0.14, minZoom: 0.05, maxZoom: 1, duration: 300 };
+const FIT_FIRST_PAINT = { padding: 0.14, minZoom: 0.05, maxZoom: 1, duration: 0 };
 /** Space kept between revealed nodes and the canvas edge, in screen pixels. */
 const REVEAL_MARGIN = 32;
-/** R1-46: the default frame shows the whole graph when it fits at this zoom or more. */
-const FULL_FIT_MIN_ZOOM = 0.6;
+/** Search highlight: matching nodes stand out, the rest fades. */
+const SEARCH_MATCH_CLASS = 'outline outline-2 outline-offset-2 outline-[#2A82E7] rounded-lg';
+const SEARCH_DIM_CLASS = 'opacity-30';
 
 const nodeTypes = {
   resource: ResourceNodeComponent,
@@ -220,6 +221,8 @@ export const KnowledgeGraphPage: React.FC = () => {
   const [expanding, setExpanding] = useState<string | null>(null);
   const [expandError, setExpandError] = useState<string | null>(null);
   const [showMiniMap, setShowMiniMap] = useState(false);
+  /** Search: filters/highlights resources by name or code (the graph keeps its layout). */
+  const [query, setQuery] = useState('');
   const nodesRef = useRef<Node[]>([]);
   nodesRef.current = nodes;
   const appliedLayoutTrigger = useRef(0);
@@ -227,56 +230,19 @@ export const KnowledgeGraphPage: React.FC = () => {
   const canvasRef = useRef<HTMLDivElement | null>(null);
 
   /**
-   * Fit the graph; when it is too large to fit at a readable zoom, start from its top-left corner
-   * (the root of the hierarchy) instead of showing the clipped middle.
+   * Frame the whole graph with padding. Wait until React Flow has measured every node: on a busy
+   * browser a fixed delay fits against unmeasured (zero-size) nodes and clips the right-hand side.
    */
   const frameGraph = useCallback(async () => {
     const instance = flowRef.current;
-    const canvas = canvasRef.current;
-    if (!instance || !canvas) return;
-    // R1-46: fit only once React Flow has measured every node. On a busy browser a fixed delay was
-    // not enough: the fit used unmeasured (zero-size) nodes and the right part of the graph was cut.
+    if (!instance) return;
     for (let i = 0; i < 40; i += 1) {
       const pending = instance.getNodes().some((node) => !node.measured?.width || !node.measured?.height);
       if (!pending) break;
       await new Promise((resolve) => window.setTimeout(resolve, 50));
       if (flowRef.current !== instance) return;
     }
-    // When the whole graph fits at a slightly smaller (still legible) zoom, show all of it: a frame
-    // that cuts the right-most nodes (the data) by a few pixels is worse than a 15 % smaller one.
-    await instance.fitView({ ...FIT_VIEW_OPTIONS, minZoom: FULL_FIT_MIN_ZOOM, duration: 0 });
-    if (instance.getViewport().zoom > FULL_FIT_MIN_ZOOM + 0.001) return;
-    await instance.fitView(FIT_VIEW_OPTIONS);
-    const current = instance.getNodes();
-    if (!current.length) return;
-    const { zoom, x, y } = instance.getViewport();
-    if (zoom > FIT_VIEW_OPTIONS.minZoom + 0.001) return;
-    const bounds = instance.getNodesBounds(current);
-    const margin = 24;
-    const width = canvas.clientWidth;
-    const overflowX = bounds.width * zoom + 2 * margin > width;
-    const overflowY = bounds.height * zoom + 2 * margin > canvas.clientHeight;
-    if (!overflowX && !overflowY) return;
-    // Too large for a readable zoom. A focused view keeps the focused resource and what is under it
-    // (its data) in the frame; the whole model starts from the root (top-left).
-    const focusId = focusIdRef.current;
-    let nextX = overflowX ? margin - bounds.x * zoom : x;
-    if (overflowX && focusId) {
-      const focusNodes = current.filter((node) => node.id === focusId || node.id === `telemetry-${focusId}`);
-      if (focusNodes.length) {
-        const fb = instance.getNodesBounds(focusNodes);
-        const right = Math.min(bounds.x + bounds.width, fb.x + fb.width + 240);
-        nextX = Math.min(margin - bounds.x * zoom, width - margin - right * zoom);
-      }
-    }
-    await instance.setViewport(
-      {
-        x: nextX,
-        y: overflowY ? margin - bounds.y * zoom : y,
-        zoom,
-      },
-      { duration: 200 },
-    );
+    await instance.fitView(FIT_FIRST_PAINT);
   }, []);
 
   /** Fit button: every node inside the canvas (the canvas excludes the details panel). */
@@ -317,8 +283,6 @@ export const KnowledgeGraphPage: React.FC = () => {
 
   const resourceById = useMemo(() => new Map(resources.map((item) => [item.id, item])), [resources]);
   const focus = focusParam ? resourceById.get(focusParam) : undefined;
-  const focusIdRef = useRef('');
-  focusIdRef.current = focus?.id || '';
 
   // Resources in view: the whole model, or the focused resource with its ancestors and descendants.
   // Sorted naturally by name: the layout keeps this order, so siblings read 01, 02, 03…
@@ -353,6 +317,21 @@ export const KnowledgeGraphPage: React.FC = () => {
     () => Object.entries(expansions).filter(([resourceId]) => viewIds.has(resourceId)),
     [expansions, viewIds],
   );
+
+  // Search: match resources by name or code, outline the matches and fade the rest (layout untouched).
+  const normalizedQuery = query.trim().toLowerCase();
+  const matchedIds = useMemo(() => {
+    if (!normalizedQuery) return new Set<string>();
+    return new Set(
+      viewResources
+        .filter(
+          (r) =>
+            String(r.name || '').toLowerCase().includes(normalizedQuery) ||
+            String(r.code || '').toLowerCase().includes(normalizedQuery),
+        )
+        .map((r) => r.id),
+    );
+  }, [viewResources, normalizedQuery]);
 
   // Topology fingerprint: changes only when the structure, signal ownership or expansions change.
   // Live value updates do not alter it, so the canvas does not re-layout on every sample.
@@ -483,6 +462,28 @@ export const KnowledgeGraphPage: React.FC = () => {
     // The fingerprint captures every structural input; values are patched by the effect below.
   }, [topologyFingerprint, layoutTrigger]);
 
+  // Re-apply the search highlight after any value patch, expansion or layout change.
+  useEffect(() => {
+    const searching = Boolean(normalizedQuery);
+    setNodes((prev) => {
+      let changed = false;
+      const next = prev.map((node) => {
+        if (node.type !== 'resource') return node;
+        const wanted = !searching ? '' : matchedIds.has(node.id) ? SEARCH_MATCH_CLASS : SEARCH_DIM_CLASS;
+        if ((node.className || '') === wanted) return node;
+        changed = true;
+        return { ...node, className: wanted };
+      });
+      return changed ? next : prev;
+    });
+  }, [normalizedQuery, matchedIds, topologyFingerprint, setNodes]);
+
+  /** Enter in the search box brings the first match into view at the current zoom. */
+  const jumpToMatch = useCallback(() => {
+    const first = Array.from(matchedIds)[0];
+    if (first) void revealNodes([first, `telemetry-${first}`]);
+  }, [matchedIds, revealNodes]);
+
   // Live quality counts on data nodes, without re-layout.
   const qualityFingerprint = useMemo(
     () => `${valuesReady}#` + viewSignals.map((s) => `${s.id}:${normalizeQuality(s.quality)}`).join(';'),
@@ -537,6 +538,42 @@ export const KnowledgeGraphPage: React.FC = () => {
     },
     [resourceNames],
   );
+
+  /**
+   * A catalog change (another tab, another admin, an Edge push): re-read the expansions already on the
+   * canvas, so their connections and data models are current. The base graph follows the app store.
+   */
+  const refreshExpansions = useCallback(async () => {
+    const ids = Object.keys(expansionsRef.current);
+    if (!ids.length) return;
+    const entries = await Promise.all(
+      ids.map(async (id) => {
+        try {
+          const payload = await api<{ nodes?: NeighborNode[]; edges?: NeighborEdge[] }>(
+            `/api/v1/graph/neighbors?resource_id=${encodeURIComponent(id)}&depth=2&include_data=true`,
+          );
+          const live = (payload.nodes || []).filter((node) => !node.archived_at);
+          return [id, buildExpansion({ nodes: live, edges: payload.edges }, resourceNames)] as const;
+        } catch {
+          return null;
+        }
+      }),
+    );
+    setExpansions((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const entry of entries) {
+        if (!entry || !next[entry[0]]) continue;
+        next[entry[0]] = entry[1];
+        changed = true;
+      }
+      return changed ? next : prev;
+    });
+  }, [resourceNames]);
+
+  useCatalogSync(['resources', 'signals', 'data_models'], () => {
+    void refreshExpansions();
+  });
 
   // Keep the selected node visible when the details panel opens and narrows the canvas (R4-KG-01).
   const selectedNodeId = !selected
@@ -606,7 +643,7 @@ export const KnowledgeGraphPage: React.FC = () => {
       <div className="space-y-3">
         <h1 className="fx-page-title">Knowledge Graph</h1>
         <div className="fx-card border border-[#E3EAF3]">
-          <LoadStateNotice subject="the factory model" />
+          <LoadStateNotice subject="the asset model" />
         </div>
       </div>
     );
@@ -617,8 +654,8 @@ export const KnowledgeGraphPage: React.FC = () => {
       <div className="space-y-3">
         <h1 className="fx-page-title">Knowledge Graph</h1>
         <p className="fx-page-subtitle">
-          The graph is drawn from the factory model. Add an enterprise and its sites, lines and machines in Hierarchy
-          Structure first.
+          The graph is drawn from the asset model. Add a top-level resource and the levels below it in Asset
+          Hierarchy first.
         </p>
         <Button
           type="button"
@@ -626,7 +663,7 @@ export const KnowledgeGraphPage: React.FC = () => {
           icon={<ListTree className="w-4 h-4" aria-hidden="true" />}
           onClick={() => navigate('/factory/structure')}
         >
-          Open Hierarchy Structure
+          Open Asset Hierarchy
         </Button>
       </div>
     );
@@ -640,6 +677,15 @@ export const KnowledgeGraphPage: React.FC = () => {
         : undefined;
   const drawerSignals = drawerResource ? signals.filter((s) => s.resourceId === drawerResource.id) : [];
   const drawerExpansion = drawerResource ? expansions[drawerResource.id] : undefined;
+  const drawerPath = drawerResource
+    ? (ancestorPath(resources, drawerResource.id)
+        .map((id) => resourceById.get(id)?.name)
+        .filter(Boolean) as string[]).join(' › ')
+    : '';
+  // Historian reads signal series: open the resource's first signal, or the explorer itself.
+  const historianHref = drawerSignals.length
+    ? `/historian/historian?source_id=${encodeURIComponent(drawerSignals[0].id)}&kind=signal&range=1h`
+    : '/historian/historian';
 
   return (
     <div className="space-y-4 animate-in fade-in duration-200 pb-8">
@@ -677,6 +723,31 @@ export const KnowledgeGraphPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-[#94A3B8]" aria-hidden="true" />
+            <input
+              type="search"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key !== 'Enter') return;
+                event.preventDefault();
+                jumpToMatch();
+              }}
+              aria-label="Find a resource in the graph by name or code"
+              placeholder="Find a resource…"
+              className="h-8 w-48 pl-8 pr-9 rounded-xl border border-[#CBD5E1] bg-white text-xs font-semibold text-[#0B2545] placeholder:font-normal placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7]"
+            />
+            {normalizedQuery && (
+              <span
+                aria-live="polite"
+                title={`${matchedIds.size} matching resource(s)`}
+                className="absolute right-2 top-1.5 px-1 rounded text-[10px] font-bold text-[#475569] bg-[#F1F5F9]"
+              >
+                {matchedIds.size}
+              </span>
+            )}
+          </div>
           <div
             role="status"
             aria-busy={viewLine.tone === 'loading' || undefined}
@@ -747,7 +818,7 @@ export const KnowledgeGraphPage: React.FC = () => {
             }}
             nodesDraggable
             fitView
-            fitViewOptions={FIT_VIEW_OPTIONS}
+            fitViewOptions={FIT_FIRST_PAINT}
             minZoom={0.15}
             maxZoom={2.5}
             defaultEdgeOptions={{ type: 'labeled' }}
@@ -904,6 +975,14 @@ export const KnowledgeGraphPage: React.FC = () => {
                         {resources.filter((item) => item.parentId === drawerResource.id).length}
                       </span>
                     </div>
+                    <div className="flex items-center justify-between gap-3">
+                      <span className="text-[#64748B]">Signals</span>
+                      <span className="font-semibold text-[#0B2545]">{drawerSignals.length}</span>
+                    </div>
+                    <div className="pt-2 border-t border-[#E2E8F0]">
+                      <span className="text-[#64748B] block">Path</span>
+                      <span className="font-semibold text-[#0B2545] break-words">{drawerPath || '—'}</span>
+                    </div>
                   </div>
                 )}
 
@@ -914,7 +993,7 @@ export const KnowledgeGraphPage: React.FC = () => {
                     className="h-8 rounded-lg border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0B2545] inline-flex items-center justify-center gap-1.5"
                   >
                     <ListTree className="w-3.5 h-3.5" aria-hidden="true" />
-                    Open in hierarchy
+                    Asset Hierarchy
                   </button>
                   <button
                     type="button"
@@ -924,6 +1003,27 @@ export const KnowledgeGraphPage: React.FC = () => {
                   >
                     <Crosshair className="w-3.5 h-3.5" aria-hidden="true" />
                     Focus here
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/collector/signals?resourceId=${encodeURIComponent(drawerResource.id)}`)}
+                    className="h-8 rounded-lg border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0B2545] inline-flex items-center justify-center gap-1.5"
+                  >
+                    <Activity className="w-3.5 h-3.5" aria-hidden="true" />
+                    Signals
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => navigate(historianHref)}
+                    title={
+                      drawerSignals.length
+                        ? `Open the first signal of ${drawerResource.name} in the Historian`
+                        : 'Open the Historian'
+                    }
+                    className="h-8 rounded-lg border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-[#0B2545] inline-flex items-center justify-center gap-1.5"
+                  >
+                    <History className="w-3.5 h-3.5" aria-hidden="true" />
+                    Historian
                   </button>
                 </div>
 

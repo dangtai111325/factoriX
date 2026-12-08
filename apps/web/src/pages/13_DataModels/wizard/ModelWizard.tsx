@@ -4,6 +4,7 @@ import { ArrowLeft, ArrowRight, Check, ChevronLeft, ChevronRight, Eye, Rocket, S
 import { Button } from '../../../components/common/Button';
 import { ConfirmDialog } from '../../../components/common/ConfirmDialog';
 import { useSubmit } from '../../../lib/useSubmit';
+import { notifyCatalogChanged } from '../../../lib/catalogSync';
 import { formatValue } from '../../../lib/format';
 import { useLeaveGuard } from '../../06_AddDataWizard/useLeaveGuard';
 import { createModel, errorText, getModel, isDuplicateName, isVersionConflict, setRunning, specErrorsOf, updateModel } from '../api';
@@ -591,6 +592,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
       if (run && id && wasPaused) await setRunning(id, true);
       guard.allowNext();
       setBaseline(fingerprint);
+      notifyCatalogChanged('data_models');
       onSaved(id!, isEdit ? `Saved “${trimmedName}”.${run ? ' It is running.' : ''}` : `Created “${trimmedName}”${run ? ' and started sampling' : ''}.`);
     } catch (err) {
       if (timedOut) {
@@ -776,7 +778,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
                 setNameConflict(null);
               }}
               onBlur={() => setTouched(true)}
-              placeholder="e.g. Machine state"
+              placeholder="e.g. Equipment state"
               className={`${fieldCls} ${touched && nameError ? 'border-red-400' : ''}`}
             />
             {touched && nameError && (

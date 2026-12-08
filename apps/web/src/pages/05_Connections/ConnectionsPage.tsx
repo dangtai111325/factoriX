@@ -39,6 +39,7 @@ import { translateApiError } from '../../utils/apiErrors';
 import { PauseConnectionDialog } from './PauseConnectionDialog';
 import { collectorSiteLabel } from './collectorName';
 import { notifyModelChanged } from '../../components/shell/modelSync';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { useInstallation } from '../../features/installation';
 
 /** Lifecycle answered by the server for a pause / resume, applied until the lists catch up (R1-19). */
@@ -283,6 +284,7 @@ export const ConnectionsPage: React.FC = () => {
           : `Resumed "${conn.name}". It shows Connected again once the first new data arrives.`,
       );
       notifyModelChanged('connection');
+      notifyCatalogChanged('connections', 'signals');
       void refresh().catch((error) => console.warn(`Refresh after ${action} failed`, error));
       return true;
     } catch (error) {
@@ -327,6 +329,7 @@ export const ConnectionsPage: React.FC = () => {
       await api(`/api/v1/connections/${encodeURIComponent(conn.id)}`, { method: 'DELETE' });
       setArchivingConn(null);
       notifyModelChanged('connection');
+      notifyCatalogChanged('connections', 'signals');
       if (selectedConnId === conn.id) {
         setSelectedConnId(null);
         setSearchParams({});
@@ -519,7 +522,7 @@ export const ConnectionsPage: React.FC = () => {
             </div>
             <h3 className="text-sm font-bold text-[#0B2545]">No connections found</h3>
             <p className="text-xs text-[#64748B] max-w-sm mx-auto">
-              {connections.length === 0 ? 'Click "New connection" to connect a PLC, server, broker or API.' : 'No connection matches the filters.'}
+              {connections.length === 0 ? 'Click "New connection" to connect a source: a PLC, OPC UA server, MQTT broker, REST API or WebSocket stream.' : 'No connection matches the filters.'}
             </p>
           </div>
         ) : (
@@ -562,7 +565,7 @@ export const ConnectionsPage: React.FC = () => {
                         </div>
                       </div>
                     </td>
-                    <td className="py-3.5 px-4 font-mono text-xs text-[#475569] truncate max-w-[220px]" title={conn.endpoint}>
+                    <td className="py-3.5 px-4 font-mono text-xs text-[#475569] break-all max-w-[280px]" title={conn.endpoint}>
                       {conn.endpoint}
                     </td>
                     <td className="py-3.5 px-4 text-xs font-semibold text-[#0B2545]" title={edgeName(conn)}>{collectorSiteLabel(edgeName(conn))}</td>
@@ -688,6 +691,7 @@ export const ConnectionsPage: React.FC = () => {
         connectionToEdit={editingConn}
         onSuccess={() => {
           notifyModelChanged('connection');
+          notifyCatalogChanged('connections', 'signals');
           void refresh();
         }}
         edges={edges}

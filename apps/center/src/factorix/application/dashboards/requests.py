@@ -65,6 +65,15 @@ class TemplateIn(_Body):
     category: str = Field("custom", min_length=1, max_length=40)
 
 
+class TemplatePatch(_Body):
+    """``PATCH /dashboards/templates/{id}``: every field optional; ``dashboard_id`` refreshes the snapshot."""
+
+    name: str | None = Field(None, min_length=1, max_length=160)
+    description: str | None = Field(None, max_length=2000)
+    category: str | None = Field(None, min_length=1, max_length=40)
+    dashboard_id: str | None = None
+
+
 class ResolveIn(_Body):
     variables: dict[str, str | None] = Field(default_factory=dict)
     sources: list[Any] = Field(default_factory=list)

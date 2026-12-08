@@ -7,8 +7,6 @@ import {
   ChevronDown,
   ChevronRight,
   Circle,
-  Cpu,
-  FolderTree,
   Layers,
   Network,
   Play,
@@ -38,6 +36,7 @@ import { JsonSampleTree } from './JsonSampleTree';
 import { SimilarResourcesDialog } from './SimilarResourcesDialog';
 import { useLeaveGuard } from './useLeaveGuard';
 import { useStepHistory } from '../../lib/useStepHistory';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { ResourceTreeNode, buildResourceTree, resourceTreeMatches, resourceTypeGlyph } from '../../components/tree/resourceTree';
 import { isEnterSubmit } from '../08_SignalsCatalog/enterSubmit';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
@@ -132,6 +131,17 @@ interface Draft {
   rewrites: TargetRewrite[];
 }
 
+/**
+ * The wizard has five steps. `?step=N` is 1-based (the URL the history helper writes), so 1..5 is
+ * accepted and anything else is ignored.
+ */
+function stepFromParam(raw: string | null): number | null {
+  if (raw == null || raw.trim() === '') return null;
+  const n = Number.parseInt(raw, 10);
+  if (!Number.isFinite(n) || n < 1 || n > 5) return null;
+  return n;
+}
+
 function readDraft(): Partial<Draft> | null {
   try {
     const raw = sessionStorage.getItem(DRAFT_KEY);
@@ -151,7 +161,10 @@ export const AddDataWizardPage: React.FC = () => {
   const queryResourceId = searchParams.get('resourceId');
   const queryConnectionId = searchParams.get('connectionId');
 
-  const [currentStep, setCurrentStep] = useState(1);
+  // The step comes from the URL first (?step=N, 1-based): a reload or a deep link on ?step=2 opens on
+  // Step 2. It used to start at 1 and rely on a later effect, which left Step 1 highlighted.
+  const [currentStep, setCurrentStep] = useState(() => stepFromParam(searchParams.get('step')) ?? 1);
+  const urlStep = stepFromParam(searchParams.get('step'));
 
   // Step 1
   const [selectedTargetId, setSelectedTargetId] = useState('');
@@ -250,15 +263,18 @@ export const AddDataWizardPage: React.FC = () => {
       if (draft.timestampPath) setTimestampPath(draft.timestampPath);
       if (draft.opcTimestampNodeId) setOpcTimestampNodeId(draft.opcTimestampNodeId);
       if (Array.isArray(draft.rewrites)) setRewrites(draft.rewrites);
-      if (draft.step) setCurrentStep(draft.step);
+      // An explicit ?step in the URL is the user's place; the remembered draft step only fills in
+      // when the URL does not say.
+      if (urlStep) setCurrentStep(urlStep);
+      else if (draft.step) setCurrentStep(draft.step);
     }
     if (queryResourceId) setSelectedTargetId(queryResourceId);
     if (queryConnectionId) {
       setSelectedConnectionId(queryConnectionId);
-      if (!restoredDraftRef.current) setCurrentStep(queryResourceId ? 3 : 1);
+      if (!restoredDraftRef.current && !urlStep) setCurrentStep(queryResourceId ? 3 : 1);
     }
     setDraftApplied(true);
-  }, [queryResourceId, queryConnectionId]);
+  }, [queryResourceId, queryConnectionId, urlStep]);
 
   useEffect(() => {
     if (!selectedTargetId && !selectedConnectionId && fields.length === 0) return;
@@ -798,6 +814,7 @@ export const AddDataWizardPage: React.FC = () => {
         }
       }
       await refresh().catch((error) => console.warn('Refresh after Start collecting failed', error));
+      notifyCatalogChanged('connections', 'signals');
       setOutcomes(results);
       if (results.every((r) => r.ok)) {
         clearDraft();
@@ -816,11 +833,14 @@ export const AddDataWizardPage: React.FC = () => {
   // Back / Forward move between steps; a ?step (reload, deep link, Forward) is shown only when the earlier steps
   // pass the checks their "Next" buttons make, otherwise the wizard starts at step 1. Steps are 1-based here.
   const reachableStep = (target: number): number => {
-    if (target >= 1 && !selectedTargetId) return 0;
-    if (target >= 2 && !selectedConnectionId) return 1;
-    if (target >= 3 && (!connDetail || step3Valid() !== null)) return 2;
-    if (target >= 4 && (fields.length === 0 || validateRows(fields, protocol, existingKeys(selectedTargetId)).hasError)) return 3;
-    return target;
+    // `target` is a 0-based step index (0 "Target" … 4 "Review"), the scale useStepHistory uses.
+    if (target <= 0) return 0;
+    if (!selectedTargetId) return 0;
+    if (target < 2) return 1;
+    if (!selectedConnectionId || !connDetail || step3Valid() !== null) return 1;
+    if (target < 3) return 2;
+    if (fields.length === 0 || validateRows(fields, protocol, existingKeys(selectedTargetId)).hasError) return 2;
+    return Math.min(target, 4);
   };
   const stepHistory = useStepHistory(currentStep - 1, (step) => setCurrentStep(step + 1), {
     // The restored draft's connection is loaded before its steps are judged.
@@ -983,7 +1003,7 @@ export const AddDataWizardPage: React.FC = () => {
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
             <div>
               <h3 className="text-[14px] font-bold text-[#111B37]">Select the resource that owns the data</h3>
-              <p className="text-[12px] text-[#657794]">Signals can be bound to any level (machine, line, zone…).</p>
+              <p className="text-[12px] text-[#657794]">Signals can be bound to any level of your model (a site, an area, an asset…).</p>
             </div>
             <div className="flex items-center gap-1.5">
               <button type="button" onClick={() => setExpandedTargetNodes(Object.fromEntries(resources.map((r) => [r.id, true])))} className="px-2 py-1 text-[11px] font-semibold text-[#134074] hover:bg-[#F1F5F9] rounded-lg">
@@ -1001,7 +1021,7 @@ export const AddDataWizardPage: React.FC = () => {
           </div>
           <div role="tree" aria-label="Target resource" className="border border-slate-200 rounded-xl max-h-96 overflow-y-auto p-2 bg-[#F8FAFC]">
             {wizardTree.length === 0 ? (
-              <div className="text-center py-8 text-slate-400 text-xs font-medium">No resources yet. Build the factory model first.</div>
+              <div className="text-center py-8 text-slate-400 text-xs font-medium">No resources yet. Build your asset hierarchy first.</div>
             ) : (
               (() => {
                 const renderNode = (node: WizardTreeNode, depth: number): React.ReactNode => {
@@ -1158,7 +1178,7 @@ export const AddDataWizardPage: React.FC = () => {
               {protocol === 'http' && 'Request path on the connection base URL. The configured authentication is sent with every request.'}
               {protocol === 'websocket' && 'The collector keeps one connection to the stream URL; fields are picked from the frames in the next step.'}
               {protocol === 'opcua' && 'Nodes are read in one batch per cycle. Node IDs are entered or browsed in the next step.'}
-              {protocol === 'modbus' && 'Unit ID of this machine and the poll interval. Registers are defined in the next step.'}
+              {protocol === 'modbus' && 'Unit ID / device address and the poll interval. Registers are defined in the next step.'}
             </p>
           </div>
 
@@ -1185,7 +1205,7 @@ export const AddDataWizardPage: React.FC = () => {
                     setAddressError(validateTopicFilter(e.target.value.trim()));
                     invalidateTest();
                   }}
-                  placeholder="e.g. plant/line/machine/telemetry or plant/+/telemetry"
+                  placeholder="e.g. site/area/asset/telemetry or site/+/telemetry"
                   className={`${inputCls} font-mono ${addressError ? 'border-red-400' : ''}`}
                 />
                 {addressError && <p className="text-[11px] text-red-600 mt-1">{addressError}</p>}
@@ -1254,7 +1274,7 @@ export const AddDataWizardPage: React.FC = () => {
 
           {protocol === 'modbus' && (
             <div className="max-w-xs text-[12px]">
-              <label className={labelCls} htmlFor="wiz-unit">Unit ID of this machine*</label>
+              <label className={labelCls} htmlFor="wiz-unit">Unit ID / device address*</label>
               <input id="wiz-unit" type="number" min={0} max={247} value={modbusUnitId} onChange={(e) => { setModbusUnitId(Number(e.target.value)); invalidateTest(); }} className={`${inputCls} font-mono`} />
               <p className="text-[10px] text-[#657794] mt-1">Written into every field (overrides the connection default {String(connDetail?.config_json?.unit_id ?? '—')}).</p>
             </div>
@@ -1283,15 +1303,15 @@ export const AddDataWizardPage: React.FC = () => {
                   <p role="alert" className="text-[11px] text-red-600 mt-1">{intervalError}</p>
                 )}
                 <p id="wiz-interval-help" className="text-[10px] text-[#657794] mt-1">
-                  This is the interval of the whole connection job, not of this machine only: every machine read through{' '}
+                  This is the interval of the whole connection job, not of this resource only: every resource read through{' '}
                   <span className="font-semibold">{selectedConnection?.name || 'this connection'}</span>
-                  {connectionMachineCount > 0 ? ` (${connectionMachineCount} machine${connectionMachineCount === 1 ? '' : 's'} today)` : ''} uses it.
+                  {connectionMachineCount > 0 ? ` (${connectionMachineCount} resource${connectionMachineCount === 1 ? '' : 's'} today)` : ''} uses it.
                   {' '}Current: {currentJobInterval !== null ? `${currentJobInterval} ms` : 'not set yet'}. Allowed {pollIntervalMin(protocol)}–86 400 000 ms.
                 </p>
                 {intervalChanges && (
                   <p role="status" className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 mt-1.5">
                     Start collecting changes the interval of {selectedConnection?.name || 'the connection'} from {formatInterval(currentJobInterval as number)} to {formatInterval(intervalMs)}
-                    {connectionMachineCount > 0 ? ` for all ${connectionMachineCount} machine${connectionMachineCount === 1 ? '' : 's'} on it` : ''}.
+                    {connectionMachineCount > 0 ? ` for all ${connectionMachineCount} resource${connectionMachineCount === 1 ? '' : 's'} on it` : ''}.
                   </p>
                 )}
               </div>
@@ -1680,7 +1700,7 @@ export const AddDataWizardPage: React.FC = () => {
                     intervalChanges ? `${intervalMs} ms (changes from ${currentJobInterval} ms)` : `${intervalMs} ms`,
                   ]]
                 : []),
-              ['Fields', `${fields.length}${rewrites.length ? ` (+ ${rewrites.length * fields.length} on ${rewrites.length} similar machine(s))` : ''}`],
+              ['Fields', `${fields.length}${rewrites.length ? ` (+ ${rewrites.length * fields.length} on ${rewrites.length} similar resource(s))` : ''}`],
             ].map(([label, value]) => (
               <div key={label} className="flex justify-between gap-3 py-1.5">
                 <dt className="text-[#657794]">{label}</dt>
@@ -1691,12 +1711,12 @@ export const AddDataWizardPage: React.FC = () => {
 
           <div className="space-y-2">
             <div className="flex items-center justify-between">
-              <h4 className="text-[13px] font-bold text-[#111B37]">Similar machines</h4>
+              <h4 className="text-[13px] font-bold text-[#111B37]">Similar resources</h4>
               <Button size="sm" variant="outline" disabled={!targetResource || similarCandidates.length === 0} onClick={() => setSimilarOpen(true)}>
-                {rewrites.length ? 'Edit machines…' : 'Apply to similar machines…'}
+                {rewrites.length ? 'Edit resources…' : 'Apply to similar resources…'}
               </Button>
             </div>
-            {similarCandidates.length === 0 && <p className="text-[11px] text-[#657794]">No other {targetResource?.type} in this site.</p>}
+            {similarCandidates.length === 0 && <p className="text-[11px] text-[#657794]">No other {targetResource?.type} in this model.</p>}
             {httpBudget && (httpBudget.over || rewrites.length > 0) && <HttpBudgetNote budget={httpBudget} />}
             {rewrites.length > 0 && (
               <div className="flex flex-wrap gap-1.5">

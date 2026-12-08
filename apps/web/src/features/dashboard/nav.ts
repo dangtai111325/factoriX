@@ -7,7 +7,7 @@ import type { NavTarget } from './types';
 
 export const PAGE_ROUTES: Record<string, { path: string; label: string }> = {
   overview: { path: '/overview', label: 'Overview' },
-  factory_structure: { path: '/factory/structure', label: 'Hierarchy Structure' },
+  factory_structure: { path: '/factory/structure', label: 'Asset Hierarchy' },
   factory_graph: { path: '/factory/graph', label: 'Knowledge Graph' },
   connections: { path: '/collector/connections', label: 'Connections' },
   signals: { path: '/collector/signals', label: 'Signals' },

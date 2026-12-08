@@ -331,6 +331,43 @@ async def test_storage_overview_metrics_uses_first_last_and_probes_disk() -> Non
     assert not any("data_epoch" in call.args[0] for call in client.query_rows.call_args_list)
 
 
+async def test_hourly_ingestion_24h_aggregates_buckets_across_stables() -> None:
+    client = _fake_client()
+    h9 = datetime(2026, 12, 8, 9, 0, tzinfo=timezone.utc)
+    h10 = datetime(2026, 12, 8, 10, 0, tzinfo=timezone.utc)
+    hourly = {
+        "op_float64": [{"bucket_start": h10, "cnt": 6}, {"bucket_start": h9, "cnt": 1}],
+        "op_int64": [{"bucket_start": h10, "cnt": 2}],
+    }
+
+    async def query(sql, **_kw):
+        stable = sql.split(".`")[1].split("`")[0]
+        if "INTERVAL(3600000a)" in sql:
+            return [dict(row) for row in hourly.get(stable, [])]
+        alias = sql.split(" AS `")[1].split("`")[0]
+        return [{alias: 0}]
+
+    client.query_rows.side_effect = query
+    repo = TDengineHistoryRepository(client)
+    points = await repo._hourly_ingestion_24h("fx_t", active_epoch=1)
+    assert [p["hour"] for p in points] == ["09:00", "10:00"]  # chronological, one point per hour
+    assert [p["count"] for p in points] == [1, 8]  # summed across every operational STable
+    assert all(p["ts"].endswith("Z") for p in points)
+    hourly_sql = [c.args[0] for c in client.query_rows.call_args_list if "INTERVAL(3600000a)" in c.args[0]]
+    assert hourly_sql and all("`ts` >=" in sql for sql in hourly_sql)
+
+
+async def test_hourly_ingestion_24h_never_breaks_storage_totals() -> None:
+    client = _fake_client()
+
+    async def boom(sql, **_kw):
+        raise RuntimeError("TDengine went away")
+
+    client.query_rows.side_effect = boom
+    repo = TDengineHistoryRepository(client)
+    assert await repo._hourly_ingestion_24h("fx_t") == []
+
+
 async def test_history_repository_recorded_reads_model_field_physical_table() -> None:
     """A model-field Managed recording has no dataset row (``output_groups.resource_id`` is NULL),
     so the recorded lane must fall back to the binding's own physical table/column."""
