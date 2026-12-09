@@ -17,6 +17,7 @@ Design guarantees:
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timedelta, timezone
 import json
@@ -1295,72 +1296,136 @@ class TDengineHistoryRepository:
         db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
 
         out: dict[tuple[str, datetime], tuple[Any, str, datetime | None, datetime | None] | None] = {}
-        seen_req: dict[tuple[str, datetime, str], Any] = {}
 
+        # ``at`` lookups are single-row *point* queries, so they must stay tightly
+        # bounded on the primary key (``ts``).  Without a ``ts`` window TDengine
+        # cannot use the index and scans the entire stable (millions of rows on
+        # every model-evaluation cycle).  We try a narrow window first, widen if
+        # nothing was found, and only then fall back to the unbounded scan.
+        async def _query_one(sql: str) -> list[dict[str, Any]]:
+            try:
+                return await self._client.query_rows(sql)
+            except TDEngineError as exc:
+                if _is_missing_td_object(exc):
+                    return []
+                raise
+
+        def _select_sql(
+            fq: str, norm_mode: str, at_us: int, eff: int, min_clause: str, ts_window: str
+        ) -> str:
+            if norm_mode == "s":
+                return (
+                    f"SELECT `ts`, `val`, `raw_quality`, `source_time`, `acquired_at` FROM {fq} "
+                    f"WHERE `source_time` IS NOT NULL AND `source_time` <= {at_us}{min_clause}{ts_window} "
+                    f"AND `data_epoch` >= {int(eff)} AND `raw_quality` IN ('GOOD', 'UNCERTAIN') "
+                    "ORDER BY `source_time` DESC, `ts` DESC LIMIT 1"
+                )
+            return (
+                f"SELECT `ts`, `val`, `raw_quality`, `source_time`, `acquired_at` FROM {fq} "
+                f"WHERE `ts` <= {at_us}{min_clause}{ts_window} "
+                f"AND `data_epoch` >= {int(eff)} AND `raw_quality` IN ('GOOD', 'UNCERTAIN') "
+                "ORDER BY `ts` DESC LIMIT 1"
+            )
+
+        async def _resolve(
+            fq: str, vtype: str, norm_mode: str, at_us: int, lookback: int | None
+        ) -> tuple[Any, str, datetime | None, datetime | None] | None:
+            def window(lo_us: int) -> str:
+                lo = max(0, lo_us)
+                hi = at_us + 300_000_000  # tolerate small clock skew on received ts
+                if lo > hi:
+                    lo = hi
+                return f" AND `ts` >= {lo} AND `ts` <= {hi}"
+
+            # ``lookback_ms`` is a hard floor on the caller's time axis: it must survive
+            # every attempt, including the unbounded fallback.
+            min_clause = ""
+            if lookback is not None and lookback > 0:
+                floor_us = max(0, at_us - lookback * 1000)
+                min_clause = f" AND `{'source_time' if norm_mode == 's' else 'ts'}` >= {floor_us}"
+
+            candidates: list[str] = []
+            if norm_mode != "s":
+                # ``ts`` is the primary key: ``ts <= at ORDER BY ts DESC LIMIT 1`` already
+                # uses the reverse index, so one query is both correct and fast.
+                candidates.append("")
+            elif lookback is not None and lookback > 0:
+                candidates.append(window(at_us - lookback * 1000 - 300_000_000))
+                candidates.append("")  # clock skew beyond the window: keep the lookback floor
+            else:
+                candidates.append(window(at_us - 900_000_000))     # 15 min
+                candidates.append(window(at_us - 86_400_000_000))  # 1 day
+                candidates.append("")  # last resort
+
+            rows: list[dict[str, Any]] = []
+            for ts_window in candidates:
+                rows = await _query_one(
+                    _select_sql(fq, norm_mode, at_us, eff_epoch, min_clause, ts_window)
+                )
+                if rows:
+                    break
+            if not rows:
+                return None
+
+            r = rows[0]
+            return (
+                _decode_td_value(r.get("val"), vtype),
+                str(r.get("raw_quality") or "GOOD"),
+                _utc(r.get("source_time")),
+                _utc(r.get("acquired_at")) or _utc(r.get("ts")),
+            )
+
+        # Collapse duplicate (signal, at, axis) requests to a single TDengine round
+        # trip, then run the remaining lookups concurrently.
+        plan: dict[tuple[str, datetime, str], tuple[str, str, str, int, int] | None] = {}
         for sid_raw, at, mode in requests:
             sid_uuid = UUID(str(sid_raw))
             sid_str = str(sid_raw)
             norm_mode = "s" if mode in {"s", "source"} else "e"
             dedup_key = (str(sid_uuid), at, norm_mode)
-            if dedup_key in seen_req:
-                out[(sid_str, at)] = seen_req[dedup_key]
+            if dedup_key in plan:
                 continue
-
             vtype = str((meta_map.get(sid_uuid) or {}).get("data_type") or "")
-            if not vtype:
-                seen_req[dedup_key] = None
-                out[(sid_str, at)] = None
-                continue
-
             at_utc = _utc(at)
-            if at_utc is None:
-                seen_req[dedup_key] = None
-                out[(sid_str, at)] = None
+            if not vtype or at_utc is None:
+                plan[dedup_key] = None
                 continue
+            plan[dedup_key] = (
+                quote_fq_table(db, op_subtable_name(sid_uuid, vtype)),
+                vtype,
+                norm_mode,
+                to_td_timestamp_us(at_utc),
+                int(lookback_ms) if lookback_ms is not None else 0,
+            )
 
-            fq = quote_fq_table(db, op_subtable_name(sid_uuid, vtype))
-            at_us = to_td_timestamp_us(at_utc)
-            min_clause = ""
-            if lookback_ms is not None and int(lookback_ms) > 0:
-                min_us = max(0, at_us - int(lookback_ms) * 1000)
-                min_clause = f" AND `{'source_time' if norm_mode == 's' else 'ts'}` >= {min_us}"
+        async def _run(
+            dedup_key: tuple[str, datetime, str], spec: tuple[str, str, str, int, int] | None
+        ):
+            if spec is None:
+                return dedup_key, None
+            fq, vtype, norm_mode, at_us, lookback = spec
+            return dedup_key, await _resolve(fq, vtype, norm_mode, at_us, lookback)
 
-            if norm_mode == "s":
-                sql = (
-                    f"SELECT `ts`, `val`, `raw_quality`, `source_time`, `acquired_at` FROM {fq} "
-                    f"WHERE `source_time` IS NOT NULL AND `source_time` <= {at_us}{min_clause} "
-                    f"AND `data_epoch` >= {int(eff_epoch)} AND `raw_quality` IN ('GOOD', 'UNCERTAIN') "
-                    "ORDER BY `source_time` DESC, `ts` DESC LIMIT 1"
-                )
+        keys = [k for k in plan if plan[k] is not None]
+        results: dict[tuple[str, datetime, str], tuple[Any, str, datetime | None, datetime | None] | None] = {}
+        if keys:
+            gathered = await asyncio.gather(
+                *(_run(k, plan[k]) for k in keys), return_exceptions=True
+            )
+            for item in gathered:
+                if isinstance(item, BaseException):
+                    raise item
+                key, value = item
+                results[key] = value
+
+        for sid_raw, at, mode in requests:
+            sid_uuid = UUID(str(sid_raw))
+            norm_mode = "s" if mode in {"s", "source"} else "e"
+            dedup_key = (str(sid_uuid), at, norm_mode)
+            if plan.get(dedup_key) is None:
+                out[(str(sid_raw), at)] = None
             else:
-                sql = (
-                    f"SELECT `ts`, `val`, `raw_quality`, `source_time`, `acquired_at` FROM {fq} "
-                    f"WHERE `ts` <= {at_us}{min_clause} "
-                    f"AND `data_epoch` >= {int(eff_epoch)} AND `raw_quality` IN ('GOOD', 'UNCERTAIN') "
-                    "ORDER BY `ts` DESC LIMIT 1"
-                )
-
-            try:
-                rows = await self._client.query_rows(sql)
-            except TDEngineError as exc:
-                if _is_missing_td_object(exc):
-                    rows = []
-                else:
-                    raise
-
-            if not rows:
-                seen_req[dedup_key] = None
-                out[(sid_str, at)] = None
-                continue
-
-            r = rows[0]
-            val = _decode_td_value(r.get("val"), vtype)
-            qual = str(r.get("raw_quality") or "GOOD")
-            src_ts = _utc(r.get("source_time"))
-            rcv_ts = _utc(r.get("acquired_at")) or _utc(r.get("ts"))
-            res_tuple = (val, qual, src_ts, rcv_ts)
-            seen_req[dedup_key] = res_tuple
-            out[(sid_str, at)] = res_tuple
+                out[(str(sid_raw), at)] = results.get(dedup_key)
 
         return out
 

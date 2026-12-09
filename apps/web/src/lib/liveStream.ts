@@ -141,6 +141,9 @@ let livenessTimer: number | null = null
 /** server_time - Date.now(), from heartbeats and pongs. */
 let serverOffsetMs = 0
 let pipeline: Record<string, PipelineEntry> = {}
+/** Model / subtable subscription state, so an unsubscribe is actually sent when the last one goes away. */
+let modelsSubscribed = false
+let subtablesSubscribed = false
 
 const MAX_BACKOFF_MS = 30000
 const PING_INTERVAL_MS = 10000
@@ -175,8 +178,22 @@ function sendSubscriptions(): void {
   acknowledgedCount = 0
   rejectedIds = new Set()
   send({ op: 'subscribe', signal_ids: lastRequestedSignalIds })
-  if (modelSubs.size > 0) send({ op: 'subscribe_models', group_ids: Array.from(modelSubs.keys()) })
-  if (subtableSubs.size > 0) send({ op: 'subscribe_subtables', subtable_keys: Array.from(subtableSubs.keys()) })
+  const modelIds = Array.from(modelSubs.keys())
+  if (modelIds.length > 0) {
+    send({ op: 'subscribe_models', group_ids: modelIds })
+    modelsSubscribed = true
+  } else if (modelsSubscribed) {
+    send({ op: 'subscribe_models', group_ids: [] })
+    modelsSubscribed = false
+  }
+  const subtableKeys = Array.from(subtableSubs.keys())
+  if (subtableKeys.length > 0) {
+    send({ op: 'subscribe_subtables', subtable_keys: subtableKeys })
+    subtablesSubscribed = true
+  } else if (subtablesSubscribed) {
+    send({ op: 'subscribe_subtables', subtable_keys: [] })
+    subtablesSubscribed = false
+  }
   if (catalogSubs.size > 0) send({ op: 'subscribe_catalog' })
   if (healthSubs.size > 0) send({ op: 'subscribe_health' })
   coverageListeners.forEach((listener) => listener())
@@ -241,6 +258,8 @@ function checkLiveness(): void {
   clearTimers()
   lastRequestedSignalIds = []
   acknowledgedCount = 0
+  modelsSubscribed = false
+  subtablesSubscribed = false
   setStatus('closed')
   backoffMs = 1000
   scheduleReconnect()
@@ -263,6 +282,8 @@ function disconnect(): void {
   }
   lastRequestedSignalIds = []
   acknowledgedCount = 0
+  modelsSubscribed = false
+  subtablesSubscribed = false
   setStatus('closed')
 }
 

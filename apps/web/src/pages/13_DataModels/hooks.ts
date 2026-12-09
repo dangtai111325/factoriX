@@ -247,6 +247,7 @@ export function useModelBody(modelId: string | null, opts: { enabled: boolean; p
   const [error, setError] = useState<string | null>(null);
   const [pushes, setPushes] = useState(0);
   const pollMs = Math.max(1000, opts.pollMs ?? POLL_MS);
+  const lastPushAtRef = useRef<number>(Date.now());
 
   const fetchNow = useCallback(async () => {
     if (!modelId) return;
@@ -263,10 +264,12 @@ export function useModelBody(modelId: string | null, opts: { enabled: boolean; p
 
   useEffect(() => {
     if (!modelId || !opts.enabled || !visible) return;
-    void fetchNow();
+    if (stream !== 'open' || !opts.initial) void fetchNow();
     if (stream === 'open') {
-      return subscribeModels([modelId], (msg) => {
+      lastPushAtRef.current = Date.now();
+      const unsub = subscribeModels([modelId], (msg) => {
         if (msg.group_id !== modelId || msg.type !== 'model_body') return;
+        lastPushAtRef.current = Date.now();
         setState((prev) => ({
           body: msg.body,
           sampledAt: msg.sampled_at ?? new Date().toISOString(),
@@ -275,6 +278,17 @@ export function useModelBody(modelId: string | null, opts: { enabled: boolean; p
         setPushes((n) => n + 1);
         setLoading(false);
       });
+      // Watchdog: a silent push gap must never freeze the body, so poll when nothing arrived in time.
+      const silentMs = Math.max(3000, pollMs * 3);
+      const watchdog = window.setInterval(() => {
+        if (Date.now() - lastPushAtRef.current < silentMs) return;
+        lastPushAtRef.current = Date.now();
+        void fetchNow();
+      }, silentMs);
+      return () => {
+        unsub();
+        window.clearInterval(watchdog);
+      };
     }
     const t = window.setInterval(() => void fetchNow(), pollMs);
     return () => window.clearInterval(t);

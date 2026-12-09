@@ -73,6 +73,19 @@ def _growth_per_day(observations: int, oldest: Any, newest: Any) -> int:
     return int(round(observations / (seconds / 86400.0)))
 
 
+def _growth_bytes_per_day(disk_bytes: int, oldest: Any, newest: Any) -> int:
+    """Average bytes per day written over the recorded span (0 when the span is unusable)."""
+    if disk_bytes <= 0:
+        return 0
+    start, end = _as_datetime(oldest), _as_datetime(newest)
+    if start is None or end is None:
+        return 0
+    seconds = (end - start).total_seconds()
+    if seconds <= 0:
+        return 0
+    return int(round(disk_bytes / (seconds / 86400.0)))
+
+
 async def _resources_summary(session: AsyncSession, tenant_id: Any) -> dict[str, Any]:
     """Resource totals, how many of them carry signals, and the per-type breakdown.
 
@@ -399,6 +412,7 @@ async def overview(principal: dict[str, Any] = Depends(admin), session: AsyncSes
         "oldest_at": iso_ms(storage.get("oldest")),
         "newest_at": iso_ms(storage.get("newest")),
         "growth_per_day": _growth_per_day(observations, storage.get("oldest"), storage.get("newest")),
+        "growth_bytes_per_day": _growth_bytes_per_day(historian_bytes, storage.get("oldest"), storage.get("newest")),
         "recording_active": recording["recording_active"],
         "recording_paused": recording["recording_paused"],
         "recording_error": recording["recording_error"],

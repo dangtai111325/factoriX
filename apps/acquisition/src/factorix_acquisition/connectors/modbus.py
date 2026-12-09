@@ -142,7 +142,12 @@ class ModbusConnector:
         self.client = self._new_client()
 
     def _new_client(self) -> AsyncModbusTcpClient:
-        return AsyncModbusTcpClient(self.host, port=self.port, timeout=self.timeout_s, retries=self.retries, reconnect_delay=0)
+        # The library's own retry loop must stay OFF: on a late reply it re-sends the request on the
+        # same dirty socket, consumes the previous unit's frame as a "success" and leaves the real
+        # answer queued, so no exception escapes and ``_reset_session()`` never runs. That produced a
+        # permanent one-behind loop across units ("request ask for id=X but got id=Y").
+        # ``self.retries`` still sizes the per-request budget; re-reading a cycle is the job loop's job.
+        return AsyncModbusTcpClient(self.host, port=self.port, timeout=self.timeout_s, retries=0, reconnect_delay=0)
 
     def _reset_session(self) -> None:
         """Drop the TCP session AND the client object after a failed or abandoned request.
@@ -211,6 +216,14 @@ class ModbusConnector:
                 logger.info("Modbus request to unit %s on %s:%s abandoned; closing the session", block.unit_id, self.host, self.port)
                 self._reset_session()
                 raise
+        answered = getattr(response, "dev_id", None)
+        if answered is not None and block.unit_id is not None and int(answered) != int(block.unit_id):
+            # A frame for another unit means the socket is out of step with this session: drop it.
+            self._reset_session()
+            raise ConnectorError(
+                "PROTOCOL",
+                f"Modbus unit {block.unit_id} received a frame addressed to unit {answered}; session reset.",
+            )
         if response.isError():
             code = int(getattr(response, "exception_code", 0) or 0)
             name = _EXCEPTION_NAMES.get(code, "UNKNOWN")

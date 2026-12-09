@@ -45,11 +45,11 @@ log = logging.getLogger(__name__)
 
 SNAPSHOT_KEEP = 100
 PRUNE_EVERY = 120
-SIGNAL_META_TTL_S = 5.0
+SIGNAL_META_TTL_S = 60.0
 CYCLE_BUDGET_S = 0.25
 MODELS_PER_TX = 64
-RELOAD_EVERY_S = 5.0
-CATALOG_TTL_S = 5.0
+RELOAD_EVERY_S = 30.0
+CATALOG_TTL_S = 60.0
 MIN_SLEEP_S = 0.05
 MAX_SLEEP_S = 1.0
 LOOKUP_ROUNDS = 2
@@ -120,8 +120,12 @@ _signal_meta_cache: dict[tuple[UUID, tuple[UUID, ...]], tuple[float, dict[UUID, 
 
 def _value_at_ttl(at: datetime, now: datetime, found: bool) -> float | None:
     """Past values are immutable except very recent ones (late samples) and misses."""
-    if now - at < timedelta(minutes=2):
+    age = now - at
+    if age < timedelta(seconds=10):
+        # Still being written: re-read almost every cycle so the model tracks live data.
         return 2.0
+    if age < timedelta(minutes=2):
+        return 30.0 if found else 5.0
     return None if found else 30.0
 
 
@@ -462,22 +466,11 @@ async def load_samples(
 
         if hasattr(provider, "set_active_epoch"):
             provider.set_active_epoch(tenant_id, active_epoch)
-        if hasattr(provider, "warm_from_tdengine") and meta_by_id:
-            missing_specs = {
-                sid_u: meta
-                for sid_u, meta in meta_by_id.items()
-                if provider.get_entry(tenant_id, sid_u) is None
-            }
-            if missing_specs:
-                await provider.warm_from_tdengine(
-                    tenant_id, missing_specs, active_epoch=active_epoch, mark_unverified=True
-                )
-        elif hasattr(provider, "get_latest"):
-            try:
-                await provider.get_latest(tenant_id, ids)
-            except TypeError:
-                pass
 
+        # Seed the live-state cache from PostgreSQL *before* asking TDengine for
+        # anything: those rows carry the last known value and source sequence, so
+        # ``warm_from_tdengine`` only has to fill genuinely cold signals instead of
+        # paying a multi-second cold scan for every sample on the first cycle.
         for sid_u, pr in pg_by_id.items():
             if int(pr.get("data_epoch") or 1) < active_epoch:
                 continue
@@ -499,6 +492,22 @@ async def load_samples(
                     expected_interval_ms=meta.get("expected_interval_ms"),
                     null_allowed=bool(meta.get("nullable")),
                 )
+
+        if hasattr(provider, "warm_from_tdengine") and meta_by_id:
+            missing_specs = {
+                sid_u: meta
+                for sid_u, meta in meta_by_id.items()
+                if provider.get_entry(tenant_id, sid_u) is None
+            }
+            if missing_specs:
+                await provider.warm_from_tdengine(
+                    tenant_id, missing_specs, active_epoch=active_epoch, mark_unverified=True
+                )
+        elif hasattr(provider, "get_latest"):
+            try:
+                await provider.get_latest(tenant_id, ids)
+            except TypeError:
+                pass
 
         samples_p: dict[str, R.Sample | None] = {}
         qualities_p: dict[str, str | None] = {}
@@ -839,7 +848,7 @@ class ModelEngine:
         _signal_meta_cache.clear()
 
     async def _on_events(self, events: list[dict[str, Any]]) -> None:
-        if any(event.get("kind") == CHANGE_EVENT for event in events):
+        if any(event.get("kind") in {CHANGE_EVENT, "catalog_changed"} for event in events):
             self.invalidate()
 
     def _session(self) -> Any:

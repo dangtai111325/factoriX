@@ -244,8 +244,12 @@ export function widgetNeedsHistory(def: WidgetTypeDef | undefined, merged: Recor
 /** Live points are appended to the history of this widget (timeseries `live_append`, KPI sparkline). */
 export function widgetLiveAppend(def: WidgetTypeDef | undefined, merged: Record<string, unknown>): boolean {
   if (!def) return false;
+  if (merged.live_append === false) return false;
   if (merged.live_append === true) return true;
-  return merged.sparkline === true;
+  // Every trend chart over history keeps appending live points, not only those that
+  // explicitly opt in — otherwise a dashboard chart freezes until the next refetch.
+  if (def.category === 'trend' && def.data.history === 'required') return true;
+  return merged.sparkline === true || merged.show_sparkline === true;
 }
 
 export const CATEGORY_LABEL: Record<WidgetTypeDef['category'], string> = {

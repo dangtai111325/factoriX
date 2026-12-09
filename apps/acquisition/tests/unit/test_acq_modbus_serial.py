@@ -115,6 +115,40 @@ async def test_timeout_drops_the_client_so_a_late_reply_cannot_shift_the_next_re
     assert connector.client is not stale
 
 
+class WrongUnitClient(FakeClient):
+    """Answers every request with a frame that belongs to a different Modbus unit."""
+
+    async def read_holding_registers(self, start: int, *, count: int, device_id: int) -> FakeResponse:
+        response = FakeResponse(count)
+        response.dev_id = device_id + 1
+        return response
+
+
+async def test_frame_for_another_unit_resets_the_session() -> None:
+    """A late frame from the previous unit must never be decoded as this unit's data."""
+    from factorix_acquisition.connectors.errors import ConnectorError
+
+    stale = WrongUnitClient()
+    connector = _connector(stale)
+    try:
+        await connector.read_raw(_block(11, 100))
+        raise AssertionError("expected a protocol error")
+    except ConnectorError as exc:
+        assert exc.code == "PROTOCOL"
+    assert stale.closed == 1
+    assert connector.client is not stale
+
+
+async def test_library_retry_loop_is_disabled_on_the_real_client() -> None:
+    """pymodbus must not retry internally: its retry reuses a dirty socket and hides the desync."""
+    connector = ModbusConnector("10.0.0.5", 502, timeout_s=3.0, retries=2)
+    try:
+        assert connector.request_budget_s == 9.0
+        assert connector.client.ctx.retries == 0
+    finally:
+        connector.client.close()
+
+
 def _spec(fields: list[dict], config: dict) -> JobSpec:
     return JobSpec(
         job_id="j", connection_id="c", protocol="modbus_tcp", mode="POLL", interval_ms=1000, timeout_ms=0,

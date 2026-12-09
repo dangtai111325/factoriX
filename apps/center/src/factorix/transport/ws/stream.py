@@ -166,7 +166,7 @@ async def stream(socket: WebSocket) -> None:
                 channel.offer({"type": "subscribed_models", "count": count})
             elif op == "subscribe_subtables":
                 # Recorded rows of user subtables: the browser is pushed the newest row per subtable.
-                keys = _stream_subtable_keys(message.get("subtables"))
+                keys = _stream_subtable_keys(message.get("subtables") or message.get("subtable_keys"))
                 channel.subtables.clear()
                 channel.subtables.update(keys)
                 channel.offer({"type": "subscribed", "subtable_count": len(channel.subtables)})

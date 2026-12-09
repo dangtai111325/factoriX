@@ -258,6 +258,14 @@ def _config_changed_request(payload: str) -> tuple[str | None, str]:
 
 def _dispatch_catalog_changed(tenant_id: str | None, domain: str) -> None:
     """Push the (coalesced) catalog change to the tenant's subscribed sockets."""
+    # The model engine caches the catalog it compiles against; a config NOTIFY is the only signal it
+    # gets from writes made outside its own process paths. Invalidate even when no socket is open.
+    try:
+        from factorix.modules.models_engine import ENGINE
+
+        ENGINE.invalidate()
+    except Exception:  # noqa: BLE001 - a bridge must never stop on a cache miss
+        logger.debug("Model engine invalidation failed", exc_info=True)
     tenants = [str(tenant_id)] if tenant_id else sorted({ch.tenant_id for ch in hub.channels})
     if tenants:
         hub.dispatch([_catalog_event(tid, domain) for tid in tenants])

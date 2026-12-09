@@ -1,6 +1,6 @@
 // Model view: live full body (pretty / compact, copy, download), fields table, recent snapshots and the
 // "Outputs — coming soon" placeholder.
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Clock, Copy, CopyPlus, Download, Pause, Pencil, Play, Radio, RefreshCw, Send, Trash2 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { errorText, getModel, getSnapshots } from './api';
@@ -76,6 +76,22 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
     const t = window.setInterval(() => void loadSnapshots(), Math.max(5000, info?.sample_ms || 0));
     return () => window.clearInterval(t);
   }, [loadSnapshots, running, info?.sample_ms, refreshToken]);
+
+  // The newest pushed body joins "Recent snapshots" at once: the periodic reload alone lags a full
+  // sample interval behind "Live body", so the two panes looked out of step.
+  const lastMergedAt = useRef<string | null>(null);
+  useEffect(() => {
+    const sampledAt = live.sampledAt;
+    const body = live.body;
+    if (!running || live.pushes === 0 || !sampledAt || body === null) return;
+    if (lastMergedAt.current === sampledAt) return;
+    lastMergedAt.current = sampledAt;
+    setSnapshots((prev) =>
+      prev.some((s) => s.sampledAt === sampledAt)
+        ? prev
+        : [{ id: sampledAt, sampledAt, body, errorCount: live.errors.length }, ...prev].slice(0, 20),
+    );
+  }, [running, live.pushes, live.sampledAt, live.body, live.errors]);
 
   const root = useMemo(() => (detail ? fromApi(detail.spec) : null), [detail]);
   const parsed = useMemo(() => tryParse(body), [body]);

@@ -99,6 +99,10 @@ def parse_uuid(value: str, code: str = "INVALID_ID") -> UUID:
     return as_uuid(value)
 
 
+#: Entity types whose edits change the resource/signal catalog the model engine compiles against.
+_CATALOG_ENTITY_TYPES = frozenset({"resource", "resource_type", "signal"})
+
+
 async def audit(
     session: AsyncSession,
     *,
@@ -143,6 +147,10 @@ async def audit(
             "severity": severity,
         },
     )
+    # Catalog-visible edits must reach the model engine at once, not after its idle-refresh TTL.
+    # ``data_model`` is deliberately absent: ``data_models.py`` already queues its own ``CHANGE_EVENT``.
+    if entity_type in _CATALOG_ENTITY_TYPES and hasattr(session, "info"):
+        queue_stream_event(session, "catalog_changed", tenant_id, {"type": "catalog_changed", "domain": entity_type})
 
 
 _KNOWN_PARTITIONS: set[str] = set()

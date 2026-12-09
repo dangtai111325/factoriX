@@ -131,7 +131,7 @@ export const DEFAULT_STATE: ViewState = {
   sources: [],
   mode: 'operational',
   range: { kind: 'preset', preset: '1h' },
-  live: false,
+  live: true,
   compare: '',
   layout: 'overlay',
   hidden: [],
@@ -174,7 +174,7 @@ export function stateFromParams(p: URLSearchParams): ViewState {
     sources,
     mode,
     range,
-    live: p.get('live') === '1' && range.kind === 'preset',
+    live: p.get('live') !== '0' && range.kind === 'preset',
     compare: cmp,
     layout: p.get('layout') === 'lanes' ? 'lanes' : 'overlay',
     hidden: (p.get('hide') || '').split(',').filter((h) => sources.includes(h)),
@@ -212,6 +212,7 @@ export function paramsFromState(s: ViewState): URLSearchParams {
   }
   p.set('mode', s.mode);
   if (s.live && s.range.kind === 'preset') p.set('live', '1');
+  else if (s.range.kind === 'preset' && !s.live) p.set('live', '0');
   if (s.compare) p.set('cmp', s.compare);
   if (s.layout !== 'overlay') p.set('layout', s.layout);
   const hidden = s.hidden.filter((h) => s.sources.includes(h));

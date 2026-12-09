@@ -7,6 +7,7 @@ as ``test_dashboard_api.py`` / ``_dashboard_fakes.py``).
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
@@ -439,3 +440,165 @@ def test_kpi_icon_options_and_symbol_label() -> None:
     assert {"building", "layers", "box", "globe", "flame", "sun", "shield", "truck", "factory"} <= set(icons.choices)
     workstation = SY.SYMBOL_TYPES["workstation"]
     assert workstation.display_name == "Workstation / Station" and workstation.tags == ("station", "assembly", "bench")
+
+
+# ---------------------------------------------------------------------------------------------
+# Overview storage growth in bytes, and catalog invalidation of the model engine
+# ---------------------------------------------------------------------------------------------
+
+
+def test_growth_bytes_per_day_uses_the_recorded_span() -> None:
+    from factorix.transport.http.routers.overview import _growth_bytes_per_day  # noqa: PLC0415 - private helper
+
+    # 2 GiB written over 4 days -> 512 MiB/day
+    assert _growth_bytes_per_day(2 * 1024**3, "2026-12-01T00:00:00Z", "2026-12-05T00:00:00Z") == 512 * 1024**2
+    assert _growth_bytes_per_day(0, "2026-12-01T00:00:00Z", "2026-12-05T00:00:00Z") == 0
+    assert _growth_bytes_per_day(1024**3, None, "2026-12-05T00:00:00Z") == 0
+    assert _growth_bytes_per_day(1024**3, "2026-12-05T00:00:00Z", "2026-12-01T00:00:00Z") == 0
+    assert _growth_bytes_per_day(1024**3, "2026-12-05T00:00:00Z", "2026-12-05T00:00:00Z") == 0
+
+
+def test_model_engine_reloads_on_a_catalog_change_push() -> None:
+    from factorix.modules.models_engine import CHANGE_EVENT, ModelEngine  # noqa: PLC0415 - local import
+
+    engine = ModelEngine()
+    for kind in (CHANGE_EVENT, "catalog_changed"):
+        engine._reload_at = 123.0  # noqa: SLF001 - the sentinel is what invalidate() resets
+        asyncio.run(engine._on_events([{"kind": kind, "tenant_id": "t1"}]))  # noqa: SLF001
+        assert engine._reload_at == 0.0  # noqa: SLF001
+    engine._reload_at = 123.0  # noqa: SLF001 - an unrelated kind must not invalidate
+    asyncio.run(engine._on_events([{"kind": "latest", "tenant_id": "t1"}]))  # noqa: SLF001
+    assert engine._reload_at == 123.0  # noqa: SLF001
+
+
+def test_config_changed_notify_invalidates_the_model_engine(monkeypatch: pytest.MonkeyPatch) -> None:
+    from factorix.modules import models_engine as ME
+    from factorix.transport.background import notify_bridge as NB
+
+    calls: list[bool] = []
+    monkeypatch.setattr(ME.ENGINE, "invalidate", lambda: calls.append(True))
+    NB._dispatch_catalog_changed(None, "signals")  # noqa: SLF001 - no socket open: must still invalidate
+    assert calls == [True]
+
+
+# ---------------------------------------------------------------------------------------------
+# Point lookups: indexed narrow window first, unbounded only as a last resort
+# ---------------------------------------------------------------------------------------------
+
+
+def _point_row() -> dict[str, Any]:
+    return {
+        "ts": 1_766_000_000_000_000,
+        "val": 42,
+        "raw_quality": "GOOD",
+        "source_time": 1_766_000_000_000_000,
+        "acquired_at": 1_766_000_000_000_000,
+    }
+
+
+class _FakeTDClient:
+    """Answers ``query_rows`` from a scripted list and records every SQL text."""
+
+    def __init__(self, answers: list[list[dict[str, Any]]]) -> None:
+        self.config = SimpleNamespace(db_prefix="fx_t_")
+        self.sqls: list[str] = []
+        self._answers = list(answers)
+
+    async def query_rows(self, sql: str) -> list[dict[str, Any]]:
+        self.sqls.append(sql)
+        return self._answers.pop(0) if self._answers else []
+
+
+def _point_repo(answers: list[list[dict[str, Any]]]):
+    from factorix.modules.history_repository import TDengineHistoryRepository  # noqa: PLC0415
+
+    client = _FakeTDClient(answers)
+    repo = TDengineHistoryRepository(client)  # type: ignore[arg-type]
+
+    async def _meta(_session, _tenant_id, signal_ids):
+        return {UUID(str(s)): {"data_type": "int64"} for s in signal_ids}
+
+    repo._signal_meta_map = _meta  # type: ignore[method-assign]  # noqa: SLF001
+    return repo, client
+
+
+def test_value_at_batch_uses_a_bounded_indexed_window_first() -> None:
+    from datetime import datetime, timedelta, timezone  # noqa: PLC0415
+
+    repo, client = _point_repo([[_point_row()]])
+    at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    out = asyncio.run(
+        repo.value_at_batch(TENANT, requests=[(M1, at, "source")], active_epoch=1)
+    )
+    assert out[(str(M1), at)][0] == 42
+    assert len(client.sqls) == 1, client.sqls
+    assert "`ts` >=" in client.sqls[0] and "`ts` <=" in client.sqls[0]
+
+
+def test_value_at_batch_widens_then_falls_back_to_the_unbounded_scan() -> None:
+    from datetime import datetime, timedelta, timezone  # noqa: PLC0415
+
+    repo, client = _point_repo([[], [], [_point_row()]])
+    at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    out = asyncio.run(
+        repo.value_at_batch(TENANT, requests=[(M1, at, "source")], active_epoch=1)
+    )
+    assert out[(str(M1), at)][0] == 42
+    assert len(client.sqls) == 3, client.sqls
+    assert "`ts` >=" in client.sqls[0]
+    assert "`ts` >=" in client.sqls[1]
+    assert "`ts` >=" not in client.sqls[2]  # last resort: the old unbounded query
+
+
+def test_value_at_batch_dedupes_identical_requests() -> None:
+    from datetime import datetime, timedelta, timezone  # noqa: PLC0415
+
+    repo, client = _point_repo([[_point_row()]])
+    at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    out = asyncio.run(
+        repo.value_at_batch(TENANT, requests=[(M1, at, "source"), (M1, at, "s")], active_epoch=1)
+    )
+    assert out[(str(M1), at)][0] == 42
+    assert len(client.sqls) == 1
+
+
+def test_value_at_ttl_tracks_live_values_and_backs_off_on_history() -> None:
+    from datetime import datetime, timedelta, timezone  # noqa: PLC0415
+
+    from factorix.modules.models_engine import _value_at_ttl  # noqa: PLC0415
+
+    now = datetime.now(timezone.utc)
+    assert _value_at_ttl(now - timedelta(seconds=2), now, True) == 2.0
+    assert _value_at_ttl(now - timedelta(seconds=30), now, True) == 30.0
+    assert _value_at_ttl(now - timedelta(seconds=30), now, False) == 5.0
+    assert _value_at_ttl(now - timedelta(hours=2), now, True) is None
+    assert _value_at_ttl(now - timedelta(hours=2), now, False) == 30.0
+
+
+def test_value_at_batch_keeps_the_lookback_floor_on_every_attempt() -> None:
+    from datetime import datetime, timedelta, timezone  # noqa: PLC0415
+
+    repo, client = _point_repo([[], []])
+    at = datetime.now(timezone.utc) - timedelta(seconds=30)
+    floor_us = (at - timedelta(seconds=60)).timestamp() * 1_000_000
+    out = asyncio.run(
+        repo.value_at_batch(TENANT, requests=[(M1, at, "source")], lookback_ms=60_000, active_epoch=1)
+    )
+    assert out[(str(M1), at)] is None
+    assert len(client.sqls) == 2, client.sqls
+    for sql in client.sqls:
+        assert "`source_time` >=" in sql
+        assert str(int(floor_us)) in sql
+
+
+def test_value_at_batch_answer_one_query_on_the_event_axis() -> None:
+    from datetime import datetime, timedelta, timezone  # noqa: PLC0415
+
+    repo, client = _point_repo([[]])
+    at = datetime.now(timezone.utc) - timedelta(hours=3)
+    out = asyncio.run(
+        repo.value_at_batch(TENANT, requests=[(M1, at, "event")], active_epoch=1)
+    )
+    assert out[(str(M1), at)] is None
+    assert len(client.sqls) == 1, client.sqls
+    assert "`ts` <=" in client.sqls[0] and "`ts` >=" not in client.sqls[0]

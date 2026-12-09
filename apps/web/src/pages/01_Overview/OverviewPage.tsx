@@ -62,6 +62,8 @@ interface StorageGrowth {
   oldest_at: string | null;
   newest_at: string | null;
   growth_per_day: number;
+  /** Average bytes written per day over the recorded span (the tile shows MB/day). */
+  growth_bytes_per_day?: number;
   recording_active: number;
   recording_paused: number;
   recording_error: number;
@@ -925,8 +927,8 @@ export const OverviewPage: React.FC = () => {
               {showChart && (
                 <div className="mt-4">
                   <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#657794]">
-                    <span>Hourly observations (last 24 h)</span>
-                    <span className="font-mono tabular-nums">Peak {formatCount(maxHour)}/h</span>
+                    <span>Data points per hour (last 24 h)</span>
+                    <span className="font-mono tabular-nums">Peak {formatCount(maxHour)} pts/h</span>
                   </div>
                   <div className="flex items-end gap-1.5 h-28" role="img" aria-label="Ingestion per hour over the last 24 hours">
                     {hourPoints.map((point, index) => (
@@ -953,12 +955,12 @@ export const OverviewPage: React.FC = () => {
                 </div>
               )}
 
-              <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 gap-3">
-                <Metric label="Total observations" value={formatCount(growth?.total_observations)} />
+              <div className="mt-4 grid grid-cols-2 gap-3">
+                <Metric label="Stored data points" value={formatCount(growth?.total_observations)} hint="Time-series records" />
                 <Metric
                   label="Growth per day"
-                  value={(growth?.growth_per_day ?? 0) > 0 ? formatCount(growth?.growth_per_day) : '—'}
-                  hint="Avg. observations"
+                  value={(growth?.growth_bytes_per_day ?? 0) > 0 ? `${formatBytes(growth?.growth_bytes_per_day)}/day` : '—'}
+                  hint={(growth?.growth_per_day ?? 0) > 0 ? `~${formatCount(growth?.growth_per_day)} pts/day` : 'Avg. on disk'}
                 />
                 <Metric
                   label="Historian DB"
@@ -966,16 +968,6 @@ export const OverviewPage: React.FC = () => {
                   hint="Time-series on disk"
                 />
                 <Metric label="Metadata DB" value={formatBytes(growth?.metadata_bytes)} hint="Config & state" />
-                <Metric
-                  label="Oldest data"
-                  value={growth?.oldest_at ? timeAgo(growth.oldest_at) : '—'}
-                  title={growth?.oldest_at ? formatTimestamp(growth.oldest_at) : undefined}
-                />
-                <Metric
-                  label="Newest data"
-                  value={growth?.newest_at ? timeAgo(growth.newest_at) : '—'}
-                  title={growth?.newest_at ? formatTimestamp(growth.newest_at) : undefined}
-                />
               </div>
 
               <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
