@@ -1,7 +1,7 @@
 # harness/toolchain/state-dir.sh — where the prepared toolchain lives (sourced, sets CACHE_DIR).
 #
 # State never lives inside the checkout. The layout follows harness/repo.py: an absolute worktree is
-# keyed by sha256(path)[:24] under HARNESS_STATE_DIR (default /srv/dangtai/harness-state on the VPS),
+# keyed by sha256(path)[:24] under HARNESS_STATE_DIR (default /srv/dangtai/iiot-platform/state on the VPS),
 # so two worktrees never share state:
 #
 #   <HARNESS_STATE_DIR>/<sha256(worktree)[:24]>/toolchain/{MANIFEST.json,node_modules/typescript}
@@ -15,7 +15,7 @@
 if [ -n "${HARNESS_TOOLCHAIN_DIR:-}" ]; then
   CACHE_DIR=$HARNESS_TOOLCHAIN_DIR
 else
-  STATE_ROOT=${HARNESS_STATE_DIR:-/srv/dangtai/harness-state}
+  STATE_ROOT=${HARNESS_STATE_DIR:-/srv/dangtai/iiot-platform/state}
   case "$STATE_ROOT" in
     /*) : ;;
     *) STATE_ROOT=$PWD/$STATE_ROOT ;;
@@ -29,8 +29,8 @@ else
 fi
 
 CACHE_DIR=$(realpath -m -- "$CACHE_DIR")
-if [ -d /srv/dangtai/harness-state ]; then
-  APPROVED=$(realpath -- /srv/dangtai/harness-state)
+if [ -d /srv/dangtai/iiot-platform/state ]; then
+  APPROVED=$(realpath -- /srv/dangtai/iiot-platform/state)
   case "$CACHE_DIR" in
     "$APPROVED"/*) : ;;
     *) echo 'toolchain: VPS cache must be inside the approved harness-state directory' >&2; exit 64 ;;

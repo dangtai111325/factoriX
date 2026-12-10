@@ -41,7 +41,7 @@ Toolchain state is kept **outside the checkout**, keyed per worktree exactly lik
 `harness/repo.py`'s `state_dir`, so the repository stays clean and two worktrees never collide:
 
 ```
-${HARNESS_STATE_DIR:-/srv/dangtai/harness-state}/<sha256(worktree path)[:24]>/toolchain/
+${HARNESS_STATE_DIR:-/srv/dangtai/iiot-platform/state}/<sha256(worktree path)[:24]>/toolchain/
     MANIFEST.json              what is installed, with the verified SRI string
     node_modules/typescript/   the compiler (5.9.3)
 ```

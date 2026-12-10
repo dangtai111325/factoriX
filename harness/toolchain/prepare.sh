@@ -7,7 +7,7 @@
 # checkout. Everything afterwards runs with --network none --pull=never.
 #
 # State layout, outside the checkout and keyed per worktree (see state-dir.sh):
-#   ${HARNESS_STATE_DIR:-/srv/dangtai/harness-state}/<sha256(worktree)[:24]>/toolchain/MANIFEST.json
+#   ${HARNESS_STATE_DIR:-/srv/dangtai/iiot-platform/state}/<sha256(worktree)[:24]>/toolchain/MANIFEST.json
 #   .../toolchain/node_modules/typescript/
 # HARNESS_TOOLCHAIN_DIR overrides the toolchain directory itself.
 #

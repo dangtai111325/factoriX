@@ -105,7 +105,7 @@ def diff_digest(root):
 
 def state_dir(root):
     supplied = os.getenv('HARNESS_STATE_DIR')
-    approved=Path('/srv/dangtai/harness-state').resolve()
+    approved=Path('/srv/dangtai/iiot-platform/state').resolve()
     managed=root.is_relative_to('/srv/dangtai') and approved.is_dir()
     default = approved if managed else Path.home() / '.cache' / 'factorix-harness'
     parent = Path(supplied).expanduser() if supplied else default
