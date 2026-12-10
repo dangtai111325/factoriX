@@ -1,0 +1,50 @@
+# Dashboard Studio: document schema, widget registry, publish and source resolution
+
+The dashboard document: widgets, bindings to signals or model fields, layout, theming, validation, revisions and publication.
+
+## What it owns
+
+- The document model, source kinds and the depth limits on grouping.
+- Validation of references, bindings, fit and history requirements.
+- Publish, revise, restore, duplicate, archive and export operations, plus the published read path.
+
+## Entry points
+
+- [apps/center/src/factorix/application/dashboards/documents.py](../../../apps/center/src/factorix/application/dashboards/documents.py)
+- [apps/center/src/factorix/application/dashboards/registry.py](../../../apps/center/src/factorix/application/dashboards/registry.py)
+- [apps/center/src/factorix/application/dashboards/service.py](../../../apps/center/src/factorix/application/dashboards/service.py)
+- [apps/center/src/factorix/application/dashboards/sources.py](../../../apps/center/src/factorix/application/dashboards/sources.py)
+- [apps/center/src/factorix/application/dashboards/validation.py](../../../apps/center/src/factorix/application/dashboards/validation.py)
+- [apps/center/src/factorix/transport/http/routers/dashboards.py](../../../apps/center/src/factorix/transport/http/routers/dashboards.py)
+
+## Where the data lives
+
+- Drafts and published revisions are separate rows; the revision list is append-only.
+- Templates and themes are stored per tenant and can be patched independently of a dashboard.
+
+## How to verify
+
+- [apps/center/tests/unit/test_dashboard_documents.py](../../../apps/center/tests/unit/test_dashboard_documents.py)
+- [apps/center/tests/unit/test_dashboard_registry.py](../../../apps/center/tests/unit/test_dashboard_registry.py)
+- [apps/center/tests/unit/test_dashboard_service.py](../../../apps/center/tests/unit/test_dashboard_service.py)
+- [apps/center/tests/unit/test_dashboard_sources.py](../../../apps/center/tests/unit/test_dashboard_sources.py)
+- [apps/center/tests/unit/test_dashboard_api.py](../../../apps/center/tests/unit/test_dashboard_api.py)
+- [apps/center/tests/unit/test_dashboard_canvas_and_symbols.py](../../../apps/center/tests/unit/test_dashboard_canvas_and_symbols.py)
+- [apps/center/tests/unit/test_dashboard_properties.py](../../../apps/center/tests/unit/test_dashboard_properties.py)
+- [apps/center/tests/unit/test_dashboard_product_catalog.py](../../../apps/center/tests/unit/test_dashboard_product_catalog.py)
+- [apps/center/tests/integration/dashboards/test_dashboards_api.py](../../../apps/center/tests/integration/dashboards/test_dashboards_api.py)
+- [apps/web/tests/dashboardExtra.test.ts](../../../apps/web/tests/dashboardExtra.test.ts)
+
+## Related flows
+
+- `dashboard-realtime` — Dashboard realtime: published document, resolved sources, pushed values
+
+## Invariants that hold here
+
+- `publish-blocked-on-invalid` — An invalid dashboard cannot be published
+
+## Gotchas
+
+- The editor edits a draft; the view page reads the published revision. They are not the same document.
+- Publication is blocked while validation reports errors, and no revision number is consumed by a failed publish.
+- A widget that needs history is validated differently from a live-only widget.

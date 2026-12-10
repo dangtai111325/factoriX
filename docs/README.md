@@ -5,8 +5,11 @@
 Hướng dẫn sử dụng theo từng màn hình nằm ở [`wiki/README.md`](../wiki/README.md); tổng quan sản phẩm và quickstart nằm ở
 [`README.md`](../README.md).
 
-**Trạng thái:** mô tả đúng mã nguồn trên nhánh `main` tại thời điểm 2026-12-03, sau khi hợp nhất nhánh `edge`.
-Lần cập nhật này chỉ tinh gọn tài liệu và cấu hình, mã thực thi không đổi so với `9aaadd2`. Khi mã và tài liệu
+**Trạng thái:** đối chiếu với mã nguồn tại `5bb8200` (nhánh `main`, 2026-12-10). Lần rà soát ngày 2026-12-10
+đã kiểm tra lại từng mục với mã nguồn và sửa tại chỗ các tuyên bố sai đã có bằng chứng; sổ đối chiếu theo mục
+(nguồn + số dòng, kèm danh sách tuyên bố chưa kiểm chứng được) ở
+[`harness/knowledge/review-contracts.md`](../harness/knowledge/review-contracts.md). Bản trước mô tả `main` tại
+2026-12-03 sau khi hợp nhất nhánh `edge` và ghi rằng mã thực thi không đổi so với `9aaadd2`. Khi mã và tài liệu
 lệch nhau, mã là nguồn sự thật và tài liệu này phải được sửa trong cùng thay đổi.
 
 **Quy ước:** toàn bộ nội dung kỹ thuật đã gộp vào tệp này; các tham chiếu chéo cũ trở thành tên mục in đậm để không còn
@@ -92,7 +95,7 @@ flowchart TD
   PG["PostgreSQL 17.11 Control Plane<br/>Identity · Factory Model · Connections · Signals · Data Models<br/>Storage Designs / Versions / PhysicalRegistry · telemetry_generations"]
   LIVE["LiveStateProvider + HistoryRepository + TelemetryResetService"]
   API["FastAPI REST + WebSocket /stream"]
-  UI["React SPA: Overview · Factory Model · Data Collector · Data Models<br/>Historian & Storage (Storage Management · Historian) · Safe Reset Modal"]
+  UI["React SPA: Overview · Asset Model · Data Collector · Data Models<br/>Historian & Storage (Storage Management · Historian) · Dashboard<br/>Alarms & Events · Analytics · Reports · Administration"]
 
   OT -->|"Read-only OT"| ACQ
   PG -->|"Config snapshot + LISTEN/NOTIFY + LKG cache"| ACQ
@@ -121,7 +124,7 @@ flowchart TD
   deviation from plan §2, which lists Designer / Catalog / Historian; see ADR-009 "Deviation from plan §2"):
   1. `Storage Management` (`/historian/storage`, wizards under `/historian/storage/*`)
   2. `Historian` (`/historian/historian`)
-- **Legacy URL Compatibility:** `/historian/explorer`, `/historian/policies`, `/historian/retention`, `/storage` redirect safely into the new workspace while preserving query params.
+- **Legacy URL Compatibility:** `/historian`, `/historian/explorer`, `/historian/policies`, `/historian/retention`, `/historian/designer(/:id)`, `/historian/catalog(/:id)` and `/storage` redirect into the new workspace while preserving query params (`apps/web/src/App.tsx`).
 - **Safe `Revert To Zero` (`CLEAR_TELEMETRY_ONLY`):** Orchestrated multi-stage saga (`R0`–`R5` in `TelemetryResetService`) that fences writes via `telemetry_generations.active_epoch += 1`, purges tenant-scoped TDengine data, RabbitMQ old-epoch backlog, exports, and PG runtime state while keeping **100% of configuration entities, accounts, Factory Model, 5 Connections, 336 Signals, and 36 Data Models intact**, keeping the admin logged in without ever routing to `/register`.
 
 
@@ -155,6 +158,9 @@ Adopt **RabbitMQ Quorum Queues** (`factorix.telemetry.ingress` **topic** exchang
 
 - Production runs **`rabbitmq:4.4-management-alpine`** (`docker-compose.yml`); the original text said 4.0. The test stack
   (`docker-compose.test.yml`) still pins 4.0 - tracked as CT-15 in Phần III.
+- *(2026-12-10, doc audit)* CT-15 is closed: `docker-compose.test.yml` and `.github/workflows/ci.yml` now run
+  `rabbitmq:4.4-management-alpine` and `tdengine/tsdb:3.4.3.9`, i.e. the production images
+  (`test_safety_guards.py::test_test_stack_uses_production_images`).
 - The ingress exchange is a **topic** exchange with two lanes (live = at most 12 s old at publish time, replay/"legacy"
   otherwise); the DLX is a direct exchange. Messages are v2 batch envelopes (`obs-batch` (Phần III)).
 - Queue names and queue arguments are frozen runtime resources (ADR-018).
@@ -188,8 +194,10 @@ Storing all telemetry in monthly PostgreSQL `observations` partitions grew Postg
 
 #### Correction (2026-11-18)
 
-- Production runs **`tdengine/tsdb:3.4.3.9`**; the original text said 3.3.6.13 (still pinned by `docker-compose.test.yml`
-  as `tdengine/tdengine:3.3.6.13`, CT-15).
+- Production runs **`tdengine/tsdb:3.4.3.9`**; the original text said 3.3.6.13 (it was still pinned by `docker-compose.test.yml`
+  at the time of this note, CT-15).
+- *(2026-12-10, doc audit)* CT-15 is closed: the test stack and CI now run `tdengine/tsdb:3.4.3.9` and
+  `rabbitmq:4.4-management-alpine`, the production images.
 - Physical objects are registered in `storage_objects` (ADR-012); the logical `storage_physical_registry` of point 3
   is still written by the design publish path. Unifying the two registries is Phase C5 (ADR-017).
 
@@ -344,6 +352,14 @@ Replace full-wipe truncation unconditionally with **`TelemetryResetService`** (`
 - **Scoped Data Purge:** Increments `active_epoch` first, pauses Acquisition scope, drains/fences RabbitMQ & emergency spools, clears registered TDengine subtables in `fx_t_<tenant_hex>`, deletes only PG telemetry runtime tables (`latest_signal_state`, `observations`, `ingest_dedup`, `observation_quarantine`, `model_state`, `model_snapshots`), clears export artifacts/caches, verifies preflight vs postflight UUID+SHA256 checksums, and resumes Acquisition if previously active.
 - **UI State:** Operator stays logged in (`No Data` / `UNKNOWN` initially); fresh acquisitions auto-populate seconds after resume.
 
+#### Correction (2026-12-10, doc audit)
+
+- The protected scope above names `historian_saved_views`; **no such table exists**. The historian saved-view table is
+  `saved_queries` (created in `0001_initial`, extended by `0008_storage_and_historian`) and it is in
+  `PROTECTED_CONTROL_PLANE_TABLES` (`application/reset/constants.py`). The rest of the list matches the code at `5bb8200`.
+- The legacy full wipe this ADR replaces (`POST /api/v1/admin/revert-to-zero`) now answers `410 ENDPOINT_GONE`
+  (`transport/http/routers/auth.py`), so no un-scoped truncate path remains wired.
+
 #### Consequences
 
 - **Positive:** Mathematically prevents configuration loss or post-reset old-epoch data resurrection; idempotently resumable across crash at any stage `R0`–`R5` (`RESET-01..17`).
@@ -366,6 +382,13 @@ Supporting both a drag-and-drop Visual Storage Designer and a YAML/JSON Code edi
 1. **PostgreSQL 17 Owns All Metadata & ASTs:** Control-plane tables (`storage_designs`, `storage_design_versions`, `storage_datasets`, `storage_field_bindings`, `storage_recording_policies`, `storage_physical_registry`, `storage_dependencies`, `storage_operations`, `storage_exports`, `telemetry_generations`, `historian_saved_views`, `collector_runtime_status`) live in PostgreSQL via forward-only Alembic migrations (`0008_storage_and_historian`).
 2. **One Canonical AST (`factorix.io/storage/v1`):** Both Visual and Code modes edit/validate the exact same deterministic AST model. Layout positions (`ui_meta`) never force physical TDengine schema version bumps.
 3. **Declarative Compilation Only:** The `SchemaCompiler` resolves `$type[name].signal` references into immutable UUIDs at Validate/Publish and emits deterministic read-only TDengine DDL (`CREATE DATABASE`, `CREATE STABLE`, `CREATE TABLE`) verified against actual TDengine state. Raw SQL/Python execution in DSL or Query inputs is strictly forbidden.
+
+#### Correction (2026-12-10, doc audit)
+
+- `historian_saved_views` in point 1 is `saved_queries` (see the ADR-007 correction); no `historian_saved_views` table
+  exists at `5bb8200`.
+- Point 2 still holds, but the two compiler entry points are `modules/storage_dsl.py` (AST + field validation, including
+  `ROW_WIDTH_EXCEEDED`) and `modules/storage_compiler.py` (DDL). There is no single `SchemaCompiler` class.
 
 #### Consequences
 
@@ -523,6 +546,12 @@ The recording router (`storage_recording.py`) maps `ModelFieldUpdate` events to 
 - Recording router reads `source_kind = 'model_field'` bindings from `storage_source_bindings_v2`
 - Row assembly policy governs how model fields (5s cadence) are combined with raw fields (1s cadence): see ADR-011
 
+#### Correction (2026-12-10, doc audit)
+
+- `storage_recording.py` and `storage_source_bindings_v2` **do not exist**. Model-field capture is
+  `modules/storage_model_recorder.py` writing `storage_record_outbox`, and bindings live in `storage_bindings`
+  (migration `0010`); the RabbitMQ `ModelFieldUpdate` envelope described above was superseded by ADR-016.
+
 #### References
 
 - plan.md §6.3, §7.5
@@ -599,6 +628,13 @@ Stored in `storage_row_assembly.checkpoint_period` table for bounded window. Par
 - TDengine INSERT retry: detect `TS_DATA_ALREADY_INSERTED` for idempotent replays; treat as success when payload matches expected schema hash
 - Epoch fence: `telemetry_generations.data_epoch` incremented in PostgreSQL before `Clearing` phase of reset FSM
 - `ingestion_worker.py` dedup LRU keyed by `(event_uid, data_epoch)` — not just `event_uid` to prevent cross-epoch collision
+
+#### Correction (2026-12-10, doc audit)
+
+- `storage_row_assembly` (table) and `storage_assembly.py` (module) **do not exist**. The row-assembly policy is the
+  `storage_bindings.row_assembly_policy` column (`INDEPENDENT_EVENTS`, `LATEST_AS_OF_TRIGGER`, `TIME_BUCKET`,
+  `EXACT_TIMESTAMP`, `ATOMIC_EVENT` — migration `0010`). Signal carry-forward lives in the ingestion recording path
+  (`modules/recording_policy.py`); model-field last-value state is `storage_field_state` (ADR-016).
 
 #### References
 
@@ -872,7 +908,7 @@ To optimize storage without sacrificing fidelity:
 
 Industrial edge deployments of FactoriX represent substantial plant engineering investments:
 - Configured plant hierarchies (Enterprises, Sites, Areas, Lines, WorkCells, Machines).
-- Verified protocol driver connections (Modbus TCP/RTU, OPC UA, MQTT Sparkplug B, HTTP REST).
+- Verified protocol driver connections (Modbus TCP, OPC UA, MQTT, HTTP, WebSocket).
 - Commissioned signal point lists and calibration formulas.
 - Data models, calculation expressions, user accounts, and security access controls.
 
@@ -940,6 +976,12 @@ To reset operational telemetry without touching customer configurations, the sys
 - ADR-008: PostgreSQL Control Plane and Ownership
 - ADR-011: Row Assembly and Epoch Idempotency
 - ADR-012: Physical Storage Object Registry
+
+#### Correction (2026-12-10, doc audit)
+
+- The Context above lists "Modbus TCP/RTU, OPC UA, MQTT Sparkplug B, HTTP REST". The acquisition runtime ships exactly
+  five connectors — `modbus_tcp`, `opcua`, `mqtt`, `http`, `websocket` (`apps/acquisition/src/factorix_acquisition/errors.py`,
+  `PROTOCOL_CAPABILITIES`) — and no Modbus RTU, Sparkplug B, EtherNet/IP or S7 support.
 
 
 ---
@@ -1058,19 +1100,19 @@ in Phase B/C need one agreed owner per concept, otherwise every move re-opens th
 | Data Models | API | `output_groups*, model_templates, model_refs, model_state, model_snapshots` | `data_models`, `models_engine` |
 | Dashboards (read side, ADR-019) | API | `dashboards, dashboard_revisions, dashboard_templates` | `application/dashboards/service.py`, `/api/v1/dashboards/*` (reads signals, models, resources, storage bindings; writes nothing else) |
 | Telemetry Lifecycle (Reset) | API | `telemetry_generations` | `telemetry_reset` saga; other stores purged through ports (Phase C10) |
-| Legacy Edge (frozen) | API, only in edge mode | `edge_nodes, edge_enrollment_tokens, configuration_drafts/releases, deployment_events` | `/api/v1/edge-sync/*` (410 in acquisition mode), `/api/v1/edges` (still the collector status API) |
+| Legacy Edge (retired, P0.03) | — (no writer) | — (`edge_nodes`, `edge_enrollment_tokens`, `configuration_drafts`, `configuration_releases`, `deployment_events` were dropped by `0016_installation_profile`) | `/api/v1/edge-sync/*` answers `410 EDGE_SYNC_DISABLED` in every mode; `/api/v1/edges` is the current collector-status API |
 
 ##### Ownership map of shared resources
 
 | Resource | Owner | Current extra writers (frozen, to be routed through the owner) |
 |---|---|---|
 | `connections` config columns | Collector Config | `transport/app.py` (`POST /api/v1/jobs` touches `acquisition_jobs`) |
-| `connections.health*` | Health | acquisition `pg_control` (via `apply_connection_report`), Center sweep `app.py::_evaluate_connections`, `collect` pause/resume/archive, ingestion (edge mode), `edge_sync`, `telemetry._mark_connections_live` |
+| `connections.health*` | Health | — (single writer since R2-E C2: `application/health/health_service.py`; acquisition `pg_control.flush_connection_reports` → `apply_collector_reports`, Center sweep `sweep_no_data`, operator `set_operator_state`; `test_health_single_writer.py`) |
 | `collector_runtime_status` | Health (one row per process; each role writes only its own row) | — |
 | `latest_signal_state` | Ingestion | `telemetry` (edge path), `telemetry_reset` (purge) |
-| `commissioning_jobs` | Collector Config (commissioning) | acquisition (claim/finish), `edge_sync`, `app.py` reaper, `telemetry_reset` |
+| `commissioning_jobs` | Collector Config (commissioning) | acquisition (claim/finish), `app.py` reaper, `telemetry_reset` |
 | `audit_events` | `modules/common.audit` | ingestion, acquisition, `app.py` (own INSERTs with the same columns) |
-| `edge_nodes` | Legacy Edge | `collect`, `edge_sync`, `app.py`, `telemetry_reset`, **acquisition** (compat heartbeat) |
+| `edge_nodes` (dropped) | — | table removed by `0016_installation_profile`; only `telemetry_reset` looks at it (`to_regclass` guard), nothing reads or writes rows |
 | `storage_objects`, `storage_bindings` | Storage | `transport/storage_api.py` (direct SQL) |
 | `storage_operations` | Storage (operations log) | `storage_designs`, `storage_revisions`, `telemetry_migrator`, `telemetry_reset`, `storage_api` |
 | `storage_physical_registry` | Storage (to be merged into `storage_objects`, Phase C5) | `storage_compiler`, `storage_designs`, `storage_revisions` |
@@ -1092,6 +1134,14 @@ in Phase B/C need one agreed owner per concept, otherwise every move re-opens th
 | Telemetry wire format | `domain/canonical.py` | publisher/consumer import it; no second encoder of the item format |
 | Config revision | acquisition `config_provider` today → PG sequence (Phase C) | readers never derive their own |
 | Heartbeat schema | each role for its own row | readers parse through one function (Phase C/D4) |
+
+#### Correction (2026-12-10, doc audit)
+
+- Rows corrected in place in the map above: **Legacy Edge** (no writer; its five tables were dropped by
+  `0016_installation_profile`), **`connections.health*`** (one writer, `application/health/health_service.py`),
+  **`commissioning_jobs`** (`edge_sync` removed) and **`edge_nodes`** (dropped).
+- `apps/edge` and `modules/edge_sync.py` are gone; the `/api/v1/edge-sync/*` router survives only to answer 410.
+  `configuration_drafts`, `configuration_releases` and `deployment_events` no longer exist.
 
 #### Consequences
 
@@ -1230,6 +1280,20 @@ list, signal-only bindings checked one SQL query per binding, and no revision co
   gap, font scale); there is no theme table and no arbitrary CSS.
 - **No widget templates and no dashboard folders**; the 40-widget cap and the Historian caps are unchanged.
 
+##### Correction (2026-12-10, doc audit): document schema v2 and the canvas
+
+- The decision above is the v1 contract. The code now accepts **`schema_version` 1 and 2**
+  (`application/dashboards/registry.py::SUPPORTED_SCHEMA_VERSIONS`). v2 adds a top-level `objects` array, a
+  `settings.layout_mode: "grid" | "canvas"` plus `settings.canvas`, up to `MAX_CANVAS_OBJECTS = 200` canvas objects, a
+  `MAX_V2_DOCUMENT_BYTES = 2_000_000` document limit, and per-widget / per-object `property_bindings`
+  (`application/dashboards/documents.py`, `properties.py`). The built-in symbol library is served by
+  `GET /api/v1/dashboards/symbol-types` (`application/dashboards/symbols.py`).
+- "No process diagram / SVG canvas" and "the draft is stored normalized (schema v1)" therefore describe the v1 release
+  only; `Phần III` (Contract: Dashboard Studio) carries the current contract, including the v2 subsection.
+- Tenant templates can be fetched/renamed/re-categorised/refreshed with `GET` / `PATCH
+  /dashboards/templates/{id}`, and `DELETE /dashboards/{id}?force=true` deletes a dashboard in any state (without
+  `force` the archive-first rule and `409 NOT_ARCHIVED` still apply).
+
 #### Consequences
 
 - The Dashboard context depends on the Historian and live-stream contracts but does not extend them; a change
@@ -1254,7 +1318,7 @@ list, signal-only bindings checked one SQL query per binding, and no revision co
 
 ### FactoriX inter-process contracts
 
-Status: **descriptive (as-is, verified against `main` after the `edge` merge, 2026-12-03)**; owners updated by
+Status: **descriptive (as-is; re-verified against `5bb8200` on 2026-12-10, first verified after the `edge` merge on 2026-12-03)**; owners updated by
 ARCH-C and Release 1.0 hardening: see "Single owners" below.
 These documents describe what the code does today, not what it should do. Where the code disagrees with
 an earlier agreement (`v6_contracts.md` Q1–Q7, H1–H7, P1–P4) or with an ADR, the gap is listed under
@@ -1262,7 +1326,7 @@ an earlier agreement (`v6_contracts.md` Q1–Q7, H1–H7, P1–P4) or with an AD
 `xfail` reasons, so fixing a discrepancy flips a strict `xfail` and forces the fixer to update both the
 test and the doc in the same change.
 
-Process topology (one appliance container, three Python processes):
+Process topology (one appliance container: four Python processes in `EDGE` — two uvicorn listeners + `factorix_acquisition` + `factorix.ingestion` — and two in `CENTER`):
 
 ```
 acquisition  ──AMQP obs-batch v2──►  RabbitMQ  ──►  ingestion  ──PG tx: latest_signal_state + NOTIFY──►  API (uvicorn)
@@ -1297,7 +1361,7 @@ Who owns which table/queue/channel: **ADR-017**.
 | CT-02 | NOTIFY v1 → live cache | **Fixed (ARCH-C, C6):** a v1 event without `quality` is seeded `UNCERTAIN`, never GOOD, and never recorded as last good | ARCH-C | `test_notify_payloads.py::test_seed_live_cache_missing_quality_is_not_good` (pass) |
 | CT-03 | NOTIFY v2 | **Fixed (ARCH-C, C6):** the `latest_ids` path seeds the API live cache from the rows it reads (`notify_bridge._seed_live_cache_from_rows`); v2 is now the **default** (`FACTORIX_NOTIFY_FORMAT=v1` = kill switch) | ARCH-C | `test_v2_latest_ids_seeds_live_cache`, `test_v2_bridge_feeds_every_v1_consumer`, `test_v2_is_the_default_notify_format` (pass) |
 | CT-04 | NOTIFY v2 | **Fixed (ARCH-C, C6):** payloads are decoded by `v`/`kind` with `factorix_core.contracts.notify.parse_stream_events`; no substring sniffing | ARCH-C | `test_v2_payload_is_routed_by_the_bridge_and_not_by_the_v1_parser` (pass) |
-| CT-05 | NOTIFY health | **Fixed (ARCH-C):** ingestion (edge mode) emits health events on `factorix_health_changed` only | ARCH-C | documented |
+| CT-05 | NOTIFY health | **Fixed (ARCH-C):** health events are emitted on `factorix_health_changed` only (`application/health/health_service.py`; `application/ingestion/notify.py` keeps the channel constant) | ARCH-C | documented |
 | CT-06 | NOTIFY epoch | **Fixed (ARCH-C):** ingestion fences its live provider at the payload's `active_epoch` (`new_epoch` read too); `cached + 1` only when the payload has none | ARCH-C | `test_ingestion_accepts_every_config_and_epoch_payload` (pass) |
 | CT-07 | Config revision | **Fixed (ARCH-C):** the first load after an acquisition restart continues from the LKG revision + structure hash and never goes below the revision of the last acquisition heartbeat (`revision_floor`); `POST /api/v1/jobs` bumps `acquisition_jobs.config_revision`. A PG sequence `config_revision_seq` stays a Phase-D option | ARCH-C | `test_config_revision_monotonic_across_restart`, `test_post_jobs_bumps_the_job_config_revision` (pass) |
 | CT-08 | AMQP topology | **Fixed (ARCH-C, C9):** one owner — the ingestion consumer declares the topology; acquisition builds `BrokerConfig.from_settings(BrokerSettings(), declare_topology=False)` (same `FACTORIX_RABBITMQ_*` names/defaults) and only checks the ingress exchange passively | ARCH-C | `test_acquisition_and_ingestion_declare_identical_queue_arguments`, `test_passive_publisher_never_declares_queues` (pass) |
@@ -1305,7 +1369,7 @@ Who owns which table/queue/channel: **ADR-017**.
 | CT-10 | Freshness | **Fixed (ARCH-C, C1):** every evaluator goes through `application.live.freshness_service.FreshnessService` (job-interval fallback, API pipeline evidence, DELAYED); the browser uses the server `stale_after_ms` | ARCH-C | `test_freshness_matrix.py` (all cells pass, `KNOWN_MISMATCHES` empty) |
 | CT-11 | Freshness | **Fixed (ARCH-C, C1):** one `Freshness` enum and one quality enum (`domain.quality`; `signal_state.SourceQuality is Quality`); `quality.freshness_status` is a wrapper of the canonical rule | ARCH-C | `test_one_freshness_and_one_quality_enum` (pass) |
 | CT-12 | Freshness | **Fixed (ARCH-C, C1):** a STALE value of a connection whose health is DEGRADED/OFFLINE has `reason_code=CONNECTION_OFFLINE` (status stays STALE; data that arrives is never degraded) | ARCH-C | `test_stale_value_of_a_degraded_connection_is_connection_offline` (pass) |
-| CT-13 | HTTP | `/api/v1/edge-sync/*` (incl. `GET /edge-sync/secrets/{id}` which returns a decrypted secret) was mounted in acquisition mode | **fixed in A4(b)**: 410 Gone in acquisition mode | `test_safety_guards.py` |
+| CT-13 | HTTP | `/api/v1/edge-sync/*` (incl. `GET /edge-sync/secrets/{id}` which returns a decrypted secret) was mounted in acquisition mode | **fixed in A4(b), then retired (P0.03)**: every route answers `410 EDGE_SYNC_DISABLED` in every mode (`transport/http/routers/edge_legacy.py`); `modules/edge_sync.py` is gone; `/api/v1/admin/revert-to-zero` is `410 ENDPOINT_GONE` | `test_safety_guards.py` |
 | CT-14 | Runtime mode | image default `FACTORIX_COLLECTOR_MODE=edge` | **fixed**: Dockerfile (A4(a)), `infrastructure/docker/entrypoint.sh` (`MODE=${FACTORIX_COLLECTOR_MODE:-acquisition}`) and `Settings.collector_mode = "acquisition"` (B-10); `FACTORIX_COLLECTOR_MODE=edge` stays an explicit override | `test_safety_guards.py` (`test_image_and_compose_default_to_acquisition_mode`, `test_entrypoint_and_settings_default_to_acquisition_mode`) |
 | CT-15 | Test stack | `docker-compose.test.yml` ran `rabbitmq:4.0` and `tdengine/tdengine:3.3.6.13`; production runs `rabbitmq:4.4` and `tdengine/tsdb:3.4.3.9` | **fixed** (B-10 & Release 1.0): both `docker-compose.test.yml` and `.github/workflows/ci.yml` (`storage-integration`) use the production images (`postgres:17-alpine`, `rabbitmq:4.4-management-alpine`, `tdengine/tsdb:3.4.3.9`) | `test_safety_guards.py::test_test_stack_uses_production_images` |
 | CT-16 | Settings | personal mailbox as SMTP default | **fixed in A5** (`settings.py`) | — |
@@ -1350,8 +1414,8 @@ Who owns which table/queue/channel: **ADR-017**.
 | | |
 |---|---|
 | Producer | acquisition `AcquisitionRuntime.connection_report(reset=True)` every heartbeat (5 s), leader only |
-| Applied by | acquisition `PgControlPlane.flush_connection_reports` → `factorix.domain.health.apply_connection_report` → `UPDATE connections SET health,last_error,last_success_at` (+ audit + `factorix_health_changed`) |
-| Transport | in-process call (acquisition imports Center's `domain.health`); there is no typed wire object yet |
+| Applied by | acquisition `PgControlPlane.flush_connection_reports` → `factorix.application.health.health_service.apply_collector_reports` (single writer, R2-E C2) → `UPDATE connections SET health,last_error,last_success_at` (+ audit + `factorix_health_changed`) |
+| Transport | in-process call on the acquisition's own asyncpg pool (acquisition imports Center's `application/health/health_service`, which applies the `domain/health` rules); there is no typed wire object |
 | Tests | `apps/center/tests/contracts/test_runtime_status_contract.py` (`test_acquisition_report_states_*`, `test_report_state_to_connection_health`) |
 
 #### 1. Report (per connection id)
@@ -1385,10 +1449,10 @@ future; a connection marked DEGRADED by the Center "no samples" sweep is not cle
 
 #### 3. Other writers of `connections.health` (for the ownership map, ADR-017)
 
-Center sweep `transport/background/health_loop.py::_evaluate_connections` (DEGRADED "No samples received for N s." for bound connections
-acquisition runs nothing for, predicate re-checked in the UPDATE); `collect.py` pause / resume / archive;
-`edge_sync.py` and `telemetry._mark_connections_live` (edge mode); ingestion (edge mode, recovery from the
-"No samples" state). Target: one `HealthService` writer (Phase C2).
+Center sweep `health_service.sweep_no_data` (DEGRADED "No samples received for N s." for bound connections
+acquisition runs nothing for, predicate re-checked in the UPDATE); `health_service.set_operator_state` (pause /
+resume / archive). The former edge-mode writers (`edge_sync.py`, `telemetry._mark_connections_live`, ingestion edge
+recovery) were removed with `apps/edge` (P0.03). Target reached: one `HealthService` writer (Phase C2).
 
 **Since R2-E C2 (ARCH-C):** `application/health/health_service.py` is the only module with an
 `UPDATE connections … SET health|last_error|last_success_at` (`test_health_single_writer.py`). Evidence entry
@@ -1822,6 +1886,32 @@ resolved at view time), `VARIABLE_DEFAULT_NOT_FOUND`, `VARIABLE_TYPE_MISMATCH`, 
 4. Display transform (`scale`, `offset`) and reductions run client-side on bounded data only.
 
 
+#### 8. Document schema v2 (current; schema v1 stays readable)
+
+`schema_version: 2` is accepted, validated and stored as-is; v1 documents keep working (a v1 draft is not rewritten).
+Relative to §1-§7 above, v2 adds:
+
+* a top-level `objects` array (canvas) of `CanvasObject`: `id`, `kind ∈ widget|symbol|shape|connector|group|label|image`,
+  `geometry` (`x`, `y`, `w`, `h`, `rotation`, `z_index`), `locked`, `hidden`, `parent_id`, `symbol_ref`, `shape_kind`,
+  `widget_id`, `text`, `style`, `bindings`, `property_bindings`, connector `from` / `to` / `route` / `points`, and
+  `action` (`kind ∈ none|inspect|trend|dashboard|page`, `dashboard_id`, `page`, `carry_variables`) —
+  `application/dashboards/documents.py::CanvasObject`.
+* `settings.layout_mode: "grid" | "canvas"` (default `grid`) and `settings.canvas`: `width`, `height` (320-8192),
+  `scale_mode ∈ fit|actual|fill`, `background`, `grid_size` (4-100), `snap` (`documents.py::SettingsV2`, `CanvasSettings`).
+* per-widget and per-object `property_bindings` (≤ 16 per element): one target property plus a normal source, validated
+  by `application/dashboards/properties.py`.
+* the built-in symbol library used by `kind: "symbol"` objects: `GET /api/v1/dashboards/symbol-types` →
+  `{schema_version:1, categories:[{id,label}], symbol_types:[…]}` (`application/dashboards/symbols.py`).
+* template maintenance: `GET /dashboards/templates/{id}` and `PATCH /dashboards/templates/{id}` (`name?`,
+  `description?`, `category?`, `dashboard_id?` — a `dashboard_id` refreshes the stored snapshot), plus
+  `DELETE /dashboards/{id}?force=true` (delete in any state; without `force` the archive-first rule still applies).
+* limits served with the registry (`registry.py`): `supported_schema_versions: [1, 2]`, `max_widgets=40`,
+  `max_variables=10`, `max_bindings_per_document=400`, `max_canvas_objects=200`, `max_document_bytes=1_500_000` (v1)
+  and `max_v2_document_bytes=2_000_000` (v2).
+
+Unknown keys are still rejected, and the two validation levels are unchanged (structural on write, completeness +
+resolution on publish).
+
 ---
 
 ### Contract: quality, freshness, effective status and health
@@ -1839,7 +1929,7 @@ resolved at view time), `VARIABLE_DEFAULT_NOT_FOUND`, `VARIABLE_TYPE_MISMATCH`, 
 | **Source quality** (`quality` on the wire, `raw_quality` in the API) | `GOOD`, `UNCERTAIN`, `BAD` (+ `STALE` exists in `domain.quality.Quality` for the wire enum, never produced by acquisition) | the protocol read / decoder in acquisition |
 | **Freshness** (`signal_state.Freshness`) | `FRESH`, `DELAYED`, `STALE`, `UNKNOWN`, `NO_DATA` | time since `last_acquired_at` + pipeline evidence |
 | **Effective status** (`EffectiveStatus`) | `GOOD`, `UNCERTAIN`, `BAD`, `STALE`, `NO_DATA`, `DISABLED`, `PAUSED` | combination below; what the UI badges show |
-| **Reason code** (`ReasonCode`) | `OK`, `DISABLED`, `NO_OBSERVATIONS`, `RAW_SOURCE_BAD`, `RAW_SOURCE_UNCERTAIN`, `NO_FRESH_ACQUISITION`, `UNVERIFIED_AFTER_RESTART`, `CONNECTION_OFFLINE` (never produced, CT-12), `CONNECTION_PAUSED`, `NULL_VALUE`, `FIELD_MISSING`, `SOURCE_CLOCK_SKEW`, `DELIVERY_DELAYED`, `DELIVERY_STALLED` | |
+| **Reason code** (`ReasonCode`) | `OK`, `DISABLED`, `NO_OBSERVATIONS`, `RAW_SOURCE_BAD`, `RAW_SOURCE_UNCERTAIN`, `NO_FRESH_ACQUISITION`, `UNVERIFIED_AFTER_RESTART`, `CONNECTION_OFFLINE` (produced when the connection is DEGRADED/OFFLINE, CT-12), `CONNECTION_PAUSED`, `NULL_VALUE`, `FIELD_MISSING`, `SOURCE_CLOCK_SKEW`, `DELIVERY_DELAYED`, `DELIVERY_STALLED` | |
 
 `domain/quality.py` also defines a second `Freshness` (`FRESH/STALE/UNKNOWN`) and `freshness_status()`; both
 have no caller and are **not** the rule (CT-11).
@@ -1996,7 +2086,7 @@ Denied routes fail closed with HTTP `403` and `error.code = "ROLE_NOT_SUPPORTED"
 
 | | |
 |---|---|
-| Summary | In acquisition mode (the appliance default) the three FactoriX processes **do not call each other over HTTP**. |
+| Summary | In acquisition mode (the appliance default) the FactoriX processes **do not call each other over HTTP**. |
 | Tests | `apps/center/tests/contracts/test_route_table.py` (route snapshot `golden/routes.txt`), `apps/center/tests/unit/test_safety_guards.py` |
 
 #### 1. Inventory (verified by grep of `apps/*/src` and the live appliance access log, 2026-11-18)
@@ -2014,21 +2104,23 @@ this check and **0** requests to `/api/v1/edge-sync/*`.
 
 #### 2. Legacy Edge API in acquisition mode (A4(b))
 
-Since 2026-11-18 every `/api/v1/edge-sync/*` route answers **410 Gone** with
-`{"error":{"code":"EDGE_SYNC_DISABLED",…}}` when `FACTORIX_COLLECTOR_MODE=acquisition`, before any database
-session is opened and before body validation (`transport/http/routers/edge_legacy.py::_legacy_edge_sync_enabled`). Reason:
-`GET /edge-sync/secrets/{id}` returns a **decrypted** connection secret to any valid Edge bearer token, and
-nothing in acquisition mode uses the API. In `edge` mode the routes behave exactly as before. The routes stay
-registered (route table unchanged) until plan S17 retires the Edge path (Phase D2).
+Since P0.03 the legacy Edge API is **permanently retired**: every `/api/v1/edge-sync/*` route answers **410 Gone**
+with `{"error":{"code":"EDGE_SYNC_DISABLED",…}}` in **every** mode, before any database session is opened and
+before body validation (`transport/http/routers/edge_legacy.py::_legacy_edge_sync_enabled`). There is no `edge` mode to
+fall back to: `apps/edge` and `modules/edge_sync.py` are gone and `FACTORIX_COLLECTOR_MODE=edge` only logs a
+deprecation warning (`infrastructure/docker/entrypoint.sh`). Reason: `GET /edge-sync/secrets/{id}` returned a
+**decrypted** connection secret to any valid Edge bearer token. The route table keeps these paths only until the
+router itself is deleted; `POST /api/v1/admin/revert-to-zero` answers `410 ENDPOINT_GONE` for the same reason.
 
-`FACTORIX_COLLECTOR_MODE` defaults to `acquisition` in the image (`Dockerfile`, A4(a)) and in
-`docker-compose.yml` (`${FACTORIX_COLLECTOR_MODE:-acquisition}`, so a deliberate rollback to `edge` is one
-variable in the project `.env`). `entrypoint.sh` and `Settings.collector_mode` still default to `edge` when the
-variable is absent entirely (CT-14, WS-P / Phase C7).
+`FACTORIX_COLLECTOR_MODE` defaults to `acquisition` in the image (`Dockerfile`, A4(a)), in `docker-compose.yml`
+(`${FACTORIX_COLLECTOR_MODE:-acquisition}`), in `infrastructure/docker/entrypoint.sh`
+(`MODE="${FACTORIX_COLLECTOR_MODE:-acquisition}"`) and in `Settings.collector_mode = "acquisition"`
+(`platform/settings.py`). `FACTORIX_COLLECTOR_MODE=edge` is still accepted but only logs a deprecation warning and
+enables nothing (CT-14).
 
 #### 3. Browser-facing REST
 
-Not an inter-process contract, but locked by the route snapshot: 210 (method, path) pairs at HEAD + WIP.
+Not an inter-process contract, but locked by the route snapshot: **301** (method, path) pairs in `apps/center/tests/contracts/golden/routes.txt` at `5bb8200`.
 Error body for every `AppError`: `{"error":{"code","message","field_errors","correlation_id","retryable"}}`.
 Known shape defect: CT-01 (`GET /api/v1/storage/operations` registered twice).
 
@@ -2085,10 +2177,10 @@ listens to it — CT-17, ADR corrected.)
 
 | Channel | Producers (module) | Listeners | Payload | Listener semantics |
 |---|---|---|---|---|
-| `factorix_config_changed` | `application/legacy_edge/fleet.py::_notify_config_changed` (collector connections / signals / formulas); `storage_designs` (×4); storage object pause / resume / retire (`transport/http/routers/storage/td_objects.py::_lifecycle`, H7); `application/reset/telemetry_reset.py` (R1, R5); `transport/http/routers/connections.py` `POST /api/v1/jobs` (×2) | acquisition `PgNotifyListener` (wake-up only, payload ignored); ingestion `_on_pg_notify` | `{"tenant_id": "<uuid>"}`; storage designs add `kind, design_id, version`; reset sends the epoch payload below | acquisition: re-read the whole snapshot (`config-revision` (Phần III)); ingestion: invalidate that tenant's catalog (payload without a valid `tenant_id` → invalidate all tenants) |
+| `factorix_config_changed` | `application/collector/config_notify.py::notify_config_changed` (collector connections / signals / formulas); `storage_designs` (×4); storage object pause / resume / retire (`transport/http/routers/storage/td_objects.py::_lifecycle`, H7); `application/reset/telemetry_reset.py` (R1, R5); `transport/http/routers/connections.py` `POST /api/v1/jobs` (×2) | acquisition `PgNotifyListener` (wake-up only, payload ignored); ingestion `_on_pg_notify`; API `notify_bridge` (pushes `catalog_changed` to the browser) | `{"tenant_id": "<uuid>"}`; storage designs add `kind, design_id, version`; reset sends the epoch payload below | acquisition: re-read the whole snapshot (`config-revision` (Phần III)); ingestion: invalidate that tenant's catalog (payload without a valid `tenant_id` → invalidate all tenants) |
 | `factorix_epoch_changed` | `telemetry_reset` (R1 `RESETTING`, R5 `ACTIVE`) | acquisition (wake-up epoch + config loops); ingestion (invalidate catalog + recording state + dedup LRU of the tenant); API bridge (fence the live cache) | `{"tenant_id","previous_epoch","active_epoch","new_epoch","lifecycle_state","operation_id","kind"}` — `active_epoch == new_epoch` (two names, both kept for compatibility) | API reads `active_epoch` (falls back to `new_epoch`). Ingestion ignores the number and fences its own live provider at `cached_epoch + 1` (CT-06); its catalog reload (≤ 2 s) restores the real epoch |
 | `factorix_stream_events` | ingestion `commit_batch_metadata` | API `_pg_notify_bridge_loop` | **v1** (default): `{"events":[event,…]}`; **v2** (`FACTORIX_NOTIFY_FORMAT=v2`): `{"v":2,"kind":"latest_ids",…}` | see §1 / §2 |
-| `factorix_health_changed` | acquisition `pg_control.flush_connection_reports` (only when `health` or `last_error` changed); ingestion (edge mode only, connection recovered) | API bridge | `{"tenant_id","event":{type:"health",entity:"connection",id,health,effective_health,last_error,last_success_at}}` | parsed to `{kind:"health",tenant_id,payload:event}`; `last_success_at` also feeds `PipelineEvidence.note_source` |
+| `factorix_health_changed` | `application/health/health_service.py` (only when `health` or `last_error` changed; the acquisition report and the Center sweep both go through it); ingestion `application/ingestion/notify.py` (connection recovered) | API bridge | `{"tenant_id","event":{type:"health",entity:"connection",id,health,effective_health,last_error,last_success_at}}` | parsed to `{kind:"health",tenant_id,payload:event}`; `last_success_at` also feeds `PipelineEvidence.note_source` |
 | `factorix_commissioning` | `collect` (capture request, commission/test request) | acquisition (wake the commands loop, payload ignored; it claims `PENDING` rows with `FOR NO KEY UPDATE SKIP LOCKED`) | `{"job_id","connection_id"}` | — |
 
 #### 1. `factorix_stream_events` v1 (kill switch `FACTORIX_NOTIFY_FORMAT=v1` since ARCH-C)
@@ -2298,7 +2390,7 @@ vars `FACTORIX_RABBITMQ_LIVE_QUEUE`, `..._BINDING_PATTERN`, `..._LIVE_BINDING_PA
 |---|---|---|
 | `role` | `acquisition` | `ingestion` |
 | `health` | `HEALTHY` \| `DEGRADED` (DEGRADED when config invalid, activation error, storage/gap error, broker not OK, or a configured job not running) | `HEALTHY` when TDengine answers its probe, else `DEGRADED` |
-| `software_version` | `FACTORIX_ACQUISITION_VERSION` (default `acq-v1`) | constant `s06-worker` (CT-19) |
+| `software_version` | `FACTORIX_ACQUISITION_VERSION` (default `acq-v1`) | `FACTORIX_INGESTION_VERSION` (default `ingestion-v1`; CT-19 fixed) |
 | `config_revision` | snapshot revision in force (`config-revision` (Phần III)) | constant `1` (CT-19) |
 | `spool_pending` / `fast_buffered` | SQLite spool PENDING rows / RAM queue length | `0` |
 | `broker_ok` | publisher connected and confirming | both consumers have an open channel |
@@ -2608,7 +2700,7 @@ py-spy record -o /tmp/ingestion_flamegraph.svg --pid <INGESTION_PID> --duration 
 
 ##### Target 2: RabbitMQ Prefetch & Ingestion Concurrency Tuning (FX-S07)
 - **File:** `settings.py:43,53`, `apps/center/src/factorix/ingestion/__main__.py`
-- **Issue:** `ingestion_consumer_concurrency=128` with RabbitMQ `prefetch_count=128` creates excessive thread context switching and lock contention against TDengine executor pool (`workers=4`).
+- **Issue:** `ingestion_consumer_concurrency=128` with RabbitMQ `prefetch_count=128` (CT-21 has since been fixed: `rabbitmq_prefetch=8` replay / `rabbitmq_live_prefetch=32` live in `platform/settings.py`) creates excessive thread context switching and lock contention against TDengine executor pool (`workers=4`).
 - **Optimization:** Align consumer prefetch to batch size (e.g., prefetch=32, concurrency=16–32). Match TDengine thread pool.
 - **Expected Impact:** 30–40% reduction in `factorix-rabbitmq` Erlang scheduler CPU and appliance context switching.
 
@@ -2684,7 +2776,7 @@ During `Revert To Zero`, the following entities are strictly protected and verif
 #### 3. What IS Cleared During Reset
 
 1. **TDengine Time-Series Rows:** All rows across subtables within the active tenant/site scope.
-2. **PostgreSQL runtime tables:** the tenant's rows in `latest_signal_state` are deleted (signals then show `NO_DATA` until new data arrives), together with `observations`, `ingest_dedup`, `observation_quarantine`, `model_snapshots`, `model_state`, `commissioning_jobs`, `export_jobs` (`CLEARED_PG_TABLES` in `application/reset/constants.py`).
+2. **PostgreSQL runtime tables:** the tenant's rows in `latest_signal_state` are deleted (signals then show `NO_DATA` until new data arrives), together with `observations`, `ingest_dedup`, `observation_quarantine`, `model_snapshots`, `model_state`, `commissioning_jobs`, `export_jobs`, `storage_field_state`, `storage_record_outbox` (`CLEARED_PG_TABLES` in `application/reset/constants.py`).
 3. **Model Snapshots & Transient History:** Model evaluation snapshots derived from old telemetry.
 4. **RabbitMQ In-Flight Backlog:** Queued messages tagged with the old epoch are rejected/drained.
 5. **Acquisition Local Spool:** SQLite spool records tagged with the old epoch are cleared.
@@ -2709,6 +2801,9 @@ stateDiagram-v2
     VERIFYING --> NEEDS_RECOVERY: Drift or lingering old rows detected
 ```
 
+The diagram uses conceptual phase names. The stage ids in code are `R0_PREFLIGHT`, `R1_QUIESCING`, `R2_PURGE_BROKER`,
+`R3_CLEAR_TDENGINE`, `R4_CLEAR_PG_RUNTIME_CACHES`, `R5_RESUME_AND_AUDIT` (`application/reset/constants.py`).
+
 ##### 4.1 Epoch Fencing Guarantee
 - When the reset starts, PostgreSQL updates `telemetry_generations.active_epoch = active_epoch + 1`.
 - Any delayed message arriving from RabbitMQ or SQLite spool with `data_epoch <= old_epoch` is dropped immediately by the ingestion worker.
@@ -2717,6 +2812,10 @@ stateDiagram-v2
 ---
 
 #### 5. UI Modal Verification Steps (`RevertToZeroModal.tsx`)
+
+**Baseline note (2026-12-10):** at `5bb8200` the SPA contains no `RevertToZeroModal.tsx` and no browser code calls
+`/api/v1/admin/telemetry-reset/*` (grep of `apps/web/src`): the API is the only client surface. The steps below are
+kept as the historical UI verification script; the endpoints they name still exist in `golden/routes.txt`.
 
 1. User navigates to Settings / Admin → `Clear Telemetry & Operational History`.
 2. Modal loads dynamic preview from `GET /api/v1/admin/telemetry-reset/preview`.
@@ -2754,7 +2853,7 @@ stateDiagram-v2
 ### FactoriX Data Dictionary — PostgreSQL Control Plane (`0008`) & TDengine Data Plane
 
 **Migration Revision:** `0008_storage_and_historian` (extends `0007_data_model_v2`)  
-**TSDB Engine:** TDengine `3.3.6.13` Community Edition (`PRECISION 'us'`)
+**TSDB Engine:** TDengine `3.4.3.9` Community Edition (`PRECISION 'us'`)
 
 ---
 
@@ -2811,14 +2910,18 @@ Each FactoriX tenant maps deterministically to its own isolated database:
 | Layer | Component | Exact Version / Tag | Protocol / Interface | License | Operational Notes |
 |---|---|---|---|---|---|
 | Control Plane DB | PostgreSQL | `postgres:17-alpine` / `postgresql-17` (`17.11`) | TCP `5432` (`asyncpg 0.32.0`) | PostgreSQL License (Permissive) | Stores auth, Factory Model, Connections/Secrets, Signals, Data Models, Storage Designs, Physical Registry, Epochs, Audit. |
-| Transport Broker | RabbitMQ | `rabbitmq:4.0-management-alpine` (`4.0.9`, Erlang `27.3.4.19`) | AMQP 0-9-1 (`aio-pika 10.2.3`) + Mgmt HTTP `:15672` | MPL-2.0 | Quorum queues (`x-queue-type: quorum`), durable publisher confirms, manual ACK, `at-least-once` DLX, `reject-publish` overflow. |
-| Time-Series Historian | TDengine | `tdengine/tdengine:3.3.6.13` (Community Edition) | WebSocket `taosws` `:6041` (`taos-ws-py 0.7.1`) | Server: AGPL-3.0 (standalone container boundary); Python client: MIT/Apache | Deployed as an isolated separate container accessed exclusively over network protocol (WebSocket). Enterprise-only features are NOT required or invoked. |
+| Transport Broker | RabbitMQ | `rabbitmq:4.4-management-alpine` (Erlang 27) | AMQP 0-9-1 (`aio-pika 10.2.3`) + Mgmt HTTP `:15672` | MPL-2.0 | Quorum queues (`x-queue-type: quorum`), durable publisher confirms, manual ACK, `at-least-once` DLX, `reject-publish` overflow. |
+| Time-Series Historian | TDengine | `tdengine/tsdb:3.4.3.9` (Community Edition) | WebSocket `taosws` `:6041` (`taos-ws-py 0.7.1`) | Server: AGPL-3.0 (standalone container boundary); Python client: MIT/Apache | Deployed as an isolated separate container accessed exclusively over network protocol (WebSocket). Enterprise-only features are NOT required or invoked. |
 | Backend Runtime | Python | `python:3.12-slim-bookworm` (container) / `3.14` (host venv) | FastAPI `0.162.0`, Uvicorn `0.54.0` | PSF | Uses pre-built `taos-ws-py==0.7.1` & `aio-pika==10.2.3` binary wheels (no Rust toolchain needed in runtime image). |
 | Frontend Runtime | Node.js / React | `node:22-bookworm-slim` (`v24.16.0` host), React `18.3.1`, Vite `5.4.11`, TS `5.6.3`, `@xyflow/react` `12.12.1` | REST `/api/v1/*` + WebSocket `/stream` | MIT | E2E verification via Chromium Playwright (`1.65.0`). |
 
 ---
 
 #### 2. Empirical POC Findings (TDengine 3.3.6.13 & RabbitMQ 4.0.9)
+
+**Scope of the evidence below:** these measurements were taken on TDengine `3.3.6.13` and RabbitMQ `4.0.9` POC
+containers. They are kept as historical evidence; the shipped stack is `tdengine/tsdb:3.4.3.9` +
+`rabbitmq:4.4-management-alpine` (see §1, and CT-15 in Phần III).
 
 All items below were empirically executed and observed against the live isolated containers before schema/worker coding:
 
@@ -2832,7 +2935,7 @@ All items below were empirically executed and observed against the live isolated
    - **SQL String Escaping Critical Finding:** Unescaped `\uXXXX` or backslashes inside SQL single quotes are interpreted by the TDengine SQL lexer (`"°C"` -> JSON `\u00b0C` failed exact comparison until escaping `\` -> `\\` and `'` -> `\'`, OR binding via `stmt2_statement`). Production writes will escape backslashes + quotes consistently and validate JSON serialization before persisting.
    - **Non-finite floats (`NaN`, `Infinity`)**: TDengine rejects `'NaN'`, `NaN`, `Infinity` with `QueryError [0x0216]`. Canonical ingestion normalizes/rejects non-finite floats before persistence (`BAD` / `NON_FINITE_VALUE` or quarantine).
    - **Cross-tenant Deletion Defense-in-Depth:** Although `DELETE FROM <stable> WHERE tag = ...` is supported in 3.3.6.13, `DELETE FROM` cannot be trusted alone across shared super tables during tenant-scoped resets. FactoriX mandates **per-tenant TDengine databases** (`fx_t_<tenant_hex>`) AND explicit subtable enumeration via PostgreSQL `storage_physical_registry` (`DELETE FROM <db>.<subtable> WHERE ts <= ...`).
-   - **Row-Width Hard Limit (`65,531` bytes, `[0x263E]`):** TDengine `3.3.6.13` counts `NCHAR(n)` as `4*n` bytes and `VARCHAR(n)` as `n` bytes toward a strict `65,531`-byte maximum row width. `model_snapshots` is sized cleanly at `body_text VARCHAR(48000)` + `errors_json VARCHAR(8192)`, and `SchemaCompiler` rejects any compiled supertable exceeding `64,500` bytes (`ROW_WIDTH_EXCEEDED`, `string/enum <= 15000`, `json <= 60000`).
+   - **Row-Width Hard Limit (`65,531` bytes, `[0x263E]`):** TDengine `3.3.6.13` counts `NCHAR(n)` as `4*n` bytes and `VARCHAR(n)` as `n` bytes toward a strict `65,531`-byte maximum row width. `model_snapshots` is sized cleanly at `body_text VARCHAR(48000)` + `errors_json VARCHAR(8192)`, and the storage DSL field validation rejects a table whose declared row exceeds `64,500` bytes (`ROW_WIDTH_EXCEEDED`, `string/enum <= 15000`, `json <= 60000` — `modules/storage_dsl.py`); the object layer additionally warns above `65,535` bytes (`modules/storage_objects.py`, `ROW_WIDTH_WARNING`).
    - **Non-Breaking vs Breaking Schema Evolution:** Non-breaking Managed dataset versions reuse the existing supertable (`ALTER STABLE ... ADD COLUMN ...` executed before new subtables), while breaking updates allocate `_v<version>` supertables + version-salted subtable names (`v{epoch}:...`) so historical data remains queryable during cutover.
    - **Batched Write POC (`test_tdengine_x1_and_x10_batched_benchmark`):** `x1` (`300` rows across `300` cold auto-created subtables): `0.334s` (`899 obs/s`) standalone / `1.245s` (`241 obs/s`) during full container regression; `x10` (`3,000` rows across `300` subtables): `0.604s` (`4,969 obs/s`) standalone / `2.931s` (`1,024 obs/s`) during full container regression over host WebSocket to Docker Desktop.
    - **Backup / Restore POC (`taosdump 3.3.6.13`):** Requires destination directory pre-created (`mkdir -p`); `taosdump -D <db> -o <dir>` and `taosdump -i <dir>` exit `0` and restore Avro tag metadata + table schemas + typed rows identically (`1/1` verified).
@@ -2850,7 +2953,7 @@ All items below were empirically executed and observed against the live isolated
 
 #### 4. Licensing & Compliance Summary
 
-- **AGPL-3.0 Separation:** TDengine Community Server (`tdengine/tdengine:3.3.6.13`) runs unmodified in its own container/process communicating strictly over WebSocket (`:6041`) with `taos-ws-py`. FactoriX Center/Acquisition Python services do not embed or link `libtaos` server internals. Operators opting for commercial SLA or enterprise features may swap `FACTORIX_TDENGINE_DSN` to an externally licensed TDengine Enterprise/TSDB instance without code changes; no Enterprise-only SQL extensions are depended upon in `v1`.
+- **AGPL-3.0 Separation:** TDengine Community Server (`tdengine/tsdb:3.4.3.9`) runs unmodified in its own container/process communicating strictly over WebSocket (`:6041`) with `taos-ws-py`. FactoriX Center/Acquisition Python services do not embed or link `libtaos` server internals. Operators opting for commercial SLA or enterprise features may swap `FACTORIX_TDENGINE_DSN` to an externally licensed TDengine Enterprise/TSDB instance without code changes; no Enterprise-only SQL extensions are depended upon in `v1`.
 - **PostgreSQL / RabbitMQ:** Both ship under permissive/weak-copyleft licenses (`PostgreSQL License` / `MPL-2.0`).
 
 
@@ -2940,7 +3043,7 @@ spec:
 | `float64` | `DOUBLE` | Finite IEEE-754 double (`NaN` / `±Infinity` rejected before write; `-0.0` preserved). |
 | `timestamp` | `TIMESTAMP` | UTC microsecond precision (`PRECISION 'us'`). |
 | `string` / `enum` | `NCHAR(n)` | Default `n = 1024`, max `15000` Unicode characters. |
-| `json` | `VARCHAR(n)` | Default `n = 16384`, max `60000` bytes; escaped cleanly against SQL `\uXXXX` / `{}` quirks, with compiler row-width guard (`<= 64,500` B against TDengine `65,531` B max row limit). |
+| `json` | `VARCHAR(n)` | Default `n = 16384`, max `60000` bytes; escaped cleanly against SQL `\uXXXX` / `{}` quirks, with a row-width guard in the DSL field validation (`<= 64,500` B against the TDengine `65,531` B max row limit). |
 
 ##### Breaking vs Non-Breaking Schema Evolution
 - **Non-breaking:** Layout `uiMeta` updates, new datasets, new fields (`ALTER STABLE ... ADD COLUMN`), retention extension, recording mode or deadband adjustments.
@@ -2965,7 +3068,7 @@ This document describes the lifecycle and operations for physical TDengine stora
 
 ```
 TDengine Instance
-└── Database (fx_t_<tenant>_<name>)
+└── Database (tenant DB: `fx_t_<32 hex of the tenant uuid>`; user-created DBs keep their own name — `fx_t_` is reserved)
     └── Supertable (STable) — defines columns + tags template
         └── Subtable — USING STable TAGS(...) — holds time-series rows
 ```
@@ -3107,7 +3210,7 @@ Physical storage metadata and recording configuration live in the following Post
 | `storage_objects` | Managed catalog of TDengine objects (`object_type`: `database`, `stable`, `subtable`), storing `physical_db`, `physical_name`, `parent_id`, `parent_name`, `display_name`, `description`, `status` (`ACTIVE \| PAUSED \| RETIRED \| PURGED \| ERROR`), `schema_json`, `tags_json`, `recording_json`, `binding_revision`, and optimistic-locking `revision`. |
 | `storage_object_drafts` | Uncommitted wizard drafts for creating/editing databases, supertables, and subtables before execution. |
 | `storage_bindings` | Links canonical sources (`source_kind`: `signal \| model_field`) to target subtable columns with `row_assembly_policy` (`INDEPENDENT_EVENTS`, `LATEST_AS_OF_TRIGGER`, `TIME_BUCKET`, `EXACT_TIMESTAMP`, `ATOMIC_EVENT`), `source_data_type`, and `status` (`ACTIVE \| PAUSED \| RETIRED`). |
-| `storage_operations` | Audit & state journal for physical DDL operations, bulk jobs, and Telemetry Reset lifecycle transitions (`RUNNING`, `COMPLETED`, `FAILED_FENCED`, etc.). |
+| `storage_operations` | Audit & state journal for physical DDL operations, bulk jobs, and Telemetry Reset lifecycle transitions (`DRAFT`, `VALIDATING`, `PLANNED`, `PREPARING`, `APPLYING`, `VERIFYING`, `APPLIED`, `FAILED`, `RECOVERING`, `CANCELLED`, `PENDING`, `RUNNING`, `COMPLETED`, `PAUSED_RETRYABLE` — migration `0009`; `FAILED_FENCED` belongs to `telemetry_generations.lifecycle_state`). |
 | `storage_record_outbox` | Durable delivery/retry outbox for model-field writes into managed subtables (`CONFIRMED`, `PENDING`, `FAILED`). |
 | `storage_field_state` | Last recorded per-binding state for `ON_CHANGE` / `INDEPENDENT_EVENTS` suppression (cleared on Telemetry Reset). |
 | `storage_physical_registry` | Legacy compatibility fallback mapping logical items to physical TDengine tables (`tier = 'MANAGED'`). |
@@ -3187,8 +3290,8 @@ To ensure that internal secrets and sensitive user credentials are never exposed
 ##### Layer 1: Table & Schema Denylist (Server-Side)
 The following tables (`SENSITIVE_TABLES` in `apps/center/src/factorix/platform/pg_explorer_role.py`, used by the explorer and by the read-only role grants) are hidden from the table list and refused for preview and count:
 - `admin_accounts`, `sessions`, `password_reset_codes`, `login_throttle` (credentials and sign-in state)
-- `secret_store`, `edge_enrollment_tokens` (connection credentials and enrollment tokens)
-- `audit_events`
+- `secret_store` (connection credentials)
+- `audit_events`, `peer_trust`, `pairing_sessions` (audit trail and fleet trust material)
 - `alembic_version`
 
 A preview or count request for one of these tables fails with `403` (`ACCESS_DENIED`).
@@ -3379,6 +3482,11 @@ Note: `FACTORIX_ENVIRONMENT` only accepts `development`, `test`, or `production`
 ### Golden API & Behavior Contracts (5 Core Navigations)
 
 Captured live against baseline appliance (`1cd21f38`) at `2026-11-10T10:15Z` into protected artifact `C:\Users\Ave-T14-001\Desktop\FactoriX\backup\golden-api-baseline-20261110_171156.json`. Zero breaking schema/type changes are permitted across the 5 existing navigation domains (`Overview`, `Factory Model`, `Data Collector`, `Data Models`, `Coming Soon`).
+
+**Snapshot, not the current navigation (2026-12-10):** this capture (baseline `1cd21f38`, 2026-11-10) predates the
+Dashboard and Edge work. The current sidebar is Overview · Asset Model · Data Collector · Data Models ·
+Historian & Storage · Dashboard · Alarms & Events · Analytics · Reports · Administration (plus Edge on an `EDGE`
+installation) — `apps/web/src/components/shell/Sidebar.tsx`; `golden/routes.txt` is authoritative for paths.
 
 ---
 

@@ -25,7 +25,7 @@ docker compose up -d --build
 docker compose ps
 ```
 
-Mở địa chỉ Web Console (mặc định `http://localhost:8080` trên máy triển khai). Nếu xuất hiện `Initial setup`, dùng `Setup code` đã cấu hình để tạo quản trị viên đầu tiên. Sau đó vào `Login`. **Kết quả:** Mở được `Overview`; chưa có dữ liệu nghiệp vụ là bình thường.
+Mở địa chỉ Web Console (mặc định `http://localhost:8080` trên máy triển khai). Lần đầu, ứng dụng tự chuyển tới `/setup`: chọn vai cố định **Edge** hoặc **Center**, nhập `Setup code` nếu được yêu cầu, rồi tạo quản trị viên. Sau đó vào `Login`. Cổng `8443` là listener TLS cho ghép cặp Edge–Center, không dùng để mở Console. **Kết quả:** Mở được `Overview`; chưa có dữ liệu nghiệp vụ là bình thường.
 
 ![Login của Web Console](images/01-login-page.png)
 
@@ -37,11 +37,11 @@ Mở địa chỉ Web Console (mặc định `http://localhost:8080` trên máy 
 
 ### Bước 2 — Tạo cây tài sản
 
-**Mục đích:** Có máy đích để gắn tín hiệu. **Thao tác:** Vào `Factory Model` → `Hierarchy Structure`; dùng `Add resource` để tạo từng cấp từ trên xuống. Chọn cha, loại tài sản, tên và mã phù hợp rồi lưu. Xem [cây tài sản](#2-cây-tài-sản) để chọn cấp và kiểm tra đường dẫn. **Kết quả:** Tìm được máy của bạn dưới đúng Site và dây chuyền.
+**Mục đích:** Có máy đích để gắn tín hiệu. **Thao tác:** Vào `Asset Model` → `Asset Hierarchy`; dùng `Add resource` để tạo từng cấp từ trên xuống. Chọn cha, loại tài sản, tên và mã phù hợp rồi lưu. Xem [cây tài sản](#2-cây-tài-sản) để chọn cấp và kiểm tra đường dẫn. **Kết quả:** Tìm được máy của bạn dưới đúng Site và dây chuyền.
 
 ![Cây tài sản mẫu](images/03-hierarchy-main.png)
 
-*03 — `Hierarchy Structure` với cây tài sản minh họa đã tạo.*
+*03 — `Asset Hierarchy` với cây tài sản minh họa đã tạo.*
 
 ![Biểu mẫu Add resource](images/04-hierarchy-add-resource.png)
 
@@ -53,11 +53,11 @@ Mở địa chỉ Web Console (mặc định `http://localhost:8080` trên máy 
 
 ### Bước 4 — Tạo Data Model và Rule
 
-**Mục đích:** Biến tín hiệu thành một trường có ý nghĩa với vận hành. **Thao tác:** Trong `Data Models`, tạo model, chọn tài sản ở `Basics`, thêm field ở `Body`, mở Rule Editor và dùng gợi ý `$` để chọn tín hiệu ở bước 3. Review và lưu. **Kết quả:** `Live View` hiện field và giá trị thực tế; [chương Data Models](#4-data-models-và-rules) giải thích cách kiểm tra chất lượng và tham chiếu.
+**Mục đích:** Biến tín hiệu thành một trường có ý nghĩa với vận hành. **Thao tác:** Trong `Data Models`, tạo model, chọn tài sản ở `Basics`, thêm field ở `Body`, mở Rule Editor và dùng gợi ý `$` để chọn tín hiệu ở bước 3. Review và lưu. **Kết quả:** **`Live body`** hiện field và giá trị thực tế; [chương Data Models](#4-data-models-và-rules) giải thích cách kiểm tra chất lượng và tham chiếu.
 
 ### Bước 5 — Ghi dữ liệu và xem lịch sử
 
-**Mục đích:** Phân biệt lịch sử đọc thô với lịch sử ghi theo quy tắc. **Thao tác:** Mở `Historian` → `Raw readings`, chọn tín hiệu ở bước 3 và khung giờ đã thu. Muốn lưu một field model theo chính sách riêng, vào `Storage Management` → `TDengine` → `Create`, thiết lập bảng và binding như [hướng dẫn lưu trữ](#5-storage-và-historian); phát sinh dữ liệu mới rồi kiểm tra `Recorded`. **Kết quả:** Thấy đường trend thô; bản ghi cấu trúc chỉ xuất hiện khi recording thực sự chạy và thỏa điều kiện ghi.
+**Mục đích:** Phân biệt lịch sử đọc thô với lịch sử ghi theo quy tắc. **Thao tác:** Mở `Historian` → chế độ `Raw`, chọn tín hiệu ở bước 3 và khung giờ đã thu. Muốn lưu một field model theo chính sách riêng, vào `Storage Management` → `TDengine` → `Create`, thiết lập bảng và binding như [hướng dẫn lưu trữ](#5-storage-và-historian); phát sinh dữ liệu mới rồi kiểm tra `Stored`. **Kết quả:** Thấy đường trend thô; bản ghi cấu trúc chỉ xuất hiện khi recording thực sự chạy và thỏa điều kiện ghi.
 
 ### Bước 6 — Dựng dashboard đầu tiên
 
@@ -75,7 +75,7 @@ flowchart LR
   P --> API --> UI["Web Console"]
 ```
 
-Trong cấu hình `acquisition` mặc định, Collector đọc thiết bị, chuyển các quan sát qua RabbitMQ; ingestion chuẩn hóa, ghi lịch sử và cập nhật trạng thái mới nhất để Console hiển thị. `Connection` mô tả cách tiếp cận nguồn; `Signal` là dữ liệu đã ánh xạ; `Data Model` là cấu trúc trường hoặc giá trị suy ra. Vai trò triển khai **Edge/Center** không đồng nghĩa với cài đặt chế độ Collector.
+Khi đã thiết lập role **EDGE**, appliance đọc thiết bị, chuyển các quan sát qua RabbitMQ; ingestion chuẩn hóa, ghi lịch sử và cập nhật trạng thái mới nhất để Console hiển thị. `Connection` mô tả cách tiếp cận nguồn; `Signal` là dữ liệu đã ánh xạ; `Data Model` là cấu trúc trường hoặc giá trị suy ra. Role **CENTER** không thu thập OT cục bộ mà tổng hợp dữ liệu từ các Edge. `FACTORIX_COLLECTOR_MODE` là cờ **legacy, bị bỏ qua**; không còn daemon `factorix_edge`.
 
 Dùng `Overview` để kiểm tra trạng thái Collector, hoạt động thu thập, kết nối và dữ liệu mới nhất. Một Collector chạy mà chưa có kết nối hoặc tín hiệu vẫn có thể không sinh dữ liệu. Đọc cả timestamp và chất lượng thay vì coi mọi số hiển thị đều là số mới. Badge vai trò cho biết node Edge hay Center; badge người dùng cho biết quyền phiên đăng nhập. `Ctrl+K` mở tìm kiếm nhanh để điều hướng.
 
@@ -83,10 +83,10 @@ Dùng `Overview` để kiểm tra trạng thái Collector, hoạt động thu th
 
 Cấu trúc ISA-95 minh họa: `Enterprise → Site → Area → Zone → Line → Machine`. Từ trên xuống, các cấp tương ứng doanh nghiệp, cơ sở, khu vực, vùng, dây chuyền và máy. Loại con hợp lệ phụ thuộc cấp cha và template hierarchy; chọn theo vận hành thực tế, không sao chép cấu trúc của ảnh.
 
-1. Vào `Factory Model` → `Hierarchy Structure`, tạo cấp gốc trước nếu chưa có. Dùng màn hình ở ảnh 03 và form ở ảnh 04.
+1. Vào `Asset Model` → `Asset Hierarchy`, tạo cấp gốc trước nếu chưa có. Dùng màn hình ở ảnh 03 và form ở ảnh 04.
 2. Chọn nút cha → `Add resource`; chọn loại con, khai báo tên dễ tìm, mã ổn định, lưu và xác nhận đường dẫn. Lặp lại cho đến Machine. Chọn đúng Site vì kết nối và Add Data lọc theo phạm vi.
 3. Chọn tài sản hiện có để xem hoặc sửa thông tin. Khi chuyển cha, chọn đích hợp lệ, kiểm tra lại Site, đường dẫn và binding phụ thuộc. Khi ngừng sử dụng, ưu tiên lifecycle/archive theo quy trình nhà máy thay vì xóa để làm sạch giao diện.
-4. Mở `Knowledge Graph` để xem nút và quan hệ đã có, mở rộng lân cận, dùng `Fit` để định vị lại. Graph chưa có liên kết signal/model khi chưa cấu hình chúng; dùng `Hierarchy Structure` để sửa cây.
+4. Mở `Knowledge Graph` để xem nút và quan hệ đã có, mở rộng lân cận, dùng `Fit` để định vị lại. Graph chưa có liên kết signal/model khi chưa cấu hình chúng; dùng `Asset Hierarchy` để sửa cây.
 
 ![Knowledge Graph đã fit cây minh họa](images/05-hierarchy-knowledge-graph.png)
 
@@ -157,8 +157,8 @@ Mở `Signals` và tìm tín hiệu mới. Kiểm tra tài sản, key, giá tr�
 1. Vào `Data Models`, tạo model. Ở **`Basics`** đặt tên, mô tả và tài nguyên/ngữ cảnh phù hợp. Chọn một máy vừa có Signal để thử nhanh.
 2. Ở **`Body`**, xây cấu trúc trường, đặt tên, kiểu và đơn vị. Với một field nhiệt độ, gắn trực tiếp tín hiệu hoặc khai báo rule tính giá trị; giữ đúng kiểu mà widget/recorder cần.
 3. Mở **Rule Editor**, gõ `$` để chọn tham chiếu; kiểm tra biểu thức, dữ liệu thiếu và trường hợp chất lượng xấu. Ví dụ model minh họa có thể dùng `$machine[AA10-01].ambient_temp`; chọn cây và key của bạn thay vì dán tên mẫu.
-4. Vào **`Review`**, đối chiếu ngữ cảnh và các field rồi lưu. Mở **`Live View`** để xác nhận field có giá trị, thời gian và chất lượng. Tab `Outputs` ghi `Coming soon`; không dùng tab này để cấu hình xuất MQTT/REST.
-5. Dùng `Duplicate` để tạo bản sao, hoặc `Duplicate to machines…` để tái sử dụng model cho nhiều máy. Kiểm tra nguồn tham chiếu đã được ánh xạ đúng cho từng máy; máy thiếu tín hiệu tương ứng phải được cấu hình trước.
+4. Vào **`Review`**, đối chiếu ngữ cảnh và các field rồi lưu. Mở **`Live body`** để xác nhận field có giá trị, thời gian và chất lượng. Mục `Outputs` hiển thị `Coming soon`; không dùng mục này để cấu hình xuất MQTT/REST.
+5. Dùng `Duplicate` để tạo bản sao, hoặc `Duplicate to resources…` để tái sử dụng model cho nhiều tài nguyên. Kiểm tra nguồn tham chiếu đã được ánh xạ đúng cho từng tài nguyên; tài nguyên thiếu tín hiệu tương ứng phải được cấu hình trước.
 
 ![Danh sách Data Models](images/14-models-list.png)
 
@@ -176,9 +176,9 @@ Mở `Signals` và tìm tín hiệu mới. Kiểm tra tài sản, key, giá tr�
 
 *17 — Rule Editor cho một trường, nơi đặt biểu thức và tham chiếu tín hiệu.*
 
-![Live View của model hiện có](images/18-model-live-view.png)
+![Live body của model hiện có](images/18-model-live-view.png)
 
-*18 — `Live View` trên một model minh họa; xem giá trị thực tế sau khi model và nguồn đã hoạt động.*
+*18 — `Live body` trên một model minh họa; xem giá trị thực tế sau khi model và nguồn đã hoạt động.*
 
 Rule Engine phân tích AST (cây cú pháp), không chạy Python `eval`. Tham chiếu tín hiệu dùng `$<type>[<name>].<signal>`; có thể đi qua nhiều cấp, ví dụ `$line[L1].machine[M1].status`. Thuộc tính tài sản có dạng `.@name`, `.@code`, `.@type`. Giới hạn biểu thức: 4.000 ký tự (mỗi tham chiếu tính một ký tự), tối đa 2.000 tham chiếu, độ sâu AST 64. Với các hàm có trạng thái, thử trên chuỗi mẫu theo thời gian, không chỉ đọc một giá trị.
 
@@ -204,14 +204,14 @@ flowchart LR
 
 | Mode trong `Historian` | Khi dùng | Điều kiện để có dữ liệu |
 |---|---|---|
-| `Raw readings` | Kiểm tra tín hiệu vận hành hoặc dữ liệu thu thập gốc | Nguồn hoạt động, chế độ ghi lịch sử vận hành bật và thời điểm còn trong retention |
-| `Recorded` | Theo dõi các field/bản ghi được lưu theo chính sách riêng | Có storage object, binding hợp lệ và recording đã tạo hàng |
-| `Reconstructed` | Xem chuỗi đã tái tạo ở Center từ dữ liệu replica | Có Edge đã ghép, chính sách cho phép và lịch sử đã được áp dụng cho đúng phạm vi |
+| `Raw` (API `operational`) | Kiểm tra tín hiệu vận hành hoặc dữ liệu thu thập gốc | Nguồn hoạt động, chế độ ghi lịch sử vận hành bật và thời điểm còn trong retention |
+| `Stored` (API `recorded`) | Theo dõi các field/bản ghi được lưu theo chính sách riêng | Có storage object, binding hợp lệ và recording đã tạo hàng |
+| `Reconstructed` (API `reconstructed`) | Xem chuỗi đã tái tạo ở Center từ dữ liệu replica | Có Edge đã ghép, chính sách cho phép và lịch sử đã được áp dụng cho đúng phạm vi |
 
 ### Thiết lập bản ghi TDengine
 
 1. Mở `Historian & Storage` → `Storage Management` → `TDengine`. Trong `Objects table`, mở `Database → Supertable → Subtable`. Supertable là schema chung; subtable là bảng cụ thể dùng schema đó. Kiểm tra cột, tags, bindings và trạng thái recording. `Topology` cho thấy cấu trúc; bật `Lineage` để xem nguồn khi có binding.
-2. Vào `Create`, tạo database nếu cần riêng retention, rồi tạo supertable nếu chưa có schema phù hợp. Chọn kiểu cột và tag, đặt tên dùng lâu dài. Tạo subtable từ supertable, gán trường đích với signal/model field, chọn trigger `On change`, `Periodic` hoặc `On new event` phù hợp với nguồn, review và xác nhận. Kiểm tra trạng thái ghi và phát sinh mẫu mới đáp ứng trigger. Nguồn có thể là signal/model field local hoặc replica từ Edge đã ghép; binding replica giữ id Center của bản replica và mang origin `REPLICA` (không tạo id local giả). Nếu Edge ngừng chia sẻ hoặc đã archive nguồn đó, bước validate báo `REPLICA_SIGNAL_UNAVAILABLE` thay vì tạo binding hỏng.
+2. Vào `Create`, tạo database nếu cần riêng retention, rồi tạo supertable nếu chưa có schema phù hợp. Chọn kiểu cột và tag, đặt tên dùng lâu dài. Tạo subtable từ supertable, gán trường đích với signal/model field, chọn trigger `On Change`, `Every Acquisition (Full Stream)`, `On New Event (atomic row per event)` hoặc `Periodic Interval (Resampled)` phù hợp với nguồn, review và xác nhận. Kiểm tra trạng thái ghi và phát sinh mẫu mới đáp ứng trigger. Nguồn có thể là signal/model field local hoặc replica từ Edge đã ghép; binding replica giữ id Center của bản replica và mang origin `REPLICA` (không tạo id local giả). Nếu Edge ngừng chia sẻ hoặc đã archive nguồn đó, bước validate báo `REPLICA_SIGNAL_UNAVAILABLE` thay vì tạo binding hỏng.
 3. Với nhiều model dùng cùng cấu trúc, dùng **`Subtables from Data Models`**: **`Supertable`** chọn schema đích → **`Data Models`** chọn các model → **`Fields`** chọn/đối chiếu field, kiểu và mapping → **`Review`** kiểm tra đối tượng dự kiến, xung đột và cấu hình ghi trước khi xác nhận. Quay lại `Objects table` để kiểm tra subtable/binding vừa tạo.
 
 ![Objects table](images/19-storage-objects.png)
@@ -236,20 +236,20 @@ Chuyển sang **`PostgreSQL (read-only)`** để tra metadata. `Relationships` x
 
 ### Truy vấn, đối chiếu và xuất lịch sử
 
-1. Vào `Historian`, chọn mode và khung giờ có dữ liệu. Dùng `Series Picker` chọn tối đa 8 chuỗi từ Signals, Model fields hoặc Recorded theo mode; kiểm tra đơn vị và đúng tài sản/Edge.
+1. Vào `Historian`, chọn mode và khung giờ có dữ liệu. Dùng `Series Picker` chọn tối đa 8 chuỗi từ Signals, Model fields hoặc Stored theo mode; kiểm tra đơn vị và đúng tài sản/Edge.
 2. `Trend` vẽ chuỗi; dùng `Compare` nếu cần khoảng trước đó và `Point Inspector` để kiểm tra điểm cụ thể. Đối chiếu min/max, số hàng và coverage; khoảng rỗng không có nghĩa giá trị bằng 0.
-3. `Records (buckets)` xem hàng hoặc bucket; `Events` xem chuyển chất lượng và gap. `Exports` tạo job CSV/JSON, theo dõi và tải khi xong. Bảo vệ file xuất theo quyền và chính sách lưu giữ của nhà máy.
+3. `Records` (hoặc `Records (buckets)` khi dữ liệu được downsample) xem hàng hoặc bucket; `Events` xem chuyển chất lượng và gap. `Exports` tạo job CSV/JSON, theo dõi và tải khi xong. Bảo vệ file xuất theo quyền và chính sách lưu giữ của nhà máy.
 4. Dùng `Save view…` để lưu lựa chọn chuỗi và thời gian thường dùng, mở lại qua `Views`. View lưu cấu hình truy vấn, không phải bản sao dữ liệu.
 
-> **Raw và Recorded khác nhau ở nguồn ghi.** `Raw readings` đọc bảng vận hành của chính signal (mọi mẫu thu thập được). `Recorded` chỉ đọc những gì một luật ghi đã lưu cho signal đó. Với signal của Data Model, luật ghi nằm trên **trường của model**, nên dữ liệu được ghi vào bảng riêng của từng máy, ví dụ `condition_aa10_01_ambient_temp`; panel `Recorded` nêu rõ tên bảng đang đọc. Vì vậy cùng một khung giờ, `Raw` và `Recorded` có thể khác số hàng mà không phải lỗi. Nếu `Recorded` trống trong khi `Raw` có dữ liệu, kiểm tra luật ghi của trường model đang bật và đúng máy, không phải chỉ kiểm tra signal.
+> **Raw và Stored khác nhau ở nguồn ghi.** `Raw` đọc bảng vận hành của chính signal (mọi mẫu thu thập được). `Stored` chỉ đọc những gì một luật ghi đã lưu cho signal đó. Với signal của Data Model, luật ghi nằm trên **trường của model**, nên dữ liệu được ghi vào bảng riêng của từng máy, ví dụ `condition_aa10_01_ambient_temp`; panel `Stored` nêu rõ tên bảng đang đọc. Vì vậy cùng một khung giờ, `Raw` và `Stored` có thể khác số hàng mà không phải lỗi. Nếu `Stored` trống trong khi `Raw` có dữ liệu, kiểm tra luật ghi của trường model đang bật và đúng máy, không phải chỉ kiểm tra signal.
 
 > **Dữ liệu replica ở Center được gắn nhãn theo loại stream.** Mỗi điểm mang `Replicated live` (stream vận hành) hoặc `Replicated recorded` (stream do Managed Recording tạo), kèm `quality_reason` và cờ `is_null`. Chế độ `operational` chỉ đọc stream live, chế độ `recorded` chỉ đọc stream recorded, nên một bản ghi đã lưu theo chính sách không còn bị hiển thị như quan sát vận hành thô.
 
-> **`Recorded` chỉ tải trang mới nhất của khung giờ.** Một lần tải trả tối đa 1.500 hàng đã lưu, lấy từ **cuối** khung giờ về trước, để bảng luôn mở bằng dữ liệu gần hiện tại. Khi chạm mức đó, panel ghi *"Showing the most recent 1,500 stored rows of this window; narrow the range to read older rows."* Muốn xem hàng cũ hơn, thu hẹp khung giờ thay vì cuộn tiếp. `Reconstructed` thì vẫn đọc từ đầu khung giờ vì cần chuỗi step-hold liên tục.
+> **`Stored` chỉ tải trang mới nhất của khung giờ.** Một lần tải trả tối đa 1.500 hàng đã lưu, lấy từ **cuối** khung giờ về trước, để bảng luôn mở bằng dữ liệu gần hiện tại. Khi chạm mức đó, panel ghi *"Showing the most recent 1,500 stored rows of this window; narrow the range to read older rows."* Muốn xem hàng cũ hơn, thu hẹp khung giờ thay vì cuộn tiếp. `Reconstructed` thì vẫn đọc từ đầu khung giờ vì cần chuỗi step-hold liên tục.
 
-![Historian vẽ Raw readings](images/23-historian-trend.png)
+![Historian vẽ Raw](images/23-historian-trend.png)
 
-*23 — Tab `Trend` đang vẽ `Raw readings`; không minh họa dữ liệu `Recorded` hay `Reconstructed`.*
+*23 — Tab `Trend` đang vẽ `Raw`; không minh họa dữ liệu `Stored` hay `Reconstructed`.*
 
 ## 6. Dashboard và Studio
 
@@ -258,9 +258,9 @@ Chuyển sang **`PostgreSQL (read-only)`** để tra metadata. `Relationships` x
 | Grid v1 | KPI, bảng, xu hướng và phân tích nhiều tài sản; cần bố cục đáp ứng kích thước màn hình | `Blank grid dashboard` |
 | Process Canvas v2 | Sơ đồ công nghệ, mặt bằng và quan hệ thiết bị; cần vị trí tự do, symbol và connector | `Blank Process Canvas (v2)` |
 
-Vào `Dashboard` → `New dashboard`. Có thể dùng một mẫu để có bố cục gợi ý, sau đó đổi nguồn và tùy chỉnh. Template không tạo thiết bị, tín hiệu hoặc dữ liệu lịch sử.
+Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm bắt đầu trống** (`Blank grid dashboard`, `Blank Process Canvas (v2)`) và **template do tenant lưu** từ dashboard có sẵn; không có template built-in trong danh sách này. Tám template built-in dưới đây tồn tại ở backend theo *role* (`GET /api/v1/dashboards/templates` với `include_builtin=true`) và dùng được qua API, nhưng chưa hiển thị trong hộp thoại tạo mới. Template không tạo thiết bị, tín hiệu hoặc dữ liệu lịch sử.
 
-| Template | Mục đích sử dụng | Chuẩn bị |
+| Template built-in (backend) | Mục đích sử dụng | Chuẩn bị |
 |---|---|---|
 | `Machine overview` | Tình trạng và chỉ số chính của một máy | Signal trạng thái, tốc độ hoặc field tương đương |
 | `Process trends` | Theo dõi nhiều đại lượng theo thời gian | Chuỗi quan sát có lịch sử và đơn vị rõ ràng |
@@ -277,7 +277,7 @@ Vào `Dashboard` → `New dashboard`. Có thể dùng một mẫu để có bố
 
 ![New dashboard và mẫu](images/25-dashboard-new-modal.png)
 
-*25 — Dialog `New dashboard` để chọn bố cục trống hoặc template.*
+*25 — Dialog `New dashboard` để chọn bố cục trống hoặc template đã lưu.*
 
 ### Dựng Grid v1
 
@@ -405,7 +405,7 @@ sequenceDiagram
 ### Ghép nối và chọn phạm vi
 
 1. Kiểm tra mỗi node chạy đúng vai trò. Tại Edge, mở `Center Connection` để xem trạng thái ghép và thông tin cần cho quy trình pairing. Chỉ trao đổi pairing code qua kênh quản trị được phép; không đưa code vào ảnh hay tài liệu.
-2. Tại Center, mở `Edge Fleet` và `Add Edge`. Probe địa chỉ Edge được phép: probe HTTP `:8080` có thể khám phá HTTPS peer endpoint (thường `:8443`) cùng fingerprint SHA-256. Đối chiếu fingerprint qua kênh tin cậy trước khi xác nhận; không chấp nhận fingerprint khác kỳ vọng để đi tiếp.
+2. Tại Center, mở `Edge Instances` và `Add Edge`. Probe địa chỉ Edge: nhập host và cổng (UI mặc định `8080`, backend mặc định `8443`). Với cổng `8080`, Center đọc `/api/v1/replication/identity` qua HTTP để khám phá `advertised_endpoint`, rồi **luôn** probe HTTPS (thường `:8443`) để lấy fingerprint SHA-256 thật. Đối chiếu fingerprint qua kênh tin cậy trước khi xác nhận; không chấp nhận fingerprint khác kỳ vọng để đi tiếp.
 3. Hoàn tất yêu cầu ghép với thông tin xác thực và mount/phạm vi được duyệt. Đối chiếu đúng node trên cả hai đầu, heartbeat, catalog tài sản và nguồn mẫu ở Center. Có heartbeat không đồng nghĩa đã nhận đủ lịch sử.
 
 ![Center Connection trên Edge chưa ghép](images/30-edge-center-connection.png)
@@ -416,7 +416,7 @@ sequenceDiagram
 
 - Chọn đúng phạm vi tài sản và stream trước khi đồng bộ. Quy tắc kế thừa theo cây cha; `LOCAL_ONLY` chặn gửi dữ liệu thuộc phạm vi áp dụng. Loại trừ field áp dụng cả bên trong model body lồng nhau; chính sách được kiểm lại trước khi gửi hàng đã xếp trong outbox. Thay đổi policy không tự xóa bản đã áp dụng ở Center.
 - Trong **Synchronization**, phân biệt **Local Paused**, **Center Paused** và **Security Suspended**. Nút **Pause** hoặc **Resume** ở Edge chỉ thay đổi tạm dừng cục bộ; gỡ một nguyên nhân không khôi phục truyền nếu nguyên nhân khác vẫn còn. Heartbeat không tự xóa tạm dừng cục bộ.
-- Trong **Edge Instances → Overview**, xem **7-Axis Fleet & Sync Health** để phân biệt trạng thái kết nối, runtime, kết nối OT, lưu trữ, đồng bộ, metadata và độ mới dữ liệu. Trạng thái TDengine dựa trên phép thử kết nối từ Edge; nó không chứng minh rằng một bản ghi cụ thể đã được ghi thành công. Dấu `—` nghĩa là chưa có thông tin.
+- Mở một Edge trong `Edge Instances` → tab `Overview` của **Edge Detail** hiển thị **7-Axis Fleet & Sync Health** để phân biệt trạng thái kết nối, runtime, kết nối OT, lưu trữ, đồng bộ, metadata và độ mới dữ liệu. Trạng thái TDengine dựa trên phép thử kết nối từ Edge; nó không chứng minh rằng một bản ghi cụ thể đã được ghi thành công. Dấu `—` nghĩa là chưa có thông tin.
 
 ![Policies tại Edge Not Paired](images/31-edge-sync-policies.png)
 
@@ -426,7 +426,7 @@ sequenceDiagram
 
 - `latest_signal`/`latest_model` có thể gộp về giá trị mới nhất trên từng nguồn; khi hai sự kiện trùng epoch và timestamp, thứ tự đầy đủ `(epoch, timestamp, sequence)` quyết định giá trị mới nhất, nên event có sequence lớn hơn vẫn thắng. Không dùng lane latest để suy ra số bản ghi lịch sử. Catalog truyền metadata theo chunk và delta, bao gồm storage inventory/binding; mọi thay đổi metadata (resource, signal — kể cả bulk, connection, Data Model, dashboard đã xuất bản) đều ghi một delta trong cùng giao dịch nghiệp vụ, nên thay đổi không bị mất khi Edge offline. Revision catalog cấp tuần tự theo tenant bằng một counter có khóa; sender chỉ gửi dải revision **liên tục** và chỉ tiến `last_pushed_catalog_rev` sau khi gửi thành công, nên một lỗ hổng revision sẽ giữ các delta phía sau lại thay vì bỏ qua. Dữ liệu cần metadata tương ứng trước khi materialize. Mỗi chunk snapshot có tối đa 250 mục theo mặc định và payload JSON chuẩn hóa không vượt 512 KiB (không tính phần bao ngoài). Nếu riêng một mục không vừa, Edge báo `CATALOG_ITEM_TOO_LARGE` và không gửi snapshot; kiểm tra các mục metadata hoặc dashboard có cấu hình quá lớn trước khi thử lại.
 - Center kiểm tra phiên bản envelope và `canonical_hash`. `RECEIVED` xác nhận tiếp nhận, **không** xác nhận truy vấn Historian được. Bản ghi lịch sử chỉ `APPLIED` sau khi ghi TDengine thành công; các STables `rep_*` phân kiểu và dùng `(ts, event_key)` để không gộp nhầm hai sự kiện cùng timestamp. Checkpoint theo dải liên tiếp không che lỗ hổng giữa các dải.
-- Edge đã ghép cặp ghi metadata và outbox trong cùng giao dịch PostgreSQL sau khi xác nhận các lần ghi TDengine. Nếu không thể ghi outbox, kiểm tra `CAPTURE_FAILED` theo nguồn, kiểu dữ liệu và epoch; khi hết hạn mức, kiểm tra `SYNC_CAPACITY_EXCEEDED`. Việc Edge vẫn thu dữ liệu không có nghĩa Center đã nhận. Bản sửa đang kiểm thử ghi nhật ký trước khi worker ghi lịch sử vào TDengine. Khi worker không còn giữ khóa, Edge có thể đối chiếu nhật ký với TDengine mà không chờ RabbitMQ phát lại; chỉ bản ghi lịch sử xác nhận được mới vào outbox, không tự tạo `latest_signal`. `CAPTURE_RECONCILE_NOT_FOUND` nghĩa là không tìm thấy hàng; `CAPTURE_RECONCILE_UNVERIFIABLE` nghĩa là không đủ bằng chứng để xác nhận. Đây là cảnh báo về khoảng trống cần kiểm tra, không phải bằng chứng mất dữ liệu. Đã kiểm thử với PostgreSQL, TDengine và RabbitMQ thật: sau khi mô phỏng lỗi commit và khởi động lại worker đến khi RabbitMQ hết lượt phát lại, Edge phục hồi được bản ghi lịch sử. Kiểm thử với PostgreSQL, TDengine và RabbitMQ thật cũng xác nhận: khi worker thoát đột ngột (`os._exit(137)`) sau khi ghi TDengine nhưng trước khi commit PostgreSQL, cơ chế đối chiếu nhật ký khôi phục đúng bản ghi lịch sử mà không tạo `latest_signal`. Kết quả này không thay thế nghiệm thu trên hai nút Edge–Center đã ghép cặp. Kiểm tra DLQ và dùng **Preview** trước khi backfill từ dữ liệu còn lưu tại Edge.
+- Edge đã ghép cặp ghi metadata và outbox trong cùng giao dịch PostgreSQL sau khi xác nhận các lần ghi TDengine. Nếu không thể ghi outbox, kiểm tra `CAPTURE_FAILED` theo nguồn, kiểu dữ liệu và epoch; khi hết hạn mức, kiểm tra `SYNC_CAPACITY_EXCEEDED`. Việc Edge vẫn thu dữ liệu không có nghĩa Center đã nhận. Bản ghi capture bền vững ghi nhật ký trước khi worker ghi lịch sử vào TDengine. Khi worker không còn giữ khóa, Edge có thể đối chiếu nhật ký với TDengine mà không chờ RabbitMQ phát lại; chỉ bản ghi lịch sử xác nhận được mới vào outbox, không tự tạo `latest_signal`. `CAPTURE_RECONCILE_NOT_FOUND` nghĩa là không tìm thấy hàng; `CAPTURE_RECONCILE_UNVERIFIABLE` nghĩa là không đủ bằng chứng để xác nhận. Đây là cảnh báo về khoảng trống cần kiểm tra, không phải bằng chứng mất dữ liệu. Đã kiểm thử với PostgreSQL, TDengine và RabbitMQ thật: sau khi mô phỏng lỗi commit và khởi động lại worker đến khi RabbitMQ hết lượt phát lại, Edge phục hồi được bản ghi lịch sử. Kiểm thử với PostgreSQL, TDengine và RabbitMQ thật cũng xác nhận: khi worker thoát đột ngột (`os._exit(137)`) sau khi ghi TDengine nhưng trước khi commit PostgreSQL, cơ chế đối chiếu nhật ký khôi phục đúng bản ghi lịch sử mà không tạo `latest_signal`. Kết quả này không thay thế nghiệm thu trên hai nút Edge–Center đã ghép cặp. Kiểm tra DLQ và dùng **Preview** trước khi backfill từ dữ liệu còn lưu tại Edge.
 - Materializer chọn công bằng theo Edge; `WAITING_METADATA` có backoff để đợi catalog thay vì retry liên tục.
 - Sau khi phục hồi Center từ backup, Edge đối chiếu checkpoint phía Center với các dải ACK đã lưu theo epoch. Với epoch hiện hành, Edge có thể xếp lại các bản ghi còn giữ và kiểm tra policy hiện tại trước khi gửi. `CENTER_BACKUP_REGRESSION` báo phần lịch sử đã được ACK mà Edge không còn giữ, kể cả khi cả dải đã bị dọn. Nếu dữ liệu thuộc epoch sau reset đã bị dọn trước khi nâng lên migration `0022`, Edge không thể suy ra ACK theo epoch cho phần đã dọn. Đối chiếu Historian và dùng **Preview** trước khi backfill dữ liệu còn giữ. Các kiểm thử này mô phỏng checkpoint lùi; chưa nghiệm thu phục hồi từ backup trên cặp đã triển khai.
 - Trong **Synchronization → Backfill**, chọn **Origin Edge** (trên Center), **History Representation** và **Source scope**. Chọn **All sources** hoặc chọn nguồn cụ thể: tài sản/tín hiệu cho lịch sử tín hiệu, Data Model cho snapshot, hoặc đường dẫn field của model cho lịch sử đã ghi. Tài sản chỉ bao gồm tín hiệu gắn trực tiếp. Field hiển thị trong catalog chưa chắc có binding ghi lịch sử.
@@ -462,7 +462,7 @@ sequenceDiagram
 | Edge không gửi dù heartbeat còn | Kiểm tra các nguồn pause, policy kế thừa, quota, gap và `WAITING_METADATA` | Nguyên nhân cụ thể được xử lý, backlog tiến khi policy cho phép |
 | Preview hiện `—` hoặc Center thiếu đoạn | Đối chiếu job, ACK, retained range, replicated range và gap; chỉ yêu cầu repair nếu Edge còn lịch sử | Historian ở Center thể hiện mức phủ thực tế, không tự lấp giá trị thiếu |
 | Console báo CSP lúc kéo widget | Một cảnh báo chèn style đã được ghi nhận từ `react-draggable`; kiểm tra riêng khả năng kéo/lưu và lỗi mạng | Giữ CSP hiện tại; ghi nhận lỗi tái hiện nếu thao tác thực sự hỏng |
-| Cần xoá toàn bộ telemetry để chạy lại từ đầu | `Revert To Zero` ở chân thanh điều hướng. Đây là thao tác quản trị có hai lớp bảo vệ: phải xem preview, gõ đúng `CLEAR TELEMETRY` **và** nhập mật khẩu Administrator hiện tại | Chỉ dùng khi thật sự muốn xoá dữ liệu đã ghi; sao lưu trước và xác nhận phạm vi trong preview. Không nhấn để "thử" |
+| Cần xoá toàn bộ telemetry để chạy lại từ đầu | Không còn nút `Revert To Zero`: endpoint cũ trả `410` vĩnh viễn. Reset chọn lọc qua `POST /api/v1/admin/telemetry-reset` (preview trước), yêu cầu gõ đúng `CLEAR TELEMETRY` **và** mật khẩu Administrator hiện tại; chưa có nút tương ứng trên Web Console | Chỉ dùng khi thật sự muốn xoá dữ liệu đã ghi; sao lưu trước và xác nhận phạm vi trong preview. Không gọi để "thử" |
 | Tất cả Connection đột nhiên `DEGRADED`/`TIMEOUT` dù máy host vẫn ping và mở được cổng thiết bị | Soi bảng route **bên trong VM Docker**: `docker run --rm --network host <image> cat /proc/net/route`, rồi `docker network ls`. Tìm network Docker có subnet **trùm lên LAN nhà máy** (ví dụ `192.168.0.0/20` trùm `192.168.2.0/24`): gói tin tới thiết bị bị đẩy vào bridge đó thay vì ra gateway | Xoá/đổi subnet network trùng (`docker network rm <tên>`), rồi kiểm tra lại cổng 443/1883/502/4840 từ trong container. Kết nối trở lại `HEALTHY` ngay sau đó |
 
 Xem Phần VII của [tài liệu kỹ thuật](../docs/README.md) để phân biệt các kiểm tra cục bộ, bằng chứng từ database thật và các kịch bản hai node chưa xác minh.

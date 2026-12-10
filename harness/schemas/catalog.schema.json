@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FactoriX curated catalog array",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": ["id", "title"],
+    "properties": {
+      "id": {"type": "string", "minLength": 1},
+      "title": {"type": "string", "minLength": 1},
+      "domains": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
+      "paths": {"type": "array", "items": {"type": "string"}},
+      "tests": {"type": "array", "items": {"type": "string"}},
+      "status": {"enum": ["implemented", "partial", "planned", "legacy"]},
+      "steps": {"type": "array", "items": {"type": "object", "required": ["path", "note"], "properties": {
+        "path": {"type": "string"}, "note": {"type": "string"}, "symbol": {"type": "string"}
+      }}}
+    }
+  }
+}

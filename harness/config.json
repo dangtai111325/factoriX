@@ -1,0 +1,5 @@
+{
+  "schema": 1,
+  "product_baseline": "5bb8200c4c43b70c5c82aeec143c315b6660441c",
+  "context": {"default_budget_bytes": 6000, "min_budget_bytes": 512, "max_budget_bytes": 24000}
+}

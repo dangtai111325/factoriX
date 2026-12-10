@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FactoriX task record v1",
+  "type": "object",
+  "required": ["schema", "id", "title", "branch", "worktree", "baseline", "revision", "phase", "risk", "next_action", "history", "reviews", "receipts"],
+  "$defs": {"revision": {"type": "object", "required": ["head", "diff"], "properties": {
+    "head": {"type": "string", "pattern": "^[0-9a-f]{40}$"}, "diff": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+  }}},
+  "properties": {
+    "schema": {"const": 1}, "id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"},
+    "baseline": {"$ref": "#/$defs/revision"}, "revision": {"$ref": "#/$defs/revision"},
+    "phase": {"enum": ["active", "paused", "blocked", "verifying", "reviewed", "closed"]},
+    "risk": {"enum": ["low", "standard", "high"]}, "reviews": {"type": "object"},
+    "history": {"type": "array"}, "receipts": {"type": "array"}, "next_action": {"type": "string", "minLength": 1}
+  }
+}

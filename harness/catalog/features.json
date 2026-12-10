@@ -1,0 +1,754 @@
+[
+  {
+    "id": "ot-acquisition",
+    "title": "Multi-protocol OT acquisition runtime",
+    "domains": [
+      "acquisition-runtime",
+      "ot-modbus",
+      "ot-network-policy",
+      "ot-transports"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/runtime.py",
+      "apps/acquisition/src/factorix_acquisition/jobs.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/modbus.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/opcua.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/mqtt.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/http_pull.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/ws.py",
+      "apps/acquisition/src/factorix_acquisition/mapping.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/integration/test_acq_5_protocols_e2e.py",
+      "apps/acquisition/tests/unit/test_acq_connector_stability.py",
+      "apps/acquisition/tests/unit/test_acq_decoders.py",
+      "apps/acquisition/tests/unit/test_acq_mapping.py",
+      "apps/acquisition/tests/unit/test_acq_modbus_serial.py"
+    ],
+    "summary": "One asyncio task per job reads five protocol families (Modbus TCP, OPC UA, MQTT, HTTP(S) pull, WebSocket) and projects each payload into a canonical observation via JSONPath mapping. Modbus/OPC UA/MQTT/WS clients are read-only by construction (no write services exposed). Modbus RTU/serial is not implemented even though apps/README.md lists it."
+  },
+  {
+    "id": "acquisition-spool-replay",
+    "title": "Durable spool, publish back-pressure and live-first replay",
+    "domains": [
+      "acquisition-delivery"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/spool.py",
+      "apps/acquisition/src/factorix_acquisition/publisher.py",
+      "apps/acquisition/src/factorix_acquisition/replay.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_publisher.py",
+      "apps/acquisition/tests/unit/test_acq_spool_publisher.py",
+      "apps/acquisition/tests/unit/test_acq_spool_epoch.py",
+      "apps/acquisition/tests/unit/test_acq_spool_prune.py",
+      "apps/acquisition/tests/unit/test_acq_spool_schema_upgrade.py",
+      "apps/acquisition/tests/unit/test_acq_replay.py",
+      "apps/acquisition/tests/integration/test_acq_broker_delivery.py"
+    ],
+    "summary": "Observations are spooled to a bounded SQLite WAL file only when RabbitMQ is unreachable; a full or slow broker produces back-pressure rather than spilling. Replay is an AIMD rate-limited, live-first drain that watches ready depth on both lanes. Epoch fencing prevents stale-epoch rows from being replayed after a telemetry reset."
+  },
+  {
+    "id": "acquisition-commissioning",
+    "title": "Commissioning: connection test, sample capture and tag browse",
+    "domains": [
+      "acquisition-runtime",
+      "connections-commissioning"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/commissioning.py",
+      "apps/acquisition/src/factorix_acquisition/pg_control.py",
+      "apps/center/src/factorix/application/collector/commissioning.py",
+      "apps/center/src/factorix/transport/http/routers/connections.py",
+      "apps/web/src/lib/commissioning.ts"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_commissioning_http.py",
+      "apps/acquisition/tests/unit/test_acq_commissioning_ws.py"
+    ],
+    "summary": "The Center API records a commissioning request and notifies Acquisition, which claims it, runs the real connector (authentication is proven on a data path, not a metadata call) and reports back through pg_control. The web wizard consumes the same job status. Verification is Acquisition-side unit coverage; the Center request/report handshake is only exercised by the integration reconcile test."
+  },
+  {
+    "id": "broker-telemetry-transport",
+    "title": "RabbitMQ quorum-queue telemetry transport",
+    "domains": [
+      "center-ingestion",
+      "platform-runtime"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/platform/broker.py",
+      "apps/center/src/factorix/application/ingestion/lanes.py",
+      "apps/center/src/factorix/application/ingestion/common.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_broker_unit.py",
+      "apps/center/tests/integration/rabbitmq/test_broker.py"
+    ],
+    "summary": "Two quorum queues (live and replay) with reject-publish overflow, a delivery limit and a dead-letter queue, plus URL redaction in configuration. Lane batching keeps the replay window small so the throttler can see ready depth. Queue declarations are verified against a live broker only in the integration job."
+  },
+  {
+    "id": "center-ingestion-pipeline",
+    "title": "Center ingestion pipeline (decode to TDengine and NOTIFY)",
+    "domains": [
+      "center-ingestion"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/application/ingestion/worker.py",
+      "apps/center/src/factorix/application/ingestion/decode.py",
+      "apps/center/src/factorix/application/ingestion/validate.py",
+      "apps/center/src/factorix/application/ingestion/persist.py",
+      "apps/center/src/factorix/application/ingestion/td_write.py",
+      "apps/center/src/factorix/application/ingestion/latest_state.py",
+      "apps/center/src/factorix/application/ingestion/notify.py",
+      "apps/center/src/factorix/application/ingestion/formulas.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_ingestion_worker.py",
+      "apps/center/tests/unit/test_ingest_batch.py",
+      "apps/center/tests/integration/ingestion/test_ingestion_e2e.py"
+    ],
+    "summary": "Stage mixins in one worker: decode (v1/v2 envelopes), validate/bind against the tenant catalog, epoch fence, dedup by event_uid, TDengine write, latest-state upsert and NOTIFY; ACK happens only after the TDengine commit. Formula evaluation is synchronous and depth-bounded. The end-to-end pipeline (live RabbitMQ + PostgreSQL + TDengine) is integration-only."
+  },
+  {
+    "id": "live-state-and-freshness",
+    "title": "Live state, freshness evaluation and browser push",
+    "domains": [
+      "live-freshness",
+      "live-state-store",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/application/live/latest_api.py",
+      "apps/center/src/factorix/application/live/freshness_service.py",
+      "apps/center/src/factorix/modules/live_state.py",
+      "apps/center/src/factorix/transport/ws/stream.py",
+      "apps/center/src/factorix/transport/hub.py",
+      "apps/web/src/lib/liveStream.ts"
+    ],
+    "tests": [
+      "apps/center/tests/unit/live_state/test_live_state_provider.py",
+      "apps/center/tests/unit/test_live_freshness.py",
+      "apps/center/tests/unit/test_freshness_service.py",
+      "apps/center/tests/contracts/test_freshness_matrix.py",
+      "apps/center/tests/integration/ingestion/test_live_state_5_protocols_e2e.py"
+    ],
+    "summary": "Latest values come from a typed provider backed by TDengine LAST_ROW with a bounded LRU, freshness/effective status from FreshnessService, and pushes are coalesced per signal in the hub. The browser degrades to REST polling when no frame arrives within the documented window."
+  },
+  {
+    "id": "collector-connections",
+    "title": "Collector connections (5 protocols) lifecycle and health",
+    "domains": [
+      "connections-commissioning",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/application/collector/connections.py",
+      "apps/center/src/factorix/application/collector/schemas.py",
+      "apps/center/src/factorix/modules/protocols.py",
+      "apps/center/src/factorix/transport/http/routers/connections.py",
+      "apps/center/src/factorix/transport/http/routers/collector_status.py",
+      "apps/web/src/pages/05_Connections/ConnectionsPage.tsx",
+      "apps/web/src/pages/05_Connections/ConnectionFormModal.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_collector_pause_lock_order_and_archive_impact.py",
+      "apps/center/tests/unit/test_protocol_configs.py",
+      "apps/center/tests/unit/test_collector_address_commissioning_and_resource_moves.py"
+    ],
+    "summary": "Create/get/list/patch/pause/resume/archive with lock-ordering, PAUSED status and archive impact; protocol configuration schemas live on the Center side and only Acquisition opens sockets. The UI form is a 1200-line component with no automated test."
+  },
+  {
+    "id": "signals-catalog",
+    "title": "Signals catalog, inspector and bulk edits",
+    "domains": [
+      "signals-collector",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/application/collector/signals.py",
+      "apps/center/src/factorix/application/collector/signal_bulk.py",
+      "apps/center/src/factorix/modules/usage.py",
+      "apps/center/src/factorix/domain/source_address.py",
+      "apps/center/src/factorix/transport/http/routers/signals.py",
+      "apps/web/src/pages/08_SignalsCatalog/SignalsCatalogPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_signal_bulk_properties_and_usage.py",
+      "apps/center/tests/unit/test_patch_signal_readdress_audit.py",
+      "apps/center/tests/unit/test_signal_binding_pause.py",
+      "apps/center/tests/unit/test_golden_contracts.py"
+    ],
+    "summary": "Signal CRUD, bulk create/address/properties/action, usage impact before disable/delete, and re-address validation. The catalog page adds range selection, sparkline inspector and historian links; the route and payload shapes are pinned by the golden contract instead of per-page tests."
+  },
+  {
+    "id": "add-data-wizard",
+    "title": "Add Data wizard (source fields to signals and bindings)",
+    "domains": [
+      "signals-collector",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/web/src/pages/06_AddDataWizard/AddDataWizardPage.tsx",
+      "apps/web/src/pages/06_AddDataWizard/wizardModel.ts",
+      "apps/web/src/pages/06_AddDataWizard/FieldTable.tsx",
+      "apps/web/src/pages/06_AddDataWizard/jsonTree.ts",
+      "apps/center/src/factorix/application/collector/formulas.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_signal_bulk_properties_and_usage.py"
+    ],
+    "summary": "A four-step wizard that captures source fields from a live sample (JSON tree), maps them to signals and creates the batch through the collector API. Almost all of the behaviour is client-side; no executed test imports wizardModel.ts, jsonTree.ts or the page, so the mapping rules are only covered indirectly by the backend bulk-signal tests."
+  },
+  {
+    "id": "asset-hierarchy",
+    "title": "ISA-95 asset hierarchy (resources, relations, move, archive)",
+    "domains": [
+      "factory-model",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/modules/resources.py",
+      "apps/center/src/factorix/domain/resources.py",
+      "apps/center/src/factorix/transport/http/routers/sites_resources.py",
+      "apps/web/src/pages/02_FactoryStructure/FactoryStructurePage.tsx",
+      "apps/web/src/components/modals/AddResourceModal.tsx",
+      "apps/web/src/components/modals/MoveResourceModal.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_resource_codes.py",
+      "apps/center/tests/unit/test_hierarchy_flexible.py",
+      "apps/center/tests/unit/test_factory_invariants.py"
+    ],
+    "summary": "Enterprise to machine trees with scoped resource codes, path_code recursion, cycle guards and archive/restore that preserves state. Hierarchy mode and area type were generalized in migration 0005; unit tests cover codes, adjacency and cross-site move guards."
+  },
+  {
+    "id": "knowledge-graph",
+    "title": "Knowledge graph view over resources and relations",
+    "domains": [
+      "factory-model",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/transport/http/routers/graph.py",
+      "apps/center/src/factorix/modules/resources.py",
+      "apps/web/src/pages/04_KnowledgeGraph/KnowledgeGraphPage.tsx",
+      "apps/web/src/pages/04_KnowledgeGraph/graphLayout.ts"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_graph_neighbors.py"
+    ],
+    "summary": "Neighbour expansion by depth over resource_relations, rendered with @xyflow/react plus elkjs layout. The backend query is unit-tested (including edge relationships); the layout/render layer is untested."
+  },
+  {
+    "id": "data-models-v2",
+    "title": "Data Models v2 (body, custom rules, engine, snapshots)",
+    "domains": [
+      "data-models",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/domain/body.py",
+      "apps/center/src/factorix/domain/rules.py",
+      "apps/center/src/factorix/modules/data_models.py",
+      "apps/center/src/factorix/modules/models_engine.py",
+      "apps/center/src/factorix/transport/data_models_api.py",
+      "apps/web/src/pages/13_DataModels/DataModelsPage.tsx",
+      "apps/web/src/pages/13_DataModels/wizard/ModelWizard.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_dm2_api.py",
+      "apps/center/tests/unit/test_dm2_body.py",
+      "apps/center/tests/unit/test_dm2_rules.py",
+      "apps/center/tests/unit/test_dm2_engine.py",
+      "apps/center/tests/unit/test_dm2_migration.py",
+      "apps/center/tests/unit/test_dm2_data_clean.py",
+      "apps/center/tests/unit/test_dm2_rule_budget_and_field_quality.py",
+      "apps/center/tests/integration/models_parity/test_36_models_336_signals_parity.py"
+    ],
+    "summary": "Versioned model bodies with reference resolution and rendering, a restricted rule language (2k-line pure module, no eval/exec), and a single sampling scheduler that is the only writer of model_state/model_snapshots. Migrations 0006/0007 moved v1 members to v2 specs; scale/parity is verified against a live stack."
+  },
+  {
+    "id": "storage-objects",
+    "title": "Storage management of TDengine databases, supertables and subtables",
+    "domains": [
+      "storage-management",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/modules/storage_objects.py",
+      "apps/center/src/factorix/modules/storage_revisions.py",
+      "apps/center/src/factorix/modules/storage_topology.py",
+      "apps/center/src/factorix/modules/storage_bulk.py",
+      "apps/center/src/factorix/transport/http/routers/storage/td_objects.py",
+      "apps/center/src/factorix/transport/http/routers/storage/drafts_operations.py",
+      "apps/web/src/pages/storage-management/StorageManagementPage.tsx",
+      "apps/web/src/pages/storage-management/wizards/CreateStorageObjectWizard.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_storage_objects_publish_and_model_field_recording.py",
+      "apps/center/tests/unit/test_storage_physical_backend.py",
+      "apps/center/tests/unit/test_storage_bulk_jobs_durable.py",
+      "apps/center/tests/unit/test_storage_name_validation.py",
+      "apps/center/tests/unit/test_ws_h_round4_storage_historian.py",
+      "apps/center/tests/integration/tdengine/test_tdengine_poc_and_compiler.py"
+    ],
+    "summary": "Physical-first object routes over the TDengine registry with server drafts, a create/edit wizard, bulk subtable creation as durable jobs, actual-vs-desired topology inspection and a lifecycle saga. DDL correctness is proven only against a live TDengine in the integration test; unit tests cover validation, drafts and job durability."
+  },
+  {
+    "id": "storage-recording",
+    "title": "Recording modes, bindings and Data Model field recording",
+    "domains": [
+      "recording-outbox",
+      "storage-management"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/modules/recording_policy.py",
+      "apps/center/src/factorix/modules/storage_bindings.py",
+      "apps/center/src/factorix/modules/storage_model_recorder.py",
+      "apps/center/src/factorix/modules/storage_compiler.py",
+      "apps/center/src/factorix/transport/http/routers/storage/bindings_recording.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/recording_policy/test_recording_policy.py",
+      "apps/center/tests/unit/test_signal_binding_pause.py",
+      "apps/center/tests/unit/test_storage_recording_errors.py",
+      "apps/center/tests/unit/test_ws_h_round4_recorder_reset.py",
+      "apps/center/tests/integration/tdengine/test_recording_policy_e2e.py"
+    ],
+    "summary": "Deterministic operational/managed recording policy, unified source discovery and binding validation, a dispatcher that drains a storage_record_outbox into user subtables, and read-side write-error reporting for the objects table. Pause/retire stops writes for bound subtables; the end-to-end policy run needs live TDengine."
+  },
+  {
+    "id": "historian-explorer",
+    "title": "Historian explorer (multi-series query, events, saved views, CSV)",
+    "domains": [
+      "historian-read",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/modules/historian_service.py",
+      "apps/center/src/factorix/modules/historian_sources.py",
+      "apps/center/src/factorix/modules/historian_views.py",
+      "apps/center/src/factorix/modules/historian_catalog.py",
+      "apps/center/src/factorix/modules/historian_recorded.py",
+      "apps/center/src/factorix/modules/history_repository.py",
+      "apps/center/src/factorix/transport/http/routers/storage/historian.py",
+      "apps/web/src/pages/historian/HistorianExplorerPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/storage_api/test_storage_designs_and_historian_service.py",
+      "apps/center/tests/unit/history/test_history_repository.py",
+      "apps/center/tests/unit/history/test_historian_legacy_modes.py",
+      "apps/center/tests/integration/query_contracts/test_history_and_value_at_e2e.py"
+    ],
+    "summary": "Series sources (signals, Data Model fields, user subtables), range/value-at/aggregate queries, quality events, saved views and CSV export, all behind one HistoryQueryService entry point. Recorded vs reconstructed paging is unit-tested; the SQL semantics are verified against live TDengine in the query-contract integration test."
+  },
+  {
+    "id": "dashboard-studio",
+    "title": "Dashboard Studio (documents, widgets, canvas, publish, templates)",
+    "domains": [
+      "dashboards",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/application/dashboards/service.py",
+      "apps/center/src/factorix/application/dashboards/documents.py",
+      "apps/center/src/factorix/application/dashboards/registry.py",
+      "apps/center/src/factorix/application/dashboards/sources.py",
+      "apps/center/src/factorix/application/dashboards/templates.py",
+      "apps/center/src/factorix/transport/http/routers/dashboards.py",
+      "apps/web/src/features/dashboard/document.ts",
+      "apps/web/src/pages/15_Dashboards/studio/DashboardStudioPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_dashboard_documents.py",
+      "apps/center/tests/unit/test_dashboard_service.py",
+      "apps/center/tests/unit/test_dashboard_sources.py",
+      "apps/center/tests/unit/test_dashboard_registry.py",
+      "apps/center/tests/unit/test_dashboard_properties.py",
+      "apps/center/tests/unit/test_dashboard_canvas_and_symbols.py",
+      "apps/center/tests/unit/test_dashboard_extra_registry.py",
+      "apps/center/tests/unit/test_dashboard_api.py",
+      "apps/center/tests/integration/dashboards/test_dashboards_api.py"
+    ],
+    "summary": "Read-side context that stores metadata only: strict document v1 models with legacy upgrade, a widget registry and Dynamic Property Engine served to the client, source resolution/capabilities, templates, publish/revision/restore/duplicate and import/export. Server coverage is broad; the TypeScript mirror and the studio UI have no test that any script or CI job executes."
+  },
+  {
+    "id": "overview-page",
+    "title": "Installation overview dashboard",
+    "domains": [
+      "health-overview",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/transport/http/routers/overview.py",
+      "apps/center/src/factorix/application/history/legacy_api.py",
+      "apps/web/src/pages/01_Overview/OverviewPage.tsx",
+      "apps/web/src/pages/01_Overview/signalSummary.ts"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_golden_contracts.py"
+    ],
+    "summary": "One aggregated read for KPI cards, collector/data-collection status, connection health, latest-value table and recent errors, backed by the history/latest services. Only the route and the required response keys are locked (golden contract); the page logic and signalSummary aggregation are untested."
+  },
+  {
+    "id": "authentication",
+    "title": "Single-admin authentication, CSRF and password reset",
+    "domains": [
+      "auth-session",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/modules/identity.py",
+      "apps/center/src/factorix/platform/security.py",
+      "apps/center/src/factorix/platform/mail.py",
+      "apps/center/src/factorix/transport/http/routers/auth.py",
+      "apps/web/src/features/auth/context/AuthProvider.tsx",
+      "apps/web/src/features/auth/services/authClient.ts"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_auth_sessions.py",
+      "apps/center/tests/unit/test_auth_status_boot_and_static_gzip.py",
+      "apps/center/tests/unit/test_release_readiness_m2_m3.py",
+      "apps/center/tests/unit/test_safety_guards.py"
+    ],
+    "summary": "Hashed passwords, session cookie with CSRF token, one-time reset codes delivered by SMTP from environment settings, and a single boot request that returns the session user. Salted hashing and cookie/SRF lifetimes are unit-tested; the React auth screens are not."
+  },
+  {
+    "id": "initial-setup",
+    "title": "First-run installation setup and role capability guards",
+    "domains": [
+      "installation-fleet",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/application/installation/service.py",
+      "apps/center/src/factorix/application/installation/capabilities.py",
+      "apps/center/src/factorix/transport/http/routers/installation.py",
+      "apps/web/src/pages/Setup/SetupPage.tsx",
+      "apps/web/src/features/installation/InstallationContext.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_installation_and_roles.py"
+    ],
+    "summary": "Atomic first-run setup creates the singleton installation profile, roles and TLS identity; capabilities_for_role accepts EDGE or CENTER and rejects everything else. Unit tests cover the singleton, capabilities, fingerprint handling and role guards."
+  },
+  {
+    "id": "edge-fleet-replication",
+    "title": "Edge fleet, pairing, synchronization and backfill",
+    "domains": [
+      "replication-edge",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/application/fleet/service.py",
+      "apps/center/src/factorix/application/fleet/endpoint_policy.py",
+      "apps/center/src/factorix/application/replication/delivery.py",
+      "apps/center/src/factorix/application/replication/capture.py",
+      "apps/center/src/factorix/application/replication/adapters.py",
+      "apps/center/src/factorix/transport/http/routers/fleet.py",
+      "apps/center/src/factorix/transport/http/routers/sync.py",
+      "apps/web/src/pages/16_Edge/SynchronizationPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/replication/test_pairing_and_fleet.py",
+      "apps/center/tests/unit/replication/test_sync_engine_and_ack.py",
+      "apps/center/tests/unit/replication/test_catalog_and_mounts.py",
+      "apps/center/tests/unit/replication/test_edge_review_regressions.py",
+      "apps/center/tests/integration/test_edge_review_integration.py"
+    ],
+    "summary": "Center-side fleet registry and pairing, Edge-side durable capture with a quota guard, Center durable inbox, dual ACK, epoch transition, backfill and read-only mirrored catalogs. The earlier Edge daemon path (edge-sync M2M, factorix_edge) is retired: its routes answer 410 and collector_mode=edge is ignored. Verification is unit gates plus an isolated-PostgreSQL scenario suite; no CI job runs two nodes end to end."
+  },
+  {
+    "id": "telemetry-reset",
+    "title": "Safe selective telemetry reset (CLEAR_TELEMETRY_ONLY)",
+    "domains": [
+      "telemetry-reset"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/application/reset/service.py",
+      "apps/center/src/factorix/application/reset/telemetry_reset.py",
+      "apps/center/src/factorix/application/reset/inventory.py",
+      "apps/center/src/factorix/application/reset/broker_purge.py",
+      "apps/center/src/factorix/application/reset/router.py",
+      "apps/center/src/factorix/application/reset/constants.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/reset/test_telemetry_reset_and_migrator.py",
+      "apps/center/tests/unit/test_ws_h_round4_recorder_reset.py"
+    ],
+    "summary": "A staged state machine (R0 read-only inventory, then purge/clear/verify) that keeps configuration while clearing telemetry, guarded by advisory locks, a manifest hash and an epoch bump that fences stale in-flight data. Preview is read-only by design; unit tests cover the stages and the review-round fixes."
+  },
+  {
+    "id": "telemetry-migrator",
+    "title": "PostgreSQL to TDengine historical telemetry migrator (S14)",
+    "domains": [
+      "schema-migrations",
+      "telemetry-reset"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/modules/telemetry_migrator.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/reset/test_telemetry_reset_and_migrator.py"
+    ],
+    "summary": "Copies historical observations and model snapshots from the legacy PostgreSQL tables into TDengine in bounded batches. It shares the reset unit test module and has no live-stack test, so its TDengine SQL paths are only partially exercised."
+  },
+  {
+    "id": "health-probes",
+    "title": "Health probes, broker depth and pipeline evidence",
+    "domains": [
+      "health-overview",
+      "platform-runtime"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/transport/http/routers/probes.py",
+      "apps/center/src/factorix/application/health/health_service.py",
+      "apps/center/src/factorix/application/health/broker_depth.py",
+      "apps/center/src/factorix/transport/background/health_loop.py",
+      "apps/center/src/factorix/transport/background/leader.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_broker_depth.py",
+      "apps/center/tests/unit/test_health_single_writer.py",
+      "apps/center/tests/unit/test_connection_health_windowed.py",
+      "apps/center/tests/contracts/test_runtime_status_contract.py"
+    ],
+    "summary": "/health/live and /health/ready with a verbose mode that adds RabbitMQ queue depth and DLQ reach, a single-writer health service, a background sweep for connections nobody reports, and a distributed leader lock so only one process runs the loops. Single-writer and windowed semantics are asserted in tests."
+  },
+  {
+    "id": "audit-events",
+    "title": "Audit event trail",
+    "domains": [
+      "platform-runtime"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/modules/common.py",
+      "apps/center/src/factorix/transport/http/routers/audit.py",
+      "apps/center/src/factorix/application/fleet/service.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_golden_contracts.py"
+    ],
+    "summary": "audit() writes tenant-scoped audit rows from collector, fleet and storage flows and GET /api/v1/audit-events reads them back; the route and its shape are pinned by the golden contract. There is no dedicated audit test, so completeness of the event vocabulary is unverified."
+  },
+  {
+    "id": "global-search",
+    "title": "Global search across resources, connections and signals",
+    "domains": [
+      "explorer-search",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/transport/http/routers/search.py",
+      "apps/web/src/components/shell/SearchModal.tsx"
+    ],
+    "tests": [],
+    "summary": "GET /api/v1/search runs one ILIKE query per entity (resources, connections, signals) limited to 8 rows each and the shell modal renders the groups. Verified gap: no test references this route, it is absent from the golden route lock and from test_route_table.py, so the endpoint is entirely uncovered."
+  },
+  {
+    "id": "postgres-explorer",
+    "title": "Read-only PostgreSQL explorer",
+    "domains": [
+      "explorer-search",
+      "web-console"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/modules/postgres_explorer.py",
+      "apps/center/src/factorix/platform/pg_explorer_role.py",
+      "apps/center/src/factorix/transport/http/routers/storage/pg_explorer.py",
+      "apps/web/src/pages/storage-management/PostgresExplorerView.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_pg_explorer_read_only.py",
+      "apps/center/tests/unit/test_pg_explorer_role.py",
+      "apps/center/tests/unit/test_postgres_explorer.py",
+      "apps/center/tests/integration/test_pg_explorer_role.py"
+    ],
+    "summary": "Metadata and preview browsing of the control-plane database through a dedicated PostgreSQL role: statements run in a READ ONLY transaction and the role definition is versioned in migration 0015. Enforcement is proven twice, in unit tests and against real PostgreSQL 17."
+  },
+  {
+    "id": "appliance-runtime",
+    "title": "Appliance packaging, role supervision and migrations at boot",
+    "domains": [
+      "platform-runtime",
+      "schema-migrations"
+    ],
+    "status": "implemented",
+    "paths": [
+      "docker-compose.yml",
+      "infrastructure/docker/entrypoint.sh",
+      "infrastructure/docker/bootstrap_db.py",
+      "infrastructure/docker/backup.sh",
+      "infrastructure/docker/backup_appliance.ps1",
+      "apps/center/migrations/env.py",
+      "apps/center/migrations/versions/0024_catalog_revision_allocator.py",
+      "infrastructure/postgres/001_schema.sql"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_safety_guards.py",
+      "tests/safety/test_destructive_guard.py"
+    ],
+    "summary": "Four services in one compose project; the entrypoint waits for PostgreSQL, upgrades Alembic to head, ensures a TLS identity and supervises workers by persisted role, then serves HTTP 8080 and HTTPS 8443. migrations/0001 replays infrastructure/postgres/001_schema.sql as the baseline. Safety tests assert the test stack reuses production images and that no secret is committed."
+  },
+  {
+    "id": "ot-simulators",
+    "title": "Isolated five-protocol OT simulator suite",
+    "domains": [
+      "test-tooling"
+    ],
+    "status": "implemented",
+    "paths": [
+      "tests/simulators/ot_simulators.py",
+      "tests/simulators/mqtt_broker.py",
+      "tests/simulators/__main__.py"
+    ],
+    "tests": [
+      "tests/simulators/test_simulators.py"
+    ],
+    "summary": "A standalone suite that serves Modbus TCP, OPC UA, MQTT (with an in-process broker), HTTP pull and WebSocket on fixed ports plus a control port for fault injection, used by the acquisition and live-state e2e tests and by the test compose file. Smoke tests prove all five respond with valid telemetry."
+  },
+  {
+    "id": "pipeline-benchmark",
+    "title": "End-to-end pipeline throughput benchmark",
+    "domains": [
+      "test-tooling"
+    ],
+    "status": "implemented",
+    "paths": [
+      "tests/load/bench_pipeline.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_pipeline_bench_smoke.py"
+    ],
+    "summary": "Measures observations per second through spool, publish, ingest, TDengine and NOTIFY to compare before/after an optimization; it is a benchmark, not a regression test. A unit smoke test runs the script on a tiny load so it cannot rot silently."
+  },
+  {
+    "id": "legacy-pg-retention",
+    "title": "Legacy PostgreSQL retention policies over observations",
+    "domains": [
+      "schema-migrations"
+    ],
+    "status": "legacy",
+    "paths": [
+      "apps/center/src/factorix/adapters/legacy_pg_telemetry/retention.py",
+      "apps/center/src/factorix/transport/http/routers/retention.py"
+    ],
+    "tests": [],
+    "summary": "Create/enable/preview/execute retention policies on the Edge-era PostgreSQL observations table. The routes are still mounted by app.py, but the table family belongs to the retired PG telemetry path and no test references the retention service or its routes."
+  },
+  {
+    "id": "legacy-edge-sync-api",
+    "title": "Retired Edge sync machine-to-machine API (410 Gone)",
+    "domains": [
+      "replication-edge"
+    ],
+    "status": "legacy",
+    "paths": [
+      "apps/center/src/factorix/transport/http/routers/edge_legacy.py"
+    ],
+    "tests": [
+      "apps/center/tests/contracts/test_route_table.py",
+      "apps/center/tests/unit/test_removed_features.py"
+    ],
+    "summary": "The pre-v1 edge-sync surface (/api/v1/edge-sync/*) is kept as explicitly retired handlers that always answer 410 EDGE_SYNC_DISABLED. It is deliberately retained, not dead code: two tests pin the exact route set and assert the routes still exist."
+  },
+  {
+    "id": "removed-product-navigation",
+    "title": "Guarded removal of Layout, Edge Collectors and Diagnostics",
+    "domains": [
+      "web-console"
+    ],
+    "status": "legacy",
+    "paths": [
+      "apps/center/tests/unit/test_removed_features.py",
+      "apps/web/src/App.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_removed_features.py"
+    ],
+    "summary": "The Layout Designer, Edge Collectors management and Diagnostics product areas were deleted; redirects in App.tsx keep old URLs working and tests assert both the absence of the pages/API and the required sidebar items. This entry exists so a future change cannot silently reintroduce them."
+  },
+  {
+    "id": "alarms-events",
+    "title": "Alarms and events",
+    "domains": [
+      "web-console"
+    ],
+    "status": "planned",
+    "paths": [
+      "apps/web/src/pages/FutureModules/ComingSoonPage.tsx",
+      "apps/web/src/App.tsx"
+    ],
+    "tests": [],
+    "summary": "Only a Coming Soon page and a route exist; there is no alarms table, service, worker or API in the tracked tree. The placeholder lists the intended ISA-18.2 capabilities."
+  },
+  {
+    "id": "analytics",
+    "title": "Analytics workspace",
+    "domains": [
+      "web-console"
+    ],
+    "status": "planned",
+    "paths": [
+      "apps/web/src/pages/FutureModules/ComingSoonPage.tsx",
+      "apps/web/src/App.tsx"
+    ],
+    "tests": [],
+    "summary": "Placeholder only: no backend module computes throughput, SPC or anomaly detection. The page describes planned capabilities and points at Overview/Historian as the interim workflow."
+  },
+  {
+    "id": "reports",
+    "title": "Scheduled reports",
+    "domains": [
+      "web-console"
+    ],
+    "status": "planned",
+    "paths": [
+      "apps/web/src/pages/FutureModules/ComingSoonPage.tsx",
+      "apps/web/src/App.tsx"
+    ],
+    "tests": [],
+    "summary": "Placeholder only; CSV export exists as an interim capability in Historian and the Signals catalog, but there is no report template, scheduler or delivery job."
+  },
+  {
+    "id": "administration-console",
+    "title": "Administration console",
+    "domains": [
+      "web-console"
+    ],
+    "status": "planned",
+    "paths": [
+      "apps/web/src/pages/FutureModules/ComingSoonPage.tsx",
+      "apps/web/src/App.tsx"
+    ],
+    "tests": [],
+    "summary": "Placeholder only. App.tsx and the sidebar agree on /administration, but App.tsx also keeps a document-title entry for '/admin' that matches no registered route."
+  }
+]

@@ -1,0 +1,295 @@
+[
+  {
+    "id": "obs-batch-wire",
+    "title": "Telemetry wire format on RabbitMQ (obs-batch v1 / v2)",
+    "domains": [
+      "acquisition-delivery",
+      "center-ingestion",
+      "shared-contracts"
+    ],
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/publisher.py",
+      "apps/center/src/factorix/application/ingestion/decode.py",
+      "apps/center/src/factorix/application/ingestion/envelope.py",
+      "apps/center/src/factorix/domain/canonical.py",
+      "apps/center/tests/contracts/golden/obs_v1.json",
+      "apps/center/tests/contracts/golden/obs_batch_v2.json"
+    ],
+    "tests": [
+      "apps/center/tests/contracts/test_obs_batch_golden.py",
+      "apps/acquisition/tests/unit/test_acq_publisher.py"
+    ],
+    "summary": "Producer: Acquisition publisher (v1 single + v2 batch envelopes to factorix.telemetry.ingress, live and replay routing keys). Consumer: Center ingestion 'decode' stage, which accepts both versions, settles and quarantines. The agreement is pinned by two golden JSON files plus characterization tests; there is no generated schema or runtime validator, so a producer change that keeps the golden test green but changes an unmodelled field is not detected."
+  },
+  {
+    "id": "pg-notify-channels",
+    "title": "PostgreSQL LISTEN/NOTIFY channel registry and payload versions",
+    "domains": [
+      "acquisition-runtime",
+      "center-ingestion",
+      "shared-contracts"
+    ],
+    "paths": [
+      "apps/shared/src/factorix_core/contracts/notify.py",
+      "apps/center/src/factorix/application/ingestion/notify.py",
+      "apps/center/src/factorix/transport/background/notify_bridge.py",
+      "apps/acquisition/src/factorix_acquisition/config_provider.py"
+    ],
+    "tests": [
+      "apps/center/tests/contracts/test_notify_payloads.py"
+    ],
+    "summary": "The shared kernel owns the channel registry and versioned payload types; consumers decode by 'v'/'kind' markers and fall back to unversioned v1 shapes (ADR-018 N/N-1 rule), and producers keep payloads under NOTIFY_MAX_BYTES=7900. Verified producers: the ingestion notify stage and the Acquisition config provider. Verified consumer: the API notify bridge that fans out to live cache/health/epoch. Gap: only the Center contract test pins payload bytes; no test asserts the payloads Acquisition emits through this registry."
+  },
+  {
+    "id": "runtime-status-heartbeat",
+    "title": "collector_runtime_status.queues_json heartbeat contract",
+    "domains": [
+      "health-overview",
+      "shared-contracts"
+    ],
+    "paths": [
+      "apps/shared/src/factorix_core/contracts/runtime_status.py",
+      "apps/acquisition/src/factorix_acquisition/pg_control.py",
+      "apps/center/src/factorix/application/health/health_service.py",
+      "apps/center/src/factorix/transport/http/routers/collector_status.py"
+    ],
+    "tests": [
+      "apps/center/tests/contracts/test_runtime_status_contract.py",
+      "apps/acquisition/tests/unit/test_acq_pg_control.py"
+    ],
+    "summary": "QUEUES_SCHEMA_VERSION=1 nests per-MQTT-connection counters under 'connectors'; the shared reader still accepts the pre-version top-level UUID keys, so version 0 rows remain readable. Writer verified in Acquisition pg_control; readers verified in Center health/collector-status surfaces. Reader-side leniency is tested; the writer's stamp is exercised only indirectly through the Acquisition unit test."
+  },
+  {
+    "id": "live-stream-ws",
+    "title": "Browser push contract on WS /stream",
+    "domains": [
+      "live-freshness",
+      "web-console"
+    ],
+    "paths": [
+      "apps/center/src/factorix/transport/ws/stream.py",
+      "apps/center/src/factorix/transport/hub.py",
+      "apps/center/src/factorix/application/live/latest_api.py",
+      "apps/web/src/lib/liveStream.ts",
+      "apps/web/src/lib/connectivity.ts"
+    ],
+    "tests": [
+      "apps/center/tests/contracts/test_response_shapes.py",
+      "apps/center/tests/unit/test_pipeline_health.py"
+    ],
+    "summary": "Server: /stream subscribes signals, models, recorded tables, catalog and health with hard caps (5000 signals, 500 groups, 200 recorded tables) and a coalescing hub that emits a heartbeat every HEARTBEAT_INTERVAL_S; frames are shaped in application/live/latest_api.py. Client: liveStream.ts opens the socket on the page origin and connectivity.ts falls back to REST polling when frames stop (15 s rule documented in README.md). Gap: the TypeScript frame parser is mirrored by hand and no executed test compares it with the server frames (the only web test file is not run in CI)."
+  },
+  {
+    "id": "internal-http-route-table",
+    "title": "Internal HTTP route table and response shapes",
+    "domains": [
+      "platform-runtime",
+      "web-console"
+    ],
+    "paths": [
+      "apps/center/src/factorix/transport/app.py",
+      "apps/center/src/factorix/transport/http/routing.py",
+      "apps/center/src/factorix/transport/http/routers/sites_resources.py",
+      "apps/center/src/factorix/transport/http/routers/connections.py",
+      "apps/center/src/factorix/transport/http/routers/signals.py"
+    ],
+    "tests": [
+      "apps/center/tests/contracts/test_route_table.py",
+      "apps/center/tests/unit/test_golden_contracts.py"
+    ],
+    "summary": "Each router module builds a RouteTable that app.py replays onto the FastAPI app in the original registration order, so route order is part of the agreement. test_golden_contracts.py locks paths, methods and Overview response keys (it includes /api/v1/overview, /api/v1/storage/overview and /api/v1/audit-events) and test_route_table.py pins the legacy /api/v1/edge-sync set. Verified gap: /api/v1/search (routers/search.py) is in neither lock and no other test references it."
+  },
+  {
+    "id": "quality-freshness",
+    "title": "Quality, freshness and effective status semantics",
+    "domains": [
+      "live-freshness"
+    ],
+    "paths": [
+      "apps/center/src/factorix/domain/signal_state.py",
+      "apps/center/src/factorix/domain/quality.py",
+      "apps/center/src/factorix/application/live/freshness_service.py"
+    ],
+    "tests": [
+      "apps/center/tests/contracts/test_freshness_matrix.py",
+      "apps/center/tests/unit/test_freshness_service.py",
+      "apps/center/tests/unit/test_live_freshness.py",
+      "apps/center/tests/unit/test_signal_state.py"
+    ],
+    "summary": "FreshnessService is the single evaluator of freshness/effective status; the contract name is freshness.md and test_freshness_matrix.py pushes one signal record through every evaluator to prove they agree. Source staleness (STALE) is kept separate from pipeline delivery lag (DELAYED). Gap: the web console renders these states via its own mapping (StatusBadge/collectorHealth) and no executed test compares its labels with the server enum."
+  },
+  {
+    "id": "config-revision-flow",
+    "title": "Configuration flow PostgreSQL to acquisition and ingestion",
+    "domains": [
+      "acquisition-runtime",
+      "center-ingestion",
+      "shared-contracts"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/collector/config_notify.py",
+      "apps/acquisition/src/factorix_acquisition/config_provider.py",
+      "apps/center/src/factorix/application/ingestion/catalog.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_config_provider.py",
+      "apps/acquisition/tests/integration/test_acq_config_reconcile.py"
+    ],
+    "summary": "PostgreSQL is the only control plane and the API is its only writer: Acquisition reads configuration directly and reacts to LISTEN/NOTIFY revision changes, while the ingestion catalog caches signals, bindings, storage targets and epoch with invalidation. The reconcile test is an integration test (live PostgreSQL + RabbitMQ, marker 'integration'), so this handshake is not exercised by the unit CI job."
+  },
+  {
+    "id": "acquisition-connection-report",
+    "title": "Acquisition to Center connection report (Q5)",
+    "domains": [
+      "acquisition-runtime",
+      "health-overview"
+    ],
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/pg_control.py",
+      "apps/center/src/factorix/application/health/health_service.py",
+      "apps/center/src/factorix/transport/http/routers/collector_status.py"
+    ],
+    "tests": [
+      "apps/center/tests/contracts/test_runtime_status_contract.py",
+      "apps/acquisition/tests/unit/test_acq_leadership_and_health.py"
+    ],
+    "summary": "Acquisition imports apply_collector_reports from Factorix Center and writes windowed per-connection reports itself, because it owns connections.health/last_error/last_success_at for the jobs it runs; HealthService remains the only writer for Center-inferred evidence. Verified ownership switch: python -m factorix.ingestion passes update_connection_liveness only when collector_mode != 'acquisition'. Gap: two processes can write the same columns, and only the unit tests pin which evidence path runs in which mode."
+  },
+  {
+    "id": "installation-role-capabilities",
+    "title": "Installation profile, role capabilities and TLS identity",
+    "domains": [
+      "installation-fleet",
+      "platform-runtime"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/installation/capabilities.py",
+      "apps/center/src/factorix/application/installation/service.py",
+      "apps/center/src/factorix/application/installation/tls_identity.py",
+      "apps/center/src/factorix/transport/http/routers/installation.py",
+      "infrastructure/docker/entrypoint.sh"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_installation_and_roles.py"
+    ],
+    "summary": "The persisted singleton installation_profile governs the role; capabilities_for_role accepts only EDGE or CENTER and raises 422 INVALID_ROLE otherwise, and TLS identity is a per-installation certificate plus pinned SHA-256 fingerprint. entrypoint.sh consumes the same singleton but with its own raw SQL query rather than the Python contract. Gap: that shell-side read has no automated test, and the docs still describe a STANDALONE role that capabilities.py rejects."
+  },
+  {
+    "id": "pairing-trust-fleet",
+    "title": "Pairing, trust and fleet contract (Edge-Center v1)",
+    "domains": [
+      "installation-fleet",
+      "replication-edge"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/fleet/endpoint_policy.py",
+      "apps/center/src/factorix/application/fleet/machine_auth.py",
+      "apps/center/src/factorix/application/fleet/service.py",
+      "apps/center/src/factorix/transport/http/routers/fleet.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/replication/test_pairing_and_fleet.py",
+      "apps/center/tests/integration/test_edge_review_integration.py"
+    ],
+    "summary": "Pairing exchanges a durable trust record: endpoint_policy enforces the SSRF guard with DNS pinning and TLS fingerprint verification, machine_auth is a dedicated machine-to-machine credential separate from human cookies/CSRF, and service.py owns registry, durable LAN/outbound pairing, rotation and heartbeat. Both sides live in one process package, so the 'contract' is unit-tested against fakes plus an isolated-PostgreSQL integration test rather than two independent implementations."
+  },
+  {
+    "id": "replication-engine",
+    "title": "Durable replication engine (capture, outbox, dual ACK, backfill)",
+    "domains": [
+      "replication-edge"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/replication/delivery.py",
+      "apps/center/src/factorix/application/replication/capture.py",
+      "apps/center/src/factorix/application/replication/policy.py",
+      "apps/center/src/factorix/application/replication/adapters.py",
+      "apps/center/src/factorix/transport/http/routers/replication.py",
+      "apps/center/src/factorix/transport/http/routers/sync.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/replication/test_sync_engine_and_ack.py",
+      "apps/center/tests/unit/replication/test_edge_review_regressions.py"
+    ],
+    "summary": "Edge-side durable capture journal with a quota guard and no network I/O, Center-side durable inbox, deterministic policy precedence, dual ACK, epoch transition and backfill (delivery.py alone is ~2600 lines). Center adapters expose replicas read-only to Dashboards, Live, Historian, Signals and Overview. Verification: unit gate tests for ACK/policy/quota plus isolated-PostgreSQL scenario tests; there is no CI job that runs the two-node path end to end."
+  },
+  {
+    "id": "catalog-replication-mount",
+    "title": "Catalog replication and factory mount contract",
+    "domains": [
+      "replication-edge",
+      "schema-migrations"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/replication/catalog_export.py",
+      "apps/center/src/factorix/application/replication/catalog_import.py",
+      "apps/center/src/factorix/application/replication/mounts.py",
+      "apps/center/migrations/versions/0018_replica_catalog.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/replication/test_catalog_and_mounts.py",
+      "apps/center/tests/unit/replication/test_catalog_import_batches.py"
+    ],
+    "summary": "Export is allowlist-only and enforces Edge export_scope before serialization; import stages rows, builds an immutable identity map and activates the catalog projection atomically; mounts turn a replicated catalog into read-only Center views and reject writes to mirrored IDs. Tests cover redaction/allowlists, delta gaps, batching and mirrored-ID protection; the activation path depends on migration 0018 tables."
+  },
+  {
+    "id": "dashboard-document-schema",
+    "title": "Dashboard Studio document schema v1 (server and web mirror)",
+    "domains": [
+      "dashboards",
+      "web-console"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/dashboards/documents.py",
+      "apps/center/src/factorix/application/dashboards/properties.py",
+      "apps/center/src/factorix/application/dashboards/registry.py",
+      "apps/center/src/factorix/application/dashboards/validation.py",
+      "apps/web/src/features/dashboard/document.ts",
+      "apps/web/src/features/dashboard/types.ts"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_dashboard_documents.py",
+      "apps/center/tests/unit/test_dashboard_registry.py",
+      "apps/center/tests/integration/dashboards/test_dashboards_api.py"
+    ],
+    "summary": "The server owns strict Pydantic document models with legacy upgrade and structural validation, and serves the widget registry/option specs so the client does not hard-code limits. The web app keeps a TypeScript mirror of the document model (document.ts) and of property binding rules (properties.ts). Gap: the only web test that exercises the mirror, apps/web/tests/dashboardExtra.test.ts, is run by no npm script and no CI job, so cross-language drift is undetected until runtime."
+  },
+  {
+    "id": "storage-dsl-tdengine",
+    "title": "Storage DSL factorix.io/storage/v1 and TDengine schema compilation",
+    "domains": [
+      "shared-contracts",
+      "storage-management"
+    ],
+    "paths": [
+      "apps/center/src/factorix/modules/storage_dsl.py",
+      "apps/center/src/factorix/modules/storage_compiler.py",
+      "apps/shared/src/factorix_core/tdengine/sql.py",
+      "apps/shared/src/factorix_core/tdengine/naming.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/storage_ast/test_storage_dsl_and_compiler.py",
+      "apps/center/tests/integration/tdengine/test_tdengine_poc_and_compiler.py",
+      "apps/center/tests/unit/test_shared_kernel_equivalence.py"
+    ],
+    "summary": "A declarative storage document is validated and compiled to TDengine DDL; identifier quoting, literal rendering and tenant database naming have exactly one implementation each, in factorix_core, with an equivalence test against the helpers they replaced. Row-width and engine rules are enforced by the compiler in unit tests; the empirical limits come from the TDengine integration test, which needs a live TDengine and is outside the unit CI job."
+  },
+  {
+    "id": "http-error-shape",
+    "title": "HTTP error envelope shared with the web client",
+    "domains": [
+      "platform-runtime",
+      "web-console"
+    ],
+    "paths": [
+      "apps/center/src/factorix/platform/http.py",
+      "apps/center/src/factorix/platform/errors.py",
+      "apps/center/src/factorix/transport/app.py",
+      "apps/web/src/utils/apiErrors.ts"
+    ],
+    "tests": [
+      "apps/center/tests/contracts/test_response_shapes.py"
+    ],
+    "summary": "AppError carries status, code, message, field_errors and retryable; app.py renders it as the JSON error envelope with a correlation id and keeps StorageObjectError client-visible instead of a bare 500. apiErrors.ts is the client reader of the same envelope. Verification is server-side only: test_response_shapes.py pins shapes, and no executed test feeds real envelopes into apiErrors.ts."
+  }
+]

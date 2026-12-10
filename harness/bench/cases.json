@@ -1,0 +1,125 @@
+[
+  {
+    "id": "bench-01-start-collecting",
+    "prompt": "I added a new connection and a few signals in the console, but the edge never starts polling them. Where does stored configuration actually become a running collection job, and what should I check first?",
+    "flow": "start-collecting",
+    "expected": [
+      "apps/acquisition/src/factorix_acquisition/runtime.py",
+      "apps/acquisition/src/factorix_acquisition/config_provider.py",
+      "apps/acquisition/src/factorix_acquisition/jobs.py",
+      "apps/center/src/factorix/application/collector/config_notify.py"
+    ]
+  },
+  {
+    "id": "bench-02-modbus-timeout",
+    "prompt": "One Modbus device makes the whole collection cycle late and occasionally returns values that look shifted. What controls the per-device timing, and what happens to the connection after a timeout?",
+    "flow": "modbus-timeout",
+    "expected": [
+      "apps/acquisition/src/factorix_acquisition/connectors/modbus.py",
+      "apps/acquisition/src/factorix_acquisition/jobs.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/errors.py"
+    ]
+  },
+  {
+    "id": "bench-03-broker-ack",
+    "prompt": "During a broker restart we saw the same samples delivered twice. Where is an incoming batch acknowledged, and what has to finish before that acknowledgement is safe to send?",
+    "flow": "broker-ack",
+    "expected": [
+      "apps/center/src/factorix/application/ingestion/persist.py",
+      "apps/center/src/factorix/application/ingestion/worker.py",
+      "apps/center/src/factorix/platform/broker.py"
+    ]
+  },
+  {
+    "id": "bench-04-signal-stale",
+    "prompt": "A value on the dashboard looks current even though the device has been offline for a while. Who decides that a signal is stale, and why would the browser not notice on its own?",
+    "flow": "signal-stale",
+    "expected": [
+      "apps/center/src/factorix/domain/signal_state.py",
+      "apps/center/src/factorix/application/live/freshness_service.py",
+      "apps/center/src/factorix/transport/ws/stream.py"
+    ]
+  },
+  {
+    "id": "bench-05-value-at",
+    "prompt": "A model rule needs the value a signal had at a specific past moment. Which store answers that lookup, and what happens after telemetry has been cleared and re-collected?",
+    "flow": "value-at",
+    "expected": [
+      "apps/center/src/factorix/domain/rules.py",
+      "apps/center/src/factorix/application/history/query_service.py",
+      "apps/center/src/factorix/modules/history_repository.py"
+    ]
+  },
+  {
+    "id": "bench-06-on-change",
+    "prompt": "A signal is configured to record only on change, but after maintenance the first new reading never appeared in history. How is the comparison baseline handled when the recording lineage changes?",
+    "flow": "on-change-recording",
+    "expected": [
+      "apps/center/src/factorix/modules/recording_policy.py",
+      "apps/center/src/factorix/modules/storage_model_recorder.py"
+    ]
+  },
+  {
+    "id": "bench-07-historian-query",
+    "prompt": "A user asks for a month of history across many signals and the request is rejected or comes back thinner than expected. What limits apply to a history query, and when does it aggregate instead of returning raw points?",
+    "flow": "historian-query",
+    "expected": [
+      "apps/center/src/factorix/modules/historian_service.py",
+      "apps/center/src/factorix/transport/http/routers/storage/historian.py",
+      "apps/center/src/factorix/modules/history_repository.py"
+    ]
+  },
+  {
+    "id": "bench-08-dashboard-realtime",
+    "prompt": "A dashboard shows old values until the page is reloaded, and the editor shows different numbers from the view page. How do live values reach a published dashboard, and why would the draft and the view disagree?",
+    "flow": "dashboard-realtime",
+    "expected": [
+      "apps/center/src/factorix/transport/http/routers/dashboards.py",
+      "apps/center/src/factorix/application/dashboards/service.py",
+      "apps/center/src/factorix/transport/hub.py",
+      "apps/web/src/lib/liveStream.ts"
+    ]
+  },
+  {
+    "id": "bench-09-edge-reconnect",
+    "prompt": "After a network outage between an edge and the center, some history was uploaded again and some was missing. How does the edge decide what the center has already accepted, and what survives a restart in between?",
+    "flow": "edge-reconnect",
+    "expected": [
+      "apps/center/src/factorix/application/replication/delivery.py",
+      "apps/center/src/factorix/transport/http/routers/replication.py",
+      "apps/center/src/factorix/transport/background/health_loop.py",
+      "apps/acquisition/src/factorix_acquisition/publisher.py"
+    ]
+  },
+  {
+    "id": "bench-10-telemetry-reset",
+    "prompt": "We need to wipe collected telemetry but keep the configuration. What is the safe sequence for that operation, and what stops data that is still in flight from reappearing afterwards?",
+    "flow": "telemetry-reset",
+    "expected": [
+      "apps/center/src/factorix/application/reset/telemetry_reset.py",
+      "apps/center/src/factorix/application/reset/service.py",
+      "apps/center/src/factorix/application/reset/broker_purge.py"
+    ]
+  },
+  {
+    "id": "bench-11-session-csrf",
+    "prompt": "A script calls an administrative endpoint with a valid session cookie and gets rejected, while the browser works fine. What else does a state-changing request need, and where is that enforced?",
+    "flow": "session-csrf",
+    "expected": [
+      "apps/center/src/factorix/modules/identity.py",
+      "apps/center/src/factorix/transport/http/deps.py",
+      "apps/web/src/api/client.ts"
+    ]
+  },
+  {
+    "id": "bench-12-center-ot-egress",
+    "prompt": "An operator adds a device address that the site network does not permit, and we need to know whether the center itself ever opens that connection and how the failure is attributed.",
+    "flow": "center-ot-egress",
+    "expected": [
+      "apps/center/src/factorix/domain/network.py",
+      "apps/center/src/factorix/application/fleet/endpoint_policy.py",
+      "apps/acquisition/src/factorix_acquisition/runtime.py",
+      "apps/acquisition/src/factorix_acquisition/config_provider.py"
+    ]
+  }
+]

@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FactoriX check result (one item in a revision-bound receipt)",
+  "type": "object",
+  "required": ["id", "status", "findings"],
+  "properties": {
+    "id": {"type": "string", "minLength": 1}, "status": {"enum": ["PASS", "FAIL", "NOT_RUN", "BLOCKED", "SKIP"]},
+    "required": {"type": "boolean"}, "findings": {"type": "array", "items": {"type": "string"}}
+  }
+}

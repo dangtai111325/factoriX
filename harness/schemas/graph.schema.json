@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FactoriX graph export (SQLite rows)",
+  "type": "object",
+  "required": ["meta", "file", "node", "edge", "unresolved"],
+  "properties": {
+    "meta": {"type": "array"}, "file": {"type": "array"}, "node": {"type": "array"}, "unresolved": {"type": "array"},
+    "edge": {"type": "array", "items": {"type": "object", "required": ["src", "dst", "relation", "path", "line", "method", "detail"], "properties": {
+      "src": {"type": "string"}, "dst": {"type": "string"}, "relation": {"type": "string"},
+      "path": {"type": ["string", "null"]}, "line": {"type": ["integer", "null"]}, "method": {"type": "string"}, "detail": {"type": "string"}
+    }}}
+  }
+}

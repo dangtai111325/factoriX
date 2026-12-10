@@ -2,7 +2,7 @@
 
 FactoriX là nền tảng IIoT dạng **appliance tại nhà máy**: thu thập dữ liệu từ thiết bị OT (Modbus TCP, OPC UA, MQTT, HTTP, WebSocket), chuẩn hóa thành tín hiệu (Signals) gắn với cây tài sản ISA-95, tổng hợp thành Data Models v2, lưu lịch sử chuỗi thời gian trong TDengine và hiển thị trực tiếp trên Web Console (Overview, Historian, Dashboard Studio).
 
-Tài liệu này là **wiki sản phẩm** phục vụ bàn giao, vận hành, bảo trì và phát triển. Mọi tên bảng, endpoint, biến môi trường trong tài liệu đều được đối chiếu với mã nguồn của nhánh hiện tại. Quyết định kiến trúc chi tiết: [`docs/README.md`](docs/README.md) — Phần I–III (kiến trúc đích, 19 ADR, 13 hợp đồng giữa tiến trình), Phần IV–VI (vận hành, storage, kiểm thử), Phần VII (phán quyết 31 phát hiện review). Hướng dẫn sử dụng theo từng màn hình: [`wiki/README.md`](wiki/README.md).
+Tài liệu này là **wiki sản phẩm** phục vụ bàn giao, vận hành, bảo trì và phát triển. Mọi tên bảng, endpoint, biến môi trường trong tài liệu đều được đối chiếu với mã nguồn của nhánh hiện tại. Quyết định kiến trúc chi tiết: [`docs/README.md`](docs/README.md) — Phần I–III (kiến trúc đích, 19 ADR, 9 hợp đồng giữa tiến trình ở bảng Phần III), Phần IV–VI (vận hành, storage, kiểm thử), Phần VII (phán quyết 31 phát hiện review), Phần VIII (phụ lục lịch sử). Hướng dẫn sử dụng theo từng màn hình: [`wiki/README.md`](wiki/README.md). Điểm vào cho kỹ sư/agent làm việc trên worktree: [`harness/START_HERE.md`](harness/START_HERE.md).
 
 ---
 
@@ -28,10 +28,10 @@ Tài liệu này là **wiki sản phẩm** phục vụ bàn giao, vận hành, b
 
 ```mermaid
 flowchart LR
-    LOGIN["/login · /register"] --> SHELL["Web Console"]
+    LOGIN["/setup · /login · /register"] --> SHELL["Web Console"]
     SHELL --> OV["Overview"]
-    SHELL --> FM["Factory Model"]
-    FM --> HS["Hierarchy Structure"]
+    SHELL --> FM["Asset Model"]
+    FM --> HS["Asset Hierarchy"]
     FM --> KG["Knowledge Graph"]
     SHELL --> DC["Data Collector"]
     DC --> CN["Connections"]
@@ -42,14 +42,18 @@ flowchart LR
     HSTG --> SM["Storage Management"]
     HSTG --> HI["Historian"]
     SHELL --> DB["Dashboard"]
+    SHELL --> ED["Edge"]
+    ED --> EC["Center Connection"]
+    ED --> EI["Edge Instances"]
+    ED --> ES["Synchronization"]
     SHELL --> CS["Coming soon:<br/>Alarms & Events · Analytics<br/>Reports · Administration"]
 ```
 
 | Mục menu (Sidebar) | Route | Chức năng chính | Backend chính |
 |---|---|---|---|
 | **Overview** | `/overview` | KPI nhà máy, trạng thái bộ thu thập (`collector_status`) và thu thập dữ liệu (`data_collection_status`), sức khỏe kết nối, bảng giá trị mới nhất, lỗi gần đây | `GET /api/v1/overview`, `WS /stream` |
-| **Factory Model → Hierarchy Structure** | `/factory/structure` | Cây tài sản ISA-95 (Enterprise → Site → Area → … → Machine): thêm, di chuyển, lưu trữ (archive) tài nguyên | `resources`, `resource_types`, `hierarchy_templates` |
-| **Factory Model → Knowledge Graph** | `/factory/graph` | Đồ thị quan hệ giữa tài nguyên, tín hiệu, kết nối, model; mở rộng lân cận theo `depth` | `GET /api/v1/graph/*`, `resource_relations` |
+| **Asset Model → Asset Hierarchy** | `/factory/structure` (alias `/assets/structure`) | Cây tài sản ISA-95 (Enterprise → Site → Area → … → Machine): thêm, di chuyển, lưu trữ (archive) tài nguyên | `resources`, `resource_types`, `hierarchy_templates` |
+| **Asset Model → Knowledge Graph** | `/factory/graph` (alias `/assets/graph`) | Đồ thị quan hệ giữa tài nguyên, tín hiệu, kết nối, model; mở rộng lân cận theo `depth` | `GET /api/v1/graph/*`, `resource_relations` |
 | **Data Collector → Connections** | `/collector/connections` | Kết nối OT (5 giao thức), cấu hình job, commissioning (kiểm tra kết nối/đọc thử), tạm dừng/tiếp tục, sức khỏe | `connections`, `acquisition_jobs`, `commissioning_jobs` |
 | **Add Data** (từ Connections) | `/collector/add-data` | Wizard khai báo trường nguồn (`source_fields`) và tạo tín hiệu + binding hàng loạt | `source_fields`, `signal_definitions`, `signal_bindings` |
 | **Data Collector → Signals** | `/collector/signals` | Danh mục tín hiệu, giá trị trực tiếp, Signal Inspector (sparkline 15 phút, chất lượng, độ tươi), sửa hàng loạt | `signal_definitions`, `latest_signal_state`, operational history |
@@ -57,15 +61,17 @@ flowchart LR
 | **Historian & Storage → Storage Management** | `/historian/storage` (+ `/create`, `/bulk`, `/edit/:objectId`, `/object/:objectId`) | Quản lý đối tượng TDengine (Database / Supertable / Subtable), binding nguồn, chế độ ghi, topology thực tế vs mong muốn, PostgreSQL Explorer chỉ đọc | `storage_*`, `/api/v1/storage/td/*`, `/api/v1/storage/pg/*` |
 | **Historian & Storage → Historian** | `/historian/historian` | Truy vấn lịch sử nhiều series, sự kiện chất lượng, saved views, export CSV | `/api/v1/historian/*`, `saved_queries`, `export_jobs` |
 | **Dashboard** | `/dashboards`, `/dashboards/:id`, `/dashboards/:id/edit` | Dashboard Studio: dashboard chỉ đọc tự dựng từ signals và trường Data Model | `/api/v1/dashboards/*` |
+| **Edge → Center Connection** (chỉ role `EDGE`) | `/edge/connection` | Trạng thái ghép Center, mã ghép, phạm vi chia sẻ, TLS identity của node | `/api/v1/installation`, `/api/v1/sync/*`, `/api/v1/replication/*` |
+| **Edge → Edge Instances / Synchronization** (chỉ role `CENTER`) | `/edge/instances`, `/edge/instances/:edgeId`, `/edge/sync` | Fleet, mirror chỉ đọc, policy `LOCAL_ONLY`/`LATEST`/`FULL_HISTORY`, backfill, 7-axis health | `/api/v1/fleet/*`, `peer_trust`, `replication_*` |
 | *Coming soon* | `/alarms`, `/analytics`, `/reports`, `/administration` | Chưa phát hành, hiển thị trang "Coming soon" | — |
 
-Ghi chú: các URL cũ (`/signals`, `/acquisition/*`, `/historian/explorer`, `/historian/catalog`, …) được chuyển hướng về route mới, giữ nguyên query string; route lạ hiển thị Not Found (`apps/web/src/App.tsx`). Mọi trang trừ Overview được tải lười (code-split).
+Ghi chú: các URL cũ (`/signals`, `/acquisition/*`, `/historian/explorer`, `/historian/catalog`, …) được chuyển hướng về route mới, giữ nguyên query string; route lạ hiển thị Not Found (`apps/web/src/App.tsx`). Mọi trang trừ Overview được tải lười (code-split). Mục menu **Edge** chỉ hiện theo capability của role: `Center Connection` khi `can_pair_as_edge` (EDGE), `Edge Instances`/`Synchronization` khi `can_manage_fleet` (CENTER).
 
 ---
 
 ## 2. Kiến trúc triển khai
 
-Một appliance = Docker Compose project **`factoriX`** (`docker-compose.yml`), 4 container trên network bridge `factorix-net`. Chỉ cổng `8080` của appliance mở ra ngoài; PostgreSQL, RabbitMQ, TDengine chỉ bind `127.0.0.1`.
+Một appliance = Docker Compose project **`factoriX`** (`docker-compose.yml`), 4 container trên network bridge `factorix-net`. Appliance mở **hai cổng**: `8080` (console/API) và `8443` (peer listener TLS cho ghép cặp/replication giữa các installation); PostgreSQL, RabbitMQ, TDengine chỉ bind `127.0.0.1`. Khi chạy image đơn lẻ với `FACTORIX_DATABASE_URL` trống hoặc trỏ `127.0.0.1`, entrypoint tự `initdb` **PostgreSQL 17 nhúng** tại `/data/pg` thay vì dùng container `factorix-postgres`.
 
 ```mermaid
 flowchart TB
@@ -73,10 +79,10 @@ flowchart TB
     OT["Thiết bị OT / nguồn dữ liệu"] <-->|"Modbus TCP · OPC UA · MQTT · HTTP · WebSocket"| APP
 
     subgraph NET["Docker network factorix-net (bridge)"]
-        subgraph APP["factorix-appliance · image factorix:latest · :8080"]
+        subgraph APP["factorix-appliance · image factorix:latest · :8080 console/API · :8443 TLS peer"]
             UV["uvicorn factorix.transport.app<br/>REST /api/v1 · WS /stream · SPA<br/>Data Model engine · Recording dispatcher"]
-            ING["python -m factorix.ingestion"]
-            ACQ["python -m factorix_acquisition"]
+            ING["python -m factorix.ingestion<br/>(chỉ role EDGE)"]
+            ACQ["python -m factorix_acquisition<br/>(chỉ role EDGE)"]
         end
         PG[("factorix-postgres<br/>postgres:17-alpine<br/>127.0.0.1:5432")]
         RMQ[["factorix-rabbitmq<br/>rabbitmq:4.4-management-alpine<br/>127.0.0.1:5672 · 15672"]]
@@ -100,12 +106,12 @@ flowchart TB
 
 | Thành phần | Chi tiết |
 |---|---|
-| `factorix-appliance` | Build từ `Dockerfile` (Node 22 build web → Python 3.12 runtime). `infrastructure/docker/entrypoint.sh`: chờ PostgreSQL, chạy `alembic upgrade head`, giám sát (tự khởi động lại với backoff) `factorix_acquisition` + `factorix.ingestion` ở chế độ `acquisition`, hoặc `factorix_edge` ở chế độ `edge`; rồi chạy uvicorn cổng 8080. Từ chối khởi động ở chế độ `acquisition` nếu thiếu `FACTORIX_RABBITMQ_URL` hoặc `FACTORIX_TDENGINE_DSN`. |
+| `factorix` (container `factorix-appliance`) | Build từ `Dockerfile` (Node 22 build web → Python 3.12 runtime). `infrastructure/docker/entrypoint.sh`: chờ PostgreSQL (hoặc `initdb` PostgreSQL 17 nhúng tại `/data/pg`), chạy `alembic upgrade head`, bảo đảm identity TLS tại `/data/tls` (`server.crt`, `server.key`, `fingerprint.sha256`), đọc `installation_profile.role`, rồi chạy **hai** uvicorn: `8080` (REST/WS/SPA, có background worker) và `8443` (TLS, worker tắt). Role `EDGE` giám sát `factorix_acquisition` + `factorix.ingestion` (tự khởi động lại với backoff); nếu thiếu `FACTORIX_RABBITMQ_URL` hoặc `FACTORIX_TDENGINE_DSN` thì **từ chối khởi động worker**, log lỗi và thử lại mỗi 5 s (API `8080`/`8443` vẫn lên). Role `CENTER` tắt hẳn thu thập/ghi nhận cục bộ. |
 | `factorix-postgres` | Control plane. Tuning trong compose (`shared_buffers=512MB`, `max_wal_size=2GB`, …). |
 | `factorix-rabbitmq` | Truyền tải bền vững (quorum queues). Management UI `127.0.0.1:15672`. |
 | `factorix-tdengine` | Lịch sử chuỗi thời gian, truy cập qua taosAdapter WebSocket `:6041`. |
 | `depends_on` | Appliance chỉ khởi động khi 3 container còn lại `healthy` (healthcheck: `pg_isready`, `rabbitmq-diagnostics ping`, ping taosAdapter). |
-| Chế độ collector | `FACTORIX_COLLECTOR_MODE` = `acquisition` (mặc định của code, image và compose) hoặc `edge` (rollback có chủ đích; `/api/v1/edge-sync/*` trả 410 ở chế độ `acquisition`, ADR-006). |
+| Vai installation | `installation_profile.role` ∈ {`EDGE`, `CENTER`} (`apps/center/src/factorix/application/installation/capabilities.py`), quyết định capability: EDGE thu thập OT, ghép cặp, chạy model cục bộ; CENTER quản fleet, enterprise, mirror. `FACTORIX_COLLECTOR_MODE=edge` là **legacy và bị bỏ qua** — daemon `factorix_edge` đã ngừng; `/api/v1/edge-sync/*` luôn trả `410 EDGE_SYNC_DISABLED` bất kể cấu hình. |
 
 ---
 
@@ -176,7 +182,7 @@ flowchart LR
 ```
 
 - **Khi nào có spool**: chỉ khi RabbitMQ thực sự không truy cập được (lỗi kết nối/confirm). Hàng đợi đầy (`reject-publish`) hay chậm thì tạo **back-pressure** chặn job phát (có giới hạn thời gian) thay vì ghi SQLite (`publisher.py`, `spool.py`).
-- **Replay live-first** (`apps/acquisition/src/factorix_acquisition/replay.py`): `ReplayController` là bộ giới hạn tốc độ AIMD (khởi đầu 500 obs/s, +250 obs/s mỗi giây khỏe, tối đa 2000, giảm một nửa khi nghẽn, dừng 15 s khi live publish lỗi). Nó chỉ dùng phần công suất dư: dừng khi lane live chậm (tuổi đầu hàng RAM > 2 s, backlog > 1000, confirm EWMA > 1 s) hoặc khi Center chưa theo kịp — đọc **số message ready** của `live.q` (> 20) và `ingest.q` (> 10) mỗi 2 s.
+- **Replay live-first** (`apps/acquisition/src/factorix_acquisition/replay.py`): `ReplayController` là bộ giới hạn tốc độ AIMD — khởi đầu `FACTORIX_REPLAY_INITIAL_OBS_S` (mặc định 500), +250 obs/s mỗi giây khỏe, trần `FACTORIX_REPLAY_MAX_OBS_S` (mặc định code 2000, nhưng `docker-compose.yml` đặt **300** nên stack phát hành chặn ở 300 obs/s; khởi đầu thực tế `min(500, 300) = 300`), giảm một nửa khi nghẽn, dừng 15 s khi live publish lỗi. Nó chỉ dùng phần công suất dư: dừng khi lane live chậm (tuổi đầu hàng RAM > 2 s, backlog > 1000, confirm EWMA > 1 s) hoặc khi Center chưa theo kịp — đọc **số message ready** của `live.q` (> 20) và `ingest.q` (> 10) mỗi 2 s.
 - **Vì sao prefetch 8 / 32** (`FACTORIX_RABBITMQ_PREFETCH=8`, `FACTORIX_RABBITMQ_LIVE_PREFETCH=32`): độ sâu đọc bằng passive declare chỉ đếm message **ready**, không đếm message đã giao nhưng chưa ACK. Trước đây Center prefetch 128/256 envelope nên backlog nằm ở trạng thái unacked, replay "không thấy" và chạy trần 2000 obs/s khoảng 10 phút sau mỗi lần khởi động lại, làm dữ liệu live trễ 5–17 s. Prefetch nhỏ giữ backlog ở trạng thái ready để bộ điều tốc thấy và hãm replay (Phần III của `docs/README.md`, CT-21).
 - **Giới hạn spool**: `FACTORIX_SPOOL_MAX_BYTES` (512 MiB), `FACTORIX_SPOOL_MAX_PENDING` (1 000 000), `FACTORIX_SPOOL_MAX_ATTEMPTS` (10), `FACTORIX_SPOOL_TTL_HOURS` = 0 (không hết hạn). Vượt giới hạn: từ chối nhận thêm và ghi nhận gap, không xóa hàng đang chờ.
 
@@ -215,13 +221,13 @@ erDiagram
 | Nhóm | Bảng chính | Ghi chú |
 |---|---|---|
 | Định danh | `tenants`, `sites`, `admin_accounts`, `sessions`, `password_reset_codes`, `login_throttle` | Một quản trị viên đang hoạt động (index `one_active_admin`) |
-| Factory Model | `resource_types`, `resources` (`parent_id`, `path_code`), `relation_types`, `resource_relations`, `type_adjacency`, `hierarchy_templates`, `hierarchy_views` | Cây ISA-95 linh hoạt (migration `0005_flexible_hierarchy_area`) |
+| Asset Model | `resource_types`, `resources` (`parent_id`, `path_code`), `relation_types`, `resource_relations`, `type_adjacency`, `hierarchy_templates`, `hierarchy_views` | Cây ISA-95 linh hoạt (migration `0005_flexible_hierarchy_area`) |
 | Collector | `connections` (protocol `modbus_tcp`/`opcua`/`mqtt`/`http`/`websocket`; status `DRAFT`/`ACTIVE`/`PAUSED`/`ARCHIVED`; `health`), `acquisition_jobs`, `source_fields`, `signal_definitions`, `signal_bindings`, `mapping_definitions`, `formula_definitions`, `formula_dependencies`, `secret_store` (mã hóa Fernet bằng `FACTORIX_DATA_KEY`), `commissioning_jobs` | |
 | Data Models | `output_groups` (`spec_json`, `sample_ms`, `state` RUNNING/PAUSED, `status` ACTIVE/ARCHIVED), `output_group_members`, `model_refs`, `model_templates`, `model_state`, `model_snapshots`, `model_events` | |
 | Storage | `storage_objects`, `storage_object_drafts`, `storage_bindings`, `storage_operations`, `storage_physical_registry`, `storage_record_outbox`, `storage_field_state`, `storage_bulk_jobs`, `storage_designs`/`storage_design_versions`/`storage_datasets`/`storage_field_bindings`/`storage_recording_policies`/`storage_dependencies` (mô hình logic cũ) | |
 | Runtime | `latest_signal_state`, `collector_runtime_status`, `telemetry_generations`, `observation_quarantine`, `audit_events`, `export_jobs`, `saved_queries` | |
 | Dashboards | `dashboards`, `dashboard_revisions`, `dashboard_templates` | Migration `0013_dashboard_studio` |
-| Di sản Edge | `edge_nodes`, `edge_enrollment_tokens`, `configuration_drafts`, `configuration_releases`, `deployment_events`, `observations`, `ingest_dedup` | Chỉ dùng ở chế độ `edge` (hoặc shadow PG) |
+| Di sản Edge (legacy) | `edge_nodes`, `edge_enrollment_tokens`, `configuration_drafts`, `configuration_releases`, `deployment_events`, `observations`, `ingest_dedup` | Bảng của mô hình Edge cũ; daemon `factorix_edge` và các endpoint fleet/release cũ đã ngừng (`410 LEGACY_EDGE_RETIRED`). Giữ cho dữ liệu lịch sử/migration, không dùng cho Edge–Center v1 (`peer_trust`, `pairing_sessions`, `replication_*`) |
 
 **Config revision**: acquisition đọc snapshot cấu hình trong một transaction `REPEATABLE READ READ ONLY` (connections không ARCHIVED, jobs, source fields, binding đang hiệu lực, formula PUBLISHED, epoch), tính `structure_sha256`; `revision` được **suy ra** (không lưu trong bảng) và tăng khi digest đổi. Snapshot hợp lệ cuối cùng được lưu file LKG (`FACTORIX_LKG_CONFIG_PATH`, đã bỏ secret) để khởi động khi PostgreSQL chưa sẵn sàng. Kích hoạt đọc lại: NOTIFY `factorix_config_changed` / `factorix_epoch_changed` / `factorix_commissioning` (payload chỉ là gợi ý), poll 10 s, mỗi lần LISTEN kết nối lại. Revision áp dụng được đóng dấu lên mỗi quan sát (`config_revision`).
 
@@ -242,7 +248,7 @@ flowchart LR
     EVAL --> REC["storage_record_outbox<br/>(trường đang được ghi)"]
 ```
 
-- **Cấu trúc**: `spec` là cây `{"version": 2, "root": {"type": "object", "children": [...]}}`. Node `object` có con có khóa, `array` có con không khóa, `field` sinh một giá trị theo `mode`: `mapping` (giá trị hợp lệ mới nhất của một tín hiệu) hoặc `calculated` (Custom Rule). Kiểu giá trị: `auto`, `float`, `int`, `string`, `bool`, `timestamp`, `json`. Giới hạn: sâu 16 cấp, tối đa 2000 trường. Thứ tự node là thứ tự khóa của body (lưu dạng JSON text, không phải JSONB, để giữ thứ tự).
+- **Cấu trúc**: `spec` là cây `{"version": 2, "root": {"type": "object", "children": [...]}}`. Node `object` có con có khóa, `array` có con không khóa, `field` sinh một giá trị theo `mode`: `mapping` (giá trị hợp lệ mới nhất của một tín hiệu) hoặc `calculated` (Custom Rule). Kiểu giá trị: `auto`, `float`, `int`, `string`, `bool`, `timestamp`, `json`. Giới hạn: sâu 16 cấp, tối đa 2000 trường (`domain/body.py`). `output_groups.spec_json` lưu spec dạng **JSONB**; body đã tính lưu ở `model_state.body_text` dạng **TEXT có thứ tự** (không phải JSONB) để giữ thứ tự khóa.
 - **Custom Rules** (`domain/rules.py`): hàm số học/toán học và hàm thời gian như `value_at`, `ts`, `latest_ts`, `now` (danh sách đầy đủ: `GET /api/v1/data-models/rules/functions`).
 - **Engine**: một scheduler nền trong tiến trình API là nơi duy nhất ghi trạng thái model. Mỗi model `RUNNING` được lấy mẫu mỗi `sample_ms` (độc lập với collector): đọc giá trị mới nhất của mọi tín hiệu tham chiếu (tín hiệu STALE/PAUSED giữ giá trị cuối, BAD giữ giá trị tốt cuối; chất lượng trường phản ánh tình trạng), tính body, ghi `model_state`, nối vào `model_snapshots`, đẩy `{"type": "model_body", group_id, body, sampled_at, errors}` tới client đã subscribe sau khi commit. Body được phát mỗi chu kỳ kể cả khi không đổi (heartbeat). Engine có ngân sách thời gian mỗi vòng; model chưa kịp sẽ được lấy mẫu ở vòng sau.
 - **Formula tín hiệu** (khác Data Model): `formula_definitions` PUBLISHED được ingestion tính **đồng bộ** khi quan sát đầu vào được ghi (độ sâu giới hạn, `application/ingestion/formulas.py`), tạo quan sát tính toán của tín hiệu đích.
@@ -265,16 +271,16 @@ flowchart TB
 ```
 
 - **Database theo tenant**: `fx_t_<tenant uuid hex>` (`FACTORIX_TDENGINE_DB_PREFIX`, ADR-002). Mọi đối tượng vật lý do FactoriX tạo được đăng ký trong PostgreSQL (`storage_objects`, `storage_physical_registry`, ADR-012) để reset/xóa chỉ chạm đúng đối tượng của tenant.
-- **Operational history** (ADR-003): ghi tự động mọi quan sát khi `FACTORIX_RECORD_OPERATIONAL=true` (compose đặt `true`); phục vụ sparkline 15 phút, `value_at()`, Historian chế độ `operational`. Giữ `FACTORIX_OPERATIONAL_HISTORY_DAYS` (mặc định 7) ngày.
+- **Operational history** (ADR-003): ghi tự động mọi quan sát khi `FACTORIX_RECORD_OPERATIONAL=true` (compose đặt `true`); phục vụ sparkline 15 phút, `value_at()`, Historian chế độ `operational` (UI: **Raw**). Giữ `FACTORIX_OPERATIONAL_HISTORY_DAYS` (mặc định 7) ngày.
 - **Storage objects** (ADR-009, ADR-016): người dùng tạo Database → Supertable → Subtable qua wizard; subtable được bind tới tín hiệu hoặc trường Data Model (`storage_bindings`, `row_assembly_policy`).
 
 ### 6.2 Chế độ ghi (recording modes)
 
 | Chế độ | Ý nghĩa | Nơi áp dụng |
 |---|---|---|
-| `ON_CHANGE` | Ghi mẫu đầu tiên (baseline) rồi chỉ ghi khi giá trị / trạng thái null / (tùy chọn) chất lượng thay đổi | Tín hiệu (`recording_policy.py`), trường model (`storage_model_recorder.py`) |
+| `ON_CHANGE` | Baseline ở mẫu/epoch/revision đầu tiên; luôn ghi khi chất lượng hoặc lý do thay đổi; so sánh canonical (bool/int64/float64 hữu hạn với `-0.0 == 0.0`/chuỗi NFKC/enum/json sắp khóa/timestamp UTC); deadband số học `absolute` hoặc `percent` neo vào giá trị **đã ghi** cuối; tùy chọn `maxCheckpointInterval` để giữ nhịp (`record_kind='checkpoint'`) | Tín hiệu (`modules/recording_policy.py`), trường model (`storage_model_recorder.py`) |
 | `EVERY_ACQUISITION` | Ghi mọi `event_uid` / mọi mẫu model | Tín hiệu, trường model |
-| `INTERVAL` | Một điểm cho mỗi bucket thời gian UTC cố định, có dung sai đến muộn và đánh dấu gap | Tín hiệu |
+| `INTERVAL` | Một điểm cho mỗi bucket UTC `[k*I, (k+1)*I)`, backfill trong `lateTolerance`, ghi chuyển chất lượng trong bucket; bucket rỗng materialize theo `missingPolicy` = `GAP_MARKER` / `NULL` / `HOLD_LAST_WITH_QUALITY` (không bịa giá trị GOOD) | Tín hiệu |
 | `ON_NEW_EVENT` | Một hàng chứa mọi trường bound khi định danh sự kiện thay đổi (row assembly `ATOMIC_EVENT`) | Trường model |
 
 ### 6.3 Ghi trường Data Model: record outbox → recorder
@@ -322,7 +328,7 @@ stateDiagram-v2
 ```
 
 - `APPLIED` chỉ được đặt sau khi đọc lại TDengine xác nhận DDL (`modules/storage_revisions.py`).
-- Endpoint: `POST /api/v1/storage/td/objects/drafts` → `.../drafts/{id}/validate` · `/plan` · `/simulate` · `/publish`; `POST /api/v1/storage/td/objects/{id}/pause|resume|retire`; `DELETE /api/v1/storage/td/objects/{id}?confirm_name=<tên>` (supertable còn subtable hoạt động → 409 `DEPENDENCY_EXISTS` trừ khi `force=true`).
+- Endpoint: `POST /api/v1/storage/td/objects/drafts` → `.../drafts/{id}/validate` · `/plan` · `/simulate` · `/publish` (**202 Accepted**, saga chạy nền); `POST /api/v1/storage/td/objects/{id}/pause|resume|retire`; `DELETE /api/v1/storage/td/objects/{id}?confirm_name=<tên>` (supertable còn subtable hoạt động → 409 `DEPENDENCY_EXISTS` trừ khi `force=true`).
 - **Historian**: `POST /api/v1/historian/query` (≤ 20 series, ≤ 5000 điểm, ≤ 366 ngày; trả kèm fidelity và ghi chú coverage), `/historian/latest`, `/historian/events`, `/historian/views`, export CSV (`export_jobs`, chống formula injection, file hết hạn trả 410 `EXPORT_EXPIRED`).
 - **PostgreSQL Explorer** (tab trong Storage Management): xem schema/quan hệ/dữ liệu control plane ở chế độ chỉ đọc (xem mục 9).
 
@@ -332,32 +338,33 @@ stateDiagram-v2
 
 Dashboard là **view chỉ đọc** do người dùng tự dựng (ADR-019; hợp đồng dashboard ở docs/README.md Phần III). Backend chỉ lưu metadata và phân giải nguồn; trình duyệt tự lấy dữ liệu qua Historian và `/stream`. Không có nguồn URL/SQL/script, không có lệnh ghi xuống thiết bị.
 
-### 7.1 Tài liệu (document schema v1)
+### 7.1 Tài liệu (document schema v1 & v2)
+- **`schema_version`**: registry hỗ trợ **1 và 2** (`SUPPORTED_SCHEMA_VERSIONS = (1, 2)`). v2 thêm `objects` (tối đa 200 đối tượng canvas) và `settings.layout_mode` = `grid` | `canvas` (kèm `settings.canvas`); v2 cho phép document tới 2 MB (v1: 1,5 MB).
 - `settings`: `theme` (preset `factorix_light` / `control_room_dark` / `industrial_neutral` + ghi đè accent, canvas, surface, text, radius, gap, font_scale), `time_range` (tương đối `5m`…`30d` hoặc tuyệt đối), `refresh` (`live`, `10s`, `30s`, `1m`, `5m`, `off`), `row_height`.
 - `variables` (≤ 10): bộ chọn tài nguyên (`type: resource`, lọc theo `resource_type`).
 - `widgets` (≤ 40): `id`, `type`, `title`, `layout` theo breakpoint `lg` 12 cột / `md` 6 / `sm` 1, `hidden`, `time` (theo dashboard hoặc riêng), `bindings`, `options` (chỉ các khóa registry khai báo; khóa lạ bị từ chối).
-- **Binding source** — đúng 3 loại: `signal` (`signal_id`), `model_field` (`model_id` + `field_path` chính xác), `signal_key` (tín hiệu ACTIVE có `key` đó trên tài nguyên đang chọn trong biến; khớp chính xác theo `(resource_id, key)`). Hiển thị: `label`, `color`, `unit`, `scale`, `offset`.
+- **Binding source** — đúng 3 loại trong dashboard của người dùng: `signal` (`signal_id`), `model_field` (`model_id` + `field_path` chính xác), `signal_key` (tín hiệu ACTIVE có `key` đó trên tài nguyên đang chọn trong biến; khớp chính xác theo `(resource_id, key)`). Riêng **tài liệu template** dùng thêm `{"kind": "role", "role": "<role id>"}` và được ánh xạ sang nguồn thật khi tạo dashboard. Hiển thị: `label`, `color`, `unit`, `scale`, `offset`.
 
 ### 7.2 Widget registry
-`apps/center/src/factorix/application/dashboards/registry.py` là nguồn sự thật duy nhất; API validate `options` theo registry, Studio dựng inspector từ `GET /api/v1/dashboards/widget-types`.
+`apps/center/src/factorix/application/dashboards/registry.py` là nguồn sự thật duy nhất: **49 widget trong 8 nhóm**. API validate `options` theo registry, Studio dựng inspector từ `GET /api/v1/dashboards/widget-types`. Giới hạn tài liệu: 40 widget, 200 đối tượng canvas, 400 binding, 400 tham chiếu `/resolve`, cửa sổ ≤ 366 ngày.
 
-| Nhóm | Widget |
+| Nhóm (`category`) | Widget (`type`) |
 |---|---|
-| value | Value (`kpi`), Gauge (`gauge`), Progress (`progress`) |
-| status | Status (`status`) |
-| trend | Time series (`timeseries`, ≤ 20 series), State timeline (`state_timeline`) |
-| compare | Bar chart (`bar`), Pie chart (`pie`) |
-| distribution | Histogram (`histogram`), XY scatter (`scatter`) |
-| table | Latest values (`latest_table`, ≤ 50 nguồn), History table (`history_table`) |
-| industrial | Equipment (`equipment`) |
-| content | Text (`text`, Markdown giới hạn), Image (`image`, ảnh raster nhúng), Divider (`divider`), Link (`link`) |
+| `value` (6) | Value (`kpi`), Gauge (`gauge`), Progress (`progress`), Bullet indicator (`bullet`), Range & deviation (`range_indicator`), Value grid (`value_grid`) |
+| `status` (1) | Status (`status`) |
+| `trend` (6) | Time series (`timeseries`, ≤ 20 series), State timeline (`state_timeline`), Sparkline matrix (`sparkline_matrix`), Status history (`status_history`), Interval Gantt (`gantt`), Deviation chart (`deviation_chart`) |
+| `compare` (9) | Bar chart (`bar`), Pie chart (`pie`), Matrix heatmap (`heatmap_matrix`), Pareto chart (`pareto`), Waterfall bridge (`waterfall`), Radar profile (`radar`), Parallel coordinates (`parallel`), Treemap hierarchy (`treemap`), Sankey flow (`sankey`) |
+| `distribution` (11) | Histogram (`histogram`), XY scatter (`scatter`), Time distribution (`heatmap_distribution`), Calendar heatmap (`calendar_heatmap`), Box plot (`boxplot`), OHLC range (`ohlc`), Polar distribution (`wind_rose`), Operating envelope (`operating_envelope`), SPC control chart (`spc`), Frequency spectrum (`frequency_spectrum`), Capability distribution (`capability_distribution`) |
+| `table` (6) | Latest values (`latest_table`, ≤ 50 nguồn), History table (`history_table`, ≤ 10 series), Asset comparison (`asset_comparison`), Summary statistics (`summary_table`), Pivot table (`pivot_table`), Event & quality log (`event_log`) |
+| `industrial` (5) | Equipment (`equipment`), Dynamic collection (`collection`), Node topology (`node_graph`), Spatial overlay (`spatial_heatmap`), Offline geomap (`geomap`) |
+| `content` (5) | Text (`text`, Markdown giới hạn), Image (`image`, ảnh raster nhúng ≤ 400 000 ký tự), Divider (`divider`), Link (`link`), Dashboard list (`dashboard_list`) |
 
 ### 7.3 Vòng đời
 - Mọi thay đổi dùng khóa lạc quan theo `version` (lệch → 409 `RESOURCE_VERSION_CONFLICT`).
 - **Validate** hai mức: cấu trúc (mọi lần ghi, 422 `VALIDATION`) và đầy đủ khi **Publish** (mọi binding phải phân giải được và phù hợp widget, 422 `PUBLISH_BLOCKED`).
 - **Publish** tạo revision bất biến (`dashboard_revisions.document_json`); **Restore** chép một revision vào bản nháp; **Duplicate**; **Archive/Unarchive**; **Delete** chỉ cho dashboard đã archive (xóa luôn revision, 409 `NOT_ARCHIVED` nếu chưa).
 - **Export** `{format: "factorix.dashboard", format_version: 1, ...}` và **Import** (binding không phân giải được trong tenant được giữ lại, báo cảnh báo và chặn publish).
-- **Templates**: 4 template dựng sẵn (machine overview, process trends, line status board, energy monitoring) dùng *role* thay cho nguồn cụ thể; tenant có thể lưu template từ dashboard.
+- **Templates**: backend có **8 template dựng sẵn** theo *role* — `machine_overview`, `process_trends`, `line_status_board`, `energy_monitoring`, `multi_asset_comparison`, `historical_analysis`, `distribution_quality`, `process_mimic_canvas` (`application/dashboards/templates.py`); template không chứa định danh/tín hiệu thật, người dùng ánh xạ role → nguồn. Hộp thoại **New dashboard** chỉ gọi `listTemplates({include_builtin: false})` nên chỉ hiển thị **hai điểm bắt đầu trống** ("Blank grid dashboard", "Blank Process Canvas (v2)") và template do tenant lưu từ dashboard; 8 template built-in hiện dùng qua API/backend. Dashboard đã archive mới xóa được; xóa dashboard đang hoạt động trả 409 `NOT_ARCHIVED` trừ khi `?force=true`.
 
 ### 7.4 Mở một dashboard
 
@@ -424,12 +431,12 @@ flowchart TD
 
 ## 9. Bảo mật
 
-- **Tài khoản quản trị đầu tiên**: khi chưa có quản trị viên, `/` chuyển tới **Initial setup** (`/register`, `POST /api/v1/auth/bootstrap`). Nếu đặt `FACTORIX_BOOTSTRAP_TOKEN`, form yêu cầu **Setup code** bằng đúng giá trị đó (header `X-Bootstrap-Token`, so sánh hằng thời gian). Không đặt token: chỉ mở khi `FACTORIX_ENVIRONMENT=development`; ở `production` (mặc định) trả 403 `BOOTSTRAP_DISABLED`. Chỉ chạy một lần (409 `ADMIN_EXISTS`).
+- **Khởi tạo lần đầu**: khi chưa có quản trị viên (`setup_required: true` trong `GET /api/v1/auth/status`), `/` chuyển tới **Setup** (`/setup`). Wizard chọn **vai cố định** `EDGE` hoặc `CENTER`, tên hiển thị, timezone, `advertised_endpoint` (CENTER, dạng `https://host[:port]`) rồi tài khoản admin; `POST /api/v1/installation/setup` (201) tạo **nguyên tử** installation profile + admin + TLS identity. Nếu đặt `FACTORIX_BOOTSTRAP_TOKEN`, request phải gửi header `X-Bootstrap-Token` (so sánh hằng thời gian; sai → 403 `BOOTSTRAP_DENIED`); không đặt token thì chỉ mở ở `development`, còn `production` trả 403 `BOOTSTRAP_DISABLED`. Legacy `POST /api/v1/auth/bootstrap` vẫn tồn tại cho tương thích (tạo profile EDGE mặc định) và trả 409 `ADMIN_EXISTS` khi đã có admin.
 - **Vai trò**: hiện có **một** quản trị viên đang hoạt động mỗi appliance (index `one_active_admin`), vai trò `admin`; mọi API quản trị yêu cầu phiên admin. Chưa có trình sửa người dùng/vai trò (module Administration "Coming soon").
 - **Mật khẩu**: 12–128 ký tự, ≥ 3 nhóm ký tự, chặn mật khẩu dễ đoán (`domain/passwords.py`); băm Argon2 (`platform/security.py`). Đăng nhập sai 5 lần → khóa 15 phút. Đặt lại mật khẩu qua mã email (hiệu lực 10 phút, cần `FACTORIX_SMTP_*`).
 - **Phiên & CSRF**: cookie `fx_session` (HttpOnly, SameSite=Lax, `Secure` theo `FACTORIX_COOKIE_SECURE`), thời hạn `FACTORIX_SESSION_TTL_MINUTES` (mặc định 480 phút); cookie `fx_csrf` + header `X-CSRF-Token` bắt buộc cho request thay đổi dữ liệu. CORS chỉ cho `FACTORIX_WEB_ORIGIN`; response có Content-Security-Policy. `/stream` kiểm tra cookie phiên và origin cùng nguồn.
 - **Bí mật kết nối OT**: lưu trong `secret_store`, mã hóa Fernet bằng `FACTORIX_DATA_KEY` (mất khóa = mất mọi bí mật đã mã hóa); API chỉ trả `secret_configured`, cấu hình trả về đã che. Acquisition giải mã trong tiến trình; snapshot LKG đã bỏ secret; `provenance` của quan sát không chứa thông tin đăng nhập.
-- **PostgreSQL Explorer**: chỉ admin; mỗi request chạy trong transaction `SET TRANSACTION READ ONLY` (PostgreSQL tự từ chối mọi ghi/DDL), có `statement_timeout` (preview 5 s, đếm chính xác 10 s); các bảng nhạy cảm (`admin_accounts`, `sessions`, `password_reset_codes`, `login_throttle`, `secret_store`, `edge_enrollment_tokens`, `audit_events`, `alembic_version`) bị ẩn và trả 403 `ACCESS_DENIED`; giá trị cột/khóa JSON nhạy cảm được che `********`; dữ liệu lọc theo tenant (`modules/postgres_explorer.py`).
+- **PostgreSQL Explorer**: chỉ admin; mỗi request chạy trong transaction `SET TRANSACTION READ ONLY` + `SET LOCAL ROLE factorix_explorer_ro` (PostgreSQL tự từ chối mọi ghi/DDL), có `statement_timeout` (preview 5 s, đếm chính xác 10 s); các bảng nhạy cảm (`alembic_version`, `admin_accounts`, `secret_store`, `sessions`, `password_reset_codes`, `login_throttle`, `audit_events`, `peer_trust`, `pairing_sessions`) bị ẩn và trả 403 `ACCESS_DENIED`; giá trị cột/khóa JSON nhạy cảm được che `********`; dữ liệu lọc theo tenant (`modules/postgres_explorer.py`).
 - **Thao tác phá hủy**: `revert-to-zero` cũ bị vô hiệu vĩnh viễn (410); Clear Telemetry yêu cầu cụm từ `CLEAR TELEMETRY` + mật khẩu admin và giữ nguyên cấu hình (ADR-007). Test phá hủy bị chặn ngoài DB test (`tests/safety/test_destructive_guard.py`).
 - **Mạng**: DB/broker/TSDB chỉ bind `127.0.0.1`; mọi endpoint OT được cấu hình tự động nằm trong allowlist, thêm ngoại lệ bằng `FACTORIX_OT_ALLOWLIST`.
 - **Bí mật cấu hình**: chỉ trong `.env` (mẫu `.env.example`), không bao giờ commit; entrypoint không in DSN chứa mật khẩu.
@@ -444,7 +451,7 @@ flowchart TD
    - **Host-native (chạy trực tiếp trên máy phát triển ngoài Docker)**: thay các hostname trên thành `127.0.0.1`.
    - `FACTORIX_ENVIRONMENT` chỉ chấp nhận `development`, `test`, hoặc `production` (mặc định `production`).
 2. Chạy `./run-appliance.ps1` (hoặc `docker compose up -d --build`). Script kiểm tra mã thoát build/up, đối chiếu image container đang chạy, bắt buộc `/health/ready` trả HTTP 200 với `status = "ready"`, rồi in Git SHA, revision Alembic và kết quả `GET /api/v1/auth/status` (`admin_exists`, `bootstrap_enabled`, `setup_code_required`).
-3. Mở `http://127.0.0.1:8080` → **Initial setup** tạo quản trị viên (mục 9). Sau khi đã có quản trị viên, `bootstrap_enabled` trở về `false` và mọi yêu cầu tạo quản trị viên thứ hai bị từ chối với `409 ADMIN_EXISTS`.
+3. Mở `http://127.0.0.1:8080` → tự chuyển `/setup`: chọn **Edge** hoặc **Center** (vai cố định), nhập **Setup code** nếu `setup_code_required`, rồi tạo quản trị viên (mục 9). Sau khi xong, `setup_required`/`bootstrap_enabled` trả `false`; yêu cầu tạo quản trị viên thứ hai bị từ chối với `409 ADMIN_EXISTS`.
 4. Nâng cấp: sao lưu trước (10.3), cập nhật mã, chạy `./run-appliance.ps1`; container appliance tự chạy `alembic upgrade head` khi khởi động.
 
 Xem thêm hướng dẫn vận hành trực ca ở `docs/README.md` Phần IV (*Shift operations runbook*).
@@ -471,7 +478,7 @@ docker exec factorix-rabbitmq su-exec rabbitmq rabbitmqctl list_queues name type
 docker exec factorix-tdengine curl -fsS http://127.0.0.1:6041/-/ping
 docker exec -it factorix-tdengine taos -p -s "SHOW DATABASES;"
 ```
-Lệnh `psql` giả định `POSTGRES_USER` / `POSTGRES_DB` mặc định `factorix`. Trên UI, Overview hiển thị `collector_status` / `data_collection_status`, và `GET /api/v1/edges` trả trạng thái collector (`ONLINE` / `DEGRADED` / `OFFLINE`, `delivery_lag_ms`).
+Lệnh `psql` giả định `POSTGRES_USER` / `POSTGRES_DB` mặc định `factorix`. Trên UI, Overview hiển thị `collector_status` / `data_collection_status`. `GET /api/v1/edges` trả **runtime collector cục bộ** (đọc `collector_runtime_status` với `role='acquisition'`): `health`/`effective_health` ∈ `NOT_ENROLLED` / `OFFLINE` / `DEGRADED` / `ONLINE`, `delivery_lag_ms`, độ sâu broker. Danh sách Edge từ xa của fleet là `GET /api/v1/fleet/edges`; `POST /api/v1/edges` (fleet/release cũ) đã ngừng và trả `410 LEGACY_EDGE_RETIRED`.
 
 ### 10.3 Sao lưu & khôi phục
 - PostgreSQL: `pg_dump -Fc` trong container `factorix-postgres`, khôi phục thử vào container tạm — chi tiết: `docs/README.md` Phần IV (*Backup, Verification, Restore & Migration Rollback*).
@@ -525,6 +532,8 @@ flowchart TD
 │   └── web/                       # Web Console: React 18, TypeScript, Vite 5, Tailwind, ECharts
 ├── docs/README.md                 # tài liệu kỹ thuật duy nhất: kiến trúc, ADR, hợp đồng, vận hành, storage, test
 ├── wiki/README.md                 # hướng dẫn sử dụng theo màn hình (+ wiki/images/)
+├── harness/                       # khung làm việc cho kỹ sư/agent: START_HERE.md, knowledge/, rules/, công cụ
+├── AGENTS.md                      # điểm vào cho agent, trỏ tới harness/START_HERE.md
 ├── infrastructure/README.md       # entrypoint, bootstrap, backup, schema PostgreSQL khởi tạo
 ├── tests/README.md                # simulator 5 giao thức, benchmark, guard an toàn
 ├── .github/workflows/ci.yml       # CI: python-unit, web-build, storage-integration
@@ -551,7 +560,7 @@ Push-Location apps/center; python -m alembic upgrade head; Pop-Location
 python -m pytest apps/center/tests/integration apps/acquisition/tests/integration -v --tb=short
 ```
 - `pytest.ini` (cấu hình pytest duy nhất ở root) mặc định chạy `apps/center/tests/unit`, `apps/center/tests/contracts`, `apps/acquisition/tests/unit`; test trong `*/tests/integration` mang marker `integration`.
-- Đo chi phí pipeline trong tiến trình (không cần broker/DB): `python tests/load/bench_pipeline.py --signals 336 --cycles 30 --repeat 2`.
+- Đo chi phí pipeline trong tiến trình (không cần broker/DB): `python tests/load/bench_pipeline.py --signals 336 --cycles 30 --repeat 3`.
 - Giả lập 5 giao thức OT: `python -m tests.simulators` (profile `sim` trong `docker-compose.test.yml`).
 - **Không bao giờ** chạy test integration vào stack vận hành (`factorix-appliance`, `:8080`).
 
@@ -559,10 +568,14 @@ python -m pytest apps/center/tests/integration apps/acquisition/tests/integratio
 
 ```mermaid
 flowchart LR
-    PUSH["push / pull_request"] --> U["python-unit<br/>pytest unit + safety + contracts + simulators"]
+    PUSH["push / pull_request"] --> U["python-unit<br/>kiểm tra đúng 1 Alembic head<br/>pytest unit + contracts + acq-unit + safety + simulators"]
     PUSH --> W["web-build<br/>npm ci · npm run check · npm run build"]
-    U --> I["storage-integration<br/>postgres:17-alpine + rabbitmq:4.4 + tdengine 3.4.3.9<br/>alembic upgrade head · pytest integration"]
+    U --> I["storage-integration<br/>postgres:17-alpine + rabbitmq:4.4 + tdengine 3.4.3.9<br/>upgrade head → downgrade 0012_outbox_confirmed_index → upgrade head<br/>pytest integration"]
 ```
+
+- `python-unit` chạy trên Python 3.12, cài `infrastructure/docker/requirements.txt`, xác minh `alembic heads` chỉ có **một** head trước khi chạy test.
+- `web-build` dùng Node 22.
+- `storage-integration` chỉ chạy sau `python-unit` (`needs`), dựng PostgreSQL/RabbitMQ/TDengine tạm, chạy **round-trip migration** (`upgrade head` → `downgrade 0012_outbox_confirmed_index` → `upgrade head`) rồi mới chạy `apps/center/tests/integration` + `apps/acquisition/tests/integration` với `FACTORIX_ENABLE_DESTRUCTIVE_TESTS=YES_I_USE_EPHEMERAL_DB`.
 
 ### 11.4 Nhánh & migration
 - Nhánh tích hợp là **`main`**. Thay đổi đi qua nhánh tính năng và pull request, chỉ merge khi CI xanh và chủ sở hữu chấp nhận (mục 14).
@@ -784,9 +797,10 @@ Mỗi máy trong 6 máy sở hữu **6 Data Models** độc lập chạy ở chu
 
 | Thuật ngữ | Nghĩa trong FactoriX |
 |---|---|
-| **Appliance** | Một bản cài FactoriX tại nhà máy: 4 container Docker Compose `factoriX` |
-| **Acquisition** | Bộ thu thập cục bộ `factorix_acquisition` đọc thiết bị OT và publish lên RabbitMQ |
-| **Center** | Backend `apps/center`: API, ingestion worker, Data Model engine, Historian |
+| **Appliance** | Một bản cài FactoriX tại nhà máy: Compose project `factoriX` với 4 container, hoặc 1 container dùng **PostgreSQL 17 nhúng** khi không có container `factorix-postgres` |
+| **Vai installation (EDGE / CENTER)** | `installation_profile.role`, chọn một lần ở `/setup` và cố định: **EDGE** thu thập OT và ghép cặp với Center; **CENTER** tổng hợp nhiều Edge, quản fleet và **không thu thập OT cục bộ** |
+| **Acquisition** | Bộ thu thập cục bộ `factorix_acquisition` (chỉ role EDGE) đọc thiết bị OT và publish lên RabbitMQ |
+| **Center** | Package backend `apps/center` (`factorix-center`): API, Data Model engine, Historian — dùng cho **cả hai** vai; ingestion worker chỉ chạy ở role EDGE |
 | **Connection** | Kết nối tới một nguồn OT (giao thức + endpoint + bí mật) |
 | **Acquisition job** | Lịch đọc của một connection (poll/subscribe, `interval_ms`, timeout) |
 | **Source field** | Một địa chỉ/đường dẫn đọc được trong job (register, node id, JSON path, …) |
@@ -808,7 +822,7 @@ Mỗi máy trong 6 máy sở hữu **6 Data Models** độc lập chạy ở chu
 | **Mapping / calculated field** | Trường model lấy thẳng giá trị tín hiệu / tính bằng Custom Rule |
 | **Freshness** | Độ tươi: `FRESH`, `DELAYED`, `STALE`, `UNKNOWN`, `NO_DATA` |
 | **Effective status** | Trạng thái hiển thị tổng hợp quality + freshness |
-| **Dashboard document** | JSON schema v1 mô tả một dashboard (settings, variables, widgets) |
+| **Dashboard document** | JSON schema v1 hoặc v2 mô tả một dashboard (settings, variables, widgets; v2 thêm canvas objects) |
 | **Historian token** | Định danh series do server cấp (`<signal uuid>` hoặc `mod:<model uuid>:<field path>`) |
 | **Clear Telemetry** | Reset chọn lọc dữ liệu đo, giữ nguyên cấu hình (ADR-007) |
 
@@ -822,7 +836,7 @@ Một bản dựng **không tự nghiệm thu**: kỹ thuật xác minh commit, 
 |---|---|---|
 | Unit, safety, contract, simulator | 0 failed | CI job `python-unit` (`.github/workflows/ci.yml`) |
 | Web type check + production build | `npm run check` và `npm run build` thành công | CI job `web-build` |
-| Storage integration | `alembic upgrade head` trên PostgreSQL trống, rồi chạy suite tích hợp với đúng ảnh RabbitMQ/TDengine production: 0 failed | CI job `storage-integration` |
+| Storage integration | `alembic upgrade head` trên PostgreSQL trống, round-trip `downgrade 0012_outbox_confirmed_index` → `upgrade head`, rồi chạy suite tích hợp với đúng ảnh RabbitMQ/TDengine production: 0 failed | CI job `storage-integration` (chỉ sau `python-unit`) |
 | Migration | Đúng một Alembic head; `downgrade` về head bản trước rồi `upgrade head` lại đều thành công | Chạy trước khi merge bất kỳ migration |
 | Nghiệm thu appliance | Đã sao lưu PostgreSQL trước khi deploy; dữ liệu sống tươi trên cả 5 giao thức; kịch bản người dùng end-to-end đạt trên dữ liệu thật | Thủ công, ghi trong báo cáo bàn giao của commit đó |
 | Nguồn sạch | Không có secret, dump, output test sinh tự động hay file tạm trong git | Rà soát trước mỗi lần push |

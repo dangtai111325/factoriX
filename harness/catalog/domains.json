@@ -1,0 +1,916 @@
+[
+  {
+    "id": "acquisition-runtime",
+    "title": "Acquisition worker lifecycle, leader lock and config reconciliation",
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/*.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/*.py",
+      "apps/acquisition/tests/unit/test_acq_runtime.py",
+      "apps/acquisition/tests/integration/test_acq_config_reconcile.py"
+    ],
+    "entrypoints": [
+      "apps/acquisition/src/factorix_acquisition/__main__.py",
+      "apps/acquisition/src/factorix_acquisition/runtime.py",
+      "apps/acquisition/src/factorix_acquisition/config_provider.py",
+      "apps/acquisition/src/factorix_acquisition/pg_control.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_runtime.py",
+      "apps/acquisition/tests/unit/test_acq_config_provider.py",
+      "apps/acquisition/tests/unit/test_acq_leadership_and_health.py",
+      "apps/acquisition/tests/unit/test_acq_pg_control.py",
+      "apps/acquisition/tests/integration/test_acq_config_reconcile.py"
+    ],
+    "summary": "`python -m factorix_acquisition` builds an `AcquisitionRuntime` (runtime.py) that holds a PostgreSQL advisory leader lock (`PgLeaderLock`), reads a repeatable-read config snapshot from the control plane (`ConfigProvider.fetch_if_changed`, `load_pg_snapshot`) with a last-known-good file fallback (`LkgSnapshotStore`), and reconciles one asyncio task per job (`build_specs`, `apply_snapshot`, `ensure_jobs_running`). Six supervised loops run in a single TaskGroup (`_supervise` over leader, config, heartbeat, commands, publisher and maintenance): demotion stops every job and connector, promotion restarts the configured set.",
+    "aliases": [
+      "acquisition",
+      "collector runtime",
+      "edge daemon replacement"
+    ]
+  },
+  {
+    "id": "ot-modbus",
+    "title": "Modbus TCP connector, read planning and typed decoding",
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/connectors/modbus.py",
+      "apps/center/src/factorix/domain/modbus_decode.py",
+      "apps/acquisition/tests/unit/test_acq_modbus_serial.py",
+      "apps/acquisition/tests/unit/test_acq_decoders.py"
+    ],
+    "entrypoints": [
+      "apps/acquisition/src/factorix_acquisition/connectors/modbus.py",
+      "apps/center/src/factorix/domain/modbus_decode.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_modbus_serial.py",
+      "apps/acquisition/tests/unit/test_acq_decoders.py",
+      "apps/acquisition/tests/unit/test_acq_float32_decimal.py",
+      "apps/acquisition/tests/integration/test_acq_5_protocols_e2e.py"
+    ],
+    "summary": "Read-only Modbus TCP client (`ModbusConnector`, `can_write = False`). Requests are serialised per endpoint by `EndpointScheduler` (FIFO with a priority lane for commissioning), the per-request budget starts only after the endpoint is granted (`request_budget_s`), and any timeout/abandon closes and rebuilds the client (`_reset_session`) so a late reply cannot shift every later transaction by one. Block planning and decoding live in the shared pure module `factorix.domain.modbus_decode` (`plan_reads`, `split_contiguous`, `decode_registers`, `decode_bits`).",
+    "aliases": [
+      "modbus",
+      "modbus_tcp",
+      "holding registers"
+    ]
+  },
+  {
+    "id": "ot-transports",
+    "title": "OPC UA, MQTT, HTTP pull and WebSocket connectors",
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/connectors/*.py",
+      "apps/acquisition/tests/unit/test_acq_mqtt.py",
+      "apps/acquisition/tests/unit/test_acq_connector_stability.py"
+    ],
+    "entrypoints": [
+      "apps/acquisition/src/factorix_acquisition/connectors/opcua.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/mqtt.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/http_pull.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/ws.py",
+      "apps/acquisition/src/factorix_acquisition/connectors/errors.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_mqtt.py",
+      "apps/acquisition/tests/unit/test_acq_connector_stability.py",
+      "apps/acquisition/tests/unit/test_acq_time_network_http.py",
+      "apps/acquisition/tests/unit/test_acq_decoders.py",
+      "apps/acquisition/tests/integration/test_acq_5_protocols_e2e.py"
+    ],
+    "summary": "The four non-Modbus connectors. `OpcUaConnector` supports polling and monitored-item subscriptions (with an optional separate timestamp NodeId); `MqttConnector` keeps a persistent session, shares one listener per topic set and can change topics live (`set_topics`) without tearing the session down; `HttpPullConnector` does concurrent per-path GET/POST with rate limiting; `WebSocketConnector` keeps the newest frame with a sequence number. `connectors/errors.py` defines `ConnectorError` with the stable codes the job loop and UI rely on (NETWORK, TIMEOUT, PROTOCOL, MODBUS_EXCEPTION, AUTH, CONFIG, TOPIC, ADDRESS, CENTER, INTERNAL).",
+    "aliases": [
+      "opcua",
+      "mqtt",
+      "http pull",
+      "websocket"
+    ]
+  },
+  {
+    "id": "ot-network-policy",
+    "title": "OT endpoint allowlist and SSRF checks",
+    "paths": [
+      "apps/center/src/factorix/domain/network.py",
+      "apps/acquisition/src/factorix_acquisition/config_provider.py",
+      "apps/center/tests/unit/test_domain.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/domain/network.py",
+      "apps/acquisition/src/factorix_acquisition/config_provider.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_domain.py",
+      "apps/acquisition/tests/unit/test_acq_time_network_http.py"
+    ],
+    "summary": "Every OT socket is preceded by an allowlist check in the pure module `factorix.domain.network` (`parse_allowlist`, `assert_allowed`, `assert_url`, `NetworkPolicyError`). The allowlist is the environment list plus the endpoints derived from the Centre-owned connection snapshot (`endpoints_for`) rebuilt on every applied config revision; Modbus asserts host/port in `AcquisitionRuntime._create_connector`, while OPC UA, MQTT, HTTP and WebSocket pass the list into their connectors.",
+    "aliases": [
+      "allowlist",
+      "ssrf",
+      "network policy"
+    ]
+  },
+  {
+    "id": "acquisition-delivery",
+    "title": "Publisher confirms, spool durability and replay control",
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/publisher.py",
+      "apps/acquisition/src/factorix_acquisition/spool.py",
+      "apps/acquisition/src/factorix_acquisition/replay.py",
+      "apps/acquisition/src/factorix_acquisition/mapping.py",
+      "apps/acquisition/tests/unit/test_acq_publisher.py",
+      "apps/acquisition/tests/unit/test_acq_spool_*.py"
+    ],
+    "entrypoints": [
+      "apps/acquisition/src/factorix_acquisition/publisher.py",
+      "apps/acquisition/src/factorix_acquisition/spool.py",
+      "apps/acquisition/src/factorix_acquisition/replay.py",
+      "apps/acquisition/src/factorix_acquisition/mapping.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_publisher.py",
+      "apps/acquisition/tests/unit/test_acq_spool_epoch.py",
+      "apps/acquisition/tests/unit/test_acq_spool_prune.py",
+      "apps/acquisition/tests/unit/test_acq_spool_publisher.py",
+      "apps/acquisition/tests/unit/test_acq_spool_schema_upgrade.py",
+      "apps/acquisition/tests/unit/test_acq_replay.py",
+      "apps/acquisition/tests/unit/test_acq_mapping.py",
+      "apps/acquisition/tests/integration/test_acq_broker_delivery.py"
+    ],
+    "summary": "The only write path from a device value to the broker. `mapping.py` turns decoded field values into `Sample`s; the publisher batches them into v2 envelopes, publishes with confirm and routes live-versus-replay by age, writing to a SQLite WAL spool (`spool.py`) only when the broker is unreachable, then draining it through `ReplayPump` under the AIMD `ReplayController` (`replay.py`). Caps and pruning are explicit (`enforce_cap`, `enforce_byte_cap`, `prune_step`), so overflow is recorded as a gap instead of silently dropping pending rows.",
+    "aliases": [
+      "spool",
+      "publisher",
+      "replay",
+      "outbox"
+    ]
+  },
+  {
+    "id": "center-ingestion",
+    "title": "Center ingestion pipeline: decode, epoch fence, dedup, TDengine write, ACK",
+    "paths": [
+      "apps/center/src/factorix/application/ingestion/*.py",
+      "apps/center/src/factorix/ingestion/*.py",
+      "apps/center/src/factorix/platform/broker.py",
+      "apps/center/src/factorix/modules/ingestion_worker.py",
+      "apps/center/tests/integration/ingestion/*.py",
+      "apps/center/src/factorix/adapters/legacy_pg_telemetry/ingest.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/application/ingestion/worker.py",
+      "apps/center/src/factorix/application/ingestion/persist.py",
+      "apps/center/src/factorix/ingestion/__main__.py",
+      "apps/center/src/factorix/platform/broker.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_ingestion_worker.py",
+      "apps/center/tests/unit/test_ingest_batch.py",
+      "apps/center/tests/integration/ingestion/test_ingestion_e2e.py",
+      "apps/center/tests/integration/ingestion/test_live_state_5_protocols_e2e.py",
+      "apps/center/tests/contracts/test_obs_batch_golden.py"
+    ],
+    "summary": "`IngestionWorker` (application/ingestion/worker.py) composes one mixin per stage: catalog cache, envelope decode and quarantine, two lanes (live and replay) with their own batcher, validation/binding, TDengine writes, recording policy, formulas and per-tenant persist. `RabbitMQConsumer` consumes with manual ACK and bounded prefetch; a delivery is settled only when the handler returns an outcome (`ACK`, `RETRY`, `DEAD_LETTER`), and `RETRY` past `delivery_limit` is rejected into the DLQ.",
+    "aliases": [
+      "ingestion",
+      "ingestion worker",
+      "ingest.q"
+    ]
+  },
+  {
+    "id": "live-freshness",
+    "title": "Signal quality, freshness, effective status and live push",
+    "paths": [
+      "apps/center/src/factorix/domain/signal_state.py",
+      "apps/center/src/factorix/domain/quality.py",
+      "apps/center/src/factorix/application/live/*.py",
+      "apps/center/src/factorix/transport/hub.py",
+      "apps/center/src/factorix/transport/ws/*.py",
+      "apps/center/tests/contracts/test_freshness_matrix.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/domain/signal_state.py",
+      "apps/center/src/factorix/domain/quality.py",
+      "apps/center/src/factorix/application/live/freshness_service.py",
+      "apps/center/src/factorix/application/live/latest_api.py",
+      "apps/center/src/factorix/transport/hub.py",
+      "apps/center/src/factorix/transport/ws/stream.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_freshness_service.py",
+      "apps/center/tests/unit/test_live_freshness.py",
+      "apps/center/tests/unit/test_signal_state.py",
+      "apps/center/tests/contracts/test_freshness_matrix.py",
+      "apps/center/tests/unit/live_state/test_live_state_provider.py"
+    ],
+    "summary": "One evaluator decides quality, freshness and effective status for every surface. `evaluate_signal_state` (domain/signal_state.py) orders the checks disabled/archived, paused connection, no observation, null or BAD source, UNCERTAIN, STALE, unverified-after-restart, DELAYED, GOOD; `classify_freshness` separates a silent source (STALE) from a value still in transit (DELAYED, capped at `max(10 x stale_after, 300 s)`). `FreshnessService` supplies the interval and pipeline evidence, and the hub pushes `latest` frames plus a 5 s heartbeat with a periodic sweep that emits only status transitions.",
+    "aliases": [
+      "freshness",
+      "stale",
+      "effective status",
+      "stream"
+    ]
+  },
+  {
+    "id": "live-state-store",
+    "title": "Live state provider and latest_signal_state commit",
+    "paths": [
+      "apps/center/src/factorix/modules/live_state.py",
+      "apps/center/src/factorix/application/ingestion/latest_state.py",
+      "apps/center/src/factorix/application/live/latest_api.py",
+      "apps/center/tests/unit/live_state/*.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/modules/live_state.py",
+      "apps/center/src/factorix/application/ingestion/latest_state.py",
+      "apps/center/src/factorix/application/live/latest_api.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/live_state/test_live_state_provider.py",
+      "apps/center/tests/unit/test_live_freshness.py",
+      "apps/center/tests/unit/test_ingestion_worker.py"
+    ],
+    "summary": "`TDengineLiveStateProvider` keeps the newest value per signal in a bounded cache, recovering it from TDengine `LAST_ROW` at start-up, and is fed only committed observations in causal order. The `latest_signal_state` PostgreSQL commit plus the collection-liveness update run in one transaction in the latest-state stage, which is also where the NOTIFY payload is produced.",
+    "aliases": [
+      "latest state",
+      "last value"
+    ]
+  },
+  {
+    "id": "historian-read",
+    "title": "Historian multi-series reads, events, saved views and CSV exports",
+    "paths": [
+      "apps/center/src/factorix/modules/historian_*.py",
+      "apps/center/src/factorix/modules/history_repository.py",
+      "apps/center/src/factorix/application/history/*.py",
+      "apps/center/src/factorix/transport/http/routers/storage/historian.py",
+      "apps/center/src/factorix/modules/telemetry.py",
+      "apps/center/src/factorix/transport/http/routers/observations.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/modules/historian_service.py",
+      "apps/center/src/factorix/modules/historian_sources.py",
+      "apps/center/src/factorix/modules/history_repository.py",
+      "apps/center/src/factorix/application/history/query_service.py",
+      "apps/center/src/factorix/transport/http/routers/storage/historian.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_history_query_service.py",
+      "apps/center/tests/unit/history/test_history_repository.py",
+      "apps/center/tests/unit/history/test_historian_legacy_modes.py",
+      "apps/center/tests/unit/storage_api/test_storage_designs_and_historian_service.py",
+      "apps/center/tests/integration/query_contracts/test_history_and_value_at_e2e.py"
+    ],
+    "summary": "`HistoryQueryService` is the single read entry point for history and as-of lookups (`value_at`), preferring the TDengine provider and falling back to PostgreSQL `observations` only for epoch 1 when the fallback flag is on. `historian_service.py` builds series from operational and user-recorded sources (bounded by `MAX_SERIES = 20`, `DEFAULT_MAX_POINTS = 1500`), assembles quality segments and saved views, and runs the CSV export jobs whose rows are formula-injection guarded.",
+    "aliases": [
+      "historian",
+      "history query",
+      "saved views",
+      "export csv"
+    ]
+  },
+  {
+    "id": "storage-management",
+    "title": "TDengine storage objects, storage DSL, compiler and topology",
+    "paths": [
+      "apps/center/src/factorix/modules/storage_*.py",
+      "apps/center/src/factorix/transport/http/routers/storage/*.py",
+      "apps/center/src/factorix/transport/storage_api.py",
+      "apps/center/migrations/versions/0009_storage_drafts_lifecycle.py",
+      "apps/center/migrations/versions/0010_storage_model_recording.py",
+      "apps/center/src/factorix/transport/http/routers/retention.py",
+      "apps/center/src/factorix/transport/http/routers/storage_legacy.py",
+      "apps/center/src/factorix/adapters/legacy_pg_telemetry/retention.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/modules/storage_objects.py",
+      "apps/center/src/factorix/modules/storage_revisions.py",
+      "apps/center/src/factorix/modules/storage_dsl.py",
+      "apps/center/src/factorix/modules/storage_compiler.py",
+      "apps/center/src/factorix/modules/storage_topology.py",
+      "apps/center/src/factorix/transport/http/routers/storage/router.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/storage_ast/test_storage_dsl_and_compiler.py",
+      "apps/center/tests/unit/test_storage_bulk_jobs_durable.py",
+      "apps/center/tests/unit/test_storage_name_validation.py",
+      "apps/center/tests/unit/test_storage_physical_backend.py",
+      "apps/center/tests/unit/test_storage_objects_publish_and_model_field_recording.py",
+      "apps/center/tests/integration/tdengine/test_tdengine_poc_and_compiler.py"
+    ],
+    "summary": "User-created TDengine objects (Database, Supertable, Subtable) managed from PostgreSQL. `storage_dsl.py` defines and validates `factorix.io/storage/v1` (bounded sizes, allowed types, modes and missing-value policies); `storage_revisions.py` runs the draft to `PREPARING/APPLYING/VERIFYING/APPLIED` saga and only marks APPLIED after reading the DDL back; `storage_topology.py` compares actual TDengine topology with the registry; `storage_objects.py` performs the physical operations, and the router modules under `routers/storage/` expose the physical-first HTTP surface.",
+    "aliases": [
+      "storage",
+      "tdengine objects",
+      "schema compiler",
+      "supertable"
+    ]
+  },
+  {
+    "id": "recording-outbox",
+    "title": "Recording modes and the model-field recording outbox",
+    "paths": [
+      "apps/center/src/factorix/modules/recording_policy.py",
+      "apps/center/src/factorix/modules/storage_model_recorder.py",
+      "apps/center/src/factorix/application/ingestion/policy.py",
+      "apps/center/src/factorix/transport/http/routers/storage/bindings_recording.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/modules/recording_policy.py",
+      "apps/center/src/factorix/modules/storage_model_recorder.py",
+      "apps/center/src/factorix/application/ingestion/policy.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/recording_policy/test_recording_policy.py",
+      "apps/center/tests/unit/test_storage_recording_errors.py",
+      "apps/center/tests/unit/test_storage_objects_publish_and_model_field_recording.py",
+      "apps/center/tests/integration/tdengine/test_recording_policy_e2e.py",
+      "apps/center/tests/unit/test_ws_h_round4_recorder_reset.py"
+    ],
+    "summary": "`DefaultRecordingPolicyEvaluator` decides, per bound series, whether a sample becomes a TDengine row and with which `record_kind`: ON_CHANGE writes a baseline after any lineage reset, then a row only when the value (outside the deadband) or the quality/reason changes, plus an optional `maxCheckpointInterval` keepalive; EVERY_ACQUISITION writes per event UID; INTERVAL writes at most one row per UTC bucket and emits deterministic gap, null or held markers. `storage_model_recorder.py` applies the same idea to Data Model fields through a PostgreSQL outbox that the dispatcher drains into user subtables.",
+    "aliases": [
+      "ON_CHANGE",
+      "recording mode",
+      "outbox",
+      "model field recording"
+    ]
+  },
+  {
+    "id": "data-models",
+    "title": "Data Model v2: spec body, Custom Rules and sampling engine",
+    "paths": [
+      "apps/center/src/factorix/domain/body.py",
+      "apps/center/src/factorix/domain/rules.py",
+      "apps/center/src/factorix/domain/formula.py",
+      "apps/center/src/factorix/modules/data_models.py",
+      "apps/center/src/factorix/modules/models_engine.py",
+      "apps/center/src/factorix/transport/data_models_api.py",
+      "apps/center/migrations/versions/0007_data_model_v2.py",
+      "apps/center/src/factorix/domain/jsonpath.py",
+      "apps/center/src/factorix/domain/units.py",
+      "apps/center/src/factorix/domain/uns.py",
+      "apps/center/src/factorix/domain/catalog.py",
+      "apps/center/src/factorix/domain/observation.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/domain/body.py",
+      "apps/center/src/factorix/domain/rules.py",
+      "apps/center/src/factorix/modules/data_models.py",
+      "apps/center/src/factorix/modules/models_engine.py",
+      "apps/center/src/factorix/transport/data_models_api.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_dm2_body.py",
+      "apps/center/tests/unit/test_dm2_rules.py",
+      "apps/center/tests/unit/test_dm2_engine.py",
+      "apps/center/tests/unit/test_dm2_api.py",
+      "apps/center/tests/unit/test_dm2_rule_budget_and_field_quality.py",
+      "apps/center/tests/unit/test_dm2_data_clean.py",
+      "apps/center/tests/unit/test_dm2_migration.py",
+      "apps/center/tests/integration/models_parity/test_36_models_336_signals_parity.py"
+    ],
+    "summary": "A Data Model is an ordered JSON body recomputed from the newest signal values. `domain/body.py` validates and renders the version-2 document tree; `domain/rules.py` is the restricted Custom Rule language (no eval/exec, no IO) including the time functions `ts`, `latest_ts`, `age`, `now` and the lookups `value_at`, which raise a retryable signal so the engine can fetch and re-evaluate. `ModelEngine` is the single writer of model state: each RUNNING model is sampled every `sample_ms` inside a per-cycle time budget, written to `model_state`, appended to the `model_snapshots` ring and pushed as a `model_body` frame.",
+    "aliases": [
+      "data model",
+      "dm2",
+      "custom rules",
+      "output group"
+    ]
+  },
+  {
+    "id": "dashboards",
+    "title": "Dashboard Studio: document schema, widget registry, publish and source resolution",
+    "paths": [
+      "apps/center/src/factorix/application/dashboards/*.py",
+      "apps/center/src/factorix/transport/http/routers/dashboards.py",
+      "apps/center/migrations/versions/0013_dashboard_studio.py",
+      "apps/web/src/features/dashboard/**",
+      "apps/web/src/pages/15_Dashboards/**"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/application/dashboards/documents.py",
+      "apps/center/src/factorix/application/dashboards/registry.py",
+      "apps/center/src/factorix/application/dashboards/service.py",
+      "apps/center/src/factorix/application/dashboards/sources.py",
+      "apps/center/src/factorix/application/dashboards/validation.py",
+      "apps/center/src/factorix/transport/http/routers/dashboards.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_dashboard_documents.py",
+      "apps/center/tests/unit/test_dashboard_registry.py",
+      "apps/center/tests/unit/test_dashboard_service.py",
+      "apps/center/tests/unit/test_dashboard_sources.py",
+      "apps/center/tests/unit/test_dashboard_api.py",
+      "apps/center/tests/unit/test_dashboard_canvas_and_symbols.py",
+      "apps/center/tests/unit/test_dashboard_properties.py",
+      "apps/center/tests/unit/test_dashboard_product_catalog.py",
+      "apps/center/tests/integration/dashboards/test_dashboards_api.py",
+      "apps/web/tests/dashboardExtra.test.ts"
+    ],
+    "summary": "A read-side context that stores metadata only. `documents.py` is the strict schema v1 model plus legacy upgrade; `registry.py` is the single source of truth for widget types, option specs, themes and limits; `validation.py` separates structural validation (every save) from full validation (publish, when every binding must resolve and fit the widget); `sources.py` resolves the three binding kinds (signal, model field, signal key) and returns capabilities. Lifecycle operations use optimistic concurrency on `version` and publish immutable revisions.",
+    "aliases": [
+      "dashboard studio",
+      "widget registry",
+      "dashboard document"
+    ]
+  },
+  {
+    "id": "signals-collector",
+    "title": "Signal catalog, bindings, formulas and bulk operations",
+    "paths": [
+      "apps/center/src/factorix/application/collector/*.py",
+      "apps/center/src/factorix/transport/http/routers/signals.py",
+      "apps/center/src/factorix/transport/http/routers/formulas_mappings.py",
+      "apps/center/src/factorix/domain/source_address.py",
+      "apps/center/src/factorix/modules/usage.py",
+      "apps/center/src/factorix/modules/collect.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/application/collector/signals.py",
+      "apps/center/src/factorix/application/collector/signal_bulk.py",
+      "apps/center/src/factorix/application/collector/formulas.py",
+      "apps/center/src/factorix/transport/http/routers/signals.py",
+      "apps/center/src/factorix/domain/source_address.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_signal_bulk_properties_and_usage.py",
+      "apps/center/tests/unit/test_signal_binding_pause.py",
+      "apps/center/tests/unit/test_patch_signal_readdress_audit.py",
+      "apps/center/tests/unit/test_collector_address_commissioning_and_resource_moves.py",
+      "apps/center/tests/unit/test_collector_pause_lock_order_and_archive_impact.py"
+    ],
+    "summary": "Signals (`signal_definitions`), source fields and bindings as edited from the catalogue. Single-signal patch/delete and binding enable live in `signals.py`, bulk create/address/properties/actions in `signal_bulk.py`, and mapping/formula validation, preview and publish in `formulas.py`. `domain/source_address.py` validates an address change before it is applied, and `modules/usage.py` answers which data models use a signal so an edit can show its impact first.",
+    "aliases": [
+      "signals",
+      "bindings",
+      "source fields",
+      "bulk address"
+    ]
+  },
+  {
+    "id": "connections-commissioning",
+    "title": "OT connections and commissioning tests",
+    "paths": [
+      "apps/center/src/factorix/application/collector/connections.py",
+      "apps/center/src/factorix/application/collector/commissioning.py",
+      "apps/center/src/factorix/application/collector/config_notify.py",
+      "apps/center/src/factorix/modules/protocols.py",
+      "apps/acquisition/src/factorix_acquisition/commissioning.py",
+      "apps/center/src/factorix/transport/http/routers/connections.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/application/collector/connections.py",
+      "apps/center/src/factorix/application/collector/commissioning.py",
+      "apps/acquisition/src/factorix_acquisition/commissioning.py",
+      "apps/center/src/factorix/modules/protocols.py",
+      "apps/center/src/factorix/transport/http/routers/connections.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_protocol_configs.py",
+      "apps/center/tests/unit/test_connection_health_windowed.py",
+      "apps/center/tests/unit/test_collector_address_commissioning_and_resource_moves.py",
+      "apps/acquisition/tests/unit/test_acq_commissioning_http.py",
+      "apps/acquisition/tests/unit/test_acq_commissioning_ws.py"
+    ],
+    "summary": "Connections are created, patched, paused, resumed and archived in the control plane (`connections.py`); `modules/protocols.py` holds the configuration schemas and `collector/config_notify.py` announces a config change. Commissioning is a request/response over PostgreSQL and NOTIFY: the API enqueues a job (`commissioning.py` in the collector context), the acquisition process claims it (`AcquisitionRuntime.poll_commissioning_once`) and the probe itself (`factorix_acquisition/commissioning.py`) validates addresses against the allowlist and writes a report.",
+    "aliases": [
+      "connections",
+      "commissioning",
+      "test connection"
+    ]
+  },
+  {
+    "id": "factory-model",
+    "title": "ISA-95 resource tree, relations and knowledge graph",
+    "paths": [
+      "apps/center/src/factorix/domain/resources.py",
+      "apps/center/src/factorix/modules/resources.py",
+      "apps/center/src/factorix/transport/http/routers/sites_resources.py",
+      "apps/center/src/factorix/transport/http/routers/graph.py",
+      "apps/web/src/pages/02_FactoryStructure/**",
+      "apps/web/src/pages/04_KnowledgeGraph/**"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/domain/resources.py",
+      "apps/center/src/factorix/modules/resources.py",
+      "apps/center/src/factorix/transport/http/routers/sites_resources.py",
+      "apps/center/src/factorix/transport/http/routers/graph.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_hierarchy_flexible.py",
+      "apps/center/tests/unit/test_resource_codes.py",
+      "apps/center/tests/unit/test_graph_neighbors.py",
+      "apps/center/tests/unit/test_commercial_generalization.py"
+    ],
+    "summary": "The asset tree (Enterprise to Machine) and the relation graph behind the Factory Model screens. `domain/resources.py` holds the pure invariants (path codes, cycle prevention, temporal installation), `modules/resources.py` the persistence and contextual graph, and the two routers expose resources, relations, hierarchy views and graph neighbours at a requested depth.",
+    "aliases": [
+      "factory model",
+      "hierarchy",
+      "knowledge graph",
+      "resources"
+    ]
+  },
+  {
+    "id": "auth-session",
+    "title": "Single-admin authentication, sessions, CSRF and password policy",
+    "paths": [
+      "apps/center/src/factorix/modules/identity.py",
+      "apps/center/src/factorix/platform/security.py",
+      "apps/center/src/factorix/domain/passwords.py",
+      "apps/center/src/factorix/transport/http/routers/auth.py",
+      "apps/center/src/factorix/transport/http/deps.py",
+      "apps/web/src/features/auth/**",
+      "apps/center/src/factorix/transport/http/routers/audit.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/modules/identity.py",
+      "apps/center/src/factorix/platform/security.py",
+      "apps/center/src/factorix/transport/http/routers/auth.py",
+      "apps/center/src/factorix/transport/http/deps.py",
+      "apps/center/src/factorix/domain/passwords.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_auth_sessions.py",
+      "apps/center/tests/unit/test_auth_status_boot_and_static_gzip.py",
+      "apps/center/tests/unit/test_gate.py",
+      "apps/center/tests/unit/test_safety_guards.py"
+    ],
+    "summary": "One active administrator per appliance. Login hashes the password with Argon2 (`platform/security.py`), stores a hashed session token and CSRF token in `sessions`, and sets the `fx_session` / `fx_csrf` cookies; every admin-protected request resolves the principal, and methods outside GET, HEAD and OPTIONS additionally compare the `X-CSRF-Token` header (`assert_csrf`) before the router body runs. Bootstrap of the first admin, throttled logins, the password-reset code flow and the permanently retired `revert-to-zero` live behind the auth router.",
+    "aliases": [
+      "auth",
+      "csrf",
+      "session",
+      "login"
+    ]
+  },
+  {
+    "id": "installation-fleet",
+    "title": "Installation profile, role capabilities, pairing and machine auth",
+    "paths": [
+      "apps/center/src/factorix/application/installation/*.py",
+      "apps/center/src/factorix/application/fleet/*.py",
+      "apps/center/src/factorix/transport/http/routers/installation.py",
+      "apps/center/src/factorix/transport/http/routers/fleet.py",
+      "apps/center/migrations/versions/0016_installation_profile.py",
+      "apps/center/migrations/versions/0017_fleet_trust_and_pairing.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/application/installation/service.py",
+      "apps/center/src/factorix/application/installation/capabilities.py",
+      "apps/center/src/factorix/application/installation/tls_identity.py",
+      "apps/center/src/factorix/application/fleet/service.py",
+      "apps/center/src/factorix/application/fleet/machine_auth.py",
+      "apps/center/src/factorix/application/fleet/endpoint_policy.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_installation_and_roles.py",
+      "apps/center/tests/unit/replication/test_pairing_and_fleet.py",
+      "apps/center/tests/unit/test_release_readiness_m2_m3.py"
+    ],
+    "summary": "The singleton installation profile decides what this process is (`EDGE` or `CENTER`), which capabilities it advertises (`capabilities_for_role`) and which TLS identity it presents (`tls_identity.py`). The fleet context holds peer trust, durable pairing (including outbound registration with SSRF-guarded endpoint policy and TLS fingerprint checks), credential rotation and heartbeats, with a machine authentication path kept separate from human cookies and CSRF.",
+    "aliases": [
+      "installation profile",
+      "role capabilities",
+      "pairing",
+      "fleet"
+    ]
+  },
+  {
+    "id": "replication-edge",
+    "title": "Edge to Center catalog replication, durable inbox/outbox and backfill",
+    "paths": [
+      "apps/center/src/factorix/application/replication/*.py",
+      "apps/center/src/factorix/transport/http/routers/replication.py",
+      "apps/center/src/factorix/transport/http/routers/sync.py",
+      "apps/center/src/factorix/transport/http/routers/edge_legacy.py",
+      "apps/center/migrations/versions/0018_replica_catalog.py",
+      "apps/center/migrations/versions/0019_replication_engine.py",
+      "apps/center/migrations/versions/0022_epoch_applied_coverage.py",
+      "apps/center/migrations/versions/0023_replica_recorded_fidelity.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/application/replication/delivery.py",
+      "apps/center/src/factorix/application/replication/capture.py",
+      "apps/center/src/factorix/application/replication/catalog_export.py",
+      "apps/center/src/factorix/application/replication/catalog_import.py",
+      "apps/center/src/factorix/application/replication/mounts.py",
+      "apps/center/src/factorix/application/replication/policy.py",
+      "apps/center/src/factorix/transport/http/routers/replication.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/replication/test_sync_engine_and_ack.py",
+      "apps/center/tests/unit/replication/test_catalog_and_mounts.py",
+      "apps/center/tests/unit/replication/test_catalog_import_batches.py",
+      "apps/center/tests/unit/replication/test_backfill_recorded_fidelity.py",
+      "apps/center/tests/unit/replication/test_backfill_selectors.py",
+      "apps/center/tests/unit/replication/test_edge_review_regressions.py",
+      "apps/center/tests/unit/replication/test_center_adapters.py",
+      "apps/center/tests/integration/test_edge_review_integration.py"
+    ],
+    "summary": "Edge keeps a durable capture journal (`capture.py`) and ships metadata and telemetry to Center over `/api/v1/replication/*`: the sender claims work with a 30 s lease, retries transport failures with exponential backoff capped at 300 s, and moves rows to ACKED only when Center confirms application; Center stages catalog imports, activates them atomically and exposes applied coverage so a regressed checkpoint can be replayed (`CENTER_BACKUP_REGRESSION`). `routers/edge_legacy.py` keeps the retired `/api/v1/edge-sync/*` surface at 410 Gone.",
+    "aliases": [
+      "edge",
+      "replication",
+      "sync",
+      "backfill",
+      "ACK"
+    ]
+  },
+  {
+    "id": "telemetry-reset",
+    "title": "CLEAR_TELEMETRY_ONLY reset saga and epoch fence",
+    "paths": [
+      "apps/center/src/factorix/application/reset/*.py",
+      "apps/center/src/factorix/modules/telemetry_reset.py",
+      "apps/center/src/factorix/modules/telemetry_migrator.py",
+      "apps/center/migrations/versions/0022_epoch_applied_coverage.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/application/reset/service.py",
+      "apps/center/src/factorix/application/reset/telemetry_reset.py",
+      "apps/center/src/factorix/application/reset/inventory.py",
+      "apps/center/src/factorix/application/reset/broker_purge.py",
+      "apps/center/src/factorix/application/reset/router.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/reset/test_telemetry_reset_and_migrator.py",
+      "apps/center/tests/unit/test_ws_h_round4_recorder_reset.py"
+    ],
+    "summary": "A deterministic saga in `application/reset/`: R0 is a read-only preflight that returns exact cleared and preserved counts plus a preservation manifest hash, then R1 fences writes by incrementing `telemetry_generations.active_epoch` and commits so acquisition and ingestion see the new epoch before anything is deleted, R2 purges the telemetry queues, R3 clears tenant-scoped TDengine data, R4 clears PostgreSQL runtime caches, then preservation is verified and R5 resumes and audits. Configuration, accounts, factory model, signals and models are preserved by construction.",
+    "aliases": [
+      "clear telemetry",
+      "revert to zero",
+      "reset",
+      "epoch fence"
+    ]
+  },
+  {
+    "id": "platform-runtime",
+    "title": "Center process runtime: settings, database, broker, TDengine, app and background loops",
+    "paths": [
+      "apps/center/src/factorix/platform/*.py",
+      "apps/center/src/factorix/transport/app.py",
+      "apps/center/src/factorix/transport/background/*.py",
+      "apps/center/src/factorix/main.py",
+      "apps/center/src/factorix/transport/spa.py",
+      "Dockerfile",
+      "docker-compose.yml",
+      ".dockerignore",
+      ".env.example",
+      ".env.test.example",
+      ".gitignore",
+      ".gitattributes",
+      ".github/**",
+      "run-appliance.ps1",
+      "infrastructure/**",
+      "apps/center/pyproject.toml",
+      "apps/acquisition/pyproject.toml",
+      "apps/center/src/factorix/transport/_app_compat.py",
+      "apps/center/src/factorix/modules/__init__.py",
+      "apps/center/src/factorix/modules/common.py",
+      "apps/center/src/factorix/__init__.py",
+      "apps/center/src/factorix/_shims.py",
+      "apps/center/src/factorix/adapters/__init__.py",
+      "apps/center/src/factorix/adapters/legacy_pg_telemetry/__init__.py",
+      "apps/center/src/factorix/application/__init__.py",
+      "apps/center/src/factorix/domain/__init__.py",
+      "apps/center/src/factorix/transport/http/__init__.py",
+      "apps/center/src/factorix/transport/http/routers/__init__.py",
+      "apps/center/src/factorix/transport/__init__.py",
+      "apps/center/src/factorix/transport/http/routing.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/main.py",
+      "apps/center/src/factorix/transport/app.py",
+      "apps/center/src/factorix/platform/settings.py",
+      "apps/center/src/factorix/platform/db.py",
+      "apps/center/src/factorix/platform/broker.py",
+      "apps/center/src/factorix/platform/tdengine.py",
+      "apps/center/src/factorix/transport/background/health_loop.py",
+      "apps/center/src/factorix/transport/background/notify_bridge.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_broker_unit.py",
+      "apps/center/tests/unit/test_broker_depth.py",
+      "apps/center/tests/unit/test_tdengine_client.py",
+      "apps/center/tests/unit/test_pipeline_health.py",
+      "apps/center/tests/unit/test_settings_removed_vars.py",
+      "apps/center/tests/unit/test_release_readiness_m2_m3.py"
+    ],
+    "summary": "The process shell around every bounded context: environment-only settings, the async session factory that commits request transactions, the RabbitMQ transport library, the TDengine WebSocket client, the FastAPI application with its routers and static SPA cache, and the background loops (leader lock, health sweep, NOTIFY bridge) that run in the API process.",
+    "aliases": [
+      "platform",
+      "settings",
+      "app",
+      "background loops"
+    ]
+  },
+  {
+    "id": "shared-contracts",
+    "title": "Shared wire contracts: NOTIFY channels, runtime status, TDengine naming and SQL",
+    "paths": [
+      "apps/shared/src/factorix_core/**",
+      "apps/center/tests/contracts/**",
+      "apps/center/src/factorix/domain/canonical.py",
+      "apps/center/src/factorix/domain/csv_safe.py",
+      "apps/center/src/factorix/modules/providers.py"
+    ],
+    "entrypoints": [
+      "apps/shared/src/factorix_core/contracts/notify.py",
+      "apps/shared/src/factorix_core/contracts/runtime_status.py",
+      "apps/shared/src/factorix_core/tdengine/naming.py",
+      "apps/shared/src/factorix_core/tdengine/sql.py",
+      "apps/shared/src/factorix_core/time.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_golden_contracts.py",
+      "apps/center/tests/unit/test_shared_kernel_equivalence.py",
+      "apps/center/tests/contracts/test_route_table.py",
+      "apps/center/tests/contracts/test_response_shapes.py",
+      "apps/center/tests/contracts/test_notify_payloads.py",
+      "apps/center/tests/contracts/test_runtime_status_contract.py",
+      "apps/center/tests/contracts/test_obs_batch_golden.py"
+    ],
+    "summary": "Everything both processes must read identically, deliberately logic-free: the PostgreSQL channel registry and versioned payload types (`factorix_config_changed`, `factorix_epoch_changed`, `factorix_stream_events`, `factorix_health_changed`, `factorix_commissioning`), the runtime-status enums, TDengine identifier/SQL generation and UTC microsecond conversion. Contract tests pin the golden wire shapes and the route table so an accidental schema change fails.",
+    "aliases": [
+      "contracts",
+      "notify",
+      "shared kernel",
+      "golden"
+    ]
+  },
+  {
+    "id": "web-console",
+    "title": "React single-page console: shell, screens, live stream client",
+    "paths": [
+      "apps/web/src/**",
+      "apps/web/tests/**",
+      "apps/web/index.html",
+      "apps/web/vite.config.ts",
+      "apps/web/package.json",
+      "apps/web/public/**",
+      "apps/web/package-lock.json",
+      "apps/web/postcss.config.js",
+      "apps/web/tailwind.config.ts",
+      "apps/web/tsconfig.json"
+    ],
+    "entrypoints": [
+      "apps/web/src/main.tsx",
+      "apps/web/src/App.tsx",
+      "apps/web/src/api/client.ts",
+      "apps/web/src/lib/liveStream.ts",
+      "apps/web/src/lib/connectivity.ts",
+      "apps/web/src/store/AppContext.tsx",
+      "apps/web/src/features/auth/context/AuthProvider.tsx"
+    ],
+    "tests": [
+      "apps/web/tests/dashboardExtra.test.ts"
+    ],
+    "summary": "The browser console served from the same origin as the API. `App.tsx` owns routing (data-heavy pages lazy-loaded, legacy URLs redirected) and the auth guard; `api/client.ts` is the HTTP client and `lib/liveStream.ts` owns the single `/stream` socket, opened lazily on the first subscriber, reconnecting with exponential backoff and re-sending subscriptions, and treating a socket with no frame for three heartbeat periods as not live so callers fall back to REST polling. Screens live under `src/pages/`, dashboard widgets and the canvas runtime under `src/features/dashboard/`.",
+    "aliases": [
+      "web",
+      "react",
+      "frontend",
+      "spa"
+    ]
+  },
+  {
+    "id": "health-overview",
+    "title": "Connection health, collector status, probes and overview",
+    "paths": [
+      "apps/center/src/factorix/application/health/*.py",
+      "apps/center/src/factorix/domain/health.py",
+      "apps/center/src/factorix/transport/http/routers/probes.py",
+      "apps/center/src/factorix/transport/http/routers/overview.py",
+      "apps/center/src/factorix/transport/http/routers/collector_status.py",
+      "apps/center/src/factorix/transport/background/health_loop.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/application/health/health_service.py",
+      "apps/center/src/factorix/application/health/broker_depth.py",
+      "apps/center/src/factorix/domain/health.py",
+      "apps/center/src/factorix/transport/http/routers/probes.py",
+      "apps/center/src/factorix/transport/http/routers/overview.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_pipeline_health.py",
+      "apps/center/tests/unit/test_health_single_writer.py",
+      "apps/center/tests/unit/test_broker_depth.py",
+      "apps/center/tests/unit/test_connection_health_windowed.py"
+    ],
+    "summary": "`HealthService` is the single writer of `connections.health` / `last_error` / `last_success_at`, so a sample shortage becomes DEGRADED in one place. Around it: `domain/health.py` for the pure heartbeat and health rules, the health loop for the periodic sweep, `broker_depth` for queue depth and DLQ, the collector-status router behind the UI's collector panel, and the probes, where `/health/ready` checks the local acquisition and ingestion heartbeats only on an appliance that is not a CENTER.",
+    "aliases": [
+      "health",
+      "probes",
+      "overview",
+      "collector status"
+    ]
+  },
+  {
+    "id": "test-tooling",
+    "title": "OT simulators, pipeline benchmark and destructive-test guards",
+    "paths": [
+      "tests/simulators/**",
+      "tests/load/**",
+      "tests/safety/**",
+      "tests/integration_guard.py",
+      "conftest.py",
+      "pytest.ini",
+      "docker-compose.test.yml",
+      "apps/center/tests/**",
+      "apps/acquisition/tests/**",
+      "apps/shared/tests/**",
+      "**/conftest.py",
+      "tests/**"
+    ],
+    "entrypoints": [
+      "tests/simulators/ot_simulators.py",
+      "tests/simulators/mqtt_broker.py",
+      "tests/simulators/__main__.py",
+      "tests/load/bench_pipeline.py",
+      "tests/integration_guard.py",
+      "conftest.py",
+      "pytest.ini"
+    ],
+    "tests": [
+      "tests/simulators/test_simulators.py",
+      "tests/safety/test_destructive_guard.py",
+      "tests/safety/test_integration_guard.py",
+      "apps/center/tests/unit/test_pipeline_bench_smoke.py"
+    ],
+    "summary": "The tooling the suites run on rather than a product surface: five-protocol OT simulators plus a small MQTT broker (`python -m tests.simulators`), an in-process pipeline benchmark that needs no broker or database, and two guards that refuse destructive or integration runs outside an ephemeral test database. `pytest.ini` is the only pytest configuration and marks integration tests.",
+    "aliases": [
+      "simulators",
+      "benchmark",
+      "safety guard"
+    ]
+  },
+  {
+    "id": "schema-migrations",
+    "title": "PostgreSQL schema history (Alembic)",
+    "aliases": [
+      "migrations",
+      "alembic",
+      "ddl",
+      "schema head"
+    ],
+    "paths": [
+      "apps/center/migrations/**",
+      "apps/center/alembic.ini"
+    ],
+    "entrypoints": [
+      "apps/center/migrations/env.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_dm2_migration.py"
+    ],
+    "summary": "Alembic revision chain for the single PostgreSQL database. `env.py` binds metadata from `factorix.platform.db`; each numbered revision under `versions/` is additive and ordered. The chain is applied by the container entrypoint (`alembic upgrade head`) before the app starts serving, not by the application itself. Revision 0015 creates the read-only explorer role, 0021 adds durable capture intents, 0024 the catalog revision allocator. There is no auto-downgrade path."
+  },
+  {
+    "id": "explorer-search",
+    "title": "PostgreSQL explorer and global search",
+    "aliases": [
+      "pg explorer",
+      "sql console",
+      "read-only role",
+      "global search"
+    ],
+    "paths": [
+      "apps/center/src/factorix/modules/postgres_explorer.py",
+      "apps/center/src/factorix/transport/http/routers/search.py"
+    ],
+    "entrypoints": [
+      "apps/center/src/factorix/modules/postgres_explorer.py",
+      "apps/center/src/factorix/transport/http/routers/search.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_postgres_explorer.py",
+      "apps/center/tests/unit/test_pg_explorer_read_only.py",
+      "apps/center/tests/unit/test_pg_explorer_role.py",
+      "apps/center/tests/integration/test_pg_explorer_role.py",
+      "apps/center/tests/unit/test_gate.py"
+    ],
+    "summary": "Operator-facing read-only access to the tenant's PostgreSQL metadata: allowlisted schema discovery, table/view catalog with row estimates, column and index detail, and bounded previews. Execution is gated to a dedicated read-only role (migration 0015) and refuses writes; global search spans the same catalog for cross-entity lookup."
+  },
+  {
+    "id": "docs-wiki",
+    "title": "Product documentation and operator wiki",
+    "aliases": [
+      "docs",
+      "wiki",
+      "runbook",
+      "product guide"
+    ],
+    "paths": [
+      "README.md",
+      "docs/**",
+      "wiki/**",
+      "apps/README.md",
+      "tests/README.md",
+      "infrastructure/README.md"
+    ],
+    "entrypoints": [
+      "README.md",
+      "docs/README.md",
+      "apps/README.md"
+    ],
+    "tests": [],
+    "summary": "Narrative documentation: the root README (architecture, contracts, runbooks), `docs/` for operator and API guides, `wiki/` for screenshots and step-by-step UI walkthroughs, and per-tree READMEs. Documentation is descriptive only — it is not executed and can lag the code, so treat source as authoritative when they disagree."
+  }
+]

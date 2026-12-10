@@ -1,0 +1,47 @@
+# Data Model v2: spec body, Custom Rules and sampling engine
+
+Derived values: a JSON body recomputed from other signals by a restricted rule language, sampled on a schedule and published as a live frame.
+
+## What it owns
+
+- The model document and its body renderer.
+- The rule language, its function registry and its evaluation budget.
+- The engine that samples models, writes state, keeps a snapshot ring and prunes it.
+
+## Entry points
+
+- [apps/center/src/factorix/domain/body.py](../../../apps/center/src/factorix/domain/body.py)
+- [apps/center/src/factorix/domain/rules.py](../../../apps/center/src/factorix/domain/rules.py)
+- [apps/center/src/factorix/modules/data_models.py](../../../apps/center/src/factorix/modules/data_models.py)
+- [apps/center/src/factorix/modules/models_engine.py](../../../apps/center/src/factorix/modules/models_engine.py)
+- [apps/center/src/factorix/transport/data_models_api.py](../../../apps/center/src/factorix/transport/data_models_api.py)
+
+## Where the data lives
+
+- Model definitions live in PostgreSQL; model state and the snapshot ring live beside them.
+- Custom rules can read current values and look up a value at a past instant, but cannot perform IO.
+
+## How to verify
+
+- [apps/center/tests/unit/test_dm2_body.py](../../../apps/center/tests/unit/test_dm2_body.py)
+- [apps/center/tests/unit/test_dm2_rules.py](../../../apps/center/tests/unit/test_dm2_rules.py)
+- [apps/center/tests/unit/test_dm2_engine.py](../../../apps/center/tests/unit/test_dm2_engine.py)
+- [apps/center/tests/unit/test_dm2_api.py](../../../apps/center/tests/unit/test_dm2_api.py)
+- [apps/center/tests/unit/test_dm2_rule_budget_and_field_quality.py](../../../apps/center/tests/unit/test_dm2_rule_budget_and_field_quality.py)
+- [apps/center/tests/unit/test_dm2_data_clean.py](../../../apps/center/tests/unit/test_dm2_data_clean.py)
+- [apps/center/tests/unit/test_dm2_migration.py](../../../apps/center/tests/unit/test_dm2_migration.py)
+- [apps/center/tests/integration/models_parity/test_36_models_336_signals_parity.py](../../../apps/center/tests/integration/models_parity/test_36_models_336_signals_parity.py)
+
+## Related flows
+
+- `value-at` — value_at: the value of a signal at a past instant
+
+## Invariants that hold here
+
+- `value-at-read-path` — value_at prefers TDengine and falls back only for epoch 1
+
+## Gotchas
+
+- The rule language is deliberately not Python. There is no eval, no import and no filesystem access.
+- Sampling is clamped between 200 ms and one hour, defaulting to one second, and each cycle has a time budget so one slow model cannot starve the rest.
+- The engine is the only writer of model state. Writing model_state from a request handler will be overwritten on the next cycle.

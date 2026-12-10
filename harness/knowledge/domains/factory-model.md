@@ -1,0 +1,42 @@
+# ISA-95 resource tree, relations and knowledge graph
+
+The physical and logical hierarchy: enterprise, site, area, equipment and the resources beneath them, plus the graph view over those relations.
+
+## What it owns
+
+- Hierarchy nodes and the flexible parent rules.
+- Resource codes and the neighbour queries used by the graph view.
+- The projection of hierarchy paths into UNS topic strings.
+
+## Entry points
+
+- [apps/center/src/factorix/domain/resources.py](../../../apps/center/src/factorix/domain/resources.py)
+- [apps/center/src/factorix/modules/resources.py](../../../apps/center/src/factorix/modules/resources.py)
+- [apps/center/src/factorix/transport/http/routers/sites_resources.py](../../../apps/center/src/factorix/transport/http/routers/sites_resources.py)
+- [apps/center/src/factorix/transport/http/routers/graph.py](../../../apps/center/src/factorix/transport/http/routers/graph.py)
+
+## Where the data lives
+
+- Hierarchy is tenant-scoped PostgreSQL rows with explicit parent references.
+- Topic strings are derived at read time from the current hierarchy.
+
+## How to verify
+
+- [apps/center/tests/unit/test_hierarchy_flexible.py](../../../apps/center/tests/unit/test_hierarchy_flexible.py)
+- [apps/center/tests/unit/test_resource_codes.py](../../../apps/center/tests/unit/test_resource_codes.py)
+- [apps/center/tests/unit/test_graph_neighbors.py](../../../apps/center/tests/unit/test_graph_neighbors.py)
+- [apps/center/tests/unit/test_commercial_generalization.py](../../../apps/center/tests/unit/test_commercial_generalization.py)
+
+## Related flows
+
+None of the twelve catalogued flows runs through this domain directly.
+
+## Invariants that hold here
+
+- `uns-identity-uuid` — Topic names are projections, identity is the signal UUID
+
+## Gotchas
+
+- Renaming a node changes topic projections but not stored series, because series are keyed by signal UUID.
+- Depth is data, not schema; do not hardcode a fixed number of levels.
+- Moving a resource is a relation change, and it can affect which Edge owns a connection.

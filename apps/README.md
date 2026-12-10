@@ -1,14 +1,15 @@
 # `apps/` — bốn tiến trình của FactoriX
 
 Repository chứa bốn package độc lập, cùng được đóng vào **một image duy nhất** (`factorix:latest`) và được
-`infrastructure/docker/entrypoint.sh` khởi động theo *vai* của installation (`EDGE`, `CENTER`, `STANDALONE`).
+`infrastructure/docker/entrypoint.sh` khởi động theo *vai* của installation (`EDGE` hoặc `CENTER`, đọc từ
+`installation_profile.role`).
 Không có HTTP nội bộ giữa các tiến trình: chúng nói chuyện qua PostgreSQL (`LISTEN/NOTIFY`), RabbitMQ và TDengine.
 
 | Package | Tên phân phối | Vai trò | Ngôn ngữ / runtime |
 |---|---|---|---|
 | `apps/center` | `factorix-center` | API + WebSocket + ingestion + replication + dashboard + storage/historian | Python 3.12, FastAPI |
 | `apps/acquisition` | `factorix-acquisition` | Thu thập OT đa giao thức, spool bền vững, publish telemetry | Python 3.12 |
-| `apps/shared` | `factorix-core` | Hợp đồng dùng chung: NOTIFY, runtime status, đặt tên/SQL TDengine, thời gian | Python 3.12 |
+| `apps/shared` | `factorix_core` (không đóng gói) | Hợp đồng dùng chung: NOTIFY, runtime status, đặt tên/SQL TDengine, thời gian | Python 3.12 |
 | `apps/web` | `factorix-iiot-frontend` | Web Console (React 18 + TypeScript + Vite) | Node 22 build, tĩnh trong image |
 
 ## `apps/center` — control plane, ingestion và read-side
@@ -25,8 +26,8 @@ Thư mục gốc của package (`src/factorix/`):
 | `modules/` | 31 mô-đun hạ tầng dùng chung: `data_models`, `storage_revisions`, `storage_bindings`, `historian_service`, `history_repository`, `live_state`, ... |
 | `platform/` | Cổng ra ngoài: `broker.py` (RabbitMQ), `tdengine.py` (WebSocket SQL), PostgreSQL, settings |
 | `ingestion/` | Worker tiêu thụ `factorix.telemetry.ingest.q`: epoch fence → UID idempotency → ghi TDengine → NOTIFY |
-| `transport/` | HTTP routers, WebSocket hub/stream, background workers (leader lock, notify bridge, replication) |
-| `adapters/` | Cầu nối tới package/format bên ngoài |
+| `transport/` | HTTP routers (`http/routers/*`), WebSocket hub/stream, `spa.py` (gzip asset), background workers (`background/`: leader lock, notify bridge, health loop) |
+| `adapters/` | Cầu nối tới package/format bên ngoài (`legacy_pg_telemetry`) |
 
 Nguyên tắc sở hữu (ADR-017, trong [`docs/README.md`](../docs/README.md)):
 
@@ -55,7 +56,7 @@ thiết bị OT; nó thay thế daemon Edge cũ (ADR-006).
 | Tệp | Trách nhiệm |
 |---|---|
 | `runtime.py` | Vòng đời worker, supervisor tác vụ, heartbeat, phản ứng với config revision |
-| `connectors/` | 5 giao thức: Modbus TCP/RTU, OPC UA, MQTT, HTTP(S) pull, WebSocket |
+| `connectors/` | 5 giao thức: Modbus TCP (chỉ đọc; không có RTU), OPC UA, MQTT, HTTP(S) pull, WebSocket |
 | `jobs.py` | Lập lịch job theo connection, backoff, `collect_now`, health |
 | `mapping.py` | Ánh xạ giá trị thô → `CanonicalObservation` (kiểu, chất lượng, đơn vị) |
 | `spool.py` | SQLite WAL spool: ghi bền vững trước khi ACK broker, replay sau sự cố, giới hạn dung lượng |
@@ -113,12 +114,14 @@ Nếu socket không mở được, UI tự lùi về polling REST (`src/lib/conn
 
 | Thư mục / tệp | Nội dung |
 |---|---|
-| `App.tsx`, `main.tsx` | Route (mọi trang trừ Overview đều lazy-load), auth guard, app shell |
+| `App.tsx`, `main.tsx` | Route (mọi trang trừ `01_Overview` và `NotFound` đều lazy-load), auth guard, app shell |
 | `api/` | HTTP client dùng chung |
 | `components/` | `shell/` (Sidebar, Topbar, tìm kiếm), `modals/`, `charts/`, `tree/`, `common/` |
-| `features/auth/` | Đăng nhập, thiết lập lần đầu (`/register`), đặt lại mật khẩu, auth context |
+| `features/auth/` | Đăng nhập, đặt lại mật khẩu, auth context (`RequireAuth`, `GuestOnly`) |
 | `features/dashboard/` | Dashboard Studio: document model, widget registry + widget, canvas, source picker, runtime |
-| `lib/` | Live stream, trạng thái kết nối, helper protocol/commissioning, định dạng |
+| `features/edge/` | Kết nối Center, danh sách instance, trạng thái đồng bộ |
+| `features/installation/` | `useInstallation` — trạng thái setup/lần chạy đầu dùng cho route guard |
+| `lib/` | `liveStream`, `connectivity`, `protocols`, `commissioning`, `format`, `catalogSync`, `storagePhysicalApi`, `impactApi` |
 | `pages/` | Mỗi màn hình một thư mục (bảng dưới) |
 | `store/AppContext.tsx` | State toàn ứng dụng và đăng ký live |
 | `types/`, `utils/` | Kiểu và tiện ích dùng chung |
@@ -137,16 +140,24 @@ Nếu socket không mở được, UI tự lùi về polling REST (`src/lib/conn
 | `storage-management` | `/historian/storage`, `/historian/storage/create`, `/historian/storage/bulk`, `/historian/storage/edit/:objectId`, `/historian/storage/object/:objectId` |
 | `historian` | `/historian/historian` |
 | `15_Dashboards` | `/dashboards`, `/dashboards/:dashboardId`, `/dashboards/:dashboardId/edit` |
+| `16_Edge` | `/edge/connection`, `/edge/instances`, `/edge/instances/:edgeId`, `/edge/sync` |
+| `Setup` | `/setup` (thiết lập lần đầu; `/login`, `/register`, `/forgot-password`, `/reset-password` là route công khai) |
 | `FutureModules` | "Coming soon" cho `/alarms`, `/analytics`, `/reports`, `/administration` |
 | `NotFound` | Route không khớp |
 
-URL cũ (`/signals`, `/acquisition/*`, `/historian/explorer`, …) được chuyển hướng giữ nguyên query string (`App.tsx`).
+URL cũ (`/signals`, `/acquisition/*`, `/historian/explorer`, `/topology`, `/knowledge-graph`, `/live/*`, …) và các alias
+(`/assets/structure`, `/assets/graph`, `/factory/layout`, `/collector/edges`, `/collector/diagnostics`) được chuyển hướng
+giữ nguyên query string (`RedirectWithQuery` trong `App.tsx`).
 Loại widget, giới hạn và theme của Dashboard Studio lấy từ backend (`GET /api/v1/dashboards/widget-types`).
 
 ## Quy ước chung
 
-- Python 3.12, `ruff` line-length 120; mỗi package có `pyproject.toml` riêng với `pythonpath` cho pytest.
-- Không import chéo `factorix` ↔ `factorix_acquisition`; chỉ chia sẻ qua `factorix_core` hoặc hợp đồng wire.
+- Python 3.12, `ruff` line-length 120. `apps/center` và `apps/acquisition` có `pyproject.toml` riêng (kèm `pythonpath`
+  cho pytest); `apps/shared` **không** có packaging metadata — `apps/shared/src` vào `PYTHONPATH` qua `pytest.ini` gốc,
+  `conftest.py` gốc và `ENV PYTHONPATH` của `Dockerfile`.
+- Import một chiều: `factorix_acquisition` dùng được phần thuần của Center (`factorix.domain.*`, `factorix.platform.*`,
+  `factorix.application.health.health_service`), còn `factorix` **không** import `factorix_acquisition`. Hợp đồng dùng chung
+  nằm ở `factorix_core` (NOTIFY, runtime status, đặt tên/DDL TDengine) hoặc wire format.
 - Test tích hợp đặt dưới `*/tests/integration`, mang marker `integration` và **từ chối** chạy vào DB production
   (`tests/integration_guard.py`).
 - Bố cục thư mục và luồng dữ liệu chi tiết: [`README.md`](../README.md); quyết định kiến trúc: [`docs/README.md`](../docs/README.md);

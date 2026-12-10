@@ -1,0 +1,367 @@
+[
+  {
+    "id": "freshness-single-threshold",
+    "title": "One staleness threshold and one verdict per signal",
+    "domains": [
+      "live-freshness"
+    ],
+    "paths": [
+      "apps/center/src/factorix/domain/signal_state.py",
+      "apps/center/src/factorix/application/live/freshness_service.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_signal_state.py",
+      "apps/center/tests/unit/test_freshness_service.py",
+      "apps/center/tests/contracts/test_freshness_matrix.py"
+    ],
+    "rule": "Staleness is never guessed per call site. `canonical_stale_after_ms` derives the threshold as max(2 x interval_ms, 12000 ms) and `evaluate_signal_state` applies a fixed precedence: connection evidence and delivery evidence are considered before value age, and an offline connection outranks a merely old value. Every surface (REST latest, WebSocket frame, dashboard widget) reports the verdict that this evaluator produced instead of recomputing the threshold."
+  },
+  {
+    "id": "server-side-verdict",
+    "title": "Freshness verdicts are server-authoritative",
+    "domains": [
+      "live-freshness",
+      "web-console"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/live/freshness_service.py",
+      "apps/center/src/factorix/transport/ws/stream.py",
+      "apps/web/src/lib/liveStream.ts"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_freshness_service.py",
+      "apps/center/tests/unit/test_live_freshness.py"
+    ],
+    "rule": "A signal becomes GOOD only because the server said so. The browser transport keeps a plain value cache, resubscribes after reconnect and asks for a resync, but it holds no interval table and no clock-based promotion rule, so a dropped frame degrades to the last received verdict rather than to an invented GOOD.",
+    "verification_gap": "The web client has a single test file (apps/web/tests/dashboardExtra.test.ts) which does not exercise liveStream.ts, so the no-client-GOOD property is currently enforced by review, not by an automated assertion."
+  },
+  {
+    "id": "ack-after-durable-commit",
+    "title": "Broker ACK only after the write is durable",
+    "domains": [
+      "center-ingestion"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/ingestion/persist.py",
+      "apps/center/src/factorix/application/ingestion/worker.py",
+      "apps/center/src/factorix/platform/broker.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_ingestion_worker.py",
+      "apps/center/tests/unit/test_ingest_batch.py",
+      "apps/center/tests/integration/rabbitmq/test_broker.py"
+    ],
+    "rule": "A tenant batch is ACKed only after the epoch re-fence, the TDengine write, formula evaluation, managed recording policies, the PostgreSQL latest-metadata commit and the live-feed publish have all completed. Failing batches resolve to RETRY, and poison items to DEAD_LETTER, so the broker's at-least-once redelivery cannot lose an observation that was never committed."
+  },
+  {
+    "id": "epoch-fence",
+    "title": "Old-epoch telemetry is unreadable after a reset",
+    "domains": [
+      "center-ingestion",
+      "telemetry-reset"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/ingestion/persist.py",
+      "apps/center/src/factorix/application/reset/telemetry_reset.py",
+      "apps/center/src/factorix/modules/telemetry_reset.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/reset/test_telemetry_reset_and_migrator.py",
+      "apps/center/tests/unit/test_ingest_batch.py",
+      "apps/acquisition/tests/unit/test_acq_spool_epoch.py"
+    ],
+    "rule": "Every observation carries data_epoch and ingestion refuses rows that do not match the tenant's active epoch. Reset increments the epoch and commits that fence in stage R1 before purging anything, so a backlog still sitting in the broker or in an acquisition spool is rejected on arrival instead of being replayed into the new epoch."
+  },
+  {
+    "id": "event-uid-dedup",
+    "title": "Duplicate deliveries collapse on the event UID",
+    "domains": [
+      "center-ingestion"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/ingestion/persist.py",
+      "apps/center/src/factorix/application/ingestion/pg_store.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_ingest_batch.py",
+      "apps/center/tests/integration/ingestion/test_ingestion_e2e.py"
+    ],
+    "rule": "The dedup key is the triple (dataset_id, series_key, event_uid). It is applied both against observations already committed in the same transaction and within the incoming batch, which is what makes broker redelivery, spool replay and Edge backfill safe to repeat."
+  },
+  {
+    "id": "spool-only-on-broker-outage",
+    "title": "Local spool covers broker outages, never normal latency",
+    "domains": [
+      "acquisition-delivery"
+    ],
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/publisher.py",
+      "apps/acquisition/src/factorix_acquisition/spool.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_spool_publisher.py",
+      "apps/acquisition/tests/unit/test_acq_spool_prune.py",
+      "apps/acquisition/tests/unit/test_acq_publisher.py"
+    ],
+    "rule": "The bounded SQLite spool is entered only when the broker is genuinely unavailable (connect or confirm failure). A slow confirm is retried from RAM so live data keeps priority, and the flash drain order is always RAM first. Spool failure or overflow raises the storage-error and gap alarm surface instead of silently discarding observations."
+  },
+  {
+    "id": "modbus-budget-excludes-queue-wait",
+    "title": "Modbus budget measures wire time, not scheduling delay",
+    "domains": [
+      "ot-modbus"
+    ],
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/connectors/modbus.py",
+      "apps/acquisition/src/factorix_acquisition/jobs.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_modbus_serial.py",
+      "apps/acquisition/tests/unit/test_acq_connector_stability.py"
+    ],
+    "rule": "The endpoint scheduler serialises units of one endpoint and hands out a request budget that starts when the slot is acquired, so queueing behind a slow unit cannot consume another unit's budget. A timed-out or failed request discards the session so the next cycle begins from a clean connection rather than a half-read response."
+  },
+  {
+    "id": "ot-allowlist-before-socket",
+    "title": "No OT socket is opened without an allowlist match",
+    "domains": [
+      "ot-network-policy"
+    ],
+    "paths": [
+      "apps/center/src/factorix/domain/network.py",
+      "apps/acquisition/src/factorix_acquisition/runtime.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_domain.py",
+      "apps/acquisition/tests/unit/test_acq_time_network_http.py"
+    ],
+    "rule": "The endpoint allowlist is asserted at connector creation, which happens before any socket is opened, and resolution itself is checked so a hostname cannot be resolved into a disallowed address. A violation raises rather than degrading into a retry, because retrying an unauthorised endpoint would keep probing it."
+  },
+  {
+    "id": "on-change-baseline",
+    "title": "ON_CHANGE writes from a defined baseline",
+    "domains": [
+      "recording-outbox"
+    ],
+    "paths": [
+      "apps/center/src/factorix/modules/recording_policy.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/recording_policy/test_recording_policy.py",
+      "apps/center/tests/integration/tdengine/test_recording_policy_e2e.py"
+    ],
+    "rule": "ON_CHANGE compares each sample with the last recorded value and quality. A lineage reset, epoch change or new series clears the baseline so the first sample after it is written instead of being suppressed. A genuine change arriving on the same timestamp is bumped by one microsecond to keep ordering, a late arrival inside late_tolerance_ms is written as a historical point, and an unchanged value-and-quality pair is skipped without a write."
+  },
+  {
+    "id": "storage-verify-before-applied",
+    "title": "A storage object is APPLIED only after read-back",
+    "domains": [
+      "storage-management"
+    ],
+    "paths": [
+      "apps/center/src/factorix/modules/storage_revisions.py",
+      "apps/center/src/factorix/modules/storage_objects.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_storage_objects_publish_and_model_field_recording.py",
+      "apps/center/tests/unit/storage_ast/test_storage_dsl_and_compiler.py",
+      "apps/center/tests/integration/tdengine/test_tdengine_poc_and_compiler.py"
+    ],
+    "rule": "Applying a storage design walks the operation state machine PREPARING, APPLYING, VERIFYING, APPLIED. After the DDL the compiler reads the resulting schema back (DESCRIBE against TDengine) and compares columns, tags and types with the compiled spec. A mismatch or read error marks the operation FAILED with its problems recorded; it never reaches APPLIED on the strength of a successful statement alone."
+  },
+  {
+    "id": "publish-blocked-on-invalid",
+    "title": "An invalid dashboard cannot be published",
+    "domains": [
+      "dashboards"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/dashboards/service.py",
+      "apps/center/src/factorix/application/dashboards/validation.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_dashboard_service.py",
+      "apps/center/tests/unit/test_dashboard_documents.py",
+      "apps/center/tests/integration/dashboards/test_dashboards_api.py"
+    ],
+    "rule": "Publication re-validates the saved draft, including reference and binding resolution. Blocking issues fail the call with PUBLISH_BLOCKED and no revision is allocated; a successful publish stores exactly the validated document, allocates the next revision, writes the revision row and an audit entry, and only then returns the new detail."
+  },
+  {
+    "id": "csrf-on-mutations",
+    "title": "Every mutating call carries a session and a CSRF token",
+    "domains": [
+      "auth-session"
+    ],
+    "paths": [
+      "apps/center/src/factorix/transport/http/deps.py",
+      "apps/center/src/factorix/modules/identity.py",
+      "apps/web/src/api/client.ts"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_auth_sessions.py"
+    ],
+    "rule": "Mutating routes depend on the admin guard, which resolves the session principal and then asserts the double-submit CSRF pair: the fx_csrf cookie must match the X-CSRF-Token header. The web client mirrors that rule by attaching the header on every non-GET and non-HEAD request.",
+    "verification_gap": "The server side is covered by test_auth_sessions.py. The browser half is not: no test asserts that the client adds the header, so a change to client.ts would not be caught."
+  },
+  {
+    "id": "single-writer-health",
+    "title": "One writer owns connection health",
+    "domains": [
+      "health-overview"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/health/health_service.py",
+      "apps/center/src/factorix/transport/background/health_loop.py",
+      "apps/acquisition/src/factorix_acquisition/runtime.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_health_single_writer.py",
+      "apps/center/tests/unit/test_connection_health_windowed.py",
+      "apps/center/tests/unit/test_pipeline_health.py"
+    ],
+    "rule": "Connection health rows are written by the center health service. Acquisition and Edge submit reports that are merged as evidence (apply_collector_reports, apply_edge_reports), and the periodic loop is what advances windows and marks edges offline, so two processes never race to write the same health row."
+  },
+  {
+    "id": "value-at-read-path",
+    "title": "value_at prefers TDengine and falls back only for epoch 1",
+    "domains": [
+      "historian-read",
+      "data-models"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/history/query_service.py",
+      "apps/center/src/factorix/modules/history_repository.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_history_query_service.py",
+      "apps/center/tests/unit/history/test_history_repository.py",
+      "apps/center/tests/integration/query_contracts/test_history_and_value_at_e2e.py"
+    ],
+    "rule": "An as-of lookup reads TDengine first. The PostgreSQL observations fallback is only attempted when the tenant is still on epoch 1 and the caller allowed pg_fallback, so after a reset an old PostgreSQL row can never be returned as if it were current history."
+  },
+  {
+    "id": "single-alembic-head",
+    "title": "Alembic revisions form a valid graph with one head at release",
+    "domains": [
+      "schema-migrations"
+    ],
+    "paths": [
+      "apps/center/migrations/env.py",
+      "apps/center/migrations/versions/0001_initial.py",
+      "apps/center/migrations/versions/0024_catalog_revision_allocator.py",
+      ".github/workflows/ci.yml",
+      "infrastructure/docker/entrypoint.sh"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_dm2_migration.py"
+    ],
+    "rule": "Declare an existing down_revision (except the root); the full graph must have exactly one head, with data compatibility reviewed for schema changes. The appliance entrypoint runs alembic upgrade head before serving.",
+    "verification_gap": "test_dm2_migration.py covers a specific migration, not the complete upgrade of a site. CI python-unit verifies alembic heads, and Harness verifies literal declarations statically; neither alone proves upgrade safety on actual data."
+  },
+  {
+    "id": "uns-identity-uuid",
+    "title": "Topic names are projections, identity is the signal UUID",
+    "domains": [
+      "shared-contracts",
+      "factory-model"
+    ],
+    "paths": [
+      "apps/center/src/factorix/domain/uns.py",
+      "apps/center/src/factorix/modules/protocols.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_topic_validation.py"
+    ],
+    "rule": "UNS and output-group topics are derived strings built from the hierarchy. Recorded series, bindings and replications are keyed by the signal UUID, so renaming a site, area or equipment changes the topic projection without rewriting history."
+  },
+  {
+    "id": "edge-single-leader",
+    "title": "One acquisition process owns an edge at a time",
+    "domains": [
+      "acquisition-runtime",
+      "platform-runtime"
+    ],
+    "paths": [
+      "apps/acquisition/src/factorix_acquisition/runtime.py",
+      "apps/acquisition/src/factorix_acquisition/pg_control.py",
+      "apps/center/src/factorix/transport/background/leader.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_leadership_and_health.py",
+      "apps/acquisition/tests/unit/test_acq_pg_control.py",
+      "apps/acquisition/tests/unit/test_acq_runtime.py"
+    ],
+    "rule": "Leadership is a PostgreSQL advisory lock, so only one acquisition process polls devices for a given edge. Losing the lock demotes the process: it stops every job and closes every connector before it stops serving, and a promoted process rebuilds the configured job set from the config snapshot. Two active pollers would double-write every series, which is why the lock is taken before any job starts."
+  },
+  {
+    "id": "latest-state-monotonic",
+    "title": "Latest state does not regress on replay",
+    "domains": [
+      "live-state-store"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/ingestion/latest_state.py",
+      "apps/center/src/factorix/application/live/latest_api.py",
+      "apps/center/src/factorix/modules/live_state.py",
+      "apps/center/src/factorix/domain/observation.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/live_state/test_live_state_provider.py",
+      "apps/center/tests/unit/test_live_freshness.py",
+      "apps/center/tests/unit/test_ingest_batch.py"
+    ],
+    "rule": "The live snapshot is an ordering problem, not a last-writer-wins table: an observation only replaces the stored one when its source timestamp and sequence ordering say it is newer. Replaying an older sample therefore cannot move a signal backwards, and the same rule makes backfilled or replayed data safe to ingest while the console is reading."
+  },
+  {
+    "id": "replication-contiguous-ack",
+    "title": "Edge acknowledges only contiguous applied history",
+    "domains": [
+      "replication-edge"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/replication/delivery.py",
+      "apps/center/src/factorix/transport/http/routers/replication.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/replication/test_sync_engine_and_ack.py",
+      "apps/center/tests/unit/replication/test_center_adapters.py",
+      "apps/center/tests/unit/replication/test_edge_review_regressions.py"
+    ],
+    "rule": "Ranges are advanced with advance_contiguous_ranges, so an acknowledgement covers only the contiguous prefix that was actually applied. The checkpoints the Edge reports are reconciled against the Center on a timer, and a gap leaves the range open instead of being skipped. That is what makes the retry loop idempotent rather than lossy."
+  },
+  {
+    "id": "pairing-requires-trust",
+    "title": "An Edge joins the fleet through an explicit trust exchange",
+    "domains": [
+      "installation-fleet"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/fleet/service.py",
+      "apps/center/src/factorix/application/fleet/machine_auth.py",
+      "apps/center/src/factorix/transport/http/routers/replication.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/replication/test_pairing_and_fleet.py",
+      "apps/center/tests/unit/test_installation_and_roles.py"
+    ],
+    "rule": "Pairing is request, register, outbound register, complete, then credential confirmation. A machine credential is issued only through that exchange and is required on every replication call, so knowing the Center URL is not enough to join a fleet or push telemetry into it."
+  },
+  {
+    "id": "commissioning-runs-on-edge",
+    "title": "Commissioning and capture run on the Edge, never in the Center",
+    "domains": [
+      "connections-commissioning"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/collector/commissioning.py",
+      "apps/acquisition/src/factorix_acquisition/commissioning.py",
+      "apps/acquisition/src/factorix_acquisition/runtime.py"
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_commissioning_http.py",
+      "apps/acquisition/tests/unit/test_acq_commissioning_ws.py",
+      "apps/center/tests/unit/test_collector_address_commissioning_and_resource_moves.py"
+    ],
+    "rule": "In the commissioning/capture path, the API queues a PostgreSQL request and awaits a result; Acquisition executes the device operation. Keep this path separate from fleet peer transport and do not remove capability and network checks."
+  }
+]

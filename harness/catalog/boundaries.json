@@ -1,0 +1,6 @@
+[
+  {"id":"ACQ-ONE-WAY","from":"apps/center/src/*","to":"apps/acquisition/src/*","why":"Center runtime does not import acquisition; acquisition can import selected center modules."},
+  {"id":"SHARED-NO-CENTER","from":"apps/shared/src/*","to":"apps/center/src/*","why":"Shared contracts must remain usable outside the Center implementation."},
+  {"id":"SHARED-NO-ACQUISITION","from":"apps/shared/src/*","to":"apps/acquisition/src/*","why":"Shared wire contracts must not need an OT adapter."},
+  {"id":"WIDGET-RUNTIME-TRANSPORT","from":"apps/web/src/features/dashboard/widgets/*","to":"apps/web/src/lib/liveStream.ts","why":"Widget realtime subscriptions are managed by the dashboard runtime, not a widget transport connection."}
+]

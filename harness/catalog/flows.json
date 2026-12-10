@@ -1,0 +1,836 @@
+[
+  {
+    "id": "start-collecting",
+    "title": "Start collecting: an operator config change becomes running acquisition jobs",
+    "domains": [
+      "connections-commissioning",
+      "acquisition-runtime",
+      "ot-network-policy",
+      "center-ingestion"
+    ],
+    "keywords": [
+      "start collecting",
+      "activate job",
+      "config revision",
+      "leader lock",
+      "build_specs",
+      "job task",
+      "polling",
+      "collection job",
+      "stored configuration",
+      "cấu hình đã lưu",
+      "thu thập dữ liệu"
+    ],
+    "steps": [
+      {
+        "path": "apps/center/src/factorix/application/collector/connections.py",
+        "note": "The control plane must hold an ACTIVE connection, an enabled job, mapped source fields and a live binding; `build_specs` later drops ARCHIVED/PAUSED connections and jobs with no bound field, so a half-filled wizard produces no job at all."
+      },
+      {
+        "path": "apps/center/src/factorix/application/collector/config_notify.py",
+        "note": "The API announces the change; the NOTIFY payload is only a hint, so a missed notification is recovered by the periodic config poll."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/config_provider.py",
+        "symbol": "ConfigProvider.fetch_if_changed",
+        "note": "Reads the snapshot in one repeatable-read transaction, derives the revision from a structure digest, and reports `changed` rather than diffing in the caller."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/runtime.py",
+        "symbol": "AcquisitionRuntime.sync_config",
+        "note": "Leader only. On any fetch failure the runtime keeps the previous snapshot and only falls back to the last-known-good file when it has no snapshot at all."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/jobs.py",
+        "symbol": "build_specs",
+        "note": "Turns the snapshot into one `JobSpec` per job with a fingerprint over job, connection, subscription, fields and bindings; the fingerprint decides what is restarted."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/runtime.py",
+        "symbol": "AcquisitionRuntime.apply_snapshot",
+        "note": "Stops only the jobs whose fingerprint changed, closes connectors whose connection fingerprint changed or whose secret rotated, rebuilds the OT allowlist from the new snapshot, then starts jobs on the leader."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/runtime.py",
+        "symbol": "AcquisitionRuntime._start_job",
+        "note": "One asyncio task per job, wrapped by `_job_main`, which restarts a job that returns or crashes instead of leaving the connection silently idle."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/jobs.py",
+        "symbol": "JobRunner.run",
+        "note": "Chooses the loop from the protocol: MQTT, WebSocket and subscribed OPC UA consume, everything else polls."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/runtime.py",
+        "symbol": "AcquisitionRuntime.emit",
+        "note": "Every sample goes to the publisher with the applied config revision stamped on it."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/publisher.py",
+        "note": "Batches, publishes with confirm and only writes the spool when the broker is unreachable."
+      }
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_runtime.py",
+      "apps/acquisition/tests/unit/test_acq_config_provider.py",
+      "apps/acquisition/tests/unit/test_acq_leadership_and_health.py",
+      "apps/acquisition/tests/integration/test_acq_config_reconcile.py",
+      "apps/center/tests/unit/test_collector_pause_lock_order_and_archive_impact.py"
+    ],
+    "failure": "The configuration is saved but nothing is collected because no job was ever started, not because a read failed. Usual causes: this process lost the PostgreSQL advisory leader lock and is standing by (demotion stops every job), the snapshot was rejected as invalid (`activation_error`) or PostgreSQL was unreachable before any snapshot existed and no last-known-good file was written. The visible symptom is a connection with no samples and no error code, so check the leader state and the last activated revision before blaming the device."
+  },
+  {
+    "id": "modbus-timeout",
+    "title": "A Modbus unit stops answering: one timeout per cycle, values degrade to BAD",
+    "domains": [
+      "ot-modbus",
+      "acquisition-runtime"
+    ],
+    "keywords": [
+      "modbus timeout",
+      "no answer",
+      "bad values",
+      "one behind",
+      "session reset",
+      "backoff",
+      "modbus",
+      "timeout",
+      "shifted values",
+      "per-device timing"
+    ],
+    "steps": [
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/connectors/modbus.py",
+        "symbol": "endpoint_scheduler",
+        "note": "Every job, connection and commissioning probe aimed at the same host:port shares one scheduler, so the queue wait is measured and excluded from the request budget."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/connectors/errors.py",
+        "symbol": "ConnectorError",
+        "note": "Library and device exceptions are translated into one taxonomy here: NETWORK, TIMEOUT, PROTOCOL, MODBUS_EXCEPTION and friends, each with a stable code and an optional retry_after. The connector and the job runner raise and catch only this type, so a failure is attributed from the code instead of by parsing message text."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/connectors/modbus.py",
+        "symbol": "ModbusConnector.read_raw",
+        "note": "The budget starts after the endpoint is granted. A `ModbusIOException` or asyncio timeout becomes `ConnectorError(\"TIMEOUT\")`, a bad socket becomes `NETWORK`, an exception frame becomes `MODBUS_EXCEPTION` with the decoded exception name."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/connectors/modbus.py",
+        "symbol": "ModbusConnector._reset_session",
+        "note": "A timed-out, abandoned or mis-addressed request drops the client object, not just the socket: keeping a client with a late reply queued produced a permanent one-behind loop. The library's own retry loop is disabled for the same reason."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/jobs.py",
+        "symbol": "read_modbus",
+        "note": "A unit that timed out is not asked again in the same cycle, so one dead unit behind a gateway costs one timeout instead of one per block. Other units on the endpoint keep their slots, and a merged block rejected by the device is retried as separate spans."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/jobs.py",
+        "symbol": "JobRunner._failed",
+        "note": "The failure is recorded on the connection immediately, but BAD samples are emitted only once the failure has lasted a degrade window (at least 3 intervals), so a single missed read does not blank a page."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/jobs.py",
+        "symbol": "backoff_delay",
+        "note": "Retries back off from 0.2 s doubling per consecutive failure, capped at 10 s, so a recovered device is noticed within the health window rather than staying DOWN."
+      },
+      {
+        "path": "apps/center/src/factorix/domain/signal_state.py",
+        "note": "Once no new sample arrives, the stale evaluator — not the acquisition code — decides whether the value is STALE or merely DELAYED."
+      }
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_modbus_serial.py",
+      "apps/acquisition/tests/unit/test_acq_decoders.py",
+      "apps/acquisition/tests/unit/test_acq_connector_stability.py",
+      "apps/center/tests/unit/test_connection_health_windowed.py"
+    ],
+    "failure": "All units behind one endpoint look dead, or the whole connection flips to BAD after a single missed read. Common causes: a shared endpoint scheduler starved by a job with a very short interval, a timeout set below the device's real answer time so every request is abandoned while in flight (and the session is reset each cycle), or a gateway that rejects merged block reads, which is only retried as separate spans after `MODBUS_EXCEPTION`. The one-behind pattern — every request answered by the previous unit's frame — means a session was reused instead of rebuilt after a timeout."
+  },
+  {
+    "id": "broker-ack",
+    "title": "Broker delivery is acknowledged only after the durable commit",
+    "domains": [
+      "center-ingestion",
+      "acquisition-delivery",
+      "live-state-store"
+    ],
+    "keywords": [
+      "ack",
+      "nack",
+      "unacked",
+      "redelivery",
+      "dlq",
+      "prefetch",
+      "duplicate",
+      "at-least-once"
+    ],
+    "steps": [
+      {
+        "path": "apps/center/src/factorix/application/ingestion/worker.py",
+        "symbol": "start",
+        "note": "Worker startup binds separate live/legacy consumers to handlers; settlement is handled by the consumer callbacks."
+      },
+      {
+        "path": "apps/center/src/factorix/platform/broker.py",
+        "symbol": "RabbitMQConsumer._on_message",
+        "note": "Consumes with manual ACK (`no_ack=False`) on a quorum queue and hands every delivery to a bounded task, so prefetch limits how much work is in flight but not what is acknowledged."
+      },
+      {
+        "path": "apps/center/src/factorix/application/ingestion/decode.py",
+        "symbol": "handle_live_message",
+        "note": "Entry per lane: an envelope is decoded, then queued in the lane with a future that the persistence stage resolves. The handler returns only when that future is resolved."
+      },
+      {
+        "path": "apps/center/src/factorix/application/ingestion/lanes.py",
+        "symbol": "_lane_loop",
+        "note": "Each lane (live and replay) batches independently so a slow replay batch or its retries never block fresh values."
+      },
+      {
+        "path": "apps/center/src/factorix/application/ingestion/persist.py",
+        "symbol": "_persist_tenant_batch",
+        "note": "The whole ordering of a batch lives here: epoch fence re-check, dedup, TDengine write, formulas, managed recording policies, then the PostgreSQL commit."
+      },
+      {
+        "path": "apps/center/src/factorix/application/ingestion/persist.py",
+        "symbol": "_persist_tenant_batch",
+        "note": "Only after the PostgreSQL metadata commit and the live-state feed does the loop set `ConsumeOutcome.ACK` on each delivery (the end of the same function, guarded by `env.future.done()`)."
+      },
+      {
+        "path": "apps/center/src/factorix/application/ingestion/latest_state.py",
+        "note": "`latest_signal_state`, connection liveness and the NOTIFY that wakes the API are written in one transaction, so a push is never emitted for a value that is not committed."
+      },
+      {
+        "path": "apps/center/src/factorix/platform/broker.py",
+        "symbol": "RabbitMQConsumer._settle",
+        "note": "ACK settles the delivery, RETRY nacks with requeue until the delivery count reaches the limit, then rejects into the DLQ, and DEAD_LETTER rejects immediately."
+      },
+      {
+        "path": "apps/center/src/factorix/application/ingestion/decode.py",
+        "symbol": "_settle_batch_rejects",
+        "note": "Per-item rejects inside a batch are acknowledged only when their quarantine evidence is durable; otherwise the whole batch is retried."
+      }
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_ingestion_worker.py",
+      "apps/center/tests/unit/test_ingest_batch.py",
+      "apps/center/tests/integration/ingestion/test_ingestion_e2e.py",
+      "apps/center/tests/contracts/test_obs_batch_golden.py",
+      "apps/acquisition/tests/integration/test_acq_broker_delivery.py"
+    ],
+    "failure": "The queue fills with unacknowledged messages while the database looks idle, or messages are redelivered and processed twice. Unacked depth above prefetch means the ACK is waiting on a commit that cannot finish — TDengine down, a hung PostgreSQL retry, or a quarantine write that keeps failing. Re-delivery is expected (at-least-once): duplicates are removed by event UID, so a duplicate row or a doubled sample count points at the dedup key, not at the ACK. A message that vanishes without a stored row is a DLQ case: it exceeded the delivery limit and was rejected, and the reason is on `observation_quarantine` or in the ingestion log."
+  },
+  {
+    "id": "signal-stale",
+    "title": "A value stops updating: STALE versus DELAYED versus BAD",
+    "domains": [
+      "live-freshness",
+      "live-state-store",
+      "health-overview"
+    ],
+    "keywords": [
+      "stale",
+      "delayed",
+      "no data",
+      "effective status",
+      "freshness",
+      "last value",
+      "badge"
+    ],
+    "steps": [
+      {
+        "path": "apps/center/src/factorix/domain/signal_state.py",
+        "symbol": "canonical_stale_after_ms",
+        "note": "One threshold for every surface: `max(2 x interval, 12 s)`, with the interval resolved as signal expected interval, then job interval, then 1000 ms."
+      },
+      {
+        "path": "apps/center/src/factorix/domain/signal_state.py",
+        "symbol": "classify_freshness",
+        "note": "Age above the threshold is only STALE. If acquisition's own heartbeat evidence shows a successful read of that connection and newer data of the same connection has arrived, the value is DELAYED instead — a source that is still producing but late."
+      },
+      {
+        "path": "apps/center/src/factorix/domain/signal_state.py",
+        "symbol": "evaluate_signal_state",
+        "note": "Fixed precedence: disabled or archived, paused connection, no observation, null value or BAD source, UNCERTAIN, STALE, unverified after restart, DELAYED, then GOOD. The order is the contract — a BAD source is reported as BAD even when it is also old."
+      },
+      {
+        "path": "apps/center/src/factorix/application/live/freshness_service.py",
+        "symbol": "FreshnessService.evaluate_latest_row",
+        "note": "Builds the evaluator arguments from a `latest_signal_state` row, so every surface passes the same evidence instead of its own rules."
+      },
+      {
+        "path": "apps/center/src/factorix/application/live/freshness_service.py",
+        "symbol": "FreshnessService.refresh_message",
+        "note": "Re-evaluates a pushed message without new data, which is how a live page ages a value on its own."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/ws/stream.py",
+        "symbol": "_stream_subscribe_signals",
+        "note": "Subscription establishes the initial latest signal frame; subsequent freshness transitions are emitted by the Hub."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/hub.py",
+        "symbol": "Hub.tick",
+        "note": "Every 5 s each socket sweeps the signals it watches and pushes only status transitions plus a heartbeat, so a page with no new data still learns it went STALE."
+      },
+      {
+        "path": "apps/center/src/factorix/application/health/health_service.py",
+        "symbol": "sweep_no_data",
+        "note": "The connection-level explanation: a connection with active bindings and no new sample within its window becomes DEGRADED, which is what turns a STALE signal's reason into CONNECTION_OFFLINE."
+      }
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_signal_state.py",
+      "apps/center/tests/unit/test_freshness_service.py",
+      "apps/center/tests/unit/test_live_freshness.py",
+      "apps/center/tests/contracts/test_freshness_matrix.py",
+      "apps/center/tests/unit/test_connection_health_windowed.py"
+    ],
+    "failure": "A value is flagged STALE when the source is fine, or shows GOOD with an old timestamp. Both come from the two inputs the verdict needs: a missing or stale acquisition heartbeat makes a live source look silent, and a missing recorded delivery time makes a late value look fresh. PAUSED is not STALE — a paused connection keeps its last value by design — and NO_DATA means no observation was ever stored, so a badge that says NO_DATA after a restart points at the latest-state write, not at freshness."
+  },
+  {
+    "id": "value-at",
+    "title": "value_at: the value of a signal at a past instant",
+    "domains": [
+      "data-models",
+      "historian-read"
+    ],
+    "keywords": [
+      "value_at",
+      "as-of",
+      "snapshot",
+      "custom rule",
+      "point in time",
+      "epoch 1 fallback"
+    ],
+    "steps": [
+      {
+        "path": "apps/center/src/factorix/domain/rules.py",
+        "note": "`value_at` is registered as a two-argument time function (`value_at($ref, time)`, first argument marked as a ref argument) and is one of the resolvers allowed to raise the retryable signal the engine understands."
+      },
+      {
+        "path": "apps/center/src/factorix/domain/rules.py",
+        "note": "Evaluating `value_at` without a resolver raises `RuleRuntimeError(\"UNSUPPORTED\")`, which is the hook that tells the caller to fetch and evaluate again rather than returning a wrong value."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/models_engine.py",
+        "symbol": "fetch_value_at",
+        "note": "The engine collects the unresolved lookups of one round, fetches them in one call and caches each answer with a per-instant TTL (`_value_at_ttl`), so a past instant is not re-queried forever."
+      },
+      {
+        "path": "apps/center/src/factorix/application/history/query_service.py",
+        "symbol": "HistoryQueryService.value_at",
+        "note": "Batched as-of lookup: TDengine first, keyed by (signal, instant) with the point mode (source time or event time)."
+      },
+      {
+        "path": "apps/center/src/factorix/application/history/query_service.py",
+        "symbol": "HistoryQueryService.value_at",
+        "note": "The PostgreSQL `observations` fallback is deliberately narrow: only when the tenant is still on epoch 1 and only when the fallback is enabled, because older epochs were purged by a reset."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/history_repository.py",
+        "symbol": "value_at_batch",
+        "note": "The TDengine implementation the service calls; `value_at` is its single-request wrapper."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/models_engine.py",
+        "symbol": "evaluate_once",
+        "note": "Runs the rounds: evaluate, collect unresolved lookups, fetch, evaluate again — bounded, so a rule cannot loop on a missing value."
+      }
+    ],
+    "tests": [
+      "apps/center/tests/integration/query_contracts/test_history_and_value_at_e2e.py",
+      "apps/center/tests/unit/test_history_query_service.py",
+      "apps/center/tests/unit/history/test_history_repository.py",
+      "apps/center/tests/unit/test_dm2_rules.py",
+      "apps/center/tests/unit/test_dm2_engine.py"
+    ],
+    "failure": "A rule reports null or a value from the wrong instant. The usual causes: the instant is past the retention of the operational history, so nothing exists to return; the tenant moved past epoch 1 and the fallback path is therefore skipped by design; the requested mode (source time versus event time) does not match the column the data was written with; or the round budget ran out, in which case the field keeps the last computed value rather than inventing one."
+  },
+  {
+    "id": "on-change-recording",
+    "title": "ON_CHANGE recording: what actually becomes a stored row",
+    "domains": [
+      "recording-outbox",
+      "storage-management",
+      "center-ingestion"
+    ],
+    "keywords": [
+      "on change",
+      "baseline",
+      "deadband",
+      "checkpoint",
+      "keepalive",
+      "late arrival",
+      "skip reason"
+    ],
+    "steps": [
+      {
+        "path": "apps/center/src/factorix/modules/recording_policy.py",
+        "symbol": "build_managed_target_from_storage_binding",
+        "note": "The binding, its policy document and the mode are turned into a `ManagedBindingTarget`; anything unrecognised falls back to ON_CHANGE, which is why a typo in the mode silently records on change."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/recording_policy.py",
+        "symbol": "DefaultRecordingPolicyEvaluator.evaluate_for_targets",
+        "note": "Per-target evaluation against the series' last recorded state, so one observation can write to some targets and be skipped for others."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/recording_policy.py",
+        "symbol": "_eval_on_change",
+        "note": "Lineage reset — no baseline yet, a new epoch, or a changed source revision or policy version — always writes a baseline row, nudged one microsecond if its timestamp collides with the last recorded one."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/recording_policy.py",
+        "symbol": "_eval_on_change",
+        "note": "A sample older than the last recorded timestamp is either dropped when it is beyond `late_tolerance_ms` or written as a historical point that does not rewind the frontier."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/recording_policy.py",
+        "symbol": "_eval_on_change",
+        "note": "Otherwise a row is written when the quality or reason changed, or when the value changed outside the deadband; an unchanged value writes an optional `checkpoint` row after `maxCheckpointInterval`, and is skipped with a reason otherwise."
+      },
+      {
+        "path": "apps/center/src/factorix/application/ingestion/persist.py",
+        "note": "The policy runs after the operational write and before the PostgreSQL commit, so a stored managed row is committed together with the live state of the same batch."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/storage_model_recorder.py",
+        "symbol": "plan_records",
+        "note": "The Data Model equivalent: field states decide which bound fields produce an outbox row for the dispatcher instead of a direct write."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/http/routers/storage/bindings_recording.py",
+        "note": "Where the UI reads binding and recording status, including the skip reasons above."
+      }
+    ],
+    "tests": [
+      "apps/center/tests/unit/recording_policy/test_recording_policy.py",
+      "apps/center/tests/integration/tdengine/test_recording_policy_e2e.py",
+      "apps/center/tests/unit/test_storage_objects_publish_and_model_field_recording.py",
+      "apps/center/tests/unit/test_storage_recording_errors.py"
+    ],
+    "failure": "The table has fewer rows than expected, or a row appears even though nothing changed. Fewer rows: the value moved inside the deadband, the quality and reason did not change, or the sample arrived beyond the late tolerance and was dropped. Extra rows: every restart-with-new-epoch and every policy edit writes a baseline by design, and a keepalive interval turns a flat signal into periodic checkpoints. Only a row whose value and quality are both unchanged with no baseline and no checkpoint would be a genuine defect."
+  },
+  {
+    "id": "historian-query",
+    "title": "A Historian chart: request, source resolution, series read, gaps",
+    "domains": [
+      "historian-read",
+      "storage-management",
+      "web-console"
+    ],
+    "keywords": [
+      "historian",
+      "trend",
+      "series",
+      "downsample",
+      "gap",
+      "quality segments",
+      "export"
+    ],
+    "steps": [
+      {
+        "path": "apps/center/src/factorix/transport/http/routers/storage/historian.py",
+        "symbol": "historian_query_post",
+        "note": "`POST /api/v1/historian/query` is the chart path; a GET form exists for links, and the handler is thin — all rules live in the service."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/historian_service.py",
+        "symbol": "query_historian",
+        "note": "Bounds are enforced before any query: at most `MAX_SERIES = 20` series, a 366 day window, `max_points` capped at 5000 and a bucket between 1 s and 1 day."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/historian_service.py",
+        "symbol": "_enrich_sources",
+        "note": "All PostgreSQL work happens first: resolve the three source kinds, resolve a model field to its bound subtable/column when one exists, and register the interval evidence used for gaps and quality segments."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/historian_service.py",
+        "symbol": "_read_table_series",
+        "note": "One round trip per series in the common case. A long range or a high sample estimate is aggregated in TDengine (INTERVAL buckets with min/max/avg/count/last); a short one returns raw points with a cursor."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/historian_service.py",
+        "note": "Series are read concurrently but bounded (module constant `TD_PARALLEL = 4`), the same pool the API process shares for other TDengine work."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/historian_views.py",
+        "note": "Saved views are persisted queries, so a chart that looks wrong may be replaying an old saved window."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/historian_service.py",
+        "symbol": "create_export_job",
+        "note": "Exports are jobs, not streams: they run asynchronously, are bounded per series and their rows pass the CSV injection guard before download."
+      },
+      {
+        "path": "apps/web/src/pages/historian/historianModel.ts",
+        "note": "The browser builds the series list and window, so the same complaint may originate in the page's request rather than in the query."
+      }
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_history_query_service.py",
+      "apps/center/tests/unit/history/test_historian_legacy_modes.py",
+      "apps/center/tests/unit/storage_api/test_storage_designs_and_historian_service.py",
+      "apps/center/tests/integration/query_contracts/test_history_and_value_at_e2e.py"
+    ],
+    "failure": "An empty or truncated chart with no error. Consecutive causes: the source kind resolved to a model field that is not bound to any subtable (the response falls back to snapshots rather than history), the window starts before retention so only the newer part exists, the range was downsampled and the chart is showing buckets rather than raw points, or the request hit the series/points limit and was cut with `truncated` and a total. A 404 for a table name means the tenant does not own that database."
+  },
+  {
+    "id": "dashboard-realtime",
+    "title": "Dashboard realtime: published document, resolved sources, pushed values",
+    "domains": [
+      "dashboards",
+      "live-freshness",
+      "web-console"
+    ],
+    "keywords": [
+      "dashboard",
+      "widget",
+      "realtime",
+      "live",
+      "batch frame",
+      "refresh",
+      "fallback polling"
+    ],
+    "steps": [
+      {
+        "path": "apps/center/src/factorix/transport/http/routers/dashboards.py",
+        "symbol": "published_dashboard",
+        "note": "The view page loads the published revision, never the draft; a dashboard with no revision renders its last published state, not the editor's unsaved work."
+      },
+      {
+        "path": "apps/center/src/factorix/application/dashboards/service.py",
+        "symbol": "get_published",
+        "note": "Read the published revision before resolving the widget data sources; drafts and runtime are separate."
+      },
+      {
+        "path": "apps/center/src/factorix/application/dashboards/sources.py",
+        "symbol": "resolve_sources",
+        "note": "`POST /api/v1/dashboards/resolve` turns each binding into a concrete source plus capabilities (latest, live, historical, fidelity), which is what tells the widget whether to ask for history at all."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/ws/stream.py",
+        "symbol": "_stream_subscribe_signals",
+        "note": "Subscribing validates the ids against the tenant, replaces or extends the socket's set and immediately offers the current values so the page never starts blank."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/hub.py",
+        "symbol": "Hub.dispatch",
+        "note": "Committed events are routed to sockets by tenant and subscription; `latest` messages are coalesced per signal, so a burst of updates costs one pending entry and the newest wins."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/hub.py",
+        "symbol": "Channel.run",
+        "note": "The sender flushes on a short interval and sends a `batch` frame when several messages accumulated, which is why one WebSocket frame can carry many signals."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/hub.py",
+        "symbol": "Hub.heartbeat_frame",
+        "note": "The 5 s heartbeat also carries the pipeline summary of the connections the socket watches, so a page can say 'delayed' instead of 'no data'."
+      },
+      {
+        "path": "apps/web/src/features/dashboard/runtime/RuntimeProvider.tsx",
+        "symbol": "DashboardRuntimeProvider",
+        "note": "Binds widgets to the store: live values for the live path, history queries for trends, and one shared socket for the whole page."
+      },
+      {
+        "path": "apps/web/src/lib/liveStream.ts",
+        "note": "Client liveness rule: no frame for three heartbeat periods means push is not live and callers fall back to polling REST; every reconnect re-sends all subscriptions."
+      }
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_dashboard_documents.py",
+      "apps/center/tests/unit/test_dashboard_sources.py",
+      "apps/center/tests/unit/test_dashboard_service.py",
+      "apps/center/tests/integration/dashboards/test_dashboards_api.py",
+      "apps/center/tests/unit/test_freshness_service.py",
+      "apps/web/tests/dashboardExtra.test.ts"
+    ],
+    "failure": "A widget is stale while the Signals page is live, or it flickers between values and blanks. Causes to separate: the draft was edited but never published (the view reads the published revision); a binding did not resolve, so it was kept as unresolved metadata and publish stayed blocked; the widget needs history but its source reports no recorded capability, so only the latest value ever arrives; the socket dropped and the page is polling; or the widget was coalesced to only the newest value by design and a short-lived spike therefore never renders."
+  },
+  {
+    "id": "edge-reconnect",
+    "title": "Edge reconnects to Center: leases, backoff, and dual acknowledgement",
+    "domains": [
+      "replication-edge",
+      "installation-fleet",
+      "platform-runtime"
+    ],
+    "keywords": [
+      "edge",
+      "reconnect",
+      "lease",
+      "in flight",
+      "replication ack",
+      "checkpoint",
+      "backfill",
+      "catch up"
+    ],
+    "steps": [
+      {
+        "path": "apps/center/src/factorix/transport/background/health_loop.py",
+        "symbol": "run_edge_sender_cycle",
+        "note": "On an Edge the same tick loop drives heartbeat, catalog sync, backfill polling and the sender cycle, so a stalled loop delays all of them together."
+      },
+      {
+        "path": "apps/center/src/factorix/application/replication/delivery.py",
+        "symbol": "run_edge_sender_cycle",
+        "note": "Each cycle first returns expired IN_FLIGHT leases to READY, then claims work in a bounded fair mix of live and history."
+      },
+      {
+        "path": "apps/center/src/factorix/application/replication/delivery.py",
+        "symbol": "LEASE_SECONDS",
+        "note": "A lease is committed before the HTTP call, so a crash mid-send costs at most one lease period before the rows are claimable again — and the row ids stay the same, so no duplicates are created."
+      },
+      {
+        "path": "apps/center/src/factorix/application/replication/delivery.py",
+        "symbol": "BACKOFF_CAP_SECONDS",
+        "note": "A transport failure releases the lease and schedules the next attempt with exponential backoff capped at 300 s; the payload is kept, not dropped."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/http/routers/replication.py",
+        "symbol": "ingest_replication_batch",
+        "note": "Center side: the batch lands in the durable inbox and is acknowledged at two levels, receipt and applied, which is why a reconnect does not resend everything."
+      },
+      {
+        "path": "apps/center/src/factorix/application/replication/delivery.py",
+        "symbol": "reconcile_checkpoints_with_center",
+        "note": "Run about once a minute: it compares local applied coverage with Center's and replays only where Center regressed (a restored backup), raising an explicit CENTER_BACKUP_REGRESSION record instead of silently resending."
+      },
+      {
+        "path": "apps/center/src/factorix/application/replication/delivery.py",
+        "symbol": "advance_contiguous_ranges",
+        "note": "Applied coverage is stored as ranges, so 'how far did Center get' survives out-of-order acknowledgements."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/http/routers/edge_legacy.py",
+        "note": "The old `/api/v1/edge-sync/*` machine API is permanently retired and answers 410, so any client still calling it will look permanently disconnected while sending nothing."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/publisher.py",
+        "symbol": "ObservationPublisher",
+        "note": "Contrast: local OT observations use the acquisition publisher, not Edge-to-Center delivery/checkpoints."
+      }
+    ],
+    "tests": [
+      "apps/center/tests/unit/replication/test_sync_engine_and_ack.py",
+      "apps/center/tests/unit/replication/test_edge_review_regressions.py",
+      "apps/center/tests/unit/replication/test_catalog_and_mounts.py",
+      "apps/center/tests/unit/replication/test_backfill_recorded_fidelity.py",
+      "apps/center/tests/integration/test_edge_review_integration.py"
+    ],
+    "failure": "After a reconnect nothing moves, or the backlog never shrinks. Distinguish three cases: rows stuck IN_FLIGHT with an old lease (the process died mid-send; they recover after the lease expires), rows staying READY with a growing next-attempt time (the transport is failing and backing off — read the stored error code, 401/403 means trust or credential, not network), and rows ACKED locally while Center shows less coverage (fixed by the checkpoint reconciliation, which will replay the gap). A steady stream of 410 responses means a client is still on the retired edge-sync API."
+  },
+  {
+    "id": "telemetry-reset",
+    "title": "Clear telemetry: fence, purge, verify, resume",
+    "domains": [
+      "telemetry-reset",
+      "center-ingestion",
+      "acquisition-delivery"
+    ],
+    "keywords": [
+      "clear telemetry",
+      "reset",
+      "epoch",
+      "purge",
+      "preserve",
+      "revert to zero",
+      "fence",
+      "wipe telemetry",
+      "keep configuration",
+      "xóa telemetry",
+      "giữ cấu hình",
+      "collected telemetry"
+    ],
+    "steps": [
+      {
+        "path": "apps/center/src/factorix/application/reset/service.py",
+        "symbol": "TelemetryResetService.preview",
+        "note": "R0 read-only: exact counts of what will be cleared and preserved, a preservation manifest hash and the structural fingerprint, so the operator sees the consequence before confirming."
+      },
+      {
+        "path": "apps/center/src/factorix/application/reset/service.py",
+        "symbol": "TelemetryResetService.execute",
+        "note": "The saga is explicit and ordered; the confirmation phrase and the admin password are checked in the preflight stage, not in the router."
+      },
+      {
+        "path": "apps/center/src/factorix/application/reset/telemetry_reset.py",
+        "symbol": "stage_r1_quiescing",
+        "note": "Increments the tenant's active epoch and emits the epoch NOTIFY; the service commits immediately so acquisition and ingestion see the fence before anything is deleted. Old epoch data is refused from then on, including data still in the broker."
+      },
+      {
+        "path": "apps/center/src/factorix/application/reset/broker_purge.py",
+        "symbol": "_purge_broker_softly",
+        "note": "R2 is a soft purge: when the broker is unreachable it is non-fatal precisely because the epoch fence already makes the old backlog unusable."
+      },
+      {
+        "path": "apps/center/src/factorix/application/reset/telemetry_reset.py",
+        "symbol": "stage_r3_clear_tdengine",
+        "note": "R3 clears tenant-scoped TDengine data, operational subtables and the user's own recorded rows, using the registry so only this tenant's objects are touched."
+      },
+      {
+        "path": "apps/center/src/factorix/application/reset/telemetry_reset.py",
+        "symbol": "verify_preservation",
+        "note": "The preserved set is compared against the R0 manifest hash; a mismatch fails the run instead of reporting success."
+      },
+      {
+        "path": "apps/center/src/factorix/application/reset/telemetry_reset.py",
+        "symbol": "record_failed_fenced",
+        "note": "A failure leaves the operation recorded and still fenced — the tenant is not silently left half-purged with writes accepted."
+      },
+      {
+        "path": "apps/center/src/factorix/application/reset/router.py",
+        "symbol": "build_router",
+        "note": "The operator surface: preview, status and execute under /api/v1/admin/telemetry-reset, all behind the admin guard, so a reset is a deliberate authenticated action rather than a side effect of another call."
+      }
+    ],
+    "tests": [
+      "apps/center/tests/unit/reset/test_telemetry_reset_and_migrator.py",
+      "apps/center/tests/unit/test_ws_h_round4_recorder_reset.py",
+      "apps/center/tests/unit/test_safety_guards.py"
+    ],
+    "failure": "After a reset the UI still shows old values, or a later reset reports missing configuration. Old values: the epoch fence purges asynchronously on the consumer side, so the first live frames after a reset legitimately show NO_DATA until new samples arrive; a value that stays forever means the fence NOTIFY never reached acquisition, which keeps publishing under the old epoch and is dropped. Missing configuration would be a real defect — the preservation verification exists to prevent exactly that and fails the operation instead of completing it."
+  },
+  {
+    "id": "session-csrf",
+    "title": "Signing in and every write that follows: session cookie plus CSRF header",
+    "domains": [
+      "auth-session",
+      "web-console",
+      "installation-fleet"
+    ],
+    "keywords": [
+      "login",
+      "csrf",
+      "session expired",
+      "403",
+      "cookie",
+      "throttle",
+      "bootstrap"
+    ],
+    "steps": [
+      {
+        "path": "apps/center/src/factorix/modules/identity.py",
+        "symbol": "login_admin",
+        "note": "Checks the throttle row first, verifies the Argon2 hash, clears failures on success and creates a session row holding hashed session and CSRF tokens with the configured TTL."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/identity.py",
+        "symbol": "_cookies",
+        "note": "Sets `fx_session` and `fx_csrf` with the same origin rules; the CSRF cookie readable by script is the one the browser echoes back in the header."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/http/deps.py",
+        "symbol": "admin",
+        "note": "Resolve the principal from the cookie on every protected request; only methods outside GET, HEAD and OPTIONS then call `assert_csrf` on the `X-CSRF-Token` header. A missing principal is 401, a wrong header is 403, and a read is authenticated without being CSRF-checked."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/identity.py",
+        "symbol": "assert_csrf",
+        "note": "Compares the presented token against the stored hash in constant time; the token is never stored in clear."
+      },
+      {
+        "path": "apps/center/src/factorix/modules/identity.py",
+        "symbol": "principal_from_token",
+        "note": "Distinguishes an invalid session from an expired one, which is why a page can stay signed-in-looking while every call fails."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/ws/stream.py",
+        "symbol": "stream",
+        "note": "The WebSocket applies the same session check plus a same-origin check before accepting, and closes with a code rather than answering HTTP."
+      },
+      {
+        "path": "apps/web/src/features/auth/services/csrf.ts",
+        "symbol": "readCookie",
+        "note": "The client reads the CSRF cookie and attaches it to mutating requests; a page that skipped this produces 403 CSRF while reads keep working."
+      },
+      {
+        "path": "apps/web/src/api/client.ts",
+        "note": "The shared client is where the header must be applied once for every write; a bespoke fetch elsewhere in the app will fail with 403."
+      }
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_auth_sessions.py",
+      "apps/center/tests/unit/test_auth_status_boot_and_static_gzip.py",
+      "apps/center/tests/unit/test_gate.py",
+      "apps/center/tests/unit/test_safety_guards.py"
+    ],
+    "failure": "Reads work and writes return 403, or every page returns 401 after a while. 403 with a valid session is the CSRF pair being out of step — a write path that bypasses the client, a request sent after the cookie was rotated by a second login, or a call made from another origin. 401 is the session: expired by TTL, revoked by logout, or issued by a different installation than the one answering. A locked login is a distinct state (throttled after repeated failures), not a wrong password, so retrying makes it worse."
+  },
+  {
+    "id": "center-ot-egress",
+    "title": "Center-owned OT configuration reaching a device: allowlist, secret, failure attribution",
+    "domains": [
+      "ot-network-policy",
+      "acquisition-runtime",
+      "connections-commissioning",
+      "health-overview"
+    ],
+    "keywords": [
+      "allowlist",
+      "ot endpoint",
+      "secret",
+      "credential",
+      "center error",
+      "disconnected",
+      "configuration revision"
+    ],
+    "steps": [
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/config_provider.py",
+        "symbol": "load_pg_snapshot",
+        "note": "Center is the only place OT configuration lives; acquisition reads it in one repeatable-read transaction and never asks the API over HTTP."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/config_provider.py",
+        "symbol": "endpoints_for",
+        "note": "The configured protocol documents are projected into the concrete host/port/scheme pairs that will be permitted, so a config change can only ever widen the list as far as the configuration says."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/runtime.py",
+        "symbol": "AcquisitionRuntime.apply_snapshot",
+        "note": "The allowlist is rebuilt on every applied revision from the non-archived connections plus the environment list; a stale list after an edit is the classic 'endpoint blocked' false alarm."
+      },
+      {
+        "path": "apps/center/src/factorix/domain/network.py",
+        "symbol": "assert_allowed",
+        "note": "The single assertion before a socket is opened, with the SSRF cases (loopback, link-local, metadata address) rejected regardless of the allowlist."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/runtime.py",
+        "symbol": "AcquisitionRuntime._create_connector",
+        "note": "Modbus asserts before constructing the connector; OPC UA, MQTT, HTTP and WebSocket are given the list and assert inside their own connect path."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/config_provider.py",
+        "symbol": "PgSecretStore._fetch_with_retry",
+        "note": "A credential is fetched from the encrypted store on demand; when Center's database is unreachable this raises a CENTER error, which says nothing about the device."
+      },
+      {
+        "path": "apps/acquisition/src/factorix_acquisition/jobs.py",
+        "symbol": "JobRunner._failed",
+        "note": "CENTER failures are held silently for a grace period (3 consecutive tries) before the connection is reported failed, so a brief control-plane hiccup does not mark a healthy source DOWN — this is the distinction between a Center problem and an OT problem."
+      },
+      {
+        "path": "apps/center/src/factorix/application/health/health_service.py",
+        "symbol": "apply_collector_reports",
+        "note": "The reported code, message and timestamps become the connection's health in the control plane, which is what the Connections page and the collector panel read."
+      },
+      {
+        "path": "apps/center/src/factorix/application/fleet/endpoint_policy.py",
+        "symbol": "validate_peer_https_url",
+        "note": "Contrast: fleet HTTPS peer validation is separate from local OT egress and installation role capabilities."
+      }
+    ],
+    "tests": [
+      "apps/acquisition/tests/unit/test_acq_center_resilience.py",
+      "apps/acquisition/tests/unit/test_acq_time_network_http.py",
+      "apps/center/tests/unit/test_domain.py",
+      "apps/center/tests/unit/test_connection_health_windowed.py",
+      "apps/acquisition/tests/unit/test_acq_commissioning_http.py"
+    ],
+    "failure": "A connection reports NETWORK or AUTH when the real problem is the control plane, or an endpoint is blocked that was just configured. Attribution: a CENTER code means the secret could not be read from Center's database, and after the grace period it is reported like any other failure — a network error is therefore not proof the device is unreachable if the credential was never obtained. An allowlist rejection means the endpoint is not in the list derived from the currently applied revision, which is a configuration-activation problem, not a device or firewall problem."
+  }
+]
