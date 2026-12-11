@@ -45,6 +45,11 @@ def _pg_dsn_asyncpg() -> str:
     return os.environ["FACTORIX_DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://")
 
 
+def _recent_minute() -> datetime:
+    # Pinned calendar dates age out of the operational database's 30-day KEEP; minute alignment keeps bucket boundaries.
+    return datetime.now(timezone.utc).replace(second=0, microsecond=0) - timedelta(minutes=10)
+
+
 @pytest.mark.asyncio
 async def test_tdengine_health_probe_and_typed_round_trip() -> None:
     tenant_id = uuid4()
@@ -56,7 +61,7 @@ async def test_tdengine_health_probe_and_typed_round_trip() -> None:
     sig_j = uuid4()
     res_id = uuid4()
     conn_id = uuid4()
-    t0 = datetime(2026, 11, 10, 10, 0, 0, 123456, tzinfo=timezone.utc)
+    t0 = _recent_minute().replace(microsecond=123456)
 
     async with TDEngineClient(_td_dsn()) as td:
         try:
@@ -199,7 +204,7 @@ async def test_tdengine_partial_batch_isolation_out_of_order_queries_and_reconne
     res_id = uuid4()
     conn_id = uuid4()
     sub = op_subtable_name(sig_id, "float64")
-    base = datetime(2026, 11, 10, 11, 0, 0, tzinfo=timezone.utc)
+    base = _recent_minute()
 
     async with TDEngineClient(_td_dsn()) as td:
         try:
@@ -330,7 +335,7 @@ async def test_tenant_isolation_and_explicit_subtable_clear() -> None:
     sig_a = uuid4()
     sig_b = uuid4()
     res_id = uuid4()
-    t1 = datetime(2026, 11, 10, 12, 0, 0, tzinfo=timezone.utc)
+    t1 = _recent_minute()
     t2 = t1 + timedelta(seconds=10)
 
     async with TDEngineClient(_td_dsn()) as td:
@@ -618,7 +623,7 @@ async def test_tdengine_x1_and_x10_batched_benchmark() -> None:
     db = tenant_database_name(tenant_id)
     res_id = uuid4()
     sigs = [uuid4() for _ in range(300)]
-    base = datetime(2026, 11, 10, 14, 0, 0, tzinfo=timezone.utc)
+    base = _recent_minute()
 
     async with TDEngineClient(TDEngineConfig(dsn=_td_dsn(), batch_chunk_rows=300)) as td:
         try:
@@ -715,13 +720,13 @@ async def test_tdengine_container_taosdump_backup_and_restore() -> None:
     sig_id = uuid4()
     res_id = uuid4()
     sub = op_subtable_name(sig_id, "float64")
-    t0 = datetime(2026, 11, 10, 15, 0, 0, tzinfo=timezone.utc)
+    t0 = _recent_minute()
     dump_dir = f"/tmp/fx_dump_{tenant_id.hex[:8]}"
 
     async with TDEngineClient(_td_dsn()) as td:
         try:
             await td.ensure_operational_schema(tenant_id)
-            await td.write_operational_observations(
+            written = await td.write_operational_observations(
                 tenant_id,
                 [
                     {
@@ -736,6 +741,7 @@ async def test_tdengine_container_taosdump_backup_and_restore() -> None:
                     }
                 ],
             )
+            assert written.succeeded_ids == ("backup-ev-1",) and written.failures == ()
             b_cmd = subprocess.run(
                 [docker_bin, "exec", container, "sh", "-c", f"mkdir -p {dump_dir} && taosdump -D {db} -o {dump_dir}"],
                 capture_output=True,
