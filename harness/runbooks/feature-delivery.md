@@ -48,7 +48,7 @@ Before approval, the plan fixes the choices below; changing one later is new sco
 | Release kind | `docs-only` (no build, no restart) or `product release`, including a separate plan that ships already-merged product work. |
 | Backup | `no` (default for an app-only release); `yes` naming which targets (PostgreSQL, TDengine, application data), who runs it in the authorized backup context, where it is stored outside Git and `deploy/`, and the restore check. |
 | Target | project `dangtai-iiot-platform`, profile `application`, service `factorix`, container `factorix-iiot-platform`, the endpoint recorded in `deploy/README.md`, tag `dangtai/iiot:release-<sha>-vps`. |
-| Smoke | the §7 read-only checks, the known test tenant and the feature page to inspect; any writing end-to-end check runs in the isolated staging stack. |
+| Acceptance target | Ask the owner: **current deployed test instance** (e.g. `localhost:8080`) or **isolated lab**. Record the named instance/URL, authorized tenant/account, scenarios and cleanup of objects created by the test. Reuse an explicit choice; do not choose or build a stack on the owner’s behalf. See §7. |
 | Rollback | previous stored override plus previous image ID, and whether schema compatibility with the previous image is established. |
 | Cleanup | task branch, task worktree, build directory; previous release kept as rollback material. |
 
@@ -183,12 +183,28 @@ non-zero `up`, an unhealthy container or an image-ID mismatch is a failed releas
 [recovery](recovery.md) only if the rollback path is unclear. A mismatch is never fixed by retagging, rebuilding
 the same tag, editing the override or lowering a check.
 
-## 7. Non-destructive post-deploy smoke
+## 7. Post-deploy smoke and owner-selected browser acceptance
 
-Ordinary smoke uses sanctioned health/identity endpoints and the feature's own read-only pages for a known test
-tenant. It never requires reading environment files, secrets, raw logs or the live database, and it never takes a
-backup. Any check that writes — end-to-end scenario, commissioning, publish, save, reset, export — runs only in
-the isolated staging stack named by the plan, never against this deployment.
+Smoke still verifies the deployed image, health and read-only entry points. A green smoke is not a passed user
+journey. Before approval, ask where to run any browser test that writes, unless the owner already chose:
+
+- **A — Current deployment designated as a test instance.** The owner chose this mode for the current FactoriX test deployment
+  at `localhost:8080`. Verify it serves the expected build; do not create a new environment, IP or port. Verify
+  backend logic and integration separately with the existing suites and CI. Use normal application permissions and existing
+  sources as read-only inputs; no extra worktree, stack or database copy is needed for this acceptance. Through
+  the UI, run the approved journey, including create/save/reopen/publish when supported on objects created by
+  this test. Record unique names and IDs as objects are created. At the end, including on test failure, remove
+  only those objects via the UI or the normal documented application workflow, and verify they are gone.
+- **B — Isolated lab.** Use the lab named in the approved plan for the full writing journey. On an instance
+  serving actual operational workloads, post-deploy smoke remains read-only; do not reclassify it based on a
+  port number, convenient credentials or a test tenant alone.
+
+In either mode, keep pre-existing objects unchanged. Do not use a telemetry reset, bulk deletion, live OT
+commissioning, raw database access, or an irreversible external side effect as routine acceptance. If a test
+cannot clean up an object normally, record its ID and reason; do not erase audit history or claim full cleanup.
+The owner's choice scopes the task; it does not override environment boundaries or permission checks. If access
+fails, report the precise blocker instead of silently switching targets or asking the owner for a dashboard name
+that would only enable read-only smoke.
 
 | Check | Evidence |
 |---|---|

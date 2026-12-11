@@ -12,4 +12,4 @@ A request such as “thêm tính năng A”, “sửa lỗi B” or “xóa C”
 
 Development verification stays isolated. After merge, perform the release and its post-deploy smoke through the authorized operating path in the approved plan, not from an isolated test runner. [Safety](rules/safety.md) and [verification](runbooks/verification.md) define when to mark a check blocked. [Recover or transfer a task](runbooks/recovery.md) without any previous chat.
 
-For the initial decision card and optional **post-handoff** improvements to the Harness itself, use [plan and improve](runbooks/plan-and-improve.md).
+For the initial decision card and optional **post-handoff** improvements to the Harness itself, use [plan and improve](runbooks/plan-and-improve.md). For FactoriX’s current test deployment the owner chose browser acceptance on `localhost:8080` after deployment, without a new stack or port. Run backend tests via the existing suites. Ask only when the target or authorization is unclear or changes.
