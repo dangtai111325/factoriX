@@ -194,8 +194,12 @@ journey. Before approval, ask where to run any browser test that writes, unless 
   sources as read-only inputs; no extra worktree, stack or database copy is needed for this acceptance. Through
   the UI, act as a real user and a strict tester. Inventory and exercise all applicable UI/UX flows and controls
   in scope: e.g. create, edit, drag/connect, import, validate, save, reopen, publish and delete when supported on
-  test-created objects. Verify visible results and persistence, covering success, invalid input and meaningful
-  boundaries. Record expected and observed results and `PASS`, `FAIL`, `BLOCKED` or `NOT_RUN` for each case.
+  test-created objects. Design the toughest plausible cases, not just those in the request: empty and limit
+  values, duplicates, rapid repeated clicks, unusual action order, cancel/back, refresh mid-flow and, when
+  relevant, the same test object in two tabs. Inspect every applicable detail: labels, layout, keyboard/focus,
+  feedback, loading/empty/error states, button states, and what is saved, restored or published. Use ordinary
+  user actions within the approved scope; these are not load tests. Record expected and observed results and
+  `PASS`, `FAIL`, `BLOCKED` or `NOT_RUN` for each case; explain any coverage gap.
   Record unique names and IDs as objects are created. At the end, including on test failure, remove only those
   objects via the UI or the normal documented application workflow, and verify they are gone.
 - **B — Isolated lab.** Use the lab named in the approved plan for the full writing journey. On an instance
