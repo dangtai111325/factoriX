@@ -76,7 +76,8 @@ def start(root, state, key, title, risk):
         data = {'schema':1,'id':key,'title':text(title,'title'),'risk':risk,'branch':branch,'worktree':str(root),
                 'baseline':head,'revision':head,'phase':'active','updated':now(),
                 'next_action':'Read context and relevant source; record acceptance, impact and verification requirements.',
-                'history':[],'reviews':{},'receipts':[]}
+                'history':[],'reviews':{},'receipts':[],
+                'delivery':{'schema':1,'plan':None,'records':[],'history':[]}}
         save(path,data)
     return data
 

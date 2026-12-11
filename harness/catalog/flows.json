@@ -832,5 +832,49 @@
       "apps/acquisition/tests/unit/test_acq_commissioning_http.py"
     ],
     "failure": "A connection reports NETWORK or AUTH when the real problem is the control plane, or an endpoint is blocked that was just configured. Attribution: a CENTER code means the secret could not be read from Center's database, and after the grace period it is reported like any other failure — a network error is therefore not proof the device is unreachable if the credential was never obtained. An allowlist rejection means the endpoint is not in the list derived from the currently applied revision, which is a configuration-activation problem, not a device or firewall problem."
+  },
+  {
+    "id": "feature-delivery",
+    "title": "Deliver an approved feature from worktree to verified release",
+    "domains": [
+      "docs-wiki"
+    ],
+    "keywords": [
+      "quy trình bàn giao",
+      "duyệt plan một lần",
+      "đã merge chưa deploy",
+      "approved release workflow",
+      "cải tiến harness sau bàn giao",
+      "phiếu duyệt đầu task",
+      "feature delivery",
+      "đồng bộ worktree sau merge"
+    ],
+    "steps": [
+      {
+        "path": "harness/rules/workflow.md",
+        "note": "One owner-approved scope; no step-by-step prompts."
+      },
+      {
+        "path": "harness/runbooks/plan-and-improve.md",
+        "note": "Offer backup/worktree/target/acceptance choices together; propose scoped process improvements after handoff."
+      },
+      {
+        "path": "harness/ops/open-feature.sh",
+        "note": "Create or resume the named task worktree without disturbing main."
+      },
+      {
+        "path": "harness/runbooks/feature-delivery.md",
+        "note": "Integrate after CI, sync VPS, use the provisioned release path, verify running target and clean only task artifacts."
+      },
+      {
+        "path": "harness/tasks.py",
+        "note": "Preserve evidence by task and revision; administrative close is not deployment proof."
+      }
+    ],
+    "tests": [
+      "harness/tests/test_open_feature.py",
+      "harness/tests/test_delivery.py"
+    ],
+    "failure": "A green feature CI or merged main is not yet a verified deployment. Reconcile exact SHA, image, postdeploy smoke and cleanup evidence before claiming final delivery."
   }
 ]

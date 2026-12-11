@@ -1,3 +1,7 @@
 # Task record
 
 Record request and desired behavior; worktree and baseline; observed current behavior; primary and affected domains; source evidence; explicit non-goals; allowed paths; acceptance criteria; baseline and post-change checks with status and revision; risk and rollback; wiki/knowledge/graph decisions; next action. Record blockers instead of editing unrelated files to make checks pass.
+
+Approval scope: product or Harness-only; base/merge target; allowed deployment environment and service; isolated test target; post-release acceptance; rollback and data impact; task-owned cleanup. Record approval once from the real owner conversation (reference only, no secrets). No routine checkpoint re-approval.
+
+Intake choices: worktree (new/reuse + path), backup (none/PG/TD/both/other + reason), rollout target, user journey + expected result, task cleanup. A recommendation is not a decision; carry forward the owner’s actual answer.

@@ -5,12 +5,68 @@
   "required": ["schema", "id", "title", "branch", "worktree", "baseline", "revision", "phase", "risk", "next_action", "history", "reviews", "receipts"],
   "$defs": {"revision": {"type": "object", "required": ["head", "diff"], "properties": {
     "head": {"type": "string", "pattern": "^[0-9a-f]{40}$"}, "diff": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
-  }}},
+  }},
+    "delivery": {
+      "type": "object",
+      "description": "Factual delivery evidence bound to the task revision; never an authorization or a closure.",
+      "required": ["schema", "plan", "records"],
+      "properties": {
+        "schema": {"const": 1},
+        "plan": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/deliveryPlan"}]},
+        "records": {"type": "array", "items": {"$ref": "#/$defs/deliveryRecord"}}
+      }
+    },
+    "deliveryPlan": {
+      "type": "object",
+      "required": ["id", "created", "worktree", "worktree_mode", "scope", "target", "backup",
+                   "acceptance", "files", "stages", "baseline", "approval"],
+      "properties": {
+        "id": {"type": "string", "pattern": "^[0-9a-f]{12}$"},
+        "created": {"type": "string", "minLength": 1},
+        "worktree": {"type": "string", "minLength": 1},
+        "worktree_mode": {"enum": ["new", "existing"]},
+        "scope": {"type": "string", "minLength": 1},
+        "target": {"enum": ["checkout", "deploy"]},
+        "backup": {"type": "string", "minLength": 1},
+        "acceptance": {"type": "string"},
+        "files": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "stages": {"type": "array", "minItems": 1, "uniqueItems": true,
+                   "items": {"enum": ["ci", "merge", "sync", "deploy", "postdeploy", "cleanup"]}},
+        "baseline": {"$ref": "#/$defs/revision"},
+        "approval": {
+          "type": "object",
+          "required": ["by", "reference", "at", "verified"],
+          "properties": {
+            "by": {"type": "string", "minLength": 1},
+            "reference": {"type": "string", "minLength": 1},
+            "at": {"type": "string", "minLength": 1},
+            "verified": {"const": false},
+            "note": {"type": "string"}
+          }
+        }
+      }
+    },
+    "deliveryRecord": {
+      "type": "object",
+      "required": ["stage", "status", "source", "values", "at", "revision", "worktree"],
+      "properties": {
+        "stage": {"enum": ["ci", "merge", "ci-postmerge", "sync", "deploy", "postdeploy", "cleanup"]},
+        "status": {"enum": ["PASS", "FAIL", "NOT_RUN", "BLOCKED", "SKIP"]},
+        "source": {"type": "string", "minLength": 1},
+        "values": {"type": "object"},
+        "at": {"type": "string", "minLength": 1},
+        "revision": {"$ref": "#/$defs/revision"},
+        "worktree": {"type": "string", "minLength": 1}
+      }
+    }
+
+  },
   "properties": {
     "schema": {"const": 1}, "id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"},
     "baseline": {"$ref": "#/$defs/revision"}, "revision": {"$ref": "#/$defs/revision"},
     "phase": {"enum": ["active", "paused", "blocked", "verifying", "reviewed", "closed"]},
     "risk": {"enum": ["low", "standard", "high"]}, "reviews": {"type": "object"},
+    "delivery": {"$ref": "#/$defs/delivery"},
     "history": {"type": "array"}, "receipts": {"type": "array"}, "next_action": {"type": "string", "minLength": 1}
   }
 }

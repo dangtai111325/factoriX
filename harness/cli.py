@@ -1,4 +1,8 @@
-"""CLI. Runtime/integration/deploy commands are deliberately not part of it."""
+"""CLI. Runtime/integration/deploy commands are deliberately not part of it.
+
+``delivery`` records caller-supplied CI/merge/deploy evidence for a task revision;
+it never runs or authorizes those actions and never closes a task.
+"""
 import argparse
 from contextlib import closing
 import json
@@ -9,7 +13,7 @@ import sqlite3
 import subprocess
 import sys
 
-from . import evidence, graph, query, repo, tasks
+from . import delivery, evidence, graph, query, repo, tasks
 
 
 def show(value):
@@ -62,6 +66,21 @@ def parser():
             t.add_argument('kind',choices=tasks.REVIEWS)
             t.add_argument('--decision',choices=('updated','no_impact','blocked'),required=True)
             t.add_argument('--note',required=True)
+    c=s.add_parser('delivery'); sub=c.add_subparsers(dest='action',required=True)
+    t=sub.add_parser('plan'); t.add_argument('id')
+    t.add_argument('--scope',required=True,help='approved behavior and delivery target, one line')
+    t.add_argument('--worktree',required=True,choices=delivery.WORKTREES,help='new or existing task worktree')
+    t.add_argument('--target',required=True,choices=tuple(delivery.TARGETS),help='checkout (docs/harness-only) or deploy')
+    t.add_argument('--backup',required=True,help='none, pg, td, both or scoped:<what>')
+    t.add_argument('--acceptance',default='',help='how completion is judged; optional')
+    t.add_argument('--approved-by',required=True,help='owner who approved the plan; recorded as an unverified attestation')
+    t.add_argument('--approval-ref',required=True,help='where that owner approval was given')
+    t.add_argument('--file',action='append',default=[],help='expected changed path; reported for review, never blocking')
+    t=sub.add_parser('record'); t.add_argument('id'); t.add_argument('stage',choices=delivery.ORDER)
+    t.add_argument('--status',required=True,choices=delivery.STATUSES)
+    t.add_argument('--source',required=True,help='command, run URL or observation the values come from')
+    t.add_argument('--set',action='append',default=[],metavar='KEY=VALUE')
+    t=sub.add_parser('status'); t.add_argument('id')
     return p
 
 
@@ -174,6 +193,15 @@ def operate(root,state,index,a):
         return verify(root,state,index,a)
     if cmd=='handoff':
         show(tasks.resume(root,state,a.task)); return 0
+    if cmd=='delivery':
+        if a.action=='plan':
+            result=delivery.plan(root,state,a.id,a.scope,a.approved_by,a.approval_ref,
+                                 a.worktree,a.target,a.backup,a.file,a.acceptance)
+        elif a.action=='record':
+            result=delivery.record(root,state,a.id,a.stage,a.status,a.source,a.set)
+        else:
+            result=delivery.status(root,state,a.id)
+        show(result); return 0
     if cmd=='task':
         base=(root,state,a.id)
         if a.action=='start': result=tasks.start(*base,a.title,a.risk)

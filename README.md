@@ -830,7 +830,7 @@ Mỗi máy trong 6 máy sở hữu **6 Data Models** độc lập chạy ở chu
 
 ## 14. Nghiệm thu & phát hành
 
-Một bản dựng **không tự nghiệm thu**: kỹ thuật xác minh commit, chỉ chủ sở hữu nền tảng quyết định phát hành.
+Một bản dựng **không tự nghiệm thu**: kỹ thuật xác minh commit, chủ sở hữu nền tảng duyệt **một kế hoạch phát hành end-to-end** (đích, phạm vi, acceptance, rollback, dọn dẹp). Sau khi duyệt, chuỗi commit → CI → merge → đồng bộ VPS → phát hành → smoke → dọn dẹp chạy liền mạch, không xin duyệt lại từng bước; thay đổi phạm vi cần duyệt mới. Quyền truy cập của môi trường phát hành là điều kiện hạ tầng riêng: thiếu thì dừng và báo `BLOCKED`, không thay bằng một bước xin phép chủ sở hữu. Task docs-only **không tự phát hành**; deploy một tính năng sản phẩm đã merge (ví dụ P&ID Dashboard) là kế hoạch phát hành riêng, phạm vi tường minh. Quy trình đầy đủ: [harness/runbooks/feature-delivery.md](harness/runbooks/feature-delivery.md); bản kế hoạch đi kèm: [phiếu duyệt và cải tiến](harness/runbooks/plan-and-improve.md).
 
 | Gate | Điều kiện | Kiểm ở đâu |
 |---|---|---|
@@ -838,17 +838,21 @@ Một bản dựng **không tự nghiệm thu**: kỹ thuật xác minh commit, 
 | Web type check + production build | `npm run check` và `npm run build` thành công | CI job `web-build` |
 | Storage integration | `alembic upgrade head` trên PostgreSQL trống, round-trip `downgrade 0012_outbox_confirmed_index` → `upgrade head`, rồi chạy suite tích hợp với đúng ảnh RabbitMQ/TDengine production: 0 failed | CI job `storage-integration` (chỉ sau `python-unit`) |
 | Migration | Đúng một Alembic head; `downgrade` về head bản trước rồi `upgrade head` lại đều thành công | Chạy trước khi merge bất kỳ migration |
-| Nghiệm thu appliance | Đã sao lưu PostgreSQL trước khi deploy; dữ liệu sống tươi trên cả 5 giao thức; kịch bản người dùng end-to-end đạt trên dữ liệu thật | Thủ công, ghi trong báo cáo bàn giao của commit đó |
+| Nghiệm thu appliance | Health/readiness và trang chỉ đọc của tính năng (tenant test đã biết) đạt, so với baseline ghi ngay trước deploy; không cần đọc env, log thô hay DB live | Thủ công theo runbook phát hành; ghi trong báo cáo bàn giao của commit đó |
 | Nguồn sạch | Không có secret, dump, output test sinh tự động hay file tạm trong git | Rà soát trước mỗi lần push |
 
-Một lần push fail CI thì không bàn giao. Kết quả test, ảnh chụp và báo cáo nghiệm thu **không** commit vào repository:
-chúng đi kèm từng đợt bàn giao, nằm ngoài cây mã nguồn và luôn ghi rõ commit đã sinh ra chúng.
+Một lần push fail CI thì không bàn giao; CI xanh trên commit khác không phải nghiệm thu cho commit này. Kết quả test, ảnh chụp và báo cáo nghiệm thu **không** commit vào repository: chúng đi kèm từng đợt bàn giao, nằm ngoài cây mã nguồn và luôn ghi rõ commit đã sinh ra chúng.
 
-Các bước phát hành (chủ sở hữu):
+Các bước phát hành:
 
-1. Rà báo cáo bàn giao của commit ứng viên và run CI tương ứng.
-2. Sao lưu PostgreSQL (`pg_dump`) và TDengine trước khi deploy.
-3. Merge commit ứng viên vào `main` và deploy lên appliance.
+1. Chốt kế hoạch một lần: **workspace** (worktree task mới từ `main` sạch, hoặc worktree sẵn có phù hợp — sạch, đúng nhánh, không ai dùng), **loại phát hành** (docs-only hoặc product release), **backup** (không — mặc định cho app-only; hoặc có, nêu target PostgreSQL/TDengine/dữ liệu ứng dụng, người chạy và nơi lưu ngoài Git/`deploy/`), **đích** `/srv/dangtai/iiot-platform/deploy` (project `dangtai-iiot-platform`, profile `application`, service `factorix`, endpoint ghi trong `deploy/README.md`, bộ compose hiện hành `compose.yaml` + `data-link.override.yaml` + `release-<sha>/appliance.override.yaml`), **smoke sau deploy** và rollback.
+2. Merge qua PR bình thường vào `main` khi ba job CI xanh trên đúng head, rồi `git merge --ff-only origin/main` trên checkout chuẩn `/srv/dangtai/iiot-platform/repo`. Không reset, không `--force`, không dọn việc của người khác.
+3. Phân loại toàn bộ delta chưa deploy `running_sha..merged` — gồm cả feature đã merge trước task này nhưng chưa phát hành, không chỉ diff của task: docs-only → bản giao là checkout đã merge, **không build, không khởi động lại** và không kéo theo backlog sản phẩm khác; product release riêng (kể cả deploy feature đã merge như P&ID Dashboard) → build/deploy đúng SHA đã merge, nêu rõ feature ship và acceptance từng feature; hoặc có migration (kể cả migration tích lũy), vì `entrypoint.sh` luôn chạy `alembic upgrade head`.
+4. Build từ `git archive` của đúng commit đã merge (không có `.env`, secret hay sửa đổi cục bộ), tag bất biến `dangtai/iiot:release-<sha>-vps`, label `org.opencontainers.image.revision=<full sha>`; ghi tag, image ID và thời điểm.
+5. Deploy **chỉ** service `factorix` qua override đã lưu (`up -d --no-deps --no-build --pull never --force-recreate --wait`); dừng nếu image của service `factorix` resolve được không khớp tag/ID; không tạo lại PostgreSQL, RabbitMQ, TDengine hay volume. Giữ image ID và override của bản trước làm rollback.
+6. Smoke chỉ đọc bằng health/identity và trang của tính năng với tenant test đã biết — không publish/reset/commissioning, không đọc env/log thô/DB live, không backup; kiểm tra có ghi chỉ chạy ở staging cô lập. Giữ override mới thành `release-<sha>/appliance.override.yaml`, cập nhật hai lệnh đã lưu trong `deploy/README.md` để lần sau dùng đúng bản đó; rollback = chạy lại override trước; chỉ dọn nhánh/worktree của task đã merge.
+
+Sao lưu PostgreSQL/TDengine **không** phải bước mặc định của mỗi lần phát hành: chỉ khi kế hoạch đã duyệt bao gồm migration hoặc thay đổi dữ liệu không thể đảo ngược, do chủ sở hữu thực hiện trong ngữ cảnh sao lưu được cấp quyền; dump không vào Git, worktree hay thư mục deploy. Không sửa tay revision, label, tag hay `alembic_version` để khớp danh tính — lệch là điều kiện dừng.
 
 ---
-*Tài liệu cập nhật ngày 2026-12-03 theo mã nguồn `main` sau khi hợp nhất nhánh `edge` (mã không đổi so với `9aaadd2`: lần cập nhật này chỉ tinh gọn tài liệu và cấu hình); số liệu runtime ở mục 12 do chủ dự án ghi nhận trên hệ thống thật (2026-11-10/12).*
+*Tài liệu cập nhật ngày 2026-12-11: chỉ mục 14 (quy trình phát hành) thay đổi, mã nguồn không đổi; trước đó cập nhật ngày 2026-12-03 theo `main` sau khi hợp nhất nhánh `edge` (mã không đổi so với `9aaadd2`); số liệu runtime ở mục 12 do chủ dự án ghi nhận trên hệ thống thật (2026-11-10/12).*

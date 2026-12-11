@@ -1,3 +1,5 @@
 # Work state
 
 Use `python3 -B -m harness task start TASK_ID --title 'A concise outcome' --risk standard` on a named task branch. `task checkpoint TASK_ID --phase active --summary 'Evidence gathered' --next 'Name the next source check'` writes to the external state. Before verification use phase `verifying`, then record `task review TASK_ID wiki --decision no_impact --note 'No user-visible behavior changed'` (repeat with actual knowledge and graph outcomes). Attach `verify --task TASK_ID` for automated harness checks. Store only a reviewed, redacted handoff in Git. [Cleanup review](cleanup-review.md) is a candidate register, not authorization.
+
+For an approved product feature follow [feature delivery](../runbooks/feature-delivery.md). Save the exact CI run, checked revisions, running image identity, smoke result and task-owned cleanup in the handoff. An internal record phase, including `reviewed`, is not a reason to request owner approval again or an assertion that a release happened. Use `python3 -B -m harness delivery --help` for optional structured delivery evidence.
