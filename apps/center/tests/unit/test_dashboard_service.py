@@ -535,7 +535,10 @@ async def test_canvas_v2_dangling_bbox_anchor_blocks_publish_without_a_revision(
     doc["objects"][2]["to"] = {"object_id": "o_ghost", "port_id": "bbox_00"}
     d = await patch(await create(), document=doc)
     checked = await svc.validate(SESSION, TENANT, UUID(d["id"]), ValidateIn())
-    assert [i["code"] for i in checked["issues"]] == ["DANGLING_CONNECTOR"]
+    assert [(i["severity"], i["code"]) for i in checked["issues"]] == [
+        ("warning", "DANGLING_CONNECTOR"),
+        ("error", "DANGLING_CONNECTOR"),
+    ]
     blocked = await raises(publish(d))
     assert blocked.code == "PUBLISH_BLOCKED"
     assert store.revisions.get(d["id"], []) == [] and d["published_revision"] is None
