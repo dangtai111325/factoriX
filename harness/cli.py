@@ -70,7 +70,7 @@ def parser():
     t=sub.add_parser('plan'); t.add_argument('id')
     t.add_argument('--scope',required=True,help='approved behavior and delivery target, one line')
     t.add_argument('--worktree',required=True,choices=delivery.WORKTREES,help='new or existing task worktree')
-    t.add_argument('--target',required=True,choices=tuple(delivery.TARGETS),help='checkout (docs/harness-only) or deploy')
+    t.add_argument('--target',required=True,choices=tuple(delivery.TARGETS),help='checkout (docs/harness-only), local (no CI/push) or deploy')
     t.add_argument('--backup',required=True,help='none, pg, td, both or scoped:<what>')
     t.add_argument('--acceptance',default='',help='how completion is judged; optional')
     t.add_argument('--approved-by',required=True,help='owner who approved the plan; recorded as an unverified attestation')

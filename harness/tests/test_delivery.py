@@ -171,6 +171,38 @@ class DeliveryFixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'target is checkout'):
             self.record('deploy', revision=MERGED, environment='production', service='center')
 
+    def test_local_target_fast_track(self):
+        out = self.approve(worktree='existing', target='local', backup='none')
+        self.assertEqual(out['plan']['stages'], ['local', 'cleanup'])
+        self.assertEqual(out['target'], 'local')
+        out = self.record('local', revision=HEAD, check='python3 -B -m unittest harness.tests.test_delivery',
+                          observed='25 tests OK')
+        self.assertFalse(out['evidence_complete'])
+        self.assertEqual(out['missing'], ['cleanup'])
+        self.assertIn('no push, merge, remote CI', out['note'])
+        out = self.record('cleanup', scope='temporary files', residual='none')
+        self.assertTrue(out['evidence_complete'])
+        self.assertEqual([record['stage'] for record in out['records']], ['local', 'cleanup'])
+
+    def test_local_target_refuses_new_worktree_and_remote_stages(self):
+        with self.assertRaisesRegex(ValueError, 'existing task worktree'):
+            self.approve(target='local', worktree='new')
+        self.approve(target='local')
+        with self.assertRaisesRegex(ValueError, 'no Docker deployment'):
+            self.record('deploy', revision=HEAD, environment='production', service='center')
+        with self.assertRaisesRegex(ValueError, 'no post-merge CI'):
+            self.record('ci-postmerge', commit=HEAD, provider='gh', run='1', conclusion='success')
+        for stage, fields in (('ci', {'commit': HEAD, 'provider': 'gh', 'run': '1', 'conclusion': 'success'}),
+                              ('merge', {'commit': HEAD, 'source_head': HEAD, 'branch': 'b', 'pr': '1'}),
+                              ('sync', {'revision': HEAD, 'target': 'vps', 'method': 'git rev-parse HEAD'})):
+            with self.assertRaisesRegex(ValueError, 'local verification only'):
+                self.record(stage, **fields)
+
+    def test_local_target_requires_exact_revision(self):
+        self.approve(target='local')
+        with self.assertRaisesRegex(ValueError, '40-character'):
+            self.record('local', revision='HEAD', check='tests', observed='ok')
+
     def test_complete_evidence_is_not_closure(self):
         self.approve()
         out = self.all_stages()
@@ -305,7 +337,7 @@ class DeliveryFixture(unittest.TestCase):
         self.assertEqual(plan['properties']['approval']['properties']['verified'], {'const': False})
         for field in ('scope', 'worktree_mode', 'target', 'backup'):
             self.assertIn(field, plan['required'])
-        self.assertEqual(plan['properties']['target']['enum'], ['checkout', 'deploy'])
+        self.assertEqual(sorted(plan['properties']['target']['enum']), ['checkout', 'deploy', 'local'])
         self.assertIn('ci-postmerge', schema['$defs']['deliveryRecord']['properties']['stage']['enum'])
 
     def test_cli_wiring(self):

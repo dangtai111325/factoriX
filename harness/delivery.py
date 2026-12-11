@@ -9,7 +9,10 @@ post-deployment check and cleanup, plus an optional post-merge CI run.
 
 A ``checkout`` target is the docs/harness-only case: the delivery is complete
 with the checkout at the merged SHA and its checks, and ``deploy`` cannot be
-recorded, so nothing pretends a container was replaced.
+recorded, so nothing pretends a container was replaced. A ``local`` target is the
+fast track for a tiny change: the existing task worktree stays as it is and only
+local verification at an exact revision plus cleanup are recorded, with no push,
+merge, remote CI or deployment claimed.
 
 It never pushes, merges, deploys, restarts, runs product tests or deletes, never
 changes the task phase and never closes a task: closure stays the human-only
@@ -29,8 +32,9 @@ from . import repo, tasks
 SCHEMA = 1
 REQUIRED = ('ci', 'merge', 'sync', 'deploy', 'postdeploy', 'cleanup')
 TARGETS = {'checkout': ('ci', 'merge', 'sync', 'postdeploy', 'cleanup'),
+           'local': ('local', 'cleanup'),
            'deploy': ('ci', 'merge', 'sync', 'deploy', 'postdeploy', 'cleanup')}
-ORDER = ('ci', 'merge', 'ci-postmerge', 'sync', 'deploy', 'postdeploy', 'cleanup')
+ORDER = ('local', 'ci', 'merge', 'ci-postmerge', 'sync', 'deploy', 'postdeploy', 'cleanup')
 WORKTREES = ('new', 'existing')
 BACKUPS = ('none', 'pg', 'td', 'both')
 STATUSES = ('PASS', 'FAIL', 'NOT_RUN', 'BLOCKED', 'SKIP')
@@ -42,6 +46,7 @@ _RANK = {stage: index for index, stage in enumerate(ORDER)}
 #: Required values per stage; ``sha`` fields are full commit IDs and ``choices``
 #: are closed vocabularies.
 STAGES = {
+    'local': {'requires': ('revision', 'check', 'observed'), 'sha': ('revision',)},
     'ci': {'requires': ('commit', 'provider', 'run', 'conclusion'),
            'sha': ('commit',), 'choices': {'conclusion': ('success', 'failure', 'cancelled')}},
     'merge': {'requires': ('commit', 'source_head', 'branch', 'pr'), 'sha': ('commit', 'source_head')},
@@ -221,6 +226,13 @@ def status(root, state, key):
     conflicts = _conflicts(saved['baseline']['head'], plan, by_stage) if plan else []
     changed = _changed(root, saved['baseline']['head']) if live and plan else []
     unapproved = [name for name in changed if name not in set(plan['files'])] if plan else []
+    note = ('Delivery evidence is evaluated in its recording worktree; unapproved paths are '
+            'reported for review, not blocked.' if live else
+            'Read from the durable ledger; this checkout is not the delivery worktree, so revision '
+            'staleness and unapproved paths cannot be re-checked here.')
+    if plan and plan['target'] == 'local':
+        note += (' Target local records local verification only: no push, merge, remote CI or '
+                 'deployment is claimed.')
     return {
         'task': saved['id'],
         'phase': phase,
@@ -237,10 +249,7 @@ def status(root, state, key):
         'unapproved_paths': unapproved,
         'conflicts': conflicts,
         'evidence_complete': bool(plan) and not missing and not not_passed and not conflicts and not stale,
-        'note': ('Delivery evidence is evaluated in its recording worktree; unapproved paths are '
-                 'reported for review, not blocked.' if live else
-                 'Read from the durable ledger; this checkout is not the delivery worktree, so revision '
-                 'staleness and unapproved paths cannot be re-checked here.'),
+        'note': note,
         'administrative_close': {
             'permission': 'human-only',
             'performed': False,
@@ -259,6 +268,8 @@ def plan(root, state, key, scope, approved_by, reference, worktree, target, back
         raise ValueError('worktree must be one of: ' + ', '.join(WORKTREES))
     if target not in TARGETS:
         raise ValueError('target must be one of: ' + ', '.join(TARGETS))
+    if target == 'local' and worktree != 'existing':
+        raise ValueError('local target uses the existing task worktree; do not create a branch or worktree')
     backup = _backup(backup)
     acceptance = _text(acceptance, 'acceptance', 300) if str(acceptance).strip() else ''
     branch = repo.git(root, 'rev-parse', '--abbrev-ref', 'HEAD').decode().strip()
@@ -307,8 +318,12 @@ def record(root, state, key, stage, result, source, pairs=None):
     approved = room['plan']
     if not approved:
         raise ValueError('no approved plan; record one with delivery plan and the owner attestation')
+    if approved['target'] == 'local' and stage in ('ci', 'merge', 'sync'):
+        raise ValueError('local target records local verification only; no remote CI, merge or VPS sync is claimed')
     if stage == 'deploy' and approved['target'] != 'deploy':
-        raise ValueError('delivery target is checkout; record checkout verification, not a Docker deployment')
+        raise ValueError(f'delivery target is {approved["target"]}; no Docker deployment is recorded')
+    if stage == 'ci-postmerge' and 'merge' not in approved['stages']:
+        raise ValueError(f'merge is not part of the {approved["target"]} target; no post-merge CI is recorded')
     recorded = {record['stage'] for record in room['records']}
     earlier = [name for name in approved['stages'] if _RANK[name] < _RANK[stage] and name not in recorded]
     if earlier:

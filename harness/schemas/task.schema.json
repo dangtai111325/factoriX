@@ -26,7 +26,7 @@
         "worktree": {"type": "string", "minLength": 1},
         "worktree_mode": {"enum": ["new", "existing"]},
         "scope": {"type": "string", "minLength": 1},
-        "target": {"enum": ["checkout", "deploy"]},
+        "target": {"enum": ["checkout", "local", "deploy"]},
         "backup": {"type": "string", "minLength": 1},
         "acceptance": {"type": "string"},
         "files": {"type": "array", "items": {"type": "string", "minLength": 1}},
@@ -50,7 +50,7 @@
       "type": "object",
       "required": ["stage", "status", "source", "values", "at", "revision", "worktree"],
       "properties": {
-        "stage": {"enum": ["ci", "merge", "ci-postmerge", "sync", "deploy", "postdeploy", "cleanup"]},
+        "stage": {"enum": ["local", "ci", "merge", "ci-postmerge", "sync", "deploy", "postdeploy", "cleanup"]},
         "status": {"enum": ["PASS", "FAIL", "NOT_RUN", "BLOCKED", "SKIP"]},
         "source": {"type": "string", "minLength": 1},
         "values": {"type": "object"},

@@ -23,6 +23,8 @@ Agent tự điền đề xuất và lý do ngắn vào **một** tin nhắn. Ghi
 - **Ví dụ phiếu duyệt**: “Đề xuất dùng lại nhánh X; backup: không (không đổi schema); kiểm: A/B/C, CI GitHub bắt buộc: D, bỏ job tùy chọn E vì …; đích: …; smoke: …; nếu lỗi: …; dọn: …; giữ: … . Anh duyệt cả gói hay đổi mục nào?” Nếu chủ dự án đã chọn đủ trong yêu cầu, đọc lại bằng một câu rồi bắt tay làm. Kiểm trước quyền thực thi, nhánh, runner và nguồn dữ liệu thử để phát hiện thiếu điều kiện từ đầu.
 - **Dọn có kiểm chứng:** trước khi làm ghi inventory theo task (worktree, nhánh, thư mục build, Compose project, tài nguyên thử, tunnel). Sau khi bàn giao kỹ thuật, quét đúng inventory đó, so `git status --porcelain` và `git worktree list` với baseline; kiểm đích của nhánh/image. Không để clone thứ hai hoặc file tạm thuộc task; không xóa file người khác, volume nghiệp vụ, image rollback hay biên nhận cần lưu. Nếu còn mục chưa dọn, phải nêu đúng tên và lý do, không báo “sạch”.
 
+**Ghi nhận luồng nhanh:** khi chỉ bàn giao local trên worktree task hiện tại, dùng `delivery plan … --worktree existing --target local` và ghi kết quả `local`, `cleanup`. Đích này không có CI từ xa, merge hay deploy; không gọi nó là đã đưa lên `main`. Nếu đã chọn đích Docker thì vẫn phải có bằng chứng chạy thật ở đích đó.
+
 ## Học từ task mà không sửa Harness tùy tiện
 
 1. **Bàn giao tính năng trước.** Cuối báo cáo, nếu có bài học tái sử dụng, đề xuất ngắn: vấn đề thực tế và bằng chứng → thay đổi X vào mục Y → đường dẫn được phép → case chứng minh → rủi ro. Không có bài học mới thì bỏ mục này. Việc hỏi cải tiến không giữ tính năng đã nghiệm thu ở trạng thái chờ.
