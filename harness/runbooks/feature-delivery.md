@@ -190,8 +190,8 @@ journey. Before approval, ask where to run any browser test that writes, unless 
 
 - **A — Current deployment designated as a test instance.** The owner chose this mode for the current FactoriX test deployment
   at `localhost:8080`. Verify it serves the expected build; do not create a new environment, IP or port. Verify
-  backend logic and integration separately with the existing suites and CI. Use normal application permissions and existing
-  sources as read-only inputs; no extra worktree, stack or database copy is needed for this acceptance. Through
+  backend logic and integration separately with the existing suites and CI. Use normal application permissions and reuse existing
+  data as inputs instead of provisioning another dataset; no extra worktree, stack or database copy is needed for this acceptance. Through
   the UI, act as a real user and a strict tester. Inventory and exercise all applicable UI/UX flows and controls
   in scope: e.g. create, edit, drag/connect, import, validate, save, reopen, publish and delete when supported on
   test-created objects. Design the toughest plausible cases, not just those in the request: empty and limit
@@ -200,13 +200,17 @@ journey. Before approval, ask where to run any browser test that writes, unless 
   feedback, loading/empty/error states, button states, and what is saved, restored or published. Use ordinary
   user actions within the approved scope; these are not load tests. Record expected and observed results and
   `PASS`, `FAIL`, `BLOCKED` or `NOT_RUN` for each case; explain any coverage gap.
-  Record unique names and IDs as objects are created. At the end, including on test failure, remove only those
-  objects via the UI or the normal documented application workflow, and verify they are gone.
+  Record unique names and IDs as objects are created. By default, at the end (including on test failure),
+  remove the objects created by the test through the UI or documented application workflow and verify removal.
+  Before deleting, apply the owner's latest instructions: skip items they asked to keep, or stop all cleanup
+  if they asked to pause it. Record intentionally retained names and IDs separately from cleanup failures.
 - **B — Isolated lab.** Use the lab named in the approved plan for the full writing journey. On an instance
   serving actual operational workloads, post-deploy smoke remains read-only; do not reclassify it based on a
   port number, convenient credentials or a test tenant alone.
 
-In either mode, keep pre-existing objects unchanged. Do not use a telemetry reset, bulk deletion, live OT
+In either mode, leave pre-existing objects unchanged by default. If the owner explicitly asks for a change to
+an existing test object, record which object, the allowed operation and any restore expectation before acting;
+that object does not become eligible for routine cleanup. Do not use a telemetry reset, bulk deletion, live OT
 commissioning, raw database access, or an irreversible external side effect as routine acceptance. If a test
 cannot clean up an object normally, record its ID and reason; do not erase audit history or claim full cleanup.
 The owner's choice scopes the task; it does not override environment boundaries or permission checks. If access
@@ -251,8 +255,11 @@ an improvised rollback, and never remove volumes or the previous image. A rolled
 
 ## 9. Scoped cleanup and handoff
 
-Only after the merge and the release outcome are verified. Every item is the task's own; never touch another
-branch, worktree, image or container.
+For an integrated delivery, clean Git worktrees and branches only after the merge and the release outcome are
+verified. For local-only delivery, keep the review worktree. Other task-owned disposable outputs are cleaned
+by default after verification, subject to the owner's latest instructions. Before cleanup, exclude retained
+items from the deletion list; report each retained item, why it was kept and where to find it. Do not report
+unremoved items still in cleanup scope as cleared. Never touch another branch, worktree, image or container.
 
 | Item | Condition | Action |
 |---|---|---|
