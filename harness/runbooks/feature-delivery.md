@@ -48,7 +48,7 @@ Before approval, the plan fixes the choices below; changing one later is new sco
 | Release kind | `docs-only` (no build, no restart) or `product release`, including a separate plan that ships already-merged product work. |
 | Backup | `no` (default for an app-only release); `yes` naming which targets (PostgreSQL, TDengine, application data), who runs it in the authorized backup context, where it is stored outside Git and `deploy/`, and the restore check. |
 | Target | project `dangtai-iiot-platform`, profile `application`, service `factorix`, container `factorix-iiot-platform`, the endpoint recorded in `deploy/README.md`, tag `dangtai/iiot:release-<sha>-vps`. |
-| Acceptance target | Ask the owner: **current deployed test instance** (e.g. `localhost:8080`) or **isolated lab**. Record the named instance/URL, authorized tenant/account, scenarios and cleanup of objects created by the test. Reuse an explicit choice; do not choose or build a stack on the owner’s behalf. See §7. |
+| Acceptance target | Use the owner’s standing choice for the current FactoriX test deployment (`localhost:8080`). Ask at intake only if the target changes or an authorization or scope decision is missing; an isolated lab is an alternative, not a prerequisite. Record the URL, account/tenant scope, test coverage and cleanup. See §7. |
 | Rollback | previous stored override plus previous image ID, and whether schema compatibility with the previous image is established. |
 | Cleanup | task branch, task worktree, build directory; previous release kept as rollback material. |
 
@@ -192,9 +192,12 @@ journey. Before approval, ask where to run any browser test that writes, unless 
   at `localhost:8080`. Verify it serves the expected build; do not create a new environment, IP or port. Verify
   backend logic and integration separately with the existing suites and CI. Use normal application permissions and existing
   sources as read-only inputs; no extra worktree, stack or database copy is needed for this acceptance. Through
-  the UI, run the approved journey, including create/save/reopen/publish when supported on objects created by
-  this test. Record unique names and IDs as objects are created. At the end, including on test failure, remove
-  only those objects via the UI or the normal documented application workflow, and verify they are gone.
+  the UI, act as a real user and a strict tester. Inventory and exercise all applicable UI/UX flows and controls
+  in scope: e.g. create, edit, drag/connect, import, validate, save, reopen, publish and delete when supported on
+  test-created objects. Verify visible results and persistence, covering success, invalid input and meaningful
+  boundaries. Record expected and observed results and `PASS`, `FAIL`, `BLOCKED` or `NOT_RUN` for each case.
+  Record unique names and IDs as objects are created. At the end, including on test failure, remove only those
+  objects via the UI or the normal documented application workflow, and verify they are gone.
 - **B — Isolated lab.** Use the lab named in the approved plan for the full writing journey. On an instance
   serving actual operational workloads, post-deploy smoke remains read-only; do not reclassify it based on a
   port number, convenient credentials or a test tenant alone.
