@@ -16,6 +16,13 @@ Agent tự điền đề xuất và lý do ngắn vào **một** tin nhắn. Ghi
 
 **Sau khi duyệt:** tự xử lý lỗi trong phạm vi, sửa → test lại → phát hành → nghiệm thu; gửi cập nhật chứ không yêu cầu xác nhận từng bước. Khi phiên mới tiếp quản, đọc checkpoint và kiểm tra trạng thái thật trước khi tiếp tục. Nếu chưa thể làm vì credential, thay đổi ngoài phạm vi, mất dữ liệu chưa được duyệt hoặc hệ thống ngoài từ chối: gửi **một** blocker cụ thể gồm đã hoàn tất gì, cần ai làm gì, và cách tiếp tục; không coi merge là hoàn thành sản phẩm.
 
+## Chọn luồng ngay trong phiếu: nhanh hay đầy đủ?
+
+- **Sửa nhỏ, không đổi hành vi** (lỗi chính tả tài liệu, chú thích, nhãn mô tả): đề xuất dùng lại worktree task sạch đã có, không nhân thêm source, không dump. Nêu chính xác kiểm tra mục tiêu (render/link, typecheck hoặc test caller tương ứng), kiểm diff và kiểm kết quả sau tích hợp. Có thể chỉ bàn giao bản local nếu chủ dự án chọn. Khi đích là GitHub/main, chỉ bỏ **job tùy chọn** nếu chính sách repo cho phép; nêu trước các job thực sự bắt buộc. Không đổi CI/CD hoặc ghi đè nhánh bảo vệ để biến việc chờ thành kết quả xanh.
+- **Đổi hành vi** (kể cả diff một dòng ở auth, schema, OT, ghi dữ liệu, API hoặc logic UI): chọn kiểm thử đầy đủ theo rủi ro. Một tester phải thử đường thành công, lỗi và biên; có lưu dữ liệu thì mở lại để đối chiếu; ghi bước, expected, actual và revision/image. Thất bại thì tái hiện trong môi trường thử, sửa và chạy lại ca liên quan. Không ký đạt bằng build xanh, ảnh minh họa hoặc test chưa chạy.
+- **Ví dụ phiếu duyệt**: “Đề xuất dùng lại nhánh X; backup: không (không đổi schema); kiểm: A/B/C, CI GitHub bắt buộc: D, bỏ job tùy chọn E vì …; đích: …; smoke: …; nếu lỗi: …; dọn: …; giữ: … . Anh duyệt cả gói hay đổi mục nào?” Nếu chủ dự án đã chọn đủ trong yêu cầu, đọc lại bằng một câu rồi bắt tay làm. Kiểm trước quyền thực thi, nhánh, runner và nguồn dữ liệu thử để phát hiện thiếu điều kiện từ đầu.
+- **Dọn có kiểm chứng:** trước khi làm ghi inventory theo task (worktree, nhánh, thư mục build, Compose project, tài nguyên thử, tunnel). Sau khi bàn giao kỹ thuật, quét đúng inventory đó, so `git status --porcelain` và `git worktree list` với baseline; kiểm đích của nhánh/image. Không để clone thứ hai hoặc file tạm thuộc task; không xóa file người khác, volume nghiệp vụ, image rollback hay biên nhận cần lưu. Nếu còn mục chưa dọn, phải nêu đúng tên và lý do, không báo “sạch”.
+
 ## Học từ task mà không sửa Harness tùy tiện
 
 1. **Bàn giao tính năng trước.** Cuối báo cáo, nếu có bài học tái sử dụng, đề xuất ngắn: vấn đề thực tế và bằng chứng → thay đổi X vào mục Y → đường dẫn được phép → case chứng minh → rủi ro. Không có bài học mới thì bỏ mục này. Việc hỏi cải tiến không giữ tính năng đã nghiệm thu ở trạng thái chờ.
