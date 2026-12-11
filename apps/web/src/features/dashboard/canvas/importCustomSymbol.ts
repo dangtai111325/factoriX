@@ -2,7 +2,7 @@
  * Import a dashboard-scoped custom symbol from a PNG or a static SVG.
  *
  * The only thing that ever leaves the browser is a bounded `data:image/png;base64,…`. Every input is decoded
- * through a Blob + `Image` (so the browser, not the file header, proves it is an image) and re-encoded on a
+ * through a data URL + `Image` (permitted by CSP) and re-encoded on a
  * canvas, which drops ancillary chunks and metadata. SVG markup is parsed in an inert document, reduced to an
  * allow-listed static subset and re-serialised from the parsed tree — the original text is never injected into
  * the page, and no external reference, script, style or filter is carried over.
@@ -103,6 +103,20 @@ function sanitizeSvg(markup: string): { svg: string; width: number; height: numb
   return { svg, width, height };
 }
 
+function readImageDataUrl(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    const onFailure = () => reject(new CustomSymbolError('The image could not be read.'));
+    reader.onerror = onFailure;
+    reader.onabort = onFailure;
+    reader.onload = () => {
+      if (typeof reader.result === 'string') resolve(reader.result);
+      else onFailure();
+    };
+    reader.readAsDataURL(blob);
+  });
+}
+
 function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -151,22 +165,14 @@ async function fromPng(file: File): Promise<ImportedSymbolImage> {
   if (width > MAX_CUSTOM_SYMBOL_SOURCE_PX || height > MAX_CUSTOM_SYMBOL_SOURCE_PX) {
     fail(`PNG is larger than ${MAX_CUSTOM_SYMBOL_SOURCE_PX} px per side.`);
   }
-  const url = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
-  try {
-    return await rasterize(url, width, height);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const url = await readImageDataUrl(new Blob([bytes], { type: 'image/png' }));
+  return rasterize(url, width, height);
 }
 
 async function fromSvg(text: string): Promise<ImportedSymbolImage> {
   const { svg, width, height } = sanitizeSvg(text);
-  const url = URL.createObjectURL(new Blob([svg], { type: 'image/svg+xml' }));
-  try {
-    return await rasterize(url, width, height);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+  const url = await readImageDataUrl(new Blob([svg], { type: 'image/svg+xml' }));
+  return rasterize(url, width, height);
 }
 
 /** Read a user-selected file into a storable PNG symbol, or throw a message meant for the dialog. */

@@ -269,6 +269,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   const history = useEditorHistory({ name: initial.name, description: initial.description || '', document: normalizeDocument(initial.document) });
   const { present, dirty } = history;
   const doc = present.document;
+  const isEmpty = doc.widgets.length === 0 && (doc.objects?.length ?? 0) === 0;
   const isCanvas = doc.settings.layout_mode === 'canvas';
   const [selectedObjectId, setSelectedObjectId] = useState<string | null>(null);
   const [popupTrend, setPopupTrend] = useState<{ series: SeriesData[]; title?: string } | null>(null);
@@ -798,12 +799,8 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
               variant="outline"
               icon={<FileStack className="w-3.5 h-3.5" />}
               onClick={() => setTemplateOpen(true)}
-              disabled={doc.widgets.length === 0 && (doc.objects?.length ?? 0) === 0}
-              title={
-                doc.widgets.length === 0 && (doc.objects?.length ?? 0) === 0
-                  ? 'Add a widget or a canvas object first'
-                  : 'Save this layout as a reusable template'
-              }
+              disabled={isEmpty}
+              title={isEmpty ? 'Add a widget or a canvas object first' : 'Save this layout as a reusable template'}
             >
               <span className="hidden xl:inline">Save as template</span>
             </Button>
@@ -1165,7 +1162,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         checking={validation.loading}
         checkError={validation.error}
         issues={validation.issues}
-        widgetCount={doc.widgets.length}
+        isEmpty={isEmpty}
         nextRevision={(meta.published_revision || 0) + 1}
         widgetTitle={widgetTitle}
         onPick={pickIssue}

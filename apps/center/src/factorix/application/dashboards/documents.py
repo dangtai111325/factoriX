@@ -1126,7 +1126,7 @@ def completeness_issues(document: dict[str, Any]) -> list[dict[str, Any]]:
     widgets = document.get("widgets", [])
     objects = document.get("objects", [])
     if not widgets and not objects:
-        issues.append(issue("error", "EMPTY_DASHBOARD", "The dashboard has no widgets yet."))
+        issues.append(issue("error", "EMPTY_DASHBOARD", "The dashboard has no widgets or canvas objects yet."))
     for w in widgets:
         wt = R.WIDGET_TYPES[w["type"]]
         bindings = w["bindings"]

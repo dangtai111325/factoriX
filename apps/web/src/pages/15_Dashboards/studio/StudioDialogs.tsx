@@ -101,13 +101,13 @@ export const PublishDialog: React.FC<{
   checking: boolean;
   checkError: string | null;
   issues: ValidationIssue[];
-  widgetCount: number;
+  isEmpty: boolean;
   nextRevision: number;
   widgetTitle: (id: string) => string | null;
   onPick: (i: ValidationIssue) => void;
   onClose: () => void;
   onPublish: (note: string) => Promise<void>;
-}> = ({ open, dirty, checking, checkError, issues, widgetCount, nextRevision, widgetTitle, onPick, onClose, onPublish }) => {
+}> = ({ open, dirty, checking, checkError, issues, isEmpty, nextRevision, widgetTitle, onPick, onClose, onPublish }) => {
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -117,7 +117,8 @@ export const PublishDialog: React.FC<{
       setError(null);
     }
   }, [open]);
-  const blocked = issues.some((i) => i.severity === 'error') || widgetCount === 0;
+  const blocked = isEmpty || issues.some((i) => i.severity === 'error');
+  const showEmptyHint = isEmpty && !issues.some((i) => i.code === 'EMPTY_DASHBOARD');
   return (
     <Dialog
       open={open}
@@ -153,7 +154,7 @@ export const PublishDialog: React.FC<{
       }
     >
       <div className="space-y-3">
-        {widgetCount === 0 && <p className="text-[12px] text-red-700">An empty dashboard cannot be published. Add at least one widget.</p>}
+        {showEmptyHint && <p className="text-[12px] text-red-700">An empty dashboard cannot be published. Add a widget or a canvas object.</p>}
         {checking ? (
           <p className="text-[13px] text-[#657794]">Checking the draft…</p>
         ) : checkError ? (

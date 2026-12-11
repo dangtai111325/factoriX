@@ -116,6 +116,38 @@ async def test_flow_and_shapes(client: AsyncClient) -> None:
         assert (await client.get("/api/v1/dashboards/not-a-uuid")).status_code == 422
 
 
+async def test_publish_canvas_objects_without_widgets(client: AsyncClient) -> None:
+    async with client:
+        canvas = {"schema_version": 2, "settings": {"layout_mode": "canvas"}, "widgets": [], "objects": []}
+        created = await client.post("/api/v1/dashboards", json={"name": "Widgetless canvas", "document": canvas})
+        assert created.status_code == 201, created.text
+        draft = created.json()
+        path = f"/api/v1/dashboards/{draft['id']}"
+        empty = await client.post(f"{path}/publish", json={"version": draft["version"]})
+        assert empty.status_code == 422 and empty.json()["error"]["code"] == "PUBLISH_BLOCKED"
+        assert [i["code"] for i in empty.json()["error"]["details"]["issues"]] == ["EMPTY_DASHBOARD"]
+
+        canvas["objects"] = [
+            {"id": "o_pump", "kind": "symbol", "symbol_ref": {"id": "pump_centrifugal", "version": 1}},
+            {"id": "o_rect", "kind": "shape", "shape_kind": "rect"},
+            {"id": "o_pipe", "kind": "connector", "from": {"object_id": "o_pump", "port_id": "outlet"},
+             "to": {"object_id": "o_rect", "port_id": "bbox_12"}, "route": "orthogonal"},
+        ]
+        saved = await client.patch(path, json={"version": draft["version"], "document": canvas})
+        assert saved.status_code == 200, saved.text
+        validated = await client.post(f"{path}/validate")
+        assert validated.status_code == 200 and validated.json() == {"ok": True, "issues": []}, validated.text
+        published = await client.post(f"{path}/publish", json={"version": saved.json()["version"]})
+        assert published.status_code == 200 and published.json()["published_revision"] == 1, published.text
+        view = await client.get(f"{path}/published")
+        assert view.status_code == 200, view.text
+        document = view.json()["document"]
+        assert document["widgets"] == []
+        assert document["objects"] == saved.json()["document"]["objects"]
+        assert [obj["kind"] for obj in document["objects"]] == ["symbol", "shape", "connector"]
+        assert document["objects"][2]["to"]["port_id"] == "bbox_12"
+
+
 async def test_csp_allows_embedded_dashboard_images_only(client: AsyncClient) -> None:
     async with client:
         csp = (await client.get("/api/v1/dashboards/themes")).headers["content-security-policy"]
