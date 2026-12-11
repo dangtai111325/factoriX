@@ -119,10 +119,12 @@ async def test_flow_and_shapes(client: AsyncClient) -> None:
 async def test_publish_canvas_objects_without_widgets(client: AsyncClient) -> None:
     async with client:
         canvas = {"schema_version": 2, "settings": {"layout_mode": "canvas"}, "widgets": [], "objects": []}
-        created = await client.post("/api/v1/dashboards", json={"name": "Widgetless canvas", "document": canvas})
+        created = await client.post("/api/v1/dashboards", json={"name": "Widgetless canvas"})
         assert created.status_code == 201, created.text
-        draft = created.json()
-        path = f"/api/v1/dashboards/{draft['id']}"
+        path = f"/api/v1/dashboards/{created.json()['id']}"
+        initial = await client.patch(path, json={"version": created.json()["version"], "document": canvas})
+        assert initial.status_code == 200, initial.text
+        draft = initial.json()
         empty = await client.post(f"{path}/publish", json={"version": draft["version"]})
         assert empty.status_code == 422 and empty.json()["error"]["code"] == "PUBLISH_BLOCKED"
         assert [i["code"] for i in empty.json()["error"]["details"]["issues"]] == ["EMPTY_DASHBOARD"]
