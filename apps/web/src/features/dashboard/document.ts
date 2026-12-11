@@ -13,6 +13,7 @@ import type {
   CanvasObjectStyle,
   CanvasSettings,
   CanvasShapeKind,
+  CustomSymbolDef,
   DashboardDocument,
   DashboardSettings,
   DashboardWidget,
@@ -93,10 +94,15 @@ export const DEFAULT_OBJECT_STYLE: CanvasObjectStyle = {
   image_data: null,
 };
 
+export const MAX_CUSTOM_SYMBOLS = 24;
+export const MAX_DISPLAY_BINDINGS = 3;
+/** Mirrors the server default (`registry.MAX_CANVAS_OBJECTS`); the server stays the authority. */
+export const MAX_CANVAS_OBJECTS = 200;
+
 export function normalizeCanvasObject(raw: Partial<CanvasObject>): CanvasObject {
   const g = (raw.geometry || {}) as Partial<CanvasGeometry>;
   const s = (raw.style || {}) as Partial<CanvasObjectStyle>;
-  return {
+  const out: CanvasObject = {
     id: String(raw.id || `obj_${randomSuffix()}`),
     kind: (raw.kind || 'shape') as CanvasObject['kind'],
     label: typeof raw.label === 'string' ? raw.label : '',
@@ -124,6 +130,27 @@ export function normalizeCanvasObject(raw: Partial<CanvasObject>): CanvasObject 
     points: Array.isArray(raw.points) ? raw.points : [],
     action: raw.action ? { kind: raw.action.kind || 'none', dashboard_id: raw.action.dashboard_id ?? null, page: raw.action.page ?? null, carry_variables: raw.action.carry_variables ?? true } : { kind: 'none', dashboard_id: null, page: null, carry_variables: true },
   };
+  // Optional fields stay absent on documents that never used them, so a legacy document round-trips unchanged.
+  if (typeof raw.custom_symbol_id === 'string' && raw.custom_symbol_id) out.custom_symbol_id = raw.custom_symbol_id;
+  if (Array.isArray(raw.display_binding_ids)) {
+    out.display_binding_ids = raw.display_binding_ids
+      .filter((id): id is string => typeof id === 'string')
+      .slice(0, MAX_DISPLAY_BINDINGS);
+  }
+  if (raw.anchor_geometry === 'rotated') out.anchor_geometry = 'rotated';
+  return out;
+}
+
+function normalizeCustomSymbol(raw: unknown): CustomSymbolDef | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const d = raw as Partial<CustomSymbolDef>;
+  if (typeof d.id !== 'string' || typeof d.name !== 'string' || typeof d.image_data !== 'string') return null;
+  if (!d.image_data.startsWith('data:image/png;base64,')) return null;
+  const width = Number(d.width);
+  const height = Number(d.height);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width < 1 || height < 1) return null;
+  if (width > 512 || height > 512 || d.image_data.length > 400_000) return null;
+  return { id: d.id, name: d.name.slice(0, 120), width: Math.round(width), height: Math.round(height), image_data: d.image_data };
 }
 
 /** Fill anything a (legacy or partial) document lacks so the UI can rely on the full shape. */
@@ -160,6 +187,10 @@ export function normalizeDocument(raw: unknown): DashboardDocument {
   };
   if (isV2) {
     out.objects = Array.isArray(d.objects) ? d.objects.map(normalizeCanvasObject) : [];
+    const custom = Array.isArray(d.custom_symbols)
+      ? d.custom_symbols.map(normalizeCustomSymbol).filter((c): c is CustomSymbolDef => c !== null).slice(0, MAX_CUSTOM_SYMBOLS)
+      : [];
+    if (custom.length) out.custom_symbols = custom;
   }
   return out;
 }
@@ -477,10 +508,19 @@ export function createCanvasSymbolObject(
   doc: DashboardDocument,
   sym: SymbolManifest,
   at?: { x: number; y: number },
+  pidFeatures = false,
 ): CanvasObject {
   const snap = doc.settings.canvas?.snap ? (doc.settings.canvas?.grid_size ?? 10) : 1;
   const x = Math.round(((at?.x ?? 120) - sym.default_size.w / 2) / snap) * snap;
   const y = Math.round(((at?.y ?? 120) - sym.default_size.h / 2) / snap) * snap;
+  // The new schema fields are only written when the registry advertises the capability, so an
+  // older backend can still save a dashboard whose symbols were created by this bundle.
+  const modern = pidFeatures
+    ? {
+        action: { kind: 'live_data' as const, dashboard_id: null, page: null, carry_variables: true },
+        display_binding_ids: [] as string[],
+      }
+    : {};
   return normalizeCanvasObject({
     id: newCanvasObjectId(doc, 'sym'),
     kind: 'symbol',
@@ -488,6 +528,27 @@ export function createCanvasSymbolObject(
     symbol_ref: { id: sym.id, version: sym.version || 1 },
     geometry: { x: Math.max(0, x), y: Math.max(0, y), w: sym.default_size.w, h: sym.default_size.h, rotation: 0, z_index: nextZIndex(doc) },
     style: { ...DEFAULT_OBJECT_STYLE, variant: sym.variants[0] || 'schematic' },
+    ...modern,
+  });
+}
+
+/** A dashboard-scoped imported PNG placed on the canvas; the image bytes stay in `custom_symbols`. */
+export function createCanvasCustomSymbolObject(
+  doc: DashboardDocument,
+  def: CustomSymbolDef,
+  at?: { x: number; y: number },
+): CanvasObject {
+  const snap = doc.settings.canvas?.snap ? (doc.settings.canvas?.grid_size ?? 10) : 1;
+  const x = Math.round(((at?.x ?? 160) - def.width / 2) / snap) * snap;
+  const y = Math.round(((at?.y ?? 160) - def.height / 2) / snap) * snap;
+  return normalizeCanvasObject({
+    id: newCanvasObjectId(doc, 'img'),
+    kind: 'image',
+    label: def.name,
+    custom_symbol_id: def.id,
+    geometry: { x: Math.max(0, x), y: Math.max(0, y), w: def.width, h: def.height, rotation: 0, z_index: nextZIndex(doc) },
+    action: { kind: 'live_data', dashboard_id: null, page: null, carry_variables: true },
+    display_binding_ids: [],
   });
 }
 
@@ -546,6 +607,41 @@ export function createCanvasConnectorObject(
     geometry: { x: 0, y: 0, w: 10, h: 10, rotation: 0, z_index: Math.min(0, nextZIndex(doc)) },
     style: { ...DEFAULT_OBJECT_STYLE, stroke: '#64748B', stroke_width: 3 },
   });
+}
+
+/** Remove canvas objects and every connector that referenced them (shared by canvas, Inspector and Layers). */
+export function removeCanvasObjects(doc: DashboardDocument, ids: Iterable<string>): DashboardDocument {
+  const del = new Set(ids);
+  if (!del.size) return doc;
+  const objects = doc.objects || [];
+  const widgetIds = new Set(
+    objects.filter((o) => del.has(o.id) && o.kind === 'widget' && o.widget_id).map((o) => o.widget_id!),
+  );
+  const kept = objects
+    .filter((o) => {
+      if (del.has(o.id)) return false;
+      if (o.kind === 'connector' && ((o.from?.object_id && del.has(o.from.object_id)) || (o.to?.object_id && del.has(o.to.object_id)))) return false;
+      return true;
+    })
+    .map((o) => (o.parent_id && del.has(o.parent_id) ? { ...o, parent_id: null } : o));
+  return {
+    ...doc,
+    objects: kept,
+    ...(widgetIds.size ? { widgets: doc.widgets.filter((w) => !widgetIds.has(w.id)) } : {}),
+  };
+}
+
+/** Drop a binding and every reference to it, so the object stays valid in one undo step. */
+export function removeObjectBinding(obj: CanvasObject, bindingId: string): CanvasObject {
+  const next: CanvasObject = {
+    ...obj,
+    bindings: obj.bindings.filter((b) => b.id !== bindingId),
+    property_bindings: obj.property_bindings.filter((pb) => pb.binding_id !== bindingId),
+  };
+  if (obj.display_binding_ids) {
+    next.display_binding_ids = obj.display_binding_ids.filter((id) => id !== bindingId);
+  }
+  return next;
 }
 
 /** Convert a v1/v2 Grid document into a Schema v2 Coordinate Canvas copy without losing widgets. */

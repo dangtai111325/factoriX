@@ -15,13 +15,40 @@ import {
   pointInPolygon,
 } from '../src/features/dashboard/widgets/transforms';
 import {
+  BBOX_ANCHORS,
+  bboxAnchorXY,
+  findAnchorTarget,
+  resolveEndpoint,
+} from '../src/features/dashboard/canvas/connectionGeometry';
+import {
+  createCanvasConnectorObject,
+  createCanvasCustomSymbolObject,
+  createCanvasSymbolObject,
   emptyCanvasDocument,
   gridToCanvasDocument,
   groupCanvasObjects,
   normalizeDocument,
+  removeCanvasObjects,
+  removeObjectBinding,
   ungroupCanvasObject,
 } from '../src/features/dashboard/document';
-import type { PropertyBinding, SeriesData, WidgetTypeDef } from '../src/features/dashboard/types';
+import type { CanvasObject, PropertyBinding, SeriesData, SymbolManifest, WidgetTypeDef } from '../src/features/dashboard/types';
+
+const symManifest: SymbolManifest = {
+  id: 'pump',
+  version: 1,
+  category: 'equipment',
+  display_name: 'Pump',
+  tags: [],
+  view_box: [0, 0, 64, 64],
+  default_size: { w: 64, h: 64 },
+  ports: [],
+  roles: [],
+  properties: [],
+  variants: ['schematic'],
+  license: 'internal',
+  primitives: [],
+};
 
 function fakeSeries(value: unknown, state: 'good' | 'bad' | 'stale' | 'no_data' = 'good'): SeriesData {
   return {
@@ -204,3 +231,184 @@ test('Schema v2 canvas conversion and grouping enforce MAX_GROUP_DEPTH=3 cleanly
   const ungrouped = ungroupCanvasObject(grouped, grp!.id);
   assert.equal(ungrouped.objects?.some((o) => o.kind === 'group'), false);
 });
+test('BBox anchors: 16 unique points share the four corners at quarter spacing', () => {
+  assert.equal(BBOX_ANCHORS.length, 16);
+  assert.equal(new Set(BBOX_ANCHORS.map((a) => a.id)).size, 16);
+  const at = (id: string) => BBOX_ANCHORS.find((a) => a.id === id)!;
+  assert.deepEqual([at('bbox_00').nx, at('bbox_00').ny], [0, 0]);
+  assert.deepEqual([at('bbox_04').nx, at('bbox_04').ny], [1, 0]);
+  assert.deepEqual([at('bbox_08').nx, at('bbox_08').ny], [1, 1]);
+  assert.deepEqual([at('bbox_12').nx, at('bbox_12').ny], [0, 1]);
+  for (const a of BBOX_ANCHORS) {
+    assert.ok(a.nx === 0 || a.nx === 1 || Math.abs(a.nx * 4 - Math.round(a.nx * 4)) < 1e-9);
+    assert.ok(a.ny === 0 || a.ny === 1 || Math.abs(a.ny * 4 - Math.round(a.ny * 4)) < 1e-9);
+  }
+});
+
+test('BBox anchors follow geometry, resize and rotation about the box centre', () => {
+  const g = { x: 100, y: 50, w: 200, h: 100, rotation: 0, z_index: 1 };
+  assert.deepEqual(bboxAnchorXY(g, 'bbox_00'), [100, 50]);
+  assert.deepEqual(bboxAnchorXY(g, 'bbox_06'), [300, 100]);
+
+  const resized = { ...g, w: 400, h: 200 };
+  assert.deepEqual(bboxAnchorXY(resized, 'bbox_06'), [500, 150]);
+
+  const r90 = { ...g, rotation: 90 };
+  const corner = bboxAnchorXY(r90, 'bbox_00')!;
+  assert.ok(Math.abs(corner[0] - 250) < 1e-9 && Math.abs(corner[1] - 0) < 1e-9);
+  const side = bboxAnchorXY(r90, 'bbox_06')!;
+  assert.ok(Math.abs(side[0] - 200) < 1e-9 && Math.abs(side[1] - 200) < 1e-9);
+
+  const r45 = { ...g, rotation: 45 };
+  const p = bboxAnchorXY(r45, 'bbox_00')!;
+  const centre = [g.x + g.w / 2, g.y + g.h / 2];
+  const radius = Math.hypot(g.w / 2, g.h / 2);
+  assert.ok(Math.abs(Math.hypot(p[0] - centre[0], p[1] - centre[1]) - radius) < 1e-6);
+});
+
+test('Connector endpoints: bbox anchors rotate, legacy native ports keep their saved geometry', () => {
+  const base = { x: 100, y: 50, w: 200, h: 100, rotation: 0, z_index: 1 };
+  const symbolMap = new Map<string, SymbolManifest>();
+  const manifest = { id: 's1', ports: [{ id: 'inlet', x: 0.25, y: 0.5 }] } as unknown as SymbolManifest;
+  symbolMap.set('s1', manifest);
+
+  const makeSymbol = (rotation: number) =>
+    canvasObject({ id: 'sym1', kind: 'symbol', geometry: { ...base, rotation }, symbol_ref: { id: 's1', version: 1 } });
+  const byId = new Map<string, CanvasObject>([['sym1', makeSymbol(0)]]);
+  const ep = { object_id: 'sym1', port_id: 'inlet' };
+  assert.deepEqual(resolveEndpoint(ep, byId, symbolMap, false), [150, 100]);
+  assert.deepEqual(resolveEndpoint(ep, byId, symbolMap, true), [150, 100]);
+
+  const rotated = makeSymbol(90);
+  byId.set('sym1', rotated);
+  assert.deepEqual(resolveEndpoint(ep, byId, symbolMap, false), [150, 100]);
+  const rotatedNative = resolveEndpoint(ep, byId, symbolMap, true);
+  assert.ok(Math.abs(rotatedNative[0] - 200) < 1e-9 && Math.abs(rotatedNative[1] - 50) < 1e-9);
+
+  // A bbox port is always resolved on the rotated box, even without the rotated marker.
+  const bbox = resolveEndpoint({ object_id: 'sym1', port_id: 'bbox_06' }, byId, symbolMap, false);
+  assert.ok(Math.abs(bbox[0] - 200) < 1e-9 && Math.abs(bbox[1] - 200) < 1e-9);
+
+  // Free coordinates and unknown targets are untouched.
+  assert.deepEqual(resolveEndpoint({ x: 12, y: 34 }, byId, symbolMap, true), [12, 34]);
+  assert.deepEqual(resolveEndpoint({ object_id: 'missing', port_id: 'inlet' }, byId, symbolMap, true), [0, 0]);
+});
+
+test('Anchor hit testing ignores self, connectors and hidden objects and needs a real dot', () => {
+  const a = canvasObject({ id: 'a', kind: 'shape', geometry: { x: 0, y: 0, w: 100, h: 100 } });
+  const b = canvasObject({ id: 'b', kind: 'shape', geometry: { x: 200, y: 0, w: 100, h: 100 } });
+  const conn = canvasObject({ id: 'c', kind: 'connector', geometry: { x: 50, y: 50, w: 10, h: 10 } });
+  const hidden = canvasObject({ id: 'h', kind: 'shape', hidden: true, geometry: { x: 400, y: 0, w: 100, h: 100 } });
+  const objects = [a, b, conn, hidden];
+
+  // Middle of a big shape is not a dot, so a sloppy drop does not snap to a far corner.
+  assert.equal(findAnchorTarget(objects, 'a', 50, 50, 18), null);
+  // Self is never a target.
+  assert.equal(findAnchorTarget(objects, 'a', 100, 50, 18), null);
+  const hit = findAnchorTarget(objects, 'a', 200, 25, 8);
+  assert.equal(hit?.objectId, 'b');
+  assert.equal(hit?.portId, 'bbox_15');
+  // Connectors and hidden objects are not endpoints.
+  assert.equal(findAnchorTarget(objects, 'a', 55, 55, 30), null);
+  assert.equal(findAnchorTarget(objects, 'a', 400, 0, 30), null);
+  // Exact tie: the later object in draw order wins.
+  const b2 = canvasObject({ id: 'b2', kind: 'shape', geometry: { x: 200, y: 0, w: 100, h: 100 } });
+  assert.equal(findAnchorTarget([b, b2], 'a', 200, 0, 8)?.objectId, 'b2');
+});
+
+test('Shared delete helper removes dependent connectors and widgets in one pass', () => {
+  const doc = normalizeDocument({
+    schema_version: 2,
+    settings: { layout_mode: 'canvas' },
+    widgets: [],
+    objects: [
+      { id: 'a', kind: 'shape' },
+      { id: 'b', kind: 'shape' },
+      { id: 'c', kind: 'connector', from: { object_id: 'a', port_id: 'bbox_00' }, to: { object_id: 'b', port_id: 'bbox_00' } },
+    ],
+  });
+  const removed = removeCanvasObjects(doc, ['a']);
+  assert.equal(removed.objects?.some((o) => o.id === 'a'), false);
+  assert.equal(removed.objects?.some((o) => o.id === 'c'), false);
+  assert.equal(removed.objects?.some((o) => o.id === 'b'), true);
+});
+
+test('Legacy symbols keep an absent display list; removing a binding stays atomic', () => {
+  const legacy = canvasObject({ id: 's1', kind: 'symbol' });
+  assert.equal('display_binding_ids' in legacy, false);
+  const cleaned = removeObjectBinding(legacy, 'b_1');
+  assert.equal('display_binding_ids' in cleaned, false);
+
+  const binding = {
+    id: 'b_1',
+    source: { kind: 'signal', signal_id: '00000000-0000-0000-0000-000000000001' },
+    label: null,
+    color: null,
+    unit: null,
+    scale: 1,
+    offset: 0,
+  };
+  const withRefs: CanvasObject = {
+    ...legacy,
+    bindings: [binding],
+    property_bindings: [{ id: 'pb', target: 'symbol.fill', binding_id: 'b_1', mode: 'rules', enabled: true, bad_quality: 'unknown', default: null, rules: [] }],
+    display_binding_ids: ['b_1'],
+  };
+  const next = removeObjectBinding(withRefs, 'b_1');
+  assert.deepEqual(next.bindings, []);
+  assert.deepEqual(next.property_bindings, []);
+  assert.deepEqual(next.display_binding_ids, []);
+});
+
+test('Custom symbols and new object fields survive normalization; invalid images are dropped', () => {
+  const good = { id: 'cs_1', name: 'Tank', width: 32, height: 48, image_data: 'data:image/png;base64,AAAA' };
+  const doc = normalizeDocument({
+    schema_version: 2,
+    settings: { layout_mode: 'canvas' },
+    widgets: [],
+    custom_symbols: [good, { ...good, id: 'cs_bad', image_data: 'data:image/svg+xml;base64,AAAA' }],
+    objects: [
+      { id: 'i1', kind: 'image', custom_symbol_id: 'cs_1', display_binding_ids: ['b_1', 'b_2', 'b_3', 'b_4'] },
+      { id: 'c1', kind: 'connector', from: { object_id: 'i1', port_id: 'bbox_00' }, to: { object_id: 'i1', port_id: 'bbox_08' }, anchor_geometry: 'rotated' },
+      { id: 's1', kind: 'symbol' },
+    ],
+  });
+  assert.equal(doc.custom_symbols?.length, 1);
+  const img = doc.objects!.find((o) => o.id === 'i1')!;
+  assert.equal(img.custom_symbol_id, 'cs_1');
+  assert.deepEqual(img.display_binding_ids, ['b_1', 'b_2', 'b_3']);
+  const conn = doc.objects!.find((o) => o.id === 'c1')!;
+  assert.equal(conn.anchor_geometry, 'rotated');
+  const symbol = doc.objects!.find((o) => o.id === 's1')!;
+  assert.equal('display_binding_ids' in symbol, false);
+  assert.equal('custom_symbol_id' in symbol, false);
+});
+
+test('Creating a custom symbol instance uses the image kind, live data and an empty display list', () => {
+  const base = emptyCanvasDocument();
+  const def = { id: 'cs_1', name: 'Pump', width: 64, height: 40, image_data: 'data:image/png;base64,AAAA' };
+  const obj = createCanvasCustomSymbolObject(base, def, { x: 300, y: 200 });
+  assert.equal(obj.kind, 'image');
+  assert.equal(obj.custom_symbol_id, 'cs_1');
+  assert.deepEqual(obj.display_binding_ids, []);
+  assert.equal(obj.action.kind, 'live_data');
+
+  const conn = createCanvasConnectorObject(base, { object_id: 'a', port_id: 'bbox_00' }, { object_id: 'b', port_id: 'bbox_08' });
+  assert.equal(conn.anchor_geometry, undefined);
+});
+
+test('New symbols only opt into live data and readouts when the server advertises the capability', () => {
+  const base = emptyCanvasDocument();
+  const legacy = createCanvasSymbolObject(base, symManifest);
+  assert.equal(legacy.action.kind, 'none');
+  assert.equal('display_binding_ids' in legacy, false);
+
+  const modern = createCanvasSymbolObject(base, symManifest, { x: 200, y: 200 }, true);
+  assert.equal(modern.action.kind, 'live_data');
+  assert.deepEqual(modern.display_binding_ids, []);
+});
+
+function canvasObject(raw: Record<string, unknown>): CanvasObject {
+  const doc = normalizeDocument({ schema_version: 2, settings: { layout_mode: 'canvas' }, widgets: [], objects: [raw] });
+  return doc.objects![0];
+}

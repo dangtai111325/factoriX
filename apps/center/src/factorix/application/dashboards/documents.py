@@ -37,11 +37,19 @@ VARIABLE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 ROLE_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,39}$")
 SOURCE_KINDS = ("signal", "model_field", "signal_key", "role")
 TOP_LEVEL_KEYS = ("schema_version", "settings", "variables", "widgets")
-TOP_LEVEL_KEYS_V2 = ("schema_version", "settings", "variables", "widgets", "objects")
+TOP_LEVEL_KEYS_V2 = ("schema_version", "settings", "variables", "widgets", "objects", "custom_symbols")
 OBJECT_KINDS = ("widget", "symbol", "shape", "connector", "group", "label", "image")
 SHAPE_KINDS = ("rect", "rounded_rect", "ellipse", "diamond", "line", "arrow")
 MAX_GROUP_DEPTH = 3
 MAX_POLYLINE_POINTS = 64
+MAX_DISPLAY_BINDINGS = 3
+#: Custom symbol ids are document-scoped (``custom_symbols``); ``^cs_[A-Za-z0-9_-]{1,40}$``.
+CUSTOM_SYMBOL_ID_RE = re.compile(r"^cs_[A-Za-z0-9_-]{1,40}$")
+#: Reserved connector anchor namespace: ``bbox_00`` … ``bbox_15``.
+BBOX_PORT_PREFIX = "bbox_"
+BBOX_PORT_RE = re.compile(r"^bbox_(0[0-9]|1[0-5])$")
+#: A bbox anchor may attach to a placed object only, never to a connector, widget proxy or group.
+BBOX_EXCLUDED_TARGET_KINDS = ("connector", "widget", "group")
 
 #: Legacy (pre-v1) widget types that have a direct v1 equivalent; any other legacy type becomes ``text``.
 LEGACY_TYPE_MAP = {
@@ -318,8 +326,23 @@ class SymbolRef(_Strict):
     version: int = 1
 
 
+class CustomSymbol(_Strict):
+    """A dashboard-scoped imported PNG symbol (``custom_symbols`` of a schema v2 document).
+
+    ``width``/``height`` are metadata only: they must equal the pixel size read from the PNG IHDR,
+    which is verified when the document is validated (:func:`factorix.application.dashboards
+    .registry.check_png_image`).
+    """
+
+    id: Annotated[str, _pattern(CUSTOM_SYMBOL_ID_RE, "custom symbol id")]
+    name: str = Field(min_length=1, max_length=120)
+    width: int = Field(ge=1, le=R.MAX_CUSTOM_SYMBOL_PX)
+    height: int = Field(ge=1, le=R.MAX_CUSTOM_SYMBOL_PX)
+    image_data: str = Field(min_length=1, max_length=R.MAX_IMAGE_CHARS)
+
+
 class CanvasObjectAction(_Strict):
-    kind: Literal["none", "inspect", "trend", "dashboard", "page"] = "none"
+    kind: Literal["none", "inspect", "trend", "dashboard", "page", "live_data"] = "none"
     dashboard_id: Uuid | None = None
     page: Literal["overview", "factory_structure", "factory_graph", "connections", "signals", "models", "storage", "historian"] | None = None
     carry_variables: bool = True
@@ -362,6 +385,9 @@ class CanvasObject(_Strict):
     route: Literal["straight", "orthogonal"] = "orthogonal"
     points: list[list[float]] = Field(default_factory=list)
     action: CanvasObjectAction = Field(default_factory=CanvasObjectAction)
+    custom_symbol_id: str | None = Field(None, min_length=1, max_length=64)
+    display_binding_ids: list[str] = Field(default_factory=list)
+    anchor_geometry: Literal["rotated"] | None = None
 
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False, populate_by_name=True)
 
@@ -703,6 +729,10 @@ def _validate_connector_endpoint(raw: Any, label: str, prefix: str, oid: str, is
         if port_id is not None and (not isinstance(port_id, str) or len(port_id) > 40):
             issues.append(issue("error", "INVALID_REF", f"{prefix}.{label}.port_id is invalid.", widget_id=oid, path=f"{prefix}.{label}.port_id"))
             return None
+        if isinstance(port_id, str) and port_id.startswith(BBOX_PORT_PREFIX) and not BBOX_PORT_RE.match(port_id):
+            issues.append(issue("error", "INVALID_REF", f"{prefix}.{label}.port_id: reserved anchor ids are bbox_00..bbox_15.",
+                                widget_id=oid, path=f"{prefix}.{label}.port_id"))
+            return None
         out: dict[str, Any] = {"object_id": ref_id}
         if port_id is not None:
             out["port_id"] = port_id
@@ -745,7 +775,7 @@ def _validate_object_binding(raw: Any, index: int, oid: str, prefix: str, variab
 
 
 def _validate_canvas_object(raw: Any, index: int, variable_ids: set[str], widget_ids: set[str],
-                            issues: list[dict[str, Any]]) -> dict[str, Any] | None:
+                            custom_symbol_ids: set[str], issues: list[dict[str, Any]]) -> dict[str, Any] | None:
     prefix = f"objects[{index}]"
     if not isinstance(raw, dict):
         issues.append(issue("error", "INVALID_TYPE", f"{prefix}: an object must be a JSON object.", path=prefix))
@@ -790,6 +820,28 @@ def _validate_canvas_object(raw: Any, index: int, variable_ids: set[str], widget
                 issues.append(issue("error", exc.code, exc.message, widget_id=obj.id, path=f"{prefix}.style.image_data"))
                 ok = False
 
+    if obj.custom_symbol_id is not None:
+        if obj.kind != "image":
+            issues.append(issue("error", "INVALID_REF", f"{prefix}.custom_symbol_id is only valid on image objects.",
+                                widget_id=obj.id, path=f"{prefix}.custom_symbol_id"))
+            ok = False
+        elif obj.style.image_data is not None:
+            issues.append(issue("error", "INVALID_VALUE", f"{prefix}: custom_symbol_id cannot be combined with style.image_data.",
+                                widget_id=obj.id, path=f"{prefix}.custom_symbol_id"))
+            ok = False
+        elif obj.custom_symbol_id not in custom_symbol_ids:
+            issues.append(issue("error", "INVALID_REF", f"{prefix}.custom_symbol_id must reference a custom symbol of this document.",
+                                widget_id=obj.id, path=f"{prefix}.custom_symbol_id"))
+            ok = False
+    if obj.anchor_geometry is not None and obj.kind != "connector":
+        issues.append(issue("error", "INVALID_GEOMETRY", f"{prefix}.anchor_geometry is only valid on connector objects.",
+                            widget_id=obj.id, path=f"{prefix}.anchor_geometry"))
+        ok = False
+    if obj.action.kind == "live_data" and not (obj.kind == "symbol" or (obj.kind == "image" and obj.custom_symbol_id is not None)):
+        issues.append(issue("error", "INVALID_VALUE", f"{prefix}.action.kind 'live_data' is only valid on symbol objects and custom image symbols.",
+                            widget_id=obj.id, path=f"{prefix}.action.kind"))
+        ok = False
+
     if obj.style.min is not None and obj.style.max is not None and not (math.isfinite(obj.style.min) and math.isfinite(obj.style.max) and obj.style.min < obj.style.max):
         issues.append(issue("error", "OUT_OF_RANGE", f"{prefix}.style.min must be less than style.max.", widget_id=obj.id, path=f"{prefix}.style.max"))
         ok = False
@@ -827,6 +879,30 @@ def _validate_canvas_object(raw: Any, index: int, variable_ids: set[str], widget
         seen_bids.add(nb["id"])
         bindings.append(nb)
 
+    # Presence (even an explicit ``[]``) is meaningful on the two symbol kinds; elsewhere it is an error.
+    display_refs_set = "display_binding_ids" in obj.model_fields_set
+    display_refs_allowed = obj.kind == "symbol" or (obj.kind == "image" and obj.custom_symbol_id is not None)
+    if display_refs_set and not display_refs_allowed:
+        issues.append(issue("error", "INVALID_REF", f"{prefix}.display_binding_ids is only valid on symbol objects and custom image symbols.",
+                            widget_id=obj.id, path=f"{prefix}.display_binding_ids"))
+        ok = False
+    if obj.display_binding_ids:
+        if len(obj.display_binding_ids) > MAX_DISPLAY_BINDINGS:
+            issues.append(issue("error", "LIMIT", f"{prefix}.display_binding_ids accepts at most {MAX_DISPLAY_BINDINGS} ids.",
+                                widget_id=obj.id, path=f"{prefix}.display_binding_ids"))
+            ok = False
+        seen_display: set[str] = set()
+        for d_idx, display_id in enumerate(obj.display_binding_ids):
+            if display_id in seen_display:
+                issues.append(issue("error", "DUPLICATE_ID", f"{prefix}.display_binding_ids[{d_idx}]: duplicate binding id '{display_id}'.",
+                                    widget_id=obj.id, binding_id=display_id, path=f"{prefix}.display_binding_ids[{d_idx}]"))
+                ok = False
+            elif display_id not in seen_bids:
+                issues.append(issue("error", "INVALID_REF", f"{prefix}.display_binding_ids[{d_idx}] must reference a binding of object '{obj.id}'.",
+                                    widget_id=obj.id, binding_id=display_id, path=f"{prefix}.display_binding_ids[{d_idx}]"))
+                ok = False
+            seen_display.add(display_id)
+
     prop_bindings, prop_issues = P.validate_property_bindings(
         obj.property_bindings, binding_ids=seen_bids, allowed_targets=allowed_props, prefix=prefix, owner_id=obj.id,
     )
@@ -838,6 +914,13 @@ def _validate_canvas_object(raw: Any, index: int, variable_ids: set[str], widget
     out = obj.model_dump(mode="json", by_alias=True)
     out["bindings"] = bindings
     out["property_bindings"] = prop_bindings
+    # The new optional fields stay absent when unused so a legacy document serializes byte-identically.
+    if not display_refs_set:
+        out.pop("display_binding_ids", None)
+    if out.get("custom_symbol_id") is None:
+        out.pop("custom_symbol_id", None)
+    if out.get("anchor_geometry") is None:
+        out.pop("anchor_geometry", None)
     if obj.kind == "connector":
         out["from"] = from_ep
         out["to"] = to_ep
@@ -920,9 +1003,42 @@ def validate_structure(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, 
         widget_ids.add(w["id"])
         widgets.append(w)
 
+    custom_symbols: list[dict[str, Any]] = []
+    custom_symbol_ids: set[str] = set()
     objects: list[dict[str, Any]] = []
     object_ids: set[str] = set()
     if sv == 2:
+        raw_symbols = doc.get("custom_symbols", [])
+        if not isinstance(raw_symbols, list):
+            issues.append(issue("error", "INVALID_TYPE", "custom_symbols must be a list.", path="custom_symbols"))
+            raw_symbols = []
+        if len(raw_symbols) > R.MAX_CUSTOM_SYMBOLS:
+            issues.append(issue("error", "LIMIT", f"At most {R.MAX_CUSTOM_SYMBOLS} custom symbols per dashboard ({len(raw_symbols)} given).",
+                                path="custom_symbols"))
+        for s_idx, rs in enumerate(raw_symbols):
+            sp = f"custom_symbols[{s_idx}]"
+            if not isinstance(rs, dict):
+                issues.append(issue("error", "INVALID_TYPE", f"{sp}: a custom symbol must be a JSON object.", path=sp))
+                continue
+            try:
+                cs = CustomSymbol.model_validate(rs)
+            except ValidationError as exc:
+                issues.extend(_pydantic_issues(exc, sp))
+                continue
+            if cs.id in custom_symbol_ids:
+                issues.append(issue("error", "DUPLICATE_ID", f"Custom symbol id '{cs.id}' is used twice.", path=f"{sp}.id"))
+                continue
+            custom_symbol_ids.add(cs.id)
+            try:
+                png_w, png_h = R.check_png_image(cs.image_data)
+            except R.OptionError as exc:
+                issues.append(issue("error", exc.code, exc.message, path=f"{sp}.image_data"))
+                continue
+            if (png_w, png_h) != (cs.width, cs.height):
+                issues.append(issue("error", "IMAGE_INVALID", f"{sp}: the PNG is {png_w}x{png_h} but width/height declare "
+                                    f"{cs.width}x{cs.height}.", path=f"{sp}.width"))
+                continue
+            custom_symbols.append(cs.model_dump(mode="json"))
         raw_objects = doc.get("objects", [])
         if not isinstance(raw_objects, list):
             issues.append(issue("error", "INVALID_TYPE", "objects must be a list.", path="objects"))
@@ -930,7 +1046,7 @@ def validate_structure(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, 
         if len(raw_objects) > R.MAX_CANVAS_OBJECTS:
             issues.append(issue("error", "LIMIT", f"At most {R.MAX_CANVAS_OBJECTS} canvas objects per dashboard ({len(raw_objects)} given).", path="objects"))
         for i, ro in enumerate(raw_objects):
-            obj = _validate_canvas_object(ro, i, variable_ids, widget_ids, issues)
+            obj = _validate_canvas_object(ro, i, variable_ids, widget_ids, custom_symbol_ids, issues)
             if obj is None:
                 continue
             if obj["id"] in object_ids:
@@ -960,11 +1076,25 @@ def validate_structure(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, 
                         break
                     cur = by_oid[cur].get("parent_id")
             if o.get("kind") == "connector":
-                for ep_name in ("from", "to"):
-                    ep = o.get(ep_name) or {}
+                from_ep = o.get("from") or {}
+                to_ep = o.get("to") or {}
+                for ep_name, ep in (("from", from_ep), ("to", to_ep)):
                     ref_id = ep.get("object_id")
-                    if ref_id is not None and ref_id not in by_oid:
+                    if ref_id is None:
+                        continue
+                    if ref_id not in by_oid:
                         issues.append(issue("warning", "DANGLING_CONNECTOR", f"Connector '{o['id']}' endpoint '{ep_name}' references missing object '{ref_id}'.", widget_id=o["id"], path=f"objects[{i}].{ep_name}"))
+                        continue
+                    port_id = ep.get("port_id")
+                    if not (isinstance(port_id, str) and port_id.startswith(BBOX_PORT_PREFIX)):
+                        continue
+                    target = by_oid[ref_id]
+                    if target.get("kind") in BBOX_EXCLUDED_TARGET_KINDS:
+                        issues.append(issue("error", "INVALID_REF", f"Connector '{o['id']}' bbox anchor '{ep_name}' cannot attach to {target.get('kind')} object '{ref_id}'.",
+                                            widget_id=o["id"], path=f"objects[{i}].{ep_name}.object_id"))
+                    if (to_ep if ep_name == "from" else from_ep).get("object_id") == ref_id:
+                        issues.append(issue("error", "INVALID_REF", f"Connector '{o['id']}' anchors both endpoints to object '{ref_id}'.",
+                                            widget_id=o["id"], path=f"objects[{i}].{ep_name}.object_id"))
 
     total = sum(len(w["bindings"]) for w in widgets) + sum(len(o["bindings"]) for o in objects)
     if total > R.MAX_BINDINGS_PER_DOCUMENT:
@@ -974,6 +1104,8 @@ def validate_structure(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, 
     out_doc: dict[str, Any] = {"schema_version": sv, "settings": settings, "variables": variables, "widgets": widgets}
     if sv == 2:
         out_doc["objects"] = objects
+        if custom_symbols:
+            out_doc["custom_symbols"] = custom_symbols
     return out_doc, issues
 
 

@@ -136,7 +136,7 @@ export type CanvasShapeKind = 'rect' | 'rounded_rect' | 'ellipse' | 'diamond' | 
 export type CanvasActionPage = 'overview' | 'factory_structure' | 'factory_graph' | 'connections' | 'signals' | 'models' | 'storage' | 'historian';
 
 export interface CanvasObjectAction {
-  kind: 'none' | 'inspect' | 'trend' | 'dashboard' | 'page';
+  kind: 'none' | 'inspect' | 'trend' | 'dashboard' | 'page' | 'live_data';
   dashboard_id: string | null;
   page: CanvasActionPage | null;
   carry_variables: boolean;
@@ -186,6 +186,21 @@ export interface CanvasObject {
   route: 'straight' | 'orthogonal';
   points: number[][];
   action: CanvasObjectAction;
+  /** Image objects only: reference to a dashboard-scoped custom symbol definition. */
+  custom_symbol_id?: string | null;
+  /** Symbol/image only: binding ids whose values are shown under the object (max 3). */
+  display_binding_ids?: string[];
+  /** New connectors only: `rotated` anchors native manifest ports on the rotated box. */
+  anchor_geometry?: 'rotated' | null;
+}
+
+export interface CustomSymbolDef {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  /** `data:image/png;base64,…`; the server accepts PNG only for this field. */
+  image_data: string;
 }
 
 export interface SymbolPrimitive {
@@ -265,6 +280,8 @@ export interface DashboardDocument {
   variables: DashboardVariable[];
   widgets: DashboardWidget[];
   objects?: CanvasObject[];
+  /** Canvas-only palette of imported PNG symbols; omitted when empty. */
+  custom_symbols?: CustomSymbolDef[];
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -415,6 +432,8 @@ export interface RegistryLimits {
   max_widget_height?: number;
   max_y?: number;
   max_canvas_objects?: number;
+  max_v2_document_bytes?: number;
+  max_custom_symbols?: number;
 }
 
 export interface WidgetRegistry {

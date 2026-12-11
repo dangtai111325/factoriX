@@ -1290,6 +1290,11 @@ list, signal-only bindings checked one SQL query per binding, and no revision co
   `GET /api/v1/dashboards/symbol-types` (`application/dashboards/symbols.py`).
 - "No process diagram / SVG canvas" and "the draft is stored normalized (schema v1)" therefore describe the v1 release
   only; `Phần III` (Contract: Dashboard Studio) carries the current contract, including the v2 subsection.
+- The v2 canvas now also carries **16 bbox connection anchors** (`bbox_00`…`bbox_15`) drawn in edit mode, a
+  dashboard-scoped **`custom_symbols`** PNG library (24 × ≤512 px, SVG rasterized client-side), up to **3 inline
+  readouts** per symbol (`display_binding_ids`, explicit `[]` means none) and the **`live_data`** click action. An older
+  strict backend cannot read a document that uses these fields; no simple single-runtime rollback once such a document
+  exists.
 - Tenant templates can be fetched/renamed/re-categorised/refreshed with `GET` / `PATCH
   /dashboards/templates/{id}`, and `DELETE /dashboards/{id}?force=true` deletes a dashboard in any state (without
   `force` the archive-first rule and `409 NOT_ARCHIVED` still apply).
@@ -1893,9 +1898,30 @@ Relative to §1-§7 above, v2 adds:
 
 * a top-level `objects` array (canvas) of `CanvasObject`: `id`, `kind ∈ widget|symbol|shape|connector|group|label|image`,
   `geometry` (`x`, `y`, `w`, `h`, `rotation`, `z_index`), `locked`, `hidden`, `parent_id`, `symbol_ref`, `shape_kind`,
-  `widget_id`, `text`, `style`, `bindings`, `property_bindings`, connector `from` / `to` / `route` / `points`, and
-  `action` (`kind ∈ none|inspect|trend|dashboard|page`, `dashboard_id`, `page`, `carry_variables`) —
-  `application/dashboards/documents.py::CanvasObject`.
+  `widget_id`, `text`, `style`, `bindings`, `property_bindings`, connector `from` / `to` / `route` / `points`,
+  `action` (`kind ∈ none|inspect|trend|dashboard|page|live_data`, `dashboard_id`, `page`, `carry_variables`), the
+  optional `custom_symbol_id` (only `kind: "image"`, must resolve in the same document and may not be combined with
+  `style.image_data`), `display_binding_ids` (only `kind: "symbol"`, or `kind: "image"` with `custom_symbol_id`), and
+  connector `anchor_geometry: "rotated"|null` — `application/dashboards/documents.py::CanvasObject`.
+* a top-level `custom_symbols` list (v2, ≤ 24 definitions): `id` (`cs_…`), `name` (1-120 chars), `width`/`height`
+  (1-512, must equal the PNG IHDR) and `image_data` (PNG data URL, ≤ 400 000 chars). SVG is never stored: the Studio
+  validates a static SVG subset and rasterizes it to a transparent PNG in the browser before it reaches the API.
+  Definitions are dashboard-scoped and instances reference them by id (the PNG is not copied per instance).
+  `registry.check_png_image` also runs on the PNG signature and IHDR chunk.
+* connector anchors created by the Studio use the reserved v2 port namespace `bbox_00`…`bbox_15` (16 points: the four
+  corners plus the quarter, middle and three-quarter points of each side, clockwise from the top-left; index 0 is the
+  top-left corner, 4 the top-right, 8 the bottom-right, 12 the bottom-left, 15 the upper point of the left edge). Bbox endpoints always resolve against the
+  rotated box, may not target the same object, a connector, a widget proxy or a group, and a dangling bbox target keeps
+  the `DANGLING_CONNECTOR` draft warning and blocks publish through completeness. Native symbol ports and saved
+  `points` keep their previous geometry; a connector saved before this feature has no `anchor_geometry` and resolves
+  native ports unrotated.
+* `display_binding_ids` is presence-sensitive: **absent** means a legacy symbol keeps its single default readout,
+  an **explicit `[]`** means no inline readout, and 1-3 unique ids of that object's own bindings select those readouts
+  in order. The list survives save, publish, export/import, duplicate and template role remapping (only each binding
+  `source` is remapped, binding ids do not change). Readouts and the `live_data` dialog show the latest subscribed value
+  per source, not a replay of history; the same `useCanvasObjectData` path feeds dynamic properties.
+* `live_data` is accepted only on `kind: "symbol"` and on `kind: "image"` with `custom_symbol_id`; the presence of
+  `display_binding_ids` on any other kind is an error even when the list is empty.
 * `settings.layout_mode: "grid" | "canvas"` (default `grid`) and `settings.canvas`: `width`, `height` (320-8192),
   `scale_mode ∈ fit|actual|fill`, `background`, `grid_size` (4-100), `snap` (`documents.py::SettingsV2`, `CanvasSettings`).
 * per-widget and per-object `property_bindings` (≤ 16 per element): one target property plus a normal source, validated
@@ -1906,11 +1932,14 @@ Relative to §1-§7 above, v2 adds:
   `description?`, `category?`, `dashboard_id?` — a `dashboard_id` refreshes the stored snapshot), plus
   `DELETE /dashboards/{id}?force=true` (delete in any state; without `force` the archive-first rule still applies).
 * limits served with the registry (`registry.py`): `supported_schema_versions: [1, 2]`, `max_widgets=40`,
-  `max_variables=10`, `max_bindings_per_document=400`, `max_canvas_objects=200`, `max_document_bytes=1_500_000` (v1)
-  and `max_v2_document_bytes=2_000_000` (v2).
+  `max_variables=10`, `max_bindings_per_document=400` (≤ 20 per canvas object), `max_canvas_objects=200`,
+  `max_document_bytes=1_500_000` (v1) and `max_v2_document_bytes=2_000_000` (v2), `max_custom_symbols=24`,
+  `max_custom_symbol_px=512`.
 
 Unknown keys are still rejected, and the two validation levels are unchanged (structural on write, completeness +
-resolution on publish).
+resolution on publish). Documents written with the new v2 fields may be rejected by an older strict backend at
+write/validation time, so a partial rollback of only one runtime after such a document exists is not supported; keep a
+runtime that understands the new schema or restore the pre-feature revision through the supported path.
 
 ---
 

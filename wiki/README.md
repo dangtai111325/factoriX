@@ -300,6 +300,12 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 3. Trong `Live Bindings`, gắn dữ liệu có thật; dùng `Dynamic properties` để biểu diễn trạng thái, mức đầy hoặc thay đổi màu theo ngưỡng. `Click Action (View Mode)` cấu hình mở trend hoặc điều hướng khi xem nếu phù hợp. Đây là giám sát, không phải lệnh điều khiển thiết bị.
 4. `Fit` và xem Preview để kiểm tra cả phần dưới sơ đồ, biểu tượng, connector và widget; thử click action với quyền người xem.
 
+### Nối thiết bị, symbol tự nhập và dữ liệu trên sơ đồ
+
+- **16 điểm nối trên hộp bao:** khi chọn hoặc rê chuột một symbol, shape, label hay ảnh trong Studio, hộp bao hiện 16 điểm neo `bbox_00`–`bbox_15` — 4 góc và 3 điểm chia đều (1/4, 1/2, 3/4) trên mỗi cạnh, đánh số theo chiều kim đồng hồ từ góc trên trái. Kéo từ một điểm sang điểm của đối tượng khác để tạo connector trong **một** bước Undo; thả vào khoảng trống, bấm `Esc` hoặc mất pointer capture sẽ hủy và không đổi document. Điểm neo xoay cùng đối tượng; connector bám theo khi di chuyển, đổi kích thước hoặc xoay, và đổi `Straight`/vuông góc trong Inspector. Điểm neo chỉ có ở chế độ chỉnh sửa (không hiện ở Preview/View); cổng native của symbol hiện khi bật toggle `Ports`. Đối tượng ẩn không nhận nối; đối tượng khóa vẫn nhận nối nhưng không di chuyển/resize.
+- **Symbol tự nhập:** `Symbols` → `Custom` → `Import symbol` nhận PNG (khuyến nghị nền trong suốt) hoặc SVG tĩnh. SVG được kiểm tra theo allowlist và chuyển thành PNG ngay trên trình duyệt — backend chỉ nhận data URL PNG. Định nghĩa thuộc riêng dashboard đang mở và dùng lại được nhiều lần; tối đa 24 định nghĩa, cạnh dài ≤512 px, ảnh ≤400.000 ký tự, cả document v2 ≤2 MB. Đợt này không có thư viện dùng chung giữa dashboard hay tenant.
+- **Dữ liệu trên symbol:** mỗi symbol native hoặc symbol tự nhập nhận tối đa 20 nguồn; tick tối đa 3 nguồn để hiện readout cạnh hình (giá trị mới nhất, đơn vị và chất lượng). Không tick nguồn nào (`[]`) nghĩa là không có readout; symbol cũ chưa cấu hình vẫn giữ badge mặc định như trước. Đặt `Click Action` = `Show live data` để bấm vào symbol ở chế độ View mở bảng tất cả nguồn của object đó; bảng và readout hiển thị giá trị mới nhất đang subscribe, không phát lại lịch sử.
+
 ![Canvas Studio](images/27-dashboard-canvas-editor.png)
 
 *27 — Canvas Studio với Symbol Palette, các lớp và Inspector của đối tượng.*
@@ -312,6 +318,7 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 
 - **`Preview`** để thử dữ liệu, time range và bố cục; **`Validate`** để sửa lỗi cấu hình; **`Save`** để lưu draft; **`Publish`** để tạo revision cho người xem. Mở lại qua `Open` để kiểm tra đúng revision và quyền.
 - Trong catalog, `Duplicate` để làm biến thể; `Import JSON`/`Export JSON` để chuyển cấu hình. Sau khi import, xem lại các tham chiếu dữ liệu vì ID tại môi trường khác có thể không tồn tại. `Archive` để đưa khỏi danh sách active; xem mục `Archived` để khôi phục khi cần.
+- Schema v2 là strict: runtime cũ hơn có thể từ chối khi ghi/validate document đã dùng `custom_symbols`, `custom_symbol_id`, `display_binding_ids` hay `anchor_geometry`. Vì vậy không rollback riêng backend hoặc frontend sau khi đã có document dùng trường mới; cần giữ runtime hiểu schema mới, hoặc khôi phục revision trước tính năng qua quy trình được hỗ trợ.
 - Ở chế độ xem, chọn biến dashboard, khoảng thời gian và tốc độ làm mới; `Kiosk` dành cho màn hình giám sát. Chọn `Ad Hoc Trend`, `View data` hoặc toàn màn hình widget khi menu loại widget đó có hỗ trợ.
 
 ### Từ điển đầy đủ 49 Loại Widget (8 nhóm)

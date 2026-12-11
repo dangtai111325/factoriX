@@ -4,24 +4,46 @@
 import React from 'react';
 import { Copy, Trash2 } from 'lucide-react';
 import type { Binding, CanvasObject, DashboardDocument, PropertySpec, SymbolManifest } from '../../../features/dashboard/types';
+import { removeObjectBinding } from '../../../features/dashboard/document';
 import { PAGE_ROUTES } from '../../../features/dashboard/nav';
 import { PropertyBindingsEditor } from './PropertyBindingsEditor';
 
 const inputCls =
   'w-full h-8 px-2.5 border border-[#D4DFEC] rounded-lg text-[12px] bg-white text-[#111B37] focus:outline-none focus:border-blue-500';
 
+function bindingTitle(b: Binding): string {
+  if (b.label) return b.label;
+  const s = b.source;
+  if (s.kind === 'model_field') return s.field_path || s.model_id;
+  if (s.kind === 'signal_key') return `${s.variable}.${s.key}`;
+  if (s.kind === 'role') return s.role;
+  return s.signal_id || b.id;
+}
+
+function bindingSource(b: Binding): string {
+  const s = b.source;
+  if (s.kind === 'model_field') return `Data model · ${s.model_id}`;
+  if (s.kind === 'signal_key') return 'Signal key';
+  if (s.kind === 'role') return 'Dashboard role';
+  return 'Signal';
+}
+
 export const CanvasObjectInspector: React.FC<{
   object: CanvasObject;
   doc: DashboardDocument;
   symbolManifest?: SymbolManifest;
   propertySpecs?: PropertySpec[];
+  /** Server advertises PID readouts (custom symbol library present). */
+  pidFeatures: boolean;
   onChangeObject: (patch: (o: CanvasObject) => CanvasObject, coalesce?: string) => void;
   onAddSource: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
-}> = ({ object, doc, symbolManifest, propertySpecs, onChangeObject, onAddSource, onDuplicate, onDelete }) => {
+}> = ({ object, doc, symbolManifest, propertySpecs, pidFeatures, onChangeObject, onAddSource, onDuplicate, onDelete }) => {
   const g = object.geometry;
   const s = object.style;
+  const canDisplayRefs = object.kind === 'symbol' || (object.kind === 'image' && !!object.custom_symbol_id);
+  const canConfigureReadouts = canDisplayRefs && pidFeatures;
 
   return (
     <div className="flex flex-col min-h-0 h-full">
@@ -144,10 +166,10 @@ export const CanvasObjectInspector: React.FC<{
           )}
         </div>
 
-        {(object.kind === 'symbol' || object.kind === 'connector') && (
+        {(object.kind === 'connector' || canDisplayRefs) && (
           <div className="space-y-2 border-t border-[#E3EAF3] pt-2.5">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold text-[#334568]">Live Bindings ({object.bindings.length})</span>
+              <span className="text-[11px] font-semibold text-[#334568]">Live data ({object.bindings.length})</span>
               <button
                 type="button"
                 onClick={onAddSource}
@@ -156,18 +178,52 @@ export const CanvasObjectInspector: React.FC<{
                 + Source
               </button>
             </div>
-            {object.bindings.map((b: Binding, idx: number) => (
-              <div key={b.id} className="flex items-center justify-between gap-1 text-[11px] bg-slate-50 px-2 py-1 rounded border border-[#E3EAF3]">
-                <span className="truncate font-mono">{b.label || b.id}</span>
-                <button
-                  type="button"
-                  onClick={() => onChangeObject((o) => ({ ...o, bindings: o.bindings.filter((_, j) => j !== idx) }))}
-                  className="text-red-500 hover:text-red-700"
-                >
-                  ×
-                </button>
-              </div>
-            ))}
+            {canConfigureReadouts && (
+              <p className="text-[10px] text-[#657794]">
+                Tick up to 3 sources to show under the object. Leave all unticked to show nothing; a symbol saved before this option keeps its single value badge.
+              </p>
+            )}
+            {object.bindings.map((b: Binding) => {
+              const refs = object.display_binding_ids;
+              const checked = !!refs && refs.includes(b.id);
+              const full = !!refs && refs.length >= 3 && !checked;
+              const usedByProps = object.property_bindings.some((pb) => pb.binding_id === b.id);
+              return (
+                <div key={b.id} className="flex items-start justify-between gap-1 text-[11px] bg-slate-50 px-2 py-1 rounded border border-[#E3EAF3]">
+                  <div className="min-w-0 flex items-start gap-1.5">
+                    {canConfigureReadouts && (
+                      <input
+                        type="checkbox"
+                        className="mt-0.5"
+                        checked={checked}
+                        disabled={full}
+                        aria-label={`Show ${bindingTitle(b)} under the object`}
+                        onChange={(e) => {
+                          const next = refs || [];
+                          onChangeObject((o) => ({
+                            ...o,
+                            display_binding_ids: e.target.checked ? [...next, b.id].slice(0, 3) : next.filter((id) => id !== b.id),
+                          }));
+                        }}
+                      />
+                    )}
+                    <span className="min-w-0">
+                      <span className="block truncate font-semibold">{bindingTitle(b)}</span>
+                      <span className="block text-[10px] text-[#94A3B8] truncate">{bindingSource(b)}</span>
+                      {usedByProps && <span className="block text-[10px] text-amber-700">Used by a dynamic property</span>}
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onChangeObject((o) => removeObjectBinding(o, b.id))}
+                    className="text-red-500 hover:text-red-700"
+                    aria-label={`Remove ${bindingTitle(b)}`}
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })}
             <PropertyBindingsEditor
               value={object.property_bindings}
               bindings={object.bindings}
@@ -188,6 +244,7 @@ export const CanvasObjectInspector: React.FC<{
             <option value="none">None</option>
             <option value="trend">Open Ad Hoc Trend</option>
             <option value="inspect">Inspect live data</option>
+            {(canConfigureReadouts || object.action.kind === 'live_data') && <option value="live_data">Show live data</option>}
             <option value="dashboard">Navigate to dashboard</option>
             <option value="page">Navigate to page</option>
           </select>

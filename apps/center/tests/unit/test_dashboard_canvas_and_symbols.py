@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import base64
+import json
+
 from httpx import ASGITransport, AsyncClient
 from types import SimpleNamespace
 import pytest
 
 from _dashboard_fakes import ACTOR, SIG_SPEED_1, TENANT, CatalogDB, DashboardStore, install_catalog, install_store
+from factorix.application.dashboards import registry as R
 from factorix.application.dashboards import symbols as SY
 from factorix.application.dashboards.documents import completeness_issues, validate_structure
 
@@ -103,3 +107,273 @@ async def test_symbol_types_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     assert resp.status_code == 200
     body = resp.json()
     assert len(body["categories"]) == 11 and len(body["symbol_types"]) == len(SY.SYMBOL_TYPES)
+
+
+# ---- custom symbols (imported PNG palette), display bindings and bbox anchors -------------------------------
+
+
+def png_data_url(width: int, height: int) -> str:
+    """A minimal PNG whose signature and IHDR chunk are real (enough for structural validation)."""
+    ihdr = (13).to_bytes(4, "big") + b"IHDR" + width.to_bytes(4, "big") + height.to_bytes(4, "big") + b"\x08\x02\x00\x00\x00"
+    return "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + ihdr + b"\x00\x00\x00\x00").decode()
+
+
+def custom_symbol(cs_id: str = "cs_logo", width: int = 64, height: int = 48, name: str = "Imported pump",
+                  image_data: str | None = None) -> dict:
+    return {"id": cs_id, "name": name, "width": width, "height": height,
+            "image_data": png_data_url(width, height) if image_data is None else image_data}
+
+
+def signal_binding(binding_id: str) -> dict:
+    return {"id": binding_id, "source": {"kind": "signal", "signal_id": SIG_SPEED_1}}
+
+
+def canvas_doc(*objects: dict, custom_symbols: list | None = None) -> dict:
+    out: dict = {"schema_version": 2, "settings": {"layout_mode": "canvas"}, "widgets": [], "objects": list(objects)}
+    if custom_symbols is not None:
+        out["custom_symbols"] = custom_symbols
+    return out
+
+
+def symbol_obj(object_id: str = "o_pump", bindings: list | None = None, **fields) -> dict:
+    return {"id": object_id, "kind": "symbol", "symbol_ref": {"id": "pump_centrifugal", "version": 1},
+            "bindings": bindings or [], **fields}
+
+
+def rejected(raw: dict) -> list[str]:
+    """Assert the document is rejected and return its error codes."""
+    normalized, issues = validate_structure(raw)
+    assert normalized is None, "expected the document to be rejected"
+    return [i["code"] for i in issues if i["severity"] == "error"]
+
+
+def test_custom_symbols_display_bindings_and_bbox_round_trip() -> None:
+    pump = symbol_obj(bindings=[signal_binding("b_1"), signal_binding("b_2"), signal_binding("b_3")],
+                      display_binding_ids=["b_1", "b_2", "b_3"])
+    logo = {"id": "o_logo", "kind": "image", "custom_symbol_id": "cs_logo", "display_binding_ids": ["b_img"],
+            "bindings": [signal_binding("b_img")]}
+    link = {"id": "o_link", "kind": "connector", "anchor_geometry": "rotated",
+            "from": {"object_id": "o_pump", "port_id": "bbox_03"}, "to": {"object_id": "o_logo", "port_id": "bbox_12"}}
+    raw = canvas_doc(pump, logo, link, custom_symbols=[custom_symbol()])
+
+    normalized, issues = validate_structure(raw)
+    assert issues == []
+    assert normalized["custom_symbols"] == [custom_symbol()]
+    by_id = {o["id"]: o for o in normalized["objects"]}
+    assert by_id["o_pump"]["display_binding_ids"] == ["b_1", "b_2", "b_3"]
+    assert by_id["o_logo"]["custom_symbol_id"] == "cs_logo"
+    assert by_id["o_logo"]["display_binding_ids"] == ["b_img"]
+    assert by_id["o_link"]["anchor_geometry"] == "rotated"
+    assert by_id["o_link"]["from"] == {"object_id": "o_pump", "port_id": "bbox_03"}
+    assert by_id["o_link"]["to"] == {"object_id": "o_logo", "port_id": "bbox_12"}
+
+    again, again_issues = validate_structure(json.loads(json.dumps(normalized)))
+    assert again_issues == [] and again == normalized
+
+
+def test_custom_symbol_image_and_metadata_rules() -> None:
+    normalized, issues = validate_structure(canvas_doc(custom_symbols=[custom_symbol()]))
+    assert issues == []
+    assert normalized["custom_symbols"] == [{"id": "cs_logo", "name": "Imported pump", "width": 64, "height": 48,
+                                             "image_data": png_data_url(64, 48)}]
+    assert R.check_png_image(png_data_url(7, 9)) == (7, 9)
+
+    svg = "data:image/svg+xml;base64," + base64.b64encode(b"<svg onload='alert(1)'/>").decode()
+    gif = "data:image/gif;base64," + base64.b64encode(b"GIF89a" + b"\x00" * 8).decode()
+    jpeg = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8\xff\xe0" + b"\x00" * 8).decode()
+    signature_only = "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00" * 16).decode()
+    for image_data, code in (
+        (svg, "IMAGE_INVALID"),
+        ("https://example.com/logo.png", "IMAGE_INVALID"),
+        ("data:image/png;base64,!!!", "IMAGE_INVALID"),
+        (gif, "IMAGE_INVALID"),
+        (jpeg, "IMAGE_INVALID"),
+        (signature_only, "IMAGE_INVALID"),  # PNG signature but no IHDR chunk
+        (png_data_url(64, 64), "IMAGE_INVALID"),  # IHDR is 64x64, metadata says 64x48
+        ("data:image/png;base64," + "A" * R.MAX_IMAGE_CHARS, "TOO_LONG"),
+    ):
+        codes = rejected(canvas_doc(custom_symbols=[custom_symbol(image_data=image_data)]))
+        assert code in codes, (image_data[:40], codes)
+
+    for patch, code in (
+        ({"name": ""}, "REQUIRED"),
+        ({"name": "x" * 121}, "TOO_LONG"),
+        ({"width": 0}, "OUT_OF_RANGE"),
+        ({"height": R.MAX_CUSTOM_SYMBOL_PX + 1}, "OUT_OF_RANGE"),
+        ({"width": 64.0}, "INVALID_TYPE"),
+        ({"image_data": 5}, "INVALID_TYPE"),
+        ({"id": "logo"}, "INVALID_VALUE"),
+        ({"id": "cs_" + "x" * 41}, "INVALID_VALUE"),
+        ({"extra": 1}, "UNKNOWN_KEY"),
+    ):
+        codes = rejected(canvas_doc(custom_symbols=[{**custom_symbol(), **patch}]))
+        assert code in codes, (patch, codes)
+
+    assert "DUPLICATE_ID" in rejected(canvas_doc(custom_symbols=[custom_symbol(), custom_symbol()]))
+    many = [custom_symbol(f"cs_{i}", name=f"Symbol {i}") for i in range(R.MAX_CUSTOM_SYMBOLS + 1)]
+    assert "LIMIT" in rejected(canvas_doc(custom_symbols=many))
+    assert "INVALID_TYPE" in rejected(canvas_doc(custom_symbols="cs_logo"))
+    assert "INVALID_TYPE" in rejected(canvas_doc(custom_symbols=["cs_logo"]))
+
+
+def test_custom_symbol_reference_rules() -> None:
+    # custom_symbol_id is image-only
+    assert "INVALID_REF" in rejected(canvas_doc(symbol_obj(custom_symbol_id="cs_logo"), custom_symbols=[custom_symbol()]))
+    # it must resolve inside this document
+    assert "INVALID_REF" in rejected(canvas_doc({"id": "o_img", "kind": "image", "custom_symbol_id": "cs_missing"},
+                                                custom_symbols=[custom_symbol()]))
+    assert "INVALID_REF" in rejected(canvas_doc({"id": "o_img", "kind": "image", "custom_symbol_id": "cs_logo"}))
+    # it never replaces the embedded image
+    conflict = {"id": "o_img", "kind": "image", "custom_symbol_id": "cs_logo",
+                "style": {"image_data": png_data_url(8, 8)}}
+    assert "INVALID_VALUE" in rejected(canvas_doc(conflict, custom_symbols=[custom_symbol()]))
+
+    # a plain image without a custom symbol keeps working and gains no new key
+    plain, plain_issues = validate_structure(canvas_doc({"id": "o_img", "kind": "image",
+                                                         "style": {"image_data": png_data_url(8, 8)}}))
+    assert plain_issues == []
+    assert "custom_symbol_id" not in plain["objects"][0]
+    assert "custom_symbols" not in plain
+
+
+def test_display_binding_ids_rules() -> None:
+    bindings = [signal_binding(f"b_{i}") for i in range(1, 5)]
+    base = symbol_obj(bindings=bindings)
+    assert rejected(canvas_doc({**base, "display_binding_ids": ["b_1", "b_2", "b_3", "b_4"]})) == ["LIMIT"]
+    assert rejected(canvas_doc({**base, "display_binding_ids": ["b_1", "b_1"]})) == ["DUPLICATE_ID"]
+    assert rejected(canvas_doc({**base, "display_binding_ids": ["b_9"]})) == ["INVALID_REF"]
+
+    # a reference to another object's binding is invalid
+    other = {"id": "o_pump2", "kind": "symbol", "symbol_ref": {"id": "pump_centrifugal", "version": 1},
+             "bindings": [signal_binding("b_9")]}
+    assert rejected(canvas_doc({**base, "display_binding_ids": ["b_9"]}, other)) == ["INVALID_REF"]
+
+    # display bindings exist on symbols and custom image symbols only, even as an explicit empty list
+    for obj in (
+        {"id": "o_rect", "kind": "shape", "shape_kind": "rect", "bindings": [signal_binding("b_1")],
+         "display_binding_ids": ["b_1"]},
+        {"id": "o_lbl", "kind": "label", "text": "P-101", "bindings": [signal_binding("b_1")],
+         "display_binding_ids": ["b_1"]},
+        {"id": "o_con", "kind": "connector", "bindings": [signal_binding("b_1")], "display_binding_ids": ["b_1"],
+         "from": {"x": 1, "y": 2}, "to": {"x": 5, "y": 6}},
+        {"id": "o_rect2", "kind": "shape", "shape_kind": "rect", "display_binding_ids": []},
+        {"id": "o_img", "kind": "image", "display_binding_ids": []},
+    ):
+        assert rejected(canvas_doc(obj)) == ["INVALID_REF"], obj["kind"]
+
+    # an explicit empty list is intentional (no readout) and survives normalization and revalidation
+    normalized, issues = validate_structure(canvas_doc({**base, "display_binding_ids": []}))
+    assert issues == [] and normalized["objects"][0]["display_binding_ids"] == []
+    again, again_issues = validate_structure(json.loads(json.dumps(normalized)))
+    assert again_issues == [] and again == normalized
+    # absence is still preserved for a legacy symbol
+    legacy, legacy_issues = validate_structure(canvas_doc(base))
+    assert legacy_issues == [] and "display_binding_ids" not in legacy["objects"][0]
+
+
+def test_anchor_geometry_and_bbox_anchor_rules() -> None:
+    pump = symbol_obj()
+    # anchor_geometry is connector-only
+    assert "INVALID_GEOMETRY" in rejected(canvas_doc({**pump, "anchor_geometry": "rotated"}))
+    # reserved anchor ids are bbox_00..bbox_15
+    bad_port = {"id": "o_c", "kind": "connector", "from": {"object_id": "o_pump", "port_id": "bbox_99"},
+                "to": {"x": 0, "y": 0}}
+    assert "INVALID_REF" in rejected(canvas_doc(pump, bad_port))
+    # legacy port ids are not tightened
+    legacy, legacy_issues = validate_structure(canvas_doc(pump, {"id": "o_c", "kind": "connector",
+                                                                 "from": {"object_id": "o_pump", "port_id": "outlet"},
+                                                                 "to": {"x": 1, "y": 2}}))
+    assert legacy_issues == []
+    assert legacy["objects"][1]["from"] == {"object_id": "o_pump", "port_id": "outlet"}
+
+    # hidden/locked objects still accept bbox anchors (visibility is UI-only)
+    hidden = {**pump, "hidden": True, "locked": True}
+    anchored, anchored_issues = validate_structure(canvas_doc(hidden, {"id": "o_c8", "kind": "connector",
+                                                                       "from": {"object_id": "o_pump", "port_id": "bbox_07"},
+                                                                       "to": {"x": 0, "y": 0}}))
+    assert anchored_issues == [] and anchored["objects"][1]["from"]["port_id"] == "bbox_07"
+
+    # a bbox anchor may not target a connector, a widget proxy or a group
+    con_target = {"id": "o_c2", "kind": "connector", "from": {"x": 0, "y": 0}, "to": {"x": 1, "y": 1}}
+    bbox_to_connector = {"id": "o_c3", "kind": "connector", "from": {"object_id": "o_c2", "port_id": "bbox_00"},
+                         "to": {"x": 3, "y": 4}}
+    assert "INVALID_REF" in rejected(canvas_doc(con_target, bbox_to_connector))
+    group = {"id": "o_group", "kind": "group"}
+    bbox_to_group = {"id": "o_c4", "kind": "connector", "from": {"object_id": "o_group", "port_id": "bbox_01"},
+                     "to": {"x": 3, "y": 4}}
+    assert "INVALID_REF" in rejected(canvas_doc(group, bbox_to_group))
+    widget_doc = {
+        "schema_version": 2, "settings": {"layout_mode": "canvas"},
+        "widgets": [{"id": "w_kpi", "type": "kpi", "layout": {"lg": {"x": 0, "y": 0, "w": 3, "h": 3}},
+                     "bindings": [], "options": {}}],
+        "objects": [
+            {"id": "o_widget", "kind": "widget", "widget_id": "w_kpi"},
+            {"id": "o_c5", "kind": "connector", "from": {"object_id": "o_widget", "port_id": "bbox_15"},
+             "to": {"x": 3, "y": 4}},
+        ],
+    }
+    assert "INVALID_REF" in rejected(widget_doc)
+
+    # both anchors on the same object are rejected
+    self_link = {"id": "o_c6", "kind": "connector", "from": {"object_id": "o_pump", "port_id": "bbox_00"},
+                 "to": {"object_id": "o_pump", "port_id": "bbox_15"}}
+    assert "INVALID_REF" in rejected(canvas_doc(pump, self_link))
+
+    # a missing bbox target keeps the existing draft warning (publish completeness then fails)
+    missing = {"id": "o_c7", "kind": "connector", "from": {"object_id": "o_ghost", "port_id": "bbox_00"},
+               "to": {"x": 3, "y": 4}}
+    normalized, issues = validate_structure(canvas_doc(pump, missing))
+    assert normalized is not None, issues
+    assert [(i["code"], i["severity"]) for i in issues] == [("DANGLING_CONNECTOR", "warning")]
+    assert any(i["code"] == "DANGLING_CONNECTOR" and i["severity"] == "error" for i in completeness_issues(normalized))
+
+
+def test_legacy_canvas_documents_gain_no_new_keys() -> None:
+    raw = {
+        "schema_version": 2,
+        "settings": {"layout_mode": "canvas",
+                     "canvas": {"width": 1600, "height": 900, "scale_mode": "fit", "grid_size": 10, "snap": True}},
+        "widgets": [],
+        "objects": [
+            {"id": "o_tank", "kind": "symbol", "symbol_ref": {"id": "vessel_vertical", "version": 1},
+             "bindings": [{"id": "b_lvl", "role": "level", "source": {"kind": "signal", "signal_id": SIG_SPEED_1}}]},
+            {"id": "o_pump", "kind": "symbol", "symbol_ref": {"id": "pump_centrifugal", "version": 1}},
+            {"id": "o_pipe", "kind": "connector", "from": {"object_id": "o_tank", "port_id": "right"},
+             "to": {"object_id": "o_pump", "port_id": "inlet"}},
+        ],
+    }
+    normalized, issues = validate_structure(raw)
+    assert issues == []
+    assert list(normalized) == ["schema_version", "settings", "variables", "widgets", "objects"]
+    serialized = json.dumps(normalized, separators=(",", ":"))
+    for key in ("custom_symbols", "custom_symbol_id", "display_binding_ids", "anchor_geometry"):
+        assert key not in serialized
+    legacy_keys = {"id", "kind", "label", "geometry", "locked", "hidden", "parent_id", "symbol_ref", "shape_kind",
+                   "widget_id", "text", "style", "bindings", "property_bindings", "route", "points", "action"}
+    for obj in normalized["objects"]:
+        expected = legacy_keys | ({"from", "to"} if obj["kind"] == "connector" else set())
+        assert set(obj) == expected, (obj["id"], sorted(set(obj) ^ expected))
+
+    v1, v1_issues = validate_structure({"schema_version": 1, "widgets": []})
+    assert v1_issues == [] and list(v1) == ["schema_version", "settings", "variables", "widgets"]
+
+
+def test_live_data_action_is_only_valid_on_symbol_kinds() -> None:
+    logo = {"id": "o_logo", "kind": "image", "custom_symbol_id": "cs_logo", "action": {"kind": "live_data"}}
+    normalized, issues = validate_structure(canvas_doc(symbol_obj(action={"kind": "live_data"}), logo,
+                                                       custom_symbols=[custom_symbol()]))
+    assert issues == []
+    assert [o["action"]["kind"] for o in normalized["objects"]] == ["live_data", "live_data"]
+
+    for obj in (
+        {"id": "o_rect", "kind": "shape", "shape_kind": "rect", "action": {"kind": "live_data"}},
+        {"id": "o_img2", "kind": "image", "action": {"kind": "live_data"}},
+        {"id": "o_con", "kind": "connector", "action": {"kind": "live_data"},
+         "from": {"x": 0, "y": 0}, "to": {"x": 1, "y": 1}},
+    ):
+        assert rejected(canvas_doc(obj)) == ["INVALID_VALUE"], obj["kind"]
+
+    # the older action kinds stay unrestricted for legacy compatibility
+    shape, shape_issues = validate_structure(canvas_doc({"id": "o_rect3", "kind": "shape", "shape_kind": "rect",
+                                                         "action": {"kind": "page", "page": "signals"}}))
+    assert shape_issues == [] and shape["objects"][0]["action"]["kind"] == "page"

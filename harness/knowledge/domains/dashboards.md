@@ -48,3 +48,12 @@ The dashboard document: widgets, bindings to signals or model fields, layout, th
 - The editor edits a draft; the view page reads the published revision. They are not the same document.
 - Publication is blocked while validation reports errors, and no revision number is consumed by a failed publish.
 - A widget that needs history is validated differently from a live-only widget.
+- Canvas v2 documents may carry `custom_symbols` (dashboard-scoped PNG definitions, ≤ 24, ≤ 512 px, PNG data URL only),
+  `custom_symbol_id` on `kind: "image"`, `display_binding_ids` (symbol or custom image; ≤ 3; absent = legacy default
+  readout, `[]` = none) and connector `anchor_geometry` with reserved `bbox_00`…`bbox_15` endpoints (four corners plus
+  the quarter, middle and three-quarter points of each side). SVG exists only in the browser import path and is
+  rasterized before saving.
+- `live_data` is a click action reserved for symbols and custom image symbols; readouts and its dialog show the latest
+  subscribed value, not history. A dangling bbox anchor keeps the draft warning and blocks publish via completeness.
+- An older strict backend may reject a document that uses these fields at write/validation time, so a partial
+  backend/frontend rollback after such a document is saved is not supported.

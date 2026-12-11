@@ -43,6 +43,8 @@ MAX_REGIONS = 5
 MAX_REGION_VERTICES = 100
 MAX_LIST_ITEMS = 101
 MAX_IMAGE_CHARS = 400_000
+MAX_CUSTOM_SYMBOLS = 24
+MAX_CUSTOM_SYMBOL_PX = 512
 
 LIMITS: dict[str, Any] = {
     "max_widgets": MAX_WIDGETS,
@@ -63,6 +65,8 @@ LIMITS: dict[str, Any] = {
     "max_thresholds": MAX_THRESHOLDS,
     "max_mappings": MAX_MAPPINGS,
     "max_image_chars": MAX_IMAGE_CHARS,
+    "max_custom_symbols": MAX_CUSTOM_SYMBOLS,
+    "max_custom_symbol_px": MAX_CUSTOM_SYMBOL_PX,
 }
 
 RELATIVE_RANGES = ("5m", "15m", "30m", "1h", "3h", "6h", "12h", "24h", "2d", "7d", "30d")
@@ -986,6 +990,29 @@ def check_image(value: str) -> None:
         ok = any(raw.startswith(m) for m in _IMAGE_MAGIC[kind])
     if not ok:
         raise OptionError("IMAGE_INVALID", f"The image content is not {kind.upper()}.")
+
+
+def check_png_image(value: str) -> tuple[int, int]:
+    """Validate a PNG data URL and return its ``(width, height)`` read from the IHDR chunk.
+
+    Custom canvas symbols must stay lossless and self-contained, so only ``data:image/png;base64``
+    is accepted (no SVG, no remote URL, no other raster format).
+    """
+    if not isinstance(value, str):
+        raise OptionError("IMAGE_INVALID", "The image must be a data URL string.")
+    if not value.startswith("data:image/png;base64,"):
+        raise OptionError("IMAGE_INVALID", "Custom symbols accept only data:image/png;base64 images (no SVG, no URL, no other format).")
+    check_image(value)
+    raw = base64.b64decode(value[len("data:image/png;base64,"):], validate=True)
+    if len(raw) < 24 or raw[12:16] != b"IHDR":
+        raise OptionError("IMAGE_INVALID", "The PNG does not start with an IHDR chunk.")
+    if int.from_bytes(raw[8:12], "big") != 13:
+        raise OptionError("IMAGE_INVALID", "The PNG IHDR chunk must be 13 bytes long.")
+    width = int.from_bytes(raw[16:20], "big")
+    height = int.from_bytes(raw[20:24], "big")
+    if width < 1 or height < 1:
+        raise OptionError("IMAGE_INVALID", "The PNG declares an empty pixel size.")
+    return width, height
 
 
 def unsafe_links(content: str) -> list[str]:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import copy
 from typing import Any
 from uuid import UUID
@@ -444,3 +445,96 @@ async def test_publish_archive_delete_emit_catalog_changes(
     await svc.set_archived(SESSION, TENANT, ACTOR, UUID(d["id"]), VersionIn(version=back["version"]), CID, archived=True)
     await svc.delete_dashboard(SESSION, TENANT, ACTOR, UUID(d["id"]), CID)
     assert [(c[1], c[2]["status"]) for c in calls] == [("TOMBSTONE", "ARCHIVED"), ("TOMBSTONE", "DELETED")]
+
+
+# ---- schema v2 canvas: custom symbols, readouts and bbox anchors through every lifecycle path ---------------
+
+
+def _canvas_png(width: int = 64, height: int = 48) -> str:
+    """A data URL whose PNG signature and IHDR chunk are real (enough for structural validation)."""
+    ihdr = (13).to_bytes(4, "big") + b"IHDR" + width.to_bytes(4, "big") + height.to_bytes(4, "big") + b"\x08\x02\x00\x00\x00"
+    return "data:image/png;base64," + base64.b64encode(b"\x89PNG\r\n\x1a\n" + ihdr + b"\x00\x00\x00\x00").decode()
+
+
+def canvas_v2_document() -> dict[str, Any]:
+    return {
+        "schema_version": 2,
+        "settings": {"layout_mode": "canvas"},
+        "variables": [],
+        "widgets": [],
+        "custom_symbols": [{"id": "cs_tank", "name": "Tank site A", "width": 64, "height": 48, "image_data": _canvas_png()}],
+        "objects": [
+            {"id": "o_pump", "kind": "symbol", "label": "P-101", "symbol_ref": {"id": "pump_centrifugal", "version": 1},
+             "geometry": {"x": 100, "y": 100, "w": 110, "h": 100, "rotation": 0, "z_index": 2},
+             "bindings": [{"id": "b_flow", "source": {"kind": "signal", "signal_id": SIG_SPEED_1}}],
+             "display_binding_ids": ["b_flow"]},
+            {"id": "o_tank", "kind": "image", "label": "Tank A", "custom_symbol_id": "cs_tank",
+             "geometry": {"x": 300, "y": 100, "w": 120, "h": 90, "rotation": 30, "z_index": 3},
+             "bindings": [{"id": "b_level", "source": {"kind": "signal", "signal_id": SIG_SPEED_1}}],
+             "display_binding_ids": [],
+             "action": {"kind": "live_data"}},
+            {"id": "o_pipe", "kind": "connector", "anchor_geometry": "rotated",
+             "from": {"object_id": "o_pump", "port_id": "bbox_07"},
+             "to": {"object_id": "o_tank", "port_id": "bbox_13"}},
+        ],
+    }
+
+
+async def test_canvas_v2_custom_symbols_survive_draft_publish_export_import_duplicate(env: tuple[DashboardStore, CatalogDB]) -> None:
+    store, _ = env
+    source = canvas_v2_document()
+    d = await patch(await create(), document=source)
+    stored = d["document"]
+    objects = {o["id"]: o for o in stored["objects"]}
+    assert stored["custom_symbols"] == source["custom_symbols"]
+    assert objects["o_tank"]["custom_symbol_id"] == "cs_tank" and objects["o_tank"]["action"]["kind"] == "live_data"
+    assert objects["o_tank"]["display_binding_ids"] == []  # explicit "no readout" is preserved, not dropped
+    assert objects["o_pump"]["display_binding_ids"] == ["b_flow"]
+    assert objects["o_pipe"]["anchor_geometry"] == "rotated"
+    assert objects["o_pipe"]["from"] == {"object_id": "o_pump", "port_id": "bbox_07"}
+
+    assert (await svc.get_dashboard(SESSION, TENANT, UUID(d["id"])))["document"] == stored
+
+    published = await publish(d)
+    assert published["status"] == "PUBLISHED" and published["published_revision"] == 1
+    revision = store.revisions[d["id"]][0]
+    assert revision["document_json"] == stored
+    assert (await svc.get_published(SESSION, TENANT, UUID(d["id"])))["document"] == stored
+
+    exported = await svc.export_dashboard(SESSION, TENANT, UUID(d["id"]))
+    assert exported["document"] == stored
+    imported = await svc.import_dashboard(SESSION, TENANT, ACTOR, ImportIn(payload=exported), CID)
+    assert imported["document"] == stored
+
+    copy_ = await svc.duplicate_dashboard(SESSION, TENANT, ACTOR, UUID(d["id"]), DuplicateIn(name="Copy"), CID)
+    assert copy_["document"] == stored
+
+
+async def test_canvas_v2_template_remap_keeps_symbols_readouts_and_anchors(env: tuple[DashboardStore, CatalogDB]) -> None:
+    store, _ = env
+    d = await patch(await create(), document=canvas_v2_document())
+    tpl = await svc.create_template(SESSION, TENANT, ACTOR, TemplateIn(dashboard_id=d["id"], name="Canvas P&ID"), CID)
+    assert [r["id"] for r in tpl["roles"]] == ["r_1"]  # both objects share one source
+    template_doc = store.templates[tpl["id"]]["document_json"]
+    assert "signal_id" not in str(template_doc) and template_doc["custom_symbols"] == d["document"]["custom_symbols"]
+
+    made = await create(template_id=tpl["id"], role_map={"r_1": {"kind": "signal", "signal_id": SIG_STATE_1}})
+    objects = {o["id"]: o for o in made["document"]["objects"]}
+    assert made["document"]["custom_symbols"] == d["document"]["custom_symbols"]
+    # binding ids are preserved, so the pinned readouts and the anchor marker survive the remap
+    assert [b["id"] for b in objects["o_pump"]["bindings"]] == ["b_flow"]
+    assert {b["source"]["signal_id"] for o in objects.values() for b in o["bindings"]} == {SIG_STATE_1}
+    assert objects["o_pump"]["display_binding_ids"] == ["b_flow"]
+    assert objects["o_tank"]["display_binding_ids"] == [] and objects["o_tank"]["action"]["kind"] == "live_data"
+    assert objects["o_pipe"]["anchor_geometry"] == "rotated"
+
+
+async def test_canvas_v2_dangling_bbox_anchor_blocks_publish_without_a_revision(env: tuple[DashboardStore, CatalogDB]) -> None:
+    store, _ = env
+    doc = canvas_v2_document()
+    doc["objects"][2]["to"] = {"object_id": "o_ghost", "port_id": "bbox_00"}
+    d = await patch(await create(), document=doc)
+    assert [w["code"] for w in d["warnings"]] == ["DANGLING_CONNECTOR"]
+    blocked = await raises(publish(d))
+    assert blocked.code == "PUBLISH_BLOCKED"
+    assert store.revisions.get(d["id"], []) == [] and d["published_revision"] is None

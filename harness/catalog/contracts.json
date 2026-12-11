@@ -234,7 +234,7 @@
   },
   {
     "id": "dashboard-document-schema",
-    "title": "Dashboard Studio document schema v1 (server and web mirror)",
+    "title": "Dashboard Studio document schema v1/v2 (server and web mirror)",
     "domains": [
       "dashboards",
       "web-console"
@@ -245,14 +245,19 @@
       "apps/center/src/factorix/application/dashboards/registry.py",
       "apps/center/src/factorix/application/dashboards/validation.py",
       "apps/web/src/features/dashboard/document.ts",
-      "apps/web/src/features/dashboard/types.ts"
+      "apps/web/src/features/dashboard/types.ts",
+      "apps/web/src/features/dashboard/canvas/connectionGeometry.ts",
+      "apps/web/src/features/dashboard/canvas/importCustomSymbol.ts"
     ],
     "tests": [
       "apps/center/tests/unit/test_dashboard_documents.py",
       "apps/center/tests/unit/test_dashboard_registry.py",
-      "apps/center/tests/integration/dashboards/test_dashboards_api.py"
+      "apps/center/tests/unit/test_dashboard_canvas_and_symbols.py",
+      "apps/center/tests/unit/test_dashboard_service.py",
+      "apps/center/tests/integration/dashboards/test_dashboards_api.py",
+      "apps/web/tests/dashboardExtra.test.ts"
     ],
-    "summary": "The server owns strict Pydantic document models with legacy upgrade and structural validation, and serves the widget registry/option specs so the client does not hard-code limits. The web app keeps a TypeScript mirror of the document model (document.ts) and of property binding rules (properties.ts). Gap: the only web test that exercises the mirror, apps/web/tests/dashboardExtra.test.ts, is run by no npm script and no CI job, so cross-language drift is undetected until runtime."
+    "summary": "The server owns strict Pydantic document models with legacy upgrade and structural validation, and serves the widget registry/option specs so the client does not hard-code limits. The web app keeps a TypeScript mirror of the document model (document.ts), of property binding rules (properties.ts) and of canvas connector geometry (connectionGeometry.ts). Schema v2 adds the coordinate canvas, the dashboard-scoped custom_symbols PNG library (SVG is validated and rasterized client-side; only PNG data URLs are stored, max 24 definitions, 512 px, 400k chars), the reserved bbox_00..bbox_15 connector anchors, presence-sensitive display_binding_ids (absent = legacy default readout, [] = none, max 3) and the live_data action restricted to symbols and custom image symbols. Documents using these fields may be rejected by an older strict backend at write/validation time, so a partial single-runtime rollback is unsupported. Gap: the only web test that exercises the mirror, apps/web/tests/dashboardExtra.test.ts, is run by no npm script and no CI job, so cross-language drift is undetected until runtime."
   },
   {
     "id": "storage-dsl-tdengine",
