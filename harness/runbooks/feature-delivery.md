@@ -48,7 +48,7 @@ Before approval, the plan fixes the choices below; changing one later is new sco
 | Release kind | `docs-only` (no build, no restart) or `product release`, including a separate plan that ships already-merged product work. |
 | Backup | `no` (default for an app-only release); `yes` naming which targets (PostgreSQL, TDengine, application data), who runs it in the authorized backup context, where it is stored outside Git and `deploy/`, and the restore check. |
 | Target | project `dangtai-iiot-platform`, profile `application`, service `factorix`, container `factorix-iiot-platform`, the endpoint recorded in `deploy/README.md`, tag `dangtai/iiot:release-<sha>-vps`. |
-| Smoke | the §7 read-only checks, the known test tenant and the feature page to inspect; any writing end-to-end check runs in the isolated staging stack. |
+| Acceptance target | Use the owner’s standing choice for the current FactoriX test deployment (`localhost:8080`). Ask at intake only if the target changes or an authorization or scope decision is missing; an isolated lab is an alternative, not a prerequisite. Record the URL, account/tenant scope, test coverage and cleanup. See §7. |
 | Rollback | previous stored override plus previous image ID, and whether schema compatibility with the previous image is established. |
 | Cleanup | task branch, task worktree, build directory; previous release kept as rollback material. |
 
@@ -183,12 +183,39 @@ non-zero `up`, an unhealthy container or an image-ID mismatch is a failed releas
 [recovery](recovery.md) only if the rollback path is unclear. A mismatch is never fixed by retagging, rebuilding
 the same tag, editing the override or lowering a check.
 
-## 7. Non-destructive post-deploy smoke
+## 7. Post-deploy smoke and owner-selected browser acceptance
 
-Ordinary smoke uses sanctioned health/identity endpoints and the feature's own read-only pages for a known test
-tenant. It never requires reading environment files, secrets, raw logs or the live database, and it never takes a
-backup. Any check that writes — end-to-end scenario, commissioning, publish, save, reset, export — runs only in
-the isolated staging stack named by the plan, never against this deployment.
+Smoke still verifies the deployed image, health and read-only entry points. A green smoke is not a passed user
+journey. Before approval, ask where to run any browser test that writes, unless the owner already chose:
+
+- **A — Current deployment designated as a test instance.** The owner chose this mode for the current FactoriX test deployment
+  at `localhost:8080`. Verify it serves the expected build; do not create a new environment, IP or port. Verify
+  backend logic and integration separately with the existing suites and CI. Use normal application permissions and reuse existing
+  data as inputs instead of provisioning another dataset; no extra worktree, stack or database copy is needed for this acceptance. Through
+  the UI, act as a real user and a strict tester. Inventory and exercise all applicable UI/UX flows and controls
+  in scope: e.g. create, edit, drag/connect, import, validate, save, reopen, publish and delete when supported on
+  test-created objects. Design the toughest plausible cases, not just those in the request: empty and limit
+  values, duplicates, rapid repeated clicks, unusual action order, cancel/back, refresh mid-flow and, when
+  relevant, the same test object in two tabs. Inspect every applicable detail: labels, layout, keyboard/focus,
+  feedback, loading/empty/error states, button states, and what is saved, restored or published. Use ordinary
+  user actions within the approved scope; these are not load tests. Record expected and observed results and
+  `PASS`, `FAIL`, `BLOCKED` or `NOT_RUN` for each case; explain any coverage gap.
+  Record unique names and IDs as objects are created. By default, at the end (including on test failure),
+  remove the objects created by the test through the UI or documented application workflow and verify removal.
+  Before deleting, apply the owner's latest instructions: skip items they asked to keep, or stop all cleanup
+  if they asked to pause it. Record intentionally retained names and IDs separately from cleanup failures.
+- **B — Isolated lab.** Use the lab named in the approved plan for the full writing journey. On an instance
+  serving actual operational workloads, post-deploy smoke remains read-only; do not reclassify it based on a
+  port number, convenient credentials or a test tenant alone.
+
+In either mode, leave pre-existing objects unchanged by default. If the owner explicitly asks for a change to
+an existing test object, record which object, the allowed operation and any restore expectation before acting;
+that object does not become eligible for routine cleanup. Do not use a telemetry reset, bulk deletion, live OT
+commissioning, raw database access, or an irreversible external side effect as routine acceptance. If a test
+cannot clean up an object normally, record its ID and reason; do not erase audit history or claim full cleanup.
+The owner's choice scopes the task; it does not override environment boundaries or permission checks. If access
+fails, report the precise blocker instead of silently switching targets or asking the owner for a dashboard name
+that would only enable read-only smoke.
 
 | Check | Evidence |
 |---|---|
@@ -228,8 +255,11 @@ an improvised rollback, and never remove volumes or the previous image. A rolled
 
 ## 9. Scoped cleanup and handoff
 
-Only after the merge and the release outcome are verified. Every item is the task's own; never touch another
-branch, worktree, image or container.
+For an integrated delivery, clean Git worktrees and branches only after the merge and the release outcome are
+verified. For local-only delivery, keep the review worktree. Other task-owned disposable outputs are cleaned
+by default after verification, subject to the owner's latest instructions. Before cleanup, exclude retained
+items from the deletion list; report each retained item, why it was kept and where to find it. Do not report
+unremoved items still in cleanup scope as cleared. Never touch another branch, worktree, image or container.
 
 | Item | Condition | Action |
 |---|---|---|

@@ -10,6 +10,8 @@ A request such as “thêm tính năng A”, “sửa lỗi B” or “xóa C”
 4. [Follow the workflow](rules/workflow.md): discover → impact → acceptance and baseline → implementation → verification → review documentation/graph → commit/CI/merge → sync VPS → deploy → smoke → scoped cleanup → handoff. Use [feature delivery](runbooks/feature-delivery.md) for product changes; for Harness/docs only, verify the merged checkout, do not restart Docker.
 5. [Wiki](wiki/index.md) is the user-facing entrypoint; [technical reference](knowledge/technical-reference.md) points to the engineering contracts. Both describe the checked revision, not an assumed live environment.
 
+The owner’s latest explicit task decision overrides [workflow defaults](rules/workflow.md#owner-decisions-override-workflow-defaults), including what to keep after testing and where to stop delivery.
+
 Development verification stays isolated. After merge, perform the release and its post-deploy smoke through the authorized operating path in the approved plan, not from an isolated test runner. [Safety](rules/safety.md) and [verification](runbooks/verification.md) define when to mark a check blocked. [Recover or transfer a task](runbooks/recovery.md) without any previous chat.
 
-For the initial decision card and optional **post-handoff** improvements to the Harness itself, use [plan and improve](runbooks/plan-and-improve.md).
+For the initial decision card and optional **post-handoff** improvements to the Harness itself, use [plan and improve](runbooks/plan-and-improve.md). For FactoriX’s current test deployment the owner chose [strict browser acceptance on `localhost:8080`](runbooks/feature-delivery.md#7-post-deploy-smoke-and-owner-selected-browser-acceptance) after deployment, without a new stack or port. Run backend tests via the existing suites. Ask only when the target or authorization is unclear or changes.

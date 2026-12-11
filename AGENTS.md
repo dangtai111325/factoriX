@@ -1,6 +1,6 @@
 # FactoriX — engineering instructions
 
-These rules apply to **every FactoriX request**, including a plain feature, fix, deletion, or review request that does not mention Harness.
+These rules apply to **every FactoriX request**, including a plain feature, fix, deletion, or review request that does not mention Harness. The project owner’s latest explicit instruction takes precedence over Harness workflow defaults and earlier approvals for that task. Follow a request such as “local only, no push” or “keep this dashboard” immediately; see [owner decisions and limits](harness/rules/workflow.md#owner-decisions-override-workflow-defaults).
 
 1. Read [harness/START_HERE.md](harness/START_HERE.md) first. The authoritative development checkout is on the VPS; never substitute a Windows/local mirror. Verify repo, revision, worktree and existing task before editing.
 2. Follow [the workflow](harness/rules/workflow.md) and [safety rules](harness/rules/safety.md). Route the request by behavior using `python3 -B -m harness context`, or the documented source fallback. Read the actual sources, contracts and tests; expand discovery when a dependency is unresolved.
