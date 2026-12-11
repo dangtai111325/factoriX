@@ -69,6 +69,7 @@ import { DashboardStatusChip, LiveIndicator, RefreshSelect, TimeRangePicker, Var
 import { WidgetDataDialog, WidgetFullscreenDialog } from '../../../features/dashboard/components/WidgetDialogs';
 import {
   applyGridLayout,
+  createCanvasCustomSymbolObject,
   createCanvasShapeObject,
   createCanvasSymbolObject,
   createCanvasWidgetObject,
@@ -80,6 +81,7 @@ import {
   newBinding,
   newCanvasObjectId,
   normalizeDocument,
+  removeCanvasObjects,
   sourceFromToken,
   structuredCloneSafe,
 } from '../../../features/dashboard/document';
@@ -90,6 +92,8 @@ import { useSourceCatalog } from '../../../features/dashboard/sources';
 import { resolveTheme } from '../../../features/dashboard/theme';
 import type {
   Breakpoint,
+  CanvasObject,
+  CustomSymbolDef,
   DashboardDetail,
   DashboardDocument,
   DashboardWidget,
@@ -105,7 +109,7 @@ import { DuplicateDialog } from '../DashboardListPage';
 import { CanvasObjectInspector } from './CanvasObjectInspector';
 import { EmptyInspector, Inspector, type InspectorTab } from './Inspector';
 import { DataPanel, LayersPanel, SettingsPanel, ShapesPanel, SymbolsPanel, VariablesPanel, WidgetsPanel } from './LeftPanels';
-import { ConflictDialog, PublishDialog, RevisionsDialog, SaveTemplateDialog, ValidateDialog } from './StudioDialogs';
+import { ConflictDialog, CustomSymbolDialog, PublishDialog, RevisionsDialog, SaveTemplateDialog, ValidateDialog } from './StudioDialogs';
 import { useEditorHistory } from './useEditorHistory';
 
 // ------------------------------------------------------------------ page (load + guards)
@@ -398,9 +402,26 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
     (item: SourceItem, role?: string) => {
       const src = item.source ?? sourceFromToken(item.token, item.kind);
       if (!src) return;
-      if (!selected && selectedObject && (selectedObject.kind === 'symbol' || selectedObject.kind === 'connector')) {
+      const maxBindings = limits.max_bindings_per_document ?? 400;
+      const widgetTotal = doc.widgets.reduce((a, w) => a + w.bindings.length, 0);
+      const objectTotal = (doc.objects || []).reduce((a, o) => a + o.bindings.length, 0);
+      const eligibleObject =
+        !!selectedObject &&
+        (selectedObject.kind === 'symbol' ||
+          selectedObject.kind === 'connector' ||
+          (selectedObject.kind === 'image' && !!selectedObject.custom_symbol_id));
+      if (!selected && eligibleObject && selectedObject) {
+        if (widgetTotal + objectTotal >= maxBindings) {
+          show({ message: `A dashboard holds at most ${maxBindings} data sources in total.`, tone: 'error' });
+          return;
+        }
+        if (selectedObject.bindings.length >= 20) {
+          show({ message: 'A canvas object takes at most 20 data sources.', tone: 'error' });
+          return;
+        }
         const fakeW = { bindings: selectedObject.bindings } as DashboardWidget;
         const b = newBinding(fakeW, src, role);
+        if (!b.label && item.label) b.label = item.label.slice(0, 120);
         updateDoc((d) => ({
           ...d,
           objects: (d.objects || []).map((o) => (o.id === selectedObject.id ? { ...o, bindings: [...o.bindings, b] } : o)),
@@ -409,9 +430,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         return;
       }
       if (!selected || !selectedDef) return;
-      const total = doc.widgets.reduce((a, w) => a + w.bindings.length, 0);
-      const maxBindings = limits.max_bindings_per_document ?? 400;
-      if (total >= maxBindings) {
+      if (widgetTotal + objectTotal >= maxBindings) {
         show({ message: `A dashboard holds at most ${maxBindings} data sources in total.`, tone: 'error' });
         return;
       }
@@ -419,11 +438,12 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         show({ message: `This widget takes at most ${selectedDef.data.max_bindings} source${selectedDef.data.max_bindings === 1 ? '' : 's'}.`, tone: 'error' });
         return;
       }
-      updateWidget(selected.id, (w) => ({ ...w, bindings: [...w.bindings, newBinding(w, src, role)] }));
+      const wb = newBinding(selected, src, role);
+      updateWidget(selected.id, (w) => ({ ...w, bindings: [...w.bindings, wb] }));
       setInspectorTab('data');
       setPanels((p) => ({ ...p, right: true }));
     },
-    [selected, selectedDef, selectedObject, updateWidget, updateDoc, show, doc.widgets, limits.max_bindings_per_document],
+    [selected, selectedDef, selectedObject, updateWidget, updateDoc, show, doc.widgets, doc.objects, limits.max_bindings_per_document],
   );
 
   const chooseData = useCallback((id: string) => {
@@ -443,7 +463,12 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   const nameError = !present.name.trim() ? 'The dashboard needs a name.' : null;
   const optionErrors = useMemo(() => documentOptionErrors(doc), [doc]);
   const bytes = useMemo(() => documentBytes(doc), [doc]);
-  const tooBig = bytes > (limits.max_document_bytes || 1_500_000);
+  const byteLimit = isCanvas
+    ? limits.max_v2_document_bytes ?? 2_000_000
+    : limits.max_document_bytes || 1_500_000;
+  // The registry is the capability signal: without it the server cannot store custom symbols at all.
+  const customSymbolCap = limits.max_custom_symbols ?? 0;
+  const tooBig = bytes > byteLimit;
 
   const saveNow = useCallback(
     async (opts: { quiet?: boolean; versionOverride?: number } = {}): Promise<DashboardDetail | null> => {
@@ -457,7 +482,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         return null;
       }
       if (tooBig) {
-        show({ message: `The dashboard is larger than ${(limits.max_document_bytes / 1e6).toFixed(1)} MB (images count). Remove an image or widgets.`, tone: 'error' });
+        show({ message: `The dashboard is larger than ${(byteLimit / 1e6).toFixed(1)} MB (images count). Remove an image or widgets.`, tone: 'error' });
         return null;
       }
       const snap = history.present;
@@ -487,7 +512,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         setSaving(false);
       }
     },
-    [history, dashboardId, meta.version, nameError, optionErrors, tooBig, limits.max_document_bytes, show],
+    [history, dashboardId, meta.version, nameError, optionErrors, tooBig, byteLimit, show],
   );
 
   const runValidate = useCallback(async (): Promise<ValidationIssue[] | null> => {
@@ -634,6 +659,44 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
     [bp, zoom, selectedId, updateDoc, defs, addWidget, duplicateWidget, deleteWidget, chooseData, showGrid],
   );
 
+  const [customDialogOpen, setCustomDialogOpen] = useState(false);
+
+  const canHostData = useCallback(
+    (o: CanvasObject | null) =>
+      !!o && (o.kind === 'symbol' || o.kind === 'connector' || (o.kind === 'image' && !!o.custom_symbol_id)),
+    [],
+  );
+  const dataHostObject = selectedObject && canHostData(selectedObject) ? selectedObject : null;
+
+  const addCustomSymbolObject = useCallback(
+    (def: CustomSymbolDef) => {
+      if (customSymbolCap < 1) return;
+      if ((doc.objects || []).length >= (limits.max_canvas_objects ?? 0)) return;
+      const obj = createCanvasCustomSymbolObject(doc, def);
+      updateDoc((d) => ({ ...d, objects: [...(d.objects || []), obj] }));
+      setSelectedObjectId(obj.id);
+      setSelectedId(null);
+      setPanels((p) => ({ ...p, right: true }));
+    },
+    [doc, updateDoc, customSymbolCap, limits.max_canvas_objects],
+  );
+
+  const importCustomSymbolDef = useCallback(
+    (def: CustomSymbolDef): string | null => {
+      const existing = doc.custom_symbols || [];
+      if (customSymbolCap < 1) return 'This server does not accept custom symbols.';
+      if (existing.length >= customSymbolCap) {
+        return 'This dashboard already holds the maximum number of custom symbols.';
+      }
+      if (documentBytes({ ...doc, custom_symbols: [...existing, def] }) > byteLimit) {
+        return `Adding this symbol would exceed the ${(byteLimit / 1e6).toFixed(1)} MB dashboard limit.`;
+      }
+      updateDoc((d) => ({ ...d, custom_symbols: [...(d.custom_symbols || []), def] }));
+      return null;
+    },
+    [doc, byteLimit, customSymbolCap, updateDoc],
+  );
+
   const canvasEditProps = useMemo<CanvasModeEditProps>(
     () => ({
       selectedObjectId,
@@ -646,12 +709,14 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         }
       },
       onChangeDocument: (next, coalesce) => updateDoc(() => next, coalesce),
+      maxObjects: limits.max_canvas_objects,
+      pidFeatures: customSymbolCap > 0,
       onDropWidgetType: (type, x, y) => {
         const def = defs.get(type);
         if (def) addWidget(def, { bp: 'lg', x: 0, y: 0, canvasXY: { x, y } });
       },
     }),
-    [selectedObjectId, doc.objects, updateDoc, defs, addWidget],
+    [selectedObjectId, doc.objects, updateDoc, defs, addWidget, limits.max_canvas_objects, customSymbolCap],
   );
 
   const hiddenHere = doc.widgets.filter((w) => w.hidden[bp]);
@@ -847,8 +912,12 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                     {leftTab === 'widgets' && <WidgetsPanel defs={defList} disabled={atCap} limit={maxWidgets} onAdd={(d) => addWidget(d)} />}
                     {leftTab === 'symbols' && (
                       <SymbolsPanel
+                        customSymbols={doc.custom_symbols || []}
+                        customLimitReached={customSymbolCap > 0 && (doc.custom_symbols || []).length >= customSymbolCap}
+                        onImportClick={customSymbolCap > 0 ? () => setCustomDialogOpen(true) : undefined}
+                        onAddCustomSymbol={addCustomSymbolObject}
                         onAddSymbol={(sym) => {
-                          const obj = createCanvasSymbolObject(doc, sym);
+                          const obj = createCanvasSymbolObject(doc, sym, undefined, customSymbolCap > 0);
                           updateDoc((d) => ({ ...d, objects: [...(d.objects || []), obj] }));
                           setSelectedObjectId(obj.id);
                           setSelectedId(null);
@@ -888,33 +957,33 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                       <DataPanel
                         selected={
                           selected ||
-                          (selectedObject && (selectedObject.kind === 'symbol' || selectedObject.kind === 'connector')
+                          (dataHostObject
                             ? ({
-                                id: selectedObject.id,
+                                id: dataHostObject.id,
                                 type: 'symbol',
                                 version: 1,
-                                title: selectedObject.label,
+                                title: dataHostObject.label,
                                 layout: { lg: { x: 0, y: 0, w: 3, h: 3 }, md: null, sm: null },
                                 hidden: { lg: false, md: false, sm: false },
                                 time: { mode: 'dashboard' },
-                                bindings: selectedObject.bindings,
+                                bindings: dataHostObject.bindings,
                                 options: {},
                               } as DashboardWidget)
                             : null)
                         }
                         selectedDef={
                           selectedDef ||
-                          (selectedObject && (selectedObject.kind === 'symbol' || selectedObject.kind === 'connector')
+                          (dataHostObject
                             ? ({
                                 type: 'symbol',
                                 version: 1,
-                                label: selectedObject.label,
+                                label: dataHostObject.label,
                                 category: 'industrial',
                                 description: 'Canvas symbol',
                                 icon: 'factory',
                                 default_size: { w: 2, h: 2 },
                                 min_size: { w: 1, h: 1 },
-                                data: { min_bindings: 0, max_bindings: 4, value_kinds: ['any'], history: 'none', roles: null },
+                                data: { min_bindings: 0, max_bindings: 20, value_kinds: ['any'], history: 'none', roles: null },
                                 options: [],
                               } as WidgetTypeDef)
                             : undefined)
@@ -1046,6 +1115,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                           : undefined
                       }
                       propertySpecs={registry?.property_specs}
+                      pidFeatures={customSymbolCap > 0}
                       onChangeObject={(patch, coalesce) =>
                         updateDoc(
                           (d) => ({ ...d, objects: (d.objects || []).map((o) => (o.id === selectedObject.id ? patch(o) : o)) }),
@@ -1064,7 +1134,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                         setSelectedObjectId(copy.id);
                       }}
                       onDelete={() => {
-                        updateDoc((d) => ({ ...d, objects: (d.objects || []).filter((o) => o.id !== selectedObject.id) }));
+                        updateDoc((d) => removeCanvasObjects(d, [selectedObject.id]));
                         setSelectedObjectId(null);
                       }}
                     />
@@ -1152,6 +1222,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
           show({ message: `Template “${name}” saved. It appears under “Your templates” in New dashboard.`, tone: 'success' });
         }}
       />
+      <CustomSymbolDialog open={customDialogOpen} onClose={() => setCustomDialogOpen(false)} onImport={importCustomSymbolDef} />
       <DuplicateDialog
         source={dupOpen ? { id: dashboardId, name: present.name } : null}
         onClose={() => setDupOpen(false)}

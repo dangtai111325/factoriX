@@ -3,7 +3,7 @@
  * "Add to selected widget"), Variables (resource variables) and Settings (theme, defaults, grid).
  */
 import React, { useMemo, useState } from 'react';
-import { Eye, EyeOff, Lock, Pencil, Plus, Shapes, Trash2, Unlock } from 'lucide-react';
+import { Eye, EyeOff, Lock, Pencil, Plus, Shapes, Trash2, Unlock, Upload } from 'lucide-react';
 import { Button } from '../../../components/common/Button';
 import { ConfirmDialog } from '../../../components/common/ConfirmDialog';
 import { Dialog } from '../../13_DataModels/ui';
@@ -19,6 +19,7 @@ import { BUILTIN_TOKENS, THEME_PRESET_LABEL, isHexColor, presetTokens } from '..
 import type {
   CanvasObject,
   CanvasShapeKind,
+  CustomSymbolDef,
   DashboardDocument,
   DashboardSettings,
   DashboardVariable,
@@ -480,7 +481,11 @@ export const SettingsPanel: React.FC<{
 
 export const SymbolsPanel: React.FC<{
   onAddSymbol: (sym: SymbolManifest) => void;
-}> = ({ onAddSymbol }) => {
+  customSymbols?: CustomSymbolDef[];
+  onAddCustomSymbol?: (def: CustomSymbolDef) => void;
+  onImportClick?: () => void;
+  customLimitReached?: boolean;
+}> = ({ onAddSymbol, customSymbols, onAddCustomSymbol, onImportClick, customLimitReached }) => {
   const { catalog, loading } = useSymbolTypes();
   const [q, setQ] = useState('');
   const needle = q.trim().toLowerCase();
@@ -507,6 +512,49 @@ export const SymbolsPanel: React.FC<{
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3">
         {loading && <p className="text-[12px] text-[#657794] p-2">Loading symbols…</p>}
+        {onImportClick && (
+          <section>
+            <div className="flex items-center justify-between px-1 mb-1">
+              <h3 className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">Custom</h3>
+              <button
+                type="button"
+                onClick={onImportClick}
+                disabled={customLimitReached}
+                className="flex items-center gap-1 text-[10.5px] font-semibold text-[#134074] disabled:text-[#94A3B8]"
+              >
+                <Upload className="w-3 h-3" /> Import symbol
+              </button>
+            </div>
+            {customSymbols && customSymbols.length > 0 ? (
+              <div className="grid grid-cols-2 gap-1.5">
+                {customSymbols.map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    draggable
+                    title={c.name}
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/fx-custom-symbol', c.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onClick={() => onAddCustomSymbol?.(c)}
+                    className="flex flex-col items-center gap-1 p-2 rounded-lg border border-[#E3EAF3] bg-white hover:border-[#9FB4D1] hover:bg-[#F9FAFD] cursor-grab active:cursor-grabbing text-center"
+                  >
+                    <img src={c.image_data} alt="" style={{ width: 32, height: 32, objectFit: 'contain' }} />
+                    <span className="text-[10.5px] font-semibold text-[#111B37] line-clamp-1">{c.name}</span>
+                  </button>
+                ))}
+              </div>
+            ) : (
+              <p className="px-1 text-[10.5px] text-[#94A3B8]">
+                Import a PNG or a static SVG to reuse your own P&ID symbol on this dashboard.
+              </p>
+            )}
+            {customLimitReached && (
+              <p className="px-1 mt-1 text-[10.5px] text-amber-700">This dashboard already holds the maximum number of custom symbols.</p>
+            )}
+          </section>
+        )}
         {groups.map(([cat, list]) => (
           <section key={cat}>
             <h3 className="px-1 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] mb-1">{cat}</h3>

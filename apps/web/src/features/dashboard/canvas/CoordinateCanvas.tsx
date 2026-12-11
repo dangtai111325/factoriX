@@ -20,11 +20,14 @@ import {
 } from 'lucide-react';
 import {
   createCanvasConnectorObject,
+  createCanvasCustomSymbolObject,
   createCanvasShapeObject,
   createCanvasSymbolObject,
   DEFAULT_CANVAS_SETTINGS,
   groupCanvasObjects,
+  MAX_CANVAS_OBJECTS,
   newCanvasObjectId,
+  removeCanvasObjects,
   structuredCloneSafe,
   ungroupCanvasObject,
 } from '../document';
@@ -33,18 +36,21 @@ import { evaluatePropertyBindings, prefersReducedMotion } from '../properties';
 import { useCanvasObjectData, useRuntime, useWidgetData } from '../runtime/RuntimeProvider';
 import { WIDGET_RENDERERS } from '../widgets';
 import { hexAlpha } from '../widgets/shared';
+import { formatValue, stateColor } from '../format';
 import type {
-  CanvasEndpoint,
   CanvasObject,
   CanvasShapeKind,
   DashboardDocument,
   DashboardWidget,
   NavTarget,
+  SeriesData,
   SymbolManifest,
   ThemeTokens,
 } from '../types';
 import type { CanvasViewActions } from '../components/DashboardCanvas';
 import { WidgetFrame } from '../components/WidgetFrame';
+import { SymbolLiveDataDialog } from '../components/SymbolLiveDataDialog';
+import { BBOX_ANCHORS, bboxAnchorXY, findAnchorTarget, hasBBoxAnchors, isBBoxPort, resolveEndpoint } from './connectionGeometry';
 import { SymbolRenderer } from './SymbolRenderer';
 
 export interface CanvasModeEditProps {
@@ -52,6 +58,10 @@ export interface CanvasModeEditProps {
   onSelectObject: (id: string | null) => void;
   onChangeDocument: (next: DashboardDocument, coalesce?: string) => void;
   onDropWidgetType?: (type: string, x: number, y: number) => void;
+  /** Server-provided canvas object cap; the canvas refuses to create beyond it. */
+  maxObjects?: number;
+  /** True when the registry advertises the new P&ID fields (custom symbols, readouts, bbox anchors). */
+  pidFeatures?: boolean;
 }
 
 interface CoordinateCanvasProps {
@@ -63,29 +73,31 @@ interface CoordinateCanvasProps {
   className?: string;
 }
 
-function getEndpointXY(
-  ep: CanvasEndpoint | null | undefined,
-  byId: Map<string, CanvasObject>,
-  symbolMap: Map<string, SymbolManifest>,
-): [number, number] {
-  if (!ep) return [0, 0];
-  if (ep.object_id) {
-    const target = byId.get(ep.object_id);
-    if (target) {
-      const g = target.geometry;
-      const sym = target.symbol_ref ? symbolMap.get(target.symbol_ref.id) : undefined;
-      if (sym && ep.port_id) {
-        const port = sym.ports.find((p) => p.id === ep.port_id);
-        if (port) {
-          return [g.x + port.x * g.w, g.y + port.y * g.h];
-        }
-      }
-      return [g.x + g.w / 2, g.y + g.h / 2];
-    }
-  }
-  return [ep.x ?? 0, ep.y ?? 0];
+interface ConnectState {
+  pointerId: number;
+  fromId: string;
+  fromPort: string;
+  /** Screen coordinates where the gesture started, so the click threshold is zoom independent. */
+  sx: number;
+  sy: number;
+  /** Latest pointer position in canvas world units. */
+  x: number;
+  y: number;
+  moved: boolean;
+  target: { objectId: string; portId: string } | null;
+  /** Selection at gesture start, so a later change can cancel the gesture. */
+  selection: string | null;
 }
 
+/** Inline readouts chosen in the Inspector, in their configured order. */
+function readoutSeries(obj: CanvasObject, series: SeriesData[]): SeriesData[] {
+  const ids = obj.display_binding_ids;
+  if (!ids || !ids.length) return [];
+  const byBinding = new Map(series.map((s) => [s.binding.id, s]));
+  return ids.map((id) => byBinding.get(id)).filter((s): s is SeriesData => !!s);
+}
+
+/** Orthogonal connector path; saved waypoints win, otherwise split at the horizontal midpoint. */
 function orthogonalPath(x1: number, y1: number, x2: number, y2: number, points: number[][]): string {
   if (points.length) {
     const mid = points.map((pt) => `${pt[0]},${pt[1]}`).join(' L ');
@@ -111,6 +123,13 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
   const [pan, setPan] = useState({ x: 0, y: 0 });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [pendingPort, setPendingPort] = useState<{ object_id: string; port_id: string } | null>(null);
+  const [connect, setConnect] = useState<ConnectState | null>(null);
+  const connectRef = useRef<ConnectState | null>(null);
+  const [hoverId, setHoverId] = useState<string | null>(null);
+  const [showNativePorts, setShowNativePorts] = useState(false);
+  const pidFeatures = !!edit?.pidFeatures;
+  const [liveDataId, setLiveDataId] = useState<string | null>(null);
+  const planeRef = useRef<HTMLDivElement>(null);
 
   const canvasCfg = doc.settings.canvas || DEFAULT_CANVAS_SETTINGS;
   const cw = canvasCfg.width || 1920;
@@ -146,6 +165,7 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
 
   const objects = doc.objects || [];
   const byId = useMemo(() => new Map(objects.map((o) => [o.id, o])), [objects]);
+  const ordered = useMemo(() => objects.slice().sort((a, b) => a.geometry.z_index - b.geometry.z_index), [objects]);
   const widgetById = useMemo(() => new Map(doc.widgets.map((w) => [w.id, w])), [doc.widgets]);
 
   const autoScale =
@@ -160,6 +180,225 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
     (v: number) => (canvasCfg.snap ? Math.round(v / canvasCfg.grid_size) * canvasCfg.grid_size : Math.round(v)),
     [canvasCfg.snap, canvasCfg.grid_size],
   );
+
+  const customSymbolMap = useMemo(() => {
+    const m = new Map<string, { id: string; image_data: string; width: number; height: number }>();
+    for (const c of doc.custom_symbols || []) m.set(c.id, c);
+    return m;
+  }, [doc.custom_symbols]);
+
+  /** Pointer coordinates → canvas world units, using the scaled plane rectangle (zoom + pan applied). */
+  const toWorld = useCallback(
+    (clientX: number, clientY: number): [number, number] => {
+      const plane = planeRef.current;
+      if (!plane) return [0, 0];
+      const rect = plane.getBoundingClientRect();
+      const borderX = (plane.clientLeft || 0) * effScale;
+      const borderY = (plane.clientTop || 0) * effScale;
+      return [(clientX - rect.left - borderX) / effScale, (clientY - rect.top - borderY) / effScale];
+    },
+    [effScale],
+  );
+
+  /** True when the pointer is over the visible part of the plane (it may be clipped by the scroller). */
+  const pointerOverPlane = useCallback((clientX: number, clientY: number): boolean => {
+    const plane = planeRef.current;
+    const rect = plane?.getBoundingClientRect();
+    if (!rect) return false;
+    const inside = (r: { left: number; right: number; top: number; bottom: number }) =>
+      clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom;
+    const viewport = plane?.parentElement?.getBoundingClientRect();
+    return inside(rect) && (!viewport || inside(viewport));
+  }, []);
+
+  const connectEndpoints = useCallback(
+    (from: { object_id: string; port_id: string }, to: { object_id: string; port_id: string }) => {
+      if (mode !== 'edit' || !edit) return;
+      if (from.object_id === to.object_id) return;
+      const fromObj = byId.get(from.object_id);
+      const toObj = byId.get(to.object_id);
+      if (!fromObj || !toObj || !hasBBoxAnchors(fromObj) || !hasBBoxAnchors(toObj)) return;
+      // Bbox anchors and the anchor marker are new-schema fields; an old registry must never receive them.
+      if (!pidFeatures && (isBBoxPort(from.port_id) || isBBoxPort(to.port_id))) return;
+      if (objects.length >= (edit.maxObjects ?? MAX_CANVAS_OBJECTS)) {
+        setPendingPort(null);
+        return;
+      }
+      const conn = createCanvasConnectorObject(doc, from, to, 'orthogonal');
+      // Only a native manifest port needs the rotated resolver; bbox anchors rotate by definition.
+      if (pidFeatures && (!isBBoxPort(from.port_id) || !isBBoxPort(to.port_id))) conn.anchor_geometry = 'rotated';
+      edit.onChangeDocument({ ...doc, objects: [...objects, conn] });
+      edit.onSelectObject(conn.id);
+      setSelectedIds([conn.id]);
+      setPendingPort(null);
+    },
+    [byId, doc, edit, mode, objects, pidFeatures],
+  );
+
+  const handlePortClick = useCallback(
+    (objectId: string, portId: string) => {
+      if (mode !== 'edit' || !edit) return;
+      if (!pendingPort) {
+        setPendingPort({ object_id: objectId, port_id: portId });
+        return;
+      }
+      if (pendingPort.object_id === objectId) {
+        setPendingPort(null);
+        return;
+      }
+      connectEndpoints(pendingPort, { object_id: objectId, port_id: portId });
+    },
+    [mode, edit, pendingPort, connectEndpoints],
+  );
+
+  /** Stable: clear every trace of a gesture. No state that only a drag owns survives. */
+  const cancelGesture = useCallback(() => {
+    const current = connectRef.current;
+    connectRef.current = null;
+    setConnect(null);
+    setPendingPort(null);
+    const plane = planeRef.current;
+    if (current && plane?.hasPointerCapture?.(current.pointerId)) {
+      try {
+        plane.releasePointerCapture(current.pointerId);
+      } catch {
+        /* the pointer may already be gone */
+      }
+    }
+  }, []);
+
+  const endAnchorGesture = useCallback(
+    (commit: boolean, clientX?: number, clientY?: number) => {
+      const current = connectRef.current;
+      if (!current) return;
+      if (!commit) {
+        cancelGesture();
+        return;
+      }
+      connectRef.current = null;
+      setConnect(null);
+      const plane = planeRef.current;
+      if (plane?.hasPointerCapture?.(current.pointerId)) {
+        try {
+          plane.releasePointerCapture(current.pointerId);
+        } catch {
+          /* the pointer may already be gone */
+        }
+      }
+      const moved =
+        current.moved ||
+        (clientX !== undefined && clientY !== undefined && Math.hypot(clientX - current.sx, clientY - current.sy) > 4);
+      if (!moved) {
+        handlePortClick(current.fromId, current.fromPort);
+        return;
+      }
+      let hit: { objectId: string; portId: string } | null = null;
+      if (clientX !== undefined && clientY !== undefined && pointerOverPlane(clientX, clientY)) {
+        const [wx, wy] = toWorld(clientX, clientY);
+        const found = findAnchorTarget(ordered, current.fromId, wx, wy, 18 / effScale);
+        if (found) hit = { objectId: found.objectId, portId: found.portId };
+      }
+      // A real drag that ends in empty space abandons any pending click-to-connect too.
+      setPendingPort(null);
+      if (hit) connectEndpoints({ object_id: current.fromId, port_id: current.fromPort }, { object_id: hit.objectId, port_id: hit.portId });
+    },
+    [cancelGesture, connectEndpoints, effScale, handlePortClick, ordered, pointerOverPlane, toWorld],
+  );
+
+  const beginAnchorDrag = (obj: CanvasObject, portId: string, e: React.PointerEvent) => {
+    if (mode !== 'edit' || !edit || connectRef.current) return;
+    if (!e.isPrimary || e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const [x, y] = toWorld(e.clientX, e.clientY);
+    const next: ConnectState = {
+      pointerId: e.pointerId,
+      fromId: obj.id,
+      fromPort: portId,
+      sx: e.clientX,
+      sy: e.clientY,
+      x,
+      y,
+      moved: false,
+      target: null,
+      selection: edit?.selectedObjectId ?? null,
+    };
+    connectRef.current = next;
+    setConnect(next);
+    try {
+      planeRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      /* capture is a convenience; the plane handlers still work without it */
+    }
+  };
+
+  const handleAnchorMove = (e: React.PointerEvent) => {
+    const current = connectRef.current;
+    if (!current || current.pointerId !== e.pointerId) return;
+    const moved = current.moved || Math.hypot(e.clientX - current.sx, e.clientY - current.sy) > 4;
+    const [x, y] = toWorld(e.clientX, e.clientY);
+    const found = moved && pointerOverPlane(e.clientX, e.clientY)
+      ? findAnchorTarget(ordered, current.fromId, x, y, 18 / effScale)
+      : null;
+    const next: ConnectState = {
+      ...current,
+      x,
+      y,
+      moved,
+      target: found ? { objectId: found.objectId, portId: found.portId } : null,
+    };
+    connectRef.current = next;
+    setConnect(next);
+  };
+
+  const handleAnchorUp = (e: React.PointerEvent) => {
+    const current = connectRef.current;
+    if (!current || current.pointerId !== e.pointerId) return;
+    endAnchorGesture(true, e.clientX, e.clientY);
+  };
+
+  const handleAnchorCancel = (e: React.PointerEvent) => {
+    const current = connectRef.current;
+    if (!current || current.pointerId !== e.pointerId) return;
+    endAnchorGesture(false);
+  };
+
+  /** Changing selection, document or edit mode must not leave a live gesture behind. */
+  useEffect(() => {
+    if (connectRef.current) cancelGesture();
+  }, [doc, mode, edit?.selectedObjectId, edit?.pidFeatures, showNativePorts, cancelGesture]);
+
+  // Escape or window blur cancels a drag or a pending click-to-connect.
+  const gestureActive = !!connect || !!pendingPort;
+  useEffect(() => {
+    if (!gestureActive) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      e.preventDefault();
+      cancelGesture();
+    };
+    const onBlur = () => cancelGesture();
+    window.addEventListener('keydown', onKey);
+    window.addEventListener('blur', onBlur);
+    return () => {
+      window.removeEventListener('keydown', onKey);
+      window.removeEventListener('blur', onBlur);
+    };
+  }, [gestureActive, cancelGesture]);
+
+  useEffect(() => {
+    if (mode === 'edit') return;
+    connectRef.current = null;
+    setConnect(null);
+    setPendingPort(null);
+  }, [mode]);
+
+  // A document switch (open/duplicate/undo to another dashboard) must not leave a live gesture behind.
+  useEffect(() => {
+    return () => {
+      connectRef.current = null;
+    };
+  }, []);
 
   // Drag-move & resize handling
   const dragRef = useRef<{
@@ -247,27 +486,6 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
     dragRef.current = { kind: 'resize', objId: obj.id, startX: e.clientX, startY: e.clientY, origMap };
   };
 
-  const handlePortClick = (objectId: string, portId: string) => {
-    if (mode !== 'edit' || !edit) return;
-    if (!pendingPort) {
-      setPendingPort({ object_id: objectId, port_id: portId });
-      return;
-    }
-    if (pendingPort.object_id === objectId && pendingPort.port_id === portId) {
-      setPendingPort(null);
-      return;
-    }
-    const conn = createCanvasConnectorObject(
-      doc,
-      pendingPort,
-      { object_id: objectId, port_id: portId },
-      'orthogonal',
-    );
-    edit.onChangeDocument({ ...doc, objects: [...objects, conn] });
-    edit.onSelectObject(conn.id);
-    setPendingPort(null);
-  };
-
   const handleDrop = (e: React.DragEvent) => {
     if (mode !== 'edit' || !edit) return;
     e.preventDefault();
@@ -279,7 +497,17 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
     if (symId) {
       const sym = symbolMap.get(symId);
       if (sym) {
-        const obj = createCanvasSymbolObject(doc, sym, { x, y });
+        const obj = createCanvasSymbolObject(doc, sym, { x, y }, pidFeatures);
+        edit.onChangeDocument({ ...doc, objects: [...objects, obj] });
+        edit.onSelectObject(obj.id);
+        return;
+      }
+    }
+    const customId = e.dataTransfer.getData('application/fx-custom-symbol');
+    if (customId && pidFeatures) {
+      const def = (doc.custom_symbols || []).find((c) => c.id === customId);
+      if (def) {
+        const obj = createCanvasCustomSymbolObject(doc, def, { x, y });
         edit.onChangeDocument({ ...doc, objects: [...objects, obj] });
         edit.onSelectObject(obj.id);
         return;
@@ -300,15 +528,7 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
 
   const deleteSelected = () => {
     if (!edit || !selectedIds.length) return;
-    const del = new Set(selectedIds);
-    const widgetIdsToDrop = new Set(objects.filter((o) => del.has(o.id) && o.kind === 'widget' && o.widget_id).map((o) => o.widget_id!));
-    const remObjs = objects.filter((o) => {
-      if (del.has(o.id)) return false;
-      if (o.kind === 'connector' && ((o.from?.object_id && del.has(o.from.object_id)) || (o.to?.object_id && del.has(o.to.object_id)))) return false;
-      return true;
-    }).map((o) => (o.parent_id && del.has(o.parent_id) ? { ...o, parent_id: null } : o));
-    const remWidgets = doc.widgets.filter((w) => !widgetIdsToDrop.has(w.id));
-    edit.onChangeDocument({ ...doc, objects: remObjs, widgets: remWidgets });
+    edit.onChangeDocument(removeCanvasObjects(doc, selectedIds));
     setSelectedIds([]);
     edit.onSelectObject(null);
   };
@@ -337,7 +557,6 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
     });
   };
 
-  const ordered = useMemo(() => objects.slice().sort((a, b) => a.geometry.z_index - b.geometry.z_index), [objects]);
   const connectors = ordered.filter((o) => o.kind === 'connector' && !o.hidden);
   const nonConnectors = ordered.filter((o) => o.kind !== 'connector' && !o.hidden);
 
@@ -415,6 +634,16 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
         )}
 
         <div className="flex items-center gap-1">
+          {mode === 'edit' && pidFeatures && (
+            <label
+              className="flex items-center gap-1 px-1 text-[10.5px] cursor-pointer"
+              style={{ color: theme.text_muted }}
+              title="Show the symbol's own inlet/outlet ports (in addition to the 16 connection points)"
+            >
+              <input type="checkbox" checked={showNativePorts} onChange={(e) => setShowNativePorts(e.target.checked)} />
+              Ports
+            </label>
+          )}
           <button type="button" onClick={() => setZoomMode(Math.max(0.25, +(effScale - 0.1).toFixed(2)))} title="Zoom out" className="p-1 rounded hover:bg-slate-100">
             <ZoomOut className="w-3.5 h-3.5" />
           </button>
@@ -460,8 +689,16 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
         }}
       >
         <div
+          ref={planeRef}
           onDragOver={mode === 'edit' ? (e) => e.preventDefault() : undefined}
           onDrop={handleDrop}
+          onPointerMove={handleAnchorMove}
+          onPointerUp={handleAnchorUp}
+          onPointerCancel={handleAnchorCancel}
+          onLostPointerCapture={(e) => {
+            const current = connectRef.current;
+            if (current && current.pointerId === e.pointerId) cancelGesture();
+          }}
           style={{
             width: cw,
             height: ch,
@@ -511,6 +748,10 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
               <div
                 key={obj.id}
                 onMouseDown={(e) => startMove(obj, e)}
+                onMouseEnter={() => {
+                  if (mode === 'edit') setHoverId(obj.id);
+                }}
+                onMouseLeave={() => setHoverId((prev) => (prev === obj.id ? null : prev))}
                 style={{
                   position: 'absolute',
                   left: g.x,
@@ -529,11 +770,14 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
                     obj={obj}
                     manifest={obj.symbol_ref ? symbolMap.get(obj.symbol_ref.id) : undefined}
                     theme={theme}
-                    showPorts={mode === 'edit'}
+                    showPorts={mode === 'edit' && (pidFeatures ? showNativePorts : true)}
+                    interactive={mode === 'view'}
                     onPortClick={(pid) => handlePortClick(obj.id, pid)}
                     onAction={(series) => {
                       if (mode !== 'view') return;
-                      if (obj.action.kind === 'trend' || obj.action.kind === 'inspect') {
+                      if (obj.action.kind === 'live_data') {
+                        if (obj.bindings.length) setLiveDataId(obj.id);
+                      } else if (obj.action.kind === 'trend' || obj.action.kind === 'inspect') {
                         onPopupTrend?.(series, obj.label);
                       } else if (obj.action.kind === 'dashboard' && obj.action.dashboard_id) {
                         onNavigate({ kind: 'dashboard', dashboard_id: obj.action.dashboard_id, carry_variables: obj.action.carry_variables });
@@ -568,11 +812,17 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
                   </div>
                 )}
 
-                {obj.kind === 'image' && obj.style.image_data && (
-                  <img
-                    src={obj.style.image_data}
-                    alt={obj.label || 'Canvas image'}
-                    style={{ width: '100%', height: '100%', objectFit: 'contain', opacity: obj.style.opacity ?? 1, pointerEvents: 'none' }}
+                {obj.kind === 'image' && (obj.custom_symbol_id || obj.style.image_data) && (
+                  <CanvasImageNode
+                    obj={obj}
+                    theme={theme}
+                    interactive={mode === 'view'}
+                    imageData={
+                      (obj.custom_symbol_id ? customSymbolMap.get(obj.custom_symbol_id)?.image_data : null) || obj.style.image_data || null
+                    }
+                    onAction={() => {
+                      if (mode === 'view' && obj.action.kind === 'live_data' && obj.bindings.length) setLiveDataId(obj.id);
+                    }}
                   />
                 )}
 
@@ -585,26 +835,121 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
                   />
                 )}
 
+                {mode === 'edit' &&
+                  pidFeatures &&
+                  hasBBoxAnchors(obj) &&
+                  (isSel ||
+                    hoverId === obj.id ||
+                    pendingPort?.object_id === obj.id ||
+                    (!!connect && (connect.fromId === obj.id || connect.target?.objectId === obj.id))) && (
+                    <div style={{ position: 'absolute', inset: 0, zIndex: 40, pointerEvents: 'none' }}>
+                      {BBOX_ANCHORS.map((anchor) => {
+                        const active = connect?.target?.objectId === obj.id && connect?.target?.portId === anchor.id;
+                        const source = connect?.fromId === obj.id && connect?.fromPort === anchor.id;
+                        const isPending = pendingPort?.object_id === obj.id && pendingPort?.port_id === anchor.id;
+                        const hit = Math.max(12, 20 / effScale);
+                        const hitW = Math.min(hit, g.w * 0.18);
+                        const hitH = Math.min(hit, g.h * 0.18);
+                        const dot = Math.max(2, Math.min(8, Math.min(hitW, hitH) * 0.4));
+                        return (
+                          <button
+                            key={anchor.id}
+                            type="button"
+                            aria-label={`Connection point ${anchor.id}`}
+                            title="Drag to connect, or press Enter to start or complete a connection"
+                            onPointerDown={(e) => beginAnchorDrag(obj, anchor.id, e)}
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              if (e.detail === 0) handlePortClick(obj.id, anchor.id);
+                            }}
+                            style={{
+                              position: 'absolute',
+                              left: `${anchor.nx * 100}%`,
+                              top: `${anchor.ny * 100}%`,
+                              width: hitW,
+                              height: hitH,
+                              padding: 0,
+                              border: 'none',
+                              background: 'transparent',
+                              transform: 'translate(-50%, -50%)',
+                              pointerEvents: 'auto',
+                              touchAction: 'none',
+                              cursor: 'crosshair',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <span
+                              style={{
+                                width: dot,
+                                height: dot,
+                                borderRadius: '50%',
+                                background: active || source || isPending ? theme.accent : theme.surface,
+                                border: `${Math.max(1, 1.5 / effScale)}px solid ${theme.accent}`,
+                                boxSizing: 'border-box',
+                                opacity: active || source || isPending ? 1 : 0.9,
+                                pointerEvents: 'none',
+                              }}
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+
                 {isSel && !obj.locked && obj.kind !== 'group' && (
                   <div
                     onMouseDown={(e) => startResize(obj, e)}
                     title="Drag to resize"
                     style={{
                       position: 'absolute',
-                      right: -5,
-                      bottom: -5,
-                      width: 10,
-                      height: 10,
+                      right: -10,
+                      bottom: -10,
+                      width: 12,
+                      height: 12,
                       borderRadius: 2,
                       background: theme.accent,
                       border: `1.5px solid ${theme.surface}`,
                       cursor: 'nwse-resize',
+                      zIndex: 20,
                     }}
                   />
                 )}
               </div>
             );
           })}
+
+          {connect && (() => {
+            const sourceObj = byId.get(connect.fromId);
+            const from = sourceObj ? bboxAnchorXY(sourceObj.geometry, connect.fromPort) : null;
+            const targetObj = connect.target ? byId.get(connect.target.objectId) : undefined;
+            const to = targetObj && connect.target ? bboxAnchorXY(targetObj.geometry, connect.target.portId) : null;
+            const [x1, y1] = from || [connect.x, connect.y];
+            const [x2, y2] = to || [connect.x, connect.y];
+            return (
+              <svg width={cw} height={ch} style={{ position: 'absolute', inset: 0, zIndex: 70, pointerEvents: 'none' }}>
+                <path
+                  d={orthogonalPath(x1, y1, x2, y2, [])}
+                  fill="none"
+                  stroke={theme.accent}
+                  strokeWidth={2 / effScale}
+                  strokeDasharray={`${6 / effScale} ${4 / effScale}`}
+                  opacity={0.9}
+                />
+                <circle cx={x1} cy={y1} r={4 / effScale} fill={theme.accent} />
+                <circle
+                  cx={x2}
+                  cy={y2}
+                  r={(to ? 6 : 4) / effScale}
+                  fill={to ? theme.accent : 'none'}
+                  stroke={theme.accent}
+                  strokeWidth={2 / effScale}
+                />
+              </svg>
+            );
+          })()}
 
           {!objects.length && (
             <div
@@ -629,6 +974,8 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
           )}
         </div>
       </div>
+
+      <SymbolLiveDataDialog object={liveDataId ? byId.get(liveDataId) || null : null} theme={theme} onClose={() => setLiveDataId(null)} />
     </div>
   );
 };
@@ -647,8 +994,8 @@ const CanvasConnectorNode: React.FC<{
   const dyn = useMemo(() => evaluatePropertyBindings(obj.property_bindings, series), [obj.property_bindings, series]);
   if (dyn.values['symbol.visible'] === false) return null;
 
-  const [x1, y1] = getEndpointXY(obj.from, byId, symbolMap);
-  const [x2, y2] = getEndpointXY(obj.to, byId, symbolMap);
+  const [x1, y1] = resolveEndpoint(obj.from, byId, symbolMap, obj.anchor_geometry === 'rotated');
+  const [x2, y2] = resolveEndpoint(obj.to, byId, symbolMap, obj.anchor_geometry === 'rotated');
   const d = obj.route === 'straight' ? `M ${x1},${y1} L ${x2},${y2}` : orthogonalPath(x1, y1, x2, y2, obj.points || []);
 
   const stroke =
@@ -682,10 +1029,13 @@ const CanvasSymbolNode: React.FC<{
   manifest: SymbolManifest | undefined;
   theme: ThemeTokens;
   showPorts: boolean;
+  interactive: boolean;
   onPortClick: (portId: string) => void;
   onAction: (series: ReturnType<typeof useCanvasObjectData>) => void;
-}> = ({ obj, manifest, theme, showPorts, onPortClick, onAction }) => {
+}> = ({ obj, manifest, theme, showPorts, interactive, onPortClick, onAction }) => {
   const series = useCanvasObjectData(obj);
+  const readouts = obj.display_binding_ids === undefined ? undefined : readoutSeries(obj, series);
+  const actionable = interactive && obj.action.kind === 'live_data' && obj.bindings.length > 0;
   if (!manifest) {
     return (
       <div
@@ -706,7 +1056,23 @@ const CanvasSymbolNode: React.FC<{
     );
   }
   return (
-    <div style={{ width: '100%', height: '100%' }} onClick={() => onAction(series)}>
+    <div
+      style={{ width: '100%', height: '100%' }}
+      role={actionable ? 'button' : undefined}
+      tabIndex={actionable ? 0 : undefined}
+      aria-label={actionable ? `Open live data for ${obj.label || obj.id}` : undefined}
+      onClick={() => onAction(series)}
+      onKeyDown={
+        actionable
+          ? (ev) => {
+              if (ev.key === 'Enter' || ev.key === ' ') {
+                ev.preventDefault();
+                onAction(series);
+              }
+            }
+          : undefined
+      }
+    >
       <SymbolRenderer
         manifest={manifest}
         object={obj}
@@ -715,6 +1081,7 @@ const CanvasSymbolNode: React.FC<{
         width={obj.geometry.w}
         height={obj.geometry.h}
         showPorts={showPorts}
+        readouts={readouts}
         onPortClick={(pid) => onPortClick(pid)}
       />
     </div>
@@ -745,6 +1112,115 @@ const CanvasShapeNode: React.FC<{ obj: CanvasObject; theme: ThemeTokens }> = ({ 
         </text>
       )}
     </svg>
+  );
+};
+
+/** Up to three operator-chosen values under a symbol or imported image; never blocks the canvas. */
+const ReadoutOverlay: React.FC<{ readouts: SeriesData[]; theme: ThemeTokens }> = ({ readouts, theme }) => {
+  if (!readouts.length) return null;
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        left: '50%',
+        top: '100%',
+        transform: 'translateX(-50%)',
+        marginTop: 2,
+        display: 'flex',
+        flexDirection: 'column',
+        alignItems: 'center',
+        gap: 1,
+        pointerEvents: 'none',
+        whiteSpace: 'nowrap',
+        lineHeight: 1.2,
+      }}
+    >
+      {readouts.map((s) => {
+        const state = s.latest?.state ?? 'unknown';
+        return (
+          <div
+            key={s.binding.id}
+            title={`${s.label}: ${formatValue(s.latest?.value, { unit: s.unit, showUnit: true })}`}
+            style={{
+              display: 'flex',
+              alignItems: 'baseline',
+              gap: 4,
+              background: hexAlpha(theme.surface, 0.85),
+              padding: '0 4px',
+              borderRadius: 4,
+              fontSize: 10.5,
+              maxWidth: 200,
+              overflow: 'hidden',
+            }}
+          >
+            <span style={{ color: theme.text_muted, overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.label}</span>
+            <span
+              style={{
+                fontWeight: 700,
+                color: state === 'good' ? theme.text : stateColor(state, theme),
+                fontVariantNumeric: 'tabular-nums',
+              }}
+            >
+              {formatValue(s.latest?.value, { unit: s.unit, showUnit: true })}
+            </span>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
+const CanvasImageNode: React.FC<{
+  obj: CanvasObject;
+  imageData: string | null;
+  theme: ThemeTokens;
+  interactive: boolean;
+  onAction: () => void;
+}> = ({ obj, imageData, theme, interactive, onAction }) => {
+  const series = useCanvasObjectData(obj);
+  const actionable =
+    interactive && !!obj.custom_symbol_id && obj.action.kind === 'live_data' && obj.bindings.length > 0;
+  const readouts = useMemo(() => readoutSeries(obj, series), [obj, series]);
+  if (!imageData) {
+    return (
+      <div
+        style={{
+          width: '100%',
+          height: '100%',
+          borderRadius: 6,
+          border: `1px dashed ${theme.border}`,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'center',
+          fontSize: 11,
+          color: theme.text_muted,
+        }}
+      >
+        {obj.label || 'Image'}
+      </div>
+    );
+  }
+  return (
+    <div
+      style={{ width: '100%', height: '100%', position: 'relative' }}
+      role={actionable ? 'button' : undefined}
+      tabIndex={actionable ? 0 : undefined}
+      aria-label={actionable ? `Open live data for ${obj.label || obj.id}` : undefined}
+      onClick={onAction}
+      onKeyDown={(ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          onAction();
+        }
+      }}
+    >
+      <img
+        src={imageData}
+        alt={obj.label || 'Canvas image'}
+        style={{ width: '100%', height: '100%', objectFit: 'contain', opacity: obj.style.opacity ?? 1, pointerEvents: 'none' }}
+      />
+      <ReadoutOverlay readouts={readouts} theme={theme} />
+    </div>
   );
 };
 

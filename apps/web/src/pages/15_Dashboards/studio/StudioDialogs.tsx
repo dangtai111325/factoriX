@@ -1,5 +1,5 @@
 /** Studio dialogs: validation issues, publish, version conflict, revisions (view / restore), save as template. */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { CircleAlert, CircleCheck, History, RotateCcw, TriangleAlert } from 'lucide-react';
 import { Button } from '../../../components/common/Button';
 import { ConfirmDialog } from '../../../components/common/ConfirmDialog';
@@ -9,7 +9,8 @@ import { DashboardCanvas } from '../../../features/dashboard/components/Dashboar
 import { normalizeDocument } from '../../../features/dashboard/document';
 import { DashboardRuntimeProvider } from '../../../features/dashboard/runtime/RuntimeProvider';
 import { resolveTheme } from '../../../features/dashboard/theme';
-import type { DashboardDocument, RegistryLimits, RevisionSummary, SourceResource, ThemePreset, ValidationIssue, WidgetTypeDef } from '../../../features/dashboard/types';
+import type { CustomSymbolDef, DashboardDocument, RegistryLimits, RevisionSummary, SourceResource, ThemePreset, ValidationIssue, WidgetTypeDef } from '../../../features/dashboard/types';
+import { baseName, CustomSymbolError, customSymbolDef, readCustomSymbolFile, type ImportedSymbolImage } from '../../../features/dashboard/canvas/importCustomSymbol';
 
 // ------------------------------------------------------------------ issues list
 
@@ -463,6 +464,128 @@ export const SaveTemplateDialog: React.FC<{
           </p>
         )}
       </form>
+    </Dialog>
+  );
+};
+
+export const CustomSymbolDialog: React.FC<{
+  open: boolean;
+  onClose: () => void;
+  /** Returns an error message, or null when the definition was added to the draft. */
+  onImport: (def: CustomSymbolDef) => string | null;
+}> = ({ open, onClose, onImport }) => {
+  const [name, setName] = useState('');
+  const [image, setImage] = useState<ImportedSymbolImage | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const jobRef = useRef(0);
+
+  useEffect(() => {
+    if (!open) return;
+    jobRef.current += 1;
+    setName('');
+    setImage(null);
+    setBusy(false);
+    setError(null);
+  }, [open]);
+
+  const pick = async (file: File | undefined) => {
+    if (!file) return;
+    const job = ++jobRef.current;
+    setBusy(true);
+    setError(null);
+    setImage(null);
+    try {
+      const result = await readCustomSymbolFile(file);
+      if (job !== jobRef.current) return;
+      setImage(result);
+      setName((prev) => prev.trim() || baseName(file.name));
+    } catch (e) {
+      if (job !== jobRef.current) return;
+      setError(e instanceof CustomSymbolError ? e.message : 'Could not read this file.');
+    } finally {
+      if (job === jobRef.current) setBusy(false);
+    }
+  };
+
+  const submit = () => {
+    if (!image || busy) return;
+    const message = onImport(customSymbolDef(name, image));
+    if (message) setError(message);
+    else onClose();
+  };
+
+  return (
+    <Dialog
+      open={open}
+      onClose={onClose}
+      busy={busy}
+      title="Import custom symbol"
+      subtitle="A dashboard-scoped PNG or static SVG. It is rasterized in this browser (transparent background kept) and stored with the dashboard."
+      width="sm"
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button variant="primary" onClick={submit} loading={busy} disabled={!image || busy}>
+            Add to library
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-3">
+        <div>
+          <label htmlFor="cs-file" className="block text-[12px] font-semibold text-[#334568] mb-1">
+            File (PNG or SVG, max 1 MiB)
+          </label>
+          <input
+            id="cs-file"
+            type="file"
+            accept="image/png,image/svg+xml"
+            className="fx-input"
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.currentTarget.value = '';
+              void pick(file);
+            }}
+          />
+        </div>
+        <div>
+          <label htmlFor="cs-name" className="block text-[12px] font-semibold text-[#334568] mb-1">
+            Name
+          </label>
+          <input
+            id="cs-name"
+            className="fx-input"
+            value={name}
+            maxLength={120}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Tank site A"
+          />
+        </div>
+        <div
+          className="rounded-lg border border-[#E3EAF3] p-3 flex items-center justify-center"
+          style={{
+            minHeight: 96,
+            backgroundImage:
+              'linear-gradient(45deg,#eef2f7 25%,transparent 25%),linear-gradient(-45deg,#eef2f7 25%,transparent 25%),linear-gradient(45deg,transparent 75%,#eef2f7 75%),linear-gradient(-45deg,transparent 75%,#eef2f7 75%)',
+            backgroundSize: '12px 12px',
+            backgroundPosition: '0 0,0 6px,6px -6px,-6px 0',
+          }}
+        >
+          {image ? (
+            <img src={image.image_data} alt="Symbol preview" style={{ maxWidth: 120, maxHeight: 120, objectFit: 'contain' }} />
+          ) : (
+            <span className="text-[12px] text-[#94A3B8]">{busy ? 'Reading file…' : 'Preview appears here'}</span>
+          )}
+        </div>
+        {error && (
+          <p role="alert" className="text-[12px] text-red-700">
+            {error}
+          </p>
+        )}
+      </div>
     </Dialog>
   );
 };

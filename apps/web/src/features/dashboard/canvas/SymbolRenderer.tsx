@@ -13,17 +13,20 @@ export interface SymbolRendererProps {
   manifest: SymbolManifest;
   object: CanvasObject;
   series?: SeriesData[];
+  /** Configured inline readouts; `undefined` keeps the legacy single value badge, `[]` shows none. */
+  readouts?: SeriesData[];
   theme: ThemeTokens;
   width: number;
   height: number;
   showPorts?: boolean;
-  onPortClick?: (portId: string, e: React.MouseEvent) => void;
+  onPortClick?: (portId: string, e: React.SyntheticEvent) => void;
 }
 
 export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
   manifest,
   object,
   series = [],
+  readouts,
   theme,
   width,
   height,
@@ -93,7 +96,12 @@ export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
     theme.text;
 
   const badgeVal = primarySeries?.latest?.value;
-  const showTag = (style.show_label || (style.show_value && series.length > 0)) && height >= 42;
+  const configuredReadouts = readouts !== undefined;
+  const hasRows = configuredReadouts ? (readouts?.length ?? 0) > 0 : style.show_value && series.length > 0;
+  // A legacy symbol keeps its old behaviour: nothing renders on a box too short for the badge.
+  const showTag = configuredReadouts
+    ? hasRows || (style.show_label && height >= 42)
+    : (style.show_label || (style.show_value && series.length > 0)) && height >= 42;
 
   return (
     <div
@@ -196,6 +204,16 @@ export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
                 stroke={theme.surface}
                 strokeWidth={1.5}
                 style={{ cursor: 'crosshair' }}
+                tabIndex={0}
+                role="button"
+                aria-label={`Port ${port.id}`}
+                onMouseDown={(e) => e.stopPropagation()}
+                onKeyDown={(e) => {
+                  if (e.key !== 'Enter' && e.key !== ' ') return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onPortClick?.(port.id, e);
+                }}
                 onClick={(e) => {
                   e.stopPropagation();
                   onPortClick?.(port.id, e);
@@ -242,7 +260,7 @@ export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
               {displayLabel}
             </div>
           )}
-          {style.show_value && series.length > 0 && (
+          {!configuredReadouts && style.show_value && series.length > 0 && (
             <div
               style={{
                 fontSize: Math.max(9, Math.min(14, style.font_size - 1)),
@@ -257,6 +275,40 @@ export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
               {formatValue(badgeVal, { decimals: 1, unit: primarySeries?.unit, showUnit: true })}
             </div>
           )}
+          {configuredReadouts &&
+            (readouts || []).map((s) => {
+              const state = s.latest?.state ?? 'unknown';
+              return (
+                <div
+                  key={s.binding.id}
+                  title={`${s.label}: ${formatValue(s.latest?.value, { unit: s.unit, showUnit: true })}`}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'baseline',
+                    justifyContent: 'center',
+                    gap: 4,
+                    fontSize: Math.max(9, Math.min(13, style.font_size - 1.5)),
+                    background: hexAlpha(theme.surface, 0.85),
+                    padding: '0 4px',
+                    borderRadius: 4,
+                    lineHeight: 1.2,
+                    maxWidth: 200,
+                    overflow: 'hidden',
+                  }}
+                >
+                  <span style={{ color: theme.text_muted, overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.label}</span>
+                  <span
+                    style={{
+                      fontWeight: 700,
+                      color: state === 'good' ? textColor : stateColor(state, theme),
+                      fontVariantNumeric: 'tabular-nums',
+                    }}
+                  >
+                    {formatValue(s.latest?.value, { unit: s.unit, showUnit: true })}
+                  </span>
+                </div>
+              );
+            })}
         </div>
       )}
     </div>
