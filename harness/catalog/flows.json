@@ -835,7 +835,7 @@
   },
   {
     "id": "feature-delivery",
-    "title": "Deliver an approved feature from worktree to verified release",
+    "title": "Deliver a verified local commit from VPS main",
     "domains": [
       "docs-wiki"
     ],
@@ -847,24 +847,25 @@
       "cải tiến harness sau bàn giao",
       "phiếu duyệt đầu task",
       "feature delivery",
-      "đồng bộ worktree sau merge"
+      "đồng bộ worktree sau merge",
+      "triển khai bản thử 8080"
     ],
     "steps": [
       {
         "path": "harness/rules/workflow.md",
-        "note": "One owner-approved scope; no step-by-step prompts."
+        "note": "Use existing VPS main; a clear owner request is enough to start."
       },
       {
         "path": "harness/runbooks/plan-and-improve.md",
-        "note": "Offer backup/worktree/target/acceptance choices together; propose scoped process improvements after handoff."
+        "note": "Backup, lab, branch creation and remote Git/CI are opt-in, not intake gates."
       },
       {
-        "path": "harness/ops/open-feature.sh",
-        "note": "Create or resume the named task worktree without disturbing main."
+        "path": "harness/runbooks/verification.md",
+        "note": "Run applicable local checks on the exact commit; log any blocked suite."
       },
       {
         "path": "harness/runbooks/feature-delivery.md",
-        "note": "Integrate after CI, sync VPS, use the provisioned release path, verify running target and clean only task artifacts."
+        "note": "Build the local commit, verify identity and test on the existing 8080; fix and retry before handoff."
       },
       {
         "path": "harness/tasks.py",
@@ -875,6 +876,6 @@
       "harness/tests/test_open_feature.py",
       "harness/tests/test_delivery.py"
     ],
-    "failure": "A green feature CI or merged main is not yet a verified deployment. Reconcile exact SHA, image, postdeploy smoke and cleanup evidence before claiming final delivery."
+    "failure": "A local commit does not update 8080 by itself. Reconcile the running image SHA, browser checks and cleanup before claiming product delivery."
   }
 ]

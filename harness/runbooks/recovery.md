@@ -1,7 +1,5 @@
-# Resume, move or rebuild
+# Resume or transfer a task
 
-On the same VPS worktree `python3 -B -m harness status` lists task IDs. Run `python3 -B -m harness task resume TASK_ID`; if `reconcile_required` is true, compare recorded HEAD/diff with `git status` and `git diff`, identify who changed it, then record a new checkpoint. Do not overwrite work. `handoff --task TASK_ID` prints the private task record; redact before sharing or committing.
+Use `harness status` / `harness task resume TASK_ID` in the same VPS checkout. If HEAD/diff changed, identify what changed before recording a checkpoint; do not overwrite anyone's work. A stale graph can fall back to the domain map and source while the index is rebuilt. Do not delete task records as cache.
 
-On another worktree use the approved [handoff format](../templates/handoff.md) and inspect the exact branch/commit. Don't copy a cache to make it appear fresh. The index is disposable; use the toolchain to rebuild, not to remove the whole state directory. A stale or corrupt index does not prevent using the curated domain map and `git grep`. A task record is not disposable cache. No previous chat is required.
-
-For an approved feature, resume the original delivery scope; do not ask again merely because a session changed. Reconcile the branch/PR CI, merged SHA, canonical VPS SHA, running image and smoke evidence before deciding the **next unfinished step**. An absent cleanup or deployment receipt is unknown, not success. If the target changed or the authenticated release channel is unavailable, preserve the task, report that exact blocker and keep production untouched. See [feature delivery](feature-delivery.md).
+Reconcile the owner's latest scope, local SHA, tests run on it, image actually running on 8080 and cleanup inventory. Continue only the first unfinished step; do not repeat a deploy already verified. Check remote CI/PR only if the task explicitly includes them. A missing receipt is not success. Redact private task evidence before sharing.

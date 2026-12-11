@@ -1,3 +1,3 @@
-# High-risk review
+# High-risk change notes
 
-Identify API/data/wire/authorization/operational contracts, downstream consumers, ownership, failure behavior, compatibility/migration and rollback. Name approved isolated test targets, tests that prove each acceptance criterion, verification gaps, residual risk and responsible maintainer. List files and actions needing explicit approval. No production execution is authorized by this template.
+When a change affects API/data/wire/permissions, device operation or migration, identify the contracts and consumers, expected impact, verification, failure behavior and recovery. Ask only for an unresolved decision or an action outside the requested scope. These notes alone do not authorize access or irreversible changes.

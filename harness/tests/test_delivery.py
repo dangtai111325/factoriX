@@ -92,10 +92,22 @@ class DeliveryFixture(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'backup scope'):
             delivery.plan(*base, 'existing', 'deploy', 'scoped:', [])
 
-    def test_plan_refuses_main_branch(self):
+    def test_main_accepts_local_task_and_ledger_but_not_remote_delivery(self):
         self.git('branch', '-m', 'main')
+        task = tasks.start(self.root, self.state, 'local-main', 'Local fix', 'standard')
+        self.assertEqual(task['branch'], 'main')
+        self.assertEqual(tasks.resume(self.root, self.state, 'local-main')['worktree'], str(self.root))
+        result = self.approve(target='local')
+        self.assertEqual(result['plan']['stages'], ['local', 'cleanup'])
         with self.assertRaisesRegex(ValueError, 'not on main'):
             self.approve()
+
+    def test_detached_head_is_not_a_local_task_branch(self):
+        self.git('checkout', '-q', '--detach', 'HEAD')
+        with self.assertRaisesRegex(ValueError, 'detached HEAD'):
+            tasks.start(self.root, self.state, 'detached', 'Local fix', 'standard')
+        with self.assertRaisesRegex(ValueError, 'named branch'):
+            self.approve(target='local')
 
     def test_plan_files_are_optional_and_checked(self):
         self.assertTrue(self.approve(files=())['plan'])

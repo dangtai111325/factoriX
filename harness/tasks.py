@@ -68,8 +68,8 @@ def start(root, state, key, title, risk):
     path = task_file(state,key)
     head = revision(root)
     branch = repo.git(root,'rev-parse','--abbrev-ref','HEAD').decode().strip()
-    if branch in {'HEAD','main','master'}:
-        raise ValueError('work in a dedicated task worktree and named branch, not the main/detached checkout')
+    if branch == 'HEAD':
+        raise ValueError('start the task on a named branch, not detached HEAD')
     with locked(path):
         if path.exists():
             raise ValueError('task already exists; use resume')

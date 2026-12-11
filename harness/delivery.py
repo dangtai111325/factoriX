@@ -273,8 +273,8 @@ def plan(root, state, key, scope, approved_by, reference, worktree, target, back
     backup = _backup(backup)
     acceptance = _text(acceptance, 'acceptance', 300) if str(acceptance).strip() else ''
     branch = repo.git(root, 'rev-parse', '--abbrev-ref', 'HEAD').decode().strip()
-    if branch in {'HEAD', 'main', 'master'}:
-        raise ValueError('approve the plan in a task worktree branch, not on main or a detached HEAD')
+    if branch == 'HEAD' or (target != 'local' and branch in {'main', 'master'}):
+        raise ValueError('use a named branch; remote delivery evidence must be recorded on a task branch, not on main')
     names = sorted({_planned_file(root, name) for name in files or ()})
     if len(names) > MAX_FILES:
         raise ValueError(f'at most {MAX_FILES} planned files')
