@@ -240,12 +240,12 @@ fn start_core(d: &Docker, root: &Path, i: &Installation, j: &mut Journal) -> Res
             "never",
             "--wait",
             "--wait-timeout",
-            "240",
+            "360",
             "postgres",
             "rabbitmq",
             "tdengine",
         ],
-        270,
+        390,
     )?;
     crate::installation::cancel_boundary(root, j)?;
     j.stage(root, "StartingApplication")?;

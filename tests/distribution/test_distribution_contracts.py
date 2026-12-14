@@ -239,6 +239,11 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
     assert pg_environment["POSTGRES_INITDB_ARGS"] == "--auth-host=scram-sha-256"
     assert pg_environment["POSTGRES_HOST_AUTH_METHOD"] == "scram-sha-256"
 
+    rabbitmq_probe = " ".join(services["rabbitmq"]["healthcheck"]["test"])
+    assert "nc -z 127.0.0.1 5672" in rabbitmq_probe
+    assert "wget -q --spider http://127.0.0.1:15672/" in rabbitmq_probe
+    assert "rabbitmq-diagnostics" not in rabbitmq_probe
+
     for name, service in services.items():
         spec = catalog()["services"][name]
         assert service["image"] == environment[spec["image_variable"]], name

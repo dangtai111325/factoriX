@@ -28,8 +28,9 @@ services:
     volumes: [pg-data:/var/lib/postgresql/data]
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
-      interval: 3s
-      timeout: 3s
+      interval: 5s
+      timeout: 5s
+      start_period: 30s
       retries: 30
   rabbitmq:
     <<: *runtime
@@ -42,11 +43,11 @@ services:
       RABBITMQ_DEFAULT_PASS: ${FACTORIX_RABBITMQ_PASSWORD:?required}
     volumes: [rmq-data:/var/lib/rabbitmq]
     healthcheck:
-      test: [CMD, su-exec, rabbitmq, rabbitmq-diagnostics, -q, ping]
+      test: [CMD-SHELL, 'nc -z 127.0.0.1 5672 && wget -q --spider http://127.0.0.1:15672/']
       interval: 5s
-      timeout: 10s
-      start_period: 10s
-      retries: 20
+      timeout: 5s
+      start_period: 15s
+      retries: 30
   tdengine:
     <<: *runtime
     image: ${FX_TDENGINE_IMAGE:?required}
