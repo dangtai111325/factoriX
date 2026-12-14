@@ -984,9 +984,10 @@ class Acceptance:
         if self.package_root is None:
             raise RuntimeError("Package root is not available")
         return _run(
-            ["cmd.exe", "/c", str(self.package_root / "setup-windows.cmd"), *args],
+            ["cmd.exe", "/d", "/c", ".\\setup-windows.cmd", *args],
             timeout=timeout,
             env=self.env,
+            cwd=self.package_root,
         )
 
     def preflight_phase(self) -> None:
