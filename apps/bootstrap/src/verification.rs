@@ -111,6 +111,11 @@ impl Image {
 }
 
 impl Manifest {
+    fn image_by_alias(&self, alias: &str) -> Result<&Image> {
+        self.images.values().find(|image| image.alias == alias)
+            .ok_or_else(|| anyhow!("Release manifest has no image for tag {alias}"))
+    }
+
     /// Reject metadata this installer cannot honestly act on.
     pub fn validate(&self) -> Result<()> {
         ensure!(self.schema_version == 1, "Unsupported release manifest schema version");
@@ -277,11 +282,7 @@ impl Package {
         docker.check_identity()?;
         let report = self.inspect_archive()?;
         for alias in report.images.keys() {
-            let image = self
-                .manifest
-                .images
-                .get(alias)
-                .ok_or_else(|| anyhow!("Release manifest has no image for tag {alias}"))?;
+            let image = self.manifest.image_by_alias(alias)?;
             if let Some(existing) = docker.image_id(alias)? {
                 ensure!(
                     image.matches_engine_id(&existing),
@@ -298,11 +299,7 @@ impl Package {
             .run_os(&argv, None, 1800)
             .context("Could not load the release images")?;
         for alias in report.images.keys() {
-            let image = self
-                .manifest
-                .images
-                .get(alias)
-                .ok_or_else(|| anyhow!("Release manifest has no image for tag {alias}"))?;
+            let image = self.manifest.image_by_alias(alias)?;
             let loaded = docker.image_id(alias)?;
             let matches = loaded
                 .as_deref()
@@ -2231,6 +2228,16 @@ mod tests {
             value["capabilities"] = capabilities;
         }
         value
+    }
+
+    #[test]
+    fn load_resolves_docker_alias_not_service_key() {
+        let manifest: Manifest = serde_json::from_value(manifest_value(None)).unwrap();
+        manifest.validate().unwrap();
+        let image = manifest.image_by_alias("factorix-postgres:1.0.0").unwrap();
+        assert_eq!(image.image_id, manifest.images["postgres"].image_id);
+        assert!(manifest.image_by_alias("postgres").is_err());
+        assert!(manifest.image_by_alias("factorix-postgres:other").is_err());
     }
 
     #[test]
