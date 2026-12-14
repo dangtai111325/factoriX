@@ -31,18 +31,23 @@ def locked_images(lock: Path) -> dict:
     if config.get("platform") != "linux/amd64" or set(config["images"]) != {"postgres", "rabbitmq", "tdengine"}:
         raise ValueError("Unrecognized dependency image lock")
     result = {}
-    for service, spec in config["images"].items():
-        item = inspect(spec["source"])
-        ident = spec["image_id"]
-        if item["Id"] != ident:
-            raise ValueError(f"Local dependency image for {service} differs from lock")
-        alias = spec["alias"]
-        prior = image_id(alias)
-        if prior is not None and prior != ident:
-            raise ValueError(f"Refusing to overwrite existing alias {alias}")
-        if prior is None:
-            docker("image", "tag", ident, alias)
-        result[service] = {**spec, "temporary_alias": prior is None, "repo_digests_observed": item.get("RepoDigests", [])}
+    try:
+        for service, spec in config["images"].items():
+            item = inspect(spec["source"])
+            ident = spec["image_id"]
+            if item["Id"] != ident:
+                raise ValueError(f"Local dependency image for {service} differs from lock")
+            alias = spec["alias"]
+            platform_id = docker("image", "inspect", "--platform", "linux/amd64", "--format", "{{.Id}}", spec["source"], capture=True)
+            prior = image_id(alias)
+            if prior is not None and prior not in {ident, platform_id}:
+                raise ValueError(f"Refusing to overwrite existing alias {alias}")
+            if prior is None:
+                docker("image", "tag", ident, alias)
+            result[service] = {**spec, "temporary_alias": prior is None, "platform_identity": platform_id, "repo_digests_observed": item.get("RepoDigests", [])}
+    except Exception:
+        remove_export_aliases(result)
+        raise
     return result
 
 

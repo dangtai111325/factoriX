@@ -53,16 +53,17 @@ def build(args, root: Path) -> dict:
             builder.build_launchers(src, work / "bin")
             builder.require_capacity(root)
             builder.build_app(src, app_alias, version, commit, started)
-            item = images.inspect(app_alias)
-            if item["Config"]["Labels"].get("org.opencontainers.image.revision") != commit:
-                raise ValueError("App image does not have the requested Git revision")
-            instances = images.locked_images(src / "infrastructure/distribution/image-lock.json")
-            instances["app"] = {"alias": app_alias, "image_id": item["Id"], "temporary_alias": True}
-            media = work / "images.tar.gz"
+            created_aliases = {"app": {"alias": app_alias, "image_id": images.image_id(app_alias), "temporary_alias": True}}
             try:
-                sizes = images.export_images(instances, media)
+                item = images.inspect(app_alias)
+                if item["Config"]["Labels"].get("org.opencontainers.image.revision") != commit:
+                    raise ValueError("App image does not have the requested Git revision")
+                created_aliases.update(images.locked_images(src / "infrastructure/distribution/image-lock.json"))
+                media = work / "images.tar.gz"
+                sizes = images.export_images(created_aliases, media)
             finally:
-                images.remove_export_aliases(instances)
+                images.remove_export_aliases(created_aliases)
+            instances = created_aliases
             meta = manifest.make_manifest(src, version, commit, sizes.pop("identities"))
             bundle = work / f"FactoriX-{version}"
             info = {"created_at": started, "channel": "internal-demo", "source_commit": commit, "platform": args.platform,

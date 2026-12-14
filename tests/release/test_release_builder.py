@@ -541,3 +541,31 @@ def test_image_format_labels_do_not_exempt_credentials():
         scan_stream(BytesIO(prefix + b"FACTORIX_RELEASE_" + b"SECRET_CANARY_DONT_SHIP"), "usr/lib/libfixture.so", image=True)
     with pytest.raises(ValueError):
         scan_stream(BytesIO(b"unexpected"), "data/history", image=True)
+
+
+@pytest.mark.parametrize("foreign", [False, True])
+def test_locked_dependencies_accept_only_known_existing_aliases(monkeypatch, foreign):
+    import json
+    from pathlib import Path
+    from tools.release import images
+
+    lock = Path("infrastructure/distribution/image-lock.json")
+    specs = json.loads(lock.read_text())["images"]
+    sources = {r["source"]: r["image_id"] for r in specs.values()}
+    platform_ids = {name: "sha256:" + str(i)*64 for i, name in enumerate(sources, 1)}
+    aliases = {r["alias"]: platform_ids[r["source"]] for r in specs.values()}
+    if foreign:
+        aliases[specs["postgres"]["alias"]] = "sha256:" + "f"*64
+    monkeypatch.setattr(images, "inspect", lambda src: {"Id": sources[src]})
+    monkeypatch.setattr(images, "image_id", aliases.get)
+
+    def docker(*args, capture=False):
+        assert args[:2] == ("image", "inspect") and capture
+        return platform_ids[args[-1]]
+
+    monkeypatch.setattr(images, "docker", docker)
+    if foreign:
+        with pytest.raises(ValueError, match="Refusing to overwrite"):
+            images.locked_images(lock)
+    else:
+        assert all(not entry["temporary_alias"] for entry in images.locked_images(lock).values())
