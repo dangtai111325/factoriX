@@ -47,23 +47,57 @@ pub use windows::{
 compile_error!("FactoriX host support is limited to Linux and Windows");
 
 #[cfg(any(windows, test))]
-pub(crate) fn windows_dir_acl_args(path: &std::path::Path, principal: &str) -> Vec<std::ffi::OsString> {
+pub(crate) fn parse_windows_whoami_sid(output: &str) -> Result<String> {
+    let sid = output
+        .lines()
+        .find(|line| !line.trim().is_empty())
+        .and_then(|line| line.rsplit_once(','))
+        .map(|(_, sid)| sid.trim().trim_matches('"'))
+        .filter(|sid| {
+            sid.starts_with("S-1-")
+                && sid.len() <= 128
+                && sid.split('-').count() >= 4
+                && sid.split('-').skip(1).all(|part| {
+                    !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit())
+                })
+        })
+        .ok_or_else(|| anyhow!("Could not determine the current Windows account SID"))?;
+    Ok(sid.to_owned())
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn windows_dir_acl_args(path: &std::path::Path, sid: &str) -> Vec<std::ffi::OsString> {
     vec![
         path.as_os_str().to_os_string(),
         "/inheritance:r".into(),
         "/grant:r".into(),
-        format!("{principal}:(OI)(CI)F").into(),
+        format!("*{sid}:(OI)(CI)F").into(),
         "/Q".into(),
     ]
 }
 
 #[cfg(test)]
 #[test]
+fn parse_windows_whoami_sid_handles_workgroup_and_unicode_accounts() {
+    for (account, sid) in [
+        (r"pc-example\operator", "S-1-5-21-1-2-3-1002"),
+        (r"AzureAD\Nguyễn Văn A", "S-1-12-1-123-456"),
+    ] {
+        let output = format!("\"{account}\",\"{sid}\"\r\n");
+        assert_eq!(parse_windows_whoami_sid(&output).unwrap(), sid);
+    }
+    for bad in [r#""WORKGROUP\operator""#, r#""operator","S-1-5;calc""#, ""] {
+        assert!(parse_windows_whoami_sid(bad).is_err());
+    }
+}
+
+#[cfg(test)]
+#[test]
 fn windows_dir_acl_args_target_directory_only() {
     let path = std::path::Path::new(r"C:\Test Path");
-    let expected = [r"C:\Test Path", "/inheritance:r", "/grant:r", r"DOMAIN\user:(OI)(CI)F", "/Q"]
+    let expected = [r"C:\Test Path", "/inheritance:r", "/grant:r", "*S-1-5-21-1-2-3-1002:(OI)(CI)F", "/Q"]
         .map(std::ffi::OsString::from);
-    assert_eq!(windows_dir_acl_args(path, r"DOMAIN\user"), expected.to_vec());
+    assert_eq!(windows_dir_acl_args(path, "S-1-5-21-1-2-3-1002"), expected.to_vec());
 }
 
 /// Distribution information for the host the installer runs on.

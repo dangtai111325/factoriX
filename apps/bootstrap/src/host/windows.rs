@@ -73,11 +73,11 @@ pub fn secure_dir(path: &Path) -> Result<()> {
             return Err(error).with_context(|| format!("Could not inspect {}", path.display()));
         }
     }
-    let principal = current_principal()?;
+    let sid = current_principal()?;
     // Apply the inheritable grant only to the directory; recursive application
     // can strip inherited permissions from existing files.
     let mut command = Command::new("icacls");
-    command.args(super::windows_dir_acl_args(path, &principal));
+    command.args(super::windows_dir_acl_args(path, &sid));
     let output = invoke(command, 120)?;
     ensure!(
         output.success,
@@ -87,25 +87,11 @@ pub fn secure_dir(path: &Path) -> Result<()> {
 }
 
 fn current_principal() -> Result<String> {
-    let user = std::env::var("USERNAME").unwrap_or_default();
-    ensure!(
-        valid_account(&user),
-        "The current Windows account name could not be determined"
-    );
-    let domain = std::env::var("USERDOMAIN").unwrap_or_default();
-    Ok(if valid_account(&domain) {
-        format!("{domain}\\{user}")
-    } else {
-        user
-    })
-}
-
-fn valid_account(name: &str) -> bool {
-    !name.is_empty()
-        && name.len() <= 80
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '$' | '\\'))
+    let mut command = Command::new("whoami");
+    command.args(["/user", "/fo", "csv", "/nh"]);
+    let output = invoke(command, 15)?;
+    ensure!(output.success, "Could not determine the current Windows account SID");
+    super::parse_windows_whoami_sid(&String::from_utf8_lossy(&output.stdout))
 }
 
 /// Open a validated setup URL with the registered protocol handler.
@@ -445,13 +431,5 @@ mod tests {
         assert_eq!(found[0].name, "Ethernet");
         assert_eq!(found[0].ipv4, Some(Ipv4Addr::new(192, 168, 10, 20)));
         assert_eq!(found[0].prefix, 24);
-    }
-
-    #[test]
-    fn rejects_accounts_with_injection_characters() {
-        assert!(valid_account("operator"));
-        assert!(valid_account("FACTORY\\operator"));
-        assert!(!valid_account("operator /grant:r everyone:F"));
-        assert!(!valid_account(""));
     }
 }
