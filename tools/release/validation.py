@@ -1092,6 +1092,45 @@ class Acceptance:
             raise RuntimeError("Plan preview did not use the requested isolated ports")
         return payload, plan
 
+    def _install_failure_diagnostics(self) -> str:
+        """Record only service health metadata before acceptance cleanup."""
+        if self.sentinel_before is None:
+            return ""
+        try:
+            before_ids = {item["id"] for item in self.sentinel_before.get("containers", []) if item.get("id")}
+            result = self.docker(
+                "ps", "-aq", "--no-trunc", "--filter", "label=com.factorix.managed=true", timeout=30
+            )
+            if result["returncode"] != 0:
+                return ""
+            entries = []
+            for cid in result["stdout"].splitlines():
+                if len(cid) != 64 or any(c not in "0123456789abcdef" for c in cid) or cid in before_ids:
+                    continue
+                item = self._inspect_optional("container", cid)
+                if not item:
+                    continue
+                service = (item.get("Config", {}).get("Labels") or {}).get("com.docker.compose.service")
+                if service not in {"postgres", "rabbitmq", "tdengine", "app"}:
+                    continue
+                state = item.get("State") or {}
+                status = state.get("Status")
+                if status not in {"created", "running", "paused", "restarting", "removing", "exited", "dead"}:
+                    status = "unknown"
+                health_state = state.get("Health") or {}
+                health = health_state.get("Status")
+                if health not in {"starting", "healthy", "unhealthy"}:
+                    health = "none"
+                streak = health_state.get("FailingStreak")
+                streak = streak if type(streak) is int else 0
+                exit_code = state.get("ExitCode")
+                exit_code = exit_code if type(exit_code) is int else None
+                oom = "/oom" if state.get("OOMKilled") is True else ""
+                entries.append(f"{service}:{status}/health={health}/streak={streak}/exit={exit_code}{oom}")
+            return f" [containers: {', '.join(sorted(entries))}]" if entries else ""
+        except Exception:
+            return ""
+
     def _install(self, label: str, http_port: int, https_port: int) -> tuple[dict[str, Any], dict[str, Any]]:
         assert self.package_root is not None
         result = self.launcher(
@@ -1102,7 +1141,7 @@ class Acceptance:
             timeout=1800,
         )
         if result["returncode"] != 0:
-            raise RuntimeError("installation failed: " + _detail(result))
+            raise RuntimeError("installation failed: " + _detail(result) + self._install_failure_diagnostics())
         payload = _json_from(result["stdout"])
         if not payload.get("instance"):
             raise RuntimeError("Installation output has no instance identity")
