@@ -46,6 +46,26 @@ pub use windows::{
 #[cfg(not(any(target_os = "linux", windows)))]
 compile_error!("FactoriX host support is limited to Linux and Windows");
 
+#[cfg(any(windows, test))]
+pub(crate) fn windows_dir_acl_args(path: &std::path::Path, principal: &str) -> Vec<std::ffi::OsString> {
+    vec![
+        path.as_os_str().to_os_string(),
+        "/inheritance:r".into(),
+        "/grant:r".into(),
+        format!("{principal}:(OI)(CI)F").into(),
+        "/Q".into(),
+    ]
+}
+
+#[cfg(test)]
+#[test]
+fn windows_dir_acl_args_target_directory_only() {
+    let path = std::path::Path::new(r"C:\Test Path");
+    let expected = [r"C:\Test Path", "/inheritance:r", "/grant:r", r"DOMAIN\user:(OI)(CI)F", "/Q"]
+        .map(std::ffi::OsString::from);
+    assert_eq!(windows_dir_acl_args(path, r"DOMAIN\user"), expected.to_vec());
+}
+
 /// Distribution information for the host the installer runs on.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct OsRelease {

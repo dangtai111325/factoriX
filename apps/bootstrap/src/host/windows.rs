@@ -74,15 +74,10 @@ pub fn secure_dir(path: &Path) -> Result<()> {
         }
     }
     let principal = current_principal()?;
+    // Apply the inheritable grant only to the directory; recursive application
+    // can strip inherited permissions from existing files.
     let mut command = Command::new("icacls");
-    command
-        .arg(path)
-        .arg("/inheritance:r")
-        .arg("/grant:r")
-        .arg(format!("{principal}:(OI)(CI)F"))
-        .arg("/T")
-        .arg("/C")
-        .arg("/Q");
+    command.args(super::windows_dir_acl_args(path, &principal));
     let output = invoke(command, 120)?;
     ensure!(
         output.success,
