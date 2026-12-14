@@ -23,6 +23,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-factorix}
       POSTGRES_DB: ${POSTGRES_DB:-factorix}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      POSTGRES_HOST_AUTH_METHOD: scram-sha-256
+      POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     volumes: [pg-data:/var/lib/postgresql/data]
     healthcheck:
       test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']

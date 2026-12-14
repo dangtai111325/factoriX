@@ -1354,6 +1354,8 @@ class Acceptance:
         wrong = self._psql(instance, "SELECT 1", password="acceptance-wrong-" + secrets.token_hex(6))
         if wrong["returncode"] == 0:
             raise RuntimeError("PostgreSQL accepted a wrong password")
+        if "password authentication failed" not in wrong["stderr"].lower():
+            raise RuntimeError("PostgreSQL did not reject the password with an authentication error")
         return {
             "summary": "PostgreSQL accepted the packaged password and rejected a wrong one",
             "wrong_password_detail": _tail(wrong["stderr"], 300),
@@ -1803,6 +1805,7 @@ class Acceptance:
             runner.require("EDG-13")
 
             def after_first_run() -> dict[str, Any]:
+                self._wait_ready(instance, timeout=180)
                 allowlist = self._assert_allowlist(instance, "after_first_run_before_login")
                 td = self._td_customer_rows(instance)
                 backlog = self._rabbitmq_backlog(instance)

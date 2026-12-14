@@ -235,6 +235,9 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
     services = document["services"]
     assert set(services) == set(catalog()["services"])
     assert document["name"] == environment["FX_PROJECT_NAME"]
+    pg_environment = document["services"]["postgres"]["environment"]
+    assert pg_environment["POSTGRES_INITDB_ARGS"] == "--auth-host=scram-sha-256"
+    assert pg_environment["POSTGRES_HOST_AUTH_METHOD"] == "scram-sha-256"
 
     for name, service in services.items():
         spec = catalog()["services"][name]
