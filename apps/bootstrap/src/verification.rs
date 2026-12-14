@@ -1665,7 +1665,7 @@ fn is_env_key(key: &str) -> bool {
 pub fn validate_project(project: &str) -> Result<()> {
     ensure!(
         !project.is_empty()
-            && project.len() <= 40
+            && project.len() <= 48
             && project
                 .bytes()
                 .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
@@ -1881,6 +1881,8 @@ mod tests {
     fn project_names_are_safe() {
         assert!(validate_project("factorix").is_ok());
         assert!(validate_project("fx-demo-1").is_ok());
+        assert!(validate_project("factorix-332fb1e2261d46432c74cbf0c8a13cfb").is_ok());
+        assert!(validate_project(&"x".repeat(49)).is_err());
         assert!(validate_project("Factorix").is_err());
         assert!(validate_project("-factorix").is_err());
         assert!(validate_project("a--b").is_err());
