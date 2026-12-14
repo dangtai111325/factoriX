@@ -927,7 +927,13 @@
       "infrastructure/distribution/launchers/setup-windows.cmd",
       "infrastructure/distribution/launchers/setup-linux.sh"
     ],
-    "entrypoints": [],
+    "entrypoints": [
+      "infrastructure/distribution/compose.template.yaml",
+      "infrastructure/distribution/service-catalog.yaml",
+      "infrastructure/distribution/image-lock.json",
+      "infrastructure/distribution/launchers/setup-windows.cmd",
+      "infrastructure/distribution/launchers/setup-linux.sh"
+    ],
     "tests": [
       "tests/distribution/test_distribution_contracts.py"
     ],
@@ -948,7 +954,12 @@
       "apps/bootstrap/Dockerfile.builder"
     ],
     "entrypoints": [
-      "infrastructure/docker/entrypoint.sh"
+      "apps/bootstrap/src/main.rs",
+      "apps/bootstrap/src/cli.rs",
+      "apps/bootstrap/src/preflight.rs",
+      "apps/bootstrap/src/web.rs",
+      "apps/bootstrap/src/ports.rs",
+      "apps/bootstrap/src/network.rs"
     ],
     "tests": [
       "tests/installation/test_installer_contracts.py"
@@ -968,8 +979,10 @@
       "apps/bootstrap/src/lifecycle/mod.rs"
     ],
     "entrypoints": [
-      "apps/center/src/factorix/application/installation/service.py",
-      "apps/center/src/factorix/transport/http/routers/installation.py"
+      "apps/bootstrap/src/installation.rs",
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "apps/bootstrap/src/journal.rs",
+      "apps/bootstrap/src/registry.rs"
     ],
     "tests": [
       "tests/installation/test_installer_contracts.py"
@@ -995,7 +1008,13 @@
       "tools/release/report.py"
     ],
     "entrypoints": [
-      "Dockerfile"
+      "tools/release/__main__.py",
+      "tools/release/cli.py",
+      "tools/release/builder.py",
+      "tools/release/source.py",
+      "tools/release/images.py",
+      "tools/release/manifest.py",
+      "tools/release/packaging.py"
     ],
     "tests": [
       "tests/release/test_release_builder.py"
@@ -1017,9 +1036,16 @@
       "apps/bootstrap/src/network.rs"
     ],
     "entrypoints": [
-      "docker-compose.yml"
+      "infrastructure/distribution/compose.template.yaml",
+      "infrastructure/distribution/defaults.json",
+      "infrastructure/distribution/configuration.schema.json",
+      "apps/bootstrap/src/configuration.rs",
+      "apps/bootstrap/src/ports.rs",
+      "apps/bootstrap/src/network.rs"
     ],
-    "tests": [],
+    "tests": [
+      "tests/distribution/test_distribution_contracts.py"
+    ],
     "summary": "Installation settings schema v1 accepts the access modes `local_only`, `lan_https` and `lan_http_advanced`; the two LAN modes require `lan_host` and `lan_ip`, and the advanced HTTP mode additionally requires `allow_lan_http_demo_ack` to be true, the typed acknowledgement that demo traffic is unencrypted. Defaults are local-only access, restart `unless-stopped`, HTTP 8080-8179 and HTTPS 8443-8542. In the distribution template only the app service publishes ports; PostgreSQL, RabbitMQ and TDengine stay on the project network. `ports::allocate` skips ports already published to the Docker daemon, never returns an excluded or unsafe port and reports exhaustion instead of leaving the configured range, and `network::allocate` picks a private /24 outside existing Docker subnets and host routes and refuses to move a recorded subnet silently. Reference to the running deployment: `docker-compose.yml` still publishes the three data services, but bound to `127.0.0.1` only. Tests: inline unit tests for the allocators; no Python contract test yet."
   }
 ]
