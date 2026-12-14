@@ -1,0 +1,516 @@
+use crate::{
+    docker::Docker,
+    journal::Journal,
+    registry::{self, Installation, Registry},
+    verification::{self, Manifest},
+};
+use anyhow::{anyhow, ensure, Result};
+use serde_json::{json, Value};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::Path,
+};
+use uuid::Uuid;
+
+pub const VOLUMES: [&str; 5] = ["pg-data", "rmq-data", "td-data", "td-log", "app-data"];
+pub const SERVICES: [&str; 4] = ["app", "tdengine", "rabbitmq", "postgres"];
+
+pub fn manifest(root: &Path, i: &Installation) -> Result<Manifest> {
+    for (name, hash) in [
+        ("compose.yaml", &i.compose_sha256),
+        ("installation.env", &i.env_sha256),
+        ("release-manifest.json", &i.manifest_sha256),
+    ] {
+        let p = root.join(name);
+        registry::no_links(&p)?;
+        ensure!(
+            verification::hash(&p)? == *hash,
+            "Managed configuration changed; investigate before proceeding"
+        );
+    }
+    registry::read_json(&root.join("release-manifest.json"))
+}
+fn names(d: &Docker, kind: &str) -> Result<BTreeSet<String>> {
+    Ok(d.text(&[kind, "ls", "--format", "{{.Name}}"])?
+        .trim()
+        .lines()
+        .map(str::to_owned)
+        .collect())
+}
+fn object(d: &Docker, kind: &str, name: &str) -> Result<Option<Value>> {
+    if !names(d, kind)?.contains(name) {
+        return Ok(None);
+    }
+    Ok(Some(d.json(&[
+        kind,
+        "inspect",
+        "--format",
+        "{{json .}}",
+        name,
+    ])?))
+}
+fn object_identity(v: &Value, kind: &str) -> Result<String> {
+    let key = if kind == "network" { "Id" } else { "CreatedAt" };
+    v[key]
+        .as_str()
+        .filter(|x| !x.is_empty())
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("Docker object returned no stable identity"))
+}
+fn labels(v: &Value, i: &Installation) -> bool {
+    v["Labels"]["com.factorix.managed"] == "true"
+        && v["Labels"]["com.factorix.instance-id"] == i.plan.id.to_string()
+}
+fn check_owned(v: &Value, i: &Installation, j: &Journal, kind: &str, name: &str) -> Result<()> {
+    ensure!(labels(v, i), "Preserving unowned Docker {kind} {name}");
+    let id = object_identity(v, kind)?;
+    ensure!(
+        j.owned_resources.get(name) == Some(&id),
+        "Preserving Docker {kind} {name}: recorded identity differs"
+    );
+    Ok(())
+}
+fn write_inventory(root: &Path, j: &Journal) -> Result<()> {
+    registry::write_json(
+        &root.join("resource-inventory.json"),
+        &json!({"schema_version":1,"deployment_id":j.deployment_id,"daemon_id":j.daemon_id,"owned":j.owned_resources}),
+    )
+}
+
+pub fn provision(
+    d: &Docker,
+    root: &Path,
+    i: &Installation,
+    j: &mut Journal,
+    allow_new_volumes: bool,
+) -> Result<()> {
+    for (kind, suffix) in VOLUMES
+        .iter()
+        .map(|x| ("volume", *x))
+        .chain(std::iter::once(("network", "net")))
+    {
+        crate::installation::cancel_boundary(root, j)?;
+        let name = format!("{}-{suffix}", i.plan.project);
+        if let Some(actual) = object(d, kind, &name)? {
+            if !j.owned_resources.contains_key(&name) {
+                ensure!(
+                    labels(&actual, i)
+                        && actual["Labels"]["com.factorix.intent"].as_str()
+                            == j.intended_resources.get(&name).map(String::as_str)
+                        && j.intended_resources.contains_key(&name),
+                    "Unowned {kind} name collision at {name}"
+                );
+                j.owned_resources
+                    .insert(name.clone(), object_identity(&actual, kind)?);
+                j.save(root)?;
+            }
+            check_owned(&actual, i, j, kind, &name)?;
+            if kind == "network" {
+                ensure!(
+                    actual["IPAM"]["Config"][0]["Subnet"] == i.plan.subnet.to_string(),
+                    "Actual network subnet differs from recorded plan"
+                );
+            }
+            continue;
+        }
+        ensure!(
+            kind != "volume" || (allow_new_volumes && !j.owned_resources.contains_key(&name)),
+            "An existing data volume is absent; refusing to create an empty replacement"
+        );
+        if kind == "network" {
+            let confirmed = i.plan.subnet.to_string();
+            ensure!(crate::network::allocate(d, Some(&confirmed))? == i.plan.subnet,
+                "Recorded subnet conflicts with current routing; refusing to change it silently");
+        }
+        let intent = Uuid::new_v4().to_string();
+        j.intended_resources.insert(name.clone(), intent.clone());
+        j.save(root)?;
+        d.check_identity()?;
+        let instance = format!("com.factorix.instance-id={}", i.plan.id);
+        let operation = format!("com.factorix.intent={intent}");
+        let resource = format!("com.factorix.resource-type={suffix}");
+        let subnet = i.plan.subnet.to_string();
+        let mut args = vec![
+            kind,
+            "create",
+            "--driver",
+            if kind == "network" { "bridge" } else { "local" },
+            "--label",
+            "com.factorix.managed=true",
+            "--label",
+            &instance,
+            "--label",
+            &operation,
+            "--label",
+            &resource,
+        ];
+        if kind == "network" {
+            args.extend(["--subnet", &subnet]);
+        }
+        args.push(&name);
+        d.run(&args, None, 30)?;
+        let actual = object(d, kind, &name)?
+            .ok_or_else(|| anyhow!("Created Docker {kind} is not visible"))?;
+        ensure!(
+            labels(&actual, i) && actual["Labels"]["com.factorix.intent"] == intent,
+            "Created object did not prove ownership"
+        );
+        j.owned_resources
+            .insert(name, object_identity(&actual, kind)?);
+        j.save(root)?;
+    }
+    write_inventory(root, j)
+}
+
+pub fn project_containers(
+    d: &Docker,
+    i: &Installation,
+    j: &Journal,
+) -> Result<BTreeMap<String, String>> {
+    let p = &i.plan.project;
+    let all = d.text(&[
+        "ps",
+        "-aq",
+        "--no-trunc",
+        "--filter",
+        &format!("label=com.docker.compose.project={p}"),
+    ])?;
+    let mut ids = BTreeMap::new();
+    for id in all.lines() {
+        let v = d.json(&[
+            "container",
+            "inspect",
+            "--format",
+            "{{json .Config.Labels}}",
+            id,
+        ])?;
+        let svc = v["com.docker.compose.service"].as_str().unwrap_or("");
+        let known = j.owned_resources.get(&format!("container:{svc}"));
+        ensure!(
+            v["com.factorix.managed"] == "true"
+                && v["com.factorix.instance-id"] == i.plan.id.to_string()
+                && v["com.factorix.provisioning-id"] == j.operation_id.to_string()
+                && v["com.factorix.release-version"] == i.release_version
+                && SERVICES.contains(&svc)
+                && ids.insert(svc.to_string(), id.to_string()).is_none(),
+            "Unrecognized container in project; no destructive action taken"
+        );
+        ensure!(
+            known.map_or(j.intended_resources.contains_key("compose-up"), |x| x == id),
+            "Container identity changed; investigate rather than overwrite"
+        );
+    }
+    Ok(ids)
+}
+
+pub fn assert_images(d: &Docker, m: &Manifest) -> Result<()> {
+    for image in m.images.values() {
+        ensure!(
+            d.image_id(&image.alias)?.as_deref().is_some_and(|id| image.matches_engine_id(id)),
+            "Missing or different image alias {}; supply the original release package",
+            image.alias
+        );
+    }
+    Ok(())
+}
+fn start_core(d: &Docker, root: &Path, i: &Installation, j: &mut Journal) -> Result<Value> {
+    let m = manifest(root, i)?;
+    assert_images(d, &m)?;
+    let existing = project_containers(d, i, j)?;
+    for svc in SERVICES {
+        if !existing.contains_key(svc) {
+            j.owned_resources.remove(&format!("container:{svc}"));
+        }
+    }
+    j.intended_resources
+        .insert("compose-up".into(), i.plan.fingerprint()?);
+    crate::installation::cancel_boundary(root, j)?;
+    j.stage(root, "StartingDatabases")?;
+    d.check_identity()?;
+    d.compose(
+        root,
+        &i.plan.project,
+        &[
+            "up",
+            "-d",
+            "--no-build",
+            "--no-recreate",
+            "--pull",
+            "never",
+            "--wait",
+            "--wait-timeout",
+            "240",
+            "postgres",
+            "rabbitmq",
+            "tdengine",
+        ],
+        270,
+    )?;
+    crate::installation::cancel_boundary(root, j)?;
+    j.stage(root, "StartingApplication")?;
+    d.compose(
+        root,
+        &i.plan.project,
+        &[
+            "up",
+            "-d",
+            "--no-build",
+            "--no-recreate",
+            "--pull",
+            "never",
+            "--wait",
+            "--wait-timeout",
+            "360",
+        ],
+        390,
+    )?;
+    for (svc, id) in project_containers(d, i, j)? {
+        j.owned_resources.insert(format!("container:{svc}"), id);
+    }
+    j.intended_resources.remove("compose-up");
+    j.stage(root, "InfrastructureVerification")?;
+    write_inventory(root, j)?;
+    let out = verify(d, root, i, j)?;
+    j.stage(
+        root,
+        if out["state"] == "AWAITING_FIRST_RUN" {
+            "AwaitingFirstRun"
+        } else {
+            "FinalVerification"
+        },
+    )?;
+    j.state = "COMPLETE".into();
+    j.save(root)?;
+    Ok(out)
+}
+pub fn start(d: &Docker, root: &Path, i: &Installation, j: &mut Journal) -> Result<Value> {
+    start_core(d, root, i, j)
+}
+
+pub fn verify(d: &Docker, root: &Path, i: &Installation, j: &Journal) -> Result<Value> {
+    let m = manifest(root, i)?;
+    d.check_identity()?;
+    let ids = project_containers(d, i, j)?;
+    ensure!(ids.len() == 4, "Expected four owned service containers");
+    for (svc, id) in &ids {
+        let approved = m
+            .images
+            .get(svc)
+            .ok_or_else(|| anyhow!("Manifest has no image for {svc}"))?;
+        ensure!(
+            approved.matches_engine_id(&d.text(&["container", "inspect", "--format", "{{.Image}}", id])?),
+            "Running service image differs from confirmed release for {svc}"
+        );
+        let v = d.json(&["container", "inspect", "--format", "{{json .Mounts}}", id])?;
+        let mounts = v
+            .as_array()
+            .ok_or_else(|| anyhow!("Docker returned invalid mount inventory"))?;
+        let expected: &[(&str, &str)] = match svc.as_str() {
+            "postgres" => &[("pg-data", "/var/lib/postgresql/data")],
+            "rabbitmq" => &[("rmq-data", "/var/lib/rabbitmq")],
+            "tdengine" => &[("td-data", "/var/lib/taos"), ("td-log", "/var/log/taos")],
+            "app" => &[("app-data", "/data")],
+            _ => unreachable!(),
+        };
+        ensure!(
+            mounts.len() == expected.len()
+                && expected.iter().all(|(n, at)| mounts
+                    .iter()
+                    .any(|m| m["Name"] == format!("{}-{n}", i.plan.project)
+                        && m["Destination"] == *at
+                        && m["Type"] == "volume")),
+            "Observed mounts do not match distribution contract for {svc}"
+        );
+        let ports = d.json(&[
+            "container",
+            "inspect",
+            "--format",
+            "{{json .HostConfig.PortBindings}}",
+            id,
+        ])?;
+        if svc == "app" {
+            for (internal, host, port) in [
+                ("8080/tcp", &i.plan.http_bind, i.plan.http_port),
+                ("8443/tcp", &i.plan.https_bind, i.plan.https_port),
+            ] {
+                ensure!(
+                    ports[internal].as_array().map_or(false, |a| a.len() == 1)
+                        && ports[internal][0]["HostIp"] == *host
+                        && ports[internal][0]["HostPort"] == port.to_string(),
+                    "App port mapping differs from confirmed plan"
+                );
+            }
+        } else {
+            ensure!(
+                ports.is_null() || ports.as_object().is_some_and(|p| p.is_empty()),
+                "Unexpected published database port"
+            );
+        }
+    }
+    verification::verify_runtime(d, root, &i.plan.project, &m, &i.plan.url)
+}
+
+pub fn stop(d: &Docker, i: &Installation, j: &Journal) -> Result<()> {
+    let ids = project_containers(d, i, j)?;
+    for svc in SERVICES {
+        if let Some(id) = ids.get(svc) {
+            d.check_identity()?;
+            d.run(&["stop", "--time", "25", id], None, 50)?;
+        }
+    }
+    Ok(())
+}
+
+pub fn uninstall_plan(
+    d: &Docker,
+    i: &Installation,
+    j: &Journal,
+    delete_data: bool,
+) -> Result<Value> {
+    let ids = project_containers(d, i, j)?;
+    let network = format!("{}-net", i.plan.project);
+    if let Some(obj) = object(d, "network", &network)? {
+        check_owned(&obj, i, j, "network", &network)?;
+        if let Some(attachments) = obj["Containers"].as_object() {
+            ensure!(
+                attachments.keys().all(|id| ids.values().any(|a| a == id)),
+                "Network has an unrelated attachment; no removal was attempted"
+            );
+        }
+    }
+    let mut volumes = vec![];
+    for suffix in VOLUMES {
+        let name = format!("{}-{suffix}", i.plan.project);
+        if let Some(v) = object(d, "volume", &name)? {
+            check_owned(&v, i, j, "volume", &name)?;
+            if delete_data {
+                let attached = d.text(&[
+                    "ps",
+                    "-aq",
+                    "--no-trunc",
+                    "--filter",
+                    &format!("volume={name}"),
+                ])?;
+                ensure!(
+                    attached.lines().all(|x| ids.values().any(|a| a == x)),
+                    "Data volume has an unrelated attachment; deletion blocked"
+                );
+            }
+        }
+        volumes.push(name);
+    }
+    Ok(
+        json!({"instance":i.plan.id,"mode":if delete_data {"delete_data"} else {"keep_data"},"containers":ids,"network":network,"volumes":volumes,"package_sha256":i.plan.package_sha256,"secure_erase":false}),
+    )
+}
+
+pub fn uninstall(
+    d: &Docker,
+    r: &Registry,
+    root: &Path,
+    i: &mut Installation,
+    j: &mut Journal,
+    delete_data: bool,
+) -> Result<Value> {
+    let plan = uninstall_plan(d, i, j, delete_data)?;
+    let mode = if delete_data {
+        "uninstall-delete-data"
+    } else {
+        "uninstall-keep-data"
+    };
+    ensure!(
+        !j.kind.starts_with("uninstall-") || j.state == "COMPLETE" || j.kind == mode,
+        "Resume the originally confirmed uninstall mode first"
+    );
+    j.kind = mode.into();
+    j.state = "IN_PROGRESS".into();
+    j.stage(root, "Stopping")?;
+    stop(d, i, j)?;
+    for (svc, id) in project_containers(d, i, j)? {
+        j.stage(root, &format!("Removing:{svc}"))?;
+        d.check_identity()?;
+        d.run(&["container", "rm", &id], None, 30)?;
+    }
+    let network = format!("{}-net", i.plan.project);
+    if let Some(obj) = object(d, "network", &network)? {
+        check_owned(&obj, i, j, "network", &network)?;
+        j.stage(root, "RemovingNetwork")?;
+        d.check_identity()?;
+        d.run(
+            &["network", "rm", &object_identity(&obj, "network")?],
+            None,
+            30,
+        )?;
+        ensure!(
+            object(d, "network", &network)?.is_none(),
+            "Project network remains after removal"
+        );
+    }
+    if delete_data {
+        for suffix in VOLUMES {
+            let name = format!("{}-{suffix}", i.plan.project);
+            if let Some(obj) = object(d, "volume", &name)? {
+                check_owned(&obj, i, j, "volume", &name)?;
+                ensure!(
+                    d.text(&["ps", "-aq", "--filter", &format!("volume={name}")])?
+                        .is_empty(),
+                    "Volume acquired an attachment; removal blocked"
+                );
+                j.stage(root, &format!("Removing:{suffix}"))?;
+                d.check_identity()?;
+                d.run(&["volume", "rm", &name], None, 30)?;
+                ensure!(
+                    object(d, "volume", &name)?.is_none(),
+                    "Target volume remains after removal"
+                );
+            }
+        }
+        for name in [
+            "installation.env",
+            "compose.yaml",
+            "release-manifest.json",
+            "resource-inventory.json",
+            "installation.json",
+            "journal.json",
+        ] {
+            let path = root.join(name);
+            if path.exists() {
+                registry::no_links(&path)?;
+                fs::remove_file(path)?;
+            }
+        }
+        // Never recurse through arbitrary files; preserve unexpected paths for the owner.
+        if fs::read_dir(root)?.next().is_none() {
+            fs::remove_dir(root)?;
+        }
+    } else {
+        j.state = "COMPLETE".into();
+        j.stage(root, "DataPreserved")?;
+        i.state = "REMOVED_RUNTIME_DATA_PRESERVED".into();
+        registry::write_json(&root.join("installation.json"), i)?;
+    }
+    r.update_index()?;
+    Ok(
+        json!({"instance":i.plan.id,"state":if delete_data {"REMOVED"} else {"REMOVED_RUNTIME_DATA_PRESERVED"},"plan":plan,"secure_erase":false}),
+    )
+}
+
+/// Discovery is informational. Nothing observed here is adopted into the registry.
+pub fn discover(d: &Docker, known: &[Installation]) -> Result<Vec<Value>> {
+    let is_scope = |name: &str| name.to_ascii_lowercase().starts_with("factorix") || name.starts_with("dangtai-iiot");
+    let known = |name: &str| known.iter().any(|i| i.plan.daemon_id == d.id && name.starts_with(&format!("{}-", i.plan.project)));
+    let mut report = Vec::new();
+    for (kind, args) in [
+        ("container", vec!["ps", "-a", "--format", "{{.Names}}"]),
+        ("volume", vec!["volume", "ls", "--format", "{{.Name}}"]),
+        ("network", vec!["network", "ls", "--format", "{{.Name}}"]),
+    ] {
+        for name in d.text(&args)?.lines() {
+            if is_scope(name) && !known(name) {
+                report.push(json!({"kind":kind,"name":name,"state":"UNMANAGED_OR_UNKNOWN","protected":true}));
+            }
+        }
+    }
+    Ok(report)
+}

@@ -877,5 +877,228 @@
       "harness/tests/test_delivery.py"
     ],
     "failure": "A local commit does not update 8080 by itself. Reconcile the running image SHA, browser checks and cleanup before claiming product delivery."
+  },
+  {
+    "id": "first-run-after-start",
+    "title": "Start the appliance and complete the first run: role, admin, health",
+    "domains": [
+      "installation-lifecycle",
+      "deployment-configuration",
+      "installer-bootstrap"
+    ],
+    "keywords": [
+      "first run",
+      "initial setup",
+      "setup code",
+      "tạo admin",
+      "role edge center",
+      "health ready",
+      "AWAITING_FIRST_RUN"
+    ],
+    "steps": [
+      {
+        "path": "infrastructure/docker/entrypoint.sh",
+        "note": "The container entrypoint applies `alembic upgrade head`, resolves the persisted role, starts acquisition/ingestion workers only for the role that owns them, serves HTTP on 8080 and the TLS listener on 8443, and supervises both."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/http/routers/installation.py",
+        "symbol": "get_installation",
+        "note": "`GET /api/v1/installation` reports the public status the UI uses to decide between the setup wizard and login; `POST /api/v1/installation/setup` is the only first-run entry."
+      },
+      {
+        "path": "apps/center/src/factorix/application/installation/service.py",
+        "symbol": "setup_installation",
+        "note": "Validates role, display name, timezone and advertised endpoint, hashes the setup payload, serialises the profile row and creates the administrator in one hardened transaction; a repeated submit is rejected rather than creating a second profile."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/http/routers/probes.py",
+        "note": "`/health/live` and `/health/ready?verbose=1` are the recorded post-install evidence: readiness lists the ingestion and acquisition components and is what an operator or a verification step should read, not the installer's own wording."
+      }
+    ],
+    "failure": "A role other than EDGE or CENTER is rejected with `422 INVALID_ROLE`; a setup payload that changes between preview and submit is rejected; a missing admin or an unapplied migration leaves the instance in first-run state rather than reporting ready. Nothing here validates a storage volume: the installer path (`offline-install-from-zip`) owns that check.",
+    "tests": []
+  },
+  {
+    "id": "offline-install-from-zip",
+    "title": "Offline install: launcher, preflight, reviewed plan, provision, verify",
+    "domains": [
+      "installer-bootstrap",
+      "installation-lifecycle",
+      "deployment-configuration",
+      "distribution"
+    ],
+    "keywords": [
+      "offline install",
+      "cài offline",
+      "setup-windows",
+      "preflight",
+      "installation plan",
+      "ssh tunnel",
+      "bộ cài"
+    ],
+    "steps": [
+      {
+        "path": "infrastructure/distribution/launchers/setup-windows.cmd",
+        "note": "Forwards its arguments to `Setup-Windows.exe` beside it; the Linux launcher restores `+x` on `bin/factorixctl-linux-amd64` and passes arguments through. Neither script decides anything."
+      },
+      {
+        "path": "apps/bootstrap/src/cli.rs",
+        "symbol": "package",
+        "note": "Refuses to continue without an extracted package whose `release/SHA256SUMS.txt` verifies."
+      },
+      {
+        "path": "apps/bootstrap/src/preflight.rs",
+        "symbol": "report",
+        "note": "Host, Docker, hardware, network and package checks run before anything is created; STOP blocks and the process exits 2."
+      },
+      {
+        "path": "apps/bootstrap/src/web.rs",
+        "symbol": "serve",
+        "note": "Serves the wizard on an ephemeral `127.0.0.1` port and prints the `ssh -N -L` line; every state-changing request must match Host, exact Origin, session cookie and CSRF pair."
+      },
+      {
+        "path": "apps/bootstrap/src/configuration.rs",
+        "symbol": "Plan::new",
+        "note": "Turns validated settings into a plan with a fingerprint that the wizard holds and consumes once."
+      },
+      {
+        "path": "apps/bootstrap/src/installation.rs",
+        "symbol": "install",
+        "note": "Writes the journal as Confirmed, provisions the project network and five volumes, and starts the stack in the instance directory."
+      },
+      {
+        "path": "apps/bootstrap/src/lifecycle/mod.rs",
+        "symbol": "provision",
+        "note": "Creates each object only after an ownership check and records its identity; refuses to create an empty replacement for an owned volume."
+      },
+      {
+        "path": "apps/bootstrap/src/lifecycle/mod.rs",
+        "symbol": "verify",
+        "note": "Requires the four owned containers and reports AWAITING_FIRST_RUN or VERIFICATION_INCOMPLETE (CLI exit 4)."
+      },
+      {
+        "path": "infrastructure/docker/entrypoint.sh",
+        "note": "After provisioning, the stack starts through this entrypoint: `alembic upgrade head`, role-based worker supervision, HTTP 8080 and TLS 8443."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/http/routers/installation.py",
+        "symbol": "get_installation",
+        "note": "The public status decides whether the UI shows the wizard or login, and `POST /api/v1/installation/setup` is the only first-run entry."
+      }
+    ],
+    "failure": "A blocked preflight stops before any Docker call. An interrupted install keeps its journal and `resume` continues only that install. A missing owned volume, an unowned label mismatch or a changed plan fingerprint refuses rather than proceeding.",
+    "tests": []
+  },
+  {
+    "id": "release-build-qualify",
+    "title": "Build and qualify an offline release: commit, builder, images, manifest, ZIP, acceptance",
+    "domains": [
+      "release-tooling",
+      "distribution",
+      "deployment-configuration"
+    ],
+    "keywords": [
+      "build installer",
+      "release build",
+      "tools.release",
+      "qualify",
+      "manifest",
+      "checksum",
+      "retention",
+      "đóng gói"
+    ],
+    "steps": [
+      {
+        "path": "tools/release/cli.py",
+        "symbol": "build",
+        "note": "Refuses a version already present in the index, `candidates/` or `qualified/`, and refuses a root inside the Git worktree."
+      },
+      {
+        "path": "tools/release/builder.py",
+        "symbol": "ensure_builder",
+        "note": "Accepts only the dedicated `factorix-release-builder` with the `docker-container` driver; `require_capacity` refuses under 20 GiB free."
+      },
+      {
+        "path": "tools/release/source.py",
+        "symbol": "committed_source",
+        "note": "Requires a clean worktree, resolves the full commit SHA, archives it, rejects unsafe or non-regular members and scans the tree for secrets."
+      },
+      {
+        "path": "tools/release/images.py",
+        "symbol": "locked_images",
+        "note": "Matches local image IDs to `image-lock.json`, creates FactoriX aliases only when absent and refuses to overwrite an alias with different bytes."
+      },
+      {
+        "path": "tools/release/manifest.py",
+        "symbol": "make_manifest",
+        "note": "Records version, source commit, the single Alembic head and the capability flags that stay false, plus alias and image ID per service."
+      },
+      {
+        "path": "tools/release/packaging.py",
+        "symbol": "assemble",
+        "note": "Copies launchers, deployment documents, templates and licences into `FactoriX-<version>` and writes `SHA256SUMS.txt`."
+      },
+      {
+        "path": "tools/release/packaging.py",
+        "symbol": "verify",
+        "note": "Rejects traversal, absolute paths, backslashes, duplicate or case-folded duplicates, symlinks and any checksum or manifest mismatch."
+      },
+      {
+        "path": "Dockerfile",
+        "note": "The appliance image the package exports is built from this Dockerfile; the release builder only supplies the version, commit and build-date arguments and labels."
+      }
+    ],
+    "failure": "A dirty worktree, an unsafe member, a secret hit, a digest that differs from the lock, an alias holding different bytes or a manifest mismatch aborts before a candidate is published. A failed Linux acceptance marks the index entry `failed` and never overwrites a qualified version. No build has been run at this revision: `validation.py` and `report.py` now exist, but no acceptance report or qualified release does.",
+    "tests": []
+  },
+  {
+    "id": "uninstall-data-policy",
+    "title": "Uninstall: previewed plan, keep-data by default, typed confirmation for deletion",
+    "domains": [
+      "installer-bootstrap",
+      "installation-lifecycle"
+    ],
+    "keywords": [
+      "uninstall",
+      "gỡ cài đặt",
+      "keep data",
+      "delete data",
+      "DELETE FACTORIX",
+      "cleanup",
+      "storage"
+    ],
+    "steps": [
+      {
+        "path": "apps/bootstrap/src/cli.rs",
+        "symbol": "execute",
+        "note": "Without `--yes` (or with `--dry-run`) prints the preview and its fingerprint; with `--yes` requires `--confirm-delete \"DELETE FACTORIX\"` when data deletion was requested."
+      },
+      {
+        "path": "apps/bootstrap/src/lifecycle/mod.rs",
+        "symbol": "uninstall_plan",
+        "note": "Enumerates containers, network and five volumes, verifies ownership and identity, and blocks on an unrelated attachment; always states `secure_erase: false`."
+      },
+      {
+        "path": "apps/bootstrap/src/installation.rs",
+        "symbol": "manage",
+        "note": "Re-computes the plan, requires the confirmed fingerprint, takes the daemon and instance locks, and refuses another action while an uninstall is incomplete."
+      },
+      {
+        "path": "apps/bootstrap/src/lifecycle/mod.rs",
+        "symbol": "uninstall",
+        "note": "Removes containers, then the network, then the volumes only in delete-data mode; keep-data ends in REMOVED_RUNTIME_DATA_PRESERVED with all five volumes intact."
+      },
+      {
+        "path": "apps/bootstrap/src/registry.rs",
+        "symbol": "update_index",
+        "note": "Rewrites the instance index so status reflects the new state."
+      },
+      {
+        "path": "docker-compose.yml",
+        "note": "The volumes a delete-data uninstall removes are the named volumes this project declares; a keep-data uninstall leaves all of them attached to nothing and intact."
+      }
+    ],
+    "failure": "An attachment outside the instance, a label or identity mismatch, a changed plan fingerprint or an incomplete uninstall in another mode all stop the operation with the objects preserved. Volume removal never claims a secure erase.",
+    "tests": []
   }
 ]

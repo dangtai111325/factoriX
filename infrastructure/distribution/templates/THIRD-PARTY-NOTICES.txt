@@ -1,0 +1,14 @@
+FactoriX internal-demo offline media — dependency notices
+
+PostgreSQL 17: PostgreSQL License (see https://www.postgresql.org/about/licence/).
+RabbitMQ 4.4 server: MPL-2.0 (see https://www.rabbitmq.com/docs/license).
+TDengine: core components under AGPLv3. The exact local image tdengine/tsdb:3.4.3.9
+with ID sha256:7adea6c93115e98b5097f919fab542c9f924eb76527fdc7dc89524c6a54c8f30
+contains /usr/bin/entrypoint.sh marked LicenseRef-TAOSData-Commercial. Its
+local tag does not prove upstream provenance or grant redistribution rights.
+Internal evaluation only, subject to applicable terms. Obtain license and
+provenance clearance and satisfy corresponding-source and notice obligations
+before external distribution. The referenced licenses are not a complete
+inventory of all dependencies and OS packages in the images.
+Docker Desktop is not included. Review its terms for your organization:
+https://www.docker.com/legal/docker-subscription-service-agreement/.

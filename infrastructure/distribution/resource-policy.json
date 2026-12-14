@@ -1,0 +1,8 @@
+{
+  "schema_version": 1,
+  "logging": {"driver": "local", "max_size": "20m", "max_file": 5},
+  "protect_unknown_resources": true,
+  "protect_persistent_data_by_default": true,
+  "protect_preexisting_images": true,
+  "global_prune": false
+}

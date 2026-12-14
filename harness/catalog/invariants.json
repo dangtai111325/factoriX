@@ -363,5 +363,381 @@
       "apps/center/tests/unit/test_collector_address_commissioning_and_resource_moves.py"
     ],
     "rule": "In the commissioning/capture path, the API queues a PostgreSQL request and awaits a result; Acquisition executes the device operation. Keep this path separate from fleet peer transport and do not remove capability and network checks."
+  },
+  {
+    "id": "clean-installation-no-demo-data",
+    "title": "A clean installation starts without customer rows or demo telemetry",
+    "domains": [
+      "installation-lifecycle",
+      "distribution"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/installation/service.py",
+      "apps/center/migrations/versions/0024_catalog_revision_allocator.py",
+      "infrastructure/distribution/clean-state-allowlist.json"
+    ],
+    "tests": [],
+    "rule": "A first run may create only the documented system rows. The packaged allowlist names the baseline head `0024_catalog_revision_allocator`, allows exactly one `alembic_version` row before first run, and after first-run-before-login exactly one row each in `alembic_version`, `tenants`, `admin_accounts` and `installation_profile`, with non-empty system tables limited to `resource_types`, `relation_types`, `type_adjacency`, `audit_events` and `collector_runtime_status`, and requires `resource_types.is_system IS TRUE`. Every other public table, TDengine samples and snapshots, the RabbitMQ backlog and pending spool rows must be empty, so a new installation never carries factory or demo data. `installation/setup_installation` is the only path that creates the first profile and admin.",
+    "verification_gap": "The allowlist is a packaged document that no code reads at this revision, so nothing enforces it automatically. The Phase 4 suites for distribution and installation exist in the working tree but are untracked and were not run for this entry; the first-run counts were documented during Phase 0 and have not been re-asserted by a test in this tree."
+  },
+  {
+    "id": "installation-instance-isolation",
+    "title": "Every installation owns a separate project, network and volume set",
+    "domains": [
+      "installation-lifecycle",
+      "deployment-configuration"
+    ],
+    "paths": [
+      "apps/bootstrap/src/registry.rs",
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "apps/bootstrap/src/installation.rs"
+    ],
+    "tests": [],
+    "rule": "Each installation records its own project name, subnet, package fingerprint and owned object identities in its registry entry, and every Docker object is named `<project>-<suffix>` with `com.factorix.instance-id` set to that instance. Mutating actions take the per-daemon lock plus a per-instance lock, so two plans cannot provision the same names concurrently. Discovery lists unknown containers, networks and volumes as `UNMANAGED_OR_UNKNOWN` with `protected: true` and never adopts them, and an operation on one instance cannot see or rename another instance's objects.",
+    "verification_gap": "No automated test asserts isolation between two concurrent instances, and the implementation is uncommitted; the guarantee currently rests on the naming scheme, the lock keys in `installation::manage` and the discovery path."
+  },
+  {
+    "id": "no-reuse-of-unowned-volumes",
+    "title": "Existing Docker objects are reused only with proven ownership",
+    "domains": [
+      "installation-lifecycle",
+      "distribution"
+    ],
+    "paths": [
+      "docker-compose.yml",
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "apps/bootstrap/src/registry.rs"
+    ],
+    "tests": [],
+    "rule": "A volume, network or container belongs to the installation only when its `com.factorix.managed` and `com.factorix.instance-id` labels match and its object identity equals the identity recorded in the journal. Anything else is preserved with `Preserving unowned Docker <kind> <name>` and the operation stops. If a data volume the journal already owns is missing, provisioning refuses with `An existing data volume is absent; refusing to create an empty replacement`, so a repair cannot resurrect an empty database under the old name. The tracked `docker-compose.yml` uses named volumes only, which is what keeps this possible.",
+    "verification_gap": "The refusal paths are implemented but not exercised by an automated test here, and they live in the uncommitted Rust crate; the installer contract suite exists in the working tree but is untracked and unrun."
+  },
+  {
+    "id": "no-implicit-upgrade",
+    "title": "Installing again never upgrades or mutates an existing runtime implicitly",
+    "domains": [
+      "installation-lifecycle",
+      "release-tooling"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/installation/capabilities.py",
+      "apps/bootstrap/src/cli.rs",
+      "apps/bootstrap/src/installation.rs",
+      "tools/release/manifest.py"
+    ],
+    "tests": [],
+    "rule": "There is no upgrade command: the installer CLI offers setup, manager, status, start, stop, restart, doctor, repair, resume, storage, resources, verify, cleanup and uninstall, and a second `setup` creates a new instance record instead of altering a running one. An install runs only against a plan the operator reviewed, identified by its fingerprint, and the wizard consumes that fingerprint once. Capabilities are derived strictly from the persisted role (`capabilities_for_role`), and the release manifest declares `capabilities.ota` false, so a package cannot claim an over-the-air path the runtime does not implement.",
+    "verification_gap": "No test asserts that a repeated setup leaves an existing installation untouched, and the manifest's capability flags are not gated by any automated acceptance step."
+  },
+  {
+    "id": "no-implicit-port-change",
+    "title": "Published ports and the project subnet never change silently",
+    "domains": [
+      "deployment-configuration",
+      "installation-lifecycle"
+    ],
+    "paths": [
+      "docker-compose.yml",
+      "apps/bootstrap/src/ports.rs",
+      "apps/bootstrap/src/network.rs",
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "infrastructure/distribution/defaults.json"
+    ],
+    "tests": [],
+    "rule": "Ports are chosen once within the configured range (default HTTP 8080-8179, HTTPS 8443-8542), skipping anything already published to the Docker daemon and never returning an excluded port; exhaustion is reported instead of stepping outside the range. On reuse the recorded subnet must still be allocatable, and provision compares the actual network subnet with the recorded plan and refuses rather than renumbering. Changing a port or subnet therefore requires a new reviewed plan, not a side effect of restarting; the tracked compose file keeps its two app publishings fixed at 8080 and 8443.",
+    "verification_gap": "The allocators carry inline unit tests, but no test compares a recorded plan with a changed host environment; the installer contract suite exists in the working tree but is untracked and unrun."
+  },
+  {
+    "id": "no-public-database-ports",
+    "title": "Data services are never published to the plant network",
+    "domains": [
+      "distribution",
+      "deployment-configuration"
+    ],
+    "paths": [
+      "docker-compose.yml",
+      "infrastructure/distribution/compose.template.yaml",
+      "infrastructure/distribution/service-catalog.yaml"
+    ],
+    "tests": [],
+    "rule": "In the distribution template only the app service publishes ports (`${FX_HTTP_BIND}:${FX_HTTP_PORT}:8080` and `${FX_HTTPS_BIND}:${FX_HTTPS_PORT}:8443`); PostgreSQL 5432, RabbitMQ 5672/15672 and TDengine 6041 appear only as internal service ports in `service-catalog.yaml`. The tracked development compose still publishes those three services, but bound to `127.0.0.1` only, so the reachable-by-loopback behaviour is unchanged and the installer path removes even that.",
+    "verification_gap": "No automated test parses either compose file for database port mappings in this tree; the distribution contract suite exists in the working tree but is untracked and unrun."
+  },
+  {
+    "id": "stable-persistent-identity",
+    "title": "Persistent data always lives in explicitly named external volumes",
+    "domains": [
+      "deployment-configuration",
+      "installation-lifecycle"
+    ],
+    "paths": [
+      "docker-compose.yml",
+      "infrastructure/distribution/compose.template.yaml",
+      "apps/bootstrap/src/lifecycle/mod.rs"
+    ],
+    "tests": [],
+    "rule": "The distribution project declares five external volumes with explicit names (`FX_PG_VOLUME`, `FX_RMQ_VOLUME`, `FX_TD_VOLUME`, `FX_TD_LOG_VOLUME`, `FX_APP_VOLUME`) and fails to start when a name is missing, so Compose never invents an anonymous volume. TDengine keeps both `/var/lib/taos` and `/var/log/taos` on named volumes, which removes the anonymous log volume an image-only mount produced. The installer's `VOLUMES` constant fixes the same five suffixes, and uninstall re-creates nothing.",
+    "verification_gap": "Volume naming is asserted by review of the template and the constant only; no test renders compose with a missing variable or counts anonymous volumes after a run."
+  },
+  {
+    "id": "release-image-identity",
+    "title": "A package carries exact image identities, not moving tags",
+    "domains": [
+      "release-tooling",
+      "distribution"
+    ],
+    "paths": [
+      "tools/release/images.py",
+      "tools/release/manifest.py",
+      "infrastructure/distribution/image-lock.json",
+      "apps/bootstrap/src/lifecycle/mod.rs"
+    ],
+    "tests": [],
+    "rule": "`image-lock.json` pins the three dependency images by digest and maps each to a FactoriX-owned alias, and `images.locked_images` refuses to continue when a local image ID differs from the lock or when an alias already holds different bytes. The exported archive is re-inspected so every alias must map to the recorded content ID, and the manifest records alias plus image ID for all four services. At install time `lifecycle::assert_images` re-checks the four images against the manifest before starting containers.",
+    "verification_gap": "No test builds a hostile archive and asserts rejection here; the release suite in the working tree covers manifest and checksum validation but is untracked and unrun."
+  },
+  {
+    "id": "no-secret-in-distribution",
+    "title": "No secret, key or customer data can reach release media",
+    "domains": [
+      "release-tooling",
+      "distribution"
+    ],
+    "paths": [
+      "tools/release/source.py",
+      "tools/release/images.py",
+      "tools/release/packaging.py"
+    ],
+    "tests": [],
+    "rule": "Release input is scanned three times: the archived source tree, every image config and layer of the exported archive, and each file copied into the package. The scanner rejects private-key blocks, SQLite headers, assignment-style `FACTORIX_DATA_KEY`, `FACTORIX_BOOTSTRAP_TOKEN`, `POSTGRES_PASSWORD` and `TAOS_ROOT_PASSWORD` values, `FACTORIX_RELEASE_SECRET_CANARY_*` markers, and sensitive file names (`.env*` except the two examples, `.pem`, `.key`, `.pfx`, `.dump`, `.sqlite*`, `id_rsa`, `id_ed25519`, `installation.env`, `server.key`). Base-image CA certificates are exempt; private keys are not.",
+    "verification_gap": "The scanner has no recorded run at this revision; the release suite in the working tree names the canary case (`X-004`) and the traversal case (`X-001`) but is untracked and unrun."
+  },
+  {
+    "id": "truthful-installation-verification",
+    "title": "An installation is reported healthy only from observed evidence",
+    "domains": [
+      "installation-lifecycle",
+      "installer-bootstrap"
+    ],
+    "paths": [
+      "apps/center/src/factorix/transport/http/routers/probes.py",
+      "apps/center/src/factorix/transport/http/routers/installation.py",
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "apps/bootstrap/src/installation.rs",
+      "apps/bootstrap/src/cli.rs",
+      "apps/bootstrap/src/preflight.rs"
+    ],
+    "tests": [],
+    "rule": "The installer's `lifecycle::verify` requires four owned service containers and checks each one rather than inferring health from a single probe; a first run is reported as `AWAITING_FIRST_RUN`, and an install that cannot prove its post-conditions ends in `VERIFICATION_INCOMPLETE`, which the CLI maps to exit code 4. Preflight keeps UNVERIFIED and DEFERRED results visible instead of promoting them to PASS, and only STOP blocks. On the running appliance `probes.py` remains the truth for liveness and readiness rather than an installer claim.",
+    "verification_gap": "No automated test asserts the VERIFICATION_INCOMPLETE path or the exit-code mapping here; the installer contract suite exists in the working tree but is untracked and unrun."
+  },
+  {
+    "id": "scoped-uninstallation",
+    "title": "Uninstall removes only objects proven to belong to the instance",
+    "domains": [
+      "installation-lifecycle",
+      "installer-bootstrap"
+    ],
+    "paths": [
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "apps/bootstrap/src/installation.rs",
+      "apps/bootstrap/src/registry.rs"
+    ],
+    "tests": [],
+    "rule": "`uninstall_plan` lists the project containers, the project network and the five volumes, and refuses to continue when the network or a data volume carries an attachment outside the instance's own containers (`Network has an unrelated attachment`, `Data volume has an unrelated attachment`). Removal repeats the ownership and identity check before each object. Manager files are unlinked one at a time through `no_links`, the instance directory is removed only when it is empty, and anything unexpected is preserved for the owner.",
+    "verification_gap": "No test drives uninstall against an unrelated attachment; the boundary is implemented in uncommitted code and unverified automatically."
+  },
+  {
+    "id": "resource-ownership-required",
+    "title": "No resource is deleted without verified ownership",
+    "domains": [
+      "installation-lifecycle",
+      "installer-bootstrap"
+    ],
+    "paths": [
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "apps/bootstrap/src/registry.rs",
+      "apps/bootstrap/src/preflight.rs"
+    ],
+    "tests": [],
+    "rule": "Ownership means the managed/instance labels plus the object identity recorded in the journal (`check_owned`), and a preflight probe records its own intent marker before creating anything. Any mismatch preserves the object. The temporary probe is the only object an installer creates outside an instance; it is labelled `com.factorix.probe`, inspected by that label, and removed only after its identity is confirmed.",
+    "verification_gap": "The probe and ownership checks are covered by review and inline unit tests only; no test simulates a label-matching object with a different ID (`X-030`)."
+  },
+  {
+    "id": "no-global-docker-prune",
+    "title": "Cleanup never prunes the whole Docker daemon",
+    "domains": [
+      "installation-lifecycle",
+      "distribution"
+    ],
+    "paths": [
+      "apps/bootstrap/src/installation.rs",
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "infrastructure/distribution/resource-policy.json"
+    ],
+    "tests": [],
+    "rule": "No code path calls `docker system prune`, `docker volume prune` or an image prune. `resource-policy.json` states `global_prune: false`, `protect_unknown_resources: true`, `protect_preexisting_images: true` and `protect_persistent_data_by_default: true`. Cleanup addresses only the instance's own recorded resources, and it currently removes nothing at all (`NO_ELIGIBLE_RESOURCES`), so an operator cannot free unrelated space through this tool.",
+    "verification_gap": "The absence of prune calls is a property of the current source, not of a test; nothing asserts that a future command keeps the policy flag false."
+  },
+  {
+    "id": "persistent-data-protected",
+    "title": "Persistent volumes survive stop, restart, repair and keep-data uninstall",
+    "domains": [
+      "installation-lifecycle",
+      "deployment-configuration"
+    ],
+    "paths": [
+      "docker-compose.yml",
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "infrastructure/distribution/resource-policy.json"
+    ],
+    "tests": [],
+    "rule": "Volumes are created before the stack and owned by the instance; stop, start and restart touch containers only. Uninstall without `--delete-data` keeps all five volumes, records `REMOVED_RUNTIME_DATA_PRESERVED`, and leaves the installation record in place so a later repair can use the same data. Data removal requires an explicit `--delete-data` request.",
+    "verification_gap": "The preservation path has no automated test; it is asserted by the uninstall code path and the state value it writes."
+  },
+  {
+    "id": "shared-image-protection",
+    "title": "Images shared with other installations or the host are never removed",
+    "domains": [
+      "release-tooling",
+      "distribution"
+    ],
+    "paths": [
+      "docker-compose.yml",
+      "tools/release/images.py",
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "infrastructure/distribution/compose.template.yaml"
+    ],
+    "tests": [],
+    "rule": "Dependency images are loaded under FactoriX-owned aliases (`factorix-deps/...`) so a `docker load` cannot overwrite an unrelated host tag, and the builder refuses to retag an alias that already holds different bytes. The distribution project uses `pull_policy: never`, so a start never reaches a registry or replaces a local image. Uninstall removes containers and volumes, not images, and discovery reports foreign images as protected. The tracked development compose keeps its existing image tags, which is why the installer uses separate aliases.",
+    "verification_gap": "No test asserts that a conflicting alias stays untouched; the guarantee rests on `images.locked_images` and review of the uninstall path."
+  },
+  {
+    "id": "scoped-resource-cleanup",
+    "title": "Cleanup is a preview-first, instance-scoped, no-op by default",
+    "domains": [
+      "installation-lifecycle",
+      "installer-bootstrap"
+    ],
+    "paths": [
+      "apps/bootstrap/src/installation.rs",
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "apps/bootstrap/src/cli.rs"
+    ],
+    "tests": [],
+    "rule": "`cleanup --dry-run` and `cleanup` both route through the same instance-scoped path, and the read-only preview never mutates. The current implementation returns `state: NO_ELIGIBLE_RESOURCES` with `removed: []` and every owned resource listed as protected, so a dry run and a real run differ only in intent, not in effect. Anything unknown, persistent or unverified is protected rather than collected.",
+    "verification_gap": "Dry-run immutability is not asserted by a test; it follows from the single code path that returns a JSON preview without Docker calls."
+  },
+  {
+    "id": "bounded-log-retention",
+    "title": "Runtime logs are bounded by rotation instead of growing without limit",
+    "domains": [
+      "deployment-configuration",
+      "distribution"
+    ],
+    "paths": [
+      "infrastructure/distribution/compose.template.yaml",
+      "infrastructure/distribution/resource-policy.json",
+      "infrastructure/distribution/retention-policy.json"
+    ],
+    "tests": [],
+    "rule": "In the distribution project all four services inherit one logging anchor: driver `local`, `max-size: 20m`, `max-file: 5`, so Docker rotates and caps runtime logs per container, and no service uses an unbounded json-file driver. `retention-policy.json` additionally bounds installer logs to 30 days and 100 MiB and failed staging to 24 hours. The tracked development compose sets no logging options at all, so this rule is carried by the distribution template only.",
+    "verification_gap": "The 30-day and 100 MiB installer bounds are policy values that no code enforces, and the development compose has no rotation; only the distribution template applies a cap, and it is uncommitted."
+  },
+  {
+    "id": "bounded-release-retention",
+    "title": "Qualified releases do not accumulate without bound",
+    "domains": [
+      "release-tooling",
+      "distribution"
+    ],
+    "paths": [
+      "infrastructure/distribution/retention-policy.json",
+      "tools/release/retention.py",
+      "tools/release/inventory.py",
+      "tools/release/cleanup.py"
+    ],
+    "tests": [],
+    "rule": "`retention-policy.json` keeps three unpinned qualified releases, protects pinned releases and active operations, and expires failed staging after 24 hours. The release index in the output root records state (`candidate`, `qualified`, `failed`), and `pin`/`unpin` are the only ways an operator changes what retention may remove. Cleanup without `--yes` only previews.",
+    "verification_gap": "The ten-builds-keep-three and pinned-preservation behaviour (`BG-001`, `BG-004`, `X-038`) has no recorded run; the release suite in the working tree covers it but is untracked and unrun."
+  },
+  {
+    "id": "recoverable-lifecycle-operations",
+    "title": "Every lifecycle operation is journaled and resumable",
+    "domains": [
+      "installation-lifecycle",
+      "installer-bootstrap"
+    ],
+    "paths": [
+      "apps/bootstrap/src/journal.rs",
+      "apps/bootstrap/src/installation.rs",
+      "apps/bootstrap/src/registry.rs"
+    ],
+    "tests": [],
+    "rule": "The journal records the operation kind, its state, the current stage and every completed stage, and each transition appends to `completed_steps` before advancing. `resume` continues only the same install operation that was left incomplete, a cancelled install stops at a `cancel_boundary` between stages, and an incomplete uninstall blocks every other action with `An uninstall is incomplete; resume the same uninstall mode`. Mutating actions take the daemon lock and the instance lock before re-reading state.",
+    "verification_gap": "No automated test interrupts and resumes an operation; recovery is implemented in uncommitted code and unproven in this tree."
+  },
+  {
+    "id": "uninstall-explicit-data-policy",
+    "title": "Uninstall always distinguishes keeping data from deleting it",
+    "domains": [
+      "installer-bootstrap",
+      "installation-lifecycle"
+    ],
+    "paths": [
+      "apps/bootstrap/src/cli.rs",
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "apps/bootstrap/src/installation.rs"
+    ],
+    "tests": [],
+    "rule": "`--keep-data` and `--delete-data` are mutually exclusive, and omitting both means keep: without `--delete-data` no volume is removed and the state becomes `REMOVED_RUNTIME_DATA_PRESERVED`. Permanent deletion needs `--delete-data --confirm-delete \"DELETE FACTORIX\" --yes`, and the wizard enforces the same typed confirmation (`Permanent uninstall requires typed confirmation`). Without `--yes` the command prints the plan and its fingerprint and stops, and the confirmed fingerprint must match the plan actually executed.",
+    "verification_gap": "Exit codes, the fingerprint confirmation and the mutual exclusion have no recorded run; the installer contract suite exists in the working tree but is untracked and unrun."
+  },
+  {
+    "id": "no-implicit-secure-erase-claim",
+    "title": "Removing a volume is never reported as a secure erase",
+    "domains": [
+      "installation-lifecycle",
+      "installer-bootstrap"
+    ],
+    "paths": [
+      "apps/bootstrap/src/lifecycle/mod.rs",
+      "apps/bootstrap/src/installation.rs"
+    ],
+    "tests": [],
+    "rule": "Both the uninstall plan and the uninstall result carry `secure_erase: false`, because deleting a Docker volume frees blocks without overwriting them. No message, state or report claims the data is destroyed beyond recovery, and the state name says what happened (`REMOVED`).",
+    "verification_gap": "The `secure_erase: false` field is asserted nowhere automatically; it is a literal in the two response builders."
+  },
+  {
+    "id": "release-builder-isolation",
+    "title": "Release builds use an isolated builder and never disturb running services",
+    "domains": [
+      "release-tooling",
+      "distribution"
+    ],
+    "paths": [
+      "tools/release/builder.py",
+      "tools/release/cli.py",
+      "apps/bootstrap/Dockerfile.builder"
+    ],
+    "tests": [],
+    "rule": "Only the dedicated BuildKit container builder `factorix-release-builder` runs release builds; `ensure_builder` creates it when absent and refuses an existing builder with another driver. `require_capacity` refuses to start with less than 20 GiB free instead of consuming the host. Release state lives outside the Git worktree (`Release media and state must be outside the Git worktree`) and outside any deployed installation, and release commands never prune the builder or the daemon.",
+    "verification_gap": "No test asserts the builder identity or the free-space refusal; the guarantee rests on two guards in `builder.py` and the CLI's root check."
+  },
+  {
+    "id": "truthful-storage-accounting",
+    "title": "Storage reports separate measured, logical and estimated space",
+    "domains": [
+      "installation-lifecycle",
+      "release-tooling"
+    ],
+    "paths": [
+      "apps/bootstrap/src/installation.rs",
+      "tools/release/images.py",
+      "infrastructure/distribution/resource-policy.json"
+    ],
+    "tests": [],
+    "rule": "`storage` and `resources` report Docker daemon usage from `docker system df` but leave `estimated_reclaimable`, `docker_logical_reclaimed` and `host_free_space_delta` null and say so in a note, because no safe cleanup candidate is recorded. The release export reports compressed and uncompressed image-archive bytes separately, since those are the two numbers that differ on disk. No surface converts a logical image size into claimed freed disk space.",
+    "verification_gap": "The null fields are policy, not measurements, and nothing tests that a future implementation keeps logical and physical numbers distinct."
   }
 ]

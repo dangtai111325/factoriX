@@ -25,3 +25,16 @@ tls/
 *.log
 *.tar
 *.dump
+
+# Distribution and build output
+apps/bootstrap/target/
+apps/bootstrap/dist/
+releases/
+*.zip
+*.tar.gz
+*.sha256
+*.pem
+*.key
+*.crt
+secrets/
+.env.local

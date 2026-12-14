@@ -1,0 +1,100 @@
+name: ${FX_PROJECT_NAME:?required}
+x-runtime: &runtime
+  platform: linux/amd64
+  pull_policy: never
+  restart: ${FX_RESTART_POLICY:-unless-stopped}
+  networks: [factorix-net]
+  logging:
+    driver: local
+    options: {max-size: "20m", max-file: "5"}
+x-labels: &labels
+  com.factorix.managed: "true"
+  com.factorix.instance-id: ${FX_INSTANCE_ID:?required}
+  com.factorix.provisioning-id: ${FX_PROVISIONING_ID:?required}
+  com.factorix.release-version: ${FX_RELEASE_VERSION:?required}
+services:
+  postgres:
+    <<: *runtime
+    image: ${FX_POSTGRES_IMAGE:?required}
+    shm_size: 256mb
+    command: [postgres, -c, shared_buffers=512MB, -c, effective_cache_size=2GB, -c, work_mem=16MB, -c, maintenance_work_mem=128MB, -c, wal_buffers=16MB, -c, max_wal_size=2GB, -c, checkpoint_timeout=15min, -c, checkpoint_completion_target=0.9]
+    labels: {<<: *labels, com.factorix.resource-type: postgres}
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-factorix}
+      POSTGRES_DB: ${POSTGRES_DB:-factorix}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+    volumes: [pg-data:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  rabbitmq:
+    <<: *runtime
+    image: ${FX_RABBITMQ_IMAGE:?required}
+    hostname: ${FX_RMQ_HOSTNAME:?required}
+    labels: {<<: *labels, com.factorix.resource-type: rabbitmq}
+    environment:
+      RABBITMQ_NODENAME: rabbit@${FX_RMQ_HOSTNAME:?required}
+      RABBITMQ_DEFAULT_USER: ${FACTORIX_RABBITMQ_USER:?required}
+      RABBITMQ_DEFAULT_PASS: ${FACTORIX_RABBITMQ_PASSWORD:?required}
+    volumes: [rmq-data:/var/lib/rabbitmq]
+    healthcheck:
+      test: [CMD, su-exec, rabbitmq, rabbitmq-diagnostics, -q, ping]
+      interval: 5s
+      timeout: 10s
+      start_period: 10s
+      retries: 20
+  tdengine:
+    <<: *runtime
+    image: ${FX_TDENGINE_IMAGE:?required}
+    hostname: ${FX_TD_HOSTNAME:?required}
+    labels: {<<: *labels, com.factorix.resource-type: tdengine}
+    environment:
+      TAOS_FQDN: ${FX_TD_HOSTNAME:?required}
+      TAOS_ROOT_PASSWORD: ${TAOS_ROOT_PASSWORD:?required}
+    volumes: [td-data:/var/lib/taos, td-log:/var/log/taos]
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:6041/-/ping]
+      interval: 5s
+      timeout: 5s
+      start_period: 10s
+      retries: 30
+  app:
+    <<: *runtime
+    image: ${FX_APP_IMAGE:?required}
+    labels: {<<: *labels, com.factorix.resource-type: app}
+    ports:
+      - "${FX_HTTP_BIND:?required}:${FX_HTTP_PORT:?required}:8080"
+      - "${FX_HTTPS_BIND:?required}:${FX_HTTPS_PORT:?required}:8443"
+    environment:
+      FACTORIX_ENVIRONMENT: production
+      FACTORIX_DATABASE_URL: ${FACTORIX_DATABASE_URL:?required}
+      FACTORIX_RABBITMQ_URL: ${FACTORIX_RABBITMQ_URL:?required}
+      FACTORIX_RABBITMQ_MGMT_URL: http://rabbitmq:15672
+      FACTORIX_TDENGINE_DSN: ${FACTORIX_TDENGINE_DSN:?required}
+      FACTORIX_DATA_KEY: ${FACTORIX_DATA_KEY:?required}
+      FACTORIX_BOOTSTRAP_TOKEN: ${FACTORIX_BOOTSTRAP_TOKEN:?required}
+      FACTORIX_WEB_ORIGIN: ${FACTORIX_WEB_ORIGIN:?required}
+      FACTORIX_COOKIE_SECURE: ${FACTORIX_COOKIE_SECURE:?required}
+      FACTORIX_TLS_EXTRA_SANS: ${FACTORIX_TLS_EXTRA_SANS:-}
+      FACTORIX_COLLECTOR_MODE: acquisition
+      FACTORIX_RECORD_OPERATIONAL: "true"
+    volumes: [app-data:/data]
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+      tdengine: {condition: service_healthy}
+    healthcheck:
+      test: [CMD, curl, -fsS, http://127.0.0.1:8080/health/live]
+      interval: 5s
+      timeout: 3s
+      retries: 60
+volumes:
+  pg-data: {external: true, name: '${FX_PG_VOLUME:?required}'}
+  rmq-data: {external: true, name: '${FX_RMQ_VOLUME:?required}'}
+  td-data: {external: true, name: '${FX_TD_VOLUME:?required}'}
+  td-log: {external: true, name: '${FX_TD_LOG_VOLUME:?required}'}
+  app-data: {external: true, name: '${FX_APP_VOLUME:?required}'}
+networks:
+  factorix-net: {external: true, name: '${FX_NETWORK_NAME:?required}'}

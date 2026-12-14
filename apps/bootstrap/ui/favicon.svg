@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="FactoriX">
+  <rect width="32" height="32" rx="7" fill="#111B37" />
+  <path
+    d="M16 4.4 26.4 10.3v11.4L16 27.6 5.6 21.7V10.3L16 4.4Z"
+    fill="none"
+    stroke="#F6F8FC"
+    stroke-width="1.6"
+    stroke-linejoin="round"
+  />
+  <path d="M17.9 9.1 11.5 17h3.7l-1.1 5.4 6.4-7.9h-3.7l1.1-5.4Z" fill="#EF1B24" />
+</svg>

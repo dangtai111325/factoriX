@@ -1,0 +1,9 @@
+{
+  "schema_version": 1,
+  "installer_logs_days": 30,
+  "installer_logs_max_bytes": 104857600,
+  "failed_staging_hours": 24,
+  "qualified_unpinned_releases": 3,
+  "protect_active_operations": true,
+  "protect_pinned_releases": true
+}

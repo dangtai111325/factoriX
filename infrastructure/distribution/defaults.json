@@ -1,0 +1,8 @@
+{
+  "policy_version": 1,
+  "access_mode": "local_only",
+  "restart_policy": "unless-stopped",
+  "http_port_range": [8080, 8179],
+  "https_port_range": [8443, 8542],
+  "pilot_resource_thresholds": {"cpu_min": 4, "cpu_recommended": 8, "ram_min_gib": 8, "ram_recommended_gib": 16, "disk_min_gib": 30, "disk_recommended_gib": 100}
+}

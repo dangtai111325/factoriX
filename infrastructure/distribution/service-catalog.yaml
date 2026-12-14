@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "probe_image_service": "postgres",
+  "services": {
+    "postgres": {"image_variable": "FX_POSTGRES_IMAGE", "mounts": {"pg-data": "/var/lib/postgresql/data"}, "ports": [5432], "healthcheck": "pg_isready", "license": "PostgreSQL License"},
+    "rabbitmq": {"image_variable": "FX_RABBITMQ_IMAGE", "mounts": {"rmq-data": "/var/lib/rabbitmq"}, "ports": [5672, 15672], "healthcheck": "rabbitmq-diagnostics", "license": "MPL-2.0"},
+    "tdengine": {"image_variable": "FX_TDENGINE_IMAGE", "mounts": {"td-data": "/var/lib/taos", "td-log": "/var/log/taos"}, "ports": [6041], "healthcheck": "/-/ping", "license": "AGPL-3.0 core; image contains LicenseRef-TAOSData-Commercial"},
+    "app": {"image_variable": "FX_APP_IMAGE", "mounts": {"app-data": "/data"}, "ports": [8080, 8443], "healthcheck": "/health/live", "build_from": "Dockerfile"}
+  }
+}

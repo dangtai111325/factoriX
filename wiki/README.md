@@ -13,6 +13,8 @@ Tài liệu dành cho người bắt đầu với **một hệ thống chưa có
 - [6. Dashboard và Studio](#6-dashboard-và-studio)
 - [7. Edge và Center](#7-edge-và-center)
 - [8. Vận hành và xử lý sự cố](#8-vận-hành-và-xử-lý-sự-cố)
+- [9. Cài đặt bằng bộ cài offline](#9-cài-đặt-bằng-bộ-cài-offline)
+- [10. Manager: vận hành, dung lượng và gỡ cài đặt](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt)
 
 ## 0. Quickstart từ hệ thống trống
 
@@ -473,3 +475,85 @@ sequenceDiagram
 | Tất cả Connection đột nhiên `DEGRADED`/`TIMEOUT` dù máy host vẫn ping và mở được cổng thiết bị | Soi bảng route **bên trong VM Docker**: `docker run --rm --network host <image> cat /proc/net/route`, rồi `docker network ls`. Tìm network Docker có subnet **trùm lên LAN nhà máy** (ví dụ `192.168.0.0/20` trùm `192.168.2.0/24`): gói tin tới thiết bị bị đẩy vào bridge đó thay vì ra gateway | Xoá/đổi subnet network trùng (`docker network rm <tên>`), rồi kiểm tra lại cổng 443/1883/502/4840 từ trong container. Kết nối trở lại `HEALTHY` ngay sau đó |
 
 Xem Phần VII của [tài liệu kỹ thuật](../docs/README.md) để phân biệt các kiểm tra cục bộ, bằng chứng từ database thật và các kịch bản hai node chưa xác minh.
+
+## 9. Cài đặt bằng bộ cài offline
+
+Phần này dành cho máy đích không có Internet. Bạn cần gói `FactoriX-<version>-linux-amd64-offline.zip` và tệp `.zip.sha256` đi kèm, cùng Docker Engine/Desktop ở chế độ container Linux.
+
+> Bộ cài `0.1.0-demo.1` là bản demo nội bộ: chưa có nâng cấp/OTA, chưa mã hóa database, và xóa dữ liệu chỉ là xóa volume — không phải secure erase. Đừng dùng cho dữ liệu nhà máy thật khi chưa có quyết định riêng.
+
+### 9.1 Kiểm tra gói trước khi chạy
+
+**Mục đích:** chắc chắn gói không bị hỏng trên đường copy. **Thao tác:** trên Windows, `Get-FileHash -Algorithm SHA256 .\FactoriX-0.1.0-demo.1-linux-amd64-offline.zip`; trên Linux, `sha256sum -c FactoriX-0.1.0-demo.1-linux-amd64-offline.zip.sha256`. So sánh với giá trị trong tệp `.zip.sha256`. **Kết quả:** hai giá trị trùng nhau; nếu khác, tải lại gói, không giải nén tiếp.
+
+Giải nén vào thư mục ghi được. Trong thư mục đó có `Setup-Windows.exe`, `setup-windows.cmd`, `setup-linux.sh`, `bin/factorixctl-linux-amd64`, `deployment/`, `release/`, `images/` và `licenses/`. Không sửa `release/SHA256SUMS.txt`: bộ cài từ chối package có checksum sai.
+
+### 9.2 Windows
+
+**Mục đích:** cài một instance mới. **Thao tác:** bấm `setup-windows.cmd` (hoặc chạy `Setup-Windows.exe`). Wizard mở trên `127.0.0.1` ở cổng tạm, kiểm tra host/Docker/dung lượng/mạng/package trước khi cho phép cài.
+
+Nếu muốn chạy không giao diện:
+
+```powershell
+.\Setup-Windows.exe preflight --package "$PWD" --json
+.\Setup-Windows.exe setup --package "$PWD" --non-interactive --access-mode local_only
+```
+
+**Kết quả:** instance mới ở trạng thái `AWAITING_FIRST_RUN`; mở URL mà wizard in ra, tạo administrator, chọn vai **Edge** hoặc **Center** (cần `Setup code` nếu được yêu cầu). Nếu preflight còn mục `STOP`, sửa đúng mục đó rồi chạy lại; mã thoát `2` nghĩa là đang bị chặn, `4` nghĩa là chưa chứng minh được tình trạng cài đặt.
+
+### 9.3 Linux, kể cả máy không có màn hình
+
+```sh
+chmod +x setup-linux.sh bin/factorixctl-linux-amd64
+./setup-linux.sh --package "$PWD"
+# hoặc trực tiếp
+./bin/factorixctl-linux-amd64 preflight --package "$PWD" --json
+./bin/factorixctl-linux-amd64 setup --package "$PWD" --non-interactive --access-mode local_only
+```
+
+Wizard chỉ nghe trên loopback và in sẵn dòng tunnel, dạng:
+
+```sh
+ssh -N -L 41xxx:127.0.0.1:41xxx <user>@<host>
+```
+
+Mở `http://127.0.0.1:41xxx` trên máy bạn sau khi chạy lệnh đó. Không mở cổng wizard ra LAN và không dùng reverse proxy cho phiên cài đặt: wizard từ chối `Host` lạ và `Origin` khác chính xác nên một proxy sẽ làm hỏng phiên.
+
+### 9.4 Chế độ truy cập: local, LAN HTTPS và cảnh báo HTTP LAN
+
+- **`local_only` (mặc định):** chỉ loopback, `http://127.0.0.1:<port>`, cookie không yêu cầu `Secure`.
+- **`lan_https`:** mở HTTPS trên cổng LAN; cần `--lan-host` và `--lan-ip`. Chứng chỉ là self-signed, nên máy client phải tin chứng chỉ đó (import CA/cert vào trust store) trước khi mở Console; đừng tắt kiểm tra chứng chỉ trên trình duyệt.
+- **`lan_http_advanced`:** HTTP không mã hóa cho mục đích demo, chỉ khi bạn chủ động bật `--allow-lan-http-demo` và hiểu rằng mật khẩu, session và dữ liệu đi trên mạng dạng rõ. Không dùng cho môi trường sản xuất.
+
+Cổng mặc định: HTTP `8080–8179`, HTTPS `8443–8542`. Bộ cài chọn cổng trống trong khoảng đó, bỏ qua cổng đang được Docker công bố, và báo hết cổng thay vì nhảy ra ngoài khoảng. Chỉ cổng của app được công bố; PostgreSQL, RabbitMQ và TDengine không lộ ra mạng.
+
+## 10. Manager: vận hành, dung lượng và gỡ cài đặt
+
+Sau khi cài, mọi thao tác đi qua Manager (`Setup-Windows.exe` hoặc `bin/factorixctl-linux-amd64`), không sửa tay Compose.
+
+```sh
+./bin/factorixctl-linux-amd64 status                       # liệt kê instance và tài nguyên chưa quản lý
+./bin/factorixctl-linux-amd64 status --instance <uuid>
+./bin/factorixctl-linux-amd64 doctor --instance <uuid>     # kiểm tra và verify
+./bin/factorixctl-linux-amd64 repair --instance <uuid> --package "$PWD"
+./bin/factorixctl-linux-amd64 resume --instance <uuid> --package "$PWD"
+./bin/factorixctl-linux-amd64 storage --instance <uuid>
+./bin/factorixctl-linux-amd64 cleanup --instance <uuid> --dry-run
+./bin/factorixctl-linux-amd64 uninstall --instance <uuid> --keep-data
+```
+
+- **Dung lượng:** `storage` hiển thị mức dùng của Docker daemon, nhưng các trường `estimated_reclaimable`, `docker_logical_reclaimed`, `host_free_space_delta` đang là `null` kèm ghi chú. Đó là chủ ý: chưa có ứng viên dọn dẹp an toàn nên không có con số ước lượng nào được đưa ra. Đừng đọc dung lượng image là dung lượng sẽ được giải phóng.
+- **Cleanup:** hiện trả `NO_ELIGIBLE_RESOURCES` và không xóa gì, kể cả khi không dùng `--dry-run`. Không có `docker system prune`, `docker volume prune` hay xóa image trong công cụ này.
+- **Giữ dữ liệu (mặc định):** `--keep-data` hoặc không truyền cờ nào; container và network bị gỡ, năm volume còn nguyên, trạng thái `REMOVED_RUNTIME_DATA_PRESERVED`. Cài lại/repair trên cùng dữ liệu là con đường đúng.
+- **Xóa dữ liệu:** cần cả ba, nếu thiếu một cái thì lệnh chỉ in kế hoạch:
+
+```sh
+./bin/factorixctl-linux-amd64 uninstall --instance <uuid> \
+  --delete-data --confirm-delete "DELETE FACTORIX" --yes
+```
+
+  Kế hoạch bị chặn khi network hoặc volume còn attachment lạ. Phản hồi luôn ghi `secure_erase: false`: xóa volume không ghi đè ổ đĩa, nên không được coi là xóa an toàn.
+- **Gián đoạn:** nếu mất kết nối giữa chừng, chạy lại đúng thao tác (`resume` cho install, cùng chế độ cho uninstall). Một uninstall dở dang sẽ chặn các thao tác khác cho tới khi hoàn tất đúng chế độ đã xác nhận.
+- **Chưa có trong bản này:** nâng cấp tại chỗ, OTA, rollback phiên bản, mã hóa database. Manifest khai `ota: false`; đừng tìm các nút đó trong UI.
+
+Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc hợp đồng gói phân phối, manifest và quy trình phát hành.

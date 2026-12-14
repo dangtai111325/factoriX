@@ -41,3 +41,14 @@ ENV PATH="/usr/lib/postgresql/17/bin:${PATH}" \
 EXPOSE 8080 8443
 VOLUME ["/data"]
 ENTRYPOINT ["/opt/factorix/infrastructure/docker/entrypoint.sh"]
+
+ARG FACTORIX_VERSION=dev
+ARG FACTORIX_COMMIT=unknown
+ARG FACTORIX_BUILD_DATE=unknown
+LABEL org.opencontainers.image.title="FactoriX" \
+      org.opencontainers.image.version="${FACTORIX_VERSION}" \
+      org.opencontainers.image.revision="${FACTORIX_COMMIT}" \
+      org.opencontainers.image.created="${FACTORIX_BUILD_DATE}" \
+      com.factorix.product="FactoriX"
+ENV FACTORIX_RELEASE_VERSION="${FACTORIX_VERSION}" \
+    FACTORIX_RELEASE_COMMIT="${FACTORIX_COMMIT}"

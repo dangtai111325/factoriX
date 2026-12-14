@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FactoriX installation settings v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "label", "access_mode", "restart_policy"],
+  "properties": {
+    "schema_version": {"const": 1},
+    "label": {"type": "string", "minLength": 1, "maxLength": 120},
+    "access_mode": {"enum": ["local_only", "lan_https", "lan_http_advanced"]},
+    "http_port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+    "https_port": {"type": "integer", "minimum": 1024, "maximum": 65535},
+    "lan_host": {"type": "string", "minLength": 1},
+    "lan_ip": {"type": "string", "format": "ipv4"},
+    "subnet": {"type": "string"},
+    "restart_policy": {"enum": ["unless-stopped", "no"]},
+    "allow_lan_http_demo_ack": {"type": "boolean"}
+  },
+  "allOf": [
+    {"if": {"properties": {"access_mode": {"enum": ["lan_https", "lan_http_advanced"]}}}, "then": {"required": ["lan_host", "lan_ip"]}},
+    {"if": {"properties": {"access_mode": {"const": "lan_http_advanced"}}}, "then": {"required": ["allow_lan_http_demo_ack"], "properties": {"allow_lan_http_demo_ack": {"const": true}}}}
+  ]
+}

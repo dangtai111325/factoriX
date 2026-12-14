@@ -28,4 +28,18 @@ infrastructure/data/
 apps/web/dist/
 *.tsbuildinfo
 .idea/
-.vscode/
+.vscode/*
+!.vscode/tasks.json
+
+# Distribution and build output
+apps/bootstrap/target/
+apps/bootstrap/dist/
+releases/
+*.zip
+*.tar.gz
+*.sha256
+*.pem
+*.key
+*.crt
+secrets/
+.env.local

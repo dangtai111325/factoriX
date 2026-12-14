@@ -1,0 +1,543 @@
+"""X-001 / I-010 / retention: the offline release pipeline refuses unsafe or partial output.
+
+The suite drives the real ``tools.release`` APIs against temporary directories. It
+never runs ``docker buildx``, ``docker image save`` or ``docker compose``, so no image,
+container, volume or installation state changes. The package fixture is assembled the
+way ``packaging.assemble`` assembles it: same payload inventory, same checksum list.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import shutil
+import stat
+import subprocess
+import sys
+import types
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from tools.release import builder, inventory, manifest, packaging, retention, source  # noqa: E402
+
+VERSION = "0.1.0-demo.1"
+COMMIT = "0123456789abcdef0123456789abcdef01234567"
+EXECUTABLES = {"setup-linux.sh", "bin/factorixctl-linux-amd64"}
+SERVICES = ("postgres", "rabbitmq", "tdengine")
+# Assembled at import time so this test file never carries a contiguous canary or key header
+# that a release scan of the repository would (correctly) reject.
+CANARY = b"FACTORIX_RELEASE_SECRET_" + b"CANARY_RELEASE1"
+PRIVATE_KEY_HEADER = b"-----BEGIN " + b"RSA PRIVATE KEY-----"
+
+
+def fixture_manifest(version: str = VERSION, commit: str = COMMIT) -> dict:
+    images = {
+        service: {"alias": f"factorix-deps/{service}:{version}", "image_id": "sha256:" + hashlib.sha256(service.encode()).hexdigest()}
+        for service in SERVICES
+    }
+    images["app"] = {"alias": f"factorix/appliance:{version}", "image_id": "sha256:" + hashlib.sha256(b"app").hexdigest()}
+    return manifest.make_manifest(ROOT, version, commit, images)
+
+
+def payload_files() -> dict[str, bytes]:
+    return {
+        "Setup-Windows.exe": b"MZ fixture",
+        "setup-windows.cmd": b"@echo off\r\n",
+        "setup-linux.sh": b"#!/usr/bin/env bash\nexit 0\n",
+        "bin/factorixctl-linux-amd64": b"\x7fELF fixture",
+        "deployment/compose.yaml": b"services: {}\n",
+        "deployment/configuration.schema.json": b'{"schema_version": 1}\n',
+        "deployment/defaults.json": b'{"policy_version": 1}\n',
+        "deployment/clean-state-allowlist.json": b'{"schema_version": 1}\n',
+        "deployment/resource-policy.json": b'{"schema_version": 1}\n',
+        "deployment/retention-policy.json": b'{"schema_version": 1}\n',
+        "release/build-info.json": b'{"schema_version": 1}\n',
+        "images/factorix-images.tar.gz": b"\x1f\x8b fixture",
+        "licenses/THIRD-PARTY-NOTICES.txt": b"notices\n",
+        "README.md": b"readme\n",
+        "README.html": b"<html></html>\n",
+        "RELEASE-NOTES.md": b"notes\n",
+    }
+
+
+def bundle(parent: Path, version: str = VERSION, commit: str = COMMIT) -> tuple[Path, dict]:
+    """Assemble a payload that matches the documented package inventory."""
+    meta = fixture_manifest(version, commit)
+    root = parent / f"FactoriX-{version}"
+    root.mkdir(parents=True)
+    files = payload_files()
+    assert set(files) | {"release/manifest.json", packaging.CHECKSUMS} == packaging.REQUIRED
+    for rel, data in files.items():
+        (root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (root / rel).write_bytes(data)
+    manifest.dump(root / "release/manifest.json", meta)
+    lines = sorted(
+        f"{packaging.digest(path)}  {path.relative_to(root).as_posix()}\n" for path in root.rglob("*") if path.is_file()
+    )
+    (root / packaging.CHECKSUMS).write_text("".join(lines), encoding="utf-8")
+    return root, meta
+
+
+def package(parent: Path, **kwargs) -> tuple[Path, dict]:
+    root, meta = bundle(parent, **kwargs)
+    archive = parent / f"FactoriX-{kwargs.get('version', VERSION)}-linux-amd64-offline.zip"
+    packaging.make_zip(root, archive)
+    return archive, meta
+
+
+def rezip(
+    root: Path,
+    target: Path,
+    *,
+    drop: tuple[str, ...] = (),
+    replace: tuple[str, bytes] | None = None,
+    extras: tuple[tuple[str, bytes, int], ...] = (),
+) -> Path:
+    """Rewrite the payload with one deliberate defect, mimicking ``make_zip``."""
+    with zipfile.ZipFile(target, "x", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(root.rglob("*")):
+            if path.is_dir():
+                continue
+            rel = path.relative_to(root).as_posix()
+            if rel in drop:
+                continue
+            data = path.read_bytes()
+            if replace is not None and rel == replace[0]:
+                data = replace[1]
+            info = zipfile.ZipInfo(f"{root.name}/{rel}")
+            info.external_attr = (stat.S_IFREG | (0o755 if rel in EXECUTABLES else 0o644)) << 16
+            archive.writestr(info, data)
+        for name, data, kind in extras:
+            info = zipfile.ZipInfo(name)
+            info.external_attr = (kind | 0o644) << 16
+            archive.writestr(info, data)
+    return target
+
+
+# --- X-001: package payload shape -------------------------------------------------
+
+
+def test_verified_package_round_trips_and_extracts(tmp_path: Path) -> None:
+    archive, meta = package(tmp_path)
+    assert packaging.verify(archive) == meta
+
+    written = packaging.extract(archive, tmp_path / "extract")
+    assert written == (tmp_path / "extract").resolve() / f"FactoriX-{VERSION}"
+    for rel in payload_files():
+        assert (written / rel).is_file(), rel
+    for rel in EXECUTABLES:
+        assert (written / rel).stat().st_mode & 0o777 == 0o755, rel
+    assert (written / "README.md").stat().st_mode & 0o777 == 0o644
+
+    with pytest.raises(FileExistsError):
+        packaging.extract(archive, tmp_path / "extract")
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        f"FactoriX-{VERSION}/../evil.txt",
+        "../evil.txt",
+        "/etc/passwd",
+        f"FactoriX-{VERSION}/./evil.txt",
+        f"FactoriX-{VERSION}/dir\\evil.txt",
+        f"FactoriX-{VERSION}/drive:evil.txt",
+    ],
+)
+def test_path_escape_entries_are_rejected(tmp_path: Path, name: str) -> None:
+    root, _ = bundle(tmp_path)
+    archive = rezip(root, tmp_path / "escape.zip", extras=((name, b"x", stat.S_IFREG),))
+    with pytest.raises(ValueError, match="Unsafe ZIP entry"):
+        packaging.verify(archive)
+
+
+def test_symlink_and_special_entries_are_rejected(tmp_path: Path) -> None:
+    root, _ = bundle(tmp_path)
+    for kind, suffix in ((stat.S_IFLNK, "symlink"), (stat.S_IFDIR, "directory")):
+        archive = rezip(root, tmp_path / f"{suffix}.zip", extras=((f"{root.name}/linked", b"/etc/shadow", kind),))
+        with pytest.raises(ValueError, match="Unsafe ZIP entry"):
+            packaging.verify(archive)
+
+
+def test_duplicate_entries_are_rejected_including_case_folds(tmp_path: Path) -> None:
+    root, _ = bundle(tmp_path)
+    exact = rezip(root, tmp_path / "dup.zip", extras=((f"{root.name}/README.md", b"second copy", stat.S_IFREG),))
+    with pytest.raises(ValueError, match="Duplicate archive path"):
+        packaging.verify(exact)
+    folded = rezip(root, tmp_path / "folded.zip", extras=((f"{root.name}/readme.md", b"second copy", stat.S_IFREG),))
+    with pytest.raises(ValueError, match="Duplicate archive path"):
+        packaging.verify(folded)
+
+
+def test_incomplete_or_unexpected_payload_is_rejected(tmp_path: Path) -> None:
+    root, _ = bundle(tmp_path)
+    missing = rezip(root, tmp_path / "missing.zip", drop=("README.html",))
+    with pytest.raises(ValueError, match="exact FactoriX payload inventory"):
+        packaging.verify(missing)
+    extra = rezip(root, tmp_path / "extra.zip", extras=((f"{root.name}/notes.txt", b"x", stat.S_IFREG),))
+    with pytest.raises(ValueError, match="exact FactoriX payload inventory"):
+        packaging.verify(extra)
+
+
+def test_package_root_and_commit_must_match_the_manifest(tmp_path: Path) -> None:
+    root, _ = bundle(tmp_path)
+    renamed = root.rename(tmp_path / "FactoriX-9.9.9")
+    archive = rezip(renamed, tmp_path / "renamed.zip")
+    with pytest.raises(ValueError, match="identity does not match package"):
+        packaging.verify(archive)
+
+    other = tmp_path / "other"
+    other.mkdir()
+    root, _ = bundle(other, commit="not-a-sha")
+    archive = rezip(root, tmp_path / "short.zip")
+    with pytest.raises(ValueError, match="identity does not match package"):
+        packaging.verify(archive)
+
+
+# --- I-010: checksums -------------------------------------------------------------
+
+
+def test_tampered_payload_fails_checksum_verification(tmp_path: Path) -> None:
+    root, _ = bundle(tmp_path)
+    tampered = rezip(root, tmp_path / "tampered.zip", replace=("README.md", b"readme\nswapped after signing\n"))
+    with pytest.raises(ValueError, match="Package checksum mismatch for README.md"):
+        packaging.verify(tampered)
+
+
+def test_missing_checksum_manifest_is_rejected(tmp_path: Path) -> None:
+    root, _ = bundle(tmp_path)
+    archive = rezip(root, tmp_path / "no-sums.zip", drop=(packaging.CHECKSUMS,))
+    with pytest.raises(ValueError, match="exact FactoriX payload inventory"):
+        packaging.verify(archive)
+
+
+def test_malformed_checksum_list_is_rejected(tmp_path: Path) -> None:
+    root, _ = bundle(tmp_path)
+    archive = rezip(root, tmp_path / "bad-sums.zip", replace=(packaging.CHECKSUMS, b"not a checksum line\n"))
+    with pytest.raises(ValueError, match="Malformed package checksum list"):
+        packaging.verify(archive)
+
+
+def test_checksum_list_must_cover_the_payload_exactly(tmp_path: Path) -> None:
+    root, _ = bundle(tmp_path)
+    lines = (root / packaging.CHECKSUMS).read_text(encoding="utf-8").splitlines()
+    pruned = "\n".join(line for line in lines if "README.html" not in line) + "\n"
+    archive = rezip(root, tmp_path / "pruned.zip", replace=(packaging.CHECKSUMS, pruned.encode()))
+    with pytest.raises(ValueError, match="Checksum list is incomplete"):
+        packaging.verify(archive)
+
+
+def test_external_zip_checksum_must_match(tmp_path: Path) -> None:
+    archive, _ = package(tmp_path)
+    sidecar = archive.with_suffix(archive.suffix + ".sha256")
+    assert sidecar.is_file()
+    sidecar.write_text(f"{'0' * 64}  {archive.name}\n", encoding="ascii")
+    with pytest.raises(ValueError, match="External ZIP checksum mismatch"):
+        packaging.verify(archive)
+
+
+# --- promotion, retention and preservation ----------------------------------------
+
+
+def candidate(parent: Path, name: str, marker: str) -> Path:
+    path = parent / name
+    path.mkdir()
+    (path / "marker").write_text(marker, encoding="utf-8")
+    return path
+
+
+def test_promotion_moves_the_candidate_and_never_replaces_a_release(tmp_path: Path) -> None:
+    root = tmp_path / "releases"
+    root.mkdir()
+    first = candidate(tmp_path, "first", "first build")
+    target = inventory.promote(root, first, "1.0.0")
+    assert target == root / "qualified" / "1.0.0"
+    assert (target / "marker").read_text(encoding="utf-8") == "first build"
+    assert not first.exists()
+
+    second = candidate(tmp_path, "second", "second build")
+    with pytest.raises(FileExistsError):
+        inventory.promote(root, second, "1.0.0")
+    assert second.is_dir(), "a refused promotion must leave the new candidate intact"
+    assert (target / "marker").read_text(encoding="utf-8") == "first build"
+    assert sorted(p.name for p in (root / "qualified").iterdir()) == ["1.0.0"]
+
+
+@pytest.mark.parametrize("version", ["../1.0.0", "1.0", "v1.0.0", "1.0.0 ", "1.0.0-demo!", ""])
+def test_promotion_rejects_unsafe_versions(tmp_path: Path, version: str) -> None:
+    with pytest.raises(ValueError):
+        inventory.promote(tmp_path / "releases", candidate(tmp_path, "build", "x"), version)
+
+
+def test_promotion_rejects_links_and_missing_candidates(tmp_path: Path) -> None:
+    root = tmp_path / "releases"
+    real = candidate(tmp_path, "real", "x")
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    with pytest.raises(ValueError, match="Invalid promotion directory"):
+        inventory.promote(root, link, "1.0.0")
+    with pytest.raises(ValueError, match="Invalid promotion directory"):
+        inventory.promote(root, tmp_path / "absent", "1.0.0")
+
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    root.mkdir()
+    (root / "qualified").symlink_to(elsewhere)
+    with pytest.raises(ValueError, match="Invalid promotion directory"):
+        inventory.promote(root, real, "1.0.0")
+
+
+def seeded_index(tmp_path: Path) -> Path:
+    root = tmp_path / "releases"
+    (root / "qualified").mkdir(parents=True)
+    releases = {}
+    for day in range(1, 6):
+        version = f"1.0.{day}"
+        (root / "qualified" / version).mkdir()
+        releases[version] = {"state": "qualified", "qualified_at": f"2026-12-0{day}T00:00:00+00:00", "pinned": False}
+    for version, entry in {
+        "0.9.0": {"state": "qualified", "qualified_at": "2026-11-30T00:00:00+00:00", "pinned": True},
+        "0.9.1": {"state": "qualified", "qualified_at": "2026-11-29T00:00:00+00:00", "distributed": True},
+        "2.0.0": {"state": "candidate", "qualified_at": ""},
+        "2.0.1": {"state": "failed"},
+        "2.0.2": {"state": "expired", "qualified_at": "2026-01-01T00:00:00+00:00"},
+    }.items():
+        (root / "qualified" / version).mkdir()
+        releases[version] = entry
+    inventory.write_index(root, {"schema_version": 1, "releases": releases})
+    return root
+
+
+def test_retention_keeps_the_newest_releases_and_protects_pinned_ones(tmp_path: Path) -> None:
+    root = seeded_index(tmp_path)
+    assert sorted(p.name for p in retention.retention_candidates(root)) == ["1.0.1", "1.0.2"]
+    assert sorted(p.name for p in retention.retention_candidates(root, limit=1)) == ["1.0.1", "1.0.2", "1.0.3", "1.0.4"]
+    assert all(p.parent == root / "qualified" for p in retention.retention_candidates(root, limit=0))
+
+
+def test_retention_skips_versions_without_a_directory(tmp_path: Path) -> None:
+    root = seeded_index(tmp_path)
+    (root / "qualified" / "1.0.1").rmdir()
+    assert sorted(p.name for p in retention.retention_candidates(root)) == ["1.0.2"]
+
+
+def test_retention_refuses_a_linked_qualified_directory(tmp_path: Path) -> None:
+    root = tmp_path / "releases"
+    root.mkdir()
+    (root / "qualified").symlink_to(tmp_path)
+    inventory.write_index(root, {"schema_version": 1, "releases": {}})
+    with pytest.raises(ValueError, match="Unsafe qualified directory"):
+        retention.retention_candidates(root)
+
+
+def test_cleanup_dry_run_preserves_every_release(tmp_path: Path) -> None:
+    from tools.release.cleanup import cleanup
+
+    root = seeded_index(tmp_path)
+    index_before = (root / "release-index.json").read_bytes()
+    report = cleanup(root, dry_run=True)
+    assert report["removed"] == []
+    assert len(report["eligible"]) == 2
+    assert (root / "release-index.json").read_bytes() == index_before
+    assert (root / "qualified" / "1.0.1").is_dir()
+
+
+def test_cleanup_only_removes_expired_candidates_and_keeps_pinned_releases(tmp_path: Path) -> None:
+    from tools.release.cleanup import cleanup
+
+    root = seeded_index(tmp_path)
+    report = cleanup(root, dry_run=False)
+    assert sorted(Path(path).name for path in report["removed"]) == ["1.0.1", "1.0.2"]
+    assert sorted(p.name for p in (root / "qualified").iterdir()) == [
+        "0.9.0", "0.9.1", "1.0.3", "1.0.4", "1.0.5", "2.0.0", "2.0.1", "2.0.2",
+    ]
+    index = inventory.read_index(root)
+    assert index["releases"]["1.0.1"]["state"] == "expired"
+    assert index["releases"]["1.0.5"]["state"] == "qualified"
+
+
+def test_under_capacity_staging_refuses_before_writing_anything(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "releases"
+    prior = root / "qualified" / "1.0.0"
+    prior.mkdir(parents=True)
+    (prior / "marker").write_text("previous release", encoding="utf-8")
+
+    monkeypatch.setattr(builder, "shutil", types.SimpleNamespace(disk_usage=lambda _: types.SimpleNamespace(free=1024)))
+    with pytest.raises(RuntimeError, match="existing services are protected"):
+        builder.require_capacity(root)
+    assert not (root / "staging").exists(), "a refused build must not create staging output"
+    assert (prior / "marker").read_text(encoding="utf-8") == "previous release"
+
+    monkeypatch.setattr(
+        builder, "shutil", types.SimpleNamespace(disk_usage=lambda _: types.SimpleNamespace(free=64 * 1024**3))
+    )
+    builder.require_capacity(root)
+
+
+# --- X-004: release inputs --------------------------------------------------------
+
+
+def test_clean_release_input_passes_the_secret_scan(tmp_path: Path) -> None:
+    tree = tmp_path / "source"
+    (tree / "docs").mkdir(parents=True)
+    (tree / ".env.example").write_text("FACTORIX_DATA_KEY=example-value\n", encoding="utf-8")
+    (tree / "docs" / "readme.md").write_text("ordinary text\n", encoding="utf-8")
+    source.scan_source(tree)
+
+
+@pytest.mark.parametrize(
+    ("name", "content", "message"),
+    [
+        ("notes.txt", CANARY, "Sensitive content"),
+        ("key.txt", PRIVATE_KEY_HEADER + b"\n", "Sensitive content"),
+        (".env", b"FACTORIX_DATA_KEY=aaaaaaaaaaaaaaaaaaaaaaaa\n", "Sensitive file name"),
+        ("installation.env", b"FX_INSTANCE_ID=1\n", "Sensitive file name"),
+        ("id_rsa", b"key\n", "Sensitive file name"),
+        ("prod.key", b"key\n", "Sensitive file name"),
+        ("db.dump", b"dump\n", "Sensitive file name"),
+        ("state.sqlite3", b"SQLite format 3\x00", "Sensitive file name"),
+    ],
+)
+def test_release_input_scan_rejects_secrets_and_canaries(tmp_path: Path, name: str, content: bytes, message: str) -> None:
+    tree = tmp_path / "source"
+    tree.mkdir()
+    (tree / name).write_bytes(content)
+    with pytest.raises(ValueError, match=message):
+        source.scan_source(tree)
+
+
+def test_canary_split_across_a_read_boundary_is_still_detected(tmp_path: Path) -> None:
+    tree = tmp_path / "source"
+    tree.mkdir()
+    header = PRIVATE_KEY_HEADER
+    (tree / "payload.bin").write_bytes(b"a" * (1024 * 1024 - 10) + header)
+    with pytest.raises(ValueError, match="Sensitive content"):
+        source.scan_source(tree)
+
+
+def test_release_input_scan_rejects_links_and_special_files(tmp_path: Path) -> None:
+    tree = tmp_path / "source"
+    (tree / "bin").mkdir(parents=True)
+    (tree / "bin" / "real").write_bytes(b"binary\n")
+    (tree / "bin" / "linked").symlink_to(tree / "bin" / "real")
+    with pytest.raises(ValueError, match="not a regular file"):
+        source.scan_source(tree)
+
+
+# --- committed source gate --------------------------------------------------------
+
+
+def git(*args: str, cwd: Path) -> str:
+    return subprocess.run(
+        ["git", "-c", "user.email=release@example.invalid", "-c", "user.name=Release Test", *args],
+        cwd=cwd,
+        check=True,
+        text=True,
+        capture_output=True,
+    ).stdout.strip()
+
+
+@pytest.fixture()
+def git_repo(tmp_path: Path) -> Path:
+    if shutil.which("git") is None:
+        pytest.skip("git is unavailable")
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git("init", "-q", cwd=repo)
+    (repo / "app.py").write_text("print('x')\n", encoding="utf-8")
+    git("add", "-A", cwd=repo)
+    git("commit", "-q", "-m", "initial", cwd=repo)
+    return repo
+
+
+def test_committed_source_archives_a_clean_revision(git_repo: Path, tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    sha = source.committed_source(git_repo, "HEAD", work / "source")
+    assert len(sha) == 40 and sha == git("rev-parse", "HEAD", cwd=git_repo)
+    assert (work / "source" / "app.py").is_file()
+    assert not (work / "source.tar").exists(), "the temporary Git archive must not survive"
+    assert (work / "source").stat().st_mode & 0o777 == 0o700
+
+
+def test_committed_source_refuses_a_dirty_worktree(git_repo: Path, tmp_path: Path) -> None:
+    (git_repo / "app.py").write_text("print('changed')\n", encoding="utf-8")
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(ValueError, match="clean Git worktree"):
+        source.committed_source(git_repo, "HEAD", work / "source")
+    assert not (work / "source").exists()
+
+
+def test_committed_source_refuses_an_unresolvable_reference(git_repo: Path, tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    with pytest.raises(subprocess.CalledProcessError):
+        source.committed_source(git_repo, "does-not-exist", work / "source")
+
+
+def test_export_distinguishes_oci_manifest_and_config_identity(tmp_path):
+    from hashlib import sha256
+    import io
+    import json
+    import tarfile
+
+    from tools.release.images import inspect_archive
+
+    def encoded(value):
+        return json.dumps(value, sort_keys=True).encode()
+
+    def digest(value):
+        return "sha256:" + sha256(value).hexdigest()
+
+    def blob(identity):
+        return "blobs/sha256/" + identity.split(":", 1)[1]
+
+    config = encoded({"os": "linux", "architecture": "amd64"})
+    config_id = digest(config)
+    image_manifest = encoded({"config": {"digest": config_id}, "layers": []})
+    manifest_id = digest(image_manifest)
+    alias = "factorix-deps/fixture:test"
+    fixture = tmp_path / "export.tar"
+    with tarfile.open(fixture, "w") as archive:
+        entries = {
+            "manifest.json": encoded([{"Config": blob(config_id), "RepoTags": [alias], "Layers": []}]),
+            "index.json": encoded({"manifests": [{"digest": manifest_id, "platform": {"os": "linux", "architecture": "amd64"}}]}),
+            blob(config_id): config,
+            blob(manifest_id): image_manifest,
+        }
+        for name, data in entries.items():
+            item = tarfile.TarInfo(name)
+            item.size = len(data)
+            archive.addfile(item, io.BytesIO(data))
+    assert inspect_archive(fixture, {"app": {"alias": alias, "platform_identity": manifest_id}}) == {
+        "app": {"alias": alias, "image_id": config_id, "manifest_digest": manifest_id}
+    }
+    with pytest.raises(ValueError, match="approved linux/amd64"):
+        inspect_archive(fixture, {"app": {"alias": alias, "platform_identity": "sha256:" + "0" * 64}})
+
+
+def test_image_format_labels_do_not_exempt_credentials():
+    from io import BytesIO
+    from tools.release.source import scan_stream
+
+    label = b"-----BEGIN " + b"PRIVATE KEY-----"
+    prefix = b"FOR1\0BEAM"
+    sqlite = b"SQLite format " + b"3\x00"
+    scan_stream(BytesIO(prefix + label), "opt/fixture.beam", image=True)
+    scan_stream(BytesIO(prefix + sqlite), "opt/fixture.beam", image=True)
+    with pytest.raises(ValueError):
+        scan_stream(BytesIO(prefix + label + b"\n" + b"A" * 64), "opt/fixture.beam", image=True)
+    with pytest.raises(ValueError):
+        scan_stream(BytesIO(sqlite + b"unwanted data"), "opt/fixture", image=True)
+    with pytest.raises(ValueError):
+        scan_stream(BytesIO(label), "src/sensitive.txt")
+    with pytest.raises(ValueError):
+        scan_stream(BytesIO(prefix + b"FACTORIX_RELEASE_" + b"SECRET_CANARY_DONT_SHIP"), "usr/lib/libfixture.so", image=True)
+    with pytest.raises(ValueError):
+        scan_stream(BytesIO(b"unexpected"), "data/history", image=True)
