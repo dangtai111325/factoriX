@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 from factorix.domain.network import AllowedEndpoint, assert_allowed
+from factorix_acquisition.connectors.bacnet_ip import BacnetIpDriver
 from factorix_acquisition.connectors.errors import ConnectorError
 from factorix_acquisition.connectors.ethernet_ip import EthernetIpDriver
 from factorix_acquisition.connectors.beckhoff_ads import BeckhoffAdsDriver
@@ -16,6 +17,7 @@ from factorix_acquisition.connectors.mqtt import MqttConnector
 from factorix_acquisition.connectors.omron_fins import OmronFinsDriver
 from factorix_acquisition.connectors.opcua import OpcUaConnector
 from factorix_acquisition.connectors.siemens_s7 import SiemensS7Driver
+from factorix_acquisition.connectors.sql_database import SqlDatabaseDriver
 from factorix_acquisition.connectors.ws import WebSocketConnector
 from factorix_acquisition.driver_contract import ProtocolDriver
 from factorix_acquisition.jobs import http_headers
@@ -125,6 +127,8 @@ DRIVERS = {
     "omron_fins": ReadOnlyFactory(OmronFinsDriver),
     "beckhoff_ads": ReadOnlyFactory(BeckhoffAdsDriver),
     "ethernet_ip": ReadOnlyFactory(EthernetIpDriver),
+    "bacnet_ip": ReadOnlyFactory(BacnetIpDriver),
+    "sql_database": ReadOnlyFactory(SqlDatabaseDriver),
 }
 
 

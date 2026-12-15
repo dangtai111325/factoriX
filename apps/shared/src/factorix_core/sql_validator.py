@@ -68,7 +68,8 @@ def validate_sql_source(engine: str, source: dict) -> tuple[SqlSourceConfig, exp
             raise SqlValidationError("SQL_READ_ONLY", "This SQL operation is not allowed for acquisition.")
         if isinstance(node, exp.Table) and not isinstance(node.this, exp.Identifier):
             raise SqlValidationError("SQL_READ_ONLY", "Only named tables and views may be selected.")
-        if isinstance(node, exp.Func) and (node.sql_name() not in _SAFE_FUNCTIONS or isinstance(node.parent, exp.Dot)):
+        if (isinstance(node, exp.Func) and not isinstance(node, (exp.And, exp.Or, exp.Case))
+                and (node.sql_name() not in _SAFE_FUNCTIONS or isinstance(node.parent, exp.Dot))):
             raise SqlValidationError("SQL_READ_ONLY", "This SQL function is not allowed for acquisition.")
         if isinstance(node, exp.Placeholder):
             if not isinstance(node.this, str) or not _NAMES.fullmatch(node.this):

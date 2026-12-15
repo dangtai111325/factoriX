@@ -46,8 +46,8 @@ PROTOCOL_CATALOG = MappingProxyType({
     "ethernet_ip": ProtocolSpec("EtherNet/IP (CIP)", "industrial_plc", "tcp", 44818, "Logix controller endpoint, optional backplane route and symbolic tags.", _C(can_batch_read=True, can_browse=True), ("eip", "cip")),
     "omron_fins": ProtocolSpec("Omron FINS", "industrial_plc", "tcp", 9600, "FINS/TCP endpoint, optional node settings and memory area map.", _C(can_batch_read=True), ("fins",)),
     "beckhoff_ads": ProtocolSpec("Beckhoff ADS / AMS", "industrial_plc", "tcp", 48898, "Verify the configured TwinCAT route, both AMS Net IDs, runtime ADS port and symbols.", _C(can_batch_read=True, can_browse=True), ("ads", "ams")),
-    "bacnet_ip": ProtocolSpec("BACnet/IP", "automation_bms", "udp", 47808, "Unicast device endpoint, device instances and object/property IDs.", _C(can_batch_read=True), ("bacnet",)),
-    "sql_database": ProtocolSpec("SQL / Database", "database", "tcp", None, "Engine, endpoint, SELECT-only database account, trusted TLS CA and a Snapshot query.", _C(can_batch_read=True), ("sql", "database"), default_interval_ms=5000, port_policy="engine"),
+    "bacnet_ip": ProtocolSpec("BACnet/IP", "automation_bms", "udp", 47808, "Unicast device endpoint, device instances and object/property IDs.", _C(can_batch_read=True, can_browse=True), ("bacnet",)),
+    "sql_database": ProtocolSpec("SQL / Database", "database", "tcp", None, "Engine, endpoint, SELECT-only database account, trusted TLS CA and a Snapshot query.", _C(can_batch_read=True, can_browse=True, can_query_preview=True), ("sql", "database"), default_interval_ms=5000, port_policy="engine"),
 })
 STORED_PROTOCOLS = tuple(PROTOCOL_CATALOG)
 PUBLIC_PROTOCOL_ALIASES = MappingProxyType({alias: key for key, spec in PROTOCOL_CATALOG.items() for alias in spec.aliases})

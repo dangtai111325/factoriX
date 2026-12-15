@@ -92,3 +92,29 @@ async def test_eip_backplane_route_failure_and_direct_reads_remain_isolated():
         finally:
             await fail.close()
             await good.close()
+
+
+@pytest.mark.asyncio
+async def test_bacnet_udp_reads_and_browses_from_an_explicit_endpoint():
+    from factorix_acquisition.connectors.bacnet_ip import BacnetIpDriver
+    from tests.simulators.protocol_simulators import bacnet_udp
+
+    async with bacnet_udp() as (host, port):
+        config = {'host': host, 'port': port, 'local_bind_ip': host, 'local_device_instance': 100, 'target_device_instance': 1234}
+        driver = BacnetIpDriver(config, parse_allowlist([f'udp://{host}:{port}']))
+        try:
+            assert not (await driver.test_connection()).error_code
+            addr = {'object_type': 'analog-value', 'object_instance': 1, 'property': 'present-value', 'native_type': 'float32'}
+            fields = [{'id': 'temp', 'address': addr}, {'id': 'invalid', 'address': {**addr, 'object_instance': 100}}]
+            rows = {r.field_id: r for r in await driver.read_batch(fields, timeout_ms=3000, job_source_config={})}
+            assert rows['temp'].value == pytest.approx(21.25)
+            assert rows['invalid'].quality == 'BAD'
+            assert (await driver.browse(prefix=None, limit=5)).items
+        finally:
+            await driver.close()
+        denied = BacnetIpDriver(config, parse_allowlist([f'{host}:{port}']))
+        try:
+            assert (await denied.test_connection()).error_code
+            assert not (await denied.health()).connected
+        finally:
+            await denied.close()

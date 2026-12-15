@@ -309,3 +309,24 @@ async def ethernet_ip_tcp():
     server = await asyncio.start_server(handle, '127.0.0.1', 0)
     async with server:
         yield '127.0.0.1', int(server.sockets[0].getsockname()[1]), calls
+
+
+@asynccontextmanager
+async def bacnet_udp():
+    """A BACnet/IP device with one readable analog object, bound only to loopback."""
+    from bacpypes3.app import Application
+    from bacpypes3.local.analog import AnalogValueObject
+    from bacpypes3.local.device import DeviceObject
+    from bacpypes3.local.networkport import NetworkPortObject
+
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reserve:
+        reserve.bind(('127.0.0.1', 0))
+        port = int(reserve.getsockname()[1])
+    device = DeviceObject(objectIdentifier=('device', 1234), objectName='Fixture')
+    network = NetworkPortObject(f'127.0.0.1:{port}', objectIdentifier=('network-port', 1), objectName='Fixture network')
+    analog = AnalogValueObject(objectIdentifier=('analog-value', 1), objectName='Fixture temperature', presentValue=21.25, units='degreesCelsius')
+    app = Application.from_object_list([device, network, analog])
+    try:
+        yield '127.0.0.1', port
+    finally:
+        app.close()
