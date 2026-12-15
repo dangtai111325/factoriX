@@ -139,7 +139,12 @@ def parser() -> ArgumentParser:
 
     kg = ch_sub.add_parser("keygen")
     kg.add_argument("--role", choices=channel_metadata.ROLES, required=True)
-    kg.add_argument("--key-dir", type=Path, required=True)
+    kg.add_argument(
+        "--key-dir",
+        type=Path,
+        required=True,
+        help="Existing owner-only directory outside the Git worktree (0700 on POSIX; protected NTFS directory ACL on Windows)",
+    )
     kg.add_argument("--apply", action="store_true")
 
     ci = ch_sub.add_parser("init")

@@ -86,6 +86,8 @@ def _check_acl(path: Path, kind: str, return_sid: bool = False) -> str | None:
     env["FACTORIX_KEY_ACL_KIND"] = kind
     if return_sid:
         env["FACTORIX_KEY_ACL_OUTPUT_SID"] = "1"
+    else:
+        env.pop("FACTORIX_KEY_ACL_OUTPUT_SID", None)
     try:
         result = subprocess.run(
             [os.fspath(_powershell()), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
@@ -261,7 +263,7 @@ def _win32_bindings() -> dict[str, object]:
         ]
 
     class FileDispositionInfo(ctypes.Structure):
-        _fields_ = [("DeleteFile", ctypes.c_ubyte)]
+        _fields_ = [("DeleteFile", ctypes.c_int)]
 
     kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
@@ -359,6 +361,8 @@ def _write_handle(handle: int, data: bytes, kernel32: object, ctypes: object) ->
             ctypes.byref(written),
             None,
         ) or written.value <= 0:
+            raise OSError("Windows signing key write failed")
+        if written.value > len(data) - offset:
             raise OSError("Windows signing key write failed")
         offset += written.value
 

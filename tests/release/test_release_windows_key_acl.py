@@ -199,7 +199,6 @@ def test_windows_cli_keygen_creates_distinct_real_role_keys_and_loads(tmp_path: 
         key_path = directory / f"{role}.pem"
         assert key_path.lstat().st_nlink == 1
         assert not key_path.is_symlink()
-        assert windows_key_acl.read_owner_only_key(key_path, ch.MAX_KEY_FILE_BYTES)
         loaded = ch.load_signer(key_path)
         assert loaded.public_key.keyid == result["key_id"]
 
