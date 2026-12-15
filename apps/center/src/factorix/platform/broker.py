@@ -70,6 +70,7 @@ class ConsumeOutcome(StrEnum):
     ACK = "ACK"
     RETRY = "RETRY"
     DEAD_LETTER = "DEAD_LETTER"
+    REQUEUE_ON_STOP = "requeue_on_stop"
 
 
 def derive_live_queue_name(queue_name: str) -> str:
@@ -811,7 +812,10 @@ class RabbitMQConsumer:
     async def _process_guarded(self, message: AbstractIncomingMessage) -> None:
         async with self._semaphore:
             try:
-                outcome = await self.handler(message)
+                if self._stopping:
+                    outcome = ConsumeOutcome.REQUEUE_ON_STOP
+                else:
+                    outcome = await self.handler(message)
             except asyncio.CancelledError:
                 try:
                     await message.nack(requeue=True)
@@ -836,6 +840,8 @@ class RabbitMQConsumer:
         if outcome == ConsumeOutcome.ACK:
             await message.ack()
             self.metrics.consumed_ack += 1
+        elif outcome == ConsumeOutcome.REQUEUE_ON_STOP:
+            await message.nack(requeue=True)
         elif outcome == ConsumeOutcome.RETRY:
             deliv_count = int(
                 (message.headers or {}).get("x-delivery-count")

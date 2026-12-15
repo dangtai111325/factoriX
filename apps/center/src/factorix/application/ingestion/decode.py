@@ -64,6 +64,8 @@ class _DecodeStage:
         message is retried (and after the delivery limit dead-lettered whole to the DLQ).
         """
         lane = LANE_LIVE if lane == LANE_LIVE else LANE_LEGACY
+        if self._stopping:
+            return ConsumeOutcome.REQUEUE_ON_STOP
         self.metrics.received_total += 1
         raw_body = bytes(message.body)
         headers = dict(message.headers or {})
@@ -142,6 +144,8 @@ class _DecodeStage:
         queue = self._pending_live if lane == LANE_LIVE else self._pending_legacy
         wake_size = self._live_wake_size if lane == LANE_LIVE else self._legacy_wake_size
         async with self._pending_lock:
+            if self._stopping:
+                return ConsumeOutcome.REQUEUE_ON_STOP
             queue.extend(envelopes)
             self._lane_waiting_msgs[lane] += 1
             should_wake = len(queue) >= self.batch_size or self._lane_waiting_msgs[lane] >= max(1, wake_size)
