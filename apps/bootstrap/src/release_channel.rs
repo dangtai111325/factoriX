@@ -8,6 +8,7 @@
 //! artifact staging into an explicit directory. It never installs, applies,
 //! restarts or deploys anything.
 
+use crate::docker::Docker;
 use crate::host;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use fs2::FileExt;
@@ -76,6 +77,7 @@ pub struct UpdateCheckOptions {
     pub root: PathBuf,
     pub state_dir: PathBuf,
     pub artifact_out: Option<PathBuf>,
+    pub stage_image: bool,
     pub installed_version: Option<String>,
     pub current_channel: Option<Channel>,
 }
@@ -177,7 +179,123 @@ pub fn run_update_check(options: UpdateCheckOptions) -> Result<Value> {
     runtime.block_on(check_update_async(options))
 }
 
+fn validate_stage_options(options: &UpdateCheckOptions) -> Result<()> {
+    if !options.stage_image {
+        return Ok(());
+    }
+    ensure!(
+        options.artifact_out.is_none(),
+        "--stage-image cannot be combined with --artifact-out"
+    );
+    ensure!(
+        options.installed_version.is_some(),
+        "--stage-image requires --installed-version for the forward comparison"
+    );
+    if let Some(current) = options.current_channel {
+        ensure!(
+            current == options.channel,
+            "--current-channel must match --channel when staging an image"
+        );
+    }
+    Ok(())
+}
+
+fn image_stage_gate(result: &Value) -> Result<()> {
+    ensure!(
+        result["action"] != "withdraw",
+        "Channel is withdrawn; no active image to stage"
+    );
+    ensure!(
+        result["version_relation"] == "newer",
+        "Image staging requires a strictly newer signed release"
+    );
+    ensure!(
+        result["remote_oci"].is_object(),
+        "Image staging requires signed remote OCI metadata (release schema 2)"
+    );
+    ensure!(
+        result["package_provenance_verified"] == true,
+        "Image staging requires verified signed package provenance"
+    );
+    Ok(())
+}
+
+fn inspect_staged_image(
+    docker: &Docker,
+    release: &ReleaseMetadata,
+    remote: &RemoteOci,
+    reference: &str,
+) -> Result<Option<String>> {
+    let Some(image) = docker.inspect_image(reference)? else {
+        return Ok(None);
+    };
+    ensure!(
+        image["Os"] == "linux" && image["Architecture"] == "amd64",
+        "Staged image is not linux/amd64"
+    );
+    ensure!(
+        image["RepoDigests"].as_array().is_some_and(|items| {
+            items.iter().any(|item| item.as_str() == Some(reference))
+        }),
+        "Staged image does not report the exact signed repository digest"
+    );
+    let id = image["Id"].as_str().unwrap_or_default();
+    ensure!(
+        id == remote.manifest_digest || id == remote.config_identity,
+        "Staged image identity does not match signed remote OCI metadata"
+    );
+    let labels = image["Config"]["Labels"]
+        .as_object()
+        .context("Staged image has no configuration labels")?;
+    let label = |name: &str| labels.get(name).and_then(Value::as_str);
+    ensure!(
+        label("com.factorix.product") == Some("FactoriX")
+            && label("org.opencontainers.image.version") == Some(release.version.as_str())
+            && label("org.opencontainers.image.revision") == Some(release.source_commit.as_str()),
+        "Staged image labels do not match signed release metadata"
+    );
+    Ok(Some(id.to_owned()))
+}
+
+fn stage_remote_image(
+    docker: &Docker,
+    release: &ReleaseMetadata,
+    remote: &RemoteOci,
+) -> Result<Value> {
+    ensure!(
+        remote.platform == PLATFORM_LINUX_AMD64
+            && remote.config_identity == release.oci.config_identity
+            && release.platform == PLATFORM_LINUX_AMD64,
+        "Signed remote OCI metadata is inconsistent"
+    );
+    let reference = format!("{}@{}", remote.repository, remote.manifest_digest);
+    docker.check_identity()?;
+    let mut id = inspect_staged_image(docker, release, remote, &reference)?;
+    let mut pulled = false;
+    if id.is_none() {
+        docker.check_identity()?;
+        docker
+            .run(
+                &["image", "pull", "--platform", "linux/amd64", &reference],
+                None,
+                1800,
+            )
+            .context("Could not download the signed application image for staging")?;
+        pulled = true;
+        docker.check_identity()?;
+        id = inspect_staged_image(docker, release, remote, &reference)?;
+    }
+    docker.check_identity()?;
+    let engine_id = id.context("Signed application image was not present after pull")?;
+    Ok(json!({
+        "reference": reference,
+        "engine_id": engine_id,
+        "pulled": pulled,
+    }))
+}
+
 async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
+    validate_stage_options(&options)?;
     if let Some(installed) = options.installed_version.as_deref() {
         parse_strict_version(installed, "installed_version")?;
     }
@@ -426,6 +544,20 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
         .await?;
         result["artifact_verified"] = json!(true);
         result["staged_artifact"] = json!(staged.to_string_lossy());
+    }
+    if options.stage_image {
+        image_stage_gate(&result)?;
+        let release: ReleaseMetadata = serde_json::from_value(result["release"].clone())
+            .context("Validated release metadata could not be reconstructed")?;
+        let remote = release
+            .remote_oci
+            .as_ref()
+            .context("Image staging requires signed remote OCI metadata (release schema 2)")?;
+        ensure_remote_oci_for_channel(&release, options.channel)?;
+        let docker = Docker::local()?;
+        let staged = stage_remote_image(&docker, &release, remote)?;
+        result["remote_image_staged"] = json!(true);
+        result["staged_image"] = staged;
     }
 
     Ok(result)
@@ -2081,6 +2213,12 @@ fn sync_dir(path: &Path) -> Result<()> {
 mod tests {
     use super::*;
 
+    use crate::docker::{DockerRunner, Output};
+    use std::collections::VecDeque;
+    use std::ffi::OsString;
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
     const VERSION: &str = "1.0.0-beta.1";
     const VERSION2: &str = "1.0.0-beta.2";
     const COMMIT: &str = "0123456789abcdef0123456789abcdef01234567";
@@ -2105,6 +2243,7 @@ mod tests {
             root,
             state_dir,
             artifact_out: None,
+            stage_image: false,
             installed_version: None,
             current_channel: None,
         }
@@ -3075,5 +3214,313 @@ mod tests {
         reject(&|candidate| candidate["schema_version"] = json!(3));
         reject(&|candidate| { candidate["schema_version"] = json!(2); candidate.as_object_mut().unwrap().remove("remote_oci"); });
         assert_eq!(invalid, 28);
+    }
+
+    struct StageMockState {
+        identities: VecDeque<String>,
+        images: VecDeque<Option<Value>>,
+        pull_success: bool,
+        calls: Vec<Vec<String>>,
+    }
+
+    struct StageMock(Mutex<StageMockState>);
+
+    impl DockerRunner for StageMock {
+        fn invoke(&self, args: &[OsString], input: Option<&[u8]>, _: Duration) -> Result<Output> {
+            assert!(input.is_none());
+            let args: Vec<String> = args.iter().map(|arg| arg.to_string_lossy().into_owned()).collect();
+            let mut state = self.0.lock().unwrap();
+            state.calls.push(args.clone());
+            let words: Vec<&str> = args.iter().map(String::as_str).collect();
+            let output = match words.as_slice() {
+                ["info", "--format", "{{.ID}}"] => {
+                    ensure!(state.identities.len() > 1 || !state.identities.is_empty(), "missing scripted identity");
+                    let id = if state.identities.len() > 1 {
+                        state.identities.pop_front().unwrap()
+                    } else {
+                        state.identities.front().cloned().unwrap()
+                    };
+                    Output { success: true, stdout: id.into_bytes() }
+                }
+                ["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", _] => {
+                    match state.images.pop_front().expect("missing scripted image reply") {
+                        Some(value) => Output { success: true, stdout: serde_json::to_vec(&value).unwrap() },
+                        None => Output { success: false, stdout: Vec::new() },
+                    }
+                }
+                ["image", "pull", "--platform", "linux/amd64", _] => {
+                    Output { success: state.pull_success, stdout: Vec::new() }
+                }
+                _ => panic!("unexpected Docker invocation: {args:?}"),
+            };
+            Ok(output)
+        }
+    }
+
+    fn stage_mock(
+        identities: &[&str],
+        images: Vec<Option<Value>>,
+        pull_success: bool,
+    ) -> (Docker, Arc<StageMock>) {
+        let mock = Arc::new(StageMock(Mutex::new(StageMockState {
+            identities: identities.iter().map(|id| id.to_string()).collect(),
+            images: images.into(),
+            pull_success,
+            calls: Vec::new(),
+        })));
+        let runner: Arc<dyn DockerRunner + Send + Sync> = mock.clone();
+        (Docker::with_mock("daemon-a", runner), mock)
+    }
+
+    fn mock_calls(mock: &StageMock) -> Vec<Vec<String>> {
+        mock.0.lock().unwrap().calls.clone()
+    }
+
+    fn signed_v2_release() -> ReleaseMetadata {
+        let config = format!("sha256:{}", "c".repeat(64));
+        let value = json!({
+            "schema_version": 2,
+            "product": "factorix",
+            "version": VERSION,
+            "source_commit": COMMIT,
+            "platform": "linux/amd64",
+            "artifact": {
+                "name": format!("FactoriX-{VERSION}-linux-amd64-online.zip"),
+                "length": 123,
+                "sha256": "a".repeat(64),
+            },
+            "oci": {
+                "reference": format!("factorix/appliance:{VERSION}"),
+                "manifest_digest": format!("sha256:{}", "b".repeat(64)),
+                "config_identity": config,
+            },
+            "remote_oci": {
+                "repository": REMOTE_REPOSITORY_STAGING,
+                "platform": "linux/amd64",
+                "manifest_digest": format!("sha256:{}", "d".repeat(64)),
+                "config_identity": config,
+                "manifest_length": 2048,
+            },
+            "compatibility": {"minimum_agent": "1.0.0", "minimum_config_schema": 1},
+        });
+        validate_release_metadata_value(&value, Some(VERSION), Some("linux/amd64"), Some(COMMIT)).unwrap()
+    }
+
+    fn remote_reference(release: &ReleaseMetadata) -> String {
+        let remote = release.remote_oci.as_ref().unwrap();
+        format!("{}@{}", remote.repository, remote.manifest_digest)
+    }
+
+    fn staged_image(release: &ReleaseMetadata, id: &str, reference: &str) -> Value {
+        json!({
+            "Os": "linux",
+            "Architecture": "amd64",
+            "Id": id,
+            "RepoDigests": [reference],
+            "Config": {"Labels": {
+                "com.factorix.product": "FactoriX",
+                "org.opencontainers.image.version": release.version,
+                "org.opencontainers.image.revision": release.source_commit,
+            }},
+        })
+    }
+
+    #[test]
+    fn signed_remote_image_stages_from_cache_with_manifest_or_config_identity() {
+        let release = signed_v2_release();
+        let remote = release.remote_oci.clone().unwrap();
+        let reference = remote_reference(&release);
+        for id in [&remote.manifest_digest, &remote.config_identity] {
+            let (docker, mock) = stage_mock(
+                &["daemon-a", "daemon-a"],
+                vec![Some(staged_image(&release, id, &reference))],
+                true,
+            );
+            let staged = stage_remote_image(&docker, &release, &remote).unwrap();
+            assert_eq!(staged["reference"], reference);
+            assert_eq!(staged["engine_id"], id.as_str());
+            assert_eq!(staged["pulled"], false);
+            assert_eq!(mock_calls(&mock), vec![
+                vec!["info", "--format", "{{.ID}}"],
+                vec!["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", reference.as_str()],
+                vec!["info", "--format", "{{.ID}}"],
+            ]);
+        }
+    }
+
+    #[test]
+    fn signed_remote_image_pulls_exact_digest_on_cache_miss() {
+        let release = signed_v2_release();
+        let remote = release.remote_oci.clone().unwrap();
+        let reference = remote_reference(&release);
+        let (docker, mock) = stage_mock(
+            &["daemon-a", "daemon-a", "daemon-a", "daemon-a"],
+            vec![None, Some(staged_image(&release, &remote.manifest_digest, &reference))],
+            true,
+        );
+        let staged = stage_remote_image(&docker, &release, &remote).unwrap();
+        assert_eq!(staged["pulled"], true);
+        assert_eq!(staged["engine_id"], remote.manifest_digest.as_str());
+        assert_eq!(mock_calls(&mock), vec![
+            vec!["info", "--format", "{{.ID}}"],
+            vec!["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", reference.as_str()],
+            vec!["info", "--format", "{{.ID}}"],
+            vec!["image", "pull", "--platform", "linux/amd64", reference.as_str()],
+            vec!["info", "--format", "{{.ID}}"],
+            vec!["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", reference.as_str()],
+            vec!["info", "--format", "{{.ID}}"],
+        ]);
+    }
+
+    #[test]
+    fn staged_remote_image_rejects_mismatched_cache_without_pull() {
+        let release = signed_v2_release();
+        let remote = release.remote_oci.clone().unwrap();
+        let reference = remote_reference(&release);
+        let base = staged_image(&release, &remote.config_identity, &reference);
+        let mut cases: Vec<(&str, Value, &str)> = Vec::new();
+        let mut image = base.clone();
+        image["Id"] = json!(format!("sha256:{}", "e".repeat(64)));
+        cases.push(("wrong-id", image, "identity does not match"));
+        image = base.clone();
+        image["Os"] = json!("windows");
+        cases.push(("wrong-os", image, "not linux/amd64"));
+        image = base.clone();
+        image["Architecture"] = json!("arm64");
+        cases.push(("wrong-arch", image, "not linux/amd64"));
+        image = base.clone();
+        image["RepoDigests"] = json!([format!("docker.io/{}", &reference["ghcr.io/".len()..])]);
+        cases.push(("foreign-repository", image, "exact signed repository digest"));
+        image = base.clone();
+        image["RepoDigests"] = json!([]);
+        cases.push(("missing-digest", image, "exact signed repository digest"));
+        image = base.clone();
+        image.as_object_mut().unwrap().remove("RepoDigests");
+        cases.push(("absent-repo-digests", image, "exact signed repository digest"));
+        image = base.clone();
+        image["Config"]["Labels"]["com.factorix.product"] = json!("Other");
+        cases.push(("wrong-product", image, "labels do not match"));
+        image = base.clone();
+        image["Config"]["Labels"]["org.opencontainers.image.version"] = json!(VERSION2);
+        cases.push(("wrong-version", image, "labels do not match"));
+        image = base.clone();
+        image["Config"]["Labels"]["org.opencontainers.image.revision"] = json!("f".repeat(40));
+        cases.push(("wrong-revision", image, "labels do not match"));
+        image = base.clone();
+        image["Config"]["Labels"].as_object_mut().unwrap().remove("org.opencontainers.image.version");
+        cases.push(("missing-version", image, "labels do not match"));
+        image = base;
+        image["Config"] = Value::Null;
+        cases.push(("missing-config", image, "no configuration labels"));
+        for (name, image, expected) in cases {
+            let (docker, mock) = stage_mock(&["daemon-a"], vec![Some(image)], true);
+            let error = stage_remote_image(&docker, &release, &remote).unwrap_err();
+            assert!(format!("{error:#}").contains(expected), "{name}: {error:#}");
+            let calls = mock_calls(&mock);
+            assert_eq!(calls.len(), 2, "{name}: {calls:?}");
+            assert!(calls.iter().all(|call| call[0] != "image" || call[1] != "pull"), "{name}: {calls:?}");
+        }
+    }
+
+    #[test]
+    fn staged_remote_image_rejects_daemon_rebind_at_each_mutation_boundary() {
+        let release = signed_v2_release();
+        let remote = release.remote_oci.clone().unwrap();
+        let reference = remote_reference(&release);
+        let good = staged_image(&release, &remote.config_identity, &reference);
+        let scenarios: Vec<(&str, Vec<&str>, Vec<Option<Value>>, usize, bool)> = vec![
+            ("before-inspect", vec!["daemon-b"], vec![Some(good.clone())], 1, false),
+            ("before-pull", vec!["daemon-a", "daemon-b"], vec![None], 3, false),
+            ("after-pull", vec!["daemon-a", "daemon-a", "daemon-b"], vec![None, Some(good.clone())], 5, true),
+            ("after-final-inspect", vec!["daemon-a", "daemon-a", "daemon-a", "daemon-b"], vec![None, Some(good.clone())], 7, true),
+            ("after-cache-inspect", vec!["daemon-a", "daemon-b"], vec![Some(good)], 3, false),
+        ];
+        for (name, identities, images, calls, pulled) in scenarios {
+            let (docker, mock) = stage_mock(&identities, images, true);
+            let error = stage_remote_image(&docker, &release, &remote).unwrap_err();
+            assert!(format!("{error:#}").contains("daemon identity changed"), "{name}: {error:#}");
+            let recorded = mock_calls(&mock);
+            assert_eq!(recorded.len(), calls, "{name}: {recorded:?}");
+            assert_eq!(recorded.iter().any(|call| call[0] == "image" && call[1] == "pull"), pulled, "{name}: {recorded:?}");
+        }
+    }
+
+    #[test]
+    fn staged_remote_image_rejects_pull_failure_and_absent_or_mismatched_result() {
+        let release = signed_v2_release();
+        let remote = release.remote_oci.clone().unwrap();
+        let reference = remote_reference(&release);
+        let good = staged_image(&release, &remote.config_identity, &reference);
+        let (docker, mock) = stage_mock(
+            &["daemon-a", "daemon-a", "daemon-a", "daemon-a"],
+            vec![None, Some(good)],
+            false,
+        );
+        let error = stage_remote_image(&docker, &release, &remote).unwrap_err();
+        assert!(format!("{error:#}").contains("Could not download the signed application image"));
+        assert_eq!(mock_calls(&mock).len(), 4);
+
+        let (docker, mock) = stage_mock(
+            &["daemon-a", "daemon-a", "daemon-a", "daemon-a"],
+            vec![None, None],
+            true,
+        );
+        let error = stage_remote_image(&docker, &release, &remote).unwrap_err();
+        assert!(format!("{error:#}").contains("not present after pull"));
+        assert_eq!(mock_calls(&mock).len(), 7);
+
+        let mut wrong = staged_image(&release, &remote.config_identity, &reference);
+        wrong["Id"] = json!(format!("sha256:{}", "e".repeat(64)));
+        let (docker, mock) = stage_mock(
+            &["daemon-a", "daemon-a", "daemon-a", "daemon-a"],
+            vec![None, Some(wrong)],
+            true,
+        );
+        let error = stage_remote_image(&docker, &release, &remote).unwrap_err();
+        assert!(format!("{error:#}").contains("identity does not match"));
+        let recorded = mock_calls(&mock);
+        assert_eq!(recorded.len(), 6);
+        assert!(!recorded.iter().any(|call| call[0] == "image" && call[1] == "rm"));
+    }
+
+    #[test]
+    fn stage_options_and_release_gate_fail_closed_before_docker() {
+        let mut opts = options(
+            Channel::Staging,
+            fixtures_root().join("staging_v1"),
+            trusted_root("staging"),
+            PathBuf::from("private-unused-state"),
+        );
+        validate_stage_options(&opts).unwrap();
+        opts.stage_image = true;
+        assert!(format!("{:#}", validate_stage_options(&opts).unwrap_err()).contains("--installed-version"));
+        opts.installed_version = Some("0.9.0".into());
+        opts.artifact_out = Some(PathBuf::from("unused-artifact"));
+        assert!(format!("{:#}", validate_stage_options(&opts).unwrap_err()).contains("cannot be combined"));
+        opts.artifact_out = None;
+        opts.current_channel = Some(Channel::Internal);
+        assert!(format!("{:#}", validate_stage_options(&opts).unwrap_err()).contains("must match --channel"));
+        opts.current_channel = Some(Channel::Staging);
+        validate_stage_options(&opts).unwrap();
+
+        let mut result = json!({
+            "action": "publish",
+            "version_relation": "newer",
+            "remote_oci": {},
+            "package_provenance_verified": true,
+        });
+        image_stage_gate(&result).unwrap();
+        for relation in [json!("same"), json!("older"), json!("unknown"), Value::Null] {
+            let mut candidate = result.clone();
+            candidate["version_relation"] = relation;
+            assert!(format!("{:#}", image_stage_gate(&candidate).unwrap_err()).contains("strictly newer"));
+        }
+        result["remote_oci"] = Value::Null;
+        assert!(format!("{:#}", image_stage_gate(&result).unwrap_err()).contains("signed remote OCI metadata"));
+        result["remote_oci"] = json!({});
+        result["package_provenance_verified"] = json!(false);
+        assert!(format!("{:#}", image_stage_gate(&result).unwrap_err()).contains("signed package provenance"));
+        result["action"] = json!("withdraw");
+        assert!(format!("{:#}", image_stage_gate(&result).unwrap_err()).contains("withdrawn"));
     }
 }

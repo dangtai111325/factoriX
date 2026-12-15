@@ -38,6 +38,7 @@ fn update_check_help_lists_command_and_preserves_existing_cli() {
         "--root",
         "--state-dir",
         "--artifact-out",
+        "--stage-image",
         "--installed-version",
         "--current-channel",
     ] {
@@ -46,6 +47,7 @@ fn update_check_help_lists_command_and_preserves_existing_cli() {
     assert!(help_text.contains("never apply authority"));
     assert!(help_text.contains("does not grant update or apply authority"));
     assert!(help_text.contains("offline inspection"));
+    assert!(help_text.contains("Docker cache only"));
 }
 
 #[test]
@@ -220,4 +222,80 @@ fn cli_update_inspect_installed_help_and_required_instance() {
     let missing = run(&["update", "inspect-installed"]);
     assert!(!missing.status.success());
     assert!(String::from_utf8_lossy(&missing.stderr).contains("--instance"));
+}
+
+
+#[test]
+fn cli_stage_image_requires_forward_hint_and_rejects_unverified_or_withdrawn_releases() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = fixtures_root().join("trusted/staging-root.json");
+
+    let missing = run(&[
+        "update", "check", "--channel", "staging",
+        "--repository", fixtures_root().join("staging_v1").to_str().unwrap(),
+        "--root", root.to_str().unwrap(),
+        "--state-dir", temp.path().join("state-missing").to_str().unwrap(),
+        "--stage-image",
+    ]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--installed-version"));
+    assert!(missing.stdout.is_empty());
+
+    let conflict = run(&[
+        "update", "check", "--channel", "staging",
+        "--repository", fixtures_root().join("staging_v1").to_str().unwrap(),
+        "--root", root.to_str().unwrap(),
+        "--state-dir", temp.path().join("state-conflict").to_str().unwrap(),
+        "--artifact-out", temp.path().join("unused-artifact").to_str().unwrap(),
+        "--installed-version", "0.9.0",
+        "--stage-image",
+    ]);
+    assert!(!conflict.status.success());
+    assert!(String::from_utf8_lossy(&conflict.stderr).contains("cannot be used with"));
+    assert!(conflict.stdout.is_empty());
+    assert!(!temp.path().join("unused-artifact").exists());
+
+    for (label, installed, expected) in [
+        ("same", "1.0.0-beta.1", "strictly newer"),
+        ("older", "1.0.0-beta.2", "strictly newer"),
+        ("legacy", "0.9.0", "signed remote OCI metadata"),
+    ] {
+        let state = temp.path().join(format!("state-{label}"));
+        let output = run(&[
+            "--json", "update", "check", "--channel", "staging",
+            "--repository", fixtures_root().join("staging_v1").to_str().unwrap(),
+            "--root", root.to_str().unwrap(),
+            "--state-dir", state.to_str().unwrap(),
+            "--installed-version", installed,
+            "--stage-image",
+        ]);
+        assert!(!output.status.success(), "{label}: unexpected success");
+        assert!(output.stdout.is_empty(), "{label}: unexpected stdout");
+        assert!(String::from_utf8_lossy(&output.stderr).contains(expected), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+
+    let withdrawn = run(&[
+        "--json", "update", "check", "--channel", "staging",
+        "--repository", fixtures_root().join("withdrawn").to_str().unwrap(),
+        "--root", root.to_str().unwrap(),
+        "--state-dir", temp.path().join("state-withdrawn").to_str().unwrap(),
+        "--installed-version", "0.9.0",
+        "--stage-image",
+    ]);
+    assert!(!withdrawn.status.success());
+    assert!(withdrawn.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&withdrawn.stderr).contains("withdrawn"));
+
+    let mismatch = run(&[
+        "--json", "update", "check", "--channel", "staging",
+        "--repository", fixtures_root().join("staging_v1").to_str().unwrap(),
+        "--root", root.to_str().unwrap(),
+        "--state-dir", temp.path().join("state-mismatch").to_str().unwrap(),
+        "--installed-version", "0.9.0",
+        "--current-channel", "internal",
+        "--stage-image",
+    ]);
+    assert!(!mismatch.status.success());
+    assert!(mismatch.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&mismatch.stderr).contains("must match --channel"));
 }

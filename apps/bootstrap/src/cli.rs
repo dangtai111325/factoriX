@@ -79,7 +79,7 @@ struct Update {
 }
 #[derive(Subcommand)]
 enum UpdateCommand {
-    /// Verify signed release channel metadata and plan an update (writes private state; never mutates an installation)
+    /// Verify signed release metadata and plan an update (writes private state; --stage-image may fill Docker cache, never an installation)
     Check(UpdateCheck),
     /// Read local installation structure without authorizing an update
     InspectInstalled(Target),
@@ -110,6 +110,9 @@ struct UpdateCheck {
     /// Explicit isolated directory to verify and stage signed content for offline inspection
     #[arg(long)]
     artifact_out: Option<PathBuf>,
+    /// Explicitly inspect/pull the signed application image into Docker cache only (normal Docker registry configuration applies; never applies an update)
+    #[arg(long, requires = "installed_version", conflicts_with = "artifact_out")]
+    stage_image: bool,
     /// Local installed version hint used only for forward SemVer comparison (never apply authority)
     #[arg(long)]
     installed_version: Option<String>,
@@ -230,6 +233,7 @@ fn execute(c: Cli) -> Result<Option<Value>> {
                         root: c.root,
                         state_dir: c.state_dir,
                         artifact_out: c.artifact_out,
+                        stage_image: c.stage_image,
                         installed_version: c.installed_version,
                         current_channel: c.current_channel.map(Into::into),
                     },
