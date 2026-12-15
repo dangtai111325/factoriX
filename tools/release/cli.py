@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import builder, channel as channel_metadata, channel_client, channel_publish, images, manifest, packaging, source
+from . import builder, channel as channel_metadata, channel_client, channel_export, channel_publish, images, manifest, packaging, source
 from .cleanup import cleanup
 from .inventory import locked, promote, read_index, version_key, write_index
 
@@ -164,6 +164,12 @@ def parser() -> ArgumentParser:
     cx.add_argument("--version", default=None)
     cx.add_argument("--platform", choices=channel_metadata.PLATFORMS, default=None)
 
+    ce = ch_sub.add_parser("export-pages")
+    ce.add_argument("--repository", type=Path, required=True)
+    ce.add_argument("--root", type=Path, required=True)
+    ce.add_argument("--channel", choices=channel_metadata.ALL_CHANNELS, default=channel_metadata.DEFAULT_CHANNEL)
+    ce.add_argument("--output", type=Path, required=True)
+
     cr = ch_sub.add_parser("rotate-root")
     cr.add_argument("--repository", type=Path, required=True)
     cr.add_argument("--channel", choices=channel_metadata.ALL_CHANNELS, default=channel_metadata.DEFAULT_CHANNEL)
@@ -238,6 +244,10 @@ def _channel_command(args) -> dict:
             expected_version=args.version,
             expected_platform=args.platform,
         )
+    if args.channel_command == "export-pages":
+        repository = _ensure_outside_repo(args.repository)
+        output = _ensure_outside_repo(args.output)
+        return channel_export.export_pages(repository, args.channel, args.root, output)
     if args.apply and args.dry_run:
         raise ValueError("--apply and --dry-run are mutually exclusive")
     apply = bool(args.apply)

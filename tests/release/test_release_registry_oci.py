@@ -1,7 +1,7 @@
 """Synthetic read-only registry proof and local publisher integration tests."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import io
 import json
@@ -17,7 +17,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.release import channel as ch  # noqa: E402
-from tools.release import channel_client, channel_publish, cli, inventory, manifest, packaging, registry_oci  # noqa: E402
+from tools.release import channel_client, channel_export, channel_publish, cli, inventory, manifest, packaging, registry_oci  # noqa: E402
 
 VERSION = "1.0.0-beta.1"
 VERSION2 = "1.0.0-beta.2"
@@ -480,3 +480,234 @@ def test_publisher_legacy_and_preproof_rejections_never_read_registry(tmp_path: 
         channel_publish.publish_release(
             output_root, VERSION, repository=repo, channel="stable", apply=False, now=NOW, oci_manifest_digest=manifest_digest,
         )
+
+
+def _publish_v2_fixture(tmp_path: Path, monkeypatch, channel: str = "staging", *, now: datetime = NOW, init_now: datetime | None = None):
+    config = _config_bytes(version=VERSION)
+    manifest_raw = _manifest_bytes(config)
+    manifest_digest = _digest(manifest_raw)
+    _install_reader(monkeypatch, manifest_raw, config)
+    output_root = tmp_path / "releases"
+    zip_path, app_config = _make_online_release(output_root, tmp_path / "builds", VERSION, config)
+    repo = tmp_path / "repo"
+    parent = tmp_path / channel
+    key_paths = {}
+    key_dir = parent / "keys"
+    key_dir.mkdir(parents=True, exist_ok=True)
+    for role in ch.ROLES:
+        signer = CryptoSigner.generate_ed25519()
+        path = key_dir / f"{role}.pem"
+        path.write_bytes(signer.private_bytes)
+        path.chmod(0o600)
+        key_paths[role] = path
+    signers = {role: [ch.load_signer(path)] for role, path in key_paths.items()}
+    result = ch.initialize_repository(repo, channel, role_signers=signers, apply=True, now=init_now or now)
+    assert result["status"] == "initialized"
+    pinned = parent / "pinned" / f"{channel}-root.json"
+    pinned.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(repo / channel / "metadata" / "1.root.json", pinned)
+    pinned.chmod(0o600)
+    published = channel_publish.publish_release(
+        output_root, VERSION, repository=repo, channel=channel,
+        signers=_signers(key_paths), apply=True, now=now, oci_manifest_digest=manifest_digest,
+    )
+    assert published["status"] == "published"
+    return repo, pinned, output_root, key_paths, zip_path, manifest_raw, config
+
+
+@pytest.mark.parametrize("channel", ["staging", "internal"])
+def test_export_pages_copies_only_verified_metadata_and_ignores_zip_and_private_files(tmp_path: Path, monkeypatch, capsys, channel: str) -> None:
+    repo, pinned, output_root, key_paths, zip_path, manifest_raw, config = _publish_v2_fixture(tmp_path, monkeypatch, channel)
+    # Remove the private artifact blob and plant extra private/stale source files; export must not need or copy them.
+    artifact_rel = target_storage_relpath_for(ch.artifact_target_path(VERSION, "linux/amd64", zip_path.name), packaging.digest(zip_path))
+    (repo / channel / artifact_rel).unlink()
+    (repo / channel / "secret-root.pem").write_bytes(b"private-fixture")
+    (repo / channel / "ignored-sidecar.sha256").write_bytes(b"stale")
+    source_before = _tree(repo)
+    output = tmp_path / "published-site"
+    exported = channel_export.export_pages(repo, channel, pinned, output)
+    assert exported["status"] == "exported"
+    assert exported["channel"] == channel
+    assert exported["action"] == "publish"
+    assert exported["artifact_copied"] is False
+    assert exported["metadata_versions"]["root"] == 1
+    assert _tree(repo) == source_before
+
+    files = {p.relative_to(output).as_posix(): p.read_bytes() for p in sorted(output.rglob("*")) if p.is_file()}
+    metadata_files = {
+        f"ota/{channel}/metadata/1.root.json",
+        f"ota/{channel}/metadata/root.json",
+        f"ota/{channel}/metadata/{exported['metadata_versions']['targets']}.targets.json",
+        f"ota/{channel}/metadata/{exported['metadata_versions']['snapshot']}.snapshot.json",
+        f"ota/{channel}/metadata/timestamp.json",
+    }
+    target_files = {name for name in files if name.startswith(f"ota/{channel}/targets/")}
+    assert metadata_files.issubset(files) and len(target_files) == 3 and len(files) == len(metadata_files) + 3
+    assert any(name.endswith(".current.json") and "/targets/channels/" in name for name in target_files)
+    assert any(name.endswith(".release.json") and f"/targets/releases/{VERSION}/linux-amd64/" in name for name in target_files)
+    assert any(name.endswith(".package-provenance.json") and f"/targets/releases/{VERSION}/linux-amd64/" in name for name in target_files)
+    assert not any(name.endswith((".zip", ".sha256", ".pem", "secret-root.pem")) for name in files)
+    assert {item["path"] for item in exported["files"]} == set(files)
+    assert all(item["length"] > 0 and len(item["sha256"]) == 64 for item in exported["files"])
+    inspected = channel_client.inspect_channel(output / "ota", channel, pinned, expected_version=VERSION, expected_platform="linux/amd64")
+    assert inspected["verified"] is True and inspected["artifact_verified"] is False
+    assert inspected["remote_oci"]["repository"] == (ch.REMOTE_REPOSITORY_INTERNAL if channel == "internal" else ch.REMOTE_REPOSITORY_STAGING)
+    assert inspected["release"]["schema_version"] == 2
+    # Manual staging still requires the ZIP bytes, which Pages metadata-only export intentionally omits.
+    with pytest.raises(ch.RepositoryStateError):
+        channel_client.verify_channel(output / "ota", channel, pinned, expected_version=VERSION, verify_artifact=True)
+
+    cli_output = tmp_path / "cli-published-site"
+    assert cli.main([
+        "channel", "export-pages", "--repository", str(repo), "--root", str(pinned),
+        "--channel", channel, "--output", str(cli_output),
+    ]) == 0
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["status"] == "exported" and summary["output"] == str(cli_output.resolve())
+    assert _tree(cli_output) == files
+
+
+def target_storage_relpath_for(logical: str, sha: str) -> str:
+    from tools.release.channel_store import target_storage_relpath
+    return target_storage_relpath(logical, sha)
+
+
+def test_export_pages_verifies_root_rotation_history_from_initial_pin(tmp_path: Path, monkeypatch) -> None:
+    repo, pinned, output_root, key_paths, _zip, _manifest, _config = _publish_v2_fixture(tmp_path, monkeypatch)
+    new_root = tmp_path / "pinned" / "new-root.pem"
+    new_root.parent.mkdir(parents=True, exist_ok=True)
+    signer = CryptoSigner.generate_ed25519()
+    new_root.write_bytes(signer.private_bytes)
+    new_root.chmod(0o600)
+    rotated = ch.rotate_root(
+        repo, "staging",
+        old_root_signers=[ch.load_signer(key_paths["root"])],
+        new_root_signers=[ch.load_signer(new_root)],
+        new_threshold=1, apply=True, now=NOW,
+    )
+    assert rotated["root_version"] == 2
+    output = tmp_path / "rotated-export"
+    exported = channel_export.export_pages(repo, "staging", pinned, output)
+    assert exported["metadata_versions"]["root"] == 2
+    assert (output / "ota/staging/metadata/1.root.json").read_bytes() == pinned.read_bytes()
+    assert (output / "ota/staging/metadata/2.root.json").is_file()
+    assert (output / "ota/staging/metadata/root.json").read_bytes() == (output / "ota/staging/metadata/2.root.json").read_bytes()
+    inspected = channel_client.inspect_channel(output / "ota", "staging", pinned, expected_version=VERSION, expected_platform="linux/amd64")
+    assert inspected["metadata_versions"]["root"] == 2 and inspected["artifact_verified"] is False
+
+
+def test_export_pages_withdrawal_copies_only_signed_pointer(tmp_path: Path, monkeypatch) -> None:
+    repo, pinned, output_root, key_paths, _zip, _manifest, _config = _publish_v2_fixture(tmp_path, monkeypatch)
+    withdrawn = channel_publish.withdraw_release(
+        output_root, VERSION, repository=repo, channel="staging",
+        signers=_signers(key_paths), apply=True, now=NOW + timedelta(minutes=5),
+    )
+    assert withdrawn["status"] == "withdrawn"
+    output = tmp_path / "withdrawn-site"
+    exported = channel_export.export_pages(repo, "staging", pinned, output)
+    assert exported["action"] == "withdraw" and exported["version"] == VERSION
+    assert exported["artifact_copied"] is False
+    rels = {item["path"] for item in exported["files"]}
+    assert any(rel.endswith("metadata/timestamp.json") for rel in rels)
+    assert any(rel.endswith(".current.json") and "/targets/channels/staging/" in rel for rel in rels)
+    assert not any(rel.endswith((".zip", ".sha256", ".pem")) for rel in rels)
+    assert len([rel for rel in rels if "/targets/" in rel]) == 1
+    inspected = channel_client.inspect_channel(output / "ota", "staging", pinned)
+    assert inspected["action"] == "withdraw" and inspected["release"] is None and inspected["artifact_verified"] is False
+
+
+def test_export_pages_rejects_legacy_stable_wrong_root_expired_and_tampered_inputs_without_residue(tmp_path: Path, monkeypatch) -> None:
+    # Legacy schema 1 active release is refused.
+    repo, pinned, output_root, key_paths, *_ = _publish_v2_fixture(tmp_path / "legacy", monkeypatch)
+    legacy_output = tmp_path / "legacy-site"
+    monkeypatch.setattr(registry_oci, "_read_bounded", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no registry access")))
+    config = _config_bytes()
+    legacy_root = tmp_path / "legacy-releases"
+    _make_online_release(legacy_root, tmp_path / "legacy-builds", VERSION, config)
+    legacy_repo = tmp_path / "legacy-repo"
+    legacy_keys, legacy_pinned = _init_channel(tmp_path / "legacy-init", legacy_repo)
+    legacy_pub = channel_publish.publish_release(
+        legacy_root, VERSION, repository=legacy_repo, channel="staging", signers=_signers(legacy_keys), apply=True, now=NOW,
+    )
+    assert legacy_pub["remote_oci"] is None
+    with pytest.raises(channel_publish.PublicationError, match="schema 2"):
+        channel_export.export_pages(legacy_repo, "staging", legacy_pinned, legacy_output)
+    assert not legacy_output.exists()
+
+    # Stable is refused before creating output.
+    with pytest.raises(ch.PolicyError, match="Stable"):
+        channel_export.export_pages(repo, "stable", pinned, tmp_path / "stable-site")
+    assert not (tmp_path / "stable-site").exists()
+
+    # Wrong pinned root, output collisions/overlap/rejected parent do not leave output.
+    other_repo = tmp_path / "other-repo"
+    other_key_paths, other_pinned = _init_channel(tmp_path / "other-init", other_repo)
+    wrong_out = tmp_path / "wrong-root-site"
+    with pytest.raises(channel_publish.PublicationError):
+        channel_export.export_pages(repo, "staging", other_pinned, wrong_out)
+    assert not wrong_out.exists()
+    existing = tmp_path / "existing-site"
+    existing.mkdir()
+    existing_before = _tree(existing)
+    with pytest.raises(channel_publish.PublicationError, match="brand-new"):
+        channel_export.export_pages(repo, "staging", pinned, existing)
+    assert _tree(existing) == existing_before
+    with pytest.raises(channel_publish.PublicationError, match="separate"):
+        channel_export.export_pages(repo, "staging", pinned, repo / "nested-output")
+    with pytest.raises(channel_publish.PublicationError, match="output parent"):
+        channel_export.export_pages(repo, "staging", pinned, tmp_path / "missing-parent" / "site")
+
+    # Expired timestamp is refused by signed metadata verification.
+    expired_repo, expired_pinned, *_ = _publish_v2_fixture(
+        tmp_path / "expired", monkeypatch, init_now=NOW - timedelta(days=2), now=NOW - timedelta(days=2)
+    )
+    expired_out = tmp_path / "expired-site"
+    with pytest.raises(channel_publish.PublicationError):
+        channel_export.export_pages(expired_repo, "staging", expired_pinned, expired_out)
+    assert not expired_out.exists()
+
+    # Tampered provenance blob and missing target blob are refused and output is removed.
+    provenance_logical = ch.package_provenance_target_path(VERSION, "linux/amd64")
+    from tools.release.channel_store import StaticRepositoryStore, target_storage_relpath
+    source_store = StaticRepositoryStore(repo)
+    for case in ("tamper", "missing"):
+        blob_paths = list((repo / "staging" / "targets" / "releases" / VERSION / "linux-amd64").glob("*package-provenance.json"))
+        assert len(blob_paths) == 1
+        blob_path = blob_paths[0]
+        original = blob_path.read_bytes()
+        try:
+            if case == "tamper":
+                blob_path.chmod(0o600)
+                blob_path.write_bytes(b"[" + original[1:])
+            else:
+                blob_path.unlink()
+            candidate = tmp_path / f"tampered-{case}"
+            with pytest.raises(channel_publish.PublicationError):
+                channel_export.export_pages(repo, "staging", pinned, candidate)
+            assert not candidate.exists()
+        finally:
+            if case == "missing":
+                blob_path.write_bytes(original)
+                blob_path.chmod(0o600)
+            else:
+                blob_path.write_bytes(original)
+                blob_path.chmod(0o600)
+
+
+def test_export_pages_cleans_up_if_output_reverification_fails(tmp_path: Path, monkeypatch) -> None:
+    repo, pinned, *_ = _publish_v2_fixture(tmp_path, monkeypatch)
+    original = channel_export.channel_client.inspect_channel
+    calls = {"count": 0}
+
+    def flaky(store, channel, root, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 2:
+            raise RuntimeError("synthetic output verification failure")
+        return original(store, channel, root, **kwargs)
+
+    monkeypatch.setattr(channel_export.channel_client, "inspect_channel", flaky)
+    output = tmp_path / "failed-output"
+    with pytest.raises(channel_publish.PublicationError, match="did not independently verify"):
+        channel_export.export_pages(repo, "staging", pinned, output)
+    assert calls["count"] == 2
+    assert not output.exists()
