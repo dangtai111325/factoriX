@@ -5,6 +5,7 @@ use crate::{
     journal::Journal,
     lifecycle, preflight, provisioning,
     registry::{self, Installation, Registry},
+    release_channel::VerifiedInstallationSource,
     verification::{self, Package},
 };
 use anyhow::{Context, ensure, Result};
@@ -189,6 +190,11 @@ fn is_image_id(value: &str) -> bool {
 
 /// Read local installation structure without authorizing an update or mutating host state.
 pub fn inspect_update_baseline(d: &Docker, r: &Registry, id: Uuid) -> Result<Value> {
+    let (out, _, _) = inspect_baseline(d, r, id)?;
+    Ok(out)
+}
+
+fn inspect_baseline(d: &Docker, r: &Registry, id: Uuid) -> Result<(Value, Installation, verification::Manifest)> {
     let (i, j) = current(d, r, id)?;
     let root = r.instance(id);
     let m = lifecycle::manifest(&root, &i)?;
@@ -252,19 +258,85 @@ pub fn inspect_update_baseline(d: &Docker, r: &Registry, id: Uuid) -> Result<Val
         );
     }
     d.check_identity()?;
-    Ok(json!({
-        "schema_version": 1,
-        "instance": i.plan.id,
-        "project": i.plan.project,
-        "provisioning_id": j.operation_id,
-        "release_version": i.release_version,
-        "source_commit": m.source_commit,
-        "manifest_schema_head": m.alembic_head,
-        "services": services,
-        "publisher_authenticity_verified": false,
-        "schema_runtime_verified": false,
-        "apply_authorized": false,
-    }))
+    Ok((
+        json!({
+            "schema_version": 1,
+            "instance": i.plan.id,
+            "project": i.plan.project,
+            "provisioning_id": j.operation_id,
+            "release_version": i.release_version,
+            "source_commit": m.source_commit,
+            "manifest_schema_head": m.alembic_head,
+            "services": services,
+            "publisher_authenticity_verified": false,
+            "schema_runtime_verified": false,
+            "apply_authorized": false,
+        }),
+        i,
+        m,
+    ))
+}
+
+/// Compare the observed installed structure with a caller-supplied signed source.
+///
+/// Read-only diagnostic only: no enrollment, update freshness, database readiness or apply authority.
+pub fn verify_installed_source(
+    d: &Docker,
+    r: &Registry,
+    id: Uuid,
+    source: &VerifiedInstallationSource,
+) -> Result<Value> {
+    let (mut out, installation, manifest) = inspect_baseline(d, r, id)?;
+    ensure!(
+        manifest.schema_version == 2 && manifest.is_online(),
+        "Installed source verification requires an online-dependency installation (schema 2)"
+    );
+    ensure!(
+        manifest.version == source.version,
+        "Installed release version does not match signed source"
+    );
+    ensure!(
+        manifest.source_commit == source.source_commit,
+        "Installed source commit does not match signed source"
+    );
+    let provenance = &source.package_provenance;
+    ensure!(
+        installation.manifest_sha256 == provenance.manifest_sha256,
+        "Installed release manifest hash does not match signed package provenance"
+    );
+    ensure!(
+        installation.compose_sha256 == provenance.compose_sha256,
+        "Installed Compose hash does not match signed package provenance"
+    );
+    ensure!(
+        installation.plan.package_sha256 == provenance.package_fingerprint,
+        "Installed package fingerprint does not match signed package provenance"
+    );
+    let app = manifest
+        .images
+        .get("app")
+        .context("Installed manifest has no application image")?;
+    ensure!(
+        app.alias == source.local_image_reference,
+        "Installed application image alias does not match signed local OCI metadata"
+    );
+    ensure!(
+        app.image_id == source.local_config_identity,
+        "Installed application config identity does not match signed local OCI metadata"
+    );
+    ensure!(
+        app.manifest_digest.as_deref() == Some(source.local_manifest_digest.as_str()),
+        "Installed application manifest digest does not match signed local OCI metadata"
+    );
+    out["signed_source_match"] = json!({
+        "status": "match",
+        "release_version": manifest.version.clone(),
+        "source_commit": manifest.source_commit.clone(),
+        "signed_artifact_sha256": provenance.artifact_sha256.clone(),
+        "original_zip_reverified": false,
+        "installed_state_freshness_verified": false,
+    });
+    Ok(out)
 }
 
 pub fn instance_view(i: &Installation) -> Value {
@@ -483,7 +555,7 @@ mod tests {
                 url: "http://127.0.0.1:8080".into(),
                 subnet: "172.26.1.0/24".parse()?,
                 daemon_id: "fixture-daemon".into(),
-                package_sha256: "fixture".into(),
+                package_sha256: "e".repeat(64),
             };
             let root = registry.instance(id);
             fs::create_dir_all(&root)?;
@@ -518,8 +590,16 @@ mod tests {
             ]
             .into_iter()
             .collect();
+            let manifest_digests: BTreeMap<&str, String> = [
+                ("app", format!("sha256:{}", "9".repeat(64))),
+                ("postgres", format!("sha256:{}", "8".repeat(64))),
+                ("rabbitmq", format!("sha256:{}", "7".repeat(64))),
+                ("tdengine", format!("sha256:{}", "6".repeat(64))),
+            ]
+            .into_iter()
+            .collect();
             let aliases = [
-                ("app", "factorix/app:0.1.0"),
+                ("app", "factorix/appliance:1.0.0-beta.1"),
                 ("postgres", "factorix/postgres:17"),
                 ("rabbitmq", "factorix/rabbitmq:4"),
                 ("tdengine", "factorix/tdengine:3"),
@@ -531,14 +611,14 @@ mod tests {
                     Image {
                         alias: alias.into(),
                         image_id: image_ids[name].clone(),
-                        manifest_digest: None,
+                        manifest_digest: Some(manifest_digests[name].clone()),
                     },
                 );
             }
             let manifest = Manifest {
-                schema_version: 1,
+                schema_version: 2,
                 version: version.into(),
-                source_commit: "abcdef1234567".into(),
+                source_commit: "0123456789abcdef0123456789abcdef01234567".into(),
                 alembic_head: "0027_rbac_roles".into(),
                 images,
                 capabilities: Default::default(),
@@ -663,7 +743,7 @@ mod tests {
         assert_eq!(out["project"].as_str(), Some(fixture.installation.plan.project.as_str()));
         assert_eq!(out["provisioning_id"].as_str(), Some(provisioning_id.as_str()));
         assert_eq!(out["release_version"], "1.0.0-beta.1");
-        assert_eq!(out["source_commit"], "abcdef1234567");
+        assert_eq!(out["source_commit"], "0123456789abcdef0123456789abcdef01234567");
         assert_eq!(out["manifest_schema_head"], "0027_rbac_roles");
         for service in lifecycle::SERVICES {
             assert_eq!(out["services"][service]["container_id"], fixture.container_id(service));
@@ -773,6 +853,127 @@ mod tests {
         foreign.containers[0].labels["com.factorix.instance-id"] = json!("foreign-instance");
         let (d, _mock) = foreign.docker();
         assert!(inspect_update_baseline(&d, &foreign.registry, foreign.id).is_err());
+        Ok(())
+    }
+
+    fn matching_source(fixture: &TestInstall) -> VerifiedInstallationSource {
+        let manifest: Manifest = registry::read_json(&fixture.root.join("release-manifest.json")).unwrap();
+        let app = manifest.images.get("app").unwrap();
+        VerifiedInstallationSource {
+            version: manifest.version.clone(),
+            source_commit: manifest.source_commit.clone(),
+            local_image_reference: app.alias.clone(),
+            local_manifest_digest: app.manifest_digest.clone().unwrap(),
+            local_config_identity: app.image_id.clone(),
+            package_provenance: crate::release_channel::PackageProvenance {
+                schema_version: 1,
+                artifact_sha256: "0".repeat(64),
+                release_metadata_sha256: "1".repeat(64),
+                manifest_sha256: fixture.installation.manifest_sha256.clone(),
+                package_fingerprint: fixture.installation.plan.package_sha256.clone(),
+                compose_sha256: fixture.installation.compose_sha256.clone(),
+            },
+        }
+    }
+
+    #[test]
+    fn signed_source_match_is_read_only_and_never_grants_publisher_or_apply_authority() -> Result<()> {
+        let fixture = TestInstall::new()?;
+        let source = matching_source(&fixture);
+        let install_before = fs::read(fixture.root.join("installation.json"))?;
+        let journal_before = fs::read(fixture.root.join("journal.json"))?;
+        let (d, mock) = fixture.docker();
+        let out = verify_installed_source(&d, &fixture.registry, fixture.id, &source)?;
+        assert_eq!(out["signed_source_match"]["status"], "match");
+        assert_eq!(out["signed_source_match"]["release_version"], "1.0.0-beta.1");
+        assert_eq!(
+            out["signed_source_match"]["source_commit"],
+            "0123456789abcdef0123456789abcdef01234567"
+        );
+        assert_eq!(out["signed_source_match"]["signed_artifact_sha256"], "0".repeat(64));
+        assert_eq!(out["signed_source_match"]["original_zip_reverified"], false);
+        assert_eq!(out["signed_source_match"]["installed_state_freshness_verified"], false);
+        assert_eq!(out["publisher_authenticity_verified"], false);
+        assert_eq!(out["schema_runtime_verified"], false);
+        assert_eq!(out["apply_authorized"], false);
+        assert_eq!(fs::read(fixture.root.join("installation.json"))?, install_before);
+        assert_eq!(fs::read(fixture.root.join("journal.json"))?, journal_before);
+        let calls = mock.calls.lock().unwrap().clone();
+        assert!(!calls.is_empty());
+        assert!(calls.iter().all(|call| matches!(
+            call.first().map(String::as_str),
+            Some("info" | "ps" | "container")
+        )));
+        let serialized = serde_json::to_string(&out)?;
+        for forbidden in [
+            "synthetic-app-secret",
+            "FX_APP_SECRET_FILES",
+            "FACTORIX_DATABASE_URL",
+            "FACTORIX_BOOTSTRAP_TOKEN",
+        ] {
+            assert!(!serialized.contains(forbidden));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn signed_source_match_rejects_each_version_hash_and_image_mismatch() -> Result<()> {
+        let fixture = TestInstall::new()?;
+        let base = matching_source(&fixture);
+        let mut cases: Vec<(&str, VerifiedInstallationSource, &str)> = Vec::new();
+        let mut changed = base.clone();
+        changed.version = "1.0.0-beta.2".into();
+        cases.push(("version", changed, "release version does not match"));
+        changed = base.clone();
+        changed.source_commit = "f".repeat(40);
+        cases.push(("commit", changed, "source commit does not match"));
+        changed = base.clone();
+        changed.package_provenance.manifest_sha256 = "0".repeat(64);
+        cases.push(("manifest-hash", changed, "manifest hash does not match"));
+        changed = base.clone();
+        changed.package_provenance.compose_sha256 = "0".repeat(64);
+        cases.push(("compose-hash", changed, "Compose hash does not match"));
+        changed = base.clone();
+        changed.package_provenance.package_fingerprint = "0".repeat(64);
+        cases.push(("fingerprint", changed, "package fingerprint does not match"));
+        changed = base.clone();
+        changed.local_image_reference = "factorix/appliance:other".into();
+        cases.push(("alias", changed, "image alias does not match"));
+        changed = base.clone();
+        changed.local_config_identity = format!("sha256:{}", "0".repeat(64));
+        cases.push(("config", changed, "config identity does not match"));
+        changed = base.clone();
+        changed.local_manifest_digest = format!("sha256:{}", "0".repeat(64));
+        cases.push(("manifest-digest", changed, "manifest digest does not match"));
+        for (name, source, expected) in cases {
+            let (d, _) = fixture.docker();
+            let error = verify_installed_source(&d, &fixture.registry, fixture.id, &source)
+                .expect_err("mismatched signed source must be rejected");
+            assert!(format!("{error:#}").contains(expected), "{name}: {error:#}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn signed_source_match_rejects_legacy_schema1_installation() -> Result<()> {
+        let mut fixture = TestInstall::new()?;
+        let source = matching_source(&fixture);
+        let manifest_path = fixture.root.join("release-manifest.json");
+        let mut manifest: Manifest = registry::read_json(&manifest_path)?;
+        manifest.schema_version = 1;
+        for image in manifest.images.values_mut() {
+            image.manifest_digest = None;
+        }
+        registry::write_json(&manifest_path, &manifest)?;
+        fixture.installation.manifest_sha256 = verification::hash(&manifest_path)?;
+        registry::write_json(&fixture.root.join("installation.json"), &fixture.installation)?;
+        let (d, _) = fixture.docker();
+        let error = verify_installed_source(&d, &fixture.registry, fixture.id, &source)
+            .expect_err("legacy schema 1 must not match an online signed source");
+        assert!(
+            format!("{error:#}").contains("online-dependency installation (schema 2)"),
+            "{error:#}"
+        );
         Ok(())
     }
 }

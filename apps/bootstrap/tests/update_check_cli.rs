@@ -299,3 +299,38 @@ fn cli_stage_image_requires_forward_hint_and_rejects_unverified_or_withdrawn_rel
     assert!(mismatch.stdout.is_empty());
     assert!(String::from_utf8_lossy(&mismatch.stderr).contains("must match --channel"));
 }
+
+#[test]
+fn cli_verify_installed_source_is_explicit_and_rejects_unverified_source_before_docker() {
+    let top = run(&["update", "--help"]);
+    assert!(top.status.success(), "stderr: {}", String::from_utf8_lossy(&top.stderr));
+    assert!(String::from_utf8_lossy(&top.stdout).contains("verify-installed-source"));
+
+    let help = run(&["update", "verify-installed-source", "--help"]);
+    assert!(help.status.success(), "stderr: {}", String::from_utf8_lossy(&help.stderr));
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    for flag in ["--instance", "--channel", "--repository", "--root"] {
+        assert!(help_text.contains(flag), "missing flag {flag} in:\n{help_text}");
+    }
+
+    let missing = run(&["update", "verify-installed-source"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--instance"));
+
+    let temp = tempfile::tempdir().unwrap();
+    let output = run(&[
+        "--json", "update", "verify-installed-source",
+        "--instance", "11111111-1111-4111-8111-111111111111",
+        "--channel", "staging",
+        "--repository", fixtures_root().join("staging_v1").to_str().unwrap(),
+        "--root", fixtures_root().join("trusted/staging-root.json").to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("no active schema 2 release with package provenance"),
+        "stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let _ = temp;
+}

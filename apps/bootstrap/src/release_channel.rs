@@ -121,6 +121,18 @@ pub struct PackageProvenance {
     pub compose_sha256: String,
 }
 
+/// Typed signed source facts for verifying an installed online build. This is
+/// not local enrollment, freshness across updates, or apply authorization.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct VerifiedInstallationSource {
+    pub(crate) version: String,
+    pub(crate) source_commit: String,
+    pub(crate) local_image_reference: String,
+    pub(crate) local_manifest_digest: String,
+    pub(crate) local_config_identity: String,
+    pub(crate) package_provenance: PackageProvenance,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ReleaseMetadata {
     schema_version: u64,
@@ -282,6 +294,59 @@ async fn check_update_with_docker<F>(options: UpdateCheckOptions, open_docker: F
 where
     F: FnOnce() -> Result<Docker>,
 {
+    check_update_internal(options, open_docker)
+        .await
+        .map(|(result, _)| result)
+}
+
+pub(crate) fn verify_installation_source(
+    channel: Channel,
+    repository: &Path,
+    root: PathBuf,
+) -> Result<VerifiedInstallationSource> {
+    ensure!(
+        repository.is_dir(),
+        "Source verification requires an existing local metadata directory, not a URL"
+    );
+    let local = absolute_path(repository)?;
+    let local = local
+        .to_str()
+        .context("Local metadata repository path must be valid UTF-8")?;
+    ensure!(
+        !local.contains("://"),
+        "Source verification requires a local metadata directory, not a URL"
+    );
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("Could not start source verification runtime")?;
+    runtime.block_on(async {
+        let state = tempfile::tempdir().context("Could not create private verification state")?;
+        let options = UpdateCheckOptions {
+            channel,
+            repository: local.to_owned(),
+            root,
+            state_dir: state.path().join("state"),
+            artifact_out: None,
+            stage_image: false,
+            installed_version: None,
+            current_channel: None,
+        };
+        let (_, source) = check_update_internal(options, || -> Result<Docker> {
+            bail!("Source metadata verification must not open Docker")
+        })
+        .await?;
+        source.context("Signed channel has no active schema 2 release with package provenance")
+    })
+}
+
+async fn check_update_internal<F>(
+    options: UpdateCheckOptions,
+    open_docker: F,
+) -> Result<(Value, Option<VerifiedInstallationSource>)>
+where
+    F: FnOnce() -> Result<Docker>,
+{
     validate_stage_options(&options)?;
     if let Some(installed) = options.installed_version.as_deref() {
         parse_strict_version(installed, "installed_version")?;
@@ -334,7 +399,7 @@ where
     let pointer_value = parse_json_strict(&pointer_bytes, MAX_METADATA_BYTES, "channel pointer")?;
     let pointer = validate_pointer_value(&pointer_value, options.channel.as_str())?;
 
-    let mut result = match pointer.action {
+    let (mut result, verified_source) = match pointer.action {
         PointerAction::Withdraw => {
             commit_datastore(&state_dir, &work.path, &previous_state_files)?;
             if options.stage_image {
@@ -345,7 +410,7 @@ where
                 .clone()
                 .context("Withdraw pointer is missing withdrawn_version")?;
             let withdrawn_field = pointer.withdrawn_version.clone();
-            json!({
+            (json!({
                 "verified": true,
                 "metadata_verified": true,
                 "fresh": true,
@@ -379,7 +444,7 @@ where
                 "package_provenance_verified": false,
                 "artifact_verified": false,
                 "release": Value::Null,
-            })
+            }), None)
         }
         PointerAction::Publish | PointerAction::Promote => {
             let version = pointer.version.clone().context("Pointer is missing version")?;
@@ -473,6 +538,18 @@ where
                 }
             };
             let update_available = version_relation == "newer";
+            let verified_source = if release.remote_oci.is_some() {
+                package_provenance.as_ref().map(|provenance| VerifiedInstallationSource {
+                    version: release.version.clone(),
+                    source_commit: release.source_commit.clone(),
+                    local_image_reference: release.oci.reference.clone(),
+                    local_manifest_digest: release.oci.manifest_digest.clone(),
+                    local_config_identity: release.oci.config_identity.clone(),
+                    package_provenance: provenance.clone(),
+                })
+            } else {
+                None
+            };
             let mut staged_image = None;
             if options.stage_image {
                 ensure!(
@@ -531,7 +608,7 @@ where
                 result["remote_image_staged"] = json!(true);
                 result["staged_image"] = staged;
             }
-            result
+            (result, verified_source)
         }
     };
 
@@ -557,7 +634,7 @@ where
         result["artifact_verified"] = json!(true);
         result["staged_artifact"] = json!(staged.to_string_lossy());
     }
-    Ok(result)
+    Ok((result, verified_source))
 }
 
 fn validate_package_provenance_value(
@@ -3627,5 +3704,67 @@ mod tests {
         }).await.unwrap_err();
         assert!(!format!("{error:#}").contains("Docker must not open"));
         assert!(state.path().join("state-tampered").exists());
+    }
+
+    #[test]
+    fn verify_installation_source_returns_only_typed_active_schema2_provenance() {
+        let source = verify_installation_source(
+            Channel::Staging,
+            &fixtures_root().join("signed_oci_v2"),
+            trusted_root("signed-oci-v2"),
+        )
+        .unwrap();
+        assert_eq!(source.version, VERSION);
+        assert_eq!(source.source_commit, COMMIT);
+        assert_eq!(source.local_image_reference, format!("factorix/appliance:{VERSION}"));
+        assert_eq!(
+            source.local_manifest_digest,
+            "sha256:5d5d01b54948ec2797eb3ebfefa7dbf0f3171ee0fc6e58f67c2b04c466f7a640"
+        );
+        assert_eq!(source.local_config_identity, FIXTURE_CONFIG);
+        assert_eq!(
+            source.package_provenance.artifact_sha256,
+            "1412c910c3832c9831ec4731dd99be03941ad113af105f53c12ca0ce370f77bd"
+        );
+        assert_eq!(source.package_provenance.schema_version, 1);
+        for digest in [
+            &source.package_provenance.release_metadata_sha256,
+            &source.package_provenance.manifest_sha256,
+            &source.package_provenance.package_fingerprint,
+            &source.package_provenance.compose_sha256,
+        ] {
+            assert_eq!(digest.len(), 64);
+            assert!(digest.bytes().all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()));
+        }
+        assert_ne!(source.local_manifest_digest, FIXTURE_REMOTE_MANIFEST);
+
+        for (name, fixture, root) in [
+            ("legacy-v1", "staging_v1", trusted_root("staging")),
+            ("withdrawn", "withdrawn", trusted_root("staging")),
+        ] {
+            let error = verify_installation_source(
+                Channel::Staging,
+                &fixtures_root().join(fixture),
+                root,
+            )
+            .unwrap_err();
+            assert!(
+                format!("{error:#}").contains("no active schema 2 release with package provenance"),
+                "{name}: {error:#}"
+            );
+        }
+        assert!(verify_installation_source(
+            Channel::Staging,
+            &fixtures_root().join("signed_oci_v2"),
+            trusted_root("staging"),
+        )
+        .is_err());
+        let error = verify_installation_source(
+            Channel::Staging,
+            Path::new("https://example.invalid/repo"),
+            trusted_root("signed-oci-v2"),
+        )
+        .unwrap_err();
+        assert!(format!("{error:#}").contains("existing local metadata directory"));
     }
 }

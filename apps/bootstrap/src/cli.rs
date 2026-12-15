@@ -83,6 +83,8 @@ enum UpdateCommand {
     Check(UpdateCheck),
     /// Read local installation structure without authorizing an update
     InspectInstalled(Target),
+    /// Compare local installation metadata and runtime identity with a supplied pinned signed source (read-only)
+    VerifyInstalledSource(VerifyInstalledSource),
 }
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum UpdateChannelArg {
@@ -124,6 +126,19 @@ struct UpdateCheck {
 struct Target {
     #[arg(long)]
     instance: Uuid,
+}
+#[derive(Args)]
+struct VerifyInstalledSource {
+    #[arg(long)]
+    instance: Uuid,
+    #[arg(long, value_enum)]
+    channel: UpdateChannelArg,
+    /// Local metadata-only directory containing the signed channel repository
+    #[arg(long)]
+    repository: PathBuf,
+    /// Trusted pinned public root metadata file
+    #[arg(long)]
+    root: PathBuf,
 }
 #[derive(Args)]
 struct Setup {
@@ -242,6 +257,16 @@ fn execute(c: Cli) -> Result<Option<Value>> {
                     let r = Registry::open()?;
                     let d = Docker::local()?;
                     installation::inspect_update_baseline(&d, &r, t.instance)?
+                }
+                UpdateCommand::VerifyInstalledSource(s) => {
+                    let source = crate::release_channel::verify_installation_source(
+                        s.channel.into(),
+                        &s.repository,
+                        s.root,
+                    )?;
+                    let r = Registry::open()?;
+                    let d = Docker::local()?;
+                    installation::verify_installed_source(&d, &r, s.instance, &source)?
                 }
             };
             return Ok(Some(output));
