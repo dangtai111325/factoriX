@@ -109,6 +109,16 @@ Vào `Data Collector` → `Connections` → `New connection`. Chọn Site, tên,
 | `HTTP / REST` | Base URL, xác thực và chu kỳ đọc | Path nguồn, kiểm tra response và đường dẫn trường |
 | `WebSocket` | URL kết nối, xác thực nếu nguồn yêu cầu | Định dạng message, trường nguồn và chu kỳ phát dữ liệu nếu áp dụng |
 
+| `Siemens S7` | Classic S7, host/cổng 102 và rack/slot; với S7-1200/1500 cần PUT/GET được phép và DB không tối ưu | `DB1.DBX10.0`, `DB1.DBW10`; nhập số DB, byte/bit và datatype |
+| `Mitsubishi MC / SLMP` | TCP 3E binary, cổng và route theo GX Works (không đoán cổng của PLC) | `D100`, `X1Fh`; chọn device code, radix, số và kiểu |
+| `EtherNet/IP (CIP)` | Logix Explicit Messaging qua TCP 44818; slot/backplane nếu cần | `MotorSpeed`, `Program:Main.Speed`, tag/array và datatype |
+| `Omron FINS` | FINS/TCP, thường cổng 9600; cấu hình node và route theo PLC | `CIO10.02`, `D100`; chọn vùng, số word và bit |
+| `Beckhoff ADS / AMS` | TCP 48898, TwinCAT route, cả hai AMS Net ID và ADS runtime port | `GVL.Speed`; symbol hoặc index group/offset |
+| `BACnet/IP` | IPv4 unicast UDP, thường 47808; Device Instance và DNET/DADR nếu qua route tĩnh | `analog-value,1,present-value`; chọn object, instance, property |
+| `SQL / Database` | PostgreSQL, MySQL/MariaDB hoặc SQL Server; tài khoản chỉ `SELECT`, database và CA tin cậy | Ví dụ `SELECT temperature FROM samples WHERE machine_id = :machine_id`; map cột `temperature` |
+
+Bảy connector mới chỉ đọc. Quản trị viên cấu hình allowlist cho **host, cổng và TCP/UDP** trước khi kết nối; lưu Connection không tự cấp quyền mạng. SQL mặc định xác thực TLS và hostname: dùng DNS và chuỗi chứng chỉ tin cậy trên Collector. Không tắt TLS để sửa lỗi CA. Phạm vi đã kiểm: 6 giao thức công nghiệp/BMS với simulator, SQL trên container của từng hệ quản trị; chưa chứng nhận trên PLC/BMS thật. Không có CIP implicit I/O, BACnet broadcast/COV hoặc SQL incremental.
+
 ![Danh sách Connections](images/06-connections-list.png)
 
 *06 — `Connections`: danh sách và trạng thái của các kết nối mẫu sau khi đã cấu hình.*
@@ -125,19 +135,19 @@ Vào `Data Collector` → `Connections` → `New connection`. Chọn Site, tên,
 
    *08 — Bước 1: chọn tài sản đích trong cây minh họa.*
 
-2. **`Select data source`**: chọn kết nối tại Site hoặc `New connection` nếu chưa có. Đọc lại giao thức và tên để tránh gắn nhầm nguồn.
+2. **`Select data source`**: chọn Connection và chọn một Job có tên hoặc `Create a new Job`. Với Connection vừa tạo, wizard chọn `Default Job`. Kiểm tra mode, chu kỳ, số Field và trạng thái trước khi tiếp tục.
 
    ![Wizard bước chọn nguồn](images/09-add-data-step-2.png)
 
    *09 — Bước 2: chọn một Connection của Site đang dùng.*
 
-3. **`Source address`**: nhập topic, register, Node ID, path hoặc thông tin tương ứng giao thức. Đọc mẫu trước khi map; nếu lỗi, sửa địa chỉ hoặc Connection thay vì tạo tín hiệu rỗng.
+3. **`Source address`**: đặt tên, chu kỳ (nếu poll) và timeout cho Job; giữ thiết lập topic, Node ID, path theo giao thức. Với SQL, điền query Snapshot, khai báo giá trị đúng kiểu cho từng `:param`, rồi chọn `Run Query Preview`. Kết quả được giới hạn 25 dòng: 0 dòng không phát mẫu, từ 2 dòng trở lên không được bắt đầu thu thập. Chọn cột thời gian nếu cần và dùng `Map preview columns to Fields`. Đọc mẫu trước khi map; nếu lỗi, sửa địa chỉ hoặc Connection thay vì tạo tín hiệu rỗng.
 
    ![Wizard bước cấu hình địa chỉ nguồn](images/10-add-data-step-3.png)
 
    *10 — Bước 3: địa chỉ nguồn và kết quả đọc mẫu của kết nối minh họa.*
 
-4. **`Map fields`**: chọn trường trong mẫu, khai báo key, kiểu, đơn vị và các tùy chọn chuyển đổi phù hợp. Ví dụ `$.ambient_temp` chỉ đúng nếu mẫu JSON có `ambient_temp` tại gốc; đổi path theo payload của bạn. Kiểm tra kết quả map có đúng giá trị và kiểu mong đợi.
+4. **`Map fields`**: chọn trường trong mẫu, khai báo key, kiểu, đơn vị và các tùy chọn chuyển đổi phù hợp. Ví dụ `$.ambient_temp` chỉ đúng nếu mẫu JSON có `ambient_temp` tại gốc; đổi path theo payload của bạn. Với connector mới, mở `Configure Address`, chọn vùng/kiểu hoặc nhập `Quick-Parse`, kiểm tra địa chỉ dạng chuẩn trước khi lưu. Dùng Browse khi giao thức hỗ trợ (CIP, ADS, BACnet; SQL dùng metadata hoặc cột Preview). Kiểm tra giá trị và kiểu mong đợi.
 
    ![Wizard bước map trường](images/11-add-data-step-4.png)
 
@@ -148,6 +158,8 @@ Vào `Data Collector` → `Connections` → `New connection`. Chọn Site, tên,
    ![Wizard bước xem lại và bắt đầu](images/12-add-data-step-5.png)
 
    *12 — Bước 5: các kiểm tra đã đạt trên ví dụ; ảnh được chụp trước khi bấm `Start collecting`.*
+
+Trong chi tiết Connection, tab `Jobs` cho phép pause/resume từng Job mà không đổi các Job cùng Connection. Chỉ xóa Job khi không còn Field.
 
 Mở `Signals` và tìm tín hiệu mới. Kiểm tra tài sản, key, giá trị mới nhất, timestamp, đơn vị và chất lượng; mở Signal Inspector nếu cần xem thêm. Nếu chỉ có định nghĩa mà không có điểm dữ liệu, kiểm tra Collector, Connection, địa chỉ, mapping và thời gian chờ mẫu tiếp theo.
 
