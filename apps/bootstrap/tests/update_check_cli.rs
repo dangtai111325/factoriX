@@ -92,6 +92,8 @@ fn cli_update_check_plans_and_stages_artifact() {
     assert_eq!(plan["installed_version"], "0.9.0");
     assert_eq!(plan["current_channel"], "staging");
     assert_eq!(plan["artifact_verified"], false);
+    assert!(plan["package_provenance"].is_null());
+    assert_eq!(plan["package_provenance_verified"], false);
 
     let planned = run(&[
         "update",

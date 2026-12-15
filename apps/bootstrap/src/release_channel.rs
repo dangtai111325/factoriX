@@ -97,6 +97,16 @@ struct Compatibility {
     minimum_config_schema: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PackageProvenance {
+    pub schema_version: u64,
+    pub artifact_sha256: String,
+    pub release_metadata_sha256: String,
+    pub manifest_sha256: String,
+    pub package_fingerprint: String,
+    pub compose_sha256: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct ReleaseMetadata {
     schema_version: u64,
@@ -242,6 +252,8 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 "release_target": Value::Null,
                 "artifact_target": Value::Null,
                 "release_metadata_sha256": Value::Null,
+                "package_provenance": Value::Null,
+                "package_provenance_verified": false,
                 "artifact_verified": false,
                 "release": Value::Null,
             })
@@ -276,12 +288,13 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 Some(PLATFORM_LINUX_AMD64),
                 Some(source_commit.as_str()),
             )?;
+            let release_metadata_sha256 = sha256_hex(&release_bytes);
             ensure!(
                 pointer.artifact.as_ref() == Some(&release.artifact)
                     && pointer.oci.as_ref() == Some(&release.oci)
                     && pointer.compatibility.as_ref() == Some(&release.compatibility)
                     && pointer.release_metadata_sha256.as_deref()
-                        == Some(sha256_hex(&release_bytes).as_str()),
+                        == Some(release_metadata_sha256.as_str()),
                 "Channel pointer does not match its bound release metadata"
             );
 
@@ -308,6 +321,16 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 artifact_target.length == release.artifact.length,
                 "Artifact target does not match release metadata"
             );
+            let provenance_path =
+                package_provenance_target_path(&release.version, &release.platform)?;
+            let package_provenance = read_package_provenance(
+                &repository,
+                &provenance_path,
+                &release,
+                &release_metadata_sha256,
+            )
+            .await?;
+            let package_provenance_verified = package_provenance.is_some();
 
             // Persist verified TUF metadata/rollback state only after metadata and
             // signed release bindings have been validated.
@@ -357,6 +380,8 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 "release_target": expected_release_target,
                 "artifact_target": artifact_target_path,
                 "release_metadata_sha256": pointer.release_metadata_sha256.clone(),
+                "package_provenance": package_provenance,
+                "package_provenance_verified": package_provenance_verified,
                 "artifact_verified": false,
                 "release": release_json,
             })
@@ -387,6 +412,106 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
     }
 
     Ok(result)
+}
+
+fn validate_package_provenance_value(
+    value: &Value,
+    expected_artifact_sha256: &str,
+    expected_release_metadata_sha256: &str,
+) -> Result<PackageProvenance> {
+    ensure!(
+        sha256_regex().is_match(expected_artifact_sha256),
+        "Invalid expected artifact digest"
+    );
+    ensure!(
+        sha256_regex().is_match(expected_release_metadata_sha256),
+        "Invalid expected release metadata digest"
+    );
+    let object = expect_object(
+        value,
+        &[
+            "schema_version",
+            "artifact_sha256",
+            "release_metadata_sha256",
+            "manifest_sha256",
+            "package_fingerprint",
+            "compose_sha256",
+        ],
+        "package provenance",
+    )?;
+    let schema_version = expect_int(
+        object.get("schema_version").expect("validated field"),
+        "schema_version",
+        1,
+        1,
+    )?;
+    let artifact_sha256 = expect_str(
+        object.get("artifact_sha256").expect("validated field"),
+        "artifact_sha256",
+        64,
+        Some(sha256_regex()),
+    )?;
+    let release_metadata_sha256 = expect_str(
+        object.get("release_metadata_sha256").expect("validated field"),
+        "release_metadata_sha256",
+        64,
+        Some(sha256_regex()),
+    )?;
+    let manifest_sha256 = expect_str(
+        object.get("manifest_sha256").expect("validated field"),
+        "manifest_sha256",
+        64,
+        Some(sha256_regex()),
+    )?;
+    let package_fingerprint = expect_str(
+        object.get("package_fingerprint").expect("validated field"),
+        "package_fingerprint",
+        64,
+        Some(sha256_regex()),
+    )?;
+    let compose_sha256 = expect_str(
+        object.get("compose_sha256").expect("validated field"),
+        "compose_sha256",
+        64,
+        Some(sha256_regex()),
+    )?;
+    ensure!(
+        artifact_sha256 == expected_artifact_sha256,
+        "Package provenance artifact digest does not match release metadata"
+    );
+    ensure!(
+        release_metadata_sha256 == expected_release_metadata_sha256,
+        "Package provenance release metadata digest does not match signed release metadata"
+    );
+    Ok(PackageProvenance {
+        schema_version,
+        artifact_sha256,
+        release_metadata_sha256,
+        manifest_sha256,
+        package_fingerprint,
+        compose_sha256,
+    })
+}
+
+async fn read_package_provenance(
+    repository: &Repository,
+    target_path: &str,
+    release: &ReleaseMetadata,
+    release_metadata_sha256: &str,
+) -> Result<Option<PackageProvenance>> {
+    let target_name = TargetName::new(target_path)
+        .map_err(|error| anyhow!("Invalid package provenance target path: {error}"))?;
+    if !repository.targets().signed.targets.contains_key(&target_name) {
+        return Ok(None);
+    }
+    let data = read_metadata_target(repository, target_path, "package provenance").await?;
+    let value = parse_json_strict(&data, MAX_METADATA_BYTES, "package provenance")?;
+    let provenance = validate_package_provenance_value(
+        &value,
+        &release.artifact.sha256,
+        release_metadata_sha256,
+    )?;
+    Ok(Some(provenance))
 }
 
 async fn read_metadata_target(
@@ -1046,6 +1171,15 @@ fn release_target_path(version: &str, platform: &str) -> Result<String> {
     ensure!(platform == PLATFORM_LINUX_AMD64, "Unsupported platform");
     Ok(format!(
         "releases/{version}/{}/release.json",
+        platform.replace('/', "-")
+    ))
+}
+
+fn package_provenance_target_path(version: &str, platform: &str) -> Result<String> {
+    validate_version_str(version, "version")?;
+    ensure!(platform == PLATFORM_LINUX_AMD64, "Unsupported platform");
+    Ok(format!(
+        "releases/{version}/{}/package-provenance.json",
         platform.replace('/', "-")
     ))
 }
@@ -1900,6 +2034,8 @@ mod tests {
         assert_eq!(output["update_available"], true);
         assert_eq!(output["version_relation"], "newer");
         assert_eq!(output["apply_authorized"], false);
+        assert!(output["package_provenance"].is_null());
+        assert_eq!(output["package_provenance_verified"], false);
         assert_eq!(output["metadata_versions"]["root"], 1);
         assert_eq!(output["metadata_versions"]["targets"], 2);
         assert_eq!(output["metadata_versions"]["snapshot"], 2);
@@ -1975,6 +2111,50 @@ mod tests {
         assert_eq!(unknown["version_relation"], "unknown");
         assert_eq!(unknown["apply_authorized"], false);
         assert_eq!(unknown["artifact_verified"], false);
+    }
+
+    #[test]
+    fn package_provenance_contract_is_strict_and_cross_bound() {
+        assert_eq!(
+            package_provenance_target_path("1.0.0-beta.1", "linux/amd64").unwrap(),
+            "releases/1.0.0-beta.1/linux-amd64/package-provenance.json"
+        );
+        assert!(package_provenance_target_path("1.0.0-beta.1", "windows/amd64").is_err());
+        let artifact = "a".repeat(64);
+        let release = "b".repeat(64);
+        let valid = json!({
+            "schema_version": 1,
+            "artifact_sha256": artifact,
+            "release_metadata_sha256": release,
+            "manifest_sha256": "c".repeat(64),
+            "package_fingerprint": "d".repeat(64),
+            "compose_sha256": "e".repeat(64),
+        });
+        let parsed = validate_package_provenance_value(&valid, &artifact, &release).unwrap();
+        assert_eq!(parsed.schema_version, 1);
+        assert_eq!(parsed.artifact_sha256, artifact);
+        assert_eq!(parsed.release_metadata_sha256, release);
+        assert_eq!(parsed.manifest_sha256, "c".repeat(64));
+        assert_eq!(parsed.package_fingerprint, "d".repeat(64));
+        assert_eq!(parsed.compose_sha256, "e".repeat(64));
+
+        let mut missing = valid.clone();
+        missing.as_object_mut().unwrap().remove("compose_sha256");
+        assert!(validate_package_provenance_value(&missing, &artifact, &release).is_err());
+        let mut extra = valid.clone();
+        extra.as_object_mut().unwrap().insert("unexpected".into(), json!(1));
+        assert!(validate_package_provenance_value(&extra, &artifact, &release).is_err());
+        let mut bool_version = valid.clone();
+        bool_version["schema_version"] = json!(true);
+        assert!(validate_package_provenance_value(&bool_version, &artifact, &release).is_err());
+        let mut uppercase = valid.clone();
+        uppercase["manifest_sha256"] = json!("C".repeat(64));
+        assert!(validate_package_provenance_value(&uppercase, &artifact, &release).is_err());
+        let mut short = valid.clone();
+        short["package_fingerprint"] = json!("d".repeat(63));
+        assert!(validate_package_provenance_value(&short, &artifact, &release).is_err());
+        assert!(validate_package_provenance_value(&valid, &"f".repeat(64), &release).is_err());
+        assert!(validate_package_provenance_value(&valid, &artifact, &"f".repeat(64)).is_err());
     }
 
     #[test]
@@ -2192,6 +2372,8 @@ mod tests {
         assert_eq!(output["version_relation"], Value::Null);
         assert_eq!(output["apply_authorized"], false);
         assert_eq!(output["artifact_verified"], false);
+        assert!(output["package_provenance"].is_null());
+        assert_eq!(output["package_provenance_verified"], false);
         assert!(output["release"].is_null());
 
         let mut opts = options(
