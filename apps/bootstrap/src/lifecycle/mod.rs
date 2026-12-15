@@ -344,7 +344,7 @@ fn compose_run_one_shot(
         env_path.as_str(),
     ];
     args.extend_from_slice(extra);
-    let result = d.compose(root, project, &args, seconds);
+    let result = d.compose(root, project, &args, seconds).map(|_| ());
     drop(projected);
     result
 }
