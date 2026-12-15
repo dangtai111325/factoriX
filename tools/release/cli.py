@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 
-from . import builder, channel as channel_metadata, channel_client, channel_export, channel_publish, images, manifest, packaging, source
+from . import builder, channel as channel_metadata, channel_client, channel_export, channel_keys, channel_publish, images, manifest, packaging, source
 from .cleanup import cleanup
 from .inventory import locked, promote, read_index, version_key, write_index
 
@@ -137,6 +137,11 @@ def parser() -> ArgumentParser:
     ch = subs.add_parser("channel")
     ch_sub = ch.add_subparsers(dest="channel_command", required=True)
 
+    kg = ch_sub.add_parser("keygen")
+    kg.add_argument("--role", choices=channel_metadata.ROLES, required=True)
+    kg.add_argument("--key-dir", type=Path, required=True)
+    kg.add_argument("--apply", action="store_true")
+
     ci = ch_sub.add_parser("init")
     ci.add_argument("--repository", type=Path, required=True)
     ci.add_argument("--channel", choices=channel_metadata.ALL_CHANNELS, default=channel_metadata.DEFAULT_CHANNEL)
@@ -249,6 +254,13 @@ def _channel_command(args) -> dict:
         _ensure_outside_repo(args.repository)
         _ensure_outside_repo(args.output)
         return channel_export.export_pages(args.repository, args.channel, args.root, args.output)
+    if args.channel_command == "keygen":
+        if not args.apply:
+            raise ValueError("Key generation requires --apply; no key was written")
+        resolved = Path(args.key_dir).resolve()
+        if resolved == REPO or REPO in resolved.parents or resolved in REPO.parents:
+            raise ValueError("Key directory must be separate from the Git worktree")
+        return channel_keys.generate_role_key(args.role, args.key_dir)
     if args.apply and args.dry_run:
         raise ValueError("--apply and --dry-run are mutually exclusive")
     apply = bool(args.apply)
