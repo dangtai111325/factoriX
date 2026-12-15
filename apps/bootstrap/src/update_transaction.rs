@@ -6,9 +6,12 @@
 //! and immutable prior image presence). When `next_phase` differs from the
 //! current phase, the future executor must durably persist the new phase
 //! before performing `action`; `Action::RecordOnly` has no host-side effect.
-//! This is not an implemented durable OTA journal or a production API.
+//! This is not an implemented production API.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum Phase {
     Staged,
     ReplacementIntent,
@@ -113,15 +116,13 @@ pub fn decide(phase: Phase, observed: Observation) -> Decision {
         return manual();
     }
     match phase {
-        Phase::Staged => {
-            if observed.writers != Writers::Fenced {
-                return act(Phase::Staged, Action::None);
+        Phase::Staged => match observed.placement {
+            Placement::Previous if observed.writers == Writers::Fenced => {
+                record(Phase::ReplacementIntent)
             }
-            match observed.placement {
-                Placement::Previous => record(Phase::ReplacementIntent),
-                _ => manual(),
-            }
-        }
+            Placement::Previous => act(Phase::Staged, Action::None),
+            _ => manual(),
+        },
         Phase::ReplacementIntent => {
             if observed.writers != Writers::Fenced {
                 return manual();
@@ -248,6 +249,12 @@ mod tests {
         previous.writers = Writers::MayWriteOrUnknown;
         let d = decide(Phase::Staged, previous);
         assert_eq!(d, Decision { next_phase: Phase::Staged, action: Action::None });
+        let mut unexpected_unfenced = previous;
+        unexpected_unfenced.placement = Placement::UnknownOrMultiple;
+        assert_eq!(
+            decide(Phase::Staged, unexpected_unfenced),
+            Decision { next_phase: Phase::ManualRecoveryRequired, action: Action::RequireManualRecovery }
+        );
 
         let d = decide(Phase::ReplacementIntent, base());
         assert_eq!(d.action, Action::ReplaceOnlyApp);

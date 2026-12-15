@@ -13,6 +13,8 @@ mod registry;
 mod release_channel;
 #[cfg(test)]
 mod update_transaction;
+#[cfg(all(test, target_os = "linux"))]
+mod update_journal;
 mod verification;
 mod web;
 
