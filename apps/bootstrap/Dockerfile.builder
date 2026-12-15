@@ -13,6 +13,7 @@ RUN mkdir src && touch src/main.rs && cargo fetch --locked && rm -r src
 FROM dependencies AS build
 COPY src/ src/
 COPY ui/ ui/
+COPY tests/ tests/
 RUN cargo test --locked --all-targets \
     && cargo build --locked --release --target x86_64-unknown-linux-musl \
     && cargo build --locked --release --target x86_64-pc-windows-gnu
