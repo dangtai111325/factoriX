@@ -379,3 +379,45 @@ fn cli_verify_installed_source_defaults_to_embedded_pin_without_fallback() {
     }
     assert!(!stderr.contains("Docker"));
 }
+
+#[test]
+fn cli_verify_installation_media_uses_embedded_root_only_and_rejects_untrusted_before_file() {
+    let top = run(&["update", "--help"]);
+    assert!(top.status.success(), "stderr: {}", String::from_utf8_lossy(&top.stderr));
+    assert!(String::from_utf8_lossy(&top.stdout).contains("verify-installation-media"));
+    let help = run(&["update", "verify-installation-media", "--help"]);
+    assert!(help.status.success(), "stderr: {}", String::from_utf8_lossy(&help.stderr));
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    for flag in ["--channel", "--repository", "--zip"] {
+        assert!(help_text.contains(flag), "missing flag {flag} in:\n{help_text}");
+    }
+    for forbidden in ["--root", "--state-dir", "--stage-image"] {
+        assert!(!help_text.contains(forbidden), "unexpected flag {forbidden} in:\n{help_text}");
+    }
+
+    let missing = run(&["update", "verify-installation-media", "--channel", "staging"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--repository"));
+
+    let temp = tempfile::tempdir().unwrap();
+    let missing_zip = temp.path().join("missing-media.zip");
+    let output = run(&[
+        "--json", "update", "verify-installation-media",
+        "--channel", "staging",
+        "--repository", fixtures_root().join("staging_v1").to_str().unwrap(),
+        "--zip", missing_zip.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let lower = stderr.to_lowercase();
+    assert!(!lower.contains("installer media"), "stderr: {stderr}");
+    assert!(!stderr.contains("Docker"), "stderr: {stderr}");
+    let embedded = include_bytes!("../src/ota-trust-root.json");
+    if embedded.trim_ascii() == b"null" {
+        assert!(stderr.contains("No public OTA root is embedded in this build"), "stderr: {stderr}");
+    } else {
+        assert!(!stderr.contains("No public OTA root is embedded"), "stderr: {stderr}");
+        assert!(lower.contains("metadata") || lower.contains("tuf"), "stderr: {stderr}");
+    }
+}

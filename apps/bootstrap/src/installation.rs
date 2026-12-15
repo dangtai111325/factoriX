@@ -868,6 +868,8 @@ mod tests {
             local_manifest_digest: app.manifest_digest.clone().unwrap(),
             local_config_identity: app.image_id.clone(),
             root_source: "synthetic_test",
+            artifact_name: "synthetic-media.zip".into(),
+            artifact_length: 1,
             package_provenance: crate::release_channel::PackageProvenance {
                 schema_version: 1,
                 artifact_sha256: "0".repeat(64),

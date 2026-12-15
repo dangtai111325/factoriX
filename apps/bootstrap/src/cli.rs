@@ -87,6 +87,8 @@ enum UpdateCommand {
     TrustAnchor,
     /// Compare local installation metadata and runtime identity with a supplied pinned signed source (read-only)
     VerifyInstalledSource(VerifyInstalledSource),
+    /// Verify a local installer ZIP's exact bytes against the active signed source and embedded build root (read-only)
+    VerifyInstallationMedia(VerifyInstallationMedia),
 }
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum UpdateChannelArg {
@@ -141,6 +143,17 @@ struct VerifyInstalledSource {
     /// Optional diagnostic caller-supplied public root file; defaults to the embedded build pin
     #[arg(long)]
     root: Option<PathBuf>,
+}
+#[derive(Args)]
+struct VerifyInstallationMedia {
+    #[arg(long, value_enum)]
+    channel: UpdateChannelArg,
+    /// Local metadata-only directory containing the signed channel repository
+    #[arg(long)]
+    repository: PathBuf,
+    /// Local installer ZIP bytes to compare with the active signed artifact (never unpacked or modified)
+    #[arg(long)]
+    zip: PathBuf,
 }
 #[derive(Args)]
 struct Setup {
@@ -261,6 +274,13 @@ fn execute(c: Cli) -> Result<Option<Value>> {
                     installation::inspect_update_baseline(&d, &r, t.instance)?
                 }
                 UpdateCommand::TrustAnchor => crate::release_channel::trust_anchor_status()?,
+                UpdateCommand::VerifyInstallationMedia(m) => {
+                    crate::release_channel::verify_installation_media(
+                        m.channel.into(),
+                        &m.repository,
+                        &m.zip,
+                    )?
+                }
                 UpdateCommand::VerifyInstalledSource(s) => {
                     let root = s
                         .root

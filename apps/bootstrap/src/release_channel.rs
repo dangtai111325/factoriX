@@ -155,6 +155,8 @@ pub(crate) struct VerifiedInstallationSource {
     pub(crate) local_config_identity: String,
     pub(crate) package_provenance: PackageProvenance,
     pub(crate) root_source: &'static str,
+    pub(crate) artifact_name: String,
+    pub(crate) artifact_length: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -364,6 +366,133 @@ pub(crate) fn verify_installation_source(
     })
 }
 
+fn check_media_metadata(metadata: &fs::Metadata, expected_length: u64, label: &str) -> Result<()> {
+    ensure!(!metadata.file_type().is_symlink(), "{label} must not be a symbolic link");
+    ensure!(metadata.is_file(), "{label} is not a regular file");
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            metadata.file_attributes() & 0x400 == 0,
+            "{label} must not be a reparse point"
+        );
+    }
+    ensure!(
+        metadata.len() == expected_length,
+        "Installer media length does not match signed artifact"
+    );
+    Ok(())
+}
+
+fn verify_media_file_exact(path: &Path, expected_length: u64, expected_sha256: &str) -> Result<()> {
+    ensure!(
+        expected_length > 0 && expected_length <= MAX_ARTIFACT_BYTES,
+        "Signed installer media length is invalid or exceeds its bound"
+    );
+    ensure!(
+        is_lowercase_hex(expected_sha256, 64),
+        "Signed installer media digest is invalid"
+    );
+    let absolute = absolute_path(path)?;
+    reject_symlink_components(&absolute)?;
+    let before = fs::symlink_metadata(&absolute).context("Unable to inspect local installer media")?;
+    check_media_metadata(&before, expected_length, "Installer media")?;
+    #[cfg(unix)]
+    let before_identity = {
+        use std::os::unix::fs::MetadataExt;
+        (before.dev(), before.ino())
+    };
+    let mut file = fs::File::open(&absolute).context("Unable to open local installer media")?;
+    let opened = file.metadata().context("Unable to inspect opened installer media")?;
+    check_media_metadata(&opened, expected_length, "Installer media")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            (opened.dev(), opened.ino()) == before_identity,
+            "Local installer media changed while opening"
+        );
+    }
+    let limit = expected_length
+        .checked_add(1)
+        .context("Signed installer media length is invalid or exceeds its bound")?;
+    let mut reader = (&mut file).take(limit);
+    let mut buffer = vec![0u8; 1024 * 1024];
+    let mut hasher = Sha256::new();
+    let mut total: u64 = 0;
+    loop {
+        let read = reader
+            .read(&mut buffer)
+            .context("Unable to read local installer media")?;
+        if read == 0 {
+            break;
+        }
+        total = total
+            .checked_add(read as u64)
+            .context("Installer media length does not match signed artifact")?;
+        ensure!(
+            total <= expected_length,
+            "Installer media length does not match signed artifact"
+        );
+        hasher.update(&buffer[..read]);
+    }
+    ensure!(
+        total == expected_length,
+        "Installer media length does not match signed artifact"
+    );
+    let after_handle = file.metadata().context("Unable to verify installer media handle")?;
+    check_media_metadata(&after_handle, expected_length, "Installer media")?;
+    let after_path = fs::symlink_metadata(&absolute).context("Unable to re-inspect local installer media")?;
+    check_media_metadata(&after_path, expected_length, "Installer media")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let after_identity = (after_path.dev(), after_path.ino());
+        ensure!(
+            after_identity == before_identity
+                && (after_handle.dev(), after_handle.ino()) == before_identity,
+            "Local installer media changed while reading"
+        );
+    }
+    let actual_sha256 = hex::encode(hasher.finalize());
+    ensure!(
+        actual_sha256 == expected_sha256,
+        "Installer media SHA-256 does not match signed artifact"
+    );
+    Ok(())
+}
+
+/// Verify a local installer ZIP's exact signed length/SHA-256 against the embedded build root only.
+/// This is an advisory read-only byte check, not enrollment, extraction or apply authorization.
+pub(crate) fn verify_installation_media(
+    channel: Channel,
+    repository: &Path,
+    zip: &Path,
+) -> Result<Value> {
+    let source = verify_installation_source(channel, repository, RootSource::Embedded)?;
+    ensure!(
+        source.root_source == RootSource::Embedded.label(),
+        "Installer media verification requires the embedded public root"
+    );
+    verify_media_file_exact(
+        zip,
+        source.artifact_length,
+        &source.package_provenance.artifact_sha256,
+    )?;
+    Ok(json!({
+        "zip_sha256": source.package_provenance.artifact_sha256,
+        "zip_length": source.artifact_length,
+        "signed_artifact_name": source.artifact_name,
+        "release_version": source.version,
+        "source_commit": source.source_commit,
+        "channel": channel.as_str(),
+        "root_source": source.root_source,
+        "zip_bytes_verified": true,
+        "apply_authorized": false,
+        "enrollment_created": false,
+    }))
+}
+
 async fn check_update_internal<F>(
     options: UpdateCheckOptions,
     open_docker: F,
@@ -571,6 +700,8 @@ where
                     local_config_identity: release.oci.config_identity.clone(),
                     package_provenance: provenance.clone(),
                     root_source: options.root.label(),
+                    artifact_name: release.artifact.name.clone(),
+                    artifact_length: release.artifact.length,
                 })
             } else {
                 None
@@ -3903,6 +4034,8 @@ mod tests {
         )
         .unwrap();
         assert_eq!(source.version, VERSION);
+        assert_eq!(source.artifact_name, "FactoriX-1.0.0-beta.1-linux-amd64-online.zip");
+        assert_eq!(source.artifact_length, 5044);
         assert_eq!(source.source_commit, COMMIT);
         assert_eq!(source.local_image_reference, format!("factorix/appliance:{VERSION}"));
         assert_eq!(
@@ -4076,6 +4209,13 @@ mod tests {
             )
             .unwrap_err();
             assert!(format!("{error:#}").contains("No public OTA root is embedded in this build"));
+            let error = verify_installation_media(
+                Channel::Staging,
+                &fixtures_root().join("signed_oci_v2"),
+                Path::new("unused-missing-media.zip"),
+            )
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("No public OTA root is embedded in this build"));
         }
         let fixture = fs::read(trusted_root("signed-oci-v2")).unwrap();
         if EMBEDDED_PUBLIC_ROOT != fixture.as_slice() {
@@ -4089,6 +4229,8 @@ mod tests {
         .unwrap();
         assert_eq!(source.root_source, "embedded_build");
         assert_eq!(source.version, VERSION);
+        assert_eq!(source.artifact_name, "FactoriX-1.0.0-beta.1-linux-amd64-online.zip");
+        assert_eq!(source.artifact_length, 5044);
         let error = verify_installation_source(
             Channel::Staging,
             &fixtures_root().join("staging_v1"),
@@ -4097,5 +4239,53 @@ mod tests {
         .unwrap_err();
         assert!(!format!("{error:#}").contains("Docker"));
         eprintln!("synthetic embedded-root fixture verification exercised");
+    }
+
+    #[test]
+    fn media_exact_verifier_enforces_length_digest_bounds_and_regular_files() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let original = b"synthetic-signer-fixture-media-bytes-0123456789";
+        let digest = sha256_hex(original);
+        let path = temp.path().join("renamed-download.bin");
+        fs::write(&path, original)?;
+        verify_media_file_exact(&path, original.len() as u64, &digest)?;
+
+        let mut same_size = original.to_vec();
+        same_size[0] ^= 0xff;
+        let tampered = temp.path().join("same-size-tamper.bin");
+        fs::write(&tampered, &same_size)?;
+        let error = format!("{:#}", verify_media_file_exact(&tampered, same_size.len() as u64, &digest).unwrap_err());
+        assert!(error.contains("SHA-256"));
+        assert!(!error.contains("synthetic-signer"));
+
+        let shorter = temp.path().join("shorter.bin");
+        fs::write(&shorter, &original[..original.len() - 1])?;
+        assert!(format!("{:#}", verify_media_file_exact(&shorter, original.len() as u64, &digest).unwrap_err()).contains("length"));
+        let longer = temp.path().join("longer.bin");
+        let mut extended = original.to_vec();
+        extended.push(b'x');
+        fs::write(&longer, &extended)?;
+        assert!(format!("{:#}", verify_media_file_exact(&longer, original.len() as u64, &digest).unwrap_err()).contains("length"));
+
+        assert!(format!("{:#}", verify_media_file_exact(&path, 0, &digest).unwrap_err()).contains("length is invalid"));
+        assert!(format!("{:#}", verify_media_file_exact(&path, MAX_ARTIFACT_BYTES + 1, &digest).unwrap_err()).contains("length is invalid"));
+        assert!(format!("{:#}", verify_media_file_exact(&path, original.len() as u64, &digest.to_uppercase()).unwrap_err()).contains("digest is invalid"));
+        assert!(format!("{:#}", verify_media_file_exact(temp.path(), original.len() as u64, &digest).unwrap_err()).contains("not a regular file"));
+        assert!(format!("{:#}", verify_media_file_exact(&temp.path().join("missing.bin"), original.len() as u64, &digest).unwrap_err()).contains("inspect"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let final_link = temp.path().join("final-link.bin");
+            symlink(&path, &final_link)?;
+            assert!(format!("{:#}", verify_media_file_exact(&final_link, original.len() as u64, &digest).unwrap_err()).contains("symbolic link"));
+            let real = temp.path().join("real-dir");
+            fs::create_dir(&real)?;
+            fs::write(real.join("media.bin"), original)?;
+            let link_dir = temp.path().join("linked-dir");
+            symlink(&real, &link_dir)?;
+            assert!(format!("{:#}", verify_media_file_exact(&link_dir.join("media.bin"), original.len() as u64, &digest).unwrap_err()).contains("symbolic link"));
+        }
+        Ok(())
     }
 }
