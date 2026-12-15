@@ -14,6 +14,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules.common import as_uuid
 from factorix.platform.after_commit import flush, listen
+from factorix.platform.permissions import (
+    ADMINISTRATOR,
+    authorize_request,
+    permissions_for_role,
+    principal_role,
+)
 from factorix.transport.hub import Hub
 from factorix.modules.identity import SESSION_COOKIE, assert_csrf, principal_from_token
 from factorix.platform.db import session_factory
@@ -65,7 +71,20 @@ async def admin(request: Request, session: AsyncSession = Depends(db_session)) -
     row = await principal_from_token(session, request.cookies.get(SESSION_COOKIE))
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         assert_csrf(request.headers.get("x-csrf-token"), row["csrf_hash"])
-    return row
+    principal = dict(row)
+    role = principal_role(row)
+    principal["role"] = role or "UNKNOWN"
+    principal["permissions"] = permissions_for_role(role)
+    principal["is_admin"] = role == ADMINISTRATOR
+    route = request.scope.get("route")
+    route_path = getattr(route, "path", None) or request.url.path
+    authorize_request(
+        principal,
+        request.method,
+        route_path,
+        path_params=request.path_params,
+    )
+    return principal
 
 
 def _ids(row: dict[str, Any]) -> tuple[Any, Any]:

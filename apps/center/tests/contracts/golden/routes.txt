@@ -5,6 +5,10 @@ GET /api/v1/admin/telemetry-reset/preview
 POST /api/v1/admin/telemetry-reset/preview
 GET /api/v1/admin/telemetry-reset/status
 GET /api/v1/admin/telemetry-reset/{operation_id}
+GET /api/v1/admin/users
+POST /api/v1/admin/users
+PATCH /api/v1/admin/users/{user_id}
+POST /api/v1/admin/users/{user_id}/password
 GET /api/v1/audit-events
 POST /api/v1/auth/bootstrap
 POST /api/v1/auth/forgot

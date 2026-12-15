@@ -6,16 +6,22 @@ from __future__ import annotations
 import asyncio
 import re
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from fastapi import WebSocket, WebSocketDisconnect
 
 from factorix.modules import telemetry
-from factorix.modules.common import as_uuid, fetch_all, iso_ms, utcnow
+from factorix.modules.common import as_uuid, audit, fetch_all, iso_ms, utcnow
 from factorix.transport.hub import HEARTBEAT_INTERVAL_S, Channel, origin_allowed
 from factorix.modules.identity import SESSION_COOKIE, principal_from_token
 from factorix.platform.db import session_factory
 from factorix.platform.errors import AppError
+from factorix.platform.permissions import (
+    normalize_role,
+    stream_access_allowed,
+    stream_message_allowed,
+    stream_op_allowed,
+)
 
 from factorix.transport.http.routing import RouteTable
 
@@ -127,6 +133,61 @@ def _stream_subtable_keys(values: Any, limit: int = STREAM_MAX_SUBTABLES) -> lis
     return keys
 
 
+_SUBSCRIPTION_OPS = {
+    "subscribe",
+    "subscribe_models",
+    "subscribe_subtables",
+    "subscribe_catalog",
+    "subscribe_health",
+}
+
+
+def _scoped_socket_send(socket: WebSocket, role: str):
+    """Wrap ``socket.send_json`` so a non-admin role never receives admin/secret event kinds."""
+
+    async def _send(message: dict[str, Any]) -> None:
+        if message.get("type") == "batch" and isinstance(message.get("messages"), list):
+            kept = [
+                item
+                for item in message["messages"]
+                if isinstance(item, dict) and stream_message_allowed(role, item)
+            ]
+            if not kept:
+                return
+            if len(kept) == 1:
+                await socket.send_json(kept[0])
+            else:
+                await socket.send_json({"type": "batch", "messages": kept})
+            return
+        if stream_message_allowed(role, message):
+            await socket.send_json(message)
+
+    return _send
+
+
+async def _audit_stream_denied(principal: dict[str, Any], reason: str) -> None:
+    """Best-effort audit record for a WebSocket authorization denial (never breaks the socket)."""
+    try:
+        tenant_id = as_uuid(principal.get("tenant_id"))
+        actor_raw = principal.get("admin_id")
+        actor_id = as_uuid(actor_raw) if actor_raw else None
+        async with session_factory()() as extra:
+            await audit(
+                extra,
+                tenant_id=tenant_id,
+                event_type="STREAM_ACCESS_DENIED",
+                actor_id=actor_id,
+                entity_type="stream",
+                entity_id=None,
+                before=None,
+                after={"reason": reason, "role": principal.get("role")},
+                correlation_id=uuid4().hex,
+            )
+            await extra.commit()
+    except Exception:  # noqa: BLE001 - audit is best-effort and must not leak details to the socket
+        pass
+
+
 @router.websocket("/stream")
 async def stream(socket: WebSocket) -> None:
     cfg = _settings()
@@ -142,10 +203,20 @@ async def stream(socket: WebSocket) -> None:
             await socket.close(code=4401)
             return
     tenant_id = as_uuid(principal["tenant_id"])
+    role = normalize_role(principal.get("role"))
+    if not role or not stream_access_allowed(role):
+        await _audit_stream_denied(principal, "connect_denied")
+        await socket.close(code=4403)
+        return
     async def _close_socket() -> None:
         await socket.close(code=1011)
 
-    channel = Channel(socket.send_json, str(tenant_id), on_close=_close_socket)
+    channel = Channel(_scoped_socket_send(socket, role), str(tenant_id), on_close=_close_socket)
+    channel.principal = {
+        "admin_id": str(principal.get("admin_id") or ""),
+        "tenant_id": str(tenant_id),
+        "role": role,
+    }
     hub.register(channel)
     sender = asyncio.create_task(channel.run(), name="stream-sender")
     try:
@@ -158,6 +229,10 @@ async def stream(socket: WebSocket) -> None:
             if not isinstance(message, dict):
                 continue
             op = message.get("op")
+            if isinstance(op, str) and op in _SUBSCRIPTION_OPS and not stream_op_allowed(role, op):
+                await _audit_stream_denied(principal, f"op_denied:{op}")
+                channel.offer({"type": "error", "code": "FORBIDDEN", "message": "Subscription is not allowed for your role."})
+                continue
             if op == "subscribe":
                 count, rejected = await _stream_subscribe_signals(channel, tenant_id, message)
                 channel.offer({"type": "subscribed", "count": count, "rejected": rejected, "heartbeat_s": HEARTBEAT_INTERVAL_S})
@@ -177,7 +252,7 @@ async def stream(socket: WebSocket) -> None:
             elif op == "subscribe_health":
                 # Health events are delivered to every socket of the tenant; acknowledged for clients.
                 channel.offer({"type": "subscribed_health"})
-            elif op == "ping":
+            elif op == "ping" and stream_op_allowed(role, op):
                 channel.offer({"type": "pong", "server_time": iso_ms(utcnow())})
     except (WebSocketDisconnect, RuntimeError):
         # RuntimeError: the sender closed a broken socket while receive() was waiting.
