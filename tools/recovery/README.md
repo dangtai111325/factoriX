@@ -57,7 +57,7 @@ modify any G1/G2/G4 files, application code, Rust orchestration or existing infr
 | `spool` | Real | SQLite online backup API into `:memory:` + `serialize()` (bounded, no plaintext temp file); restore via verified extraction to a fresh directory. |
 | `config_identity` | Real | Bounded regular-file tree backup/restore (symlinks and special files refused); 0600 outputs. |
 | `tdengine` | Staged, explicit `NOT_APPLICABLE` | No `taosdump` export/restore in this slice; reason recorded in manifest. |
-| `rmq` | Staged, explicit `NOT_APPLICABLE` | No RabbitMQ definitions/backlog export/restore in this slice; reason recorded in manifest. |
+| `rmq` | Staged runtime adapter; isolated cold component drill | `RabbitMqAdapter` remains explicit `NOT_APPLICABLE`. Opt-in `tests/recovery/test_rmq_cold_backup_drill.py` proves a stopped pinned broker volume's validated native tree is streamed into an encrypted partial drill archive and restored offline as non-root into an empty owned same-node-name volume with AMQP persistent backlog verified. It does not implement production adapter registration, coordinated cutoff/drain, or full-archive completeness. |
 
 PostgreSQL passwords are passed to `psql`/`pg_dump`/`pg_restore` via inherited environment
 (`docker exec -e PGPASSWORD` without a value on argv) or owner-only files. Passwords never appear
@@ -115,8 +115,11 @@ containers/network (no global prune).
 
 ## Not implemented here / remaining for full coordinated recovery
 
-- Full coordinated TDengine export/restore, RabbitMQ definitions/backlog drain/restore, and
-  PostgreSQL/RabbitMQ/outbox saga reconciliation.
+- Full coordinated TDengine export/restore, RabbitMQ runtime adapter/drain, and
+  PostgreSQL/RabbitMQ/outbox saga reconciliation. The opt-in RabbitMQ cold drill is synthetic
+  component evidence only, requires the locally pinned exact RabbitMQ image and cached Python
+  3.12/aio-pika client deps (`FACTORIX_RMQ_RECOVERY_DRILL=1`, optional
+  `FACTORIX_RMQ_RECOVERY_DEPS`), and produces only a partial archive.
 - Host lifecycle/appliance integration, Rust orchestration, application-side participant hooks.
 - Cross-component atomic restore: PostgreSQL restore and file extraction are separate guarded
   steps; there is no distributed transaction rolling back one after the other succeeds.
