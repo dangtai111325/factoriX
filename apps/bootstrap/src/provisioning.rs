@@ -406,7 +406,7 @@ pub fn environment_checked(plan: &Plan, manifest: &Manifest) -> Result<String> {
     let postgres_app_password = secret();
     let postgres_migrator_password = secret();
     let rabbitmq_password = secret();
-    let tdengine_password = secret();
+    let tdengine_password = tdengine_password();
     let data_key = URL_SAFE.encode(random_bytes());
     let bootstrap_token = token();
 
@@ -505,6 +505,19 @@ fn secret() -> String {
     URL_SAFE_NO_PAD.encode(random_bytes())
 }
 
+/// TDengine requires three independent character classes for strong passwords.
+fn tdengine_password() -> String {
+    loop {
+        let candidate = secret();
+        if candidate.bytes().any(|byte| byte.is_ascii_uppercase())
+            && candidate.bytes().any(|byte| byte.is_ascii_lowercase())
+            && candidate.bytes().any(|byte| byte.is_ascii_digit())
+        {
+            return candidate;
+        }
+    }
+}
+
 fn valid_lan_host(host: &str) -> bool {
     if host.parse::<std::net::Ipv4Addr>().is_ok() {
         return true;
@@ -546,6 +559,19 @@ mod tests {
         assert!(first
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
+    }
+
+    #[test]
+    fn tdengine_passwords_satisfy_vendor_character_classes() {
+        for _ in 0..64 {
+            let candidate = tdengine_password();
+            assert_eq!(candidate.len(), 43);
+            assert!(!candidate.contains(['\n', '\r']));
+            assert!(URL_SAFE_NO_PAD.decode(candidate.as_bytes()).is_ok());
+            assert!(candidate.bytes().any(|byte| byte.is_ascii_uppercase()));
+            assert!(candidate.bytes().any(|byte| byte.is_ascii_lowercase()));
+            assert!(candidate.bytes().any(|byte| byte.is_ascii_digit()));
+        }
     }
 
     #[test]
