@@ -43,9 +43,9 @@ PROTOCOL_CATALOG = MappingProxyType({
     "websocket": ProtocolSpec("WebSocket", "messaging_iot", "ws", 80, "WebSocket URL and expected payload shape.", _C(can_poll=False, can_subscribe=True, can_discover=True), ("ws",), default_job_mode="SUBSCRIBE"),
     "siemens_s7": ProtocolSpec("Siemens S7", "industrial_plc", "tcp", 102, "Classic S7 endpoint, rack and slot, and an absolute address map.", _C(can_batch_read=True), ("s7",)),
     "mitsubishi_mc": ProtocolSpec("Mitsubishi MC / SLMP", "industrial_plc", "tcp", 5007, "Use the 3E binary TCP port configured in GX Works and the PLC device map.", _C(can_batch_read=True), ("mc", "slmp", "melsec"), port_policy="plc_configured"),
-    "ethernet_ip": ProtocolSpec("EtherNet/IP (CIP)", "industrial_plc", "tcp", 44818, "Logix controller endpoint, optional backplane route and symbolic tags.", _C(can_batch_read=True), ("eip", "cip")),
+    "ethernet_ip": ProtocolSpec("EtherNet/IP (CIP)", "industrial_plc", "tcp", 44818, "Logix controller endpoint, optional backplane route and symbolic tags.", _C(can_batch_read=True, can_browse=True), ("eip", "cip")),
     "omron_fins": ProtocolSpec("Omron FINS", "industrial_plc", "tcp", 9600, "FINS/TCP endpoint, optional node settings and memory area map.", _C(can_batch_read=True), ("fins",)),
-    "beckhoff_ads": ProtocolSpec("Beckhoff ADS / AMS", "industrial_plc", "tcp", 48898, "Verify the configured TwinCAT route, both AMS Net IDs, runtime ADS port and symbols.", _C(can_batch_read=True), ("ads", "ams")),
+    "beckhoff_ads": ProtocolSpec("Beckhoff ADS / AMS", "industrial_plc", "tcp", 48898, "Verify the configured TwinCAT route, both AMS Net IDs, runtime ADS port and symbols.", _C(can_batch_read=True, can_browse=True), ("ads", "ams")),
     "bacnet_ip": ProtocolSpec("BACnet/IP", "automation_bms", "udp", 47808, "Unicast device endpoint, device instances and object/property IDs.", _C(can_batch_read=True), ("bacnet",)),
     "sql_database": ProtocolSpec("SQL / Database", "database", "tcp", None, "Engine, endpoint, SELECT-only database account, trusted TLS CA and a Snapshot query.", _C(can_batch_read=True), ("sql", "database"), default_interval_ms=5000, port_policy="engine"),
 })

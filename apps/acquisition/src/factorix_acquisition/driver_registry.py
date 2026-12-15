@@ -7,6 +7,8 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from factorix.domain.network import AllowedEndpoint, assert_allowed
 from factorix_acquisition.connectors.errors import ConnectorError
+from factorix_acquisition.connectors.ethernet_ip import EthernetIpDriver
+from factorix_acquisition.connectors.beckhoff_ads import BeckhoffAdsDriver
 from factorix_acquisition.connectors.http_pull import HttpPullConnector
 from factorix_acquisition.connectors.modbus import ModbusConnector
 from factorix_acquisition.connectors.mitsubishi_mc import MitsubishiMcDriver
@@ -121,6 +123,8 @@ DRIVERS = {
     "siemens_s7": ReadOnlyFactory(SiemensS7Driver),
     "mitsubishi_mc": ReadOnlyFactory(MitsubishiMcDriver),
     "omron_fins": ReadOnlyFactory(OmronFinsDriver),
+    "beckhoff_ads": ReadOnlyFactory(BeckhoffAdsDriver),
+    "ethernet_ip": ReadOnlyFactory(EthernetIpDriver),
 }
 
 
