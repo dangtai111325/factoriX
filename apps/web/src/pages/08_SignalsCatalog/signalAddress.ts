@@ -159,7 +159,24 @@ export const ADDRESS_FIELDS: Record<ProtocolType, AddressFieldSpec[]> = {
     numberAddress('bit_offset', 'Bit offset', 0, 15), nativeAddress, numberAddress('string_length', 'String length', 1, 256), wordOrder, ...COMMON,
   ],
   ethernet_ip: [
-    nameAddress('tag_path', 'Tag path'), numberAddress('array_index', 'Array index', 0, 0xffffffff), numberAddress('bit_offset', 'Bit offset', 0, 63),
+    {
+      key: 'address_mode',
+      label: 'Address mode',
+      kind: 'select',
+      options: [
+        { value: 'tag', label: 'Tag path (Logix)' },
+        { value: 'cip_object', label: 'CIP object (Generic CIP)' },
+      ],
+      help: 'Tag path for Logix; Class/Instance/Attribute for Generic CIP.',
+    },
+    nameAddress('tag_path', 'Tag path', false),
+    numberAddress('class_id', 'Class ID', 1, 65535),
+    numberAddress('instance_id', 'Instance ID', 0, 65535),
+    numberAddress('attribute_id', 'Attribute ID', 1, 65535),
+    numberAddress('byte_offset', 'Byte offset', 0, 4096),
+    numberAddress('array_index', 'Array index', 0, 0xffffffff),
+    numberAddress('bit_offset', 'Bit offset', 0, 63),
+    numberAddress('string_length', 'String length', 1, 256),
     choice('native_type', 'Native type', [...native, 'sint', 'usint', 'int', 'uint', 'dint', 'udint', 'lint', 'ulint', 'real', 'lreal']), ...COMMON,
   ],
   omron_fins: [

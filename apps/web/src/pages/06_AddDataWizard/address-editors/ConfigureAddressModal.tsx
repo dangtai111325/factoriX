@@ -11,6 +11,7 @@ import {
   addressSummary,
   defaultAddress,
   isAddressProtocol,
+  isGenericCipProfile,
   normalizeAddress,
   validateAddress,
 } from './addressModel';
@@ -31,6 +32,30 @@ function signatureOf(address: Record<string, unknown> | null | undefined): strin
   }
 }
 
+/** Draft starts from the protocol/profile defaults and never exposes selectors of the other CIP profile. */
+function buildDraft(
+  protocol: ConfigureAddressModalProps['protocol'],
+  address: Record<string, unknown> | null | undefined,
+  config?: Record<string, unknown>,
+): Record<string, unknown> {
+  const draft: Record<string, unknown> = { ...defaultAddress(protocol, config), ...(address || {}) };
+  if (protocol === 'ethernet_ip') {
+    if (isGenericCipProfile(config)) {
+      delete draft.tag_path;
+      delete draft.array_index;
+      draft.address_mode = 'cip_object';
+    } else if (draft.address_mode === 'cip_object') {
+      delete draft.address_mode;
+      delete draft.class_id;
+      delete draft.instance_id;
+      delete draft.attribute_id;
+      delete draft.byte_offset;
+      delete draft.string_length;
+    }
+  }
+  return draft;
+}
+
 export const ConfigureAddressModal: React.FC<ConfigureAddressModalProps> = ({
   open,
   protocol,
@@ -45,18 +70,16 @@ export const ConfigureAddressModal: React.FC<ConfigureAddressModalProps> = ({
   const titleId = useId();
   const dialogRef = useRef<HTMLDivElement>(null);
   const structured = isAddressProtocol(protocol);
+  const profileKey = isGenericCipProfile(config) ? 'generic_cip' : 'logix';
   const signature = useMemo(() => signatureOf(address), [address]);
-  const [draft, setDraft] = useState<Record<string, unknown>>(() => ({
-    ...defaultAddress(protocol),
-    ...(address || {}),
-  }));
+  const [draft, setDraft] = useState<Record<string, unknown>>(() => buildDraft(protocol, address, config));
 
   useEffect(() => {
     if (!open) return;
-    setDraft({ ...defaultAddress(protocol), ...(address || {}) });
-    // Reset only when the modal opens or a different stored address/protocol is supplied.
+    setDraft(buildDraft(protocol, address, config));
+    // Reset only when the modal opens or a different stored address/protocol/profile is supplied.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, protocol, signature]);
+  }, [open, protocol, signature, profileKey]);
 
   useDialogA11y(open, dialogRef, onClose);
 
@@ -157,7 +180,7 @@ export const ConfigureAddressModal: React.FC<ConfigureAddressModalProps> = ({
             </div>
 
             <div className="p-5 overflow-y-auto min-h-0 space-y-4">
-              {structured && <QuickParseBar protocol={protocol} value={draft} onChange={setDraft} />}
+              {structured && <QuickParseBar protocol={protocol} value={draft} onChange={setDraft} config={config} />}
 
               {renderEditor()}
 

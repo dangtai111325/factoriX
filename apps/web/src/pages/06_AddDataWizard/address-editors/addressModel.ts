@@ -79,7 +79,7 @@ export const NATIVE_TYPES_BY_PROTOCOL: Record<AddressProtocol, readonly string[]
 export const PROTOCOL_ADDRESS_KEYS: Record<AddressProtocol, readonly string[]> = {
   siemens_s7: ['area', 'db_number', 'byte_offset', 'bit_offset', 'native_type', 'string_length', 'byte_order'],
   mitsubishi_mc: ['device_code', 'device_number', 'device_radix', 'bit_offset', 'native_type', 'word_order', 'string_length'],
-  ethernet_ip: ['tag_path', 'array_index', 'bit_offset', 'native_type'],
+  ethernet_ip: ['address_mode', 'tag_path', 'class_id', 'instance_id', 'attribute_id', 'byte_offset', 'string_length', 'array_index', 'bit_offset', 'native_type'],
   omron_fins: ['memory_area', 'word_address', 'bit_offset', 'native_type', 'word_order', 'string_length'],
   beckhoff_ads: ['address_mode', 'symbol', 'index_group', 'index_offset', 'native_type', 'string_length', 'array_length'],
   bacnet_ip: ['object_type', 'object_instance', 'property', 'array_index', 'native_type'],
@@ -217,17 +217,24 @@ export const CIP_NATIVE_LABELS: Record<string, string> = {
 export const QUICK_PARSE_EXAMPLES: Record<AddressProtocol, readonly string[]> = {
   siemens_s7: ['DB1.DBX10.0', 'DB1.DBD20', 'M20.3', 'DB10.DBB20 STRING[20]'],
   mitsubishi_mc: ['D100', 'M100', 'X1Fh', 'D200 float32'],
-  ethernet_ip: ['Program:MainProgram.MotorSpeed', 'SpeedArray[0]', 'Motor.Status.Ready real'],
+  ethernet_ip: ['Program:MainProgram.MotorSpeed', 'SpeedArray[0]', 'Motor.Status.Ready real', 'cip:4/100/3'],
   omron_fins: ['D100', 'CIO10.02', 'H20'],
   beckhoff_ads: ['GVL.MotorSpeed', 'MAIN.MotorSpeed float32', 'IG=16448 IO=51029'],
   bacnet_ip: ['analog-input,1 / present-value', 'binary-input,5 / present-value', 'device,1234 / object-list'],
   sql_database: ['temperature float64', 'pressure', 'updated_at string'],
 };
 
+export const GENERIC_CIP_QUICK_PARSE_EXAMPLES: readonly string[] = [
+  'cip:4/100/3',
+  'cip:0x04/0x64/0x03',
+  'cip:4/100/3 uint16',
+  'cip:4/100/3 real offset=2',
+];
+
 const INTEGER_KEYS_BY_PROTOCOL: Record<AddressProtocol, readonly string[]> = {
   siemens_s7: ['db_number', 'byte_offset', 'bit_offset', 'string_length', 'round_digits'],
   mitsubishi_mc: ['bit_offset', 'string_length', 'round_digits'],
-  ethernet_ip: ['array_index', 'bit_offset', 'round_digits'],
+  ethernet_ip: ['class_id', 'instance_id', 'attribute_id', 'byte_offset', 'string_length', 'array_index', 'bit_offset', 'round_digits'],
   omron_fins: ['word_address', 'bit_offset', 'string_length', 'round_digits'],
   beckhoff_ads: ['index_group', 'index_offset', 'string_length', 'array_length', 'round_digits'],
   bacnet_ip: ['object_instance', 'array_index', 'round_digits'],
@@ -264,6 +271,8 @@ const SCALAR_TYPE_SIZE: Record<string, number> = {
 };
 
 const CIP_PATTERN = /^(?:Program:[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]{1,9}\])?(?:\.[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]{1,9}\])?)*$/;
+const CIP_FORBIDDEN_BIT_TYPES = new Set(['real', 'lreal', 'float32', 'float64', 'string']);
+const CIP_OBJECT_SELECTOR_KEYS = ['class_id', 'instance_id', 'attribute_id'] as const;
 const ADS_SYMBOL_PATTERN = /^[A-Za-z_][A-Za-z0-9_.]*(?:\[[0-9]{1,9}\])?$/;
 const SQL_COLUMN_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const MC_HEX_NUMBER = /^(?:0[xX])?[0-9A-Fa-f]{1,6}$/;
@@ -308,6 +317,11 @@ export function isAddressProtocol(protocol: string): protocol is AddressProtocol
   return (ADDRESS_PROTOCOLS as readonly string[]).includes(protocol);
 }
 
+/** True when the configured EtherNet/IP connection selects the Generic CIP object profile. */
+export function isGenericCipProfile(config?: Record<string, unknown> | null): boolean {
+  return Boolean(config) && config?.target_profile === 'generic_cip';
+}
+
 function pushError(errors: AddressFieldError[], path: string, code: string, message: string): void {
   errors.push({ path, code, message });
 }
@@ -328,6 +342,29 @@ function parseIntegerLike(value: unknown): unknown {
   return Number.isSafeInteger(parsed) ? parsed : value;
 }
 
+function parseCipIntegerLike(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const text = value.trim();
+  if (/^0[xX][0-9A-Fa-f]+$/.test(text)) {
+    const parsed = parseInt(text.slice(2), 16);
+    return Number.isSafeInteger(parsed) ? parsed : value;
+  }
+  if (/^[0-9A-Fa-f]+[hH]$/.test(text)) {
+    const parsed = parseInt(text.slice(0, -1), 16);
+    return Number.isSafeInteger(parsed) ? parsed : value;
+  }
+  return parseIntegerLike(text);
+}
+
+function parseCipQuickNumber(text: string): number | undefined {
+  const trimmed = text.trim();
+  if (/^0[xX][0-9A-Fa-f]+$/.test(trimmed)) return parseInt(trimmed.slice(2), 16);
+  if (/^[0-9A-Fa-f]+[hH]$/.test(trimmed)) return parseInt(trimmed.slice(0, -1), 16);
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number(trimmed);
+  return Number.isSafeInteger(parsed) ? parsed : undefined;
+}
+
 /** Coerce form-style numeric strings and hex MC values into backend-shaped values; strips nulls. */
 export function normalizeAddress(protocol: ProtocolType, input: Record<string, unknown> | null | undefined): Record<string, unknown> {
   if (!isPlainObject(input)) return {};
@@ -343,7 +380,7 @@ export function normalizeAddress(protocol: ProtocolType, input: Record<string, u
   const integerKeys = new Set(INTEGER_KEYS_BY_PROTOCOL[protocol]);
   Object.keys(out).forEach((key) => {
     if (key === 'device_number' && protocol === 'mitsubishi_mc') return;
-    if (integerKeys.has(key)) out[key] = parseIntegerLike(out[key]);
+    if (integerKeys.has(key)) out[key] = protocol === 'ethernet_ip' ? parseCipIntegerLike(out[key]) : parseIntegerLike(out[key]);
   });
 
   if (protocol === 'mitsubishi_mc' && typeof out.device_number === 'string') {
@@ -358,7 +395,7 @@ export function normalizeAddress(protocol: ProtocolType, input: Record<string, u
   return out;
 }
 
-export function defaultAddress(protocol: ProtocolType): Record<string, unknown> {
+export function defaultAddress(protocol: ProtocolType, config?: Record<string, unknown> | null): Record<string, unknown> {
   if (!isAddressProtocol(protocol)) return {};
   switch (protocol) {
     case 'siemens_s7':
@@ -366,7 +403,9 @@ export function defaultAddress(protocol: ProtocolType): Record<string, unknown> 
     case 'mitsubishi_mc':
       return { device_code: 'D', device_number: 0, device_radix: 'decimal', native_type: 'int16', word_order: 'ABCD' };
     case 'ethernet_ip':
-      return { native_type: 'real' };
+      return isGenericCipProfile(config)
+        ? { address_mode: 'cip_object', native_type: 'uint16' }
+        : { native_type: 'real' };
     case 'omron_fins':
       return { memory_area: 'D', word_address: 0, native_type: 'int16', word_order: 'ABCD' };
     case 'beckhoff_ads':
@@ -560,20 +599,49 @@ function validateMitsubishi(errors: AddressFieldError[], address: Record<string,
 }
 
 function validateEthernetIp(errors: AddressFieldError[], address: Record<string, unknown>): string | undefined {
-  const tagPath = readText(errors, address, 'tag_path', 'Tag path', true);
-  if (tagPath !== undefined) {
-    if (tagPath.length > 256 || !CIP_PATTERN.test(tagPath)) {
-      pushError(errors, 'tag_path', 'INVALID', 'Enter a Logix tag path such as MotorSpeed or Program:MainProgram.Speed[0].');
+  const nativeType = readEnum(errors, address, 'native_type', 'Native datatype', CIP_NATIVE_TYPES, true);
+  let mode: 'tag' | 'cip_object' = 'tag';
+  if ('address_mode' in address && address.address_mode !== undefined) {
+    if (address.address_mode === 'tag' || address.address_mode === 'cip_object') {
+      mode = address.address_mode;
+    } else {
+      pushError(errors, 'address_mode', 'INVALID', 'Address mode must be one of tag, cip_object.');
+      return nativeType;
     }
   }
-  const arrayIndex = readInt(errors, address, 'array_index', 'Array index', { min: 0, max: 0xffffffff });
-  const nativeType = readEnum(errors, address, 'native_type', 'Native datatype', CIP_NATIVE_TYPES, true);
   const bitOffset = readInt(errors, address, 'bit_offset', 'Bit selector', { min: 0, max: 63 });
-  if (tagPath && tagPath.endsWith(']') && arrayIndex !== undefined) {
-    pushError(errors, 'array_index', 'INVALID', 'Use an inline or separate array index, not both.');
-  }
-  if (bitOffset !== undefined && nativeType && ['real', 'lreal', 'float32', 'float64', 'string'].includes(nativeType)) {
+  if (bitOffset !== undefined && nativeType && CIP_FORBIDDEN_BIT_TYPES.has(nativeType)) {
     pushError(errors, 'bit_offset', 'INVALID', 'A bit selector requires an integer tag.');
+  }
+
+  if (mode === 'tag') {
+    const tagPath = readText(errors, address, 'tag_path', 'Tag path', true);
+    if (tagPath !== undefined && (tagPath.length > 256 || !CIP_PATTERN.test(tagPath))) {
+      pushError(errors, 'tag_path', 'INVALID', 'Enter a Logix tag path such as MotorSpeed or Program:MainProgram.Speed[0].');
+    }
+    const arrayIndex = readInt(errors, address, 'array_index', 'Array index', { min: 0, max: 0xffffffff });
+    if (tagPath && tagPath.endsWith(']') && arrayIndex !== undefined) {
+      pushError(errors, 'array_index', 'INVALID', 'Use an inline or separate array index, not both.');
+    }
+    const objectFields: string[] = [...CIP_OBJECT_SELECTOR_KEYS, 'byte_offset', 'string_length'];
+    if (objectFields.some((key) => key in address && address[key] !== undefined)) {
+      pushError(errors, 'address_mode', 'INVALID', 'Tag mode requires a tag path and no CIP object selectors.');
+    }
+  } else {
+    readInt(errors, address, 'class_id', 'Class ID', { required: true, min: 1, max: 65535 });
+    readInt(errors, address, 'instance_id', 'Instance ID', { required: true, min: 0, max: 65535 });
+    readInt(errors, address, 'attribute_id', 'Attribute ID', { required: true, min: 1, max: 65535 });
+    readInt(errors, address, 'byte_offset', 'Byte offset', { min: 0, max: 4096 });
+    const stringLength = readInt(errors, address, 'string_length', 'String length', { min: 1, max: 256 });
+    if (stringLength !== undefined && nativeType && nativeType !== 'string') {
+      pushError(errors, 'string_length', 'INVALID', 'String length applies to string fields only.');
+    }
+    if ('tag_path' in address && address.tag_path !== undefined) {
+      pushError(errors, 'tag_path', 'INVALID', 'CIP object mode requires Class, Instance and Attribute, with no tag path.');
+    }
+    if ('array_index' in address && address.array_index !== undefined) {
+      pushError(errors, 'array_index', 'INVALID', 'CIP object mode does not allow an array selector.');
+    }
   }
   return nativeType;
 }
@@ -724,6 +792,20 @@ export function addressSummary(protocol: ProtocolType, raw: Record<string, unkno
       return `${code}${digits}${bit !== undefined ? `.${bit}` : ''}`;
     }
     case 'ethernet_ip': {
+      if (asString(a.address_mode) === 'cip_object') {
+        const classId = asInt(a.class_id);
+        const instanceId = asInt(a.instance_id);
+        const attributeId = asInt(a.attribute_id);
+        if (classId === undefined || instanceId === undefined || attributeId === undefined) return '';
+        const parts = [`cip:${classId}/${instanceId}/${attributeId}`];
+        const byteOffset = asInt(a.byte_offset);
+        if (byteOffset !== undefined) parts.push(`offset ${byteOffset}`);
+        const bit = asInt(a.bit_offset);
+        if (bit !== undefined) parts.push(`bit ${bit}`);
+        const stringLength = asInt(a.string_length);
+        if (stringLength !== undefined) parts.push(`string[${stringLength}]`);
+        return parts.join(' ');
+      }
       const tag = asString(a.tag_path);
       if (!tag) return '';
       const arrayIndex = asInt(a.array_index);
@@ -967,6 +1049,54 @@ export function parseQuickAddress(protocol: ProtocolType, rawText: string): Quic
   }
 
   if (protocol === 'ethernet_ip') {
+    const cip = /^cip\s*:\s*(.+)$/i.exec(original);
+    if (cip) {
+      const tokens = cip[1].trim().split(/\s+/).filter(Boolean);
+      const idParts = (tokens.shift() || '').split('/');
+      if (idParts.length !== 3) {
+        return { ok: false, error: 'CIP examples: cip:4/100/3, cip:0x04/0x64/0x03.' };
+      }
+      const ids = idParts.map(parseCipQuickNumber);
+      if (ids.some((id) => id === undefined)) {
+        return { ok: false, error: 'Enter decimal or hexadecimal CIP numbers, e.g. cip:4/100/3 or cip:0x04/0x64/0x03.' };
+      }
+      const candidate: Record<string, unknown> = {
+        address_mode: 'cip_object',
+        class_id: ids[0],
+        instance_id: ids[1],
+        attribute_id: ids[2],
+        native_type: 'uint16',
+      };
+      for (const token of tokens) {
+        const option = /^([A-Za-z_][A-Za-z0-9_-]*)\s*[=:]\s*(.+)$/.exec(token);
+        if (option) {
+          const key = option[1].toLowerCase();
+          const number = parseCipQuickNumber(option[2]);
+          if (number === undefined) return { ok: false, error: `Invalid CIP number '${option[2]}'.` };
+          if (key === 'offset' || key === 'byte_offset' || key === 'byte-offset') candidate.byte_offset = number;
+          else if (key === 'bit' || key === 'bit_offset' || key === 'bit-offset') candidate.bit_offset = number;
+          else if (key === 'len' || key === 'length' || key === 'string_length' || key === 'string-length') candidate.string_length = number;
+          else if (key === 'class' || key === 'class_id') candidate.class_id = number;
+          else if (key === 'instance' || key === 'instance_id') candidate.instance_id = number;
+          else if (key === 'attribute' || key === 'attr' || key === 'attribute_id') candidate.attribute_id = number;
+          else return { ok: false, error: `Unknown CIP option '${option[1]}'.` };
+          continue;
+        }
+        const stringMatch = /^string\s*[\[(]\s*(\d+)\s*[\])]$/i.exec(token);
+        if (stringMatch) {
+          candidate.native_type = 'string';
+          candidate.string_length = Number(stringMatch[1]);
+          continue;
+        }
+        const parsedType = parseTypeToken(token, protocol);
+        if (parsedType) {
+          candidate.native_type = parsedType.native_type;
+          continue;
+        }
+        return { ok: false, error: `Unknown CIP modifier '${token}'.` };
+      }
+      return finalizeQuickParse(protocol, candidate, original);
+    }
     const { body, type } = typeSuffix(original);
     const tagPath = body.trim();
     if (!tagPath) return { ok: false, error: 'Enter a Logix tag path.' };
@@ -1069,6 +1199,31 @@ function validTypeForBrowse(protocol: AddressProtocol, candidate: unknown): stri
   return NATIVE_TYPES_BY_PROTOCOL[protocol].includes(lower) ? lower : undefined;
 }
 
+function cipObjectFromBrowseItem(item: AddressBrowseItem): Record<string, unknown> | null {
+  if (!isPlainObject(item)) return null;
+  const nested = isPlainObject(item.address) ? item.address : {};
+  const source: Record<string, unknown> = { ...item, ...nested };
+  if (
+    source.class_id === undefined
+    || source.instance_id === undefined
+    || source.attribute_id === undefined
+  ) {
+    return null;
+  }
+  if (source.address_mode !== undefined && source.address_mode !== 'cip_object') return null;
+  const candidate: Record<string, unknown> = {
+    address_mode: 'cip_object',
+    class_id: source.class_id,
+    instance_id: source.instance_id,
+    attribute_id: source.attribute_id,
+    native_type: validTypeForBrowse('ethernet_ip', source.native_type) || 'uint16',
+  };
+  if (typeof source.byte_offset === 'number' && Number.isInteger(source.byte_offset)) candidate.byte_offset = source.byte_offset;
+  if (typeof source.bit_offset === 'number' && Number.isInteger(source.bit_offset)) candidate.bit_offset = source.bit_offset;
+  if (typeof source.string_length === 'number' && Number.isInteger(source.string_length)) candidate.string_length = source.string_length;
+  return candidate;
+}
+
 /** Map one browse result item to a structured address; null when the item is not usable. */
 export function browseItemToAddress(protocol: ProtocolType, item: AddressBrowseItem): Record<string, unknown> | null {
   if (!isAddressProtocol(protocol) || !isPlainObject(item)) return null;
@@ -1078,9 +1233,14 @@ export function browseItemToAddress(protocol: ProtocolType, item: AddressBrowseI
   }
   let candidate: Record<string, unknown> | null = null;
   if (protocol === 'ethernet_ip') {
-    const tag = asString(item.tag_path) || asString(item.tag) || asString(item.name);
-    if (tag) {
-      candidate = { tag_path: tag, native_type: validTypeForBrowse(protocol, item.native_type) || 'real' };
+    const cip = cipObjectFromBrowseItem(item);
+    if (cip) {
+      candidate = cip;
+    } else {
+      const tag = asString(item.tag_path) || asString(item.tag) || asString(item.name);
+      if (tag) {
+        candidate = { tag_path: tag, native_type: validTypeForBrowse(protocol, item.native_type) || 'real' };
+      }
     }
   } else if (protocol === 'beckhoff_ads') {
     const symbol = asString(item.symbol) || asString(item.name);
@@ -1114,7 +1274,10 @@ export function browseItemToAddress(protocol: ProtocolType, item: AddressBrowseI
 export function browseItemLabel(protocol: ProtocolType, item: AddressBrowseItem): string {
   if (!isPlainObject(item)) return '';
   const text = (value: unknown, fallback = '') => (typeof value === 'string' && value ? value : fallback);
-  if (protocol === 'ethernet_ip') return text(item.tag_path) || text(item.tag) || text(item.name) || text(item.label);
+  if (protocol === 'ethernet_ip') {
+    if (cipObjectFromBrowseItem(item)) return text(item.label) || text(item.name) || text(item.tag_path) || text(item.tag);
+    return text(item.tag_path) || text(item.tag) || text(item.name) || text(item.label);
+  }
   if (protocol === 'beckhoff_ads') return text(item.symbol) || text(item.name) || text(item.label);
   if (protocol === 'bacnet_ip') {
     return text(item.label) || text(item.object_identifier)
@@ -1128,7 +1291,17 @@ export function browseItemLabel(protocol: ProtocolType, item: AddressBrowseItem)
 export function browseItemDetail(protocol: ProtocolType, item: AddressBrowseItem): string {
   if (!isPlainObject(item)) return '';
   const bits: string[] = [];
-  if (protocol === 'ethernet_ip' && typeof item.native_type === 'string' && item.native_type) bits.push(item.native_type);
+  if (protocol === 'ethernet_ip') {
+    const cip = cipObjectFromBrowseItem(item);
+    if (cip) {
+      const summary = addressSummary('ethernet_ip', cip);
+      if (summary) bits.push(summary);
+      const native = asString(cip.native_type);
+      if (native) bits.push(native);
+    } else if (typeof item.native_type === 'string' && item.native_type) {
+      bits.push(item.native_type);
+    }
+  }
   if (protocol === 'beckhoff_ads') {
     if (typeof item.native_type === 'string' && item.native_type) bits.push(item.native_type);
     if (typeof item.size === 'number') bits.push(`${item.size} B`);

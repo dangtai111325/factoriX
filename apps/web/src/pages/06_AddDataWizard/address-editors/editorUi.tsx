@@ -9,11 +9,13 @@ import type {
   AddressProtocol,
 } from './types';
 import {
+  GENERIC_CIP_QUICK_PARSE_EXAMPLES,
   NATIVE_TYPES_BY_PROTOCOL,
   QUICK_PARSE_EXAMPLES,
   browseItemDetail,
   browseItemLabel,
   browseItemToAddress,
+  isGenericCipProfile,
   mergeProtocolAddress,
   parseQuickAddress,
 } from './addressModel';
@@ -154,11 +156,17 @@ interface QuickParseBarProps {
   protocol: AddressProtocol;
   value: Record<string, unknown>;
   onChange: (next: Record<string, unknown>) => void;
+  config?: Record<string, unknown>;
 }
 
-export const QuickParseBar: React.FC<QuickParseBarProps> = ({ protocol, value, onChange }) => {
+export const QuickParseBar: React.FC<QuickParseBarProps> = ({ protocol, value, onChange, config }) => {
   const inputId = useId();
-  const examples = QUICK_PARSE_EXAMPLES[protocol];
+  const genericCip = protocol === 'ethernet_ip' && isGenericCipProfile(config);
+  const examples = protocol === 'ethernet_ip'
+    ? genericCip
+      ? GENERIC_CIP_QUICK_PARSE_EXAMPLES
+      : QUICK_PARSE_EXAMPLES.ethernet_ip.filter((example) => !/^cip:/i.test(example))
+    : QUICK_PARSE_EXAMPLES[protocol];
   const [text, setText] = useState('');
   const [error, setError] = useState<string | undefined>(undefined);
 
@@ -167,6 +175,18 @@ export const QuickParseBar: React.FC<QuickParseBarProps> = ({ protocol, value, o
     if (!result.ok || !result.address) {
       setError(result.error || 'Could not parse that address.');
       return;
+    }
+    if (protocol === 'ethernet_ip') {
+      const parsedMode = result.address.address_mode === 'cip_object' ? 'cip_object' : 'tag';
+      const expectedMode = genericCip ? 'cip_object' : 'tag';
+      if (parsedMode !== expectedMode) {
+        setError(
+          genericCip
+            ? 'This connection uses Generic CIP; enter cip:class/instance/attribute.'
+            : 'This connection uses Logix tags; enter a tag path.',
+        );
+        return;
+      }
     }
     setError(undefined);
     onChange(mergeProtocolAddress(protocol, value, result.address));

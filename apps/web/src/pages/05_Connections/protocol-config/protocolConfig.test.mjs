@@ -236,3 +236,21 @@ test('protocol catalog search finds vendor names and partial engine names', () =
   assert.equal(matchesProtocolSearch('mqtt', 'sql'), false);
   assert.equal(categoryOfProtocol('sql_database')?.category, 'database');
 });
+
+test('new connector profiles retain their exact wire options through load and save', () => {
+  for (const [protocol, variants] of [
+    ['mitsubishi_mc', { transport: 'udp', frame: '4E', encoding: 'ascii' }],
+    ['omron_fins', { transport: 'udp' }],
+    ['ethernet_ip', { target_profile: 'generic_cip' }],
+  ]) {
+    const input = { ...defaultNewProtocolValues(protocol), host: '192.0.2.3', ...variants };
+    assert.deepEqual(validateNewProtocolValues(protocol, input), {});
+    const saved = buildNewProtocolConfig(protocol, input);
+    const reloaded = loadNewProtocolValues(protocol, saved);
+    for (const [key, value] of Object.entries(variants)) {
+      assert.equal(saved[key], value);
+      assert.equal(reloaded[key], value);
+      assert.ok(validateNewProtocolValues(protocol, { ...input, [key]: 'unsupported' })[key]);
+    }
+  }
+});

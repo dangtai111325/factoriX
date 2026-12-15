@@ -4,11 +4,15 @@ import assert from 'node:assert/strict';
 import {
   addressCapabilities,
   addressSummary,
+  browseItemDetail,
+  browseItemLabel,
   browseItemToAddress,
   defaultAddress,
+  isGenericCipProfile,
   mergeProtocolAddress,
   normalizeAddress,
   parseQuickAddress,
+  GENERIC_CIP_QUICK_PARSE_EXAMPLES,
   QUICK_PARSE_EXAMPLES,
   sqlNativeType,
   validateAddress,
@@ -92,6 +96,116 @@ test('EtherNet/IP, FINS, ADS, BACnet and SQL validators mirror backend rules', (
   assert.equal(sqlNativeType('BIGINT'), 'int64');
   assert.equal(sqlNativeType('double precision'), 'float64');
   assert.equal(sqlNativeType('varchar(50)'), 'string');
+});
+
+test('Generic CIP object mode validates selectors, offsets and string length', () => {
+  assert.equal(isGenericCipProfile({ target_profile: 'generic_cip' }), true);
+  assert.equal(isGenericCipProfile({ target_profile: 'logix' }), false);
+  assert.equal(isGenericCipProfile(), false);
+  assert.deepEqual(defaultAddress('ethernet_ip', { target_profile: 'generic_cip' }), { address_mode: 'cip_object', native_type: 'uint16' });
+  assert.deepEqual(defaultAddress('ethernet_ip'), { native_type: 'real' });
+
+  const base = { address_mode: 'cip_object', class_id: 4, instance_id: 100, attribute_id: 3, native_type: 'real' };
+  assert.equal(validateAddress('ethernet_ip', base).ok, true);
+  assert.equal(validateAddress('ethernet_ip', { ...base, byte_offset: 2 }).ok, true);
+  assert.equal(validateAddress('ethernet_ip', { ...base, byte_offset: 4096 }).ok, true);
+  assert.equal(validateAddress('ethernet_ip', { ...base, byte_offset: 4097 }).ok, false);
+  assert.equal(validateAddress('ethernet_ip', { ...base, native_type: 'uint16', bit_offset: 2 }).ok, true);
+  assert.equal(validateAddress('ethernet_ip', { ...base, native_type: 'uint16', bit_offset: 64 }).ok, false);
+  assert.equal(validateAddress('ethernet_ip', { ...base, bit_offset: 1 }).ok, false);
+  assert.equal(validateAddress('ethernet_ip', { ...base, native_type: 'string', bit_offset: 1 }).ok, false);
+  assert.equal(validateAddress('ethernet_ip', { ...base, native_type: 'string', string_length: 8 }).ok, true);
+  assert.equal(validateAddress('ethernet_ip', { ...base, native_type: 'string', string_length: 257 }).ok, false);
+  assert.equal(validateAddress('ethernet_ip', { ...base, native_type: 'uint16', string_length: 8 }).ok, false);
+  assert.equal(validateAddress('ethernet_ip', { ...base, tag_path: 'MotorSpeed' }).ok, false);
+  assert.equal(validateAddress('ethernet_ip', { ...base, array_index: 0 }).ok, false);
+  for (const broken of [
+    { ...base, class_id: 0 },
+    { ...base, class_id: 65536 },
+    { ...base, instance_id: 65536 },
+    { ...base, attribute_id: 0 },
+    { ...base, class_id: undefined },
+  ]) {
+    assert.equal(validateAddress('ethernet_ip', broken).ok, false);
+  }
+  assert.equal(validateAddress('ethernet_ip', { address_mode: 'tag', tag_path: 'MotorSpeed', native_type: 'real' }).ok, true);
+  assert.equal(validateAddress('ethernet_ip', { address_mode: 'tag', tag_path: 'MotorSpeed', class_id: 4, native_type: 'real' }).ok, false);
+  assert.equal(validateAddress('ethernet_ip', { tag_path: 'MotorSpeed', byte_offset: 2, native_type: 'real' }).ok, false);
+  assert.equal(validateAddress('ethernet_ip', { tag_path: 'MotorSpeed', address_mode: 'cip_object', native_type: 'real' }).ok, false);
+  const hex = normalizeAddress('ethernet_ip', {
+    address_mode: 'cip_object', class_id: '0x04', instance_id: '0x64', attribute_id: '0x03', byte_offset: '0x2', native_type: 'uint16',
+  });
+  assert.deepEqual(hex, { address_mode: 'cip_object', class_id: 4, instance_id: 100, attribute_id: 3, byte_offset: 2, native_type: 'uint16' });
+  assert.equal(validateAddress('ethernet_ip', { ...base, class_id: '0x04', instance_id: '0x64', attribute_id: '0x03' }).ok, true);
+});
+
+test('Generic CIP summary and Quick-Parse accept decimal and hex numbers', () => {
+  const obj = { address_mode: 'cip_object', class_id: 4, instance_id: 100, attribute_id: 3, native_type: 'uint16' };
+  assert.equal(addressSummary('ethernet_ip', obj), 'cip:4/100/3');
+  assert.equal(addressSummary('ethernet_ip', { ...obj, byte_offset: 2, bit_offset: 1 }), 'cip:4/100/3 offset 2 bit 1');
+  assert.equal(addressSummary('ethernet_ip', { ...obj, native_type: 'string', string_length: 2 }), 'cip:4/100/3 string[2]');
+  assert.equal(addressSummary('ethernet_ip', { tag_path: 'MotorSpeed', array_index: 0, bit_offset: 3, native_type: 'dint' }), 'MotorSpeed[0] bit 3');
+  assert.equal(addressSummary('ethernet_ip', { address_mode: 'cip_object', class_id: 4, native_type: 'uint16' }), '');
+
+  const parsed = parseQuickAddress('ethernet_ip', 'cip:4/100/3');
+  assert.equal(parsed.ok, true);
+  assert.deepEqual(parsed.address, obj);
+  assert.deepEqual(parseQuickAddress('ethernet_ip', 'cip:0x04/0x64/0x03').address, obj);
+  assert.deepEqual(parseQuickAddress('ethernet_ip', 'cip:0x04/0x64/0x03 real offset=2').address, { ...obj, native_type: 'real', byte_offset: 2 });
+  assert.deepEqual(parseQuickAddress('ethernet_ip', 'cip:4/100/3 uint16 offset=0x2 bit=0x1').address, { ...obj, byte_offset: 2, bit_offset: 1 });
+  assert.deepEqual(parseQuickAddress('ethernet_ip', 'cip:100/1/1 string[2]').address, {
+    address_mode: 'cip_object', class_id: 100, instance_id: 1, attribute_id: 1, native_type: 'string', string_length: 2,
+  });
+  assert.equal(parseQuickAddress('ethernet_ip', 'cip:4/100/3 real bit=1').ok, false);
+  assert.equal(parseQuickAddress('ethernet_ip', 'cip:4/100/3 uint16 string_length=2').ok, false);
+  assert.equal(parseQuickAddress('ethernet_ip', 'cip:4/100').ok, false);
+  assert.equal(parseQuickAddress('ethernet_ip', 'cip:0xZZ/1/1').ok, false);
+  assert.equal(parseQuickAddress('ethernet_ip', 'cip:0/100/3').ok, false);
+  assert.equal(parseQuickAddress('ethernet_ip', 'cip:65536/1/1').ok, false);
+  assert.equal(parseQuickAddress('ethernet_ip', 'MotorSpeed real').address?.address_mode, undefined);
+  for (const example of GENERIC_CIP_QUICK_PARSE_EXAMPLES) {
+    const checked = parseQuickAddress('ethernet_ip', example);
+    assert.equal(checked.ok, true, `${example} -> ${checked.error}`);
+  }
+});
+
+test('Generic CIP nested browse items map and label as CIP object addresses', () => {
+  const nested = {
+    name: 'VendorId',
+    label: 'Vendor ID',
+    class_id: 1,
+    instance_id: 1,
+    attribute_id: 1,
+    native_type: 'uint16',
+    value: 1,
+    address: { address_mode: 'cip_object', class_id: 1, instance_id: 1, attribute_id: 1, native_type: 'uint16' },
+  };
+  assert.deepEqual(browseItemToAddress('ethernet_ip', nested), {
+    address_mode: 'cip_object', class_id: 1, instance_id: 1, attribute_id: 1, native_type: 'uint16',
+  });
+  assert.equal(browseItemLabel('ethernet_ip', nested), 'Vendor ID');
+  assert.match(browseItemDetail('ethernet_ip', nested), /cip:1\/1\/1/);
+  const flat = browseItemToAddress('ethernet_ip', {
+    class_id: '0x64', instance_id: 1, attribute_id: 1, native_type: 'string', string_length: 2,
+  });
+  assert.equal(flat?.address_mode, 'cip_object');
+  assert.equal(flat?.class_id, 100);
+  assert.equal(flat?.string_length, 2);
+  assert.equal(browseItemToAddress('ethernet_ip', { tag_path: 'MotorSpeed', native_type: 'real' })?.tag_path, 'MotorSpeed');
+});
+
+test('merging CIP addresses replaces selectors when the mode changes', () => {
+  const cip = mergeProtocolAddress(
+    'ethernet_ip',
+    { tag_path: 'MotorSpeed', array_index: 0, native_type: 'real', nullable: false },
+    { address_mode: 'cip_object', class_id: 4, instance_id: 100, attribute_id: 3, native_type: 'uint16' },
+  );
+  assert.deepEqual(cip, {
+    nullable: false, address_mode: 'cip_object', class_id: 4, instance_id: 100, attribute_id: 3, native_type: 'uint16',
+  });
+  assert.deepEqual(mergeProtocolAddress('ethernet_ip', cip, { tag_path: 'Speed', native_type: 'real' }), {
+    nullable: false, tag_path: 'Speed', native_type: 'real',
+  });
 });
 
 test('browse item mapping and capabilities are capability-driven', () => {

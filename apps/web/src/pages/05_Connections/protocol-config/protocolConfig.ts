@@ -270,6 +270,9 @@ export function validateNewProtocolValues(protocol: StructuredProtocol, values: 
       break;
     }
     case 'mitsubishi_mc': {
+      if (!['tcp', 'udp'].includes(trimmed(values, 'transport') || 'tcp')) errors.transport = 'Choose TCP or UDP.';
+      if (!['3E', '4E'].includes(trimmed(values, 'frame') || '3E')) errors.frame = 'Choose 3E or 4E.';
+      if (!['binary', 'ascii'].includes(trimmed(values, 'encoding') || 'binary')) errors.encoding = 'Choose Binary or ASCII.';
       const series = trimmed(values, 'plc_series');
       if (!MC_SERIES.includes(series as (typeof MC_SERIES)[number])) errors.plc_series = 'Choose a PLC series.';
       checkInt(errors, values, 'network_no', 'Network number', 0, 239);
@@ -279,6 +282,7 @@ export function validateNewProtocolValues(protocol: StructuredProtocol, values: 
       break;
     }
     case 'ethernet_ip': {
+      if (!['logix', 'generic_cip'].includes(trimmed(values, 'target_profile') || 'logix')) errors.target_profile = 'Choose Logix or Generic CIP.';
       checkInt(errors, values, 'max_packet_bytes', 'Max packet bytes', 64, 4000);
       const route = trimmed(values, 'route_path');
       let routeSlot: number | null = null;
@@ -304,6 +308,7 @@ export function validateNewProtocolValues(protocol: StructuredProtocol, values: 
       break;
     }
     case 'omron_fins': {
+      if (!['tcp', 'udp'].includes(trimmed(values, 'transport') || 'tcp')) errors.transport = 'Choose TCP or UDP.';
       const equipment = trimmed(values, 'equipment_type');
       if (!FINS_EQUIPMENT.includes(equipment as (typeof FINS_EQUIPMENT)[number])) errors.equipment_type = 'Choose an equipment type.';
       checkOptionalInt(errors, values, 'local_node', 'Local FINS node', 0, 254);

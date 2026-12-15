@@ -19,7 +19,7 @@ const EQUIPMENT_TYPES: Array<[string, string]> = [
   ['NJ', 'NJ'],
   ['NX', 'NX'],
 ];
-const TRANSPORTS: Array<[string, string]> = [['tcp', 'TCP (MVP)']];
+const TRANSPORTS: Array<[string, string]> = [['tcp', 'TCP'], ['udp', 'UDP (unicast)']];
 
 export const OmronFinsConnectionFields: React.FC<ProtocolFieldsProps> = ({ values, errors, setField }) => {
   const uid = useId();
@@ -35,7 +35,7 @@ export const OmronFinsConnectionFields: React.FC<ProtocolFieldsProps> = ({ value
           <FieldError errors={errors} name="host" />
         </div>
         <div>
-          <FieldLabel htmlFor={id('port')}>TCP port*</FieldLabel>
+          <FieldLabel htmlFor={id('port')}>{values.transport === 'udp' ? 'UDP' : 'TCP'} port*</FieldLabel>
           <TypeableInput id={id('port')} type="number" min={1} max={65535} value={values.port || ''} onChange={(value) => setField('port', value)} />
           <FieldError errors={errors} name="port" />
         </div>
@@ -52,11 +52,13 @@ export const OmronFinsConnectionFields: React.FC<ProtocolFieldsProps> = ({ value
           <FieldError errors={errors} name="timeout_ms" />
         </div>
       </div>
-      <AdvancedDetails hint="Node numbers are normally allocated automatically by the PLC. Set them only when the site requires manual FINS routing.">
+      <AdvancedDetails hint="TCP negotiates node numbers. UDP has no handshake; set the nodes explicitly if the PLC mapping differs from the IPv4 host octets.">
         <div className="grid grid-cols-3 gap-3">
           <div>
             <FieldLabel htmlFor={id('transport')}>Transport</FieldLabel>
             <TypeableSelect id={id('transport')} value={values.transport || 'tcp'} onChange={(value) => setField('transport', value)} options={TRANSPORTS} />
+            {values.transport === 'udp' && <FieldHint>Requires an explicit UDP endpoint in the Collector allowlist.</FieldHint>}
+            <FieldError errors={errors} name="transport" />
           </div>
           <div>
             <FieldLabel htmlFor={id('local_node')}>Local FINS node (auto)</FieldLabel>

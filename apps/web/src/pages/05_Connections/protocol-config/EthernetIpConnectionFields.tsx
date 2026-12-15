@@ -12,7 +12,7 @@ import {
   type ProtocolFieldsProps,
 } from './ProtocolFieldsUi';
 
-const TARGET_PROFILES: Array<[string, string]> = [['logix', 'Logix']];
+const TARGET_PROFILES: Array<[string, string]> = [['logix', 'Logix (symbolic tags)'], ['generic_cip', 'Generic CIP (object attributes)']];
 const MODES: Array<[string, string]> = [['explicit', 'Explicit messaging (CIP)']];
 
 export const EthernetIpConnectionFields: React.FC<ProtocolFieldsProps> = ({ values, errors, setField }) => {
@@ -47,6 +47,7 @@ export const EthernetIpConnectionFields: React.FC<ProtocolFieldsProps> = ({ valu
           <div>
             <FieldLabel htmlFor={id('profile')}>Target profile</FieldLabel>
             <TypeableSelect id={id('profile')} value={values.target_profile || 'logix'} onChange={(value) => setField('target_profile', value)} options={TARGET_PROFILES} />
+            <FieldError errors={errors} name="target_profile" />
           </div>
           <div>
             <FieldLabel htmlFor={id('mode')}>Mode</FieldLabel>

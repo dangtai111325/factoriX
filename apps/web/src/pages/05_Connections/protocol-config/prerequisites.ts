@@ -7,16 +7,16 @@ export const PROTOCOL_PREREQUISITES: Partial<Record<ProtocolType, string[]>> = {
     'Rack and slot identify the CPU; they are not the TCP port (ISO-on-TCP 102).',
   ],
   mitsubishi_mc: [
-    'The TCP port is configured on the PLC (GX Works Ethernet open settings); 5007 is common but not universal.',
-    'MC 3E binary over TCP only in this release.',
+    'The port is configured on the PLC (GX Works Ethernet open settings); 5007 is common but not universal.',
+    'Match the configured frame (3E or 4E), encoding (binary or ASCII), and transport (TCP or unicast UDP).',
   ],
   ethernet_ip: [
     'CIP explicit messaging over TCP 44818 (not UDP 2222 implicit I/O).',
-    'Logix symbolic tags; a backplane route/slot is needed only when the controller requires it.',
+    'Choose Logix for symbolic tags or Generic CIP for Class, Instance, and Attribute reads. Set a route/slot only if required.',
   ],
   omron_fins: [
-    'FINS/TCP default port is 9600, but the PLC configuration may override it.',
-    'Node numbers are allocated automatically unless set under Advanced; equipment type must match the PLC.',
+    'FINS/TCP or unicast FINS/UDP typically uses port 9600; use the configured PLC port.',
+    'TCP negotiates node numbers by default. UDP uses configured or IPv4-derived nodes. Equipment type must match the PLC.',
   ],
   beckhoff_ads: [
     'AMS Net IDs are six dot-separated octets and are not the PLC IP address.',

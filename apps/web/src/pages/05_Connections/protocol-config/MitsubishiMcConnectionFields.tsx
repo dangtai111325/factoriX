@@ -19,9 +19,9 @@ const PLC_SERIES: Array<[string, string]> = [
   ['iQ-L', 'iQ-L'],
   ['iQ-R', 'iQ-R'],
 ];
-const TRANSPORTS: Array<[string, string]> = [['tcp', 'TCP (MVP)']];
-const FRAMES: Array<[string, string]> = [['3E', '3E (baseline)']];
-const ENCODINGS: Array<[string, string]> = [['binary', 'Binary (preferred)']];
+const TRANSPORTS: Array<[string, string]> = [['tcp', 'TCP'], ['udp', 'UDP (unicast)']];
+const FRAMES: Array<[string, string]> = [['3E', '3E'], ['4E', '4E']];
+const ENCODINGS: Array<[string, string]> = [['binary', 'Binary'], ['ascii', 'ASCII']];
 
 export const MitsubishiMcConnectionFields: React.FC<ProtocolFieldsProps> = ({ values, errors, setField }) => {
   const uid = useId();
@@ -37,7 +37,7 @@ export const MitsubishiMcConnectionFields: React.FC<ProtocolFieldsProps> = ({ va
           <FieldError errors={errors} name="host" />
         </div>
         <div>
-          <FieldLabel htmlFor={id('port')}>TCP port*</FieldLabel>
+          <FieldLabel htmlFor={id('port')}>{values.transport === 'udp' ? 'UDP' : 'TCP'} port*</FieldLabel>
           <TypeableInput id={id('port')} type="number" min={1} max={65535} value={values.port || ''} onChange={(value) => setField('port', value)} />
           <FieldHint>Must match GX Works / Ethernet open settings.</FieldHint>
           <FieldError errors={errors} name="port" />
@@ -60,14 +60,18 @@ export const MitsubishiMcConnectionFields: React.FC<ProtocolFieldsProps> = ({ va
           <div>
             <FieldLabel htmlFor={id('transport')}>Transport</FieldLabel>
             <TypeableSelect id={id('transport')} value={values.transport || 'tcp'} onChange={(value) => setField('transport', value)} options={TRANSPORTS} />
+            {values.transport === 'udp' && <FieldHint>Requires an explicit UDP endpoint in the Collector allowlist.</FieldHint>}
+            <FieldError errors={errors} name="transport" />
           </div>
           <div>
             <FieldLabel htmlFor={id('frame')}>Frame</FieldLabel>
             <TypeableSelect id={id('frame')} value={values.frame || '3E'} onChange={(value) => setField('frame', value)} options={FRAMES} />
+            <FieldError errors={errors} name="frame" />
           </div>
           <div>
             <FieldLabel htmlFor={id('encoding')}>Encoding</FieldLabel>
             <TypeableSelect id={id('encoding')} value={values.encoding || 'binary'} onChange={(value) => setField('encoding', value)} options={ENCODINGS} />
+            <FieldError errors={errors} name="encoding" />
           </div>
         </div>
         <div className="grid grid-cols-3 gap-3">
