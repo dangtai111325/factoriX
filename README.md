@@ -524,7 +524,7 @@ flowchart TD
 │   │   │   ├── transport/         # FastAPI app, http routers, ws hub/stream, background workers, phục vụ SPA
 │   │   │   ├── adapters/          # legacy_pg_telemetry (đường ghi PostgreSQL cũ, chỉ còn để tương thích)
 │   │   │   └── ingestion/         # worker RabbitMQ -> epoch fence -> TDengine -> NOTIFY
-│   │   ├── migrations/versions/   # Alembic 0001 -> 0024 (head: 0024_catalog_revision_allocator)
+│   │   ├── migrations/versions/   # Alembic 0001 -> 0027 (head: 0027_rbac_roles)
 │   │   └── tests/                 # unit/, contracts/, integration/
 │   ├── acquisition/               # `factorix_acquisition`: connectors/, jobs, mapping, config_provider,
 │   │                              #   pg_control, publisher, spool, replay, runtime; tests unit/ + integration/
@@ -579,7 +579,7 @@ flowchart LR
 
 ### 11.4 Nhánh & migration
 - Nhánh tích hợp là **`main`**. Thay đổi đi qua nhánh tính năng và pull request, chỉ merge khi CI xanh và chủ sở hữu chấp nhận (mục 14).
-- **Một thay đổi schema = một migration Alembic**; repository luôn chỉ có **một Alembic head** (hiện tại `0024_catalog_revision_allocator`). Migration phải an toàn dữ liệu (chỉ thêm cột nullable/có default khi có thể), có `downgrade`, và được thử `downgrade` → `upgrade head` trước khi merge.
+- **Một thay đổi schema = một migration Alembic**; repository luôn chỉ có **một Alembic head** (hiện tại `0027_rbac_roles`). Migration phải an toàn dữ liệu (chỉ thêm cột nullable/có default khi có thể), có `downgrade`, và được thử `downgrade` → `upgrade head` trước khi merge.
 - Thay đổi hợp đồng giữa module (queue, NOTIFY, document dashboard, …) tuân theo ADR-018 (versioning) và cập nhật Phần III của `docs/README.md` trong cùng commit.
 
 ---
