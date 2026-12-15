@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+import sqlite3
 import threading
 import time
 from typing import Any
@@ -14,6 +15,7 @@ import pytest
 
 from factorix.domain.canonical import CanonicalObservation
 from factorix.platform.broker import BrokerError, BrokerUnavailableError
+from factorix_acquisition import publisher as publisher_module
 from factorix_acquisition.jobs import build_specs
 from factorix_acquisition.mapping import Sample
 from factorix_acquisition.publisher import ObservationPublisher
@@ -460,5 +462,145 @@ async def test_emit_applies_bounded_backpressure_instead_of_spilling(tmp_path: P
         assert await pub.emit(spec, [Sample(field_id, 5.0, "GOOD"), Sample(field_id, 6.0, "GOOD")]) == 0
         assert pub.gap_rejected == 2 and spool.pending_count() == 0
         assert "acquisition gap" in (pub.storage_error or "")
+    finally:
+        spool.close()
+
+
+async def _queue_two_observations(pub: ObservationPublisher, spec: Any) -> list[str]:
+    field_id = spec.fields[0]["id"]
+    await pub.emit(spec, [Sample(field_id, 1.25, "GOOD"), Sample(field_id, 2.5, "GOOD")])
+    uids = [obs.event_uid for obs in pub._fast_queue]
+    assert len(uids) == 2 and len(set(uids)) == 2
+    return uids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("write_fails", [True, False])
+async def test_cancelled_flush_spill_preserves_exact_events_for_retry_or_persists_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, write_fails: bool,
+) -> None:
+    spec, tenant_id, _ = _spec()
+    db_path = tmp_path / f"cancel-spill-{write_fails}.sqlite"
+    spool = AcquisitionSpool(db_path)
+    broker = RecordingBroker()
+    pub = ObservationPublisher(broker, spool, background_replay=False)
+    await pub.set_tenant_epochs({tenant_id: 1})
+    uids = await _queue_two_observations(pub, spec)
+    broker.down = True
+    entered = asyncio.Event()
+    release = threading.Event()
+    loop = asyncio.get_running_loop()
+    original_add_many = spool.add_many
+    calls: list[list[str]] = []
+
+    def controlled_write(rows: Any) -> int:
+        calls.append([row[0] for row in rows])
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(timeout=5)
+        if write_fails:
+            raise sqlite3.OperationalError("synthetic write failure")
+        return original_add_many(rows)
+
+    monkeypatch.setattr(spool, "add_many", controlled_write)
+    flush = asyncio.create_task(pub.flush_once())
+    reopened: AcquisitionSpool | None = None
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=3)
+        flush.cancel()
+        await asyncio.sleep(0)
+        flush.cancel()
+        await asyncio.sleep(0)
+        assert not flush.done()
+        assert pub.fast_buffered == 0 and spool.pending_count() == 0
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await flush
+        assert calls == [uids]
+        if write_fails:
+            assert pub.spilled == 0 and spool.pending_count() == 0
+            assert [obs.event_uid for obs in pub._fast_queue] == uids
+            monkeypatch.setattr(spool, "add_many", original_add_many)
+            await pub._spill_buffered()
+            assert pub.fast_buffered == 0 and spool.pending_count() == 2
+        else:
+            assert pub.spilled == 2 and spool.pending_count() == 2
+            assert pub.fast_buffered == 0
+        spool.close()
+        reopened = AcquisitionSpool(db_path)
+        assert {row["event_uid"] for row in reopened.pending(10)} == set(uids)
+    finally:
+        release.set()
+        await asyncio.gather(flush, return_exceptions=True)
+        if reopened is not None:
+            reopened.close()
+        try:
+            spool.close()
+        except sqlite3.ProgrammingError:
+            pass
+
+
+@pytest.mark.asyncio
+async def test_drain_reports_incomplete_when_spool_failure_leaves_ram_events_undurable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec, tenant_id, _ = _spec()
+    spool = AcquisitionSpool(tmp_path / "drain-incomplete.sqlite")
+    pub = ObservationPublisher(RecordingBroker(), spool, background_replay=False)
+    await pub.set_tenant_epochs({tenant_id: 1})
+    uids = await _queue_two_observations(pub, spec)
+    pub.set_broker(None)
+
+    def fail_write(_rows: Any) -> int:
+        raise sqlite3.OperationalError("synthetic write failure")
+
+    monkeypatch.setattr(spool, "add_many", fail_write)
+    drain_error = getattr(publisher_module, "AcquisitionDrainIncomplete", RuntimeError)
+    with pytest.raises(drain_error, match="drain incomplete") as caught:
+        await pub.drain_and_close(timeout_s=0)
+    assert getattr(caught.value, "ram_buffered", None) == 2
+    assert getattr(caught.value, "inflight_flushes", None) == 0
+    assert [obs.event_uid for obs in pub._fast_queue] == uids
+    assert pub.spilled == 0 and spool.pending_count() == 0
+    with pytest.raises(sqlite3.ProgrammingError):
+        spool.count_by_state()
+
+
+@pytest.mark.asyncio
+async def test_drain_accepts_writable_spool_outage_and_reopen_preserves_exact_events(
+    tmp_path: Path,
+) -> None:
+    spec, tenant_id, _ = _spec()
+    db_path = tmp_path / "drain-durable.sqlite"
+    spool = AcquisitionSpool(db_path)
+    pub = ObservationPublisher(RecordingBroker(), spool, background_replay=False)
+    await pub.set_tenant_epochs({tenant_id: 1})
+    uids = await _queue_two_observations(pub, spec)
+    pub.set_broker(None)
+    await pub.drain_and_close(timeout_s=0)
+    assert pub.fast_buffered == 0 and pub.spilled == 2 and spool.pending_count() == 2
+    spool.close()
+    reopened = AcquisitionSpool(db_path)
+    try:
+        assert {row["event_uid"] for row in reopened.pending(10)} == set(uids)
+        assert reopened.pending_count() == 2
+    finally:
+        reopened.close()
+
+
+@pytest.mark.asyncio
+async def test_spill_or_restore_requeues_original_batch_when_spool_is_full(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    spec, tenant_id, _ = _spec()
+    spool = AcquisitionSpool(tmp_path / "spool-full-requeue.sqlite")
+    try:
+        pub = ObservationPublisher(RecordingBroker(), spool, background_replay=False)
+        await pub.set_tenant_epochs({tenant_id: 1})
+        uids = await _queue_two_observations(pub, spec)
+        monkeypatch.setattr(spool, "is_full", lambda *_args: True)
+        await pub._spill_buffered()
+        assert [obs.event_uid for obs in pub._fast_queue] == uids
+        assert pub.fast_buffered == 2 and pub.spilled == 0 and spool.pending_count() == 0
+        assert "spool full" in (pub.storage_error or "").lower()
     finally:
         spool.close()

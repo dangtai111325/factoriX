@@ -99,6 +99,18 @@ class BrokerPublisherProtocol(Protocol):
     ) -> tuple[list[str], list[tuple[CanonicalObservation, BrokerError]]]: ...
 
 
+class AcquisitionDrainIncomplete(RuntimeError):
+    """Shutdown left admitted observations without durable storage or active flush ownership."""
+
+    def __init__(self, *, ram_buffered: int, inflight_flushes: int) -> None:
+        self.ram_buffered = int(ram_buffered)
+        self.inflight_flushes = int(inflight_flushes)
+        super().__init__(
+            f"acquisition drain incomplete: {self.ram_buffered} observation(s) not durably spooled, "
+            f"{self.inflight_flushes} in-flight flush(es)"
+        )
+
+
 def _optional_uuid(raw: Any) -> UUID | None:
     if not raw:
         return None
@@ -525,10 +537,17 @@ class ObservationPublisher:
         is_full = getattr(self.spool, "is_full", None)
         return bool(is_full(self.max_pending, self.max_spool_bytes)) if is_full is not None else False
 
-    async def _spill(self, observations: list[CanonicalObservation]) -> int | None:
+    async def _spill(
+        self, observations: list[CanonicalObservation], *, requeue_on_failure: bool = False
+    ) -> int | None:
         """Write unconfirmed observations to the outage spool. ``None`` = not stored (full or I/O error)."""
         if not observations:
             return 0
+
+        def requeue_original() -> None:
+            if requeue_on_failure:
+                self._fast_queue.extendleft(reversed(observations))
+
         created = now_iso()
         rows = [
             self._to_spool_row(obs, created)
@@ -542,6 +561,7 @@ class ObservationPublisher:
                 f"Outage spool full ({self.spool.pending_count()} pending, budget {self.max_pending} rows / "
                 f"{self.max_spool_bytes // (1024 * 1024)} MiB); new observations are not spooled."
             )[:240]
+            requeue_original()
             return None
 
         async def write_rows() -> int | None:
@@ -551,6 +571,7 @@ class ObservationPublisher:
                 if self._spool_error is None:
                     logger.error("Cannot spill observations to SQLite spool: %r", exc)
                 self._spool_error = f"Spool write failed: {exc}"[:240]
+                requeue_original()
                 return None
             self._spool_error = None
             self.spilled += written
@@ -558,13 +579,24 @@ class ObservationPublisher:
                 self.replay.wake()
             return written
 
-        # Keep the write alive if a job stops while waiting for SQLite.
+        # Keep the write and its failure requeue alive across repeated cancellation until settled.
         write = asyncio.create_task(write_rows())
+        cancelled = False
         try:
-            return await asyncio.shield(write)
+            result = await asyncio.shield(write)
         except asyncio.CancelledError:
-            await write
-            raise
+            cancelled = True
+            while not write.done():
+                try:
+                    await asyncio.shield(write)
+                except asyncio.CancelledError:
+                    pass
+            if write.cancelled():
+                raise
+            result = write.result()
+        if cancelled:
+            raise asyncio.CancelledError()
+        return result
 
     def _reject_gap(self, observations: list[CanonicalObservation], protocol: str, why: str) -> None:
         """Explicitly reject samples that cannot be buffered anywhere (counted acquisition gap)."""
@@ -643,8 +675,7 @@ class ObservationPublisher:
         await self._spill_or_restore(buffered)
 
     async def _spill_or_restore(self, observations: list[CanonicalObservation]) -> None:
-        if await self._spill(observations) is None:
-            self._fast_queue.extendleft(reversed(observations))
+        await self._spill(observations, requeue_on_failure=True)
 
     def _pop_fast_batch(self, max_items: int) -> list[CanonicalObservation]:
         batch: list[CanonicalObservation] = []
@@ -912,8 +943,17 @@ class ObservationPublisher:
         return bool(self._fast_queue) or self._inflight_flushes > 0 or self.spool.pending_count() > 0
 
     async def drain_and_close(self, *, timeout_s: float = 5.0) -> None:
-        """Flush buffered observations on shutdown; spill any unconfirmed items cleanly."""
+        """Flush buffered observations on shutdown; spill any unconfirmed items cleanly.
+
+        Raises ``AcquisitionDrainIncomplete`` when admitted observations remain only in RAM or
+        an in-flight flush still owns them; a successful return does not establish a maintenance
+        barrier, cross-process drain receipt or guarantee anything after a hard process stop.
+        """
         await self.replay.stop()
+        if self._inflight_flushes:
+            raise AcquisitionDrainIncomplete(
+                ram_buffered=len(self._fast_queue), inflight_flushes=self._inflight_flushes
+            )
         deadline = time.monotonic() + timeout_s
         while self._fast_queue and time.monotonic() < deadline and not self._broker_down:
             batch = self._pop_fast_batch(self._fast_batch_rows())
@@ -921,4 +961,9 @@ class ObservationPublisher:
                 break
             await self._publish_or_spill(batch)
         await self._spill_buffered()
+        incomplete = AcquisitionDrainIncomplete(
+            ram_buffered=len(self._fast_queue), inflight_flushes=self._inflight_flushes
+        )
         await asyncio.to_thread(self.spool.close)
+        if incomplete.ram_buffered or incomplete.inflight_flushes:
+            raise incomplete

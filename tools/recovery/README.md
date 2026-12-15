@@ -122,6 +122,7 @@ containers/network (no global prune).
   3.12/aio-pika client deps (`FACTORIX_RMQ_RECOVERY_DRILL=1`, optional
   `FACTORIX_RMQ_RECOVERY_DEPS`), and produces only a partial archive.
 - Host lifecycle/appliance integration, Rust orchestration, application-side participant hooks.
+- Acquisition publisher shutdown slice (unit-tested offline only): if a flush is cancelled while a SQLite spill write is pending, the shielded write completes first; a full-spool or failed write restores the original batch order to the RAM queue instead of dropping it, while a successful write is counted and not duplicated. `ObservationPublisher.drain_and_close(timeout_s=...)` raises `AcquisitionDrainIncomplete` with safe `ram_buffered`/`inflight_flushes` counts when admitted observations remain only in RAM or an in-flight flush still owns them (after attempting final spool and closing it); a writable spool pending backlog survives reopen in a separate offline check. This is not a cooperative pause/ack/fencing participant, a cross-process drain receipt or a maintenance barrier, and SQLite failure is explicitly unsafe for backup cutoff; hard process stops and the container entrypoint trap (which may exit 0 while ignoring child shutdown failures) are not graceful-drain proof.
 - Cross-component atomic restore: PostgreSQL restore and file extraction are separate guarded
   steps; there is no distributed transaction rolling back one after the other succeeds.
 - This slice cannot produce a `completeness=complete` production/OTA archive because TDengine and
