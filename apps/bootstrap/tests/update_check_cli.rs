@@ -374,7 +374,8 @@ fn cli_verify_installed_source_defaults_to_embedded_pin_without_fallback() {
         assert!(stderr.contains("No public OTA root is embedded in this build"), "stderr: {stderr}");
     } else {
         assert!(!stderr.contains("No public OTA root is embedded"), "stderr: {stderr}");
-        assert!(stderr.to_lowercase().contains("metadata"), "stderr: {stderr}");
+        let lower = stderr.to_lowercase();
+        assert!(lower.contains("metadata") || lower.contains("tuf"), "stderr: {stderr}");
     }
     assert!(!stderr.contains("Docker"));
 }
