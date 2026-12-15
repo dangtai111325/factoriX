@@ -560,6 +560,7 @@ def _websocket_probe(base: str, session: str, timeout: float = 15) -> dict[str, 
     parts = status_line.split(" ")
     status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
     if status != 101:
+        sock.close()
         raise RuntimeError(f"WebSocket upgrade rejected: {status_line}")
     reader = sock.makefile("rb")
     try:
