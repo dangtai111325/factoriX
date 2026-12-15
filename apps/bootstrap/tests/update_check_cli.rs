@@ -43,9 +43,9 @@ fn update_check_help_lists_command_and_preserves_existing_cli() {
     ] {
         assert!(help_text.contains(flag), "missing flag {flag} in:\n{help_text}");
     }
-    assert help_text.contains("never apply authority");
-    assert help_text.contains("does not grant update or apply authority");
-    assert help_text.contains("offline inspection");
+    assert!(help_text.contains("never apply authority"));
+    assert!(help_text.contains("does not grant update or apply authority"));
+    assert!(help_text.contains("offline inspection"));
 }
 
 #[test]
