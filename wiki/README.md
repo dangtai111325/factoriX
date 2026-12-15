@@ -119,6 +119,8 @@ Vào `Data Collector` → `Connections` → `New connection`. Chọn Site, tên,
 
 Để dùng UDP, chọn đúng `Transport` trong Advanced và cấp riêng `udp://host:port` trong allowlist Collector. Cổng TCP được phép không cấp quyền UDP. Không tự dò frame hay encoding. Mitsubishi hiện dùng định dạng thiết bị tương thích QnA; 1E (A-series), mã thiết bị iQ-R mở rộng và Rockwell PCCC (SLC/PLC-5) chưa hỗ trợ.
 
+Trong bộ chọn Connection (và các bộ lọc nguồn liên quan), **12 giao thức được hiển thị ngang hàng theo thứ tự chữ cái, không chia nhóm hay tab**; tìm kiếm theo tên giao thức, hãng hoặc alias, cũng như mã giao thức đã lưu, giữ nguyên cách hoạt động.
+
 Bảy connector mới chỉ đọc. Quản trị viên cấu hình allowlist cho **host, cổng và TCP/UDP** trước khi kết nối; lưu Connection không tự cấp quyền mạng. SQL mặc định xác thực TLS và hostname: dùng DNS và chuỗi chứng chỉ tin cậy trên Collector. Không tắt TLS để sửa lỗi CA. Phạm vi đã kiểm: 6 giao thức công nghiệp/BMS với simulator, SQL trên container của từng hệ quản trị; chưa chứng nhận trên PLC/BMS thật. Không có CIP implicit I/O, BACnet broadcast/COV hoặc SQL incremental.
 
 ![Danh sách Connections](images/06-connections-list.png)
