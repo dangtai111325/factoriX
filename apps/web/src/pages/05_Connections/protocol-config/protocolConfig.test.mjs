@@ -3,8 +3,6 @@ import assert from 'node:assert/strict';
 import {
   ALL_PROTOCOLS,
   matchesProtocolSearch,
-  categoryOfProtocol,
-  PROTOCOL_GROUPS,
   connectorCapabilityLabels,
   connectorModeLabel,
   connectorProtocolKey,
@@ -17,18 +15,10 @@ import {
 } from './protocolConfig.ts';
 import { validatePollInterval } from '../pollInterval.ts';
 
-test('protocol catalog groups 12 protocols across the 5 domains', () => {
-  assert.equal(PROTOCOL_GROUPS.length, 5);
+test('protocol catalog exposes 12 flat alphabetic protocols', () => {
   assert.equal(ALL_PROTOCOLS.length, 12);
   assert.equal(new Set(ALL_PROTOCOLS).size, 12);
-  const byCategory = Object.fromEntries(PROTOCOL_GROUPS.map((group) => [group.category, group.protocols.length]));
-  assert.deepEqual(byCategory, {
-    industrial_plc: 6,
-    automation_bms: 2,
-    messaging_iot: 2,
-    web_api: 1,
-    database: 1,
-  });
+  assert.deepEqual(ALL_PROTOCOLS, ['bacnet_ip', 'beckhoff_ads', 'ethernet_ip', 'http', 'mitsubishi_mc', 'modbus', 'mqtt', 'omron_fins', 'opcua', 'siemens_s7', 'sql_database', 'websocket']);
   assert.equal(connectorProtocolKey('modbus_tcp'), 'modbus');
   assert.equal(connectorProtocolKey('sql_database'), 'sql_database');
 });
@@ -234,7 +224,6 @@ test('protocol catalog search finds vendor names and partial engine names', () =
   assert.equal(matchesProtocolSearch('siemens_s7', 'PLc'), true);
   assert.equal(matchesProtocolSearch('opcua', 'plc'), false);
   assert.equal(matchesProtocolSearch('mqtt', 'sql'), false);
-  assert.equal(categoryOfProtocol('sql_database')?.category, 'database');
 });
 
 test('new connector profiles retain their exact wire options through load and save', () => {

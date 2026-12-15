@@ -1,44 +1,11 @@
 import { PROTOCOL_LABEL, type ConnectorType } from '../../lib/protocols';
 import type { ProtocolType, StoredProtocol } from '../../types';
 
-export type ProtocolCategory = ConnectorType['category'];
-
-export interface ProtocolGroup {
-  category: ProtocolCategory;
-  title: string;
-  protocols: ProtocolType[];
-}
-
-/** Domain grouping of the 12 protocols (protocol.md §12.2). Capabilities/transport come from the backend catalog. */
-export const PROTOCOL_GROUPS: ProtocolGroup[] = [
-  {
-    category: 'industrial_plc',
-    title: 'Industrial PLC',
-    protocols: ['modbus', 'siemens_s7', 'mitsubishi_mc', 'ethernet_ip', 'omron_fins', 'beckhoff_ads'],
-  },
-  {
-    category: 'automation_bms',
-    title: 'Industrial / Building Automation',
-    protocols: ['opcua', 'bacnet_ip'],
-  },
-  {
-    category: 'messaging_iot',
-    title: 'Messaging / IoT',
-    protocols: ['mqtt', 'websocket'],
-  },
-  {
-    category: 'web_api',
-    title: 'Web / API',
-    protocols: ['http'],
-  },
-  {
-    category: 'database',
-    title: 'Database',
-    protocols: ['sql_database'],
-  },
+/** Flat, alphabetical protocol choices. Driver categories remain in the API contract, not the picker UI. */
+export const ALL_PROTOCOLS: ProtocolType[] = [
+  'bacnet_ip', 'beckhoff_ads', 'ethernet_ip', 'http', 'mitsubishi_mc', 'modbus',
+  'mqtt', 'omron_fins', 'opcua', 'siemens_s7', 'sql_database', 'websocket',
 ];
-
-export const ALL_PROTOCOLS: ProtocolType[] = PROTOCOL_GROUPS.flatMap((group) => group.protocols);
 
 /** Stored protocol key from the connector catalog → the console ProtocolType. */
 export function connectorProtocolKey(protocol: StoredProtocol): ProtocolType {
@@ -86,10 +53,6 @@ const SEARCH_TERMS: Record<ProtocolType, string> = {
 };
 
 const searchWords = (value: string) => value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
-
-export function categoryOfProtocol(protocol: ProtocolType): ProtocolGroup | undefined {
-  return PROTOCOL_GROUPS.find((group) => group.protocols.includes(protocol));
-}
 
 export function matchesProtocolSearch(protocol: ProtocolType, query: string, connector?: ConnectorType): boolean {
   const words = searchWords([protocol, PROTOCOL_LABEL[protocol], SEARCH_TERMS[protocol], connector?.label, connector?.transport].filter(Boolean).join(' '));

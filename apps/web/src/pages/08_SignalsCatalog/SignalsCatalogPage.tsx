@@ -39,7 +39,6 @@ import { BulkPropertiesDialog } from './BulkPropertiesDialog';
 import { sortBySourceOrder } from './signalOrder';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { api } from '../../api/client';
-import { PROTOCOL_GROUPS } from '../05_Connections/protocolCatalog';
 import { PROTOCOL_LABEL } from '../../lib/protocols';
 import { DELAYED_HINT, delayLabel, formatCurrentSignalValue, formatTimestamp, formatValue, isDimmedValue, normalizeQuality, timeAgo } from '../../lib/format';
 import { historianLinkForSignal } from './historianLink';
@@ -840,12 +839,7 @@ export const SignalsCatalogPage: React.FC = () => {
                   className="px-2.5 py-1.5 border border-slate-300 rounded text-[12px] bg-white text-[#111B37] focus:outline-none"
                 >
                   <option value="all">All Connections</option>
-                  {PROTOCOL_GROUPS.map((group) => {
-                    const members = connections.filter((connection) => group.protocols.includes(connection.protocol));
-                    return members.length > 0 && <optgroup key={group.category} label={group.title}>
-                      {members.map((c) => <option key={c.id} value={c.id}>{c.name} ({PROTOCOL_LABEL[c.protocol]})</option>)}
-                    </optgroup>;
-                  })}
+                  {connections.map((c) => <option key={c.id} value={c.id}>{c.name} ({PROTOCOL_LABEL[c.protocol]})</option>)}
                 </select>
 
                 <Button variant="outline" size="sm" onClick={handleExportCsv} className="h-8 text-[11px]">

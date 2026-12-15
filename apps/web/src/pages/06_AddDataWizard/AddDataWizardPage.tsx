@@ -31,7 +31,7 @@ import { isNewProtocol, PROTOCOL_LABEL, protocolFromApi, storedProtocol, useConn
 import { ConnectionStatusCell } from '../05_Connections/connectionStatus';
 import { TestResultPanel } from '../05_Connections/TestResultPanel';
 import { DEFAULT_HTTP_RATE_LIMIT, httpPathsOfConnection, rateBudget } from '../05_Connections/httpRate';
-import { PROTOCOL_GROUPS, matchesProtocolSearch } from '../05_Connections/protocolCatalog';
+import { ALL_PROTOCOLS, matchesProtocolSearch } from '../05_Connections/protocolCatalog';
 import { FieldTable } from './FieldTable';
 import { ConfigureAddressModal } from './address-editors/ConfigureAddressModal';
 import { JsonSampleTree } from './JsonSampleTree';
@@ -1259,7 +1259,7 @@ export const AddDataWizardPage: React.FC = () => {
             <input type="search" aria-label="Search connections in wizard" placeholder="Search connections…" value={connectionSearch} onChange={(event) => setConnectionSearch(event.target.value)} className={inputCls} />
             <select aria-label="Filter source by protocol" value={sourceProtocolFilter} onChange={(event) => setSourceProtocolFilter(event.target.value)} className={`${inputCls} sm:w-auto`}>
               <option value="all">All protocols</option>
-              {PROTOCOL_GROUPS.map((group) => <optgroup key={group.category} label={group.title}>{group.protocols.map((protocol) => <option key={protocol} value={protocol}>{PROTOCOL_LABEL[protocol]}</option>)}</optgroup>)}
+              {ALL_PROTOCOLS.map((protocol) => <option key={protocol} value={protocol}>{PROTOCOL_LABEL[protocol]}</option>)}
             </select>
           </div>}
           {siteConnections.length === 0 ? (
