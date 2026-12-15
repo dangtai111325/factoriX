@@ -1,8 +1,9 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { X, RadioTower, Network, Cable, Cloud, AlertCircle, Eye, EyeOff, Activity, Plus, Trash2, Waypoints, Loader2 } from 'lucide-react';
-import { ProtocolType, ConnectionItem, EdgeItem } from '../../types';
+import { X, AlertCircle, Eye, EyeOff, Activity, Plus, Trash2, Loader2 } from 'lucide-react';
+import { ProtocolType, StructuredProtocol, ConnectionItem, EdgeItem } from '../../types';
 import { api, ApiError } from '../../api/client';
 import { CommissionResult, runConnectionTest } from '../../lib/commissioning';
+import { ConnectorType, PROTOCOL_LABEL, isNewProtocol, protocolFromApi, storedProtocol, useConnectorTypes } from '../../lib/protocols';
 import { useApp } from '../../store/AppContext';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
@@ -10,11 +11,24 @@ import { TestResultPanel } from './TestResultPanel';
 import { httpPathsOfConnection, rateBudget } from './httpRate';
 import { pollIntervalMin, validatePollInterval } from './pollInterval';
 import { Button } from '../../components/common/Button';
+import { categoryOfProtocol, connectorMap, connectorModeLabel } from './protocolCatalog';
+import { ProtocolIcon } from './protocolVisuals';
+import { ProtocolPicker } from './ProtocolPicker';
+import { NewProtocolFields } from './protocol-config/NewProtocolFields';
+import {
+  NewProtocolValues,
+  buildNewProtocolConfig,
+  defaultNewProtocolValues,
+  loadNewProtocolValues,
+  validateNewProtocolValues,
+} from './protocol-config/protocolConfig';
 
 export interface SavedConnection {
   id: string;
   name: string;
   protocol: ProtocolType;
+  /** Default Job created with a new connection (select it in the Add Data Wizard when present). */
+  jobId?: string;
 }
 
 interface ConnectionFormModalProps {
@@ -35,25 +49,29 @@ interface ConnectionFormModalProps {
 
 type HeaderRow = { key: string; value: string };
 
-const PROTOCOLS: Array<{ id: ProtocolType; name: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'mqtt', name: 'MQTT', icon: RadioTower },
-  { id: 'modbus', name: 'Modbus TCP', icon: Network },
-  { id: 'opcua', name: 'OPC UA', icon: Cable },
-  { id: 'http', name: 'HTTP / REST', icon: Cloud },
-  { id: 'websocket', name: 'WebSocket', icon: Waypoints },
-];
-
-const STORED_PROTOCOL: Record<ProtocolType, string> = {
-  modbus: 'modbus_tcp',
-  opcua: 'opcua',
-  mqtt: 'mqtt',
-  http: 'http',
-  websocket: 'websocket',
-};
-
 /** Protocols whose acquisition job runs on a timer (interval_ms). WebSocket uses it as emit interval. */
 const INTERVAL_PROTOCOLS: ProtocolType[] = ['modbus', 'opcua', 'http', 'websocket'];
-const DEFAULT_INTERVAL: Record<ProtocolType, number> = { modbus: 1000, opcua: 1000, mqtt: 0, http: 5000, websocket: 1000 };
+const DEFAULT_INTERVAL: Record<ProtocolType, number> = {
+  modbus: 1000,
+  opcua: 1000,
+  mqtt: 0,
+  http: 5000,
+  websocket: 1000,
+  siemens_s7: 1000,
+  mitsubishi_mc: 1000,
+  ethernet_ip: 1000,
+  omron_fins: 1000,
+  beckhoff_ads: 1000,
+  bacnet_ip: 1000,
+  sql_database: 5000,
+};
+
+function defaultIntervalFor(protocol: ProtocolType, connector?: ConnectorType): number {
+  if (isNewProtocol(protocol) && connector && typeof connector.default_interval_ms === 'number') {
+    return connector.default_interval_ms;
+  }
+  return DEFAULT_INTERVAL[protocol] ?? 1000;
+}
 
 const inputCls = 'w-full px-3 py-1.5 rounded-lg border border-[#CBD5E1] bg-white text-xs font-mono text-[#0B2545] outline-none focus:border-[#134074]';
 const labelCls = 'block text-xs font-bold text-[#475569] mb-1';
@@ -87,16 +105,7 @@ interface ConnectionDetail {
   secret_configured?: boolean;
   config_json?: Record<string, unknown>;
   config?: Record<string, unknown>;
-  jobs?: Array<{ id: string; mode?: string; interval_ms?: number | null }>;
-}
-
-function protocolFromApi(value: string): ProtocolType {
-  const v = value.toLowerCase();
-  if (v.includes('modbus')) return 'modbus';
-  if (v.includes('opc')) return 'opcua';
-  if (v.includes('mqtt')) return 'mqtt';
-  if (v.includes('websocket') || v === 'ws') return 'websocket';
-  return 'http';
+  jobs?: Array<{ id: string; name?: string; mode?: string; interval_ms?: number | null; version?: number }>;
 }
 
 export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
@@ -113,13 +122,17 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
   const firstFieldRef = useRef<HTMLInputElement | null>(null);
 
   // Connection being edited: either passed in, or created by "Save & test" in this session.
+  const connectorTypes = useConnectorTypes(isOpen);
+  const connectors = useMemo(() => connectorMap(connectorTypes), [connectorTypes]);
   const [savedId, setSavedId] = useState<string | null>(null);
   const [version, setVersion] = useState<number>(1);
   const [baseConfig, setBaseConfig] = useState<Record<string, unknown>>({});
-  const [job, setJob] = useState<{ id: string; mode: string; interval_ms: number | null } | null>(null);
+  const [job, setJob] = useState<{ id: string; mode: string; interval_ms: number | null; version?: number } | null>(null);
+  const [newConfigs, setNewConfigs] = useState<Partial<Record<StructuredProtocol, NewProtocolValues>>>({});
   const [secretConfigured, setSecretConfigured] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [pickingProtocol, setPickingProtocol] = useState(false);
   // R1-22: an Edit dialog is an edit from the first frame (title, protocol locked), not "New
   // Connection" until the saved configuration has loaded.
   const isEdit = Boolean(savedId) || Boolean(connectionToEdit);
@@ -187,10 +200,14 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
   const [isTesting, setIsTesting] = useState(false);
   const [testResult, setTestResult] = useState<CommissionResult | null>(null);
 
-  const protocolChoices = useMemo(
-    () => PROTOCOLS.filter((item) => !allowedProtocols || allowedProtocols.includes(item.id)),
-    [allowedProtocols],
-  );
+  const activeConnector = connectors.get(protocol);
+  const showsInterval =
+    INTERVAL_PROTOCOLS.includes(protocol) ||
+    (isNewProtocol(protocol) && (activeConnector ? activeConnector.capabilities.can_poll : true));
+  const intervalMin = isNewProtocol(protocol) && activeConnector ? activeConnector.min_interval_ms : pollIntervalMin(protocol);
+  const currentNewValues = isNewProtocol(protocol)
+    ? (newConfigs[protocol] || defaultNewProtocolValues(protocol))
+    : ({} as NewProtocolValues);
 
   const resetProtocolFields = () => {
     setModbusHost('');
@@ -235,12 +252,22 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
     setVersion(Number(detail.version || 1));
     setBaseConfig(cfg);
     setSecretConfigured(Boolean(detail.secret_configured));
-    setJob(firstJob ? { id: firstJob.id, mode: String(firstJob.mode || 'POLL'), interval_ms: firstJob.interval_ms ?? null } : null);
+    setJob(
+      firstJob
+        ? {
+            id: firstJob.id,
+            mode: String(firstJob.mode || 'POLL'),
+            interval_ms: firstJob.interval_ms ?? null,
+            version: typeof firstJob.version === 'number' ? firstJob.version : undefined,
+          }
+        : null,
+    );
     setProtocol(proto);
     setName(detail.name);
     setSiteId(String(detail.site_id || ''));
-    setIntervalMs(num(firstJob?.interval_ms, DEFAULT_INTERVAL[proto] || 1000));
+    setIntervalMs(num(firstJob?.interval_ms, defaultIntervalFor(proto, connectors.get(proto))));
     resetProtocolFields();
+    setNewConfigs(isNewProtocol(proto) ? { [proto]: loadNewProtocolValues(proto, cfg) } : {});
     if (proto === 'modbus') {
       setModbusHost(String(cfg.host || ''));
       setModbusPort(num(cfg.port, 502));
@@ -295,6 +322,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
     setShowSecret(false);
     setDirty(false);
     setSitesLoaded(false);
+    setPickingProtocol(!connectionToEdit && !defaultProtocol && allowedProtocols?.length !== 1);
     let cancelled = false;
     api<{ items: Array<{ id: string; name: string; code?: string }> }>('/api/v1/sites')
       .then((res) => {
@@ -345,8 +373,9 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
       setName('');
       setSiteId(defaultSiteId || '');
       setProtocol(proto);
-      setIntervalMs(DEFAULT_INTERVAL[proto] || 1000);
+      setIntervalMs(defaultIntervalFor(proto, connectors.get(proto)));
       resetProtocolFields();
+      setNewConfigs({});
     }
     window.setTimeout(() => firstFieldRef.current?.focus(), 0);
     return () => {
@@ -386,16 +415,35 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
 
   const chooseProtocol = (next: ProtocolType) => {
     setProtocol(next);
-    setIntervalMs(DEFAULT_INTERVAL[next] || 1000);
+    setIntervalMs(defaultIntervalFor(next, connectors.get(next)));
     setSecret('');
     setFieldErrors({});
+    if (isNewProtocol(next)) {
+      setNewConfigs((prev) => (prev[next] ? prev : { ...prev, [next]: defaultNewProtocolValues(next) }));
+    }
     markDirty();
+  };
+
+  const updateNewValue = (key: string, value: string) => {
+    if (!isNewProtocol(protocol)) return;
+    setNewConfigs((prev) => ({
+      ...prev,
+      [protocol]: { ...(prev[protocol] || defaultNewProtocolValues(protocol)), [key]: value },
+    }));
+    markDirty();
+    setFieldErrors((prev) => {
+      if (!prev[key]) return prev;
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
   };
 
   const needsSecret =
     (protocol === 'mqtt' && mqttAuth === 'userpass') ||
     (protocol === 'opcua' && opcAuth === 'userpass') ||
-    (protocol === 'http' && httpAuth !== 'none');
+    (protocol === 'http' && httpAuth !== 'none') ||
+    protocol === 'sql_database';
 
   const secretLabel =
     protocol === 'http' && httpAuth === 'api_key'
@@ -411,7 +459,10 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
     const port = (value: number, key: string) => {
       if (!Number.isInteger(value) || value < 1 || value > 65535) errors[key] = 'Port must be between 1 and 65535.';
     };
-    if (protocol === 'modbus') {
+    if (isNewProtocol(protocol)) {
+      const values = newConfigs[protocol] || defaultNewProtocolValues(protocol);
+      Object.assign(errors, validateNewProtocolValues(protocol, values));
+    } else if (protocol === 'modbus') {
       if (!modbusHost.trim()) errors.modbusHost = 'Host is required.';
       port(modbusPort, 'modbusPort');
       if (!Number.isInteger(unitId) || unitId < 0 || unitId > 247) errors.unitId = 'Unit ID must be between 0 and 247.';
@@ -435,8 +486,8 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
       if (wsTimeout < 200 || wsTimeout > 30000) errors.wsTimeout = 'Timeout must be 200–30000 ms.';
     }
     if (needsSecret && !secret && !(isEdit && secretConfigured)) errors.secret = `${secretLabel} is required.`;
-    if (INTERVAL_PROTOCOLS.includes(protocol)) {
-      const intervalError = validatePollInterval(protocol, intervalMs);
+    if (showsInterval) {
+      const intervalError = validatePollInterval(protocol, intervalMs, intervalMin);
       if (intervalError) errors.intervalMs = intervalError;
     }
     return errors;
@@ -445,6 +496,10 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
   const buildConfig = (): Record<string, unknown> => {
     // Start from the stored config so keys this form does not manage (e.g. MQTT topics) are preserved.
     const base: Record<string, unknown> = isEdit ? { ...baseConfig } : {};
+    if (isNewProtocol(protocol)) {
+      const values = newConfigs[protocol] || defaultNewProtocolValues(protocol);
+      return buildNewProtocolConfig(protocol, values, base);
+    }
     if (protocol === 'modbus') {
       return { ...base, host: modbusHost.trim(), port: modbusPort, unit_id: unitId, timeout_ms: modbusTimeout, retries: modbusRetries };
     }
@@ -525,12 +580,24 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
       if (isEdit && savedId) {
         if (!dirty && !secret) return savedId;
         // Interval lives on the acquisition job; update it first so the PATCH release carries it.
-        if (job && INTERVAL_PROTOCOLS.includes(protocol) && job.interval_ms !== intervalMs) {
-          await api('/api/v1/jobs', {
-            method: 'POST',
-            body: JSON.stringify({ connection_id: savedId, mode: job.mode, interval_ms: intervalMs }),
-          });
-          setJob({ ...job, interval_ms: intervalMs });
+        if (job && showsInterval && job.interval_ms !== intervalMs) {
+          if (isNewProtocol(protocol) && job.version != null) {
+            const patched = await api<{ version?: number }>(`/api/v1/jobs/${encodeURIComponent(job.id)}`, {
+              method: 'PATCH',
+              body: JSON.stringify({ version: job.version, interval_ms: intervalMs }),
+            });
+            setJob({
+              ...job,
+              interval_ms: intervalMs,
+              version: typeof patched?.version === 'number' ? patched.version : job.version + 1,
+            });
+          } else {
+            await api('/api/v1/jobs', {
+              method: 'POST',
+              body: JSON.stringify({ connection_id: savedId, mode: job.mode, interval_ms: intervalMs }),
+            });
+            setJob({ ...job, interval_ms: intervalMs });
+          }
         }
         const updated = await api<ConnectionDetail>(`/api/v1/connections/${encodeURIComponent(savedId)}`, {
           method: 'PATCH',
@@ -544,7 +611,8 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
         applyDetail(updated);
         setSecret('');
         setDirty(false);
-        onSuccess({ id: updated.id, name: updated.name, protocol });
+        const updatedJobId = updated.jobs?.[0]?.id;
+        onSuccess({ id: updated.id, name: updated.name, protocol, ...(updatedJobId ? { jobId: updatedJobId } : {}) });
         return updated.id;
       }
       const siteEdges = edges.filter((edge) => (edge.site_id || edge.siteId) === siteId);
@@ -552,17 +620,18 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
         method: 'POST',
         body: JSON.stringify({
           name: name.trim(),
-          protocol: STORED_PROTOCOL[protocol],
+          protocol: storedProtocol(protocol),
           site_id: siteId,
           edge_id: siteEdges.length === 1 ? siteEdges[0].id : undefined,
-          config: INTERVAL_PROTOCOLS.includes(protocol) ? { ...config, interval_ms: intervalMs } : config,
+          config: showsInterval ? { ...config, interval_ms: intervalMs } : config,
           secret_input: needsSecret && secret ? secret : undefined,
         }),
       });
       applyDetail(created);
       setSecret('');
       setDirty(false);
-      onSuccess({ id: created.id, name: created.name, protocol });
+      const createdJobId = created.jobs?.[0]?.id;
+      onSuccess({ id: created.id, name: created.name, protocol, ...(createdJobId ? { jobId: createdJobId } : {}) });
       return created.id;
     } catch (err) {
       setGeneralError(describeError(err));
@@ -719,13 +788,15 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
   const httpPaths = protocol === 'http' && savedId ? httpPathsOfConnection(signals, savedId) : new Set<string>();
   const httpBudget = protocol === 'http' && httpPaths.size > 0 && intervalMs > 0 ? rateBudget(httpPaths.size, intervalMs, httpRateLimit || 1) : null;
 
-  const intervalHint = `${
-    protocol === 'http'
-      ? 'Each distinct path is requested once per interval. Keep requests per minute under the source rate limit (5000 ms recommended).'
-      : protocol === 'websocket'
-        ? 'Latest values are emitted at most once per interval, only when a frame arrived.'
-        : 'How often the collector reads the source.'
-  } Applies to the whole connection job: every resource read through this connection. ${pollIntervalMin(protocol)}–86 400 000 ms.`;
+  const intervalHint = isNewProtocol(protocol)
+    ? `Default Job interval. Each Job on this connection can override its own schedule. ${intervalMin}–86 400 000 ms.`
+    : `${
+        protocol === 'http'
+          ? 'Each distinct path is requested once per interval. Keep requests per minute under the source rate limit (5000 ms recommended).'
+          : protocol === 'websocket'
+            ? 'Latest values are emitted at most once per interval, only when a frame arrived.'
+            : 'How often the collector reads the source.'
+      } Applies to the whole connection job: every resource read through this connection. ${pollIntervalMin(protocol)}–86 400 000 ms.`;
 
   return (
     <ModalPortal>
@@ -734,14 +805,14 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+        className={`bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full ${pickingProtocol ? 'max-w-3xl' : 'max-w-2xl'} max-h-[90vh] flex flex-col overflow-hidden`}
       >
         <div className="p-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
           <div>
             <h2 id={titleId} className="text-base font-bold text-[#0B2545]">
-              {isEdit ? 'Edit Connection' : 'New Connection'}
+              {isEdit ? 'Edit Connection' : pickingProtocol ? 'Choose protocol' : 'Configure connection'}
             </h2>
-            <p className="text-xs text-[#64748B]">Endpoint, security and polling parameters used by the collector.</p>
+            <p className="text-xs text-[#64748B]">{pickingProtocol ? 'Find the protocol used by your data source.' : 'Endpoint, security and polling parameters used by the collector.'}</p>
           </div>
           <button
             type="button"
@@ -753,6 +824,15 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
           </button>
         </div>
 
+        {pickingProtocol && !isEdit ? (
+          <div className="min-h-0 overflow-y-auto p-5">
+            <ProtocolPicker value={protocol} onSelect={(next) => {
+              if (next !== protocol) chooseProtocol(next);
+              setPickingProtocol(false);
+              window.setTimeout(() => firstFieldRef.current?.focus(), 0);
+            }} connectorTypes={connectorTypes} allowedProtocols={allowedProtocols} />
+          </div>
+        ) : (
         <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-4" noValidate>
           {generalError && (
             <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
@@ -769,31 +849,16 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
 
           <fieldset disabled={loadingDetail} aria-busy={loadingDetail} className="m-0 p-0 border-0 min-w-0 space-y-4 disabled:opacity-60">
 
-          {!isEdit && (
-            <fieldset>
-              <legend className="block text-xs font-bold text-[#475569] mb-1.5 uppercase tracking-wider">Protocol</legend>
-              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-                {protocolChoices.map((item) => {
-                  const Icon = item.icon;
-                  const active = protocol === item.id;
-                  return (
-                    <button
-                      key={item.id}
-                      type="button"
-                      aria-pressed={active}
-                      onClick={() => chooseProtocol(item.id)}
-                      className={`p-3 rounded-xl border text-center transition-all flex flex-col items-center gap-1.5 ${
-                        active ? 'border-[#134074] bg-[#EFF6FF] text-[#134074] font-bold shadow-sm' : 'border-[#CBD5E1] bg-white text-[#475569] hover:border-[#134074]'
-                      }`}
-                    >
-                      <Icon className="w-4 h-4" />
-                      <span className="text-xs">{item.name}</span>
-                    </button>
-                  );
-                })}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <ProtocolIcon protocol={protocol} className="h-5 w-5 shrink-0 text-[#134074]" />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#0B2545]">{PROTOCOL_LABEL[protocol]}</div>
+                <div className="text-xs text-slate-600">{[categoryOfProtocol(protocol)?.title, ((isNewProtocol(protocol) && newConfigs[protocol]?.transport) || connectors.get(protocol)?.transport)?.toUpperCase(), connectors.get(protocol)?.default_port != null ? `Default port ${connectors.get(protocol)?.default_port}` : '', connectors.get(protocol) && connectorModeLabel(connectors.get(protocol)!)].filter(Boolean).join(' · ')}</div>
               </div>
-            </fieldset>
-          )}
+            </div>
+            {!isEdit && allowedProtocols?.length !== 1 && <Button type="button" size="sm" variant="outline" disabled={isSaving || isTesting} onClick={() => setPickingProtocol(true)}>Change protocol</Button>}
+          </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="md:col-span-2">
@@ -1129,14 +1194,24 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
             </div>
           )}
 
-          {INTERVAL_PROTOCOLS.includes(protocol) && (
+          {isNewProtocol(protocol) && (
+            <NewProtocolFields
+              protocol={protocol}
+              values={currentNewValues}
+              errors={fieldErrors}
+              setField={updateNewValue}
+              secretSlot={protocol === 'sql_database' ? secretInput : undefined}
+            />
+          )}
+
+          {showsInterval && (
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
                 <label className={labelCls} htmlFor={`${titleId}-interval`}>{protocol === 'websocket' ? 'Emit interval (ms)' : 'Poll interval (ms)'}</label>
                 <input
                   id={`${titleId}-interval`}
                   type="number"
-                  min={pollIntervalMin(protocol)}
+                  min={intervalMin}
                   max={86400000}
                   step={100}
                   value={Number.isFinite(intervalMs) ? intervalMs : ''}
@@ -1145,7 +1220,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
                     setIntervalMs(next);
                     markDirty();
                     // R3-AD-01: validate inline while typing; the stale message never outlives the value.
-                    const message = validatePollInterval(protocol, next);
+                    const message = validatePollInterval(protocol, next, intervalMin);
                     setFieldErrors(({ intervalMs: _old, ...rest }) => (message ? { ...rest, intervalMs: message } : rest));
                   }}
                   aria-invalid={Boolean(fieldErrors.intervalMs)}
@@ -1195,6 +1270,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
             </div>
           </div>
         </form>
+        )}
       </div>
     </div>
     <ConfirmDialog

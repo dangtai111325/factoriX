@@ -6,14 +6,10 @@ from typing import Any
 
 from pydantic import BaseModel, Field, field_validator
 
+from factorix_core.protocol_catalog import capabilities_by_protocol
 
-CAPABILITIES = {
-    "modbus_tcp": {"can_test": True, "can_discover": True, "can_poll": True, "can_subscribe": False, "can_write": False},
-    "opcua": {"can_test": True, "can_discover": True, "can_poll": True, "can_subscribe": True, "can_write": False},
-    "mqtt": {"can_test": True, "can_discover": True, "can_poll": False, "can_subscribe": True, "can_write": False},
-    "http": {"can_test": True, "can_discover": True, "can_poll": True, "can_subscribe": False, "can_write": False},
-    "websocket": {"can_test": True, "can_discover": True, "can_poll": False, "can_subscribe": True, "can_write": False},
-}
+
+CAPABILITIES = capabilities_by_protocol()
 SUBSCRIBE_PROTOCOLS = {"mqtt", "websocket"}
 _SECRET_AUTH = {"api_key", "basic", "bearer"}
 

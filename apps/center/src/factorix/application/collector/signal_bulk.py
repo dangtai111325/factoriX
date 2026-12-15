@@ -7,7 +7,7 @@ from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.domain.source_address import AddressCheck
+from factorix.domain.source_address import AddressCheck, STRUCTURED_ADDRESSES, validate_address_patch
 from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_one, jsonb, parse_uuid, utcnow
 from factorix.platform.errors import AppError
 
@@ -65,7 +65,7 @@ async def bulk_signals(
             errors.append({"path": f"items[{index}].data_type", "code": "INVALID"})
             continue
 
-        source = item.source_field
+        source = dict(item.source_field) if item.source_field is not None else None
         if source:
             address = source.get("address") or {}
             native_type = str(address.get("native_type", "")).lower()
@@ -82,7 +82,7 @@ async def bulk_signals(
                 job_site = await fetch_one(
                     session,
                     """
-                    SELECT c.site_id FROM acquisition_jobs j
+                    SELECT c.site_id, c.protocol FROM acquisition_jobs j
                     JOIN connections c ON c.id = j.connection_id
                     WHERE j.id = :id AND c.tenant_id = :tenant_id
                     """,
@@ -95,6 +95,15 @@ async def bulk_signals(
                     has_site_mismatch = True
                     errors.append({"path": f"items[{index}].source_field.acquisition_job_id", "code": "SITE_MISMATCH"})
                     continue
+                protocol = job_site.get("protocol")
+                if protocol in STRUCTURED_ADDRESSES:
+                    checked = validate_address_patch(protocol, None, address, data_type=data_type)
+                    if not checked.ok:
+                        for entry in checked.errors:
+                            errors.append({**entry, "path": f"items[{index}].source_field.address.{entry['path']}"})
+                        continue
+                    source["address"] = checked.address
+                    source["address_kind"] = protocol
 
         seen.add(key)
         exists = await fetch_one(
@@ -107,6 +116,7 @@ async def bulk_signals(
             continue
         dumped = item.model_dump()
         dumped["data_type"] = data_type
+        dumped["source_field"] = source
         prepared.append(dumped)
 
     if errors and body.atomic:
@@ -472,7 +482,7 @@ async def bulk_action_signals(session: AsyncSession, tenant_id: UUID, actor: UUI
         await _set_binding_enabled(session, ids, False)
         await execute(session, "UPDATE signal_definitions SET version = version + 1, updated_at = :now WHERE id = ANY(:ids) AND tenant_id = :tenant_id", {"now": now, "ids": ids, "tenant_id": tenant_id})
     else:
-        await execute(session, "UPDATE signal_definitions SET status = 'ARCHIVED', version = version + 1, updated_at = :now WHERE id = ANY(:ids) AND tenant_id = :tenant_id", {"now": now, "ids": ids, "tenant_id": tenant_id})
+        await execute(session, "UPDATE signal_definitions SET status = 'ARCHIVED', archived_at = COALESCE(archived_at, :now), version = version + 1, updated_at = :now WHERE id = ANY(:ids) AND tenant_id = :tenant_id", {"now": now, "ids": ids, "tenant_id": tenant_id})
         await _set_binding_enabled(session, ids, False)
     await _notify_config_changed(session, tenant_id)
     from factorix.application.replication.catalog_export import emit_catalog_change_safely

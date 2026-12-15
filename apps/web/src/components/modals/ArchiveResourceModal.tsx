@@ -197,6 +197,7 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
                     <li>No signals are bound to this {typeLabel}, so no data collection stops.</li>
                   )}
                   <li>It disappears from the hierarchy and the knowledge graph. Stored history is kept.</li>
+                  <li>Archived items are permanently deleted after 30 days by default if not restored, unless still referenced.</li>
                   <li>You can undo immediately from the confirmation toast after archiving.</li>
                 </ul>
 

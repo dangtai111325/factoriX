@@ -739,5 +739,23 @@
     "tests": [],
     "rule": "`storage` and `resources` report Docker daemon usage from `docker system df` but leave `estimated_reclaimable`, `docker_logical_reclaimed` and `host_free_space_delta` null and say so in a note, because no safe cleanup candidate is recorded. The release export reports compressed and uncompressed image-archive bytes separately, since those are the two numbers that differ on disk. No surface converts a logical image size into claimed freed disk space.",
     "verification_gap": "The null fields are policy, not measurements, and nothing tests that a future implementation keeps logical and physical numbers distinct."
+  },
+  {
+    "id": "structured-job-isolation",
+    "title": "Structured Connection edits do not overwrite Job settings",
+    "domains": [
+      "connections-commissioning",
+      "acquisition-runtime"
+    ],
+    "paths": [
+      "apps/center/src/factorix/application/collector/connections.py",
+      "apps/center/src/factorix/transport/http/routers/connections.py",
+      "apps/acquisition/src/factorix_acquisition/driver_registry.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_connection_job_isolation.py",
+      "apps/acquisition/tests/integration/test_acq_7_protocols_e2e.py"
+    ],
+    "rule": "Structured connection edits increment linked Jobs config_revision but not Job versions, intervals, timeouts or source settings. Job mutations operate on the selected Job ID; Field binding remains explicit. Legacy connection PATCH behavior is preserved."
   }
 ]

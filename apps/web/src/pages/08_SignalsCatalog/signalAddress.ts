@@ -9,6 +9,7 @@
  */
 import { api, ApiError } from '../../api/client';
 import { ProtocolType, SignalItem } from '../../types';
+import { isNewProtocol } from '../../lib/protocols';
 
 export type AddressFieldKind = 'text' | 'int' | 'select' | 'bool' | 'timestamp_path';
 
@@ -44,6 +45,20 @@ const TIMESTAMP_PATH: AddressFieldSpec = {
   placeholder: '$.meta.source_timestamp',
   help: 'Default: the source_timestamp next to the field in the same object.',
 };
+
+const native = ['bool', 'int8', 'uint8', 'int16', 'uint16', 'int32', 'uint32', 'int64', 'uint64', 'float32', 'float64', 'string'];
+const choice = (key: string, label: string, values: string[], removable = false): AddressFieldSpec => ({
+  key, label, kind: 'select', removable, required: !removable,
+  options: values.map((value) => ({ value, label: value })),
+});
+const numberAddress = (key: string, label: string, min: number, max: number, required = false): AddressFieldSpec => ({
+  key, label, kind: 'int', min, max, required, removable: !required,
+});
+const nameAddress = (key: string, label: string, required = true): AddressFieldSpec => ({
+  key, label, kind: 'text', required, removable: !required, textual: true,
+});
+const nativeAddress = choice('native_type', 'Native type', native);
+const wordOrder = choice('word_order', 'Word order', ['ABCD', 'CDAB'], true);
 
 export const ADDRESS_FIELDS: Record<ProtocolType, AddressFieldSpec[]> = {
   modbus: [
@@ -133,11 +148,59 @@ export const ADDRESS_FIELDS: Record<ProtocolType, AddressFieldSpec[]> = {
     TIMESTAMP_PATH,
     ...COMMON,
   ],
+  siemens_s7: [
+    choice('area', 'Area', ['DB', 'I', 'Q', 'M', 'T', 'C']), numberAddress('db_number', 'DB number', 1, 65535),
+    numberAddress('byte_offset', 'Byte / timer index', 0, 0x1fffff, true), numberAddress('bit_offset', 'Bit offset', 0, 7),
+    nativeAddress, numberAddress('string_length', 'String length', 1, 254), choice('byte_order', 'Byte order', ['big', 'little'], true), ...COMMON,
+  ],
+  mitsubishi_mc: [
+    choice('device_code', 'Device code', ['D', 'M', 'X', 'Y', 'W', 'R', 'ZR']),
+    numberAddress('device_number', 'Device number (decimal value)', 0, 0xffffff, true), choice('device_radix', 'Display radix', ['decimal', 'hex']),
+    numberAddress('bit_offset', 'Bit offset', 0, 15), nativeAddress, numberAddress('string_length', 'String length', 1, 256), wordOrder, ...COMMON,
+  ],
+  ethernet_ip: [
+    {
+      key: 'address_mode',
+      label: 'Address mode',
+      kind: 'select',
+      options: [
+        { value: 'tag', label: 'Tag path (Logix)' },
+        { value: 'cip_object', label: 'CIP object (Generic CIP)' },
+      ],
+      help: 'Tag path for Logix; Class/Instance/Attribute for Generic CIP.',
+    },
+    nameAddress('tag_path', 'Tag path', false),
+    numberAddress('class_id', 'Class ID', 1, 65535),
+    numberAddress('instance_id', 'Instance ID', 0, 65535),
+    numberAddress('attribute_id', 'Attribute ID', 1, 65535),
+    numberAddress('byte_offset', 'Byte offset', 0, 4096),
+    numberAddress('array_index', 'Array index', 0, 0xffffffff),
+    numberAddress('bit_offset', 'Bit offset', 0, 63),
+    numberAddress('string_length', 'String length', 1, 256),
+    choice('native_type', 'Native type', [...native, 'sint', 'usint', 'int', 'uint', 'dint', 'udint', 'lint', 'ulint', 'real', 'lreal']), ...COMMON,
+  ],
+  omron_fins: [
+    choice('memory_area', 'Memory area', ['CIO', 'W', 'H', 'A', 'D', 'EM', 'F']), numberAddress('word_address', 'Word address', 0, 65535, true),
+    numberAddress('bit_offset', 'Bit offset', 0, 15), nativeAddress, numberAddress('string_length', 'String length', 1, 256), wordOrder, ...COMMON,
+  ],
+  beckhoff_ads: [
+    choice('address_mode', 'Address mode', ['symbol', 'index_offset']), nameAddress('symbol', 'Symbol', false),
+    numberAddress('index_group', 'Index group', 0, 0xffffffff), numberAddress('index_offset', 'Index offset', 0, 0xffffffff),
+    nativeAddress, numberAddress('string_length', 'String length', 1, 1024), numberAddress('array_length', 'Array length', 1, 128), ...COMMON,
+  ],
+  bacnet_ip: [
+    choice('object_type', 'Object type', ['analog-input', 'analog-output', 'analog-value', 'binary-input', 'binary-output', 'binary-value', 'multi-state-input', 'multi-state-output', 'multi-state-value', 'accumulator', 'pulse-converter', 'integer-value', 'positive-integer-value', 'large-analog-value', 'characterstring-value', 'device']),
+    numberAddress('object_instance', 'Object instance', 0, 4194302, true),
+    choice('property', 'Property', ['present-value', 'status-flags', 'reliability', 'out-of-service', 'units', 'object-name', 'description', 'object-list']),
+    numberAddress('array_index', 'Array index', 0, 0xffffffff), choice('native_type', 'Native type', native, true), ...COMMON,
+  ],
+  sql_database: [nameAddress('column', 'Query column alias'), nativeAddress, ...COMMON],
 };
 
 export function protocolOfSignal(signal: SignalItem): ProtocolType | null {
   const raw = (signal.connectionProtocol || signal.addressKind || '').toLowerCase();
   if (!raw) return null;
+  if (isNewProtocol(raw)) return raw;
   if (raw.includes('modbus')) return 'modbus';
   if (raw.includes('opc')) return 'opcua';
   if (raw.includes('mqtt')) return 'mqtt';

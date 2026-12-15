@@ -67,6 +67,8 @@ class JobSpec:
     tenant_id: str = ""
     site_id: str | None = None
     config_revision: int = 1
+    name: str = "Default Job"
+    source_config: dict[str, Any] = dc_field(default_factory=dict)
 
     @property
     def config(self) -> dict[str, Any]:
@@ -163,10 +165,12 @@ def build_specs(snapshot: dict[str, Any]) -> dict[str, JobSpec]:
             tenant_id=tenant_id,
             site_id=site_id,
             config_revision=job_rev,
+            name=str(job.get("name") or "Default Job"),
+            source_config=dict(job.get("source_config_json") or {}),
         )
         spec.fingerprint = _digest(
             {
-                "job": {k: job.get(k) for k in ("id", "mode", "interval_ms", "timeout_ms", "enabled", "schedule_json")},
+                "job": {k: job.get(k) for k in ("id", "mode", "interval_ms", "timeout_ms", "enabled", "schedule_json", "name", "source_config_json")},
                 "connection": conn_fp,
                 "subscription": (
                     {k: (connection.get("config_json") or {}).get(k) for k in sorted(MQTT_SUBSCRIPTION_KEYS)}
@@ -574,7 +578,13 @@ class JobRunner:
             return bad + (await read_opc(connector, nodes) if nodes else [])
         if spec.protocol == "http":
             return await self._read_http(connector)
-        raise ConnectorError("PROTOCOL", f"Protocol '{spec.protocol}' does not support polling.")
+        read_batch = getattr(connector, "read_batch", None)
+        if read_batch is None:
+            raise ConnectorError("PROTOCOL", f"Protocol '{spec.protocol}' does not support polling.")
+        result = await read_batch(spec.fields, timeout_ms=spec.timeout_ms, job_source_config=spec.source_config)
+        if result and all(row.error_code for row in result):
+            raise ConnectorError(result[0].error_code, "No configured field could be read.")
+        return [Sample(row.field_id, row.value, row.quality, row.source_time, row.error_code, row.acquired_at) for row in result]
 
     async def _read_http(self, connector: HttpPullConnector) -> list[Sample]:
         spec = self.spec

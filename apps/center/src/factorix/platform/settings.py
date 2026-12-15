@@ -111,6 +111,7 @@ class Settings(BrokerSettings):
     tdengine_vgroups: int | None = Field(default=1, ge=1, le=64)
     tdengine_query_timeout_s: float = Field(default=15.0, ge=1.0, le=120.0)
     tdengine_ddl_timeout_s: float = Field(default=45.0, ge=5.0, le=300.0)
+    archive_retention_days: int = Field(default=30, ge=1, le=3650)
     operational_history_days: int = Field(default=7, ge=1, le=3650)
     storage_export_dir: str = ""
 

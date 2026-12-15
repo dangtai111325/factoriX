@@ -12,3 +12,11 @@ before external distribution. The referenced licenses are not a complete
 inventory of all dependencies and OS packages in the images.
 Docker Desktop is not included. Review its terms for your organization:
 https://www.docker.com/legal/docker-subscription-service-agreement/.
+
+Acquisition connector dependencies (see upstream release distributions for notices):
+python-snap7 3.8.0: MIT (https://pypi.org/project/python-snap7/3.8.0/).
+bacpypes3 0.1.1: MIT (https://pypi.org/project/bacpypes3/0.1.1/).
+asyncmy 0.3.0: Apache-2.0 (https://pypi.org/project/asyncmy/0.3.0/).
+python-tds 1.17.1: MIT (https://pypi.org/project/python-tds/1.17.1/).
+pyOpenSSL 26.5.1: Apache-2.0 (https://pypi.org/project/pyOpenSSL/26.5.1/).
+sqlglot 30.40.0: MIT (https://pypi.org/project/sqlglot/30.40.0/).

@@ -5,10 +5,6 @@ import {
   Plus,
   Search,
   Network,
-  RadioTower,
-  Cable,
-  Cloud,
-  Waypoints,
   MoreVertical,
   Activity,
   Play,
@@ -38,6 +34,8 @@ import { useSubmit } from '../../lib/useSubmit';
 import { translateApiError } from '../../utils/apiErrors';
 import { PauseConnectionDialog } from './PauseConnectionDialog';
 import { collectorSiteLabel } from './collectorName';
+import { PROTOCOL_GROUPS } from './protocolCatalog';
+import { getProtocolIcon } from './protocolVisuals';
 import { notifyModelChanged } from '../../components/shell/modelSync';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { useInstallation } from '../../features/installation';
@@ -47,20 +45,7 @@ type LifecycleOverride = { lifecycleStatus: string; health: string; effectiveHea
 
 type KpiFilter = 'all' | 'connected' | 'idle' | 'degraded' | 'paused';
 
-export const getProtocolIcon = (proto: ProtocolType) => {
-  switch (proto) {
-    case 'mqtt':
-      return <RadioTower className="w-4 h-4 text-[#149580]" />;
-    case 'modbus':
-      return <Network className="w-4 h-4 text-[#1D63BD]" />;
-    case 'opcua':
-      return <Cable className="w-4 h-4 text-[#7B3AE0]" />;
-    case 'websocket':
-      return <Waypoints className="w-4 h-4 text-[#0E7490]" />;
-    default:
-      return <Cloud className="w-4 h-4 text-[#C76114]" />;
-  }
-};
+export { getProtocolIcon };
 
 /** R1-41: per-row state of a connection test (queued by "Test all", running, or its result). */
 const RowTestState: React.FC<{ queued: boolean; running: boolean; result?: CommissionResult; onOpen: () => void }> = ({
@@ -138,7 +123,7 @@ export const ConnectionsPage: React.FC = () => {
 
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
   const [kpiFilter, setKpiFilter] = useState<KpiFilter>('all');
-  const [protocolFilter, setProtocolFilter] = useState<string>('all');
+  const [protocolFilter, setProtocolFilter] = useState<ProtocolType | 'all'>('all');
   const [searchTerm, setSearchTerm] = useState('');
 
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -360,7 +345,7 @@ export const ConnectionsPage: React.FC = () => {
           <p className="text-[13px] text-[#657794]">
             {isCenterReadOnly
               ? 'Read-only mirrored connections aggregated from connected Edge installations.'
-              : 'PLCs, OPC UA servers, MQTT brokers, REST APIs and WebSocket streams read by the FactoriX collector.'}
+              : 'PLCs, building automation, OPC UA servers, MQTT brokers, REST APIs, WebSocket streams and SQL databases read by the FactoriX collector.'}
           </p>
         </div>
         {!isCenterReadOnly && (
@@ -429,7 +414,7 @@ export const ConnectionsPage: React.FC = () => {
         })}
       </div>
 
-      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#CBD5E1] bg-white text-xs shadow-sm w-full sm:w-64">
           <Search className="w-3.5 h-3.5 text-[#64748B]" />
           <input
@@ -457,21 +442,25 @@ export const ConnectionsPage: React.FC = () => {
               : `Test all shown (${filteredConnections.length})`}
           </button>
         )}
-        <div className="flex items-center gap-1 bg-[#F1F5F9] p-1 rounded-xl border border-[#E2E8F0] text-xs flex-wrap">
-          {(['all', 'mqtt', 'modbus', 'opcua', 'http', 'websocket'] as const).map((proto) => (
-            <button
-              key={proto}
-              type="button"
-              aria-pressed={protocolFilter === proto}
-              onClick={() => setProtocolFilter(proto)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
-                protocolFilter === proto ? 'bg-white text-[#0B2545] shadow-sm' : 'text-[#64748B] hover:text-[#0B2545]'
-              }`}
-            >
-              {proto === 'all' ? 'All' : PROTOCOL_LABEL[proto]}
-            </button>
-          ))}
-        </div>
+        <select
+          aria-label="Filter by protocol"
+          value={protocolFilter}
+          onChange={(event) => setProtocolFilter(event.target.value as ProtocolType | 'all')}
+          className="min-w-0 max-w-full rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0B2545] shadow-sm focus-visible:ring-2 focus-visible:ring-blue-500"
+        >
+          <option value="all">All protocols ({connections.length})</option>
+          {PROTOCOL_GROUPS.map((group) => <optgroup key={group.category} label={group.title}>
+            {group.protocols.map((protocol) => {
+              const count = connections.filter((connection) => connection.protocol === protocol).length;
+              return <option key={protocol} value={protocol}>{PROTOCOL_LABEL[protocol]}{count ? ` (${count})` : ''}</option>;
+            })}
+          </optgroup>)}
+        </select>
+        {(protocolFilter !== 'all' || kpiFilter !== 'all' || searchTerm.trim()) && (
+          <button type="button" className="self-start whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold text-[#134074] hover:bg-slate-100 sm:self-auto" onClick={() => { setProtocolFilter('all'); setKpiFilter('all'); setSearchTerm(''); }}>
+            Reset filters
+          </button>
+        )}
       </div>
 
       {!testAll.pending && testedShown.length > 1 && !panelConn && (
@@ -522,7 +511,7 @@ export const ConnectionsPage: React.FC = () => {
             </div>
             <h3 className="text-sm font-bold text-[#0B2545]">No connections found</h3>
             <p className="text-xs text-[#64748B] max-w-sm mx-auto">
-              {connections.length === 0 ? 'Click "New connection" to connect a source: a PLC, OPC UA server, MQTT broker, REST API or WebSocket stream.' : 'No connection matches the filters.'}
+              {connections.length === 0 ? 'Click "New connection" to connect a source: a PLC, building system, OPC UA server, MQTT broker, REST API, WebSocket stream or SQL database.' : 'No connection matches the filters.'}
             </p>
           </div>
         ) : (
@@ -682,6 +671,11 @@ export const ConnectionsPage: React.FC = () => {
           onPauseResume={handlePauseResume}
           pauseBusy={lifecycle.pending}
           onEdit={openEdit}
+          onJobsChanged={() => {
+            notifyModelChanged('connection');
+            notifyCatalogChanged('connections', 'signals');
+            void refresh().catch((error) => console.warn('Refresh after a Job change failed', error));
+          }}
         />
       )}
 

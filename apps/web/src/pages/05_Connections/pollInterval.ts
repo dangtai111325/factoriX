@@ -10,8 +10,8 @@ export function pollIntervalMin(protocol: string): number {
 }
 
 /** Error message for an interval value, or null when it is valid. */
-export function validatePollInterval(protocol: string, value: number): string | null {
-  const min = pollIntervalMin(protocol);
+export function validatePollInterval(protocol: string, value: number, minOverride?: number): string | null {
+  const min = minOverride ?? pollIntervalMin(protocol);
   if (!Number.isFinite(value) || !Number.isInteger(value)) return 'Enter a whole number of milliseconds.';
   if (value < min) {
     return protocol === 'http'

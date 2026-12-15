@@ -380,5 +380,27 @@
     ],
     "tests": [],
     "summary": "Producer: the migration chain (head `0024_catalog_revision_allocator`) and `installation/setup_installation`, which creates the first profile and administrator. Consumer: a first-run verifier, which does not exist as code yet: the document is packaged as `deployment/clean-state-allowlist.json` and read by nothing. It states the pre-first-run exact counts, the post-first-run-before-login counts and the only tables allowed to be non-empty, requires `resource_types.is_system IS TRUE`, and demands zero TDengine samples and snapshots, zero RabbitMQ backlog and zero pending spool rows. Gap: the contract is declared, packaged and unenforced; drift between the seeding code and this file is undetected."
+  },
+  {
+    "id": "structured-connector-jobs",
+    "title": "Read-only structured connector and named Job contract",
+    "domains": [
+      "connections-commissioning",
+      "acquisition-runtime",
+      "ot-network-policy"
+    ],
+    "paths": [
+      "apps/shared/src/factorix_core/protocol_catalog.py",
+      "apps/acquisition/src/factorix_acquisition/driver_registry.py",
+      "apps/center/src/factorix/transport/http/routers/connections.py",
+      "apps/center/migrations/versions/0025_protocol_driver_framework.py",
+      "apps/shared/src/factorix_core/sql_validator.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_connection_job_isolation.py",
+      "apps/acquisition/tests/unit/test_driver_sql_database.py",
+      "apps/acquisition/tests/integration/test_acq_7_protocols_e2e.py"
+    ],
+    "summary": "Catalog capabilities drive the UI, exact Job IDs bind Fields, and SQL Snapshot validates and binds parameters before capped execution. The 12-protocol integration exercises existing RabbitMQ delivery and replay; PLC/BMS evidence is simulator-only. See docs/README.md."
   }
 ]

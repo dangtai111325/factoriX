@@ -52,7 +52,12 @@ async def build_and_run() -> None:
     if not amqp_url:
         raise SystemExit("Missing FACTORIX_RABBITMQ_URL.")
 
-    allow = [item.strip() for item in os.environ.get("FACTORIX_OT_ALLOWLIST", "").split(",") if item.strip()]
+    allow = [
+        item.strip()
+        for name in ("FACTORIX_OT_ALLOWLIST", "FACTORIX_OT_ALLOWLIST_EXTRA")
+        for item in os.environ.get(name, "").split(",")
+        if item.strip()
+    ]
     data_dir = Path(os.environ.get("FACTORIX_ACQUISITION_DIR", os.environ.get("FACTORIX_DATA_DIR", "acq-data")))
     spool_path = Path(os.environ.get("FACTORIX_SPOOL_PATH", str(data_dir / "spool.sqlite")))
     lkg_path = Path(os.environ.get("FACTORIX_LKG_CONFIG_PATH", str(data_dir / "lkg-config.json")))

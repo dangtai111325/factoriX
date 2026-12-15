@@ -18,20 +18,22 @@ import {
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { useInstallation } from '../../features/installation';
-import { ProtocolType, ResourceNode } from '../../types';
+import { AcquisitionJob, JobMode, ProtocolType, ResourceNode, SqlParameter, SqlSourceConfig } from '../../types';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { validateTopicFilter } from '../../utils/mqttTopic';
 import { api, ApiError } from '../../api/client';
-import { BrowseNode, COLLECTOR_STARTING_MESSAGE, CommissionResult, runCapture, runConnectionTest, useCollectorStarting } from '../../lib/commissioning';
+import { BrowseNode, COLLECTOR_STARTING_MESSAGE, CommissionResult, runCapture, runConnectionTest, runProtocolBrowse, runQueryPreview, SqlPreview, useCollectorStarting } from '../../lib/commissioning';
 import { formatValue } from '../../lib/format';
 import { ConnectionFormModal, SavedConnection } from '../05_Connections/ConnectionFormModal';
 import { ModalPortal } from '../../components/modals/ModalPortal';
-import { PROTOCOL_LABEL } from '../../lib/protocols';
+import { isNewProtocol, PROTOCOL_LABEL, protocolFromApi, storedProtocol, useConnectorTypes } from '../../lib/protocols';
 import { ConnectionStatusCell } from '../05_Connections/connectionStatus';
 import { TestResultPanel } from '../05_Connections/TestResultPanel';
 import { DEFAULT_HTTP_RATE_LIMIT, httpPathsOfConnection, rateBudget } from '../05_Connections/httpRate';
+import { PROTOCOL_GROUPS, matchesProtocolSearch } from '../05_Connections/protocolCatalog';
 import { FieldTable } from './FieldTable';
+import { ConfigureAddressModal } from './address-editors/ConfigureAddressModal';
 import { JsonSampleTree } from './JsonSampleTree';
 import { SimilarResourcesDialog } from './SimilarResourcesDialog';
 import { useLeaveGuard } from './useLeaveGuard';
@@ -59,6 +61,8 @@ import {
   addressKindFor,
   applyRewrite,
   buildAddress,
+  describeAddress,
+  signalTypeForStructured,
   emptyRow,
   keyFromRawName,
   nodeIdField,
@@ -83,7 +87,7 @@ interface ConnDetail {
   edge_id: string;
   version: number;
   config_json?: Record<string, unknown>;
-  jobs?: Array<{ id: string; mode?: string; interval_ms?: number | null }>;
+  jobs?: AcquisitionJob[];
 }
 
 interface SampleView {
@@ -102,18 +106,8 @@ interface TargetOutcome {
 }
 
 
-const POLLING: ProtocolType[] = ['modbus', 'opcua', 'http', 'websocket'];
 const JSON_PROTOCOLS: ProtocolType[] = ['mqtt', 'http', 'websocket'];
 const DRAFT_KEY = 'fx.addData.draft.v2';
-
-function protocolFromApi(value: string): ProtocolType {
-  const v = value.toLowerCase();
-  if (v.includes('modbus')) return 'modbus';
-  if (v.includes('opc')) return 'opcua';
-  if (v.includes('mqtt')) return 'mqtt';
-  if (v.includes('websocket') || v === 'ws') return 'websocket';
-  return 'http';
-}
 
 interface Draft {
   step: number;
@@ -129,6 +123,13 @@ interface Draft {
   timestampPath: string;
   opcTimestampNodeId: string;
   rewrites: TargetRewrite[];
+  jobChoice: string;
+  jobName: string;
+  jobMode: JobMode | '';
+  jobTimeout: string;
+  sqlSource: string;
+  sqlParameters: string;
+  sqlTimestamp: string;
 }
 
 /**
@@ -172,11 +173,26 @@ export const AddDataWizardPage: React.FC = () => {
   const [expandedTargetNodes, setExpandedTargetNodes] = useState<Record<string, boolean>>({});
 
   // Step 2
+  const [connectionSearch, setConnectionSearch] = useState('');
+  const [sourceProtocolFilter, setSourceProtocolFilter] = useState('all');
   const [selectedConnectionId, setSelectedConnectionId] = useState('');
   const [connDetail, setConnDetail] = useState<ConnDetail | null>(null);
   const [connDetailError, setConnDetailError] = useState<string | null>(null);
   const [isConnFormOpen, setIsConnFormOpen] = useState(false);
   const [newConnCreated, setNewConnCreated] = useState<SavedConnection | null>(null);
+
+  const [jobChoice, setJobChoice] = useState('');
+  const [jobName, setJobName] = useState('');
+  const [jobMode, setJobMode] = useState<JobMode | ''>('');
+  const [jobTimeout, setJobTimeout] = useState('3000');
+  const [sqlSource, setSqlSource] = useState('');
+  const [sqlParameters, setSqlParameters] = useState('{}');
+  const [sqlTimestamp, setSqlTimestamp] = useState('');
+  const [paramName, setParamName] = useState('');
+  const [sqlPreview, setSqlPreview] = useState<{ key: string; data: SqlPreview; result: CommissionResult } | null>(null);
+  const [sqlPreviewBusy, setSqlPreviewBusy] = useState(false);
+  const [sqlPreviewError, setSqlPreviewError] = useState('');
+  const connectorTypes = useConnectorTypes(capabilities.can_collect_ot);
 
   // Step 3
   const [mqttTopicFilter, setMqttTopicFilter] = useState('');
@@ -191,6 +207,7 @@ export const AddDataWizardPage: React.FC = () => {
 
   // Step 4
   const [fields, setFields] = useState<FieldRow[]>([]);
+  const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
   const [timestampMode, setTimestampMode] = useState<TimestampMode>('sibling');
   const [timestampPath, setTimestampPath] = useState('');
   const [opcTimestampNodeId, setOpcTimestampNodeId] = useState('');
@@ -263,6 +280,13 @@ export const AddDataWizardPage: React.FC = () => {
       if (draft.timestampPath) setTimestampPath(draft.timestampPath);
       if (draft.opcTimestampNodeId) setOpcTimestampNodeId(draft.opcTimestampNodeId);
       if (Array.isArray(draft.rewrites)) setRewrites(draft.rewrites);
+      setJobChoice(draft.jobChoice || '');
+      setJobName(draft.jobName || '');
+      setJobMode(draft.jobMode || '');
+      setJobTimeout(draft.jobTimeout || '3000');
+      setSqlSource(draft.sqlSource || '');
+      setSqlParameters(draft.sqlParameters || '{}');
+      setSqlTimestamp(draft.sqlTimestamp || '');
       // An explicit ?step in the URL is the user's place; the remembered draft step only fills in
       // when the URL does not say.
       if (urlStep) setCurrentStep(urlStep);
@@ -271,7 +295,7 @@ export const AddDataWizardPage: React.FC = () => {
     if (queryResourceId) setSelectedTargetId(queryResourceId);
     if (queryConnectionId) {
       setSelectedConnectionId(queryConnectionId);
-      if (!restoredDraftRef.current && !urlStep) setCurrentStep(queryResourceId ? 3 : 1);
+      if (!restoredDraftRef.current && !urlStep) setCurrentStep(queryResourceId ? 2 : 1);
     }
     setDraftApplied(true);
   }, [queryResourceId, queryConnectionId, urlStep]);
@@ -291,14 +315,14 @@ export const AddDataWizardPage: React.FC = () => {
       timestampMode,
       timestampPath,
       opcTimestampNodeId,
-      rewrites,
+      rewrites, jobChoice, jobName, jobMode, jobTimeout, sqlSource, sqlParameters, sqlTimestamp,
     };
     try {
       sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
     } catch (error) {
       console.warn('Add Data draft could not be saved', error);
     }
-  }, [currentStep, selectedTargetId, selectedConnectionId, fields, mqttTopicFilter, mqttQos, httpPath, intervalMs, modbusUnitId, timestampMode, timestampPath, opcTimestampNodeId, rewrites]);
+  }, [currentStep, selectedTargetId, selectedConnectionId, fields, mqttTopicFilter, mqttQos, httpPath, intervalMs, modbusUnitId, timestampMode, timestampPath, opcTimestampNodeId, rewrites, jobChoice, jobName, jobMode, jobTimeout, sqlSource, sqlParameters, sqlTimestamp]);
 
   const clearDraft = () => {
     try {
@@ -329,12 +353,22 @@ export const AddDataWizardPage: React.FC = () => {
     () => (targetSiteId ? connections.filter((c) => !c.siteId || c.siteId === targetSiteId) : connections),
     [connections, targetSiteId],
   );
+  const visibleConnections = siteConnections.filter((connection) => {
+    const query = connectionSearch.trim().toLowerCase();
+    return (sourceProtocolFilter === 'all' || sourceProtocolFilter === connection.protocol)
+      && (!query || `${connection.name} ${connection.endpoint}`.toLowerCase().includes(query) || matchesProtocolSearch(connection.protocol, query));
+  });
 
   const selectedConnection = connections.find((c) => c.id === selectedConnectionId);
   const protocol: ProtocolType = connDetail ? protocolFromApi(connDetail.protocol) : selectedConnection?.protocol || 'mqtt';
   const isJson = JSON_PROTOCOLS.includes(protocol);
-  const isPolling = POLLING.includes(protocol);
-  const job = connDetail?.jobs?.[0];
+  const structured = isNewProtocol(protocol);
+  const editingAddress = fields.find((row) => row.id === editingAddressId);
+  const connectorType = connectorTypes.find((item) => item.protocol === storedProtocol(protocol));
+  const effectiveMode = jobMode || connectorType?.default_job_mode || (protocol === 'mqtt' || protocol === 'websocket' ? 'SUBSCRIBE' : 'POLL');
+  const isPolling = effectiveMode === 'POLL' || protocol === 'websocket';
+  const job = connDetail?.jobs?.find((item) => item.id === jobChoice);
+  const jobReady = Boolean(connDetail?.id === selectedConnectionId && (job || jobChoice === 'new'));
 
   // Load the connection detail (config, job interval, edge) whenever the selection changes.
   useEffect(() => {
@@ -349,7 +383,6 @@ export const AddDataWizardPage: React.FC = () => {
         if (cancelled) return;
         setConnDetail(detail);
         const cfg = detail.config_json || {};
-        const jobInterval = detail.jobs?.[0]?.interval_ms;
         const proto = protocolFromApi(detail.protocol);
         const fallback = proto === 'http' ? 5000 : 1000;
         // R2-AD-04: the field QoS defaults to the connection's QoS unless the user picked another one.
@@ -366,7 +399,7 @@ export const AddDataWizardPage: React.FC = () => {
           draftConnectionRef.current = null;
           return;
         }
-        setIntervalMs(Number(jobInterval) || fallback);
+        setIntervalMs(fallback);
         if (proto === 'modbus') setModbusUnitId(Number(cfg.unit_id ?? 1));
       })
       .catch((error) => {
@@ -383,6 +416,42 @@ export const AddDataWizardPage: React.FC = () => {
     setSourceTimeValue(null);
     setAcceptUntested(false);
   }, []);
+
+  const chooseJob = (id: string, detail = connDetail) => {
+    const next = detail?.jobs?.find((item) => item.id === id);
+    const proto = detail ? protocolFromApi(detail.protocol) : protocol;
+    const spec = connectorTypes.find((item) => item.protocol === storedProtocol(proto));
+    setJobChoice(id);
+    setJobName(next?.name || '');
+    setJobMode(next?.mode || spec?.default_job_mode || '');
+    setIntervalMs(next?.interval_ms ?? spec?.default_interval_ms ?? (proto === 'http' || proto === 'sql_database' ? 5000 : 1000));
+    setJobTimeout(String(next?.timeout_ms ?? 3000));
+    setSqlSource(next?.source_config_json?.query || '');
+    setSqlParameters(JSON.stringify(next?.source_config_json?.parameters ?? {}, null, 2));
+    setSqlTimestamp(next?.source_config_json?.timestamp_column || '');
+    setSqlPreview(null);
+    setSqlPreviewError('');
+    invalidateTest();
+  };
+
+  useEffect(() => {
+    if (!connDetail || newConnCreated?.id !== connDetail.id || jobChoice) return;
+    const initial = newConnCreated.jobId || connDetail.jobs?.[0]?.id;
+    if (initial) chooseJob(initial, connDetail);
+  }, [connDetail, newConnCreated, jobChoice]);
+
+  const selectConnection = (id: string, nextProtocol: ProtocolType) => {
+    if (id === selectedConnectionId) return;
+    if (nextProtocol !== protocol) {
+      setFields([]);
+      setRewrites([]);
+    }
+    setConnDetail(null);
+    setSelectedConnectionId(id);
+    setSamples([]);
+    setDiscovered(null);
+    chooseJob('', null);
+  };
 
   const settings: AddressSettings = useMemo(
     () => ({ protocol, mqttQos, timestampMode, timestampPath, opcTimestampNodeId, modbusUnitId }),
@@ -437,7 +506,72 @@ export const AddDataWizardPage: React.FC = () => {
     if (!topics.length) setDiscoverError(`No message on "${filter}" within 5 s.`);
   };
 
-  const step3Valid = (): string | null => {
+  const sqlParams = useMemo<Record<string, SqlParameter>>(() => {
+    try { return JSON.parse(sqlParameters); } catch { return {}; }
+  }, [sqlParameters]);
+  const sqlConfig: SqlSourceConfig | null = sqlSource.trim() ? {
+    kind: 'sql_query', mode: 'SNAPSHOT', query: sqlSource.trim(), parameters: sqlParams,
+    timestamp_column: sqlTimestamp || null, max_rows: 1, query_timeout_ms: Number(jobTimeout),
+  } : null;
+  const sqlKey = JSON.stringify([selectedConnectionId, jobChoice, sqlSource, sqlParameters, jobTimeout]);
+  const preview = sqlPreview?.key === sqlKey ? sqlPreview.data : null;
+  const validTimeout = Number.isInteger(Number(jobTimeout)) && Number(jobTimeout) >= 200 && Number(jobTimeout) <= 30000;
+  const previewQuery = async () => {
+    if (!sqlConfig || !validTimeout) return;
+    setSqlPreviewBusy(true);
+    setSqlPreview(null);
+    setSqlPreviewError('');
+    try {
+      const result = await runQueryPreview(selectedConnectionId, sqlConfig);
+      if (!result.passed || !result.preview) setSqlPreviewError(result.message || 'No preview returned.');
+      else setSqlPreview({ key: sqlKey, data: result.preview, result });
+    } finally { setSqlPreviewBusy(false); }
+  };
+  const changeParam = (name: string, value: SqlParameter) => {
+    setSqlParameters(JSON.stringify({ ...sqlParams, [name]: value }));
+    invalidateTest();
+  };
+  const addParam = () => {
+    const name = paramName.trim();
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || Object.prototype.hasOwnProperty.call(sqlParams, name)) return;
+    changeParam(name, '');
+    setParamName('');
+  };
+  const addStructuredAddresses = (addresses: Record<string, unknown>[]) => {
+    setFields((previous) => {
+      const seen = new Set(previous.map((row) => row.structuredAddress && describeAddress(row, protocol)));
+      const keys = new Set(previous.map((row) => row.key));
+      const additions = addresses.flatMap((address) => {
+        const row = emptyRow(protocol, { structuredAddress: address, dataType: signalTypeForStructured(address.native_type) });
+        const summary = describeAddress(row, protocol);
+        if (!summary || seen.has(summary)) return [];
+        seen.add(summary);
+        const base = keyFromRawName(String(address.column ?? address.symbol ?? address.tag_path ?? summary)) || 'field';
+        let key = base;
+        for (let n = 2; keys.has(key); n += 1) key = `${base.slice(0, 55)}_${n}`;
+        keys.add(key);
+        return [{ ...row, key, displayName: String(address.column ?? summary) }];
+      });
+      return [...previous, ...additions];
+    });
+    invalidateTest();
+  };
+  const mapSqlColumns = () => {
+    if (!preview) return;
+    addStructuredAddresses(preview.columns.filter((column) => column.name !== sqlTimestamp && /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(column.name)).map(({ name, type }) => ({
+      column: name,
+      native_type: /bool|^bit$/i.test(type) ? 'bool' : /int/i.test(type) ? 'int64' : /float|real|double|decimal|numeric/i.test(type) ? 'float64' : 'string',
+    })));
+  };
+  const step3Valid = (requirePreview = true): string | null => {
+    if (!jobReady || !jobName.trim()) return 'Choose a Job and enter its name.';
+    if (!validTimeout) return 'Job timeout must be a whole number from 200 to 30 000 ms.';
+    if (protocol === 'sql_database') {
+      if (!sqlConfig) return 'Enter a read-only Snapshot query.';
+      if (requirePreview && !preview) return 'Run Query Preview for the current query and parameters.';
+      if (preview && (preview.rows.length > 1 || preview.truncated)) return 'A Snapshot query must return at most one row.';
+      if (preview && sqlTimestamp && !preview.columns.some((column) => column.name === sqlTimestamp)) return 'Choose a timestamp column returned by the query.';
+    }
     if (protocol === 'mqtt') return validateTopicFilter(mqttTopicFilter);
     if (protocol === 'http' && !httpPath.trim().startsWith('/')) return 'Enter the request path, starting with /.';
     if (isPolling && intervalError) return intervalError;
@@ -447,13 +581,11 @@ export const AddDataWizardPage: React.FC = () => {
 
   // R3-AD-01: the interval belongs to the connection job, so it is validated inline and the change
   // is spelled out for every machine read through that connection.
-  const intervalError = isPolling ? validatePollInterval(protocol, intervalMs) : null;
+  const intervalError = isPolling
+    ? validatePollInterval(protocol, intervalMs) || (connectorType && intervalMs < connectorType.min_interval_ms ? `Enter ${connectorType.min_interval_ms} ms or more.` : null)
+    : null;
   const currentJobInterval = job?.interval_ms != null ? Number(job.interval_ms) : null;
   const intervalChanges = isPolling && currentJobInterval !== null && !intervalError && currentJobInterval !== intervalMs;
-  const connectionMachineCount = useMemo(
-    () => new Set(connectionSignals.map((s) => s.resourceId).filter(Boolean)).size,
-    [connectionSignals],
-  );
 
   // ---------------------------------------------------------------- Step 4: JSON protocols
   const activeSample = samples[sampleIndex];
@@ -644,6 +776,12 @@ export const AddDataWizardPage: React.FC = () => {
   );
 
   const validateCurrentRows = (): boolean => {
+    if (protocol === 'sql_database') {
+      if (!preview) { setRowsError('Run Query Preview before testing or saving SQL fields.'); return false; }
+      const aliases = new Set(preview.columns.map((column) => column.name));
+      const unknown = fields.find((row) => !aliases.has(String(row.structuredAddress?.column ?? '')));
+      if (unknown) { setRowsError(`Field ${unknown.key || '(unnamed)'} must use an exact column alias from Query Preview.`); return false; }
+    }
     const result = validateRows(fields, protocol, existingKeys(selectedTargetId));
     setFields(result.rows);
     if (result.hasError) setRowsError('Fix the highlighted rows.');
@@ -672,7 +810,9 @@ export const AddDataWizardPage: React.FC = () => {
     const tsKey = tsNode ? ['source_timestamp', 'source_time_node', '_source_time_node'].find((k) => !usedKeys.has(k)) || '' : '';
     const testFields = fields.map((row) => ({ key: row.key.trim(), name: row.displayName || row.key, data_type: row.dataType, address: buildAddress(row, settings) }));
     if (tsKey) testFields.push({ key: tsKey, name: 'Source time', data_type: 'string', address: { node_id: tsNode, nullable: true } });
-    const result = await runConnectionTest(selectedConnectionId, { mode: 'FULL', fields: testFields });
+    const result = protocol === 'sql_database' && sqlPreview?.key === sqlKey
+      ? sqlPreview.result
+      : await runConnectionTest(selectedConnectionId, { mode: 'FULL', fields: testFields });
     setTesting(false);
     setTestResult(result);
     const samplesObj = result.samples && typeof result.samples === 'object' && !Array.isArray(result.samples) ? (result.samples as Record<string, unknown>) : {};
@@ -682,7 +822,12 @@ export const AddDataWizardPage: React.FC = () => {
       const key = row.key.trim();
       let value: unknown;
       let found = false;
-      if (key in samplesObj && key !== 'meta') {
+      const sqlRow = protocol === 'sql_database' ? preview?.rows[0] : undefined;
+      const sqlColumn = String(row.structuredAddress?.column || '');
+      if (sqlRow && Object.prototype.hasOwnProperty.call(sqlRow, sqlColumn)) {
+        value = sqlRow[sqlColumn];
+        found = true;
+      } else if (key in samplesObj && key !== 'meta') {
         value = samplesObj[key];
         found = true;
       } else if (row.nodeId && row.nodeId in samplesObj) {
@@ -706,11 +851,11 @@ export const AddDataWizardPage: React.FC = () => {
 
   // ---------------------------------------------------------------- Similar machines
   const similarCandidates = useMemo(() => {
-    if (!targetResource) return [];
+    if (!targetResource || structured) return [];
     return resources
       .filter((r) => r.id !== targetResource.id && r.type === targetResource.type && (r.attributes?.siteId || '') === targetSiteId)
       .sort((a, b) => (a.code || '').localeCompare(b.code || ''));
-  }, [resources, targetResource, targetSiteId]);
+  }, [resources, targetResource, targetSiteId, structured]);
 
   const rewriteRows = useMemo(
     () =>
@@ -738,11 +883,9 @@ export const AddDataWizardPage: React.FC = () => {
   };
 
   const startCollecting = async () => {
-    if (!selectedTargetId || !connDetail || !validateCurrentRows()) return;
-    if (isPolling && intervalError) {
-      setSubmitError(intervalError);
-      return;
-    }
+    if (!selectedTargetId || !connDetail || !jobReady || !validateCurrentRows()) return;
+    const setupError = step3Valid();
+    if (setupError) { setSubmitError(setupError); return; }
     setSubmitError(null);
     setOutcomes(null);
     const targets: Array<{ resourceId: string; name: string; rows: FieldRow[]; addresses: Array<Record<string, unknown>> }> = [
@@ -773,19 +916,27 @@ export const AddDataWizardPage: React.FC = () => {
     const results: TargetOutcome[] = [];
     try {
       let jobId = job?.id || '';
-      const subscribe = protocol === 'mqtt';
+      const updates = {
+        name: jobName.trim(), mode: effectiveMode, interval_ms: isPolling ? intervalMs : null,
+        timeout_ms: Number(jobTimeout), enabled: true,
+        ...(protocol === 'sql_database' && sqlConfig ? { source_config_json: sqlConfig } : {}),
+      };
       if (!jobId) {
         const created = await api<{ id: string }>('/api/v1/jobs', {
-          method: 'POST',
-          body: JSON.stringify({ connection_id: connDetail.id, mode: subscribe || protocol === 'websocket' ? 'SUBSCRIBE' : 'POLL', interval_ms: subscribe ? 1000 : intervalMs }),
+          method: 'POST', body: JSON.stringify({ connection_id: connDetail.id, ...updates }),
         });
         jobId = created.id;
-      } else if (isPolling && job && Number(job.interval_ms) !== intervalMs) {
-        await api('/api/v1/jobs', {
-          method: 'POST',
-          body: JSON.stringify({ connection_id: connDetail.id, mode: job.mode || 'POLL', interval_ms: intervalMs }),
+        setJobChoice(jobId);
+      } else if (job && (
+        job.name !== updates.name || job.mode !== updates.mode || job.interval_ms !== updates.interval_ms ||
+        job.timeout_ms !== updates.timeout_ms || !job.enabled || Boolean(updates.source_config_json)
+      )) {
+        await api(`/api/v1/jobs/${encodeURIComponent(jobId)}`, {
+          method: 'PATCH', body: JSON.stringify({ version: job.version, ...updates }),
         });
       }
+      // Keep the selected Job/version current if field insertion must be retried.
+      await api<ConnDetail>(`/api/v1/connections/${encodeURIComponent(connDetail.id)}`).then(setConnDetail);
       const expected = isPolling ? intervalMs : 1000;
       for (const target of targets) {
         try {
@@ -837,8 +988,9 @@ export const AddDataWizardPage: React.FC = () => {
     if (target <= 0) return 0;
     if (!selectedTargetId) return 0;
     if (target < 2) return 1;
-    if (!selectedConnectionId || !connDetail || step3Valid() !== null) return 1;
-    if (target < 3) return 2;
+    if (!selectedConnectionId || !jobReady) return 1;
+    if (target < 3 || step3Valid(false) !== null) return 2;
+    if (target === 3) return 3;
     if (fields.length === 0 || validateRows(fields, protocol, existingKeys(selectedTargetId)).hasError) return 2;
     return Math.min(target, 4);
   };
@@ -898,15 +1050,15 @@ export const AddDataWizardPage: React.FC = () => {
       autoTestedRef.current = false;
       return;
     }
-    if (autoTestedRef.current || testing || testResult || !fields.length || !connDetail) return;
+    if (autoTestedRef.current || testing || testResult || !fields.length || !connDetail || (protocol === 'sql_database' && !preview)) return;
     autoTestedRef.current = true;
     void handleRunTest();
     // handleRunTest reads the current state; re-running it on every field edit is not wanted.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentStep, connDetail]);
+  }, [currentStep, connDetail, preview]);
 
   const testPassed = Boolean(testResult?.passed);
-  const canStart = fields.length > 0 && (testPassed || acceptUntested) && !submitting && !(isPolling && intervalError);
+  const canStart = jobReady && fields.length > 0 && (testPassed || (protocol !== 'sql_database' && acceptUntested)) && !submitting && step3Valid() === null;
 
   // ---------------------------------------------------------------- Render
   const stepTitle = ['Choose target resource', 'Select data source', 'Source address', 'Map fields', 'Review & start'][currentStep - 1];
@@ -1084,8 +1236,8 @@ export const AddDataWizardPage: React.FC = () => {
             )}
           </div>
           <div className="flex justify-end pt-3 border-t border-slate-100">
-            <Button variant="primary" size="sm" disabled={!selectedTargetId} onClick={() => setCurrentStep(selectedConnectionId ? 3 : 2)}>
-              Next: {selectedConnectionId ? 'Source address' : 'Select source'} <ArrowRight className="w-3.5 h-3.5 ml-1" />
+            <Button variant="primary" size="sm" disabled={!selectedTargetId} onClick={() => setCurrentStep(selectedConnectionId && jobReady ? 3 : 2)}>
+              Next: {selectedConnectionId && jobReady ? 'Source address' : 'Select source'} <ArrowRight className="w-3.5 h-3.5 ml-1" />
             </Button>
           </div>
         </Card>
@@ -1103,13 +1255,21 @@ export const AddDataWizardPage: React.FC = () => {
               <Plus className="w-3.5 h-3.5 mr-1" /> New connection
             </Button>
           </div>
+          {siteConnections.length > 0 && <div className="flex flex-col gap-2 sm:flex-row">
+            <input type="search" aria-label="Search connections in wizard" placeholder="Search connections…" value={connectionSearch} onChange={(event) => setConnectionSearch(event.target.value)} className={inputCls} />
+            <select aria-label="Filter source by protocol" value={sourceProtocolFilter} onChange={(event) => setSourceProtocolFilter(event.target.value)} className={`${inputCls} sm:w-auto`}>
+              <option value="all">All protocols</option>
+              {PROTOCOL_GROUPS.map((group) => <optgroup key={group.category} label={group.title}>{group.protocols.map((protocol) => <option key={protocol} value={protocol}>{PROTOCOL_LABEL[protocol]}</option>)}</optgroup>)}
+            </select>
+          </div>}
           {siteConnections.length === 0 ? (
             <div className="p-8 text-center text-[#657794] border border-dashed border-slate-300 rounded-lg text-[12px]">
               No connection exists for this site yet. Click "New connection".
             </div>
           ) : (
-            <div role="radiogroup" aria-label="Connections" className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-              {siteConnections.map((c) => (
+            <div role="radiogroup" aria-label="Connections" className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
+              {!visibleConnections.length && <p role="status" className="p-4 text-center text-xs text-slate-600">No connections match these filters.</p>}
+              {visibleConnections.map((c) => (
                 <div
                   key={c.id}
                   role="radio"
@@ -1118,22 +1278,10 @@ export const AddDataWizardPage: React.FC = () => {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' || e.key === ' ') {
                       e.preventDefault();
-                      setSelectedConnectionId(c.id);
-                      invalidateTest();
+                      selectConnection(c.id, c.protocol);
                     }
                   }}
-                  onClick={() => {
-                    if (c.id !== selectedConnectionId) {
-                      if (c.protocol !== protocol) {
-                        setFields([]);
-                        setRewrites([]);
-                      }
-                      setSelectedConnectionId(c.id);
-                      setSamples([]);
-                      setDiscovered(null);
-                      invalidateTest();
-                    }
-                  }}
+                  onClick={() => selectConnection(c.id, c.protocol)}
                   className={`p-3 flex items-center justify-between cursor-pointer transition ${selectedConnectionId === c.id ? 'bg-blue-50/70 border-l-4 border-blue-600' : 'hover:bg-slate-50'}`}
                 >
                   <div className="min-w-0">
@@ -1148,12 +1296,30 @@ export const AddDataWizardPage: React.FC = () => {
               ))}
             </div>
           )}
+          {connDetail?.id === selectedConnectionId && (
+            <div className="space-y-2 border-t border-slate-200 pt-3">
+              <h4 className="text-sm font-semibold text-[#111B37]">Acquisition Job</h4>
+              <div role="radiogroup" aria-label="Acquisition Jobs" className="max-h-56 space-y-1.5 overflow-y-auto">
+                {(connDetail?.jobs || []).map((item) => <label key={item.id} className={`flex cursor-pointer flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-xs ${jobChoice === item.id ? 'border-blue-400 bg-blue-50' : 'border-slate-200 hover:bg-slate-50'}`}>
+                  <input type="radio" name="wiz-job" checked={jobChoice === item.id} onChange={() => chooseJob(item.id)} />
+                  <span className="font-semibold text-[#111B37]">{item.name}</span>
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700">{item.mode}</span>
+                  <span className="text-slate-600">{item.interval_ms == null ? '—' : `${item.interval_ms} ms`} · {item.field_count} fields</span>
+                  <span className={`ml-auto rounded px-1.5 py-0.5 ${item.enabled ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-100 text-slate-700'}`}>{item.enabled ? 'Enabled' : 'Paused'}</span>
+                </label>)}
+                <label className={`flex cursor-pointer items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-xs font-semibold text-[#134074] ${jobChoice === 'new' ? 'border-blue-400 bg-blue-50' : 'border-slate-300 hover:bg-slate-50'}`}>
+                  <input type="radio" name="wiz-job" checked={jobChoice === 'new'} onChange={() => chooseJob('new')} />
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Create a new Job
+                </label>
+              </div>
+            </div>
+          )}
           {connDetailError && <p role="alert" className="text-[12px] text-red-600">{connDetailError}</p>}
           <div className="flex justify-between pt-3 border-t border-slate-100">
             <Button variant="outline" size="sm" onClick={() => setCurrentStep(1)}>
               <ArrowLeft className="w-3.5 h-3.5 mr-1" /> Back
             </Button>
-            <Button variant="primary" size="sm" disabled={!selectedConnectionId || !connDetail} onClick={() => setCurrentStep(3)}>
+            <Button variant="primary" size="sm" disabled={!jobReady} onClick={() => setCurrentStep(3)}>
               Next: Source address <ArrowRight className="w-3.5 h-3.5 ml-1" />
             </Button>
           </div>
@@ -1181,6 +1347,52 @@ export const AddDataWizardPage: React.FC = () => {
               {protocol === 'modbus' && 'Unit ID / device address and the poll interval. Registers are defined in the next step.'}
             </p>
           </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-[12px]">
+            <label className={labelCls}>Job name<input className={inputCls} value={jobName} maxLength={160} onChange={(e) => setJobName(e.target.value)} /></label>
+            <label className={labelCls}>Mode
+              <select className={inputCls} value={effectiveMode} onChange={(e) => { setJobMode(e.target.value as JobMode); invalidateTest(); }}>
+                {(connectorType?.capabilities.can_poll || effectiveMode === 'POLL') && <option value="POLL">Poll</option>}
+                {(connectorType?.capabilities.can_subscribe || effectiveMode === 'SUBSCRIBE') && <option value="SUBSCRIBE">Subscribe</option>}
+              </select>
+            </label>
+            <label className={labelCls}>Timeout (ms)<input className={inputCls} type="number" min={200} max={30000} value={jobTimeout} onChange={(e) => { setJobTimeout(e.target.value); invalidateTest(); }} /></label>
+          </div>
+
+          {protocol === 'sql_database' && (
+            <div className="space-y-3 rounded-xl border border-slate-200 p-3 text-[12px]">
+              <div className="font-semibold text-[#111B37]">SQL Snapshot · one row per poll</div>
+              <label className={labelCls}>Read-only query<textarea className={`${inputCls} font-mono`} rows={5} maxLength={16384} placeholder="SELECT temperature FROM telemetry WHERE machine_id = :machine_id" value={sqlSource} onChange={(e) => { setSqlSource(e.target.value); invalidateTest(); }} /></label>
+              <div className="space-y-2">
+                <p className="font-semibold">Named parameters <span className="font-normal text-[#657794]">Use :name in the query.</span></p>
+                {Object.entries(sqlParams).map(([name, value]) => {
+                  const type = value === null ? 'null' : typeof value;
+                  return <div key={name} className="flex flex-wrap items-center gap-2">
+                    <code className="w-32 truncate">:{name}</code>
+                    <select aria-label={`${name} parameter type`} className="rounded border border-slate-300 px-2 py-1" value={type} onChange={(e) => changeParam(name, e.target.value === 'number' ? 0 : e.target.value === 'boolean' ? false : e.target.value === 'null' ? null : '')}>
+                      <option value="string">Text</option><option value="number">Number</option><option value="boolean">Boolean</option><option value="null">NULL</option>
+                    </select>
+                    {type === 'boolean' ? <select aria-label={`${name} value`} className="rounded border border-slate-300 px-2 py-1" value={String(value)} onChange={(e) => changeParam(name, e.target.value === 'true')}><option>false</option><option>true</option></select>
+                      : type !== 'null' && <input aria-label={`${name} value`} className="min-w-28 rounded border border-slate-300 px-2 py-1" type={type === 'number' ? 'number' : 'text'} step="any" value={String(value)} onChange={(e) => changeParam(name, type === 'number' ? Number(e.target.value) : e.target.value)} />}
+                    <Button variant="outline" size="sm" onClick={() => { const next = { ...sqlParams }; delete next[name]; setSqlParameters(JSON.stringify(next)); invalidateTest(); }}>Remove</Button>
+                  </div>;
+                })}
+                <div className="flex items-center gap-2"><input aria-label="Parameter name" className="rounded border border-slate-300 px-2 py-1" placeholder="machine_id" value={paramName} onChange={(e) => setParamName(e.target.value)} /><Button size="sm" variant="outline" disabled={!/^[A-Za-z_][A-Za-z0-9_]*$/.test(paramName.trim()) || Object.prototype.hasOwnProperty.call(sqlParams, paramName.trim()) || Object.keys(sqlParams).length >= 64} onClick={addParam}>Add parameter</Button></div>
+              </div>
+              {connectorType?.capabilities.can_query_preview && <Button size="sm" variant="outline" disabled={!sqlConfig || !validTimeout || sqlPreviewBusy} onClick={() => void previewQuery()}>{sqlPreviewBusy ? 'Running on collector…' : 'Run Query Preview'}</Button>}
+              {sqlPreviewError && <p role="alert" className="text-red-700">{sqlPreviewError}</p>}
+              {preview && <>
+                <p role="status" className={preview.rows.length > 1 || preview.truncated ? 'text-red-700' : 'text-[#657794]'}>{preview.rows.length} row(s){preview.truncated ? ' (preview capped)' : ''}. {preview.rows.length > 1 || preview.truncated ? 'Snapshot requires at most one row.' : preview.rows.length ? 'Snapshot cardinality is valid.' : 'No observation will be emitted for an empty result.'}</p>
+                <div className="max-h-64 overflow-auto rounded-lg border border-slate-200">
+                  <table className="w-full text-left"><thead className="bg-slate-50"><tr>{preview.columns.map((column) => <th key={column.name} className="px-2 py-1">{column.name} <span className="font-mono font-normal text-[#657794]">{column.type}</span></th>)}</tr></thead>
+                    <tbody>{preview.rows.map((row, i) => <tr key={i}>{preview.columns.map((column) => <td key={column.name} className="max-w-64 truncate border-t border-slate-100 px-2 py-1 font-mono">{String(row[column.name] ?? 'NULL')}</td>)}</tr>)}</tbody>
+                  </table>
+                </div>
+                <label className={labelCls}>Timestamp column<select className={inputCls} value={sqlTimestamp} onChange={(e) => { setSqlTimestamp(e.target.value); invalidateTest(); }}><option value="">Collector time</option>{preview.columns.map((column) => <option key={column.name} value={column.name}>{column.name}</option>)}</select></label>
+                <Button size="sm" variant="outline" disabled={preview.truncated || preview.rows.length > 1} onClick={mapSqlColumns}>Map preview columns to Fields</Button>
+              </>}
+            </div>
+          )}
 
           {protocol === 'mqtt' && (
             <div className="space-y-3 text-[12px]">
@@ -1303,15 +1515,12 @@ export const AddDataWizardPage: React.FC = () => {
                   <p role="alert" className="text-[11px] text-red-600 mt-1">{intervalError}</p>
                 )}
                 <p id="wiz-interval-help" className="text-[10px] text-[#657794] mt-1">
-                  This is the interval of the whole connection job, not of this resource only: every resource read through{' '}
-                  <span className="font-semibold">{selectedConnection?.name || 'this connection'}</span>
-                  {connectionMachineCount > 0 ? ` (${connectionMachineCount} resource${connectionMachineCount === 1 ? '' : 's'} today)` : ''} uses it.
-                  {' '}Current: {currentJobInterval !== null ? `${currentJobInterval} ms` : 'not set yet'}. Allowed {pollIntervalMin(protocol)}–86 400 000 ms.
+                  Interval for this Job only. Current: {currentJobInterval !== null ? `${currentJobInterval} ms` : 'not set yet'}.
+                  {' '}Allowed {connectorType?.min_interval_ms ?? pollIntervalMin(protocol)}–86 400 000 ms.
                 </p>
                 {intervalChanges && (
                   <p role="status" className="text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-md px-2 py-1 mt-1.5">
-                    Start collecting changes the interval of {selectedConnection?.name || 'the connection'} from {formatInterval(currentJobInterval as number)} to {formatInterval(intervalMs)}
-                    {connectionMachineCount > 0 ? ` for all ${connectionMachineCount} resource${connectionMachineCount === 1 ? '' : 's'} on it` : ''}.
+                    Start collecting changes only {job?.name || 'this Job'} from {formatInterval(currentJobInterval as number)} to {formatInterval(intervalMs)}.
                   </p>
                 )}
               </div>
@@ -1614,15 +1823,37 @@ export const AddDataWizardPage: React.FC = () => {
             </div>
             {fields.length === 0 ? (
               <div className="p-8 text-center text-[#657794] border border-dashed border-slate-300 rounded-lg text-[12px]">
-                {isJson ? 'Capture a sample and click fields in the tree, or add fields manually.' : protocol === 'opcua' ? 'Paste or browse node IDs.' : 'Paste a register map or add fields manually.'}
+                {isJson ? 'Capture a sample and click fields in the tree, or add fields manually.' : protocol === 'opcua' ? 'Paste or browse node IDs.' : structured ? 'Add a field, then configure its source address.' : 'Paste a register map or add fields manually.'}
               </div>
             ) : (
               <FieldTable
                 protocol={protocol}
                 rows={fields}
                 liveValues={liveValues}
+                onConfigureAddress={structured ? (row) => setEditingAddressId(row.id) : undefined}
                 onChange={(rows) => {
                   setFields(rows);
+                  invalidateTest();
+                }}
+              />
+            )}
+            {structured && editingAddress && (
+              <ConfigureAddressModal
+                key={editingAddress.id}
+                open protocol={protocol} address={editingAddress.structuredAddress ?? {}}
+                config={{ ...connDetail?.config_json, capabilities: connectorType?.capabilities }}
+                sqlColumns={preview?.columns}
+                browse={connectorType?.capabilities.can_browse ? (prefix) => runProtocolBrowse(selectedConnectionId, prefix) : undefined}
+                onClose={() => setEditingAddressId(null)}
+                onPickMany={(addresses) => {
+                  if (!editingAddress.key && !editingAddress.structuredAddress) setFields((previous) => previous.filter((row) => row.id !== editingAddress.id));
+                  addStructuredAddresses(addresses);
+                }}
+                onSave={(address) => {
+                  setFields((previous) => previous.map((row) => row.id === editingAddress.id ? {
+                    ...row, structuredAddress: address, dataType: signalTypeForStructured(address.native_type), error: undefined,
+                  } : row));
+                  setEditingAddressId(null);
                   invalidateTest();
                 }}
               />
@@ -1630,7 +1861,7 @@ export const AddDataWizardPage: React.FC = () => {
             {rowsError && <p role="alert" className="text-[12px] text-red-600">{rowsError}</p>}
           </div>
 
-          {(protocol === 'opcua' || protocol === 'modbus') && (testing || testResult) && (
+          {(structured || protocol === 'opcua' || protocol === 'modbus') && (testing || testResult) && (
             <TestResultPanel running={testing} result={testResult} successLabel="Values read by the collector are shown in the table" />
           )}
           {protocol === 'opcua' && sourceTimeValue !== null && (
@@ -1687,16 +1918,22 @@ export const AddDataWizardPage: React.FC = () => {
             <p className="text-[12px] text-[#657794]">The collector reads the real source to verify the mapping.</p>
           </div>
 
+          {protocol === 'sql_database' && !preview && (
+            <p role="status" className="text-[12px] text-amber-800">Query results are not stored with drafts. Return to Job settings to run Query Preview before starting.</p>
+          )}
+
           <dl className="p-4 bg-slate-50 border border-slate-200 rounded-xl text-[12px] divide-y divide-slate-200">
             {[
               ['Target', targetPathString],
-              ['Connection', `${selectedConnection?.name || '—'} (${PROTOCOL_LABEL[protocol]})`],
+              ['Connection', `${selectedConnection?.name || connDetail?.name || '—'} (${PROTOCOL_LABEL[protocol]})`],
+              ['Endpoint', selectedConnection?.endpoint || '—'],
+              ['Job', `${jobName} · ${effectiveMode} · will be enabled`],
               ...(protocol === 'mqtt' ? [['Topic filter', mqttTopicFilter]] : []),
               ...(protocol === 'http' ? [['Path', httpPath]] : []),
               ...(protocol === 'modbus' ? [['Unit ID', String(modbusUnitId)]] : []),
               ...(isPolling
                 ? [[
-                    protocol === 'websocket' ? 'Emit interval (whole connection)' : 'Poll interval (whole connection)',
+                    protocol === 'websocket' ? 'Emit interval (selected Job)' : 'Poll interval (selected Job)',
                     intervalChanges ? `${intervalMs} ms (changes from ${currentJobInterval} ms)` : `${intervalMs} ms`,
                   ]]
                 : []),
@@ -1709,7 +1946,7 @@ export const AddDataWizardPage: React.FC = () => {
             ))}
           </dl>
 
-          <div className="space-y-2">
+          {!structured && <div className="space-y-2">
             <div className="flex items-center justify-between">
               <h4 className="text-[13px] font-bold text-[#111B37]">Similar resources</h4>
               <Button size="sm" variant="outline" disabled={!targetResource || similarCandidates.length === 0} onClick={() => setSimilarOpen(true)}>
@@ -1730,7 +1967,7 @@ export const AddDataWizardPage: React.FC = () => {
                 ))}
               </div>
             )}
-          </div>
+          </div>}
 
           <div className="space-y-3 pt-2">
             <div className="flex items-center justify-between">
@@ -1740,7 +1977,7 @@ export const AddDataWizardPage: React.FC = () => {
                 {testing ? 'Running test…' : 'Run test'}
               </Button>
             </div>
-            <TestResultPanel running={testing} runningLabel="The collector is reading the source…" result={testResult} successLabel="All fields were read from the source" />
+            <TestResultPanel running={testing} runningLabel="The collector is reading the source…" result={testResult} successLabel={protocol === 'sql_database' ? 'SQL Snapshot query preview passed' : 'All fields were read from the source'} />
             {testResult && (
               <div className="border border-slate-200 rounded-lg overflow-x-auto">
                 <table className="w-full min-w-[480px] text-left text-[11px]">
@@ -1748,6 +1985,7 @@ export const AddDataWizardPage: React.FC = () => {
                     <tr className="bg-slate-50 border-b border-slate-200 text-[#657794] font-semibold">
                       <th className="py-2 px-3">Key</th>
                       <th className="py-2 px-3">Address</th>
+                      <th className="py-2 px-3">Datatype</th>
                       <th className="py-2 px-3">Value read</th>
                     </tr>
                   </thead>
@@ -1756,6 +1994,7 @@ export const AddDataWizardPage: React.FC = () => {
                       <tr key={row.id}>
                         <td className="py-1.5 px-3 font-semibold text-[#111B37]">{row.key}</td>
                         <td className="py-1.5 px-3 text-[#657794] break-all">{buildAddressSummary(row, protocol)}</td>
+                        <td className="py-1.5 px-3">{row.dataType}</td>
                         <td className={`py-1.5 px-3 break-all ${liveValues[row.id] !== undefined ? 'text-emerald-700' : 'text-slate-400'}`}>{liveValues[row.id] ?? 'not returned'}</td>
                       </tr>
                     ))}
@@ -1763,7 +2002,7 @@ export const AddDataWizardPage: React.FC = () => {
                 </table>
               </div>
             )}
-            {testResult && !testPassed && (
+            {protocol !== 'sql_database' && testResult && !testPassed && (
               <label className="flex items-start gap-2 text-[11px] text-amber-900 bg-amber-50 border border-amber-200 rounded-lg p-2">
                 <input type="checkbox" checked={acceptUntested} onChange={(e) => setAcceptUntested(e.target.checked)} className="mt-0.5" />
                 <span>Start collecting anyway. Signals will show Bad or No data until the source can be read; check the error above first.</span>
@@ -1795,7 +2034,7 @@ export const AddDataWizardPage: React.FC = () => {
                     ? 'Waiting for the test result…'
                     : !testResult
                       ? 'Run the test first.'
-                      : 'The test failed: fix the fields, or tick "Start collecting anyway".'}
+                      : protocol === 'sql_database' ? 'Fix the SQL query or field mapping before starting.' : 'The test failed: fix the fields, or tick "Start collecting anyway".'}
                 </span>
               )}
               <Button
@@ -1843,7 +2082,7 @@ export const AddDataWizardPage: React.FC = () => {
               setRewrites([]);
             }
             setNewConnCreated(saved);
-            setSelectedConnectionId(saved.id);
+            selectConnection(saved.id, saved.protocol);
             setSamples([]);
             setDiscovered(null);
             invalidateTest();
@@ -1922,6 +2161,7 @@ const HttpBudgetNote: React.FC<{ budget: ReturnType<typeof rateBudget> & { exist
 );
 
 function buildAddressSummary(row: FieldRow, protocol: ProtocolType): string {
+  if (isNewProtocol(protocol)) return describeAddress(row, protocol);
   switch (protocol) {
     case 'mqtt':
       return `${row.topic} ${row.jsonpath}`;

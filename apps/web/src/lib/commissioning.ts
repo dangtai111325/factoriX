@@ -1,3 +1,4 @@
+import type { SqlSourceConfig } from '../types'
 /**
  * Client for the Center commissioning API (real tests run by the Edge collector):
  *   POST /api/v1/connections/{id}/tests    {mode: "CONNECTIVITY" | "FULL", fields: [...], config?, test_path?}
@@ -244,7 +245,7 @@ export async function runConnectionTest(
  * or the Center reaped the queued job with EDGE_NOT_STARTED because nobody picked it up), the job is
  * queued again automatically until COLLECTOR_START_WAIT_MS has elapsed.
  */
-async function runJob(path: string, body: unknown, timeoutMs: number, noun: 'test' | 'capture'): Promise<CommissionResult> {
+async function runJob(path: string, body: unknown, timeoutMs: number, noun: 'test' | 'capture' | 'preview' | 'browse'): Promise<CommissionResult> {
   const deadline = Date.now() + COLLECTOR_START_WAIT_MS
   let waiting = false
   try {
@@ -338,4 +339,32 @@ export async function runCapture(connectionId: string, request: CaptureRequest, 
   const result = await runJob(`/api/v1/connections/${encodeURIComponent(connectionId)}/capture`, request, timeoutMs, 'capture')
   const { samples, browse } = result.passed ? extractCapture(result.samples) : { samples: [], browse: [] }
   return { ...result, captured: samples, browse }
+}
+
+export interface SqlPreview {
+  columns: { name: string; type: string }[]
+  rows: Record<string, unknown>[]
+  truncated: boolean
+}
+
+export interface ProtocolBrowse {
+  items: Record<string, unknown>[]
+  truncated: boolean
+}
+
+export async function runQueryPreview(connectionId: string, source: SqlSourceConfig): Promise<CommissionResult & { preview?: SqlPreview }> {
+  const result = await runJob(`/api/v1/connections/${encodeURIComponent(connectionId)}/query-preview`, {
+    source_config: source, preview_limit: 25,
+  }, 45000, 'preview')
+  const samples = result.samples as { preview?: SqlPreview } | null
+  return { ...result, preview: samples?.preview }
+}
+
+export async function runProtocolBrowse(connectionId: string, prefix: string): Promise<ProtocolBrowse> {
+  const result = await runJob(`/api/v1/connections/${encodeURIComponent(connectionId)}/browse`, {
+    browse_filter: prefix || null, browse_limit: 100,
+  }, 45000, 'browse')
+  const samples = result.samples as { browse?: ProtocolBrowse } | null
+  if (!result.passed || !samples?.browse) throw new Error(result.message || 'The collector did not return browse results.')
+  return samples.browse
 }

@@ -231,6 +231,7 @@ CREATE TABLE connections (
     endpoint_redacted TEXT NOT NULL,
     secret_ref UUID REFERENCES secret_store (id),
     config_json JSONB NOT NULL,
+    archived_at TIMESTAMPTZ,
     status TEXT NOT NULL,
     health TEXT NOT NULL DEFAULT 'UNKNOWN',
     last_error TEXT,
@@ -239,13 +240,15 @@ CREATE TABLE connections (
     created_at TIMESTAMPTZ NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL,
     UNIQUE (tenant_id, site_id, name),
-    CONSTRAINT connections_protocol CHECK (protocol IN ('modbus_tcp', 'opcua', 'mqtt', 'http')),
+    CONSTRAINT connections_protocol CHECK (protocol IN ('modbus_tcp', 'opcua', 'mqtt', 'http', 'websocket', 'siemens_s7', 'mitsubishi_mc', 'ethernet_ip', 'omron_fins', 'beckhoff_ads', 'bacnet_ip', 'sql_database')),
     CONSTRAINT connections_status CHECK (status IN ('DRAFT', 'ACTIVE', 'PAUSED', 'ARCHIVED'))
 );
 
 CREATE TABLE acquisition_jobs (
     id UUID PRIMARY KEY,
     connection_id UUID NOT NULL REFERENCES connections (id),
+    name TEXT NOT NULL DEFAULT 'Default Job',
+    source_config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     mode TEXT NOT NULL,
     interval_ms INTEGER,
     schedule_json JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -256,6 +259,8 @@ CREATE TABLE acquisition_jobs (
     version INTEGER NOT NULL DEFAULT 1,
     CONSTRAINT jobs_mode CHECK (mode IN ('POLL', 'SUBSCRIBE', 'EVENT'))
 );
+
+CREATE UNIQUE INDEX ux_acquisition_jobs_connection_name ON acquisition_jobs (connection_id, name);
 
 CREATE TABLE source_fields (
     id UUID PRIMARY KEY,
@@ -278,6 +283,7 @@ CREATE TABLE signal_definitions (
     unit TEXT,
     category TEXT NOT NULL,
     expected_interval_ms INTEGER,
+    archived_at TIMESTAMPTZ,
     status TEXT NOT NULL DEFAULT 'ACTIVE',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL,
@@ -340,6 +346,7 @@ CREATE TABLE output_groups (
     topic_template TEXT NOT NULL,
     projection_policy_json JSONB NOT NULL,
     version INTEGER NOT NULL DEFAULT 1,
+    archived_at TIMESTAMPTZ,
     status TEXT NOT NULL,
     UNIQUE (resource_id, key),
     CONSTRAINT output_status CHECK (status IN ('DRAFT', 'PUBLISHED', 'ARCHIVED'))
@@ -494,6 +501,11 @@ CREATE TABLE dashboard_revisions (
     created_at TIMESTAMPTZ NOT NULL,
     published_at TIMESTAMPTZ,
     UNIQUE (dashboard_id, revision)
+);
+
+CREATE TABLE archive_retention_state (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    enabled_at TIMESTAMPTZ NOT NULL
 );
 
 CREATE TABLE retention_policies (

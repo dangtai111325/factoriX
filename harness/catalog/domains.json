@@ -452,27 +452,40 @@
       "apps/center/src/factorix/application/collector/config_notify.py",
       "apps/center/src/factorix/modules/protocols.py",
       "apps/acquisition/src/factorix_acquisition/commissioning.py",
-      "apps/center/src/factorix/transport/http/routers/connections.py"
+      "apps/center/src/factorix/transport/http/routers/connections.py",
+      "apps/shared/src/factorix_core/protocol_catalog.py",
+      "apps/acquisition/src/factorix_acquisition/driver_registry.py",
+      "apps/web/src/pages/06_AddDataWizard/AddDataWizardPage.tsx"
     ],
     "entrypoints": [
       "apps/center/src/factorix/application/collector/connections.py",
       "apps/center/src/factorix/application/collector/commissioning.py",
       "apps/acquisition/src/factorix_acquisition/commissioning.py",
       "apps/center/src/factorix/modules/protocols.py",
-      "apps/center/src/factorix/transport/http/routers/connections.py"
+      "apps/center/src/factorix/transport/http/routers/connections.py",
+      "apps/shared/src/factorix_core/protocol_catalog.py",
+      "apps/acquisition/src/factorix_acquisition/driver_registry.py"
     ],
     "tests": [
       "apps/center/tests/unit/test_protocol_configs.py",
       "apps/center/tests/unit/test_connection_health_windowed.py",
       "apps/center/tests/unit/test_collector_address_commissioning_and_resource_moves.py",
       "apps/acquisition/tests/unit/test_acq_commissioning_http.py",
-      "apps/acquisition/tests/unit/test_acq_commissioning_ws.py"
+      "apps/acquisition/tests/unit/test_acq_commissioning_ws.py",
+      "apps/center/tests/unit/test_connection_job_isolation.py",
+      "apps/acquisition/tests/unit/test_driver_sql_database.py",
+      "apps/acquisition/tests/integration/test_acq_7_protocols_e2e.py"
     ],
-    "summary": "Connections are created, patched, paused, resumed and archived in the control plane (`connections.py`); `modules/protocols.py` holds the configuration schemas and `collector/config_notify.py` announces a config change. Commissioning is a request/response over PostgreSQL and NOTIFY: the API enqueues a job (`commissioning.py` in the collector context), the acquisition process claims it (`AcquisitionRuntime.poll_commissioning_once`) and the probe itself (`factorix_acquisition/commissioning.py`) validates addresses against the allowlist and writes a report.",
+    "summary": "Connections are created, patched, paused, resumed and archived in the control plane (`connections.py`); `modules/protocols.py` holds the configuration schemas and `collector/config_notify.py` announces a config change. Commissioning is a request/response over PostgreSQL and NOTIFY: the API enqueues a job (`commissioning.py` in the collector context), the acquisition process claims it (`AcquisitionRuntime.poll_commissioning_once`) and the probe itself (`factorix_acquisition/commissioning.py`) validates addresses against the allowlist and writes a report. The shared catalog advertises twelve connectors. Structured address validation, named Job CRUD, Edge browse and bounded SQL Snapshot preview use the same catalog and commissioning workflow. See wiki/README.md and docs/README.md.",
     "aliases": [
       "connections",
       "commissioning",
-      "test connection"
+      "test connection",
+      "protocol drivers",
+      "named jobs",
+      "SQL Snapshot",
+      "BACnet",
+      "HMI address"
     ]
   },
   {

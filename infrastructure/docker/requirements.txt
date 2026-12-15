@@ -16,3 +16,9 @@ websockets==15.0.1
 aio-pika==10.2.3
 taos-ws-py==0.7.1
 PyYAML==6.0.3
+python-snap7==3.8.0
+bacpypes3==0.1.1
+asyncmy==0.3.0
+python-tds==1.17.1
+pyOpenSSL==26.5.1
+sqlglot==30.40.0
