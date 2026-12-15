@@ -442,6 +442,7 @@ fn verify_media_file_exact(path: &Path, expected_length: u64, expected_sha256: &
     );
     let after_handle = file.metadata().context("Unable to verify installer media handle")?;
     check_media_metadata(&after_handle, expected_length, "Installer media")?;
+    reject_symlink_components(&absolute)?;
     let after_path = fs::symlink_metadata(&absolute).context("Unable to re-inspect local installer media")?;
     check_media_metadata(&after_path, expected_length, "Installer media")?;
     #[cfg(unix)]
