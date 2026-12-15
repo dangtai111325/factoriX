@@ -1174,6 +1174,123 @@ pub fn deployment_env(root: &Path) -> Result<BTreeMap<String, String>> {
     Ok(values)
 }
 
+/// Verify the packaged app has exactly the five read-only secret bind mounts.
+pub fn verify_app_secret_mounts(mounts: &[Value]) -> Result<()> {
+    let expected: BTreeSet<String> = crate::provisioning::RUNTIME_SECRET_FILES
+        .iter()
+        .map(|(_, name)| crate::provisioning::secret_file_destination(name))
+        .collect();
+    let mut seen = BTreeSet::new();
+    for mount in mounts {
+        if mount["Type"].as_str() == Some("bind") {
+            let destination = mount["Destination"]
+                .as_str()
+                .ok_or_else(|| anyhow!("Secret bind mount has no destination"))?;
+            ensure!(
+                expected.contains(destination),
+                "Unexpected bind mount in app container"
+            );
+            let name = crate::provisioning::RUNTIME_SECRET_FILES
+                .iter()
+                .find(|(_, name)| crate::provisioning::secret_file_destination(name) == destination)
+                .map(|(_, name)| *name)
+                .ok_or_else(|| anyhow!("Unexpected secret bind mount destination"))?;
+            let source = mount["Source"]
+                .as_str()
+                .ok_or_else(|| anyhow!("Secret file mount has no host source"))?;
+            let normalized = source.replace('\\', "/");
+            ensure!(
+                normalized.ends_with(&format!("/runtime-secrets/{name}")),
+                "Secret file mount source does not end with the fixed runtime-secrets path"
+            );
+            ensure!(
+                mount["RW"].as_bool() == Some(false),
+                "Secret file mount must be read-only"
+            );
+            ensure!(
+                seen.insert(destination.to_string()),
+                "Duplicate app secret mount destination"
+            );
+        }
+    }
+    ensure!(
+        seen == expected,
+        "App container does not mount exactly the five runtime secret files"
+    );
+    Ok(())
+}
+
+/// Verify app container environment and bind mounts for a secret-file-enabled installation.
+pub fn verify_app_secret_container(info: &Value) -> Result<()> {
+    let entries = info["Config"]["Env"]
+        .as_array()
+        .ok_or_else(|| anyhow!("App container environment is unavailable"))?;
+    let forbidden_exact = [
+        "FACTORIX_RABBITMQ_PASSWORD",
+        "TAOS_ROOT_PASSWORD",
+    ];
+    let forbidden_prefixes = [
+        "POSTGRES_",
+        "FACTORIX_ADMIN_DATABASE_",
+        "FACTORIX_MIGRATION_DATABASE_",
+        "FACTORIX_DB_",
+    ];
+    let mut env = BTreeMap::new();
+    for raw in entries {
+        let line = raw
+            .as_str()
+            .ok_or_else(|| anyhow!("App container environment has a non-string entry"))?;
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| anyhow!("App container environment entry is malformed"))?;
+        ensure!(
+            env.insert(key.to_string(), value.to_string()).is_none(),
+            "App container environment repeats {key}"
+        );
+    }
+    let allowed_file_keys: BTreeSet<String> = crate::provisioning::RUNTIME_SECRET_FILES
+        .iter()
+        .map(|(key, _)| format!("{key}_FILE"))
+        .collect();
+    for key in env.keys() {
+        let direct_forbidden = matches!(
+            key.as_str(),
+            "FACTORIX_DATABASE_URL"
+                | "FACTORIX_RABBITMQ_URL"
+                | "FACTORIX_TDENGINE_DSN"
+                | "FACTORIX_DATA_KEY"
+                | "FACTORIX_BOOTSTRAP_TOKEN"
+        ) || forbidden_exact.contains(&key.as_str())
+            || forbidden_prefixes
+                .iter()
+                .any(|prefix| key.starts_with(prefix));
+        let runtime_database_direct = key.starts_with("FACTORIX_DATABASE_")
+            && key != "FACTORIX_DATABASE_URL_FILE";
+        ensure!(
+            !direct_forbidden && !runtime_database_direct,
+            "App container must not receive direct credential variable"
+        );
+        if key.ends_with("_FILE") {
+            ensure!(
+                allowed_file_keys.contains(key),
+                "App container receives an unexpected *_FILE credential variable"
+            );
+        }
+    }
+    for (key, name) in crate::provisioning::RUNTIME_SECRET_FILES {
+        let file_key = format!("{key}_FILE");
+        let expected = crate::provisioning::secret_file_destination(name);
+        ensure!(
+            env.get(&file_key).map(String::as_str) == Some(expected.as_str()),
+            "App container is missing the expected {file_key} mount reference"
+        );
+    }
+    let mounts = info["Mounts"]
+        .as_array()
+        .ok_or_else(|| anyhow!("App container mount metadata is unavailable"))?;
+    verify_app_secret_mounts(mounts)
+}
+
 /// Verify the running project's identity, data services, app role and readiness.
 ///
 /// `root` is the persisted deployment directory: `compose.yaml` and `installation.env` are read
@@ -1203,6 +1320,10 @@ pub fn verify_runtime(
         .ok_or_else(|| anyhow!("Deployment URL has no port"))?;
 
     let env = deployment_env(root)?;
+    let app_secret_files = crate::provisioning::app_secret_files_enabled(&env)?;
+    if app_secret_files {
+        crate::provisioning::verify_runtime_secret_files(root, &env)?;
+    }
     let recorded_project = required(&env, "FX_PROJECT_NAME")?;
     ensure!(
         recorded_project == project,
@@ -1317,6 +1438,13 @@ pub fn verify_runtime(
         healthy.insert(*service, healthy_now);
 
         if *service == "app" {
+            if app_secret_files {
+                verify_app_secret_container(info)?;
+                checks.insert(
+                    "app_secret_files".to_string(),
+                    json!({"ok": true, "mounts": crate::provisioning::RUNTIME_SECRET_FILES.len()}),
+                );
+            }
             let key = if secure { "8443/tcp" } else { "8080/tcp" };
             let published_port = expected_port.to_string();
             let published = info["HostConfig"]["PortBindings"][key]
@@ -2268,5 +2396,108 @@ mod tests {
         let mut legacy_shape = manifest_value(None);
         legacy_shape["ota"] = serde_json::json!(false);
         assert!(serde_json::from_value::<Manifest>(legacy_shape).is_err());
+    }
+}
+
+#[cfg(test)]
+mod runtime_secret_contract_tests {
+    use super::*;
+    use crate::provisioning::{secret_file_destination, RUNTIME_SECRET_FILES};
+
+    fn synthetic_container() -> Value {
+        let mut env = vec![
+            json!("FACTORIX_SECURITY_PROFILE=managed"),
+            json!("FACTORIX_SCHEMA_MODE=verify"),
+        ];
+        for (key, name) in RUNTIME_SECRET_FILES {
+            env.push(json!(format!("{key}_FILE={}", secret_file_destination(name))));
+        }
+        let mounts: Vec<Value> = RUNTIME_SECRET_FILES
+            .iter()
+            .map(|(_, name)| {
+                json!({
+                    "Type": "bind",
+                    "Source": format!("/synthetic/runtime-secrets/{name}"),
+                    "Destination": secret_file_destination(name),
+                    "RW": false
+                })
+            })
+            .chain(std::iter::once(json!({
+                "Type": "volume",
+                "Name": "synthetic-app-data",
+                "Destination": "/data",
+                "RW": true
+            })))
+            .collect();
+        json!({"Config": {"Env": env}, "Mounts": mounts})
+    }
+
+    #[test]
+    fn app_secret_files_accept_exact_read_only_mounts_and_file_env() {
+        verify_app_secret_container(&synthetic_container()).unwrap();
+    }
+
+    #[test]
+    fn app_secret_files_reject_direct_credentials_writable_or_missing_mounts() {
+        let mut direct = synthetic_container();
+        direct["Config"]["Env"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("POSTGRES_APP_PASSWORD=leak"));
+        assert!(verify_app_secret_container(&direct).is_err());
+
+        let mut wrong_path = synthetic_container();
+        wrong_path["Config"]["Env"][3] = json!("FACTORIX_DATABASE_URL_FILE=/tmp/wrong");
+        assert!(verify_app_secret_container(&wrong_path).is_err());
+
+        let mut writable = synthetic_container();
+        writable["Mounts"][0]["RW"] = json!(true);
+        assert!(verify_app_secret_container(&writable).is_err());
+
+        let mut duplicated = synthetic_container();
+        let dup = duplicated["Mounts"][0].clone();
+        duplicated["Mounts"].as_array_mut().unwrap().push(dup);
+        assert!(verify_app_secret_container(&duplicated).is_err());
+
+        let mut missing = synthetic_container();
+        missing["Mounts"].as_array_mut().unwrap().remove(4);
+        assert!(verify_app_secret_container(&missing).is_err());
+
+        let mut extra_bind = synthetic_container();
+        extra_bind["Mounts"].as_array_mut().unwrap().push(json!({
+            "Type": "bind", "Source": "/tmp/x", "Destination": "/tmp/other", "RW": false
+        }));
+        assert!(verify_app_secret_container(&extra_bind).is_err());
+
+        for forbidden_key in [
+            "POSTGRES_APP_PASSWORD_FILE",
+            "FACTORIX_MIGRATION_DATABASE_URL_FILE",
+            "FACTORIX_DB_APP_PASSWORD",
+            "FACTORIX_ADMIN_DATABASE_URL_FILE",
+            "FACTORIX_DATABASE_PASSWORD",
+            "FACTORIX_RABBITMQ_PASSWORD",
+        ] {
+            let mut bad = synthetic_container();
+            bad["Config"]["Env"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("{forbidden_key}=fixture")));
+            assert!(verify_app_secret_container(&bad).is_err(), "{forbidden_key}");
+        }
+
+        let mut unexpected_file = synthetic_container();
+        unexpected_file["Config"]["Env"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("FACTORIX_SMTP_PASSWORD_FILE=/run/secrets/smtp"));
+        assert!(verify_app_secret_container(&unexpected_file).is_err());
+
+        let mut wrong_source = synthetic_container();
+        wrong_source["Mounts"][0]["Source"] = json!("/tmp/not-the-managed-dir/database-url");
+        assert!(verify_app_secret_container(&wrong_source).is_err());
+        let mut windows_source = synthetic_container();
+        windows_source["Mounts"][0]["Source"] =
+            json!("C:\\ProgramData\\FactoriX\\instances\\id\\runtime-secrets\\database-url");
+        verify_app_secret_container(&windows_source).unwrap();
     }
 }

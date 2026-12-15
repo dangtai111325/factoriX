@@ -121,3 +121,7 @@ Quy trình khôi phục, kiểm tra fingerprint TLS và kiểm tra backlog spool
 - Kiến trúc và hợp đồng: [`docs/README.md`](../docs/README.md)
 - Bố cục mã nguồn: [`apps/README.md`](../apps/README.md)
 - Kiểm thử và stack test: [`tests/README.md`](../tests/README.md)
+
+### Managed runtime secret file mounts (packaged installers)
+
+Các bản cài mới dùng `FX_APP_SECRET_FILES=1` trong `installation.env`: năm credential runtime của app (`FACTORIX_DATABASE_URL`, `FACTORIX_RABBITMQ_URL`, `FACTORIX_TDENGINE_DSN`, `FACTORIX_DATA_KEY`, `FACTORIX_BOOTSTRAP_TOKEN`) được ghi thành file owner-only dưới `<instance>/runtime-secrets/` và mount read-only tại `/run/secrets/<name>` trong Compose template đóng gói. App đọc qua các biến `*_FILE`; file `installation.env` vẫn là bản ghi custody owner-only chứa credential admin/migrator cho maintenance one-shot và setup code. Lifecycle kiểm tra đúng năm file, quyền, containment và nội dung trước start/verify/repair; uninstall có `delete-data` chỉ xóa các file cố định này khi marker bật, giữ lại mục lạ. Instance cũ không có marker giữ nguyên cấu hình cũ; đây chưa phải non-root runtime hoặc thay đổi credential/quyền engine.

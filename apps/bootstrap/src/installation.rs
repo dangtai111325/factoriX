@@ -7,7 +7,7 @@ use crate::{
     registry::{self, Installation, Registry},
     verification::{self, Package},
 };
-use anyhow::{ensure, Result};
+use anyhow::{Context, ensure, Result};
 use serde_json::{json, Value};
 use std::{
     collections::BTreeSet,
@@ -61,6 +61,9 @@ pub fn install(d: &Docker, r: &Registry, p: &Package, plan: Plan) -> Result<Valu
         !root.exists(),
         "This plan was previously started; resume its operation instead"
     );
+    let package_compose = fs::read_to_string(p.root.join("deployment/compose.yaml"))
+        .context("Package Compose file is unavailable")?;
+    provisioning::validate_packaged_compose(&package_compose)?;
     host::secure_dir(&root)?;
     let mut j = Journal::new(&plan, "install")?;
     j.save(&root)?;
@@ -75,7 +78,10 @@ pub fn install(d: &Docker, r: &Registry, p: &Package, plan: Plan) -> Result<Valu
     let mut env = provisioning::environment_checked(&plan, &p.manifest)?;
     if !env.ends_with('\n') { env.push('\n'); }
     env.push_str(&format!("FX_PROVISIONING_ID={}\n", j.operation_id));
+    env.push_str("FX_APP_SECRET_FILES=1\n");
     registry::write(&root.join("installation.env"), env.as_bytes())?;
+    let recorded_env = verification::deployment_env(&root)?;
+    provisioning::write_runtime_secret_files(&root, &recorded_env)?;
     let mut i = Installation {
         schema_version: 1,
         plan,

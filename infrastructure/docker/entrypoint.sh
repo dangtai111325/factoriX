@@ -291,8 +291,20 @@ watch_role_and_supervise() {
     local role
     role="$(read_installation_role)"
     if [ "$role" = "EDGE" ]; then
-      if [ -z "${FACTORIX_RABBITMQ_URL:-}" ] || [ -z "${FACTORIX_TDENGINE_DSN:-}" ]; then
-        echo "EDGE local acquisition requires FACTORIX_RABBITMQ_URL and FACTORIX_TDENGINE_DSN; refusing unsafe startup." >&2
+      if ! python - <<'PY'
+import sys
+
+from factorix_core.secret_files import SecretError, resolve_secret
+
+try:
+    for name in ("FACTORIX_RABBITMQ_URL", "FACTORIX_TDENGINE_DSN"):
+        if not resolve_secret(name):
+            sys.exit(1)
+except SecretError:
+    sys.exit(1)
+PY
+      then
+        echo "EDGE local acquisition requires RabbitMQ URL and TDengine DSN (direct or _FILE); refusing unsafe startup." >&2
         sleep 5 &
         wait $!
         continue

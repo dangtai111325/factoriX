@@ -75,16 +75,27 @@ services:
     ports:
       - "${FX_HTTP_BIND:?required}:${FX_HTTP_PORT:?required}:8080"
       - "${FX_HTTPS_BIND:?required}:${FX_HTTPS_PORT:?required}:8443"
+    secrets:
+      - source: database-url
+        target: database-url
+      - source: rabbitmq-url
+        target: rabbitmq-url
+      - source: tdengine-dsn
+        target: tdengine-dsn
+      - source: data-key
+        target: data-key
+      - source: bootstrap-token
+        target: bootstrap-token
     environment:
       FACTORIX_ENVIRONMENT: production
       FACTORIX_SECURITY_PROFILE: managed
       FACTORIX_SCHEMA_MODE: verify
-      FACTORIX_DATABASE_URL: ${FACTORIX_DATABASE_URL:?required}
-      FACTORIX_RABBITMQ_URL: ${FACTORIX_RABBITMQ_URL:?required}
+      FACTORIX_DATABASE_URL_FILE: /run/secrets/database-url
+      FACTORIX_RABBITMQ_URL_FILE: /run/secrets/rabbitmq-url
       FACTORIX_RABBITMQ_MGMT_URL: http://rabbitmq:15672
-      FACTORIX_TDENGINE_DSN: ${FACTORIX_TDENGINE_DSN:?required}
-      FACTORIX_DATA_KEY: ${FACTORIX_DATA_KEY:?required}
-      FACTORIX_BOOTSTRAP_TOKEN: ${FACTORIX_BOOTSTRAP_TOKEN:?required}
+      FACTORIX_TDENGINE_DSN_FILE: /run/secrets/tdengine-dsn
+      FACTORIX_DATA_KEY_FILE: /run/secrets/data-key
+      FACTORIX_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap-token
       FACTORIX_WEB_ORIGIN: ${FACTORIX_WEB_ORIGIN:?required}
       FACTORIX_COOKIE_SECURE: ${FACTORIX_COOKIE_SECURE:?required}
       FACTORIX_TLS_EXTRA_SANS: ${FACTORIX_TLS_EXTRA_SANS:-}
@@ -106,5 +117,11 @@ volumes:
   td-data: {external: true, name: '${FX_TD_VOLUME:?required}'}
   td-log: {external: true, name: '${FX_TD_LOG_VOLUME:?required}'}
   app-data: {external: true, name: '${FX_APP_VOLUME:?required}'}
+secrets:
+  database-url: {file: ./runtime-secrets/database-url}
+  rabbitmq-url: {file: ./runtime-secrets/rabbitmq-url}
+  tdengine-dsn: {file: ./runtime-secrets/tdengine-dsn}
+  data-key: {file: ./runtime-secrets/data-key}
+  bootstrap-token: {file: ./runtime-secrets/bootstrap-token}
 networks:
   factorix-net: {external: true, name: '${FX_NETWORK_NAME:?required}'}

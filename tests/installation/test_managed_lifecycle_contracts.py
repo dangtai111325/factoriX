@@ -120,4 +120,27 @@ def test_app_runtime_compose_has_no_admin_or_migrator_credentials_and_no_runtime
         assert forbidden not in app_block, forbidden
     assert "alembic upgrade" not in app_block
     assert "env_from_file" not in app_block
-    assert "secrets:" not in app_block
+    for direct in (
+        "FACTORIX_DATABASE_URL:",
+        "FACTORIX_RABBITMQ_URL:",
+        "FACTORIX_TDENGINE_DSN:",
+        "FACTORIX_DATA_KEY:",
+        "FACTORIX_BOOTSTRAP_TOKEN:",
+    ):
+        assert direct not in app_block, direct
+    for file_key, name in (
+        ("FACTORIX_DATABASE_URL_FILE", "database-url"),
+        ("FACTORIX_RABBITMQ_URL_FILE", "rabbitmq-url"),
+        ("FACTORIX_TDENGINE_DSN_FILE", "tdengine-dsn"),
+        ("FACTORIX_DATA_KEY_FILE", "data-key"),
+        ("FACTORIX_BOOTSTRAP_TOKEN_FILE", "bootstrap-token"),
+    ):
+        assert f"{file_key}: /run/secrets/{name}" in app_block
+    assert "secrets:" in app_block
+
+def test_edge_worker_credential_gate_uses_shared_secret_file_loader() -> None:
+    entrypoint = (ROOT / "infrastructure" / "docker" / "entrypoint.sh").read_text(encoding="utf-8")
+    assert 'from factorix_core.secret_files import SecretError, resolve_secret' in entrypoint
+    assert 'resolve_secret(name)' in entrypoint
+    assert '-z "${FACTORIX_RABBITMQ_URL:-}"' not in entrypoint
+    assert '-z "${FACTORIX_TDENGINE_DSN:-}"' not in entrypoint

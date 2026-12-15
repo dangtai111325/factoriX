@@ -56,6 +56,15 @@ def catalog() -> dict:
 def required_variables() -> dict[str, str]:
     """Give every required variable a deterministic value so the render is hermetic."""
     names = set(REQUIRED_VARIABLE.findall(COMPOSE.read_text(encoding="utf-8")))
+    names.update(
+        {
+            "FACTORIX_DATABASE_URL",
+            "FACTORIX_RABBITMQ_URL",
+            "FACTORIX_TDENGINE_DSN",
+            "FACTORIX_DATA_KEY",
+            "FACTORIX_BOOTSTRAP_TOKEN",
+        }
+    )
     return {name: FIXTURE_VALUES.get(name, f"fixture-{name.lower()}") for name in sorted(names)}
 
 
@@ -273,11 +282,36 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
     assert app["environment"]["FACTORIX_SECURITY_PROFILE"] == "managed"
     assert app["environment"]["FACTORIX_SCHEMA_MODE"] == "verify"
     assert app["environment"]["FACTORIX_COLLECTOR_MODE"] == "acquisition"
-    assert app["environment"]["FACTORIX_DATABASE_URL"] == environment["FACTORIX_DATABASE_URL"]
-    # Bootstrap/admin and migrator credentials stay outside the runtime application container.
-    for secret_key in ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_APP_PASSWORD", "POSTGRES_MIGRATOR_PASSWORD"):
+    # Runtime app credentials are read-only file mounts, never direct container env values.
+    expected_secret_files = {
+        "database-url": ("FACTORIX_DATABASE_URL_FILE", environment["FACTORIX_DATABASE_URL"]),
+        "rabbitmq-url": ("FACTORIX_RABBITMQ_URL_FILE", environment["FACTORIX_RABBITMQ_URL"]),
+        "tdengine-dsn": ("FACTORIX_TDENGINE_DSN_FILE", environment["FACTORIX_TDENGINE_DSN"]),
+        "data-key": ("FACTORIX_DATA_KEY_FILE", environment["FACTORIX_DATA_KEY"]),
+        "bootstrap-token": ("FACTORIX_BOOTSTRAP_TOKEN_FILE", environment["FACTORIX_BOOTSTRAP_TOKEN"]),
+    }
+    for name, (file_key, _) in expected_secret_files.items():
+        assert app["environment"][file_key] == f"/run/secrets/{name}"
+        assert Path(document["secrets"][name]["file"]).parts[-2:] == ("runtime-secrets", name)
+    assert "file: ./runtime-secrets/database-url" in COMPOSE.read_text(encoding="utf-8")
+    assert {entry["source"] for entry in app["secrets"]} == set(expected_secret_files)
+    assert {entry["target"] for entry in app["secrets"]} == set(expected_secret_files)
+    assert set(document["secrets"]) == set(expected_secret_files)
+    for secret_key in (
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_APP_PASSWORD",
+        "POSTGRES_MIGRATOR_PASSWORD",
+        "FACTORIX_MIGRATION_DATABASE_URL",
+        "FACTORIX_DATABASE_URL",
+        "FACTORIX_RABBITMQ_URL",
+        "FACTORIX_TDENGINE_DSN",
+        "FACTORIX_DATA_KEY",
+        "FACTORIX_BOOTSTRAP_TOKEN",
+    ):
         assert secret_key not in app["environment"], secret_key
-    assert "FACTORIX_MIGRATION_DATABASE_URL" not in app["environment"]
+    for _, (_, secret_value) in expected_secret_files.items():
+        assert secret_value not in json.dumps(app), "credential leaked into rendered app service"
     assert {port["published"] for port in app["ports"]} == {environment["FX_HTTP_PORT"], environment["FX_HTTPS_PORT"]}
 
     for name, volume in document["volumes"].items():

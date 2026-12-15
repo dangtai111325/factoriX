@@ -57,6 +57,8 @@ pub fn manifest(root: &Path, i: &Installation) -> Result<Manifest> {
             "Managed configuration changed; investigate before proceeding"
         );
     }
+    let env = verification::deployment_env(root)?;
+    crate::provisioning::verify_runtime_secret_files(root, &env)?;
     registry::read_json(&root.join("release-manifest.json"))
 }
 fn names(d: &Docker, kind: &str) -> Result<BTreeSet<String>> {
@@ -464,8 +466,19 @@ pub fn verify(d: &Docker, root: &Path, i: &Installation, j: &Journal) -> Result<
             "app" => &[("app-data", "/data")],
             _ => unreachable!(),
         };
+        let secret_mounts = if svc == "app" {
+            let env = verification::deployment_env(root)?;
+            if crate::provisioning::app_secret_files_enabled(&env)? {
+                verification::verify_app_secret_mounts(mounts)?;
+                crate::provisioning::RUNTIME_SECRET_FILES.len()
+            } else {
+                0
+            }
+        } else {
+            0
+        };
         ensure!(
-            mounts.len() == expected.len()
+            mounts.len() == expected.len() + secret_mounts
                 && expected.iter().all(|(n, at)| mounts
                     .iter()
                     .any(|m| m["Name"] == format!("{}-{n}", i.plan.project)
@@ -574,6 +587,12 @@ pub fn uninstall(
         !j.kind.starts_with("uninstall-") || j.state == "COMPLETE" || j.kind == mode,
         "Resume the originally confirmed uninstall mode first"
     );
+    let app_secret_files = if root.join(verification::ENV_FILE).exists() {
+        let env = verification::deployment_env(root)?;
+        crate::provisioning::app_secret_files_enabled(&env)?
+    } else {
+        false
+    };
     j.kind = mode.into();
     j.state = "IN_PROGRESS".into();
     j.stage(root, "Stopping")?;
@@ -615,6 +634,25 @@ pub fn uninstall(
                     object(d, "volume", &name)?.is_none(),
                     "Target volume remains after removal"
                 );
+            }
+        }
+        if app_secret_files {
+            let dir = crate::provisioning::runtime_secret_files_dir(root);
+            if dir.exists() {
+                registry::no_links(&dir)?;
+                let meta = fs::symlink_metadata(&dir)?;
+                ensure!(meta.file_type().is_dir(), "Runtime secret path is not a directory");
+                for (_, name) in crate::provisioning::RUNTIME_SECRET_FILES {
+                    let path = dir.join(name);
+                    if path.exists() {
+                        registry::no_links(&path)?;
+                        let m = fs::symlink_metadata(&path)?;
+                        ensure!(m.file_type().is_file(), "Preserving unexpected runtime secret path");
+                        fs::remove_file(&path)?;
+                    }
+                }
+                // Preserve any unexpected entries and remove only the now-empty owned directory.
+                let _ = fs::remove_dir(&dir);
             }
         }
         for name in [
