@@ -929,7 +929,7 @@
   },
   {
     "id": "distribution",
-    "title": "Offline distribution package, dependency image lock and installer templates",
+    "title": "Release package distribution, pinned dependency image lock and installer templates",
     "paths": [
       "infrastructure/distribution/*.yaml",
       "infrastructure/distribution/*.json",
@@ -951,7 +951,7 @@
     "tests": [
       "tests/distribution/test_distribution_contracts.py"
     ],
-    "summary": "Everything the offline package ships besides code and images: `compose.template.yaml` (one project, four services, five external volumes, no database port), `service-catalog.yaml` (mounts, internal ports, healthchecks, licences), `image-lock.json` (three dependency digests plus FactoriX-owned aliases), the two launchers and the four templates. `resource-policy.json`, `retention-policy.json` and `clean-state-allowlist.json` are packaged as policy documents and, at this revision, `tools/release/packaging.py` copies them into `deployment/`. The release acceptance runner consumes the clean-state allowlist. The tracked distribution suite compares the catalog, lock and rendered Compose, including internal-only database ports and the lightweight RabbitMQ TCP/HTTP healthcheck."
+    "summary": "Everything the release package ships besides code and images: `compose.template.yaml` (one project, four services, five external volumes, no database port), `service-catalog.yaml` (mounts, internal ports, healthchecks, licences), `image-lock.json` (official dependency version pins with manifest/config digests plus FactoriX-owned aliases), the two launchers and the four templates. Current online-dependency schema 2 packages include only the FactoriX app image; PostgreSQL 17.11 Alpine, RabbitMQ 4.4.0 management Alpine and TDengine 3.4.3.9 Linux/amd64 are fetched from official sources by digest after the user confirms installation, not archived. `resource-policy.json`, `retention-policy.json` and `clean-state-allowlist.json` are packaged as policy documents copied into `deployment/`. The tracked distribution suite compares the catalog, lock and rendered Compose, including internal-only database ports and the lightweight RabbitMQ TCP/HTTP healthcheck."
   },
   {
     "id": "installer-bootstrap",
@@ -1005,7 +1005,7 @@
   },
   {
     "id": "release-tooling",
-    "title": "Reproducible offline build, image export, manifest and ZIP verification",
+    "title": "Reproducible release build, official dependency/OCI proofs, manifest and ZIP verification",
     "paths": [
       "tools/release/*",
       "tools/release/__main__.py",
@@ -1033,7 +1033,7 @@
     "tests": [
       "tests/release/test_release_builder.py"
     ],
-    "summary": "`python3 -m tools.release` is the only release process; its subcommands are build, verify, list, pin, unpin and cleanup, all printing JSON. `source.committed_source` requires a clean worktree, resolves the exact 40-hex commit, archives it with `git archive`, rejects unsafe members and scans the result for private keys, SQLite files, environment secrets, sensitive file names and the `FACTORIX_RELEASE_SECRET_CANARY` marker. `builder` creates or reuses only the dedicated `docker-container` builder `factorix-release-builder` and refuses a different driver or less than 20 GiB free. `images.locked_images` matches local image IDs against `image-lock.json` and refuses to retag an alias that already holds different bytes; `export_images` re-verifies every alias, config and layer of the saved archive. `manifest.make_manifest` records version, source commit, the single Alembic head and capability flags that stay false (`ota`, `managed_database_encryption`). `packaging` assembles the fixed inventory, writes `release/SHA256SUMS.txt`, and `verify` rejects traversal, absolute paths, backslashes, duplicate or case-folded duplicate entries, symlinks and any manifest or checksum mismatch. Validation and report generation are tracked. The VS Code Build Installer task calls the same CLI. Build promotes only after Linux acceptance unless --skip-acceptance leaves a candidate. Windows qualification is separate; demo.8 passed 46 required checks on each platform on the same ZIP."
+    "summary": "`python3 -m tools.release` is the release process: builder, packaging and verification commands plus `publish` and `channel` workflows all print JSON; nothing here grants publication authority. `source.committed_source` requires a clean worktree, resolves the exact 40-hex commit, archives it with `git archive`, rejects unsafe members and scans for secrets. `builder` permits only the dedicated `docker-container` builder `factorix-release-builder` with its capacity floor. `images.locked_images` matches image identities and refuses conflicting alias tags; online-dependency schema 2 archives include only the verified app image. `packaging` assembles the fixed inventory and `verify` rejects traversal, absolute paths, backslashes, duplicate/case-folded entries, symlinks and checksum/manifest mismatch. Python TUF tooling verifies/publishes only `staging`/`internal` (stable denied), validates schema 2 remote OCI metadata through opt-in `regctl` proof, binds signed package provenance and exports metadata-only Pages trees locally. Rust `factorixctl update check` verifies TUF and can stage only the signed app image into Docker cache; apply/rollback, real GHCR/Pages transfers and production signer custody remain open. Build promotes only after Linux acceptance unless `--skip-acceptance` leaves a candidate; Windows qualification is separate. `.demo.8` is historical; `.demo.11` passed 46 required Linux checks on warm cache with 3 skipped, not a public release."
   },
   {
     "id": "deployment-configuration",

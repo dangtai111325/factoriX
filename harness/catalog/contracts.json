@@ -299,7 +299,7 @@
   },
   {
     "id": "distribution-package-inventory",
-    "title": "Offline package inventory: distribution catalog, image lock and exact ZIP payload",
+    "title": "Release package inventory: distribution catalog, dependency image lock and exact ZIP payload",
     "domains": [
       "distribution",
       "release-tooling",
@@ -312,7 +312,7 @@
       "tools/release/packaging.py"
     ],
     "tests": [],
-    "summary": "Producer: `tools/release/packaging.py`. Consumer: the operator's extracted package, `Setup-Windows.exe`/`factorixctl` and the compose project. The ZIP must contain exactly `Setup-Windows.exe`, `setup-windows.cmd`, `setup-linux.sh`, `bin/factorixctl-linux-amd64`, the `deployment/` documents (compose, configuration schema, defaults, clean-state allowlist, resource policy, retention policy), `release/manifest.json`, `release/build-info.json`, `release/SHA256SUMS.txt`, `images/factorix-images.tar.gz`, `licenses/THIRD-PARTY-NOTICES.txt`, `README.md`, `README.html` and `RELEASE-NOTES.md`. `service-catalog.yaml` names the four services and their mounts, and `image-lock.json` supplies the three dependency digests and aliases the archive must match. The tracked distribution suite compares catalog, lock and rendered Compose; the release suite checks package identity and inventory."
+    "summary": "Producer: `tools/release/packaging.py`. Consumer: the operator's extracted package, `Setup-Windows.exe`/`factorixctl` and the compose project. The ZIP must contain exactly `Setup-Windows.exe`, `setup-windows.cmd`, `setup-linux.sh`, `bin/factorixctl-linux-amd64`, the `deployment/` documents (compose, configuration schema, defaults, clean-state allowlist, resource policy, retention policy), `release/manifest.json`, `release/build-info.json`, `release/SHA256SUMS.txt`, `images/factorix-images.tar.gz`, `licenses/THIRD-PARTY-NOTICES.txt`, `README.md`, `README.html` and `RELEASE-NOTES.md`. In current online-dependency schema 2 the image archive contains only the FactoriX app; `service-catalog.yaml` names four services and mounts, and `image-lock.json` supplies trusted official PostgreSQL, RabbitMQ and TDengine manifest/config digests plus aliases the app archive must match. The tracked distribution suite compares catalog, lock and rendered Compose; the release suite checks package identity and inventory."
   },
   {
     "id": "release-manifest-identity",
@@ -327,7 +327,7 @@
       "tools/release/cli.py"
     ],
     "tests": [],
-    "summary": "Producer: `manifest.make_manifest` plus `packaging.make_zip`. Consumer: `packaging.verify`, the installer's package reader and the release index. The manifest has `schema_version: 1`, the version, a 40-hex `source_commit`, the single Alembic head, capability flags (`ota: false`, `managed_database_encryption: false`) and alias plus image ID for `app`, `postgres`, `rabbitmq` and `tdengine`. The archive root must be `FactoriX-<version>`, `release/SHA256SUMS.txt` must list every other member with a matching SHA-256, and an adjacent `.zip.sha256` must match the ZIP bytes. Gap: `verify` proves internal consistency and cannot prove the source commit was built from the tree it claims; only `build` records that link. Demo.8 was built and qualified, and the ZIP and its acceptance reports share the same SHA-256 identity."
+    "summary": "Producer: `manifest.make_manifest` plus `packaging.make_zip`. Consumer: `packaging.verify`, the installer's package reader and the release index. Current online-dependency packages use `schema_version: 2` with version, 40-hex `source_commit`, single Alembic head, capability flags still false for OTA apply and managed database encryption, app archive identity plus pinned official dependency manifest/config identities and aliases. Historical schema 1 offline packages remain readable and are not current distribution authorization. The archive root must be `FactoriX-<version>`, `release/SHA256SUMS.txt` must list every other member with matching SHA-256, and an adjacent `.zip.sha256` must match ZIP bytes. Gap: `verify` proves internal consistency and not committed provenance by itself; only exact builder records link source to artifact and publisher provenance binds release metadata/signature. `.demo.8` is historical; `.demo.11` has only the private warm-cache Linux acceptance slice (46 required, 3 skipped), not cold-cache/Windows or public proof."
   },
   {
     "id": "installation-journal-registry",
@@ -364,7 +364,7 @@
       "infrastructure/distribution/launchers/setup-linux.sh"
     ],
     "tests": [],
-    "summary": "Producer: `setup-windows.cmd`/`setup-linux.sh`, which delegate to the binary with the caller's arguments. Consumer: `factorixctl preflight`, `setup` and the wizard. `cli::package` requires an extracted package whose `release/SHA256SUMS.txt` verifies, and `default_package` discovers it next to the binary. Preflight returns `blocked`, the check list, the package SHA-256 and the manifest version, with statuses PASS/WARN/STOP/UNVERIFIED/OWNED/DEFERRED; only STOP blocks, and the process then exits 2. A plan is built from settings validated by `configuration.schema.json`, reviewed once by fingerprint, and installation is refused when the fingerprint changed. The health contract the install is finally judged by is the tracked `probes.py` router. The tracked installer suite covers package and CLI contracts; demo.8 passed launcher preflight and Wizard Install to Handover on Windows 10 Pro."
+    "summary": "Producer: `setup-windows.cmd`/`setup-linux.sh`, which delegate to the binary with the caller's arguments. Consumer: `factorixctl preflight`, `setup` and the wizard. `cli::package` requires an extracted package whose `release/SHA256SUMS.txt` verifies, and `default_package` discovers it next to the binary. Preflight returns `blocked`, the check list, the package SHA-256 and the manifest version, with statuses PASS/WARN/STOP/UNVERIFIED/OWNED/DEFERRED; only STOP blocks, and the process then exits 2. A plan is built from settings validated by `configuration.schema.json`, reviewed once by fingerprint, and installation is refused when the fingerprint changed. The health contract the install is finally judged by is the tracked `probes.py` router. The tracked installer suite covers package and CLI contracts; `.demo.8` is the historical Windows/lab offline result. `.demo.11` passed only 46 required Linux checks on warm dependency cache with 3 skipped (`WIN-01`, `WIN-02`, `SEN-02`); cold-cache, Windows and browser/`8080` handoff are still unqualified."
   },
   {
     "id": "clean-state-allowlist-contract",

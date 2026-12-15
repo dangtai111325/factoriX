@@ -13,9 +13,9 @@ Tài liệu dành cho người bắt đầu với **một hệ thống chưa có
 - [6. Dashboard và Studio](#6-dashboard-và-studio)
 - [7. Edge và Center](#7-edge-và-center)
 - [8. Vận hành và xử lý sự cố](#8-vận-hành-và-xử-lý-sự-cố)
-- [9. Cài đặt bằng bộ cài offline](#9-cài-đặt-bằng-bộ-cài-offline)
+- [9. Cài đặt lần đầu bằng bộ cài online](#9-cài-đặt-lần-đầu-bằng-bộ-cài-online)
 - [10. Manager: vận hành, dung lượng và gỡ cài đặt](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt)
-- [11. Build lại bộ cài offline sau khi sửa ứng dụng](#11-build-lại-bộ-cài-offline-sau-khi-sửa-ứng-dụng)
+- [11. Build lại bộ cài online sau khi sửa ứng dụng](#11-build-lại-bộ-cài-online-sau-khi-sửa-ứng-dụng)
 
 ## 0. Quickstart từ hệ thống trống
 
@@ -476,7 +476,7 @@ sequenceDiagram
 
 ## 8. Vận hành và xử lý sự cố
 
-- Backup định kỳ PostgreSQL, TDengine và cấu hình theo [runbook](../README.md#10-vận-hành-runbook); kiểm tra restore trên bản cô lập. Bản backup gồm dump PostgreSQL (container ngoài **hoặc** PostgreSQL embedded trong appliance), TDengine, `spool.sqlite` nhất quán giao dịch, TLS identity (`server.crt`, `server.key`, `fingerprint.sha256`) và manifest SHA-256. Sau restore phải đối chiếu fingerprint TLS với `installation_profile` và kiểm tra backlog trong spool trước khi mở lại thu thập. Không dùng `down -v` cho môi trường có dữ liệu cần giữ. Kiểm tra log migration và một Alembic head sau nâng cấp; entrypoint chạy `alembic upgrade head` và giữ `synchronous_commit = on` cho PostgreSQL embedded.
+- Sao lưu và khôi phục đồng bộ **chưa hoàn tất nghiệm thu**: công cụ bảo mật hiện có định dạng archive mã hóa AES-256-GCM v2, maintenance barrier/fencing và restore PostgreSQL cùng spool/cấu hình đã thử trên PostgreSQL 17 cô lập. Adapter TDengine/RabbitMQ đầy đủ, backlog/outbox liên tục, khôi phục đồng bộ cả ba dịch vụ và tích hợp lifecycle vẫn đang mở; không coi kịch bản RabbitMQ đơn lẻ là phục hồi toàn bộ. Các script legacy gồm dump PostgreSQL/TDengine, `spool.sqlite` nhất quán giao dịch, TLS identity và manifest SHA-256; không bật lại thu thập trước khi kiểm fingerprint TLS/backlog. Không dùng `down -v` cho môi trường có dữ liệu cần giữ. Ở profile managed, ứng dụng khởi động verify-only; chỉ một migration job giới hạn được DDL bằng quyền migrator, khác với đường legacy/embedded có thể chạy `alembic upgrade head`. Kiểm tra log migration và một Alembic head sau nâng cấp theo phạm vi được duyệt.
 - Web Console mặc định ở `:8080`; listener HTTPS peer (thường `:8443`) không chạy background worker. Tiến trình đủ điều kiện giữ PostgreSQL advisory lock `74200901` để chỉ một leader chạy công việc nền. Sau restart kiểm tra readiness và việc tiếp tục xử lý, không suy ra có hai leader chỉ vì có hai cổng.
 - Không commit `.env`, thư mục `/tls/`, khóa riêng, token bootstrap/peer hoặc log chứa thông tin xác thực. Giới hạn truy cập theo phân vùng mạng, dùng TLS cho peer, kiểm tra fingerprint và bảo vệ dữ liệu export.
 
@@ -493,17 +493,20 @@ sequenceDiagram
 
 Xem Phần VII của [tài liệu kỹ thuật](../docs/README.md) để phân biệt các kiểm tra cục bộ, bằng chứng từ database thật và các kịch bản hai node chưa xác minh.
 
-## 9. Cài đặt bằng bộ cài offline
+<a id="9-cài-đặt-bằng-bộ-cài-offline"></a>
+<a id="online-install"></a>
 
-Phần này dành cho máy đích không có Internet. Bạn cần gói `FactoriX-<version>-linux-amd64-offline.zip` và tệp `.zip.sha256` đi kèm, cùng Docker Engine/Desktop ở chế độ container Linux.
+## 9. Cài đặt lần đầu bằng bộ cài online
 
-> Bản demo nội bộ đã nghiệm thu gần nhất là `0.1.0-demo.8`: chưa có nâng cấp/OTA, chưa mã hóa database, và xóa dữ liệu chỉ là xóa volume — không phải secure erase. Đừng dùng cho dữ liệu nhà máy thật khi chưa có quyết định riêng.
+Phần này dành cho lần cài đầu trên máy đích có Internet. Tải gói `FactoriX-<version>-linux-amd64-online.zip` và tệp `.zip.sha256` đi kèm, cùng Docker Engine/Desktop ở chế độ container Linux. Gói chỉ chứa image ứng dụng FactoriX; sau khi bạn xác nhận kế hoạch, Setup tự tải PostgreSQL 17.11 Alpine, RabbitMQ 4.4.0 management Alpine và TDengine 3.4.3.9 Linux/amd64 từ nguồn chính thức bằng digest cố định. Không image phụ thuộc nào được đóng gói lại; cần mạng lần đầu và quyền sử dụng theo điều khoản từng nhà cung cấp (TDengine vẫn mang thông báo riêng).
+
+> **Hiện trạng:** bản thử nội bộ `.demo.11` đã qua 46/46 kiểm tra bắt buộc trên Linux có sẵn cache Docker, còn 3 mục bỏ qua; chưa xác nhận cache trống, Windows, mở `localhost:8080` và trình duyệt. Bản này chưa công khai. `.demo.8` trong lịch sử là bộ cài offline cũ, không phải gói online hiện tại. Chưa có nút cập nhật/rollback OTA hay mã hóa database; xóa dữ liệu chỉ là xóa volume, không phải secure erase. Chưa dùng cho dữ liệu nhà máy thật khi chưa có quyết định riêng.
 
 ### 9.1 Kiểm tra gói trước khi chạy
 
-**Mục đích:** chắc chắn gói không bị hỏng trên đường copy. **Thao tác:** trên Windows, `Get-FileHash -Algorithm SHA256 .\FactoriX-0.1.0-demo.8-linux-amd64-offline.zip`; trên Linux, `sha256sum -c FactoriX-0.1.0-demo.8-linux-amd64-offline.zip.sha256`. So sánh với giá trị trong tệp `.zip.sha256`. **Kết quả:** hai giá trị trùng nhau; nếu khác, tải lại gói, không giải nén tiếp.
+**Mục đích:** chắc chắn gói không bị hỏng trên đường copy. **Thao tác:** trên Windows, `Get-FileHash -Algorithm SHA256 .\FactoriX-<version>-linux-amd64-online.zip`; trên Linux, `sha256sum -c FactoriX-<version>-linux-amd64-online.zip.sha256`. So sánh với giá trị trong tệp `.zip.sha256`. **Kết quả:** hai giá trị trùng nhau; nếu khác, tải lại gói, không giải nén tiếp.
 
-Ví dụ trên dùng bản `.demo.8`; khi dùng bản khác, thay đúng version. Giải nén vào thư mục ghi được. Trong thư mục đó có `Setup-Windows.exe`, `setup-windows.cmd`, `setup-linux.sh`, `bin/factorixctl-linux-amd64`, `deployment/`, `release/`, `images/` và `licenses/`. Không sửa `release/SHA256SUMS.txt`: bộ cài từ chối package có checksum sai.
+Dùng đúng tên file/checksum của bản bạn tải, không lấy ví dụ cũ. Giải nén vào thư mục ghi được. Trong thư mục đó có `Setup-Windows.exe`, `setup-windows.cmd`, `setup-linux.sh`, `bin/factorixctl-linux-amd64`, `deployment/`, `release/`, `images/` và `licenses/`. Không sửa `release/SHA256SUMS.txt`: bộ cài từ chối package có checksum sai. Khi xác nhận cài, ba image chính thức được tải và kiểm manifest/config/platform trước khi dùng; lỗi tải trước khi tạo dữ liệu sẽ dừng sạch, còn gián đoạn sau khi đã tạo tài nguyên phải chạy lại/resume đúng ZIP cũ và đúng instance.
 
 ### 9.2 Windows
 
@@ -516,9 +519,9 @@ Nếu muốn chạy không giao diện:
 .\Setup-Windows.exe setup --package "$PWD" --non-interactive --access-mode local_only
 ```
 
-**Kết quả:** instance mới ở trạng thái `AWAITING_FIRST_RUN`; mở URL mà wizard in ra, tạo administrator, chọn vai **Edge** hoặc **Center** (cần `Setup code` nếu được yêu cầu). Nếu preflight còn mục `STOP`, sửa đúng mục đó rồi chạy lại; mã thoát `2` nghĩa là đang bị chặn, `4` nghĩa là chưa chứng minh được tình trạng cài đặt.
+**Kết quả:** khi các kiểm tra hợp lệ và bạn xác nhận kế hoạch, Setup tải ba image chính thức, tạo project riêng gồm bốn container, chờ dịch vụ khỏe, chạy migration bằng quyền riêng rồi mở bàn giao; preflight không tự kéo image hay tạo tài nguyên. Ứng dụng có thể phục vụ `http://localhost:8080` nếu cổng trống và cấu hình phù hợp, hoặc URL/cổng khác do wizard báo. Instance mới ở trạng thái `AWAITING_FIRST_RUN`; mở URL mà wizard in ra, tạo administrator, chọn vai **Edge** hoặc **Center** (cần `Setup code` nếu được yêu cầu). Nếu preflight còn mục `STOP`, sửa đúng mục đó rồi chạy lại; mã thoát `2` nghĩa là đang bị chặn, `4` nghĩa là chưa chứng minh được tình trạng cài đặt.
 
-EXE chưa ký, nên Windows có thể hiển thị cảnh báo SmartScreen; làm theo chính sách IT. Nếu mạng doanh nghiệp dùng proxy, cấu hình `NO_PROXY` cho loopback và địa chỉ LAN liên quan theo chính sách IT, không tắt xác minh TLS.
+EXE chưa ký, nên Windows có thể hiển thị cảnh báo SmartScreen; làm theo chính sách IT và không bỏ qua xác minh nguồn/file bằng cách tắt bảo vệ. Khóa ký OTA không thay chữ ký Authenticode. Nếu mạng doanh nghiệp dùng proxy, cấu hình `NO_PROXY` cho loopback và địa chỉ LAN liên quan theo chính sách IT, không tắt xác minh TLS.
 
 ### 9.3 Linux, kể cả máy không có màn hình
 
@@ -574,28 +577,31 @@ manager="${XDG_DATA_HOME:-$HOME/.local/share}/factorix/bin/factorixctl"
 
   Kế hoạch bị chặn khi network hoặc volume còn attachment lạ. Phản hồi luôn ghi `secure_erase: false`: xóa volume không ghi đè ổ đĩa, nên không được coi là xóa an toàn.
 - **Gián đoạn:** nếu mất kết nối giữa chừng, chạy lại đúng thao tác (`resume` cho install, cùng chế độ cho uninstall). Một uninstall dở dang sẽ chặn các thao tác khác cho tới khi hoàn tất đúng chế độ đã xác nhận.
-- **Chưa có trong bản này:** nâng cấp tại chỗ, OTA, rollback phiên bản, mã hóa database. Manifest khai `ota: false`; đừng tìm các nút đó trong UI.
+- **Chưa có trong bản này:** nút nâng cấp/OTA apply, rollback phiên bản, mã hóa database do installer quản lý. Manifest hiện khai `ota: false`; `factorixctl update check`/`--stage-image` chỉ là kiểm tra và tải cache chẩn đoán, không thay container hay cấp quyền apply. Xem [runbook OTA, bộ cài online và khóa ký](../harness/runbooks/ota-release.md).
 
 Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc hợp đồng gói phân phối, manifest và quy trình phát hành.
 
-## 11. Build lại bộ cài offline sau khi sửa ứng dụng
+<a id="11-build-lại-bộ-cài-offline-sau-khi-sửa-ứng-dụng"></a>
+<a id="rebuild-installer"></a>
 
-Commit thay đổi trên VPS trong `/srv/dangtai/iiot-platform/repo` (`main`), kiểm tra worktree sạch, và chọn phiên bản chưa dùng (ví dụ `0.1.0-demo.9`). Builder lấy Git `HEAD`, không lấy phần sửa chưa commit.
+## 11. Build lại bộ cài online sau khi sửa ứng dụng
+
+Commit thay đổi trên nhánh làm việc đã duyệt trong `/srv/dangtai/iiot-platform/repo` tại VPS, kiểm tra worktree sạch, và chọn phiên bản chưa dùng (ví dụ `<version>`). Builder lấy Git `HEAD`, không lấy phần sửa chưa commit.
 
 **VS Code Remote-SSH vào `vps`:** mở checkout trên VPS → `Ctrl+Shift+P` → `Tasks: Run Task` → **`FactoriX: Build Installer`** → nhập version mới. Docker Buildx (`factorix-release-builder`) build app và hai launcher, đóng gói **chỉ image ứng dụng** theo schema v2 online-dependency, rồi chạy nghiệm thu Linux. PostgreSQL 17.11, RabbitMQ 4.4.0 và TDengine 3.4.3.9 được Docker kéo theo digest chính thức đã ghim sau khi người dùng xác nhận kế hoạch; không image phụ thuộc nào nằm trong ZIP hay bị đóng gói lại, cần mạng lần đầu và quyền sử dụng theo điều khoản nhà cung cấp. Riêng TDengine vẫn mang thông báo quyền sử dụng của nhà cung cấp; lỗi tải dừng trước tạo dữ liệu, lỗi bước sau tiếp tục bằng đúng ZIP cũ. Bản `.demo.8` cũ là bằng chứng lịch sử, không phải nghiệm thu gói online.
 
 **Hoặc chạy từ Windows:**
 
 ```powershell
-ssh vps "cd /srv/dangtai/iiot-platform/repo && python3 -B -m tools.release build --ref HEAD --version 0.1.0-demo.9 --platform linux/amd64 --package online"
+ssh vps "cd /srv/dangtai/iiot-platform/repo && python3 -B -m tools.release build --ref HEAD --version <version> --platform linux/amd64 --package online"
 ```
 
-Trên VPS, chạy trực tiếp phần `python3` trong checkout. Nếu Linux PASS, builder ghi ZIP, checksum và báo cáo vào `/srv/dangtai/iiot-platform/releases/qualified/<version>/`. Nếu chỉ build nhanh để thử, thêm `--skip-acceptance`: ZIP ở `candidates/<version>/` và **chưa nghiệm thu**.
+Trên VPS, chạy trực tiếp phần `python3` trong checkout. Nếu Linux PASS, builder ghi ZIP, checksum và báo cáo vào `qualified/<version>/` ngoài Git worktree. Nếu chỉ build nhanh để thử, thêm `--skip-acceptance`: ZIP ở `candidates/<version>/` và **chưa nghiệm thu**; không dùng ZIP đó để phát hành.
 
-**Chép về Windows** (ví dụ với thư mục `releases` đã có):
+**Chép về máy kiểm thử Windows** (với `<release-root>` là thư mục release ngoài checkout trên VPS):
 
 ```powershell
-scp -r vps:/srv/dangtai/iiot-platform/releases/qualified/0.1.0-demo.9 "C:/Users/Ave-T14-001/Desktop/FactoriX/releases"
+scp -r vps:<release-root>/qualified/<version> "<thư-mục-đích>"
 ```
 
-Task chưa tự chép về Windows và không tự nghiệm thu Windows. Trước khi phát hành, kiểm tra checksum rồi nghiệm thu đúng ZIP trên hệ điều hành đích. Xem [runbook kỹ thuật](../docs/README.md#developer-runbook--build-verify-list-cleanup).
+Task chưa tự chép về Windows và không tự nghiệm thu Windows. Trước khi phát hành, kiểm checksum, chạy nghiệm thu đúng ZIP trên Windows và Linux cache trống; chỉ bản đúng SHA đã qua gate mới được ký/phát hành. Xem [runbook OTA, khóa ký và phát hành](../harness/runbooks/ota-release.md) và [tài liệu kỹ thuật](../docs/README.md#developer-runbook--build-verify-list-cleanup).

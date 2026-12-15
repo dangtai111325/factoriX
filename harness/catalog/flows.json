@@ -925,7 +925,7 @@
   },
   {
     "id": "offline-install-from-zip",
-    "title": "Offline install: launcher, preflight, reviewed plan, provision, verify",
+    "title": "First online install from extracted package: launcher, preflight, reviewed plan, official dependencies, provision, verify",
     "domains": [
       "installer-bootstrap",
       "installation-lifecycle",
@@ -996,7 +996,7 @@
   },
   {
     "id": "release-build-qualify",
-    "title": "Build and qualify an offline release: commit, builder, images, manifest, ZIP, acceptance",
+    "title": "Build and qualify an online app-only release: commit, builder, official dependency pins, manifest, ZIP, acceptance",
     "domains": [
       "release-tooling",
       "distribution",
@@ -1036,7 +1036,7 @@
       {
         "path": "tools/release/manifest.py",
         "symbol": "make_manifest",
-        "note": "Records version, source commit, the single Alembic head and the capability flags that stay false, plus alias and image ID per service."
+        "note": "Records version, source commit, the single Alembic head, capability flags (OTA apply and managed database encryption remain false), schema 2 online app-only archive identity, and pinned official dependency manifest/config digests and aliases. Historical schema 1 offline manifests remain readable."
       },
       {
         "path": "tools/release/packaging.py",
