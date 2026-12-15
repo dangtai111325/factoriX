@@ -15,6 +15,8 @@ from .adapters import (
     RabbitMqAdapter,
     SpoolAdapter,
     TdengineAdapter,
+    TdengineLogicalDumpAdapter,
+    extract_tdengine_logical_staging,
 )
 from .archive import (
     DEFAULT_CHUNK_SIZE,
@@ -129,6 +131,8 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
     key_source = load_key_source(key_file=args.key_file, passphrase_file=args.passphrase_file)
     endpoint = _load_pg_endpoint(args)
     release = _parse_release(args)
+    if bool(args.tdengine_dump_dir) != bool(args.tdengine_database):
+        raise GuardError("--tdengine-dump-dir and --tdengine-database must be supplied together")
     if not args.drill_subset:
         raise GuardError(
             "full complete backup is unavailable in this G3 slice because TDengine and RabbitMQ adapters "
@@ -218,7 +222,12 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
             components["config_identity"] = entry
             if target:
                 targets["config_identity"] = target
-            for staged in (TdengineAdapter(), RabbitMqAdapter()):
+            td_adapter = (
+                TdengineLogicalDumpAdapter(args.tdengine_dump_dir, args.tdengine_database)
+                if args.tdengine_dump_dir
+                else TdengineAdapter()
+            )
+            for staged in (td_adapter, RabbitMqAdapter()):
                 entry, target = staged.backup(writer)
                 components[staged.key] = entry
                 targets[staged.key] = target
@@ -318,6 +327,32 @@ def _cmd_restore(args: argparse.Namespace) -> dict[str, Any]:
             allow_partial_drill=bool(args.allow_partial_drill),
             purpose="production full restore/OTA prerequisite",
         )
+        if args.tdengine_dump_only:
+            if not args.allow_partial_drill:
+                raise GuardError("--tdengine-dump-only requires explicit --allow-partial-drill")
+            if not args.files_target_dir:
+                raise GuardError("--tdengine-dump-only requires --files-target-dir")
+            if endpoint is not None:
+                raise GuardError("--tdengine-dump-only cannot be combined with PostgreSQL restore")
+            if manifest["components"]["rmq"]["status"] == "BACKED_UP":
+                raise GuardError("--tdengine-dump-only refuses archives with backed-up RabbitMQ data")
+            extracted = extract_tdengine_logical_staging(verified, args.files_target_dir)
+            skipped = {
+                key: {"status": entry["status"], "reason": entry.get("reason")}
+                for key, entry in manifest["components"].items()
+                if key != "tdengine" and entry["status"] != "BACKED_UP"
+            }
+            return {
+                "status": "ok",
+                "archive": str(args.archive),
+                "backup_id": manifest["backup_id"],
+                "completeness": manifest["completeness"],
+                "drill_partial_override": bool(args.allow_partial_drill and manifest["completeness"] != "complete"),
+                "restored": {"tdengine_staging": extracted},
+                "not_restored": skipped,
+                "staged_files": extracted["staged_files"],
+                "engine_restored": False,
+            }
         unhandled = [
             key for key in ("tdengine", "rmq") if manifest["components"][key]["status"] == "BACKED_UP"
         ]
@@ -395,6 +430,8 @@ def _build_parser() -> argparse.ArgumentParser:
     p_backup.add_argument("--barrier-wait-timeout", type=float, default=10.0)
     p_backup.add_argument("--required-participant", action="append", default=[])
     p_backup.add_argument("--no-block-reads", action="store_true")
+    p_backup.add_argument("--tdengine-dump-dir", default=None, help="owner-private native taosdump staging directory (partial drill only)")
+    p_backup.add_argument("--tdengine-database", default=None, help="safe database name under --tdengine-dump-dir")
     p_backup.add_argument(
         "--drill-subset",
         action="store_true",
@@ -423,6 +460,11 @@ def _build_parser() -> argparse.ArgumentParser:
         "--allow-partial-drill",
         action="store_true",
         help="explicit drill override for partial archives; never valid for production full restore/OTA",
+    )
+    p_restore.add_argument(
+        "--tdengine-dump-only",
+        action="store_true",
+        help="extract only verified TDengine logical staging files into a fresh directory (no engine restore)",
     )
     p_restore.set_defaults(func=_cmd_restore)
     return parser
