@@ -512,6 +512,19 @@ def _ws_read(sock: socket.socket, reader) -> tuple[int, bytes]:
     return opcode, payload
 
 
+def _websocket_pong(body: Any) -> dict[str, Any] | None:
+    """Return the pong event from a direct frame or one-level server batch."""
+    if not isinstance(body, dict):
+        return None
+    if body.get("type") == "pong":
+        return body
+    if body.get("type") == "batch" and isinstance(body.get("messages"), list):
+        for item in body["messages"]:
+            if isinstance(item, dict) and item.get("type") == "pong":
+                return item
+    return None
+
+
 def _websocket_probe(base: str, session: str, timeout: float = 15) -> dict[str, Any]:
     """Open ``/stream`` with the real session cookie, ping, and observe the reply."""
     parsed = urlsplit(base)
@@ -564,8 +577,9 @@ def _websocket_probe(base: str, session: str, timeout: float = 15) -> dict[str, 
                     body = json.loads(text)
                 except ValueError:
                     body = {"raw": text}
-                if body.get("type") == "pong":
-                    return {"status": 101, "reply": body, "origin": origin}
+                reply = _websocket_pong(body)
+                if reply is not None:
+                    return {"status": 101, "reply": reply, "origin": origin}
                 continue
         raise RuntimeError("WebSocket did not answer the ping within six frames")
     finally:
@@ -1039,6 +1053,18 @@ class Acceptance:
 
                     runner.check(gate, read_only, "Windows launcher preflight is PASS")
                     runner.require(gate)
+
+    def _finish_package_independence(self) -> Path:
+        """Run the deferred online probe while the extracted package exists, then delete it."""
+        assert self.package_root is not None
+        if RUNNER == "linux" and self.package_profile == "online":
+            self._linux_active_probe_gate()
+        removed = self.package_root
+        shutil.rmtree(removed)
+        self.extracted = [path for path in self.extracted if path != removed]
+        if self.package_root == removed:
+            self.package_root = None
+        return removed
 
     def _linux_active_probe_gate(self) -> None:
         runner = self.runner
@@ -1994,15 +2020,17 @@ class Acceptance:
             if not runner.check("EDG-20", restart, "Restart persistence verified"):
                 raise AcceptanceAbort("Restart persistence gate failed")
             runner.require("EDG-20")
+            if RUNNER == "linux" and self.package_profile == "online":
+                self._linux_active_probe_gate()
 
             def manager_after_delete() -> dict[str, Any]:
-                assert self.package_root is not None
-                removed = self.package_root
-                shutil.rmtree(removed)
-                self.extracted = [path for path in self.extracted if path != removed]
+                removed = self._finish_package_independence()
                 evidence = {}
                 for command in ("status", "doctor", "storage"):
-                    payload = self._manager_json(instance, command, "--instance", instance["instance_id"], "--json", timeout=300)
+                    try:
+                        payload = self._manager_json(instance, command, "--instance", instance["instance_id"], "--json", timeout=300)
+                    except Exception as exc:
+                        raise RuntimeError(f"Manager {command} failed: {exc}") from exc
                     evidence[command] = payload
                 return {
                     "summary": "Manager status, doctor and storage work without the extracted package",
@@ -2732,9 +2760,6 @@ def accept(zip_path: Path, scratch: Path, manifest: dict) -> dict:
         edge = state.edge_phase()
         if edge is None:
             raise AcceptanceAbort("EDGE phase produced no instance")
-        if RUNNER == "linux" and state.package_profile == "online":
-            with runner.stage("preflight-probe"):
-                state._linux_active_probe_gate()
         state.update_phase(edge)
         center = state.center_phase(edge)
         state.uninstall_phase(edge, center)

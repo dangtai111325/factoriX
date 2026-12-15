@@ -9,6 +9,7 @@ way ``packaging.assemble`` assembles it: same payload inventory, same checksum l
 from __future__ import annotations
 
 import hashlib
+import json
 import shutil
 import stat
 import subprocess
@@ -719,3 +720,125 @@ def test_online_build_exports_only_app_and_merges_dependency_pins(tmp_path: Path
     assert captured["info"]["packaging"] == "online"
     assert captured["info"]["dependency_pins"] == expected_pins
     assert result["zip"].endswith("-online.zip")
+
+
+def _ws_frame(payload: bytes, opcode: int = 1) -> bytes:
+    if len(payload) < 126:
+        return bytes([0x80 | opcode, len(payload)]) + payload
+    return bytes([0x80 | opcode, 126]) + len(payload).to_bytes(2, "big") + payload
+
+
+class _FakeWSReader:
+    def __init__(self, data: bytes) -> None:
+        self.data = bytearray(data)
+        self.closed = False
+
+    def read(self, n: int) -> bytes:
+        if not self.data:
+            return b""
+        out = bytes(self.data[:n])
+        del self.data[:n]
+        return out
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeWSSocket:
+    def __init__(self, headers: bytes, frames: bytes) -> None:
+        self.headers = bytearray(headers)
+        self.frames = frames
+        self.reader = None
+        self.sent = b""
+        self.closed = False
+
+    def recv(self, n: int) -> bytes:
+        if not self.headers:
+            return b""
+        out = bytes(self.headers[:n])
+        del self.headers[:n]
+        return out
+
+    def makefile(self, mode: str) -> _FakeWSReader:
+        assert mode == "rb"
+        self.reader = _FakeWSReader(self.frames)
+        return self.reader
+
+    def sendall(self, data: bytes) -> None:
+        self.sent += data
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_websocket_probe_accepts_direct_and_batched_pong_contract(tmp_path: Path, monkeypatch) -> None:
+    from tools.release import validation
+
+    def probe(frames: bytes, status: str = "101 Switching Protocols"):
+        fake = _FakeWSSocket(f"HTTP/1.1 {status}\r\n\r\n".encode("ascii"), frames)
+        monkeypatch.setattr(validation.socket, "create_connection", lambda *a, **k: fake)
+        result = validation._websocket_probe("http://127.0.0.1:18080", "session-token")
+        assert fake.closed and fake.reader is not None and fake.reader.closed
+        head, sep, tail = fake.sent.partition(b"\r\n\r\n")
+        assert sep and b"GET /stream HTTP/1.1" in head
+        assert b"Cookie: fx_session=session-token" in head
+        assert b"Origin: http://127.0.0.1:18080" in head
+        assert tail and tail[0] == 0x81 and tail[1] & 0x80
+        length = tail[1] & 0x7F
+        mask = tail[2:6]
+        payload = bytes(value ^ mask[index % 4] for index, value in enumerate(tail[6:6 + length]))
+        assert json.loads(payload) == {"op": "ping"}
+        return result
+
+    direct = probe(_ws_frame(b'{"type":"heartbeat"}') + _ws_frame(b'{"type":"pong","server_time":"t"}'))
+    assert direct["status"] == 101 and direct["reply"]["type"] == "pong"
+    batched = json.dumps({"type": "batch", "messages": [
+        {"type": "heartbeat"}, {"type": "pong", "seq": 2}, "ignored",
+    ]}).encode("utf-8")
+    result = probe(
+        _ws_frame(b"{broken") + _ws_frame(b"[1,2]") + _ws_frame(b"42")
+        + _ws_frame(b'{"type":"batch","messages":"not-a-list"}') + _ws_frame(b'{"type":"error"}')
+        + _ws_frame(batched)
+    )
+    assert result["reply"]["type"] == "pong" and result["reply"]["seq"] == 2
+    with pytest.raises(RuntimeError, match="did not answer the ping within six frames"):
+        probe(b"".join(_ws_frame(b'{"type":"heartbeat"}') for _ in range(6)))
+    with pytest.raises(RuntimeError, match="closed before replying"):
+        probe(_ws_frame(b"", opcode=8))
+    fake = _FakeWSSocket(b"HTTP/1.1 401 Unauthorized\r\n\r\n", b"")
+    monkeypatch.setattr(validation.socket, "create_connection", lambda *a, **k: fake)
+    with pytest.raises(RuntimeError, match="upgrade rejected"):
+        validation._websocket_probe("http://127.0.0.1:18080", "session-token")
+    assert fake.closed
+
+
+def test_deferred_online_probe_runs_before_package_deletion(tmp_path: Path, monkeypatch) -> None:
+    from tools.release import validation
+
+    def state_for(root: Path, profile: str):
+        root.mkdir()
+        (root / "setup-linux.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        state = validation.Acceptance.__new__(validation.Acceptance)
+        state.package_root = root
+        state.package_profile = profile
+        state.extracted = [root]
+        return state
+
+    monkeypatch.setattr(validation, "RUNNER", "linux")
+    root = tmp_path / "online"
+    state = state_for(root, "online")
+    events: list[str] = []
+    state._linux_active_probe_gate = lambda: events.append(
+        "present" if (state.package_root / "setup-linux.sh").is_file() else "missing"
+    )
+    assert state._finish_package_independence() == root
+    assert events == ["present"] and not root.exists()
+    assert state.package_root is None and state.extracted == []
+
+    for runner, profile in (("linux", "offline"), ("windows", "online")):
+        monkeypatch.setattr(validation, "RUNNER", runner)
+        case_root = tmp_path / f"{runner}-{profile}"
+        case = state_for(case_root, profile)
+        case._linux_active_probe_gate = lambda: (_ for _ in ()).throw(AssertionError("probe must not run"))
+        case._finish_package_independence()
+        assert not case_root.exists() and case.package_root is None and case.extracted == []
