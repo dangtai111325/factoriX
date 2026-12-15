@@ -579,6 +579,8 @@ manager="${XDG_DATA_HOME:-$HOME/.local/share}/factorix/bin/factorixctl"
 - **Gián đoạn:** nếu mất kết nối giữa chừng, chạy lại đúng thao tác (`resume` cho install, cùng chế độ cho uninstall). Một uninstall dở dang sẽ chặn các thao tác khác cho tới khi hoàn tất đúng chế độ đã xác nhận.
 - **Chưa có trong bản này:** nút nâng cấp/OTA apply, rollback phiên bản, mã hóa database do installer quản lý. Manifest hiện khai `ota: false`; `factorixctl update check`/`--stage-image` chỉ là kiểm tra và tải cache chẩn đoán, không thay container hay cấp quyền apply. Công cụ phát hành nội bộ đã có `channel keygen` owner-local cho POSIX và native Windows (tạo từng khóa TUF mới, không ghi đè; Windows cần thư mục NTFS có sẵn ACL protected chỉ SID hiện tại) và `channel init --apply` native Windows chỉ để tạo metadata v1 ban đầu trên thư mục owner-only (chưa hỗ trợ publish/rotate/withdraw native Windows, chưa có khóa production hay xác minh BitLocker). Xem [runbook OTA, bộ cài online và khóa ký](../harness/runbooks/ota-release.md).
 
+  Kiểm tra riêng tệp ZIP cài đặt bằng root công khai nhúng trong bản build (`factorixctl update verify-installation-media`) chỉ đối chiếu tên, dung lượng và SHA-256 với metadata ký cục bộ, không giải nén hay cài đặt; lệnh này không cấp quyền nâng cấp và chưa phải kiểm chứng bản cài.
+
 Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc hợp đồng gói phân phối, manifest và quy trình phát hành.
 
 <a id="11-build-lại-bộ-cài-offline-sau-khi-sửa-ứng-dụng"></a>
