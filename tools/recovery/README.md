@@ -78,7 +78,7 @@ Non-destructive coordination (no telemetry reset, no data write):
   after release participants call `resume()`. Participant state files live in the 0700 state dir.
 - **Complete coordinated pause/ack/renewal is required.** Every required participant must register,
   stop new operations, acknowledge PAUSED for the current epoch/token, and renew its participant
-  lease (`heartbeat`) so the acknowledgement stays fresh; the coordinator also renews its own lease.
+  lease (`heartbeat`) so the acknowledgement stays fresh; the coordinator also renews its own lease. Each explicit pause acknowledgement has a unique pause id; an expired or replaced pause cannot be revived by heartbeat, and final snapshot validation requires the same pause ids that were validated at the start. This protocol proof does not yet register application runtime writers and includes no auto-renewal daemon.
   `assert_snapshot_ready(lease)` is called immediately before the snapshot and again before finish;
   it rejects missing, stale, expired or fenced leases (`FencedOut`) and missing/stale/expired
   participant acknowledgements (`BarrierError`). The CLI PostgreSQL backup requires `--barrier-dir`

@@ -144,6 +144,7 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
     started_at = utc_now_iso()
     barrier: MaintenanceBarrier | None = None
     lease = None
+    pause_ids: dict[str, str] | None = None
     barrier_info: dict[str, Any] = {
         "protocol": "factorix.recovery.barrier/1",
         "used": False,
@@ -184,6 +185,7 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
                 validation = barrier.assert_snapshot_ready(
                     lease, require_participants=bool(lease.required_participants)
                 )
+                pause_ids = validation["pause_ids"]
                 barrier_info.update(
                     {
                         "validated_before_snapshot": True,
@@ -226,7 +228,9 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
             if lease is not None:
                 lease = barrier.heartbeat(lease)  # type: ignore[union-attr]
                 validation = barrier.assert_snapshot_ready(  # type: ignore[union-attr]
-                    lease, require_participants=bool(lease.required_participants)
+                    lease,
+                    require_participants=bool(lease.required_participants),
+                    expected_pause_ids=pause_ids,
                 )
                 barrier_info["heartbeat_at"] = utc_now_iso()
                 barrier_info["pre_finish_validated_at"] = validation["validated_at"]

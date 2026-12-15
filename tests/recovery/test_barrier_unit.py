@@ -228,14 +228,12 @@ def test_assert_snapshot_ready_requires_fresh_participant_ack_renewal_and_valid_
 ) -> None:
     state = tmp_path / "barrier-ready"
     b = MaintenanceBarrier(state)
-    # No participants: coordinated snapshot requires explicit participant acks unless waived.
     no_participant = b.acquire(holder="coord", ttl_seconds=60)
     with pytest.raises(BarrierError):
         b.assert_snapshot_ready(no_participant)
     check = b.assert_snapshot_ready(no_participant, require_participants=False)
-    assert check["epoch"] == no_participant.epoch
+    assert check["pause_ids"] == {}
     b.release(no_participant)
-    # With participants: missing/stale/expired ack rejected; heartbeat renews; lease expiry/takeover fenced.
     p = BarrierParticipant(b, "acquisition-ready", role="writer", ttl_seconds=10)
     p.register()
     lease = b.acquire(
@@ -246,17 +244,46 @@ def test_assert_snapshot_ready_requires_fresh_participant_ack_renewal_and_valid_
     )
     with pytest.raises(BarrierError):
         b.assert_snapshot_ready(lease)
-    p.ack_pause(lease)
+    ack = p.ack_pause(lease)
+    first_pause = ack["pause_id"]
+    assert len(first_pause) == 32 and first_pause != ""
     ready = b.assert_snapshot_ready(lease)
     assert ready["acknowledged"] == ["acquisition-ready"]
-    # Participant acknowledgement expires unless renewed by participant heartbeat.
+    assert ready["pause_ids"] == {"acquisition-ready": first_pause}
+    clock.advance(5)
+    renewed = p.heartbeat()
+    assert renewed["pause_id"] == first_pause
+    assert b.participant_status("acquisition-ready")["pause_id"] == first_pause
+    intruder = BarrierParticipant(b, "acquisition-ready", role="writer", ttl_seconds=10)
+    with pytest.raises(FencedOut):
+        intruder.heartbeat()
+    persisted = b.participant_status("acquisition-ready")
+    assert persisted["pause_id"] == first_pause
+    second_ack = p.ack_pause(lease)
+    second_pause = second_ack["pause_id"]
+    assert second_pause != first_pause
+    with pytest.raises(BarrierError):
+        b.assert_snapshot_ready(lease, expected_pause_ids={"acquisition-ready": first_pause})
+    ready2 = b.assert_snapshot_ready(lease, expected_pause_ids={"acquisition-ready": second_pause})
+    assert ready2["pause_ids"] == {"acquisition-ready": second_pause}
     clock.advance(11)
     with pytest.raises(BarrierError):
         b.assert_snapshot_ready(lease)
-    p.heartbeat()
-    ready2 = b.assert_snapshot_ready(lease)
-    assert ready2["acknowledged"] == ["acquisition-ready"]
-    # Coordinator lease expiry before snapshot is rejected.
+    with pytest.raises(FencedOut):
+        p.heartbeat()
+    expired = b.participant_status("acquisition-ready")
+    assert expired["pause_id"] == second_pause and expired["expires_at"] == second_ack["expires_at"]
+    third_ack = p.ack_pause(lease)
+    third_pause = third_ack["pause_id"]
+    assert third_pause != second_pause
+    with pytest.raises(BarrierError):
+        b.assert_snapshot_ready(lease, expected_pause_ids={"acquisition-ready": second_pause})
+    ready3 = b.assert_snapshot_ready(lease, expected_pause_ids={"acquisition-ready": third_pause})
+    assert ready3["pause_ids"] == {"acquisition-ready": third_pause}
+    fake_lease = dataclasses.replace(lease, required_participants=())
+    from_disk = b.assert_snapshot_ready(fake_lease, require_participants=False)
+    assert from_disk["acknowledged"] == ["acquisition-ready"]
+    assert from_disk["pause_ids"] == {"acquisition-ready": third_pause}
     clock.advance(61)
     with pytest.raises(FencedOut):
         b.assert_snapshot_ready(lease)

@@ -64,6 +64,7 @@ RECOVERY_BARRIER_ADVISORY_KEY = int.from_bytes(
 _ACTOR_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
 _HOLDER_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,127}$")
 _CONTROL_RE = re.compile(r"[\x00-\x1f\x7f]")
+_PAUSE_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _MAX_TTL = 3600
 _MAX_LEASE_FILE = 16 * 1024
 
@@ -495,19 +496,26 @@ class MaintenanceBarrier:
                 raise BarrierTimeout(f"participants did not acknowledge PAUSED in time: {sorted(pending)}")
             time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
 
-    def assert_snapshot_ready(self, lease: Lease, *, require_participants: bool = True) -> dict[str, Any]:
-        """Validate the lease and all participant acks immediately before taking a snapshot.
+    def assert_snapshot_ready(
+        self,
+        lease: Lease,
+        *,
+        require_participants: bool = True,
+        expected_pause_ids: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Validate lease and participant pause identities before/after a snapshot.
 
-        Raises ``FencedOut`` for a missing/superseded/expired lease and ``BarrierError`` for missing,
-        stale or expired participant acknowledgements.
+        Raises ``FencedOut`` for a missing/superseded/expired lease and ``BarrierError`` for
+        missing, stale, expired, replaced or mismatched pause acknowledgements.
         """
         if not isinstance(lease, Lease):
             raise BarrierError("assert_snapshot_ready requires a Lease")
-        required = lease.required_participants
-        if require_participants and not required:
-            raise BarrierError(
-                "coordinated snapshot requires at least one required participant that paused/acknowledged"
-            )
+        if expected_pause_ids is not None:
+            if not isinstance(expected_pause_ids, dict) or any(
+                not isinstance(actor, str) or not isinstance(pid, str)
+                for actor, pid in expected_pause_ids.items()
+            ):
+                raise BarrierError("expected_pause_ids must map actor ids to pause ids")
         with self._locked():
             now = _now()
             current = self._read_lease_unlocked()
@@ -517,8 +525,14 @@ class MaintenanceBarrier:
                 raise FencedOut("barrier lease was superseded before snapshot (fenced out)")
             if _parse_iso(current.expires_at) <= now:
                 raise FencedOut("barrier lease expired before snapshot")
+            required = current.required_participants
+            if require_participants and not required:
+                raise BarrierError(
+                    "coordinated snapshot requires at least one required participant that paused/acknowledged"
+                )
             expected_token_hash = current.token_sha256()
             acknowledged: list[str] = []
+            pause_ids: dict[str, str] = {}
             for actor in required:
                 data = self._read_participant_unlocked(actor)
                 if data is None:
@@ -527,6 +541,9 @@ class MaintenanceBarrier:
                     expires_at = _parse_iso(str(data.get("expires_at")))
                 except BarrierError:
                     raise BarrierError(f"participant {actor} acknowledgement timestamp is malformed") from None
+                pause_id = data.get("pause_id")
+                if not isinstance(pause_id, str) or _PAUSE_ID_RE.match(pause_id) is None:
+                    raise BarrierError(f"participant {actor} acknowledgement has no valid pause id")
                 fresh = expires_at > now
                 if not (
                     fresh
@@ -538,10 +555,14 @@ class MaintenanceBarrier:
                         f"participant {actor} is not freshly paused/acknowledged for epoch {current.epoch}"
                     )
                 acknowledged.append(actor)
+                pause_ids[actor] = pause_id
+            if expected_pause_ids is not None and pause_ids != expected_pause_ids:
+                raise BarrierError("participant pause acknowledgements changed before snapshot")
             return {
                 "epoch": current.epoch,
                 "required_participants": list(required),
                 "acknowledged": acknowledged,
+                "pause_ids": pause_ids,
                 "validated_at": _iso(now),
             }
 
@@ -564,12 +585,21 @@ class BarrierParticipant:
         self.role = role
         self.ttl_seconds = _validate_ttl(ttl_seconds)
         self.last_epoch = 0
+        self._pause_id: str | None = None
         try:
             self.last_epoch = barrier._read_epoch()
         except BarrierError:
             self.last_epoch = 0
 
-    def _record(self, *, state: str, epoch: int, token_sha256: str | None, now: datetime) -> dict[str, Any]:
+    def _record(
+        self,
+        *,
+        state: str,
+        epoch: int,
+        token_sha256: str | None,
+        now: datetime,
+        pause_id: str | None = None,
+    ) -> dict[str, Any]:
         return {
             "protocol": BARRIER_PROTOCOL,
             "actor_id": self.actor_id,
@@ -578,6 +608,7 @@ class BarrierParticipant:
             "epoch": epoch,
             "last_observed_epoch": epoch,
             "barrier_token_sha256": token_sha256,
+            "pause_id": pause_id,
             "updated_at": _iso(now),
             "expires_at": _iso(now + timedelta(seconds=self.ttl_seconds)),
         }
@@ -591,6 +622,7 @@ class BarrierParticipant:
             now = _now()
             rec = self._record(state="ACTIVE", epoch=epoch, token_sha256=None, now=now)
             self.barrier._write_participant_unlocked(self.actor_id, rec)
+            self._pause_id = None
             return rec
 
     def heartbeat(self) -> dict[str, Any]:
@@ -602,14 +634,38 @@ class BarrierParticipant:
             now = _now()
             existing = self.barrier._read_participant_unlocked(self.actor_id)
             state = existing.get("state", "ACTIVE") if existing else "ACTIVE"
-            token_hash = existing.get("barrier_token_sha256") if existing else None
-            lease = self.barrier._read_lease_unlocked()
-            if lease is not None and _parse_iso(lease.expires_at) <= now and state == "PAUSED":
-                # The paused lease expired; participant heartbeat does not silently resume,
-                # but it must not keep claiming PAUSED for a lease that no longer exists.
-                state = "ACTIVE"
-                token_hash = None
-            rec = self._record(state=str(state), epoch=max(epoch, int(existing.get("epoch", 0)) if existing else epoch), token_sha256=token_hash, now=now)
+            if state == "PAUSED":
+                lease = self.barrier._read_lease_unlocked()
+                pause_id = existing.get("pause_id") if existing else None
+                try:
+                    ack_expires = _parse_iso(str(existing.get("expires_at"))) if existing else None
+                except BarrierError:
+                    ack_expires = None
+                if (
+                    lease is None
+                    or ack_expires is None
+                    or ack_expires <= now
+                    or _parse_iso(lease.expires_at) <= now
+                    or not isinstance(pause_id, str)
+                    or _PAUSE_ID_RE.match(pause_id) is None
+                    or self._pause_id is None
+                    or not hmac.compare_digest(self._pause_id, pause_id)
+                    or existing.get("epoch") != lease.epoch
+                    or existing.get("barrier_token_sha256") != lease.token_sha256()
+                ):
+                    raise FencedOut("paused acknowledgement is expired, replaced or fenced out")
+                rec = self._record(
+                    state="PAUSED",
+                    epoch=lease.epoch,
+                    token_sha256=lease.token_sha256(),
+                    now=now,
+                    pause_id=pause_id,
+                )
+            else:
+                token_hash = existing.get("barrier_token_sha256") if existing else None
+                observed = max(epoch, int(existing.get("epoch", 0)) if existing else epoch)
+                rec = self._record(state=str(state), epoch=observed, token_sha256=token_hash, now=now)
+                self._pause_id = None
             self.barrier._write_participant_unlocked(self.actor_id, rec)
             return rec
 
@@ -648,13 +704,16 @@ class BarrierParticipant:
             if _parse_iso(current.expires_at) <= now:
                 raise FencedOut("cannot acknowledge an expired lease")
             self.last_epoch = max(self.last_epoch, current.epoch)
+            pause_id = secrets.token_hex(16)
             rec = self._record(
                 state="PAUSED",
                 epoch=current.epoch,
                 token_sha256=current.token_sha256(),
                 now=now,
+                pause_id=pause_id,
             )
             self.barrier._write_participant_unlocked(self.actor_id, rec)
+            self._pause_id = pause_id
             return rec
 
     def resume(self) -> dict[str, Any]:
@@ -670,4 +729,5 @@ class BarrierParticipant:
             self.last_epoch = max(self.last_epoch, epoch)
             rec = self._record(state="ACTIVE", epoch=self.last_epoch, token_sha256=None, now=now)
             self.barrier._write_participant_unlocked(self.actor_id, rec)
+            self._pause_id = None
             return rec

@@ -361,3 +361,83 @@ def test_allow_marker_roundtrip_and_guards(tmp_path: Path) -> None:
         read_allow_marker(bad)
     with pytest.raises(GuardError):
         format_allow_marker("not-a-fingerprint")
+
+def test_cli_backup_rejects_mid_snapshot_pause_reack_without_publishing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import contextlib
+    import io
+    import json
+
+    from tools.recovery import cli as recovery_cli
+    from tools.recovery.barrier import BarrierParticipant, MaintenanceBarrier
+
+    out = _private_dir(tmp_path, "cli-barrier")
+    _key_source(out)
+    key_file = out / "key.hex"
+    spool_path = _private_dir(out, "spool-src") / "spool.sqlite"
+    conn = _make_spool(spool_path)
+    conn.close()
+    barrier_dir = out / "barrier"
+    participant = BarrierParticipant(
+        MaintenanceBarrier(barrier_dir), "acquisition-1", role="writer", ttl_seconds=120
+    )
+    participant.register()
+    lease_holder: dict[str, object] = {}
+    original_wait = MaintenanceBarrier.wait_for_participants
+
+    def cooperative_wait(self, lease, *args, **kwargs):
+        lease_holder["lease"] = lease
+        participant.ack_pause(lease)
+        return original_wait(self, lease, *args, **kwargs)
+
+    monkeypatch.setattr(MaintenanceBarrier, "wait_for_participants", cooperative_wait)
+    original_spool_backup = SpoolAdapter.backup
+    reack_mid_backup = {"enabled": True}
+
+    def wrapped_backup(self, writer, **kwargs):
+        result = original_spool_backup(self, writer, **kwargs)
+        if reack_mid_backup["enabled"]:
+            participant.ack_pause(lease_holder["lease"])
+        return result
+
+    monkeypatch.setattr(SpoolAdapter, "backup", wrapped_backup)
+
+    def run_backup(archive_path: Path) -> tuple[int, str, str]:
+        out_buf = io.StringIO()
+        err_buf = io.StringIO()
+        argv = [
+            "backup",
+            "--archive", str(archive_path),
+            "--key-file", str(key_file),
+            "--spool-file", str(spool_path),
+            "--barrier-dir", str(barrier_dir),
+            "--barrier-holder", "coord-test",
+            "--barrier-ttl", "120",
+            "--barrier-wait-timeout", "2",
+            "--required-participant", "acquisition-1",
+            "--drill-subset",
+        ]
+        with contextlib.redirect_stdout(out_buf), contextlib.redirect_stderr(err_buf):
+            rc = recovery_cli.main(argv)
+        return rc, out_buf.getvalue(), err_buf.getvalue()
+
+    bad_archive = out / "bad.fxr"
+    rc, stdout, stderr = run_backup(bad_archive)
+    assert rc != 0 and stdout == ""
+    assert "changed before snapshot" in stderr
+    assert not bad_archive.exists()
+    assert not any(name == "bad.fxr" or ".bad.fxr.tmp." in name for name in (p.name for p in out.iterdir()))
+    assert MaintenanceBarrier(barrier_dir).status()["active"] is False
+
+    reack_mid_backup["enabled"] = False
+    good_archive = out / "good.fxr"
+    rc, stdout, stderr = run_backup(good_archive)
+    assert rc == 0, stderr
+    parsed = json.loads(stdout)
+    assert parsed["status"] == "ok"
+    assert good_archive.exists()
+    verified = verify_archive(good_archive, load_key_source(key_file=key_file))
+    assert verified.manifest["components"]["spool"]["status"] == "BACKED_UP"
+    assert verified.manifest["completeness"] == "partial"
+    assert MaintenanceBarrier(barrier_dir).status()["active"] is False
