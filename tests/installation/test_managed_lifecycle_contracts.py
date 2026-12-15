@@ -16,33 +16,61 @@ def _fn_body(source: str, name: str) -> str:
     return source[start:] if next_fn == -1 else source[start:next_fn]
 
 
-def test_lifecycle_runs_provision_migrate_verify_before_app_in_order() -> None:
+def test_lifecycle_fresh_install_runs_provision_migrate_verify_in_order() -> None:
     source = LIFECYCLE.read_text(encoding="utf-8")
     body = _fn_body(source, "start_core")
     stages = [
         body.index('j.stage(root, "StartingDatabases")?'),
+        body.index("if managed_database_bootstrap_allowed(bootstrap, j) {"),
         body.index('j.stage(root, "ProvisioningDatabase")?'),
         body.index('j.stage(root, "MigratingDatabase")?'),
         body.index('j.stage(root, "VerifyingDatabaseRuntime")?'),
         body.index('j.stage(root, "StartingApplication")?'),
     ]
     assert stages == sorted(stages)
-    assert body.index("provision_managed_database(d, root, &i.plan.project)?;") < body.index(
-        "migrate_managed_database(d, root, &i.plan.project)?;"
-    )
-    assert body.index("migrate_managed_database(d, root, &i.plan.project)?;") < body.index(
-        "verify_managed_runtime(d, root, &i.plan.project)?;"
-    )
-    assert body.index("verify_managed_runtime(d, root, &i.plan.project)?;") < body.index(
+    branch_start = body.index("if managed_database_bootstrap_allowed(bootstrap, j) {")
+    branch_end = body.index("\n    }\n", branch_start)
+    branch = body[branch_start:branch_end]
+    assert "provision_managed_database(d, root, &i.plan.project)?;" in branch
+    assert "migrate_managed_database(d, root, &i.plan.project)?;" in branch
+    assert branch.index("provision_managed_database") < branch.index("migrate_managed_database")
+    assert branch_end < body.index('j.stage(root, "VerifyingDatabaseRuntime")?')
+    assert "verify_managed_runtime(d, root, &i.plan.project)" in body
+    assert body.index("verify_managed_runtime(d, root, &i.plan.project)") < body.index(
         'j.stage(root, "StartingApplication")?'
     )
-    # Failures propagate through journaled stages (no swallowed maintenance errors).
-    for call in (
-        "provision_managed_database(d, root, &i.plan.project)?",
-        "migrate_managed_database(d, root, &i.plan.project)?",
-        "verify_managed_runtime(d, root, &i.plan.project)?",
+    # Regular start/restart/exact repair paths never contain the mutating maintenance calls.
+    outside = body[:branch_start] + body[branch_end:]
+    assert "provision_managed_database(" not in outside
+    assert "migrate_managed_database(" not in outside
+
+
+def test_lifecycle_bootstrap_is_reserved_for_exact_fresh_install_journal() -> None:
+    source = LIFECYCLE.read_text(encoding="utf-8")
+    guard_start = source.index("fn managed_database_bootstrap_allowed(")
+    guard_end = source.index("\npub fn manifest(", guard_start)
+    helper = source[guard_start:guard_end]
+    assert "bootstrap == DatabaseBootstrap::FreshInstall" in helper
+    assert 'j.kind == "install"' in helper
+    assert 'j.state == "IN_PROGRESS"' in helper
+    installation = (ROOT / "apps" / "bootstrap" / "src" / "installation.rs").read_text(encoding="utf-8")
+    assert 'action == "resume" && j.kind == "install" && j.state != "COMPLETE"' in installation
+    setup = installation[installation.index("fn run_setup(") : installation.index("fn finish(")]
+    assert "lifecycle::DatabaseBootstrap::FreshInstall" in setup
+    assert "lifecycle::DatabaseBootstrap::VerifyOnly" in setup
+    assert "lifecycle::start(d, root, i, j, bootstrap)" in setup
+
+
+def test_dockerfile_ships_managed_database_provisioning_assets() -> None:
+    dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
+    assert "COPY infrastructure/postgres /opt/factorix/infrastructure/postgres" in dockerfile
+    assert "COPY infrastructure/docker /opt/factorix/infrastructure/docker" in dockerfile
+    for relative in (
+        "infrastructure/postgres/002_managed_roles.sql",
+        "infrastructure/postgres/003_managed_grants.sql",
+        "infrastructure/docker/provision_managed_db.py",
     ):
-        assert call in body
+        assert (ROOT / relative).is_file(), relative
 
 
 def test_lifecycle_one_shots_use_protected_env_file_and_are_transient() -> None:

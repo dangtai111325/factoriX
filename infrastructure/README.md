@@ -40,7 +40,7 @@ Biến ghim trong image: `PYTHONPATH=/opt/factorix/apps/{center,acquisition,shar
 | 1 | Chọn PostgreSQL **ngoài** (URL trỏ host khác `127.0.0.1`) hoặc **nhúng** (URL trống / `127.0.0.1`): `initdb` trong `/data/pg` nếu chưa có, `listen_addresses = '127.0.0.1'` |
 | 2 | DB nhúng: ép `synchronous_commit = on`, thêm khối tuning (`shared_buffers`, `work_mem`, `max_wal_size`, …) nếu chưa có, rồi `pg_ctl start` |
 | 3 | Với DB nhúng: `bootstrap_db.py` tạo/cập nhật role ứng dụng **và** tạo database nếu thiếu, **không in mật khẩu** |
-| 4 | Schema guard sau bước kiểm tra profile/mode (không tạo/khởi động embedded PG cho `verify`): `legacy` mặc định `migrate`; `managed` mặc định `verify` (read-only, từ chối nếu lệch head) và từ chối `migrate`; `FACTORIX_SCHEMA_MODE=migrate-only` dùng migrator rồi chạy `apply-grants` và thoát trước khi serve |
+| 4 | Schema guard sau bước kiểm tra profile/mode (không tạo/khởi động embedded PG cho `verify`): `legacy` mặc định `migrate`; `managed` mặc định `verify` (read-only, từ chối nếu lệch head) và từ chối `migrate`; `FACTORIX_SCHEMA_MODE=migrate-only` dùng migrator rồi chạy `apply-grants` và thoát trước khi serve. Bảo trì legacy có chủ đích khi phục vụ DB cũ: chỉ với `legacy` + `verify` + `FACTORIX_LEGACY_SCHEMA_HEAD=0026_archive_retention` (một revision cố định, không áp dụng cho `managed`) |
 | 5 | Sinh X.509 identity cho HTTPS `:8443` nếu `/data/tls` chưa có (`tls_identity`) |
 | 6 | Đọc `installation_profile.role`: **EDGE** → acquisition + ingestion (thiếu `FACTORIX_RABBITMQ_URL`/`FACTORIX_TDENGINE_DSN` thì từ chối khởi động); **CENTER** → tắt thu thập OT tại chỗ. API `:8080` bật background workers, HTTPS `:8443` tắt (`FACTORIX_RUN_BACKGROUND_WORKERS`) |
 | 7 | Supervisor chỉ cho worker của role: backoff nhân đôi tới 30 s, reset khi sống ≥ 60 s. uvicorn `:8080`/`:8443` không được supervise — entrypoint `wait` PID `:8080` rồi dừng cả stack khi `TERM`/`INT` |
@@ -66,9 +66,10 @@ function owner `SECURITY DEFINER` giới hạn cho prune audit noise, reset defa
 partition `observations` từ tháng trước đến +12 tháng (runtime managed không tự DDL; thiếu partition fail closed).
 Helper `docker/provision_managed_db.py` nạp mật khẩu từ biến môi trường hoặc `*_FILE` (không đưa vào argv/log) và
 chạy SQL qua stdin: lệnh `provision` dùng admin/bootstrap credentials, lệnh `apply-grants` dùng migration credentials.
-Trình tự managed qua Bootstrap (`factorixctl start` / installer): sau khi PostgreSQL healthy, chạy one-shot
-`provision` (env-from-file của `installation.env`, container `--rm`), one-shot `migrate-only` bằng migrator, verify
-head bằng runtime app login, rồi mới chạy container app runtime (không nhận admin/migrator credentials).
+Trình tự managed qua Bootstrap (`factorixctl` installer hoặc resume đúng operation cài đặt chưa hoàn tất): sau khi PostgreSQL healthy,
+chạy one-shot `provision` (env-from-file của `installation.env`, container `--rm`), one-shot `migrate-only` bằng migrator, verify
+head bằng runtime app login, rồi mới chạy container app runtime (không nhận admin/migrator credentials). `start`/`restart`/`repair`
+thường chỉ chạy verify schema read-only và từ chối khởi động khi lệch head; muốn nâng schema phải chạy one-shot migration tường minh.
 Lệnh bảo trì thủ công (khi cần repair/explicit): `docker compose ... --env-file installation.env run --rm --no-deps --env-from-file installation.env -e POSTGRES_HOST=postgres --entrypoint python app /opt/factorix/infrastructure/docker/provision_managed_db.py provision`; one-shot migration dùng `-e FACTORIX_SCHEMA_MODE=migrate-only` trên service `app` và tự gọi `apply-grants`.
 `bootstrap_db.py` vẫn giữ đường embedded dev fallback.
 

@@ -260,6 +260,20 @@ impl DockerRunner for Docker {
 }
 
 #[cfg(test)]
+impl Docker {
+    pub(crate) fn with_mock(
+        id: &str,
+        runner: std::sync::Arc<dyn DockerRunner + Send + Sync>,
+    ) -> Self {
+        Self {
+            context: "fixture".into(),
+            id: id.into(),
+            mock: Some(runner),
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     struct FakeDocker(&'static str);

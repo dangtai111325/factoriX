@@ -167,3 +167,110 @@ def test_runtime_entrypoint_never_runs_migrations_in_managed_verify_mode() -> No
     assert "alembic upgrade head" not in verify_block
     assert "bootstrap_db.py" not in verify_block
     assert "initdb" not in verify_block
+
+
+def test_managed_verify_accepts_only_shipped_head_and_rejects_legacy_heads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(SG, "expected_schema_heads", lambda *_a, **_k: ("0027_rbac_roles",))
+    env = {"FACTORIX_SECURITY_PROFILE": "managed", "FACTORIX_SCHEMA_MODE": "verify"}
+    dsn = "postgresql+asyncpg://app:pw@postgres:5432/factorix"
+    monkeypatch.setattr(SG, "database_schema_heads", lambda _dsn: ("0027_rbac_roles",))
+    assert SG.verify_schema(dsn=dsn, environ=env) == "0027_rbac_roles"
+    for head in ("0026_archive_retention", "0025_protocol_driver_framework"):
+        monkeypatch.setattr(SG, "database_schema_heads", lambda _dsn, h=head: (h,))
+        with pytest.raises(SG.SchemaIncompatibleError, match="incompatible"):
+            SG.verify_schema(dsn=dsn, environ=env)
+
+
+def test_legacy_compat_cannot_be_used_under_managed_even_if_env_set(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(SG, "expected_schema_heads", lambda *_a, **_k: ("0027_rbac_roles",))
+    called: list[str] = []
+    monkeypatch.setattr(
+        SG,
+        "database_schema_heads",
+        lambda dsn: (called.append(dsn) or ("0027_rbac_roles",)),
+    )
+    env = {
+        "FACTORIX_SECURITY_PROFILE": "managed",
+        "FACTORIX_SCHEMA_MODE": "verify",
+        "FACTORIX_LEGACY_SCHEMA_HEAD": "0026_archive_retention",
+    }
+    with pytest.raises(SG.SchemaGuardError, match="legacy"):
+        SG.resolve_startup_plan(env)
+    with pytest.raises(SG.SchemaGuardError, match="legacy"):
+        SG.verify_schema(dsn="postgresql+asyncpg://app:pw@postgres:5432/factorix", environ=env)
+    assert called == []
+
+
+def test_legacy_verify_accepts_explicit_approved_0026_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(SG, "expected_schema_heads", lambda *_a, **_k: ("0027_rbac_roles",))
+    dsn = "postgresql+asyncpg://app:pw@postgres:5432/factorix"
+    compat = {
+        "FACTORIX_SECURITY_PROFILE": "legacy",
+        "FACTORIX_SCHEMA_MODE": "verify",
+        "FACTORIX_LEGACY_SCHEMA_HEAD": "0026_archive_retention",
+    }
+    monkeypatch.setattr(SG, "database_schema_heads", lambda _dsn: ("0026_archive_retention",))
+    assert SG.verify_schema(dsn=dsn, environ=compat) == "0026_archive_retention"
+    monkeypatch.setattr(SG, "database_schema_heads", lambda _dsn: ("0027_rbac_roles",))
+    assert SG.verify_schema(dsn=dsn, environ=compat) == "0027_rbac_roles"
+    monkeypatch.setattr(SG, "database_schema_heads", lambda _dsn: ("0025_protocol_driver_framework",))
+    with pytest.raises(SG.SchemaIncompatibleError, match="incompatible"):
+        SG.verify_schema(dsn=dsn, environ=compat)
+
+
+def test_legacy_verify_rejects_unknown_compat_or_missing_compat(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(SG, "expected_schema_heads", lambda *_a, **_k: ("0027_rbac_roles",))
+    dsn = "postgresql+asyncpg://app:pw@postgres:5432/factorix"
+    monkeypatch.setattr(SG, "database_schema_heads", lambda _dsn: ("0026_archive_retention",))
+    legacy_verify = {"FACTORIX_SECURITY_PROFILE": "legacy", "FACTORIX_SCHEMA_MODE": "verify"}
+    with pytest.raises(SG.SchemaIncompatibleError, match="FACTORIX_LEGACY_SCHEMA_HEAD"):
+        SG.verify_schema(dsn=dsn, environ=legacy_verify)
+    for bad in (
+        "0025_protocol_driver_framework",
+        "0026_archive_retention,0025_protocol_driver_framework",
+        "0027_rbac_roles",
+        " 0026_archive_retention ",
+    ):
+        with pytest.raises(SG.SchemaGuardError, match="FACTORIX_LEGACY_SCHEMA_HEAD"):
+            SG.verify_schema(
+                dsn=dsn,
+                environ={**legacy_verify, "FACTORIX_LEGACY_SCHEMA_HEAD": bad},
+            )
+    # Compatibility is valid only on an explicit legacy verify, never on mutating legacy startup.
+    for mode in ("", "migrate", "migrate-only"):
+        with pytest.raises(SG.SchemaGuardError, match="legacy"):
+            SG.verify_schema(
+                dsn=dsn,
+                environ={
+                    "FACTORIX_SECURITY_PROFILE": "legacy",
+                    "FACTORIX_SCHEMA_MODE": mode,
+                    "FACTORIX_LEGACY_SCHEMA_HEAD": "0026_archive_retention",
+                },
+            )
+
+
+def test_entrypoint_rejects_managed_legacy_head_before_side_effects() -> None:
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    guard = text.index('LEGACY_SCHEMA_HEAD="${FACTORIX_LEGACY_SCHEMA_HEAD:-}"')
+    assert guard < text.index("resolve_database_url()")
+    rejection = (
+        "FACTORIX_LEGACY_SCHEMA_HEAD is allowed only with "
+        "FACTORIX_SECURITY_PROFILE=legacy and FACTORIX_SCHEMA_MODE=verify"
+    )
+    assert rejection in text
+    assert "Unsupported FACTORIX_LEGACY_SCHEMA_HEAD" in text
+    assert "0026_archive_retention)" in text
+    for side_effect in (
+        'mkdir -p "$PGDATA"',
+        "initdb",
+        "pg_ctl",
+        "bootstrap_db.py",
+        "schema_guard validate-migration",
+    ):
+        assert guard < text.index(side_effect), side_effect

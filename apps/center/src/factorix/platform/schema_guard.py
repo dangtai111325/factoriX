@@ -4,6 +4,12 @@
 startup. ``managed`` (the protected profile) defaults to verify-only compatibility checking and
 refuses schema-mutating startup; migrations run only through an explicit ``migrate-only`` one-shot
 with distinct migrator credentials. Verify-only opens a read-only transaction and never mutates DDL.
+
+Ops-only legacy compatibility: while a protected legacy deployment at an older shipped head is
+being served without an implicit migration, ``FACTORIX_SECURITY_PROFILE=legacy`` with
+``FACTORIX_SCHEMA_MODE=verify`` may explicitly name one approved legacy head through
+``FACTORIX_LEGACY_SCHEMA_HEAD``. This flag is refused under ``managed`` and can never list arbitrary
+revisions.
 """
 
 from __future__ import annotations
@@ -22,6 +28,9 @@ from alembic.script import ScriptDirectory
 from factorix_core.secret_files import SecretError, resolve_database_url
 
 PROFILES = ("legacy", "managed")
+# Exact, ops-only revisions accepted by FACTORIX_LEGACY_SCHEMA_HEAD. Never widen this to a list
+# supplied by the environment or an arbitrary range; managed verify never accepts it.
+LEGACY_SCHEMA_COMPAT_HEADS = frozenset({"0026_archive_retention"})
 _SCHEMA_MODES = {
     "verify": "verify",
     "verify-only": "verify",
@@ -55,6 +64,24 @@ def normalize_schema_mode(value: str | None) -> str:
         raise SchemaGuardError(f"Unsupported FACTORIX_SCHEMA_MODE={value!r}.") from exc
 
 
+def _legacy_schema_head(profile: str, mode: str, env: Mapping[str, str]) -> str | None:
+    """Validate the explicit ops-only legacy head compatibility setting, if present."""
+    raw = env.get("FACTORIX_LEGACY_SCHEMA_HEAD")
+    if raw is None or raw == "":
+        return None
+    if profile != "legacy" or mode != "verify":
+        raise SchemaGuardError(
+            "FACTORIX_LEGACY_SCHEMA_HEAD compatibility is allowed only with "
+            "FACTORIX_SECURITY_PROFILE=legacy and FACTORIX_SCHEMA_MODE=verify; refusing."
+        )
+    if raw not in LEGACY_SCHEMA_COMPAT_HEADS:
+        allowed = ", ".join(sorted(LEGACY_SCHEMA_COMPAT_HEADS))
+        raise SchemaGuardError(
+            f"Unsupported FACTORIX_LEGACY_SCHEMA_HEAD={raw!r}; allowed exact revision(s): {allowed}."
+        )
+    return raw
+
+
 def resolve_startup_plan(environ: Mapping[str, str] | None = None) -> tuple[str, str]:
     """Return ``(security_profile, schema_mode)``; managed refuses schema-mutating startup."""
     env = os.environ if environ is None else environ
@@ -64,14 +91,30 @@ def resolve_startup_plan(environ: Mapping[str, str] | None = None) -> tuple[str,
     requested = normalize_schema_mode(env.get("FACTORIX_SCHEMA_MODE"))
     if profile == "managed":
         if not requested:
-            return profile, "verify"
-        if requested == "migrate":
+            mode = "verify"
+        elif requested == "migrate":
             raise SchemaGuardError(
                 "Refusing schema-mutating migrate mode under FACTORIX_SECURITY_PROFILE=managed; "
                 "use verify for runtime and an explicit migrate-only one-shot with migrator credentials."
             )
-        return profile, requested
-    return profile, requested or "migrate"
+        else:
+            mode = requested
+    else:
+        mode = requested or "migrate"
+    _legacy_schema_head(profile, mode, env)
+    return profile, mode
+
+
+def accepted_schema_heads(
+    expected: tuple[str, ...], environ: Mapping[str, str] | None = None
+) -> tuple[str, ...]:
+    """Return the exact heads accepted for verify; managed always requires the shipped head only."""
+    env = os.environ if environ is None else environ
+    profile, mode = resolve_startup_plan(env)
+    compat = _legacy_schema_head(profile, mode, env)
+    if compat is None:
+        return expected
+    return tuple(sorted(set(expected) | {compat}))
 
 
 def _asyncpg_dsn(url: str) -> str:
@@ -144,18 +187,26 @@ def verify_schema(
     environ: Mapping[str, str] | None = None,
     migrations_dir: Path | None = None,
 ) -> str:
-    """Verify the database is at the single shipped head using a READ ONLY transaction only."""
+    """Verify the database is at an accepted single head using a READ ONLY transaction only."""
     env = os.environ if environ is None else environ
+    profile, mode = resolve_startup_plan(env)
     url = dsn or resolve_database_url(env, prefix="FACTORIX_DATABASE")
     if not url:
         raise SchemaGuardError("Missing runtime database URL for schema verification.")
     expected = expected_schema_heads(migrations_dir)
+    accepted = accepted_schema_heads(expected, env)
     current = database_schema_heads(url)
-    if current != expected:
+    if len(current) != 1 or current[0] not in accepted:
+        hint = ""
+        if profile == "legacy" and mode == "verify" and not env.get("FACTORIX_LEGACY_SCHEMA_HEAD"):
+            hint = (
+                " Legacy verify of an existing database at an approved older revision requires "
+                "explicit FACTORIX_LEGACY_SCHEMA_HEAD=0026_archive_retention."
+            )
         raise SchemaIncompatibleError(
-            f"Database schema head {current or ('none',)} is incompatible with expected head {expected}; refusing to serve."
+            f"Database schema head {current or ('none',)} is incompatible with expected head {accepted}; refusing to serve.{hint}"
         )
-    return expected[0]
+    return current[0]
 
 
 def main(argv: list[str] | None = None) -> int:

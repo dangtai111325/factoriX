@@ -116,7 +116,12 @@ fn run_setup(
         cancel_boundary(root, j)?;
         j.stage(root, "Provisioning")?;
         lifecycle::provision(d, root, i, j, fresh)?;
-        lifecycle::start(d, root, i, j)
+        let bootstrap = if fresh {
+            lifecycle::DatabaseBootstrap::FreshInstall
+        } else {
+            lifecycle::DatabaseBootstrap::VerifyOnly
+        };
+        lifecycle::start(d, root, i, j, bootstrap)
     })();
     finish(root, i, j, result)
 }

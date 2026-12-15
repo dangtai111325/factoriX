@@ -43,6 +43,22 @@ if [ "$SECURITY_PROFILE" = "managed" ] && [ "$SCHEMA_ACTION" = "migrate" ]; then
   exit 2
 fi
 
+# Ops-only explicit legacy compatibility (never permitted under managed and never on mutating modes).
+LEGACY_SCHEMA_HEAD="${FACTORIX_LEGACY_SCHEMA_HEAD:-}"
+if [ -n "$LEGACY_SCHEMA_HEAD" ]; then
+  if [ "$SECURITY_PROFILE" != "legacy" ] || [ "$SCHEMA_ACTION" != "verify" ]; then
+    echo "FACTORIX_LEGACY_SCHEMA_HEAD is allowed only with FACTORIX_SECURITY_PROFILE=legacy and FACTORIX_SCHEMA_MODE=verify; refusing startup." >&2
+    exit 2
+  fi
+  case "$LEGACY_SCHEMA_HEAD" in
+    0026_archive_retention) ;;
+    *)
+      echo "Unsupported FACTORIX_LEGACY_SCHEMA_HEAD; refusing startup." >&2
+      exit 2
+      ;;
+  esac
+fi
+
 if [ "$SECURITY_PROFILE" = "managed" ]; then
   if ! python - <<'PY'
 import sys

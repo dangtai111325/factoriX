@@ -16,6 +16,34 @@ use uuid::Uuid;
 pub const VOLUMES: [&str; 5] = ["pg-data", "rmq-data", "td-data", "td-log", "app-data"];
 pub const SERVICES: [&str; 4] = ["app", "tdengine", "rabbitmq", "postgres"];
 
+/// Whether a start may run managed database provisioning/migration maintenance.
+///
+/// Provisioning rewrites managed role credentials and migration/post-grant maintenance mutates
+/// the schema. Both are reserved for a freshly confirmed installation (or the durable resume of
+/// that exact incomplete install operation). Regular start/restart/exact repair must only verify
+/// the runtime schema and fail closed when a migration is required.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DatabaseBootstrap {
+    FreshInstall,
+    VerifyOnly,
+}
+
+const POST_DATABASE_BOOTSTRAP_STAGES: [&str; 4] = [
+    "StartingApplication",
+    "InfrastructureVerification",
+    "AwaitingFirstRun",
+    "FinalVerification",
+];
+
+fn managed_database_bootstrap_allowed(bootstrap: DatabaseBootstrap, j: &Journal) -> bool {
+    bootstrap == DatabaseBootstrap::FreshInstall
+        && j.kind == "install"
+        && j.state == "IN_PROGRESS"
+        && !POST_DATABASE_BOOTSTRAP_STAGES.iter().any(|stage| {
+            j.stage == *stage || j.completed_steps.iter().any(|step| step == stage)
+        })
+}
+
 pub fn manifest(root: &Path, i: &Installation) -> Result<Manifest> {
     for (name, hash) in [
         ("compose.yaml", &i.compose_sha256),
@@ -300,7 +328,13 @@ fn verify_managed_runtime(d: &Docker, root: &Path, project: &str) -> Result<()> 
     Ok(())
 }
 
-fn start_core(d: &Docker, root: &Path, i: &Installation, j: &mut Journal) -> Result<Value> {
+fn start_core(
+    d: &Docker,
+    root: &Path,
+    i: &Installation,
+    j: &mut Journal,
+    bootstrap: DatabaseBootstrap,
+) -> Result<Value> {
     let m = manifest(root, i)?;
     assert_images(d, &m)?;
     let existing = project_containers(d, i, j)?;
@@ -333,15 +367,31 @@ fn start_core(d: &Docker, root: &Path, i: &Installation, j: &mut Journal) -> Res
         ],
         390,
     )?;
-    crate::installation::cancel_boundary(root, j)?;
-    j.stage(root, "ProvisioningDatabase")?;
-    provision_managed_database(d, root, &i.plan.project)?;
-    crate::installation::cancel_boundary(root, j)?;
-    j.stage(root, "MigratingDatabase")?;
-    migrate_managed_database(d, root, &i.plan.project)?;
+    // Only an explicitly authorized fresh install (or durable resume of that exact incomplete
+    // install journal, under the caller's daemon/instance locks and verified manifest hashes) may
+    // rewrite managed database roles and run schema migrations/post-grants.
+    if managed_database_bootstrap_allowed(bootstrap, j) {
+        crate::installation::cancel_boundary(root, j)?;
+        j.stage(root, "ProvisioningDatabase")?;
+        d.check_identity()?;
+        provision_managed_database(d, root, &i.plan.project)?;
+        crate::installation::cancel_boundary(root, j)?;
+        j.stage(root, "MigratingDatabase")?;
+        d.check_identity()?;
+        migrate_managed_database(d, root, &i.plan.project)?;
+    }
     crate::installation::cancel_boundary(root, j)?;
     j.stage(root, "VerifyingDatabaseRuntime")?;
-    verify_managed_runtime(d, root, &i.plan.project)?;
+    verify_managed_runtime(d, root, &i.plan.project).map_err(|error| {
+        anyhow!(
+            "Database schema verification failed for release {} (manifest Alembic head {}); refusing to start the application. \
+             Start/restart/repair never mutate the schema implicitly; if a migration is required, run the explicit authorized \
+             one-shot migration path (FACTORIX_SCHEMA_MODE=migrate-only with distinct migrator credentials and \
+             provision_managed_db.py apply-grants), then retry. Cause: {error}",
+            m.version,
+            m.alembic_head
+        )
+    })?;
     crate::installation::cancel_boundary(root, j)?;
     j.stage(root, "StartingApplication")?;
     d.compose(
@@ -379,8 +429,14 @@ fn start_core(d: &Docker, root: &Path, i: &Installation, j: &mut Journal) -> Res
     j.save(root)?;
     Ok(out)
 }
-pub fn start(d: &Docker, root: &Path, i: &Installation, j: &mut Journal) -> Result<Value> {
-    start_core(d, root, i, j)
+pub fn start(
+    d: &Docker,
+    root: &Path,
+    i: &Installation,
+    j: &mut Journal,
+    bootstrap: DatabaseBootstrap,
+) -> Result<Value> {
+    start_core(d, root, i, j, bootstrap)
 }
 
 pub fn verify(d: &Docker, root: &Path, i: &Installation, j: &Journal) -> Result<Value> {
@@ -608,4 +664,261 @@ pub fn discover(d: &Docker, known: &[Installation]) -> Result<Vec<Value>> {
         }
     }
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::configuration::{Plan, Settings};
+    use crate::docker::{DockerRunner, Output};
+    use crate::verification::Image;
+    use std::{
+        ffi::OsString,
+        path::PathBuf,
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    struct RecordingDocker {
+        daemon_id: String,
+        verify_success: bool,
+        calls: Mutex<Vec<Vec<String>>>,
+    }
+
+    impl RecordingDocker {
+        fn calls(&self) -> Vec<Vec<String>> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl DockerRunner for RecordingDocker {
+        fn invoke(
+            &self,
+            args: &[OsString],
+            input: Option<&[u8]>,
+            _timeout: Duration,
+        ) -> Result<Output> {
+            assert!(input.is_none());
+            let args: Vec<String> = args
+                .iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            self.calls.lock().unwrap().push(args.clone());
+            let first = args.first().map(String::as_str).unwrap_or("");
+            let mut success = true;
+            let mut stdout = Vec::new();
+            match first {
+                "info" => stdout = format!("{}\n", self.daemon_id).into_bytes(),
+                "ps" => {}
+                "image" => {
+                    if let Some(alias) = args
+                        .iter()
+                        .find_map(|arg| arg.strip_prefix("reference="))
+                    {
+                        let image_id = format!("sha256:{}", "a".repeat(64));
+                        stdout = format!("{alias} {image_id}\n").into_bytes();
+                    }
+                }
+                "compose" => {
+                    if args.iter().any(|arg| arg.ends_with("schema_guard"))
+                        && args.iter().any(|arg| arg == "verify")
+                    {
+                        success = self.verify_success;
+                    }
+                }
+                _ => {}
+            }
+            Ok(Output { success, stdout })
+        }
+    }
+
+    fn classify(call: &[String]) -> &'static str {
+        if call.first().map(String::as_str) != Some("compose") {
+            return "other";
+        }
+        if call.iter().any(|arg| arg.ends_with("provision_managed_db.py")) {
+            "provision"
+        } else if call
+            .iter()
+            .any(|arg| arg == "FACTORIX_SCHEMA_MODE=migrate-only")
+        {
+            "migrate"
+        } else if call.iter().any(|arg| arg.ends_with("schema_guard"))
+            && call.iter().any(|arg| arg == "verify")
+        {
+            "verify-schema"
+        } else if call.iter().any(|arg| arg == "postgres")
+            && call.iter().any(|arg| arg == "tdengine")
+        {
+            "start-databases"
+        } else if call.iter().any(|arg| arg == "--wait") {
+            "start-application"
+        } else {
+            "other"
+        }
+    }
+
+    fn fixture(
+        kind: &str,
+        state: &str,
+    ) -> Result<(
+        tempfile::TempDir,
+        PathBuf,
+        Installation,
+        Journal,
+        Docker,
+        Arc<RecordingDocker>,
+    )> {
+        let dir = tempfile::tempdir()?;
+        let root = dir.path().to_path_buf();
+        let id = Uuid::new_v4();
+        let plan = Plan {
+            id,
+            project: format!("factorix-{}", id.simple()),
+            settings: Settings::default(),
+            http_bind: "127.0.0.1".into(),
+            https_bind: "127.0.0.1".into(),
+            http_port: 8080,
+            https_port: 8443,
+            url: "http://127.0.0.1:8080".into(),
+            subnet: "172.26.1.0/24".parse()?,
+            daemon_id: "fixture-daemon".into(),
+            package_sha256: "fixture".into(),
+        };
+        registry::write(&root.join("compose.yaml"), b"name: fixture\n")?;
+        registry::write(&root.join("installation.env"), b"FX_PROJECT_NAME=fixture\n")?;
+        let image_id = format!("sha256:{}", "a".repeat(64));
+        let mut images = BTreeMap::new();
+        for (name, alias) in [
+            ("app", "factorix/app:0.1.0"),
+            ("postgres", "factorix/postgres:17"),
+            ("rabbitmq", "factorix/rabbitmq:4"),
+            ("tdengine", "factorix/tdengine:3"),
+        ] {
+            images.insert(
+                name.to_string(),
+                Image {
+                    alias: alias.into(),
+                    image_id: image_id.clone(),
+                    manifest_digest: None,
+                },
+            );
+        }
+        let manifest = Manifest {
+            schema_version: 1,
+            version: "0.1.0".into(),
+            source_commit: "1234567".into(),
+            alembic_head: "0027_rbac_roles".into(),
+            images,
+            capabilities: Default::default(),
+        };
+        registry::write_json(&root.join("release-manifest.json"), &manifest)?;
+        let i = Installation {
+            schema_version: 1,
+            plan: plan.clone(),
+            release_version: "0.1.0".into(),
+            state: "IN_PROGRESS".into(),
+            compose_sha256: verification::hash(&root.join("compose.yaml"))?,
+            env_sha256: verification::hash(&root.join("installation.env"))?,
+            manifest_sha256: verification::hash(&root.join("release-manifest.json"))?,
+        };
+        let mut j = Journal::new(&plan, kind)?;
+        j.state = state.into();
+        j.save(&root)?;
+        let recorder = Arc::new(RecordingDocker {
+            daemon_id: "fixture-daemon".into(),
+            verify_success: false,
+            calls: Mutex::new(Vec::new()),
+        });
+        let d = Docker::with_mock("fixture-daemon", recorder.clone());
+        Ok((dir, root, i, j, d, recorder))
+    }
+
+    #[test]
+    fn fresh_install_provisions_and_migrates_before_schema_verify() -> Result<()> {
+        let (_dir, root, i, mut j, d, recorder) = fixture("install", "IN_PROGRESS")?;
+        let error = start_core(&d, &root, &i, &mut j, DatabaseBootstrap::FreshInstall)
+            .expect_err("schema verification failure must refuse startup");
+        let message = error.to_string();
+        assert!(message.contains("schema verification failed"), "{message}");
+        assert!(message.contains("migrate-only"), "{message}");
+        let stages: Vec<&str> = recorder.calls().iter().map(|call| classify(call)).collect();
+        let databases = stages
+            .iter()
+            .position(|stage| *stage == "start-databases")
+            .expect("database startup call");
+        let provision = stages
+            .iter()
+            .position(|stage| *stage == "provision")
+            .expect("provision call");
+        let migrate = stages
+            .iter()
+            .position(|stage| *stage == "migrate")
+            .expect("migration call");
+        let verify = stages
+            .iter()
+            .position(|stage| *stage == "verify-schema")
+            .expect("schema verify call");
+        assert!(databases < provision && provision < migrate && migrate < verify);
+        assert!(!stages.contains(&"start-application"));
+        Ok(())
+    }
+
+    #[test]
+    fn restart_and_repair_verify_only_and_refuse_schema_mismatch() -> Result<()> {
+        let (_dir, root, i, mut j, d, recorder) = fixture("install", "IN_PROGRESS")?;
+        j.completed_steps.push("FinalVerification".into());
+        j.save(&root)?;
+        let error = start_core(&d, &root, &i, &mut j, DatabaseBootstrap::VerifyOnly)
+            .expect_err("schema mismatch must refuse startup");
+        let message = error.to_string();
+        assert!(message.contains("schema verification failed"), "{message}");
+        assert!(message.contains("explicit authorized"), "{message}");
+        assert!(message.contains("migrate-only"), "{message}");
+        let stages: Vec<&str> = recorder.calls().iter().map(|call| classify(call)).collect();
+        assert!(!stages.contains(&"provision"), "{stages:?}");
+        assert!(!stages.contains(&"migrate"), "{stages:?}");
+        assert!(stages.contains(&"verify-schema"), "{stages:?}");
+        assert!(!stages.contains(&"start-application"), "{stages:?}");
+        let persisted = Journal::read(&root, &i.plan)?;
+        assert!(
+            !persisted
+                .completed_steps
+                .iter()
+                .any(|stage| stage == "ProvisioningDatabase" || stage == "MigratingDatabase")
+        );
+        assert_eq!(persisted.stage, "VerifyingDatabaseRuntime");
+        Ok(())
+    }
+
+    #[test]
+    fn fresh_bootstrap_requires_exact_incomplete_install_journal() -> Result<()> {
+        let (_dir, root, i, mut j, d, recorder) = fixture("repair", "IN_PROGRESS")?;
+        assert!(start_core(&d, &root, &i, &mut j, DatabaseBootstrap::FreshInstall).is_err());
+        let stages: Vec<&str> = recorder.calls().iter().map(|call| classify(call)).collect();
+        assert!(!stages.contains(&"provision"), "{stages:?}");
+        assert!(!stages.contains(&"migrate"), "{stages:?}");
+        assert!(stages.contains(&"verify-schema"), "{stages:?}");
+
+        let (_dir2, root2, i2, mut j2, d2, recorder2) = fixture("install", "COMPLETE")?;
+        assert!(start_core(&d2, &root2, &i2, &mut j2, DatabaseBootstrap::FreshInstall).is_err());
+        let stages2: Vec<&str> = recorder2.calls().iter().map(|call| classify(call)).collect();
+        assert!(!stages2.contains(&"provision"), "{stages2:?}");
+        assert!(!stages2.contains(&"migrate"), "{stages2:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn post_migration_stage_blocks_fresh_bootstrap_on_resume() -> Result<()> {
+        let (_dir, root, i, mut j, d, recorder) = fixture("install", "IN_PROGRESS")?;
+        j.completed_steps.push("StartingApplication".into());
+        j.stage = "InfrastructureVerification".into();
+        j.save(&root)?;
+        assert!(start_core(&d, &root, &i, &mut j, DatabaseBootstrap::FreshInstall).is_err());
+        let stages: Vec<&str> = recorder.calls().iter().map(|call| classify(call)).collect();
+        assert!(!stages.contains(&"provision"), "{stages:?}");
+        assert!(!stages.contains(&"migrate"), "{stages:?}");
+        assert!(stages.contains(&"verify-schema"), "{stages:?}");
+        Ok(())
+    }
 }
