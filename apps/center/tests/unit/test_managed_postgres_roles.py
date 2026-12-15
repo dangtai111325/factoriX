@@ -214,3 +214,87 @@ def test_apply_managed_grants_refuses_runtime_login_and_missing_url() -> None:
                 "FACTORIX_MIGRATION_DATABASE_URL": "postgresql+asyncpg://factorix_app:other@postgres:5432/factorix",
             }
         )
+
+
+def _migration_env(**extra: str) -> dict[str, str]:
+    env = {
+        "FACTORIX_SECURITY_PROFILE": "managed",
+        "FACTORIX_SCHEMA_MODE": "migrate-only",
+        "FACTORIX_MIGRATION_DATABASE_URL": f"postgresql+asyncpg://factorix_migrator:{MIG_PW}@postgres:5432/factorix",
+        "POSTGRES_HOST": "postgres",
+        "POSTGRES_PORT": "5432",
+        "POSTGRES_DB": "factorix",
+    }
+    env.update(extra)
+    return env
+
+
+def test_managed_migration_runs_alembic_then_grants_without_runtime_secret() -> None:
+    calls: list[tuple[list[str], dict[str, Any]]] = []
+
+    def runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append((argv, kwargs))
+        return subprocess.CompletedProcess(argv, 0, "sensitive stdout", "sensitive stderr")
+
+    env = _migration_env()
+    PM.run_managed_migration(env, runner=runner)
+    assert len(calls) == 2
+    assert calls[0][0] == ["alembic", "upgrade", "head"]
+    assert calls[0][1]["cwd"] == "/opt/factorix/apps/center"
+    assert calls[0][1]["env"] == env
+    assert calls[0][1]["stdout"] is subprocess.DEVNULL and calls[0][1]["stderr"] is subprocess.DEVNULL
+    assert "FACTORIX_DATABASE_URL" not in calls[0][1]["env"]
+    assert calls[1][0] == ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "-"]
+    assert calls[1][1]["env"]["PGUSER"] == "factorix_migrator"
+    assert calls[1][1]["env"]["PGPASSWORD"] == MIG_PW
+    assert "POSTGRES_APP_PASSWORD" not in calls[1][1]["env"]
+    assert "FACTORIX_DATABASE_URL" not in calls[1][1]["env"]
+    assert MIG_PW not in " ".join(calls[0][0] + calls[1][0])
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"FACTORIX_SECURITY_PROFILE": "legacy"},
+        {"FACTORIX_SCHEMA_MODE": "verify"},
+        {"FACTORIX_SCHEMA_MODE": "migrate"},
+        {"POSTGRES_HOST": "other-db"},
+        {"POSTGRES_PORT": "5433"},
+        {"POSTGRES_DB": "otherdb"},
+        {"FACTORIX_MIGRATION_DATABASE_URL": f"postgresql+asyncpg://factorix_migrator:{MIG_PW}@postgres:5432/factorix?host=evil"},
+        {"FACTORIX_MIGRATION_DATABASE_URL": f"postgresql+asyncpg://factorix_migrator:{MIG_PW}@postgres:5432/factorix#x"},
+        {"FACTORIX_MIGRATION_DATABASE_URL": f"postgresql+asyncpg://factorix_app:{APP_PW}@postgres:5432/factorix"},
+        {"FACTORIX_MIGRATION_DATABASE_URL": f"postgresql://factorix_migrator:{MIG_PW}@postgres:5432/factorix"},
+        {"POSTGRES_PORT": "not-a-port"},
+        {"FACTORIX_DATABASE_URL": f"postgresql+asyncpg://factorix_app:{APP_PW}@postgres:5432/factorix"},
+        {"FACTORIX_DATABASE_URL_FILE": "/run/secrets/database-url"},
+        {"FACTORIX_MIGRATION_DATABASE_URL_FILE": "/run/secrets/migration-url"},
+    ],
+)
+def test_managed_migration_refuses_wrong_mode_target_or_identity(overrides: dict[str, str]) -> None:
+    calls: list[list[str]] = []
+
+    def runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    with pytest.raises(PM.ProvisioningError) as exc:
+        PM.run_managed_migration(_migration_env(**overrides), runner=runner)
+    assert calls == []
+    assert MIG_PW not in str(exc.value) and APP_PW not in str(exc.value)
+
+
+def test_managed_migration_stops_on_alembic_failure_without_leaking_output() -> None:
+    calls: list[list[str]] = []
+
+    def failing_runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        calls.append(argv)
+        return subprocess.CompletedProcess(argv, 7, f"out {MIG_PW}", f"err {APP_PW}")
+
+    with pytest.raises(PM.ProvisioningError) as exc:
+        PM.run_managed_migration(_migration_env(), runner=failing_runner)
+    assert len(calls) == 1 and calls[0] == ["alembic", "upgrade", "head"]
+    message = str(exc.value)
+    assert "exit code 7" in message
+    assert MIG_PW not in message and APP_PW not in message
+    assert PM.main(["migrate-managed", "extra"]) == 2

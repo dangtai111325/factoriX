@@ -314,6 +314,72 @@ def run_managed_grants(
         raise ProvisioningError(f"psql failed with exit code {result.returncode}; output withheld.")
 
 
+def run_managed_migration(
+    environ: Mapping[str, str] | None = None,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    cwd: Path | None = None,
+) -> None:
+    """Run Alembic and grants using only the distinct migrator credential and exact target."""
+    env = dict(os.environ if environ is None else environ)
+    profile = (env.get("FACTORIX_SECURITY_PROFILE") or "").strip().lower()
+    mode = (env.get("FACTORIX_SCHEMA_MODE") or "").strip().lower()
+    if profile != "managed" or mode != "migrate-only":
+        raise ProvisioningError("Managed migration requires FACTORIX_SECURITY_PROFILE=managed and FACTORIX_SCHEMA_MODE=migrate-only.")
+    unexpected = [
+        key for key in env
+        if key.startswith("FACTORIX_DATABASE")
+        or (key.startswith("FACTORIX_MIGRATION_DATABASE") and key != "FACTORIX_MIGRATION_DATABASE_URL")
+    ]
+    if unexpected:
+        raise ProvisioningError("Managed migration environment contains runtime or alternate credential inputs.")
+    migration_url = (env.get("FACTORIX_MIGRATION_DATABASE_URL") or "").strip()
+    expected_host = _first_text(env, "POSTGRES_HOST")
+    expected_port = _first_text(env, "POSTGRES_PORT")
+    expected_database = _first_text(env, "POSTGRES_DB")
+    if not expected_host or not expected_port or not expected_database or not expected_port.isdigit():
+        raise ProvisioningError("Managed migration requires an explicit expected PostgreSQL host, port and database.")
+    if not migration_url.startswith("postgresql+asyncpg://"):
+        raise ProvisioningError("Managed migration requires an async PostgreSQL migration URL.")
+    try:
+        parsed = urlsplit(migration_url)
+        parsed_port = parsed.port
+    except ValueError:
+        raise ProvisioningError("Managed migration URL is malformed.") from None
+    if (
+        parsed.scheme != "postgresql+asyncpg"
+        or parsed.query
+        or parsed.fragment
+        or parsed.username != DEFAULT_MIGRATOR_USER
+        or (parsed.hostname or "").lower() != expected_host.lower()
+        or parsed_port != int(expected_port)
+        or parsed.path != "/" + expected_database
+    ):
+        raise ProvisioningError("Managed migration URL does not match the registered PostgreSQL target or migrator identity.")
+    conn = load_migration_connection(env)
+    if (conn.host.lower(), conn.port, conn.database, conn.user) != (
+        expected_host.lower(), expected_port, expected_database, DEFAULT_MIGRATOR_USER
+    ):
+        raise ProvisioningError("Managed migration URL does not match the registered PostgreSQL target or migrator identity.")
+    if conn.user in {conn.owner_role, conn.app_user, conn.explorer_role}:
+        raise ProvisioningError("Managed migration login must be distinct from owner, runtime and explorer identities.")
+    migration_cwd = cwd or Path("/opt/factorix/apps/center")
+    try:
+        result = runner(
+            ["alembic", "upgrade", "head"],
+            cwd=str(migration_cwd),
+            text=True,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            env=env,
+        )
+    except OSError as exc:
+        raise ProvisioningError(f"Alembic could not start ({type(exc).__name__}); output withheld.") from None
+    if result.returncode != 0:
+        raise ProvisioningError(f"Alembic failed with exit code {result.returncode}; output withheld.")
+    run_managed_grants(env, runner=runner, base_env=env)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     command = args[0] if args else "provision"
@@ -324,6 +390,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif command in {"apply-grants", "grants"}:
             run_managed_grants()
             print("Managed PostgreSQL grant matrix applied.")
+        elif command == "migrate-managed":
+            if len(args) != 1:
+                raise ProvisioningError("Managed migration command takes no extra arguments.")
+            run_managed_migration()
+            print("Managed PostgreSQL migration and grants applied.")
         else:
             raise ProvisioningError(f"Unknown managed DB command: {command!r}.")
     except (SecretError, ProvisioningError, ValueError) as exc:

@@ -8,6 +8,7 @@ use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    ffi::OsString,
     fs,
     path::Path,
 };
@@ -258,7 +259,10 @@ const PROVISION_MAINTENANCE_ENV_KEYS: &[&str] = &[
     "POSTGRES_APP_PASSWORD",
     "POSTGRES_MIGRATOR_PASSWORD",
 ];
-const MIGRATION_MAINTENANCE_ENV_KEYS: &[&str] = &["FACTORIX_MIGRATION_DATABASE_URL"];
+const MIGRATION_MAINTENANCE_ENV_KEYS: &[&str] = &[
+    "FACTORIX_MIGRATION_DATABASE_URL",
+    "POSTGRES_DB",
+];
 
 fn projected_maintenance_env(env: &BTreeMap<String, String>, keys: &[&str]) -> Result<String> {
     let mut body = String::new();
@@ -306,34 +310,15 @@ fn write_maintenance_env(root: &Path, body: &str) -> Result<tempfile::TempPath> 
     Ok(path)
 }
 
-/// One-shot maintenance container inside the explicit Compose project/network. New packaged
-/// installs receive only an owner-only projected key subset via `--env-from-file` (never argv);
-/// legacy recorded installs without the file-secret marker retain the original custody file.
-/// `--rm` prevents a fifth persistent service or a leftover project container.
+/// Markerless legacy installs retain the original Compose one-shot wire file custody.
 fn compose_run_one_shot(
     d: &Docker,
     root: &Path,
     project: &str,
     extra: &[&str],
-    env_keys: &[&str],
     seconds: u64,
 ) -> Result<()> {
-    let deployment_env = verification::deployment_env(root)?;
-    let projected = if crate::provisioning::app_secret_files_enabled(&deployment_env)? {
-        Some(write_maintenance_env(
-            root,
-            &projected_maintenance_env(&deployment_env, env_keys)?,
-        )?)
-    } else {
-        None
-    };
-    let env_path = match &projected {
-        Some(path) => path
-            .to_str()
-            .ok_or_else(|| anyhow!("Transient maintenance environment path is not UTF-8"))?
-            .to_owned(),
-        None => deployment_env_path(root)?,
-    };
+    let env_path = deployment_env_path(root)?;
     let mut args = vec![
         "run",
         "--rm",
@@ -344,39 +329,315 @@ fn compose_run_one_shot(
         env_path.as_str(),
     ];
     args.extend_from_slice(extra);
-    let result = d.compose(root, project, &args, seconds).map(|_| ());
+    d.compose(root, project, &args, seconds).map(|_| ())
+}
+
+fn maintenance_job_name(i: &Installation, kind: &str) -> String {
+    format!("{}-maint-{}", i.plan.project, kind)
+}
+
+fn maintenance_labels(i: &Installation, j: &Journal, kind: &str) -> Vec<(&'static str, String)> {
+    vec![
+        ("com.factorix.managed", "true".into()),
+        ("com.factorix.instance-id", i.plan.id.to_string()),
+        ("com.factorix.provisioning-id", j.deployment_id.to_string()),
+        ("com.factorix.operation-id", j.operation_id.to_string()),
+        ("com.factorix.resource-type", "maintenance".into()),
+        ("com.factorix.maintenance-kind", kind.into()),
+    ]
+}
+
+fn reconcile_maintenance_jobs(
+    d: &Docker,
+    i: &Installation,
+    j: &Journal,
+    image_id: &str,
+    network_id: &str,
+    network_name: &str,
+) -> Result<()> {
+    let listed = d.text(&["ps", "-a", "--format", "{{.Names}}"])?;
+    for kind in ["provision", "migrate"] {
+        let candidate = maintenance_job_name(i, kind);
+        if !listed.lines().any(|line| line == candidate) {
+            continue;
+        }
+        let observed = d.json(&["inspect", "--format", "{{json .}}", &candidate])?;
+        ensure!(
+            observed["Name"] == format!("/{candidate}"),
+            "Refusing to reconcile a maintenance container whose inspected name differs"
+        );
+        let observed_labels = &observed["Config"]["Labels"];
+        for (key, value) in maintenance_labels(i, j, kind) {
+            ensure!(
+                observed_labels[key] == value.as_str(),
+                "Refusing to reconcile an unowned or different-operation maintenance container"
+            );
+        }
+        ensure!(
+            observed["Image"] == image_id && observed["Config"]["Image"] == image_id,
+            "Previous maintenance container image differs from the pinned release image; preserving it"
+        );
+        ensure!(
+            observed["Config"]["Entrypoint"] == json!(["/usr/local/bin/python"])
+                && observed["Config"]["Cmd"] == json!([
+                    "/opt/factorix/infrastructure/docker/provision_managed_db.py",
+                    if kind == "migrate" { "migrate-managed" } else { "provision" },
+                ])
+                && observed["HostConfig"]["ReadonlyRootfs"] == true
+                && matches!(observed["HostConfig"]["NetworkMode"].as_str(), Some(mode) if mode == network_id || mode == network_name)
+                && observed["NetworkSettings"]["Networks"].as_object().is_some_and(|networks| {
+                    networks.len() == 1 && networks.get(network_name).is_some_and(|endpoint| endpoint["NetworkID"] == network_id)
+                }),
+            "Previous maintenance container configuration differs from the isolated job contract; preserving it"
+        );
+        ensure!(
+            observed["State"]["Running"] == false,
+            "Previous managed database maintenance job is still running; reconcile it before retrying"
+        );
+        ensure!(
+            matches!(observed["State"]["Status"].as_str(), Some("created" | "exited")),
+            "Previous managed database maintenance container has an unexpected state; preserving it"
+        );
+        let id = observed["Id"]
+            .as_str()
+            .filter(|id| id.len() == 64 && id.chars().all(|c| c.is_ascii_hexdigit()))
+            .ok_or_else(|| anyhow!("Previous maintenance container has no full immutable identity"))?;
+        d.check_identity()?;
+        d.run(&["rm", id], None, 30)?;
+    }
+    Ok(())
+}
+
+fn owned_network(d: &Docker, i: &Installation, j: &Journal) -> Result<(String, Value)> {
+    let network_name = format!("{}-net", i.plan.project);
+    let network = object(d, "network", &network_name)?
+        .ok_or_else(|| anyhow!("Managed application network is missing; refusing maintenance container"))?;
+    check_owned(&network, i, j, "network", &network_name)?;
+    let id = object_identity(&network, "network")?;
+    Ok((id, network))
+}
+
+fn has_alias(endpoint: &Value, alias: &str) -> bool {
+    ["Aliases", "DNSNames"].iter().any(|field| {
+        endpoint[*field]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(alias)))
+    })
+}
+
+fn validate_project_postgres_target(
+    network_id: &str,
+    network_name: &str,
+    project_ids: &BTreeMap<String, String>,
+    postgres: &Value,
+    network_info: &Value,
+    pg_image_id: &str,
+    other_endpoints: &[(String, Value)],
+) -> Result<()> {
+    let pg_id = project_ids
+        .get("postgres")
+        .ok_or_else(|| anyhow!("Managed PostgreSQL container identity is missing; refusing maintenance container"))?;
+    ensure!(
+        postgres["Id"] == pg_id.as_str() && postgres["State"]["Running"] == true
+            && postgres["State"]["Health"]["Status"] == "healthy"
+            && postgres["Image"] == pg_image_id,
+        "Managed PostgreSQL container is not the healthy pinned project target; refusing maintenance container"
+    );
+    ensure!(
+        matches!(postgres["HostConfig"]["NetworkMode"].as_str(), Some(mode) if mode == network_id || mode == network_name),
+        "Managed PostgreSQL is not attached via the recorded application network"
+    );
+    let networks = postgres["NetworkSettings"]["Networks"]
+        .as_object()
+        .ok_or_else(|| anyhow!("Managed PostgreSQL network state is unavailable"))?;
+    ensure!(
+        networks.len() == 1 && networks.contains_key(network_name),
+        "Managed PostgreSQL is attached to an unexpected network"
+    );
+    let pg_endpoint = &networks[network_name];
+    ensure!(
+        pg_endpoint["NetworkID"] == network_id && has_alias(pg_endpoint, "postgres"),
+        "Managed PostgreSQL endpoint identity or service alias does not match"
+    );
+    let connected = network_info["Containers"]
+        .as_object()
+        .ok_or_else(|| anyhow!("Managed application network endpoint list is unavailable"))?;
+    let expected: BTreeSet<&str> = project_ids.values().map(String::as_str).collect();
+    ensure!(
+        connected.keys().all(|id| expected.contains(id.as_str()))
+            && expected.iter().all(|id| connected.contains_key(*id)),
+        "Managed application network has an unexpected endpoint; refusing maintenance container"
+    );
+    for (service, _) in project_ids {
+        if service == "postgres" {
+            continue;
+        }
+        let other = other_endpoints
+            .iter()
+            .find(|(id, _)| id == project_ids.get(service).unwrap())
+            .map(|(_, value)| value)
+            .ok_or_else(|| anyhow!("Managed project container inspection is unavailable"))?;
+        ensure!(
+            other["Id"] == project_ids.get(service).unwrap().as_str(),
+            "Managed project container inspection identity does not match"
+        );
+        let other_nets = other["NetworkSettings"]["Networks"]
+            .as_object()
+            .ok_or_else(|| anyhow!("Managed project network state is unavailable"))?;
+        ensure!(
+            other_nets.len() == 1 && other_nets.get(network_name).is_some_and(|endpoint| {
+                endpoint["NetworkID"] == network_id && !has_alias(endpoint, "postgres")
+            }),
+            "Another project endpoint can resolve as PostgreSQL or uses an unexpected network"
+        );
+    }
+    Ok(())
+}
+
+fn verify_project_postgres_target(
+    d: &Docker,
+    i: &Installation,
+    j: &Journal,
+    m: &Manifest,
+    network_id: &str,
+    network_name: &str,
+    network_info: &Value,
+) -> Result<()> {
+    let ids = project_containers(d, i, j)?;
+    let pg_id = ids
+        .get("postgres")
+        .ok_or_else(|| anyhow!("Managed PostgreSQL container identity is missing; refusing maintenance container"))?;
+    let pg_image = m
+        .images
+        .get("postgres")
+        .ok_or_else(|| anyhow!("Release manifest has no PostgreSQL image identity"))?;
+    let postgres = d.json(&["inspect", "--format", "{{json .}}", pg_id])?;
+    let mut others = Vec::new();
+    for (service, id) in &ids {
+        if service != "postgres" {
+            others.push((id.clone(), d.json(&["inspect", "--format", "{{json .}}", id])?));
+        }
+    }
+    validate_project_postgres_target(
+        network_id, network_name, &ids, &postgres, network_info, &pg_image.image_id, &others,
+    )
+}
+
+/// Isolated packaged maintenance job: no runtime secret mounts, no durable/anonymous app-data
+/// mount, no published ports or capabilities, exact owned network and pinned app image only.
+#[allow(clippy::too_many_arguments)]
+fn run_packaged_maintenance_job(
+    d: &Docker,
+    root: &Path,
+    i: &Installation,
+    j: &Journal,
+    kind: &str,
+    env_keys: &[&str],
+    fixed_env: &[(&str, &str)],
+    command: &[&str],
+    seconds: u64,
+) -> Result<()> {
+    let deployment_env = verification::deployment_env(root)?;
+    ensure!(
+        crate::provisioning::app_secret_files_enabled(&deployment_env)?,
+        "Packaged maintenance isolation requires recorded file-secret custody"
+    );
+    let m = manifest(root, i)?;
+    let image_id = m
+        .images
+        .get("app")
+        .ok_or_else(|| anyhow!("Release manifest has no application image identity"))?
+        .image_id
+        .clone();
+    d.check_identity()?;
+    let network_name = format!("{}-net", i.plan.project);
+    let (network_id, _) = owned_network(d, i, j)?;
+    let name = maintenance_job_name(i, kind);
+    reconcile_maintenance_jobs(d, i, j, &image_id, &network_id, &network_name)?;
+    let (_, network_info) = owned_network(d, i, j)?;
+    verify_project_postgres_target(d, i, j, &m, &network_id, &network_name, &network_info)?;
+    let projected = write_maintenance_env(root, &projected_maintenance_env(&deployment_env, env_keys)?)?;
+    let env_path = projected
+        .to_str()
+        .ok_or_else(|| anyhow!("Transient maintenance environment path is not UTF-8"))?;
+    let mut args: Vec<OsString> = vec![
+        "run".into(), "--rm".into(), "--name".into(), name.clone().into(),
+        "--pull".into(), "never".into(),
+        "--network".into(), network_id.into(),
+        "--read-only".into(),
+        "--user".into(), "65534:65534".into(),
+        "--cap-drop".into(), "ALL".into(),
+        "--security-opt".into(), "no-new-privileges".into(),
+        "--tmpfs".into(), "/tmp:rw,noexec,nosuid,size=16m,mode=1777".into(),
+        "--tmpfs".into(), "/data:rw,noexec,nosuid,size=16m,mode=1777".into(),
+        "-e".into(), "PYTHONDONTWRITEBYTECODE=1".into(),
+        "-e".into(), "HOME=/tmp".into(),
+    ];
+    for (key, value) in maintenance_labels(i, j, kind) {
+        args.push("--label".into());
+        args.push(format!("{key}={value}").into());
+    }
+    for (key, value) in fixed_env {
+        args.push("-e".into());
+        args.push(format!("{key}={value}").into());
+    }
+    args.push("--env-file".into());
+    args.push(env_path.into());
+    args.push("--entrypoint".into());
+    args.push("/usr/local/bin/python".into());
+    args.push(image_id.into());
+    for part in command {
+        args.push((*part).into());
+    }
+    d.check_identity()?;
+    let result = d.run_os(&args, None, seconds).map(|_| ());
     drop(projected);
     result
 }
 
-fn provision_managed_database(d: &Docker, root: &Path, project: &str) -> Result<()> {
+fn provision_managed_database(
+    d: &Docker, root: &Path, i: &Installation, j: &Journal,
+) -> Result<()> {
+    let deployment_env = verification::deployment_env(root)?;
+    if crate::provisioning::app_secret_files_enabled(&deployment_env)? {
+        return run_packaged_maintenance_job(
+            d, root, i, j, "provision", PROVISION_MAINTENANCE_ENV_KEYS,
+            &[("POSTGRES_HOST", "postgres"), ("POSTGRES_PORT", "5432")],
+            &["/opt/factorix/infrastructure/docker/provision_managed_db.py", "provision"],
+            300,
+        );
+    }
     compose_run_one_shot(
-        d,
-        root,
-        project,
+        d, root, &i.plan.project,
         &[
-            "-e",
-            "POSTGRES_HOST=postgres",
-            "-e",
-            "POSTGRES_PORT=5432",
-            "--entrypoint",
-            "/usr/local/bin/python",
-            "app",
-            "/opt/factorix/infrastructure/docker/provision_managed_db.py",
-            "provision",
+            "-e", "POSTGRES_HOST=postgres", "-e", "POSTGRES_PORT=5432",
+            "--entrypoint", "/usr/local/bin/python", "app",
+            "/opt/factorix/infrastructure/docker/provision_managed_db.py", "provision",
         ],
-        PROVISION_MAINTENANCE_ENV_KEYS,
         300,
     )
 }
 
-fn migrate_managed_database(d: &Docker, root: &Path, project: &str) -> Result<()> {
+fn migrate_managed_database(
+    d: &Docker, root: &Path, i: &Installation, j: &Journal,
+) -> Result<()> {
+    let deployment_env = verification::deployment_env(root)?;
+    if crate::provisioning::app_secret_files_enabled(&deployment_env)? {
+        return run_packaged_maintenance_job(
+            d, root, i, j, "migrate", MIGRATION_MAINTENANCE_ENV_KEYS,
+            &[
+                ("FACTORIX_SECURITY_PROFILE", "managed"),
+                ("FACTORIX_SCHEMA_MODE", "migrate-only"),
+                ("POSTGRES_HOST", "postgres"),
+                ("POSTGRES_PORT", "5432"),
+            ],
+            &["/opt/factorix/infrastructure/docker/provision_managed_db.py", "migrate-managed"],
+            600,
+        );
+    }
     compose_run_one_shot(
-        d,
-        root,
-        project,
+        d, root, &i.plan.project,
         &["-e", "FACTORIX_SCHEMA_MODE=migrate-only", "app"],
-        MIGRATION_MAINTENANCE_ENV_KEYS,
         600,
     )
 }
@@ -451,11 +712,11 @@ fn start_core(
         crate::installation::cancel_boundary(root, j)?;
         j.stage(root, "ProvisioningDatabase")?;
         d.check_identity()?;
-        provision_managed_database(d, root, &i.plan.project)?;
+        provision_managed_database(d, root, i, j)?;
         crate::installation::cancel_boundary(root, j)?;
         j.stage(root, "MigratingDatabase")?;
         d.check_identity()?;
-        migrate_managed_database(d, root, &i.plan.project)?;
+        migrate_managed_database(d, root, i, j)?;
     }
     crate::installation::cancel_boundary(root, j)?;
     j.stage(root, "VerifyingDatabaseRuntime")?;
@@ -801,7 +1062,14 @@ mod tests {
     struct RecordingDocker {
         daemon_id: String,
         verify_success: bool,
+        instance_id: String,
+        provisioning_id: String,
+        operation_id: String,
+        network_name: String,
         calls: Mutex<Vec<Vec<String>>>,
+        env_snapshots: Mutex<Vec<String>>,
+        stale_job: Mutex<Option<(String, Value)>>,
+        compose_started: Mutex<bool>,
     }
 
     impl RecordingDocker {
@@ -826,9 +1094,40 @@ mod tests {
             let first = args.first().map(String::as_str).unwrap_or("");
             let mut success = true;
             let mut stdout = Vec::new();
+            let pg_id = "1".repeat(64);
+            let rabbit_id = "2".repeat(64);
+            let td_id = "3".repeat(64);
+            let project_labels = |service: &str| -> Value {
+                json!({
+                    "com.factorix.managed": "true",
+                    "com.factorix.instance-id": self.instance_id,
+                    "com.factorix.provisioning-id": self.operation_id,
+                    "com.factorix.release-version": "0.1.0",
+                    "com.docker.compose.service": service,
+                })
+            };
+            let endpoint = |id: &str, alias: Option<&str>| -> Value {
+                let mut aliases = vec![id.to_string()];
+                let mut dns = vec![id.to_string()];
+                if let Some(alias) = alias {
+                    aliases.insert(0, alias.into());
+                    dns.insert(0, alias.into());
+                }
+                json!({"NetworkID": "net-fixture-id", "Aliases": aliases, "DNSNames": dns})
+            };
             match first {
                 "info" => stdout = format!("{}\n", self.daemon_id).into_bytes(),
-                "ps" => {}
+                "ps" => {
+                    if args.iter().any(|arg| arg == "-a") {
+                        if let Some((name, _)) = self.stale_job.lock().unwrap().as_ref() {
+                            stdout = format!("{name}\n").into_bytes();
+                        }
+                    } else if *self.compose_started.lock().unwrap()
+                        && args.iter().any(|arg| arg.contains("label=com.docker.compose.project="))
+                    {
+                        stdout = format!("{pg_id}\n{rabbit_id}\n{td_id}\n").into_bytes();
+                    }
+                }
                 "image" => {
                     if let Some(alias) = args
                         .iter()
@@ -838,7 +1137,89 @@ mod tests {
                         stdout = format!("{alias} {image_id}\n").into_bytes();
                     }
                 }
+                "container" => {
+                    let service = if args.last().map(String::as_str) == Some(pg_id.as_str()) {
+                        "postgres"
+                    } else if args.last().map(String::as_str) == Some(rabbit_id.as_str()) {
+                        "rabbitmq"
+                    } else {
+                        "tdengine"
+                    };
+                    stdout = serde_json::to_vec(&project_labels(service))?;
+                }
+                "network" => match args.get(1).map(String::as_str) {
+                    Some("ls") => stdout = format!("{}\n", self.network_name).into_bytes(),
+                    Some("inspect") => {
+                        let mut containers = serde_json::Map::new();
+                        for (id, alias) in [(&pg_id, Some("postgres")), (&rabbit_id, None), (&td_id, None)] {
+                            containers.insert(id.clone(), endpoint(id, alias));
+                        }
+                        stdout = serde_json::to_vec(&json!({
+                            "Id": "net-fixture-id",
+                            "Labels": {
+                                "com.factorix.managed": "true",
+                                "com.factorix.instance-id": self.instance_id,
+                                "com.factorix.provisioning-id": self.provisioning_id,
+                            },
+                            "Containers": containers,
+                        }))?
+                    }
+                    _ => {}
+                },
+                "inspect" => {
+                    let target = args.last().map(String::as_str).unwrap_or("");
+                    if let Some((name, value)) = self.stale_job.lock().unwrap().as_ref() {
+                        if target == name.as_str() {
+                            stdout = serde_json::to_vec(value)?;
+                        }
+                    }
+                    if target == pg_id || target == rabbit_id || target == td_id {
+                        let (service, alias) = if target == pg_id {
+                            ("postgres", Some("postgres"))
+                        } else if target == rabbit_id {
+                            ("rabbitmq", None)
+                        } else {
+                            ("tdengine", None)
+                        };
+                        let mut networks = serde_json::Map::new();
+                        networks.insert(self.network_name.clone(), endpoint(target, alias));
+                        stdout = serde_json::to_vec(&json!({
+                            "Id": target,
+                            "Image": format!("sha256:{}", "a".repeat(64)),
+                            "State": {"Running": true, "Status": "running", "Health": {"Status": "healthy"}},
+                            "Config": {"Labels": project_labels(service)},
+                            "HostConfig": {"NetworkMode": self.network_name},
+                            "NetworkSettings": {"Networks": networks},
+                        }))?
+                    }
+                }
+                "rm" => {
+                    let mut guard = self.stale_job.lock().unwrap();
+                    if guard.as_ref().is_some_and(|(_, value)| {
+                        value["Id"].as_str() == args.get(1).map(String::as_str)
+                    }) {
+                        *guard = None;
+                    }
+                }
+                "run" => {
+                    if let Some(path) = args
+                        .windows(2)
+                        .find(|pair| pair[0] == "--env-file")
+                        .map(|pair| pair[1].clone())
+                    {
+                        self.env_snapshots
+                            .lock()
+                            .unwrap()
+                            .push(std::fs::read_to_string(path)?);
+                    }
+                }
                 "compose" => {
+                    if args.iter().any(|arg| arg == "postgres")
+                        && args.iter().any(|arg| arg == "tdengine")
+                        && args.iter().any(|arg| arg == "up")
+                    {
+                        *self.compose_started.lock().unwrap() = true;
+                    }
                     if args.iter().any(|arg| arg.ends_with("schema_guard"))
                         && args.iter().any(|arg| arg == "verify")
                     {
@@ -852,7 +1233,19 @@ mod tests {
     }
 
     fn classify(call: &[String]) -> &'static str {
-        if call.first().map(String::as_str) != Some("compose") {
+        let first = call.first().map(String::as_str).unwrap_or("");
+        if first == "run" {
+            return if call.iter().any(|arg| arg == "migrate-managed") {
+                "migrate"
+            } else if call.iter().any(|arg| arg.ends_with("provision_managed_db.py"))
+                && call.iter().any(|arg| arg == "provision")
+            {
+                "provision"
+            } else {
+                "other"
+            };
+        }
+        if first != "compose" {
             return "other";
         }
         if call.iter().any(|arg| arg.ends_with("provision_managed_db.py")) {
@@ -947,10 +1340,284 @@ mod tests {
         let recorder = Arc::new(RecordingDocker {
             daemon_id: "fixture-daemon".into(),
             verify_success: false,
+            instance_id: plan.id.to_string(),
+            provisioning_id: plan.id.to_string(),
+            operation_id: j.operation_id.to_string(),
+            network_name: format!("{}-net", plan.project),
             calls: Mutex::new(Vec::new()),
+            env_snapshots: Mutex::new(Vec::new()),
+            stale_job: Mutex::new(None),
+            compose_started: Mutex::new(false),
         });
         let d = Docker::with_mock("fixture-daemon", recorder.clone());
         Ok((dir, root, i, j, d, recorder))
+    }
+
+    fn packaged_fixture(
+        kind: &str,
+        state: &str,
+    ) -> Result<(
+        tempfile::TempDir,
+        PathBuf,
+        Installation,
+        Journal,
+        Docker,
+        Arc<RecordingDocker>,
+    )> {
+        let (dir, root, mut i, mut j, d, recorder) = fixture(kind, state)?;
+        let mut env = BTreeMap::new();
+        for (key, value) in [
+            ("FX_PROJECT_NAME", i.plan.project.as_str()),
+            ("FX_APP_SECRET_FILES", "1"),
+            ("POSTGRES_USER", "factorix"),
+            ("POSTGRES_DB", "factorix"),
+            ("POSTGRES_PASSWORD", "synthetic-admin-password"),
+            ("POSTGRES_APP_PASSWORD", "synthetic-app-password"),
+            ("POSTGRES_MIGRATOR_PASSWORD", "synthetic-migrator-password"),
+            ("FACTORIX_MIGRATION_DATABASE_URL", "postgresql+asyncpg://factorix_migrator:synthetic-migrator-password@postgres:5432/factorix"),
+            ("FACTORIX_DATABASE_URL", "postgresql+asyncpg://factorix_app:synthetic-app-password@postgres:5432/factorix"),
+            ("FACTORIX_RABBITMQ_URL", "amqp://factorix_mq:synthetic-mq-password@rabbitmq:5672/"),
+            ("FACTORIX_TDENGINE_DSN", "taosws://root:synthetic-td-password@tdengine:6041"),
+            ("FACTORIX_DATA_KEY", "runtime-canary-data-key"),
+            ("FACTORIX_BOOTSTRAP_TOKEN", "runtime-canary-bootstrap-token"),
+        ] {
+            env.insert(key.into(), value.into());
+        }
+        let body: String = env.iter().map(|(k, v)| format!("{k}={v}\n")).collect();
+        let env_path = root.join("installation.env");
+        registry::write(&env_path, body.as_bytes())?;
+        i.env_sha256 = verification::hash(&env_path)?;
+        crate::provisioning::write_runtime_secret_files(&root, &env)?;
+        let network_name = format!("{}-net", i.plan.project);
+        j.owned_resources
+            .insert(network_name, "net-fixture-id".into());
+        j.save(&root)?;
+        Ok((dir, root, i, j, d, recorder))
+    }
+
+    fn assert_minimal_packaged_job(
+        call: &[String],
+        kind: &str,
+        i: &Installation,
+        j: &Journal,
+        image_id: &str,
+    ) {
+        assert_eq!(call.first().map(String::as_str), Some("run"));
+        let name_index = call.iter().position(|a| a == "--name").unwrap();
+        assert_eq!(call[name_index + 1], format!("{}-maint-{kind}", i.plan.project));
+        let network_index = call.iter().position(|a| a == "--network").unwrap();
+        assert_eq!(call[network_index + 1], "net-fixture-id");
+        let command_token = if kind == "migrate" { "migrate-managed" } else { kind };
+        for required in [
+            "--rm", "--pull", "--read-only", "--cap-drop", "--security-opt",
+            "--tmpfs", "--env-file", "--entrypoint", image_id,
+            "/tmp:rw,noexec,nosuid,size=16m,mode=1777",
+            "/data:rw,noexec,nosuid,size=16m,mode=1777",
+            "/usr/local/bin/python",
+            "/opt/factorix/infrastructure/docker/provision_managed_db.py",
+            command_token,
+        ] {
+            assert!(call.iter().any(|arg| arg == required), "missing {required}: {call:?}");
+        }
+        assert!(!call.iter().any(|arg| ["--volume", "-v", "--mount", "--publish", "-p", "--privileged", "--env-from-file"].contains(&arg.as_str())));
+        assert!(!call.iter().any(|arg| arg.contains("/run/secrets") || arg.contains("runtime-secrets") || arg.contains("app-data") || arg.ends_with("_FILE") || arg.contains("runtime-canary")));
+        for (key, value) in maintenance_labels(i, j, kind) {
+            assert!(call.iter().any(|arg| arg == &format!("{key}={value}")), "missing label {key}");
+        }
+        let env_snapshots = call.iter().any(|arg| arg == "POSTGRES_DB=factorix");
+        let _ = env_snapshots;
+    }
+
+    #[test]
+    fn packaged_fresh_maintenance_jobs_are_mounted_minimal_and_use_migrator_only() -> Result<()> {
+        let (_dir, root, i, mut j, d, recorder) = packaged_fixture("install", "IN_PROGRESS")?;
+        let error = start_core(&d, &root, &i, &mut j, DatabaseBootstrap::FreshInstall)
+            .expect_err("schema verification failure must refuse startup");
+        assert!(error.to_string().contains("schema verification failed"));
+        let calls = recorder.calls();
+        let image_id = format!("sha256:{}", "a".repeat(64));
+        let provision = calls
+            .iter()
+            .find(|call| classify(call) == "provision")
+            .expect("direct provision call");
+        let migrate = calls
+            .iter()
+            .find(|call| classify(call) == "migrate")
+            .expect("direct migrate call");
+        assert_minimal_packaged_job(provision, "provision", &i, &j, &image_id);
+        assert_minimal_packaged_job(migrate, "migrate", &i, &j, &image_id);
+        for expected_fixed in [
+            "FACTORIX_SECURITY_PROFILE=managed",
+            "FACTORIX_SCHEMA_MODE=migrate-only",
+            "POSTGRES_HOST=postgres",
+            "POSTGRES_PORT=5432",
+        ] {
+            assert!(migrate.iter().any(|arg| arg == expected_fixed));
+        }
+        assert!(provision.iter().any(|arg| arg == "POSTGRES_HOST=postgres"));
+        assert!(provision.iter().any(|arg| arg == "POSTGRES_PORT=5432"));
+        let snapshots = recorder.env_snapshots.lock().unwrap().clone();
+        assert_eq!(snapshots.len(), 2);
+        assert_eq!(
+            snapshots[0],
+            "POSTGRES_USER=factorix\nPOSTGRES_DB=factorix\nPOSTGRES_PASSWORD=synthetic-admin-password\nPOSTGRES_APP_PASSWORD=synthetic-app-password\nPOSTGRES_MIGRATOR_PASSWORD=synthetic-migrator-password\n"
+        );
+        assert_eq!(
+            snapshots[1],
+            "FACTORIX_MIGRATION_DATABASE_URL=postgresql+asyncpg://factorix_migrator:synthetic-migrator-password@postgres:5432/factorix\nPOSTGRES_DB=factorix\n"
+        );
+        assert!(!snapshots.join("").contains("runtime-canary"));
+        assert!(!root.read_dir()?.any(|entry| entry.unwrap().file_name().to_string_lossy().starts_with(".factorix-maintenance-")));
+        Ok(())
+    }
+
+    fn stale_job_fixture(
+        i: &Installation,
+        j: &Journal,
+        kind: &str,
+        operation_id: &str,
+        id: &str,
+        running: bool,
+        network_name: &str,
+    ) -> (String, Value) {
+        let name = maintenance_job_name(i, kind);
+        let mut labels = serde_json::Map::new();
+        for (key, value) in maintenance_labels(i, j, kind) {
+            labels.insert(
+                key.into(),
+                if key == "com.factorix.operation-id" {
+                    json!(operation_id)
+                } else {
+                    json!(value)
+                },
+            );
+        }
+        let image_id = format!("sha256:{}", "a".repeat(64));
+        let command = if kind == "migrate" { "migrate-managed" } else { "provision" };
+        (
+            name.clone(),
+            json!({
+                "Name": format!("/{name}"),
+                "Id": id,
+                "Image": image_id,
+                "Config": {
+                    "Image": image_id,
+                    "Entrypoint": ["/usr/local/bin/python"],
+                    "Cmd": ["/opt/factorix/infrastructure/docker/provision_managed_db.py", command],
+                    "Labels": labels,
+                },
+                "HostConfig": {"ReadonlyRootfs": true, "NetworkMode": network_name},
+                "NetworkSettings": {"Networks": {network_name: {"NetworkID": "net-fixture-id"}}},
+                "State": {"Running": running, "Status": if running { "running" } else { "exited" }},
+            }),
+        )
+    }
+
+    #[test]
+    fn packaged_maintenance_preserves_running_foreign_or_invalid_jobs() -> Result<()> {
+        for fault in ["running", "foreign", "short-id", "network"] {
+            let (_dir, root, i, mut j, d, recorder) = packaged_fixture("install", "IN_PROGRESS")?;
+            let operation = if fault == "foreign" {
+                uuid::Uuid::new_v4().to_string()
+            } else {
+                j.operation_id.to_string()
+            };
+            let id = if fault == "short-id" { "sha256:".to_string() + &"b".repeat(64) } else { "b".repeat(64) };
+            let network_name = if fault == "network" { "other-network".to_string() } else { format!("{}-net", i.plan.project) };
+            let (name, job) = stale_job_fixture(
+                &i, &j, "provision", &operation, &id, fault == "running", &network_name,
+            );
+            *recorder.stale_job.lock().unwrap() = Some((name, job));
+            let error = start_core(&d, &root, &i, &mut j, DatabaseBootstrap::FreshInstall)
+                .expect_err("running, foreign or mismatched privileged maintenance container must block");
+            let message = error.to_string();
+            let expected = match fault {
+                "running" => "still running",
+                "foreign" => "different-operation",
+                "short-id" => "full immutable identity",
+                _ => "configuration differs",
+            };
+            assert!(message.contains(expected), "{fault}: {message}");
+            assert!(!recorder.calls().iter().any(|call| call.first().map(String::as_str) == Some("run") || call.first().map(String::as_str) == Some("rm")));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn packaged_maintenance_removes_only_exact_exited_owned_job_by_id() -> Result<()> {
+        let (_dir, root, i, mut j, d, recorder) = packaged_fixture("install", "IN_PROGRESS")?;
+        let id = "b".repeat(64);
+        let (name, job) = stale_job_fixture(
+            &i, &j, "provision", &j.operation_id.to_string(), &id, false,
+            &format!("{}-net", i.plan.project),
+        );
+        *recorder.stale_job.lock().unwrap() = Some((name, job));
+        assert!(start_core(&d, &root, &i, &mut j, DatabaseBootstrap::FreshInstall).is_err());
+        let calls = recorder.calls();
+        let rm = calls
+            .iter()
+            .position(|call| call.first().map(String::as_str) == Some("rm"))
+            .expect("exact ID removal call");
+        assert_eq!(calls[rm], vec!["rm".to_string(), id.clone()]);
+        let first_provision = calls
+            .iter()
+            .position(|call| classify(call) == "provision")
+            .expect("direct provision call");
+        assert!(rm < first_provision);
+        assert!(recorder.env_snapshots.lock().unwrap().len() == 2);
+        Ok(())
+    }
+
+    #[test]
+    fn postgres_endpoint_validation_rejects_ambiguity_and_unhealthy_targets() {
+        let pg_id = "1".repeat(64);
+        let rabbit_id = "2".repeat(64);
+        let td_id = "3".repeat(64);
+        let network_name = "factorix-abc-net";
+        let network_id = "net-fixture-id";
+        let image_id = format!("sha256:{}", "a".repeat(64));
+        let ids: BTreeMap<String, String> = [
+            ("postgres".into(), pg_id.clone()),
+            ("rabbitmq".into(), rabbit_id.clone()),
+            ("tdengine".into(), td_id.clone()),
+        ].into_iter().collect();
+        let base_pg = json!({
+            "Id": pg_id,
+            "Image": image_id,
+            "State": {"Running": true, "Health": {"Status": "healthy"}},
+            "HostConfig": {"NetworkMode": network_name},
+            "NetworkSettings": {"Networks": {network_name: {"NetworkID": network_id, "Aliases": ["postgres"], "DNSNames": [pg_id]}}},
+        });
+        let base_other = |id: &str, alias: Option<&str>| json!({
+            "Id": id,
+            "NetworkSettings": {"Networks": {network_name: {"NetworkID": network_id, "Aliases": [id, alias.unwrap_or("x")], "DNSNames": []}}},
+        });
+        let others = vec![
+            (rabbit_id.clone(), base_other(&rabbit_id, None)),
+            (td_id.clone(), base_other(&td_id, None)),
+        ];
+        let network = json!({"Containers": {pg_id.clone(): {}, rabbit_id.clone(): {}, td_id.clone(): {}}});
+        validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &image_id, &others).unwrap();
+        let mut bad_pg = Vec::new();
+        let mut v = base_pg.clone(); v["State"]["Health"]["Status"] = json!("starting"); bad_pg.push(v);
+        v = base_pg.clone(); v["State"]["Running"] = json!(false); bad_pg.push(v);
+        v = base_pg.clone(); v["Image"] = json!(format!("sha256:{}", "c".repeat(64))); bad_pg.push(v);
+        v = base_pg.clone(); v["HostConfig"]["NetworkMode"] = json!("other"); bad_pg.push(v);
+        v = base_pg.clone(); v["NetworkSettings"]["Networks"][network_name]["NetworkID"] = json!("other"); bad_pg.push(v);
+        v = base_pg.clone(); v["NetworkSettings"]["Networks"][network_name]["Aliases"] = json!([]); v["NetworkSettings"]["Networks"][network_name]["DNSNames"] = json!([]); bad_pg.push(v);
+        v = base_pg.clone(); v["NetworkSettings"]["Networks"]["extra"] = json!({}); bad_pg.push(v);
+        for pg in bad_pg {
+            assert!(validate_project_postgres_target(network_id, network_name, &ids, &pg, &network, &image_id, &others).is_err());
+        }
+        let mut bad_net = network.clone();
+        bad_net["Containers"]["foreign"] = json!({});
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &bad_net, &image_id, &others).is_err());
+        let mut bad_others = others.clone();
+        bad_others[0].1["NetworkSettings"]["Networks"][network_name]["Aliases"] = json!(["postgres"]);
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &image_id, &bad_others).is_err());
+        bad_others = others.clone();
+        bad_others[1].1["NetworkSettings"]["Networks"][network_name]["NetworkID"] = json!("other");
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &image_id, &bad_others).is_err());
     }
 
     #[test]
@@ -1065,7 +1732,7 @@ mod tests {
         let migration = projected_maintenance_env(&env, MIGRATION_MAINTENANCE_ENV_KEYS).unwrap();
         assert_eq!(
             migration,
-            "FACTORIX_MIGRATION_DATABASE_URL=postgresql+asyncpg://migrator:synthetic@postgres/factorix\n"
+            "FACTORIX_MIGRATION_DATABASE_URL=postgresql+asyncpg://migrator:synthetic@postgres/factorix\nPOSTGRES_DB=factorix\n"
         );
         assert!(!migration.contains("synthetic-admin-password"));
         env.remove("POSTGRES_APP_PASSWORD");

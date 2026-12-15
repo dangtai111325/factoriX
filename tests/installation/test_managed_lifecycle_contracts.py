@@ -31,8 +31,8 @@ def test_lifecycle_fresh_install_runs_provision_migrate_verify_in_order() -> Non
     branch_start = body.index("if managed_database_bootstrap_allowed(bootstrap, j) {")
     branch_end = body.index("\n    }\n", branch_start)
     branch = body[branch_start:branch_end]
-    assert "provision_managed_database(d, root, &i.plan.project)?;" in branch
-    assert "migrate_managed_database(d, root, &i.plan.project)?;" in branch
+    assert "provision_managed_database(d, root, i, j)?;" in branch
+    assert "migrate_managed_database(d, root, i, j)?;" in branch
     assert branch.index("provision_managed_database") < branch.index("migrate_managed_database")
     assert branch_end < body.index('j.stage(root, "VerifyingDatabaseRuntime")?')
     assert "verify_managed_runtime(d, root, &i.plan.project)" in body
@@ -79,18 +79,36 @@ def test_lifecycle_one_shots_use_protected_env_file_and_are_transient() -> None:
     for token in ('"run"', '"--rm"', '"--no-deps"', '"--pull"', '"never"', '"--env-from-file"'):
         assert token in helper, token
     provision = _fn_body(source, "provision_managed_database")
+    assert "run_packaged_maintenance_job(" in provision
     assert "compose_run_one_shot(" in provision
-    assert "POSTGRES_HOST=postgres" in provision
+    assert '("POSTGRES_HOST", "postgres")' in provision
     assert "provision_managed_db.py" in provision
     assert "PASSWORD" not in provision
     migrate = _fn_body(source, "migrate_managed_database")
-    assert "FACTORIX_SCHEMA_MODE=migrate-only" in migrate
+    assert "run_packaged_maintenance_job(" in migrate
+    assert "compose_run_one_shot(" in migrate
+    assert '("FACTORIX_SCHEMA_MODE", "migrate-only")' in migrate
+    assert "migrate-managed" in migrate
     assert "PASSWORD" not in migrate
     # Runtime verify never receives installation.env (admin/migrator stay out).
     assert "PROVISION_MAINTENANCE_ENV_KEYS" in provision
     assert "MIGRATION_MAINTENANCE_ENV_KEYS" in migrate
     assert "projected_maintenance_env" in source
     assert "write_maintenance_env" in source
+    packaged = _fn_body(source, "run_packaged_maintenance_job")
+    for token in (
+        '"--rm"', '"--pull"', '"never"', '"--network"', '"--read-only"',
+        '"--user"', '"65534:65534"', '"--cap-drop"', '"ALL"',
+        '"--security-opt"', '"no-new-privileges"', '"--tmpfs"',
+        "/tmp:rw,noexec,nosuid,size=16m,mode=1777",
+        "/data:rw,noexec,nosuid,size=16m,mode=1777",
+        '"--env-file"', '"--entrypoint"', "reconcile_maintenance_jobs(",
+    ):
+        assert token in packaged, token
+    for forbidden in ("--volume", '"--mount"', '"--publish"', '"--privileged"', "app-data", "/run/secrets", "_FILE"):
+        assert forbidden not in packaged, forbidden
+    assert "compose_run_one_shot(\n        d, root, &i.plan.project" in provision
+    assert "compose_run_one_shot(\n        d, root, &i.plan.project" in migrate
     assert "compromised" not in source
     verify = _fn_body(source, "verify_managed_runtime")
     assert "--env-from-file" not in verify
