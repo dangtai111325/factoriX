@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import stat
 import sys
@@ -16,6 +17,11 @@ if str(ROOT) not in sys.path:
 
 from tools.release import channel as ch  # noqa: E402
 from tools.release import channel_keys, cli  # noqa: E402
+
+
+pytestmark = pytest.mark.skipif(
+    os.name != "posix", reason="POSIX keygen permissions and symlink fixtures require POSIX"
+)
 
 
 def private_dir(path: Path) -> Path:
@@ -154,6 +160,6 @@ def test_keygen_rolls_back_only_its_new_file_and_rejects_wrong_owner_or_platform
     assert sentinel.read_bytes() == b"sentinel"
 
     monkeypatch.setattr(channel_keys, "_supported", lambda: False)
-    with pytest.raises(ch.PolicyError, match="native Windows ACL"):
+    with pytest.raises(ch.PolicyError, match="protected local POSIX"):
         channel_keys.generate_role_key("root", directory)
     assert not (directory / "root.pem").exists()
