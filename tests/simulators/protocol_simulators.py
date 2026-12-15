@@ -1,15 +1,15 @@
-"""Loopback-only protocol fixture servers for the acquisition driver tests."""
+"""Read-only protocol fixtures, bound to loopback by default."""
 
 from __future__ import annotations
 
 import asyncio
 import socket
 import struct
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 
 
 @contextmanager
-def classic_s7():
+def classic_s7(host: str = '127.0.0.1', port: int = 0):
     """Expose only a read-only, fixed S7 data block on an ephemeral endpoint."""
     from snap7.server import Server
     from snap7.type import SrvArea
@@ -22,17 +22,17 @@ def classic_s7():
     data[6:13] = b'\x05\x03PLC\x00\x00'
     server.register_area(SrvArea.DB, 1, data, read_only=True)
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as reservation:
-        reservation.bind(('127.0.0.1', 0))
+        reservation.bind((host, port))
         port = int(reservation.getsockname()[1])
-    server.start_to('127.0.0.1', port)
+    server.start_to(host, port)
     try:
-        yield '127.0.0.1', port
+        yield host, port
     finally:
         server.stop()
 
 
 @asynccontextmanager
-async def mc3e():
+async def mc3e(host: str = '127.0.0.1', port: int = 0):
     """Loopback MC/SLMP 3E binary responder; records accepted read requests."""
     requests = []
 
@@ -71,13 +71,13 @@ async def mc3e():
             writer.close()
             await writer.wait_closed()
 
-    server = await asyncio.start_server(handle, '127.0.0.1', 0)
+    server = await asyncio.start_server(handle, host, port)
     async with server:
-        yield '127.0.0.1', int(server.sockets[0].getsockname()[1]), requests
+        yield host, int(server.sockets[0].getsockname()[1]), requests
 
 
 @asynccontextmanager
-async def fins_tcp():
+async def fins_tcp(host: str = '127.0.0.1', port: int = 0):
     """Loopback FINS/TCP node negotiation and memory area read fixture."""
     requests = []
 
@@ -120,13 +120,13 @@ async def fins_tcp():
             writer.close()
             await writer.wait_closed()
 
-    server = await asyncio.start_server(handle, '127.0.0.1', 0)
+    server = await asyncio.start_server(handle, host, port)
     async with server:
-        yield '127.0.0.1', int(server.sockets[0].getsockname()[1]), requests
+        yield host, int(server.sockets[0].getsockname()[1]), requests
 
 
 @asynccontextmanager
-async def ads_tcp():
+async def ads_tcp(host: str = '127.0.0.1', port: int = 0):
     """Loopback AMS/TCP fixture with symbol versions and read-only command assertions."""
     ams = struct.Struct('<6sH6sHHHIII')
     tcp = struct.Struct('<HI')
@@ -206,13 +206,13 @@ async def ads_tcp():
             writer.close()
             await writer.wait_closed()
 
-    server = await asyncio.start_server(handle, '127.0.0.1', 0)
+    server = await asyncio.start_server(handle, host, port)
     async with server:
-        yield '127.0.0.1', int(server.sockets[0].getsockname()[1]), requests, state
+        yield host, int(server.sockets[0].getsockname()[1]), requests, state
 
 
 @asynccontextmanager
-async def ethernet_ip_tcp():
+async def ethernet_ip_tcp(host: str = '127.0.0.1', port: int = 0):
     """Loopback EtherNet/IP explicit requests with a small Logix tag list."""
     encap = struct.Struct('<HHII8sI')
     tags = {'MotorSpeed': (0xCA, struct.pack('<f', 18.25)), 'FixedCount': (0xC4, struct.pack('<i', 73)),
@@ -306,27 +306,57 @@ async def ethernet_ip_tcp():
             writer.close()
             await writer.wait_closed()
 
-    server = await asyncio.start_server(handle, '127.0.0.1', 0)
+    server = await asyncio.start_server(handle, host, port)
     async with server:
-        yield '127.0.0.1', int(server.sockets[0].getsockname()[1]), calls
+        yield host, int(server.sockets[0].getsockname()[1]), calls
 
 
 @asynccontextmanager
-async def bacnet_udp():
-    """A BACnet/IP device with one readable analog object, bound only to loopback."""
+async def bacnet_udp(host: str = '127.0.0.1', port: int = 0):
+    """A BACnet/IP device with one readable analog object, bound to loopback by default."""
     from bacpypes3.app import Application
     from bacpypes3.local.analog import AnalogValueObject
     from bacpypes3.local.device import DeviceObject
     from bacpypes3.local.networkport import NetworkPortObject
 
     with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as reserve:
-        reserve.bind(('127.0.0.1', 0))
+        reserve.bind((host, port))
         port = int(reserve.getsockname()[1])
     device = DeviceObject(objectIdentifier=('device', 1234), objectName='Fixture')
-    network = NetworkPortObject(f'127.0.0.1:{port}', objectIdentifier=('network-port', 1), objectName='Fixture network')
+    network = NetworkPortObject(f'{host}:{port}', objectIdentifier=('network-port', 1), objectName='Fixture network')
     analog = AnalogValueObject(objectIdentifier=('analog-value', 1), objectName='Fixture temperature', presentValue=21.25, units='degreesCelsius')
     app = Application.from_object_list([device, network, analog])
     try:
-        yield '127.0.0.1', port
+        yield host, port
     finally:
         app.close()
+
+
+async def _serve(host: str) -> None:
+    import signal
+
+    stop = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(sig, stop.set)
+    async with AsyncExitStack() as fixtures:
+        fixtures.enter_context(classic_s7(host, 1102))
+        for start, port in (
+            (mc3e, 5007), (fins_tcp, 9600), (ads_tcp, 48898),
+            (ethernet_ip_tcp, 44818), (bacnet_udp, 47808),
+        ):
+            await fixtures.enter_async_context(start(host, port))
+        print(f'Six read-only simulator endpoints started on {host}', flush=True)
+        await stop.wait()
+
+
+if __name__ == '__main__':
+    import argparse
+    import ipaddress
+
+    parser = argparse.ArgumentParser(description='Read-only test fixtures; run on an isolated container network with no published ports.')
+    parser.add_argument('--bind', type=ipaddress.IPv4Address, default='127.0.0.1', help='Loopback or the fixture container IP; wildcard binds are forbidden.')
+    args = parser.parse_args()
+    if args.bind.is_unspecified or args.bind.is_multicast or not (args.bind.is_private or args.bind.is_loopback):
+        parser.error('Use a private or loopback IPv4 unicast address.')
+    asyncio.run(_serve(str(args.bind)))
