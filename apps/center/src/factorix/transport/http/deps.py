@@ -12,11 +12,12 @@ from typing import Any
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.modules.common import as_uuid
+from factorix.modules.common import as_uuid, fetch_one
 from factorix.platform.after_commit import flush, listen
 from factorix.platform.permissions import (
     ADMINISTRATOR,
     authorize_request,
+    explicit_path_object_refs,
     permissions_for_role,
     principal_role,
 )
@@ -67,6 +68,25 @@ async def _commit_now(session: AsyncSession) -> None:
     await _flush_events(session)
 
 
+async def _enforce_path_object_scope(
+    session: AsyncSession,
+    principal: dict[str, Any],
+    path_params: dict[str, Any],
+) -> None:
+    refs = explicit_path_object_refs(path_params)
+    if not refs:
+        return
+    tenant_id = as_uuid(principal["tenant_id"])
+    for _parameter, table, object_id in refs:
+        found = await fetch_one(
+            session,
+            f"SELECT 1 AS found FROM {table} WHERE id = :id AND tenant_id = :tenant_id LIMIT 1",
+            {"id": object_id, "tenant_id": tenant_id},
+        )
+        if found is None:
+            raise AppError(404, "NOT_FOUND", "Resource not found.")
+
+
 async def admin(request: Request, session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     row = await principal_from_token(session, request.cookies.get(SESSION_COOKIE))
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
@@ -84,6 +104,7 @@ async def admin(request: Request, session: AsyncSession = Depends(db_session)) -
         route_path,
         path_params=request.path_params,
     )
+    await _enforce_path_object_scope(session, principal, dict(request.path_params))
     return principal
 
 

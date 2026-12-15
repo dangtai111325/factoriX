@@ -21,6 +21,7 @@ from factorix.platform.errors import AppError
 from factorix.platform.permissions import (
     ADMINISTRATOR,
     VIEWER,
+    legacy_0026_compat_enabled,
     permissions_for_role,
     principal_role,
     require_role,
@@ -149,29 +150,54 @@ async def bootstrap_admin(session: AsyncSession, body: BootstrapIn, *, actor_ip_
         """,
         {"id": tenant_id, "code": tenant_code, "name": workspace_name, "now": now},
     )
-    await execute(
-        session,
-        """
-        INSERT INTO admin_accounts (
-            id, tenant_id, login, email, password_hash, locale, timezone, full_name, role, created_at
+    role_column = await _admin_role_column_available(session) if legacy_0026_compat_enabled() else True
+    if role_column:
+        await execute(
+            session,
+            """
+            INSERT INTO admin_accounts (
+                id, tenant_id, login, email, password_hash, locale, timezone, full_name, role, created_at
+            )
+            VALUES (
+                :id, :tenant_id, :login, :email, :password_hash, :locale, :timezone, :full_name, :role, :now
+            )
+            """,
+            {
+                "id": admin_id,
+                "tenant_id": tenant_id,
+                "login": login,
+                "email": email,
+                "password_hash": hash_password(body.password),
+                "locale": body.locale,
+                "timezone": body.timezone,
+                "full_name": full_name,
+                "role": ADMINISTRATOR,
+                "now": now,
+            },
         )
-        VALUES (
-            :id, :tenant_id, :login, :email, :password_hash, :locale, :timezone, :full_name, :role, :now
+    else:
+        await execute(
+            session,
+            """
+            INSERT INTO admin_accounts (
+                id, tenant_id, login, email, password_hash, locale, timezone, full_name, created_at
+            )
+            VALUES (
+                :id, :tenant_id, :login, :email, :password_hash, :locale, :timezone, :full_name, :now
+            )
+            """,
+            {
+                "id": admin_id,
+                "tenant_id": tenant_id,
+                "login": login,
+                "email": email,
+                "password_hash": hash_password(body.password),
+                "locale": body.locale,
+                "timezone": body.timezone,
+                "full_name": full_name,
+                "now": now,
+            },
         )
-        """,
-        {
-            "id": admin_id,
-            "tenant_id": tenant_id,
-            "login": login,
-            "email": email,
-            "password_hash": hash_password(body.password),
-            "locale": body.locale,
-            "timezone": body.timezone,
-            "full_name": full_name,
-            "role": ADMINISTRATOR,
-            "now": now,
-        },
-    )
     for key, name, category in SYSTEM_TYPES:
         await execute(
             session,
@@ -306,6 +332,41 @@ async def login_admin(session: AsyncSession, settings: Settings, body: LoginIn) 
     return {"session_token": session_token, "csrf_token": csrf_token}
 
 
+async def _admin_role_column_available(session: AsyncSession) -> bool:
+    row = await fetch_one(
+        session,
+        """
+        SELECT 1 AS present
+        FROM information_schema.columns
+        WHERE table_schema = ANY(current_schemas(false))
+          AND table_name = 'admin_accounts'
+          AND column_name = 'role'
+        LIMIT 1
+        """,
+        {},
+    )
+    return row is not None
+
+
+async def _lock_tenant_admin_scope(session: AsyncSession, tenant_id: UUID) -> None:
+    row = await fetch_one(
+        session,
+        "SELECT id FROM tenants WHERE id = :tenant_id FOR UPDATE",
+        {"tenant_id": tenant_id},
+    )
+    if row is None:
+        raise AppError(404, "TENANT_NOT_FOUND", "Workspace not found.")
+
+
+def _require_user_admin_available() -> None:
+    if legacy_0026_compat_enabled():
+        raise AppError(
+            503,
+            "FEATURE_UNAVAILABLE",
+            "User and role management requires schema 0027_rbac_roles.",
+        )
+
+
 def _user_view(row: dict[str, Any]) -> dict[str, Any]:
     role = principal_role(row) or "UNKNOWN"
     disabled_at = row.get("disabled_at")
@@ -352,6 +413,7 @@ async def _active_admin_count(session: AsyncSession, tenant_id: UUID, *, excludi
 
 
 async def list_admin_users(session: AsyncSession, tenant_id: UUID) -> dict[str, Any]:
+    _require_user_admin_available()
     rows = await fetch_all(
         session,
         """
@@ -373,6 +435,8 @@ async def create_admin_user(
     body: UserCreateIn,
     correlation_id: str,
 ) -> dict[str, Any]:
+    _require_user_admin_available()
+    await _lock_tenant_admin_scope(session, tenant_id)
     login, email = _validated_identity(body.login, body.email, body.password)
     role = require_role(body.role)
     if body.locale not in {"vi", "en"}:
@@ -472,6 +536,8 @@ async def update_admin_user(
     body: UserPatchIn,
     correlation_id: str,
 ) -> dict[str, Any]:
+    _require_user_admin_available()
+    await _lock_tenant_admin_scope(session, tenant_id)
     existing = await fetch_one(
         session,
         """
@@ -604,6 +670,8 @@ async def admin_reset_user_password(
     body: UserPasswordResetIn,
     correlation_id: str,
 ) -> dict[str, str]:
+    _require_user_admin_available()
+    await _lock_tenant_admin_scope(session, tenant_id)
     target = await fetch_one(
         session,
         """
@@ -667,6 +735,7 @@ async def change_admin_password(
     body: PasswordIn,
     correlation_id: str,
 ) -> dict[str, str]:
+    await _lock_tenant_admin_scope(session, tenant_id)
     account = await fetch_one(
         session,
         "SELECT password_hash, login FROM admin_accounts WHERE id = :id AND tenant_id = :tenant_id",
@@ -749,12 +818,15 @@ async def _record_failure(session: AsyncSession, login: str, now: Any) -> None:
 async def principal_from_token(session: AsyncSession, token: str | None) -> dict[str, Any]:
     if not token:
         raise AppError(401, "UNAUTHENTICATED", "Authentication required.")
+    compat = legacy_0026_compat_enabled()
+    role_column = await _admin_role_column_available(session) if compat else True
+    role_expr = "a.role" if role_column else "NULL AS role"
     row = await fetch_one(
         session,
-        """
+        f"""
         SELECT s.id AS session_id, s.csrf_hash, s.expires_at, s.revoked_at,
                a.id AS admin_id, a.tenant_id, a.login, a.email, a.locale, a.timezone,
-               a.full_name, a.role, a.disabled_at
+               a.full_name, {role_expr}, a.disabled_at
         FROM sessions s
         JOIN admin_accounts a ON a.id = s.admin_id
         WHERE s.token_hash = :token_hash
@@ -770,7 +842,16 @@ async def principal_from_token(session: AsyncSession, token: str | None) -> dict
         expires = datetime.fromisoformat(expires)
     if expires <= utcnow():
         raise AppError(401, "SESSION_EXPIRED", "Session has expired.")
-    row["role"] = principal_role(row) or "UNKNOWN"
+    if compat:
+        if not role_column:
+            # Explicit 0026 compatibility: only an already-validated existing account row gets
+            # the built-in single-administrator semantics; missing principals raise above.
+            row["role"] = ADMINISTRATOR
+        else:
+            canonical = principal_role(row)
+            row["role"] = ADMINISTRATOR if canonical == ADMINISTRATOR else "UNKNOWN"
+    else:
+        row["role"] = principal_role(row) or "UNKNOWN"
     return row
 
 
@@ -894,6 +975,7 @@ async def confirm_password_reset(session: AsyncSession, body: ResetIn) -> dict[s
     )
     if account is None or account["disabled_at"] is not None:
         raise AppError(401, "INVALID_CODE", "Code is incorrect or has expired.")
+    await _lock_tenant_admin_scope(session, as_uuid(account["tenant_id"]))
     now = utcnow()
     row = await fetch_one(
         session,

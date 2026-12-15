@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -17,6 +18,10 @@ from factorix.modules.identity import SESSION_COOKIE, principal_from_token
 from factorix.platform.db import session_factory
 from factorix.platform.errors import AppError
 from factorix.platform.permissions import (
+    HISTORY_READ,
+    METADATA_READ,
+    STORAGE_READ,
+    enforce_object_scope,
     normalize_role,
     stream_access_allowed,
     stream_message_allowed,
@@ -37,6 +42,8 @@ STREAM_MAX_GROUPS = 500
 #: Recorded table keys are ``<database>.<subtable>`` (TDengine identifiers).
 _SUBTABLE_KEY = re.compile(r"^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
 STREAM_MAX_SUBTABLES = 200
+#: Revalidate the session cookie while a socket streams (heartbeats guarantee this runs when idle).
+STREAM_SESSION_REVALIDATE_S = 2.0
 
 
 def _stream_ids(values: Any, limit: int) -> list[UUID]:
@@ -49,6 +56,16 @@ def _stream_ids(values: Any, limit: int) -> list[UUID]:
         except ValueError:
             continue
     return ids
+
+
+def _scope_allows(principal: dict[str, Any] | None, permission: str, **path_params: Any) -> bool:
+    if principal is None:
+        return True
+    try:
+        enforce_object_scope(principal, permission, route="/stream", method="WS", path_params=path_params)
+    except AppError:
+        return False
+    return True
 
 
 def _latest_message(row: dict[str, Any]) -> dict[str, Any]:
@@ -81,7 +98,12 @@ def _latest_message(row: dict[str, Any]) -> dict[str, Any]:
     return msg
 
 
-async def _stream_subscribe_signals(channel: Channel, tenant_id: UUID, message: dict[str, Any]) -> tuple[int, list[str]]:
+async def _stream_subscribe_signals(
+    channel: Channel,
+    tenant_id: UUID,
+    message: dict[str, Any],
+    principal: dict[str, Any] | None = None,
+) -> tuple[int, list[str]]:
     requested = _stream_ids(message.get("signal_ids"), STREAM_MAX_SIGNALS)
     valid: list[UUID] = []
     async with session_factory()() as session:
@@ -92,6 +114,12 @@ async def _stream_subscribe_signals(channel: Channel, tenant_id: UUID, message: 
                 {"tenant_id": tenant_id, "ids": requested},
             )
             valid = [as_uuid(row["id"]) for row in rows]
+        if principal is not None:
+            valid = [
+                item
+                for item in valid
+                if _scope_allows(principal, HISTORY_READ, signal_id=str(item))
+            ]
         if message.get("mode") != "add":
             channel.signals.clear()
         channel.signals.update(str(item) for item in valid)
@@ -104,7 +132,12 @@ async def _stream_subscribe_signals(channel: Channel, tenant_id: UUID, message: 
     return len(channel.signals), rejected
 
 
-async def _stream_subscribe_models(channel: Channel, tenant_id: UUID, message: dict[str, Any]) -> int:
+async def _stream_subscribe_models(
+    channel: Channel,
+    tenant_id: UUID,
+    message: dict[str, Any],
+    principal: dict[str, Any] | None = None,
+) -> int:
     requested = _stream_ids(message.get("group_ids"), STREAM_MAX_GROUPS)
     valid: list[str] = []
     if requested:
@@ -115,6 +148,12 @@ async def _stream_subscribe_models(channel: Channel, tenant_id: UUID, message: d
                 {"tenant_id": tenant_id, "ids": requested},
             )
             valid = [str(row["id"]) for row in rows]
+            if principal is not None:
+                valid = [
+                    item
+                    for item in valid
+                    if _scope_allows(principal, METADATA_READ, group_id=item)
+                ]
     if message.get("mode") != "add":
         channel.groups.clear()
     channel.groups.update(valid)
@@ -142,10 +181,12 @@ _SUBSCRIPTION_OPS = {
 }
 
 
-def _scoped_socket_send(socket: WebSocket, role: str):
-    """Wrap ``socket.send_json`` so a non-admin role never receives admin/secret event kinds."""
+def _scoped_socket_send(socket: WebSocket, role: str, *, validate_session: Any = None):
+    """Wrap ``socket.send_json`` with session revalidation and role message filtering."""
 
     async def _send(message: dict[str, Any]) -> None:
+        if validate_session is not None and not await validate_session():
+            return
         if message.get("type") == "batch" and isinstance(message.get("messages"), list):
             kept = [
                 item
@@ -163,6 +204,18 @@ def _scoped_socket_send(socket: WebSocket, role: str):
             await socket.send_json(message)
 
     return _send
+
+
+async def _stream_principal_from_token(token: str | None) -> dict[str, Any] | None:
+    if not token:
+        return None
+    try:
+        async with session_factory()() as session:
+            return await principal_from_token(session, token)
+    except AppError:
+        return None
+    except Exception:  # noqa: BLE001 - fail closed if session validation cannot run
+        return None
 
 
 async def _audit_stream_denied(principal: dict[str, Any], reason: str) -> None:
@@ -196,9 +249,10 @@ async def stream(socket: WebSocket) -> None:
         await socket.close(code=4403)
         return
     await socket.accept()
+    token = socket.cookies.get(SESSION_COOKIE)
     async with session_factory()() as session:
         try:
-            principal = await principal_from_token(session, socket.cookies.get(SESSION_COOKIE))
+            principal = await principal_from_token(session, token)
         except AppError:
             await socket.close(code=4401)
             return
@@ -211,7 +265,38 @@ async def stream(socket: WebSocket) -> None:
     async def _close_socket() -> None:
         await socket.close(code=1011)
 
-    channel = Channel(_scoped_socket_send(socket, role), str(tenant_id), on_close=_close_socket)
+    channel: Channel | None = None
+    last_session_check = time.monotonic()
+
+    async def _session_still_active(*, force: bool = False) -> bool:
+        nonlocal last_session_check
+        now = time.monotonic()
+        if not force and now - last_session_check < STREAM_SESSION_REVALIDATE_S:
+            return True
+        fresh = await _stream_principal_from_token(token)
+        last_session_check = time.monotonic()
+        fresh_role = normalize_role(fresh.get("role")) if fresh else None
+        still_valid = bool(
+            fresh is not None
+            and fresh_role == role
+            and str(fresh.get("admin_id") or "") == str(principal.get("admin_id") or "")
+            and str(fresh.get("session_id") or "") == str(principal.get("session_id") or "")
+        )
+        if not still_valid:
+            await _audit_stream_denied(principal, "session_invalid")
+            if channel is not None:
+                channel.close()
+            try:
+                await socket.close(code=4401)
+            except Exception:  # noqa: BLE001 - socket may already be gone
+                pass
+        return still_valid
+
+    channel = Channel(
+        _scoped_socket_send(socket, role, validate_session=lambda: _session_still_active(force=False)),
+        str(tenant_id),
+        on_close=_close_socket,
+    )
     channel.principal = {
         "admin_id": str(principal.get("admin_id") or ""),
         "tenant_id": str(tenant_id),
@@ -228,20 +313,28 @@ async def stream(socket: WebSocket) -> None:
                 continue
             if not isinstance(message, dict):
                 continue
+            if not await _session_still_active(force=True):
+                break
             op = message.get("op")
             if isinstance(op, str) and op in _SUBSCRIPTION_OPS and not stream_op_allowed(role, op):
                 await _audit_stream_denied(principal, f"op_denied:{op}")
                 channel.offer({"type": "error", "code": "FORBIDDEN", "message": "Subscription is not allowed for your role."})
                 continue
             if op == "subscribe":
-                count, rejected = await _stream_subscribe_signals(channel, tenant_id, message)
+                count, rejected = await _stream_subscribe_signals(channel, tenant_id, message, principal)
                 channel.offer({"type": "subscribed", "count": count, "rejected": rejected, "heartbeat_s": HEARTBEAT_INTERVAL_S})
             elif op == "subscribe_models":
-                count = await _stream_subscribe_models(channel, tenant_id, message)
+                count = await _stream_subscribe_models(channel, tenant_id, message, principal)
                 channel.offer({"type": "subscribed_models", "count": count})
             elif op == "subscribe_subtables":
                 # Recorded rows of user subtables: the browser is pushed the newest row per subtable.
                 keys = _stream_subtable_keys(message.get("subtables") or message.get("subtable_keys"))
+                if principal is not None:
+                    keys = [
+                        key
+                        for key in keys
+                        if _scope_allows(principal, STORAGE_READ, subtable_key=key)
+                    ]
                 channel.subtables.clear()
                 channel.subtables.update(keys)
                 channel.offer({"type": "subscribed", "subtable_count": len(channel.subtables)})

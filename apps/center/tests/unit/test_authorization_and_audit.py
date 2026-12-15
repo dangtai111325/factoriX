@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import ast
+import asyncio
+import importlib.util
 import json
+import types
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -22,13 +25,33 @@ from factorix.platform.security import hash_token
 from factorix.transport import app as app_mod
 from factorix.transport.http import deps as deps_mod
 from factorix.transport.http.routers import audit as audit_router
+from factorix.transport.http.routers import auth as auth_router
 from factorix.transport.http.routers import connections as connections_router
+from factorix.transport.http.routers import installation as installation_router
 from factorix.transport.ws import stream as stream_mod
 
 TENANT = uuid4()
 ACTOR = uuid4()
 CSRF = "test-csrf-token"
 COOKIE = f"{deps_mod.SESSION_COOKIE}=test-session-token"
+TEST_SESSION_ID = "a0000000-0000-0000-0000-000000000001"
+LEGACY_0026_ENV = {
+    "FACTORIX_SECURITY_PROFILE": "legacy",
+    "FACTORIX_SCHEMA_MODE": "verify",
+    "FACTORIX_LEGACY_SCHEMA_HEAD": "0026_archive_retention",
+}
+
+
+@pytest.fixture(autouse=True)
+def _normal_schema_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every test starts in normal/current schema mode unless it opts into legacy compat."""
+    for name in ("FACTORIX_SECURITY_PROFILE", "FACTORIX_SCHEMA_MODE", "FACTORIX_LEGACY_SCHEMA_HEAD"):
+        monkeypatch.delenv(name, raising=False)
+
+
+def _enable_legacy_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name, value in LEGACY_0026_ENV.items():
+        monkeypatch.setenv(name, value)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -39,7 +62,9 @@ COOKIE = f"{deps_mod.SESSION_COOKIE}=test-session-token"
 def test_fixed_role_catalog_and_permission_subsets() -> None:
     assert set(P.ROLE_CATALOG) == {"ADMINISTRATOR", "ENGINEER", "OPERATOR", "VIEWER", "AUDITOR"}
     assert P.normalize_role("Administrator") == P.ADMINISTRATOR
-    assert P.normalize_role("admin") == P.ADMINISTRATOR
+    assert P.normalize_role("admin") is None
+    assert P.principal_role({}) is None
+    assert P.principal_role({"role": "admin"}) is None
     assert P.normalize_role("operator") == P.OPERATOR
     assert P.normalize_role("root") is None
     with pytest.raises(AppError) as exc:
@@ -178,6 +203,8 @@ async def test_create_admin_user_hashes_password_and_audits(monkeypatch: pytest.
     audits: list[dict[str, Any]] = []
 
     async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        if "FROM tenants" in sql and "FOR UPDATE" in sql:
+            return {"id": TENANT}
         assert "admin_accounts" in sql
         return None
 
@@ -224,6 +251,8 @@ async def test_create_admin_user_hashes_password_and_audits(monkeypatch: pytest.
 
 async def test_create_admin_user_rejects_duplicates_and_invalid_roles(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        if "FROM tenants" in sql and "FOR UPDATE" in sql:
+            return {"id": TENANT}
         if "WHERE login" in sql:
             return {"id": uuid4()}
         return None
@@ -260,6 +289,8 @@ async def test_update_admin_user_role_change_revokes_sessions_and_audits(monkeyp
     audits: list[dict[str, Any]] = []
 
     async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        if "FROM tenants" in sql and "FOR UPDATE" in sql:
+            return {"id": TENANT}
         if "COUNT(*)" in sql:
             return {"count": 1}
         return dict(target)
@@ -297,6 +328,8 @@ async def test_last_active_administrator_cannot_be_disabled_or_demoted(monkeypat
     executes: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        if "FROM tenants" in sql and "FOR UPDATE" in sql:
+            return {"id": TENANT}
         if "COUNT(*)" in sql:
             return {"count": 0}
         return dict(target)
@@ -328,6 +361,8 @@ async def test_disable_and_admin_password_reset_revoke_sessions_and_audit(monkey
     audits: list[dict[str, Any]] = []
 
     async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        if "FROM tenants" in sql and "FOR UPDATE" in sql:
+            return {"id": TENANT}
         if "SELECT id, login, disabled_at" in sql:
             return {"id": target["id"], "login": target["login"], "disabled_at": None}
         return dict(target)
@@ -374,17 +409,115 @@ async def test_disable_and_admin_password_reset_revoke_sessions_and_audit(monkey
     assert "AnotherStrong!456" not in json.dumps(audits, default=str)
 
 
-async def test_touch_me_reports_role_and_permissions_for_legacy_admin(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_touch_me_strict_roles_never_elevates_missing_role(monkeypatch: pytest.MonkeyPatch) -> None:
     legacy = {"admin_id": "a1", "tenant_id": "t1", "login": "admin", "email": "", "full_name": None, "locale": "en", "timezone": "UTC"}
     me = await identity.touch_me(legacy)
-    assert me["role"] == P.ADMINISTRATOR
-    assert P.ADMIN_USERS in me["permissions"]
-    assert P.principal_role({"role": "admin"}) == P.ADMINISTRATOR
+    assert me["role"] == "UNKNOWN" and me["permissions"] == []
+    assert P.principal_role({"role": "admin"}) is None
+
+    admin = legacy | {"role": "ADMINISTRATOR"}
+    me_admin = await identity.touch_me(admin)
+    assert me_admin["role"] == P.ADMINISTRATOR and P.ADMIN_USERS in me_admin["permissions"]
 
     viewer = legacy | {"role": "VIEWER"}
     me_viewer = await identity.touch_me(viewer)
     assert me_viewer["role"] == P.VIEWER
     assert P.METADATA_READ in me_viewer["permissions"] and P.ADMIN_USERS not in me_viewer["permissions"]
+
+
+async def test_concurrent_admin_removal_serializes_on_tenant_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    class FakeSession:
+        def __init__(self, store: "AdminStore") -> None:
+            self.store = store
+            self.holds_lock = False
+
+        async def commit(self) -> None:
+            if self.holds_lock:
+                self.holds_lock = False
+                self.store.lock.release()
+
+        async def rollback(self) -> None:
+            if self.holds_lock:
+                self.holds_lock = False
+                self.store.lock.release()
+
+    class AdminStore:
+        def __init__(self) -> None:
+            self.lock = asyncio.Lock()
+            self.admins: dict[UUID, dict[str, Any]] = {
+                admin_a: _user_row(role=P.ADMINISTRATOR, user_id=admin_a),
+                admin_b: _user_row(role=P.ADMINISTRATOR, user_id=admin_b),
+            }
+
+        async def fetch_one(self, session: FakeSession, sql: str, params: dict[str, Any]) -> Any:
+            norm = " ".join(sql.split())
+            if "FROM tenants" in norm and "FOR UPDATE" in norm:
+                await self.lock.acquire()
+                session.holds_lock = True
+                return {"id": params["tenant_id"]}
+            if "FROM admin_accounts" in norm and "COUNT(*)" in norm:
+                assert session.holds_lock, "last-admin count must run under the tenant lock"
+                count = sum(
+                    1
+                    for uid, row in self.admins.items()
+                    if row["disabled_at"] is None
+                    and row["role"] == P.ADMINISTRATOR
+                    and uid != params.get("excluding")
+                )
+                return {"count": count}
+            if "FROM admin_accounts" in norm:
+                row = self.admins.get(params["id"])
+                return dict(row) if row is not None else None
+            raise AssertionError(norm)
+
+        async def execute(self, _session: FakeSession, sql: str, params: dict[str, Any]) -> None:
+            norm = " ".join(sql.split())
+            if "UPDATE admin_accounts SET role" in norm:
+                self.admins[params["id"]]["role"] = params["role"]
+            elif "UPDATE admin_accounts SET disabled_at = :now" in norm:
+                self.admins[params["id"]]["disabled_at"] = params["now"]
+            elif "UPDATE sessions SET revoked_at" in norm:
+                return None
+            else:
+                raise AssertionError(norm)
+
+        async def audit(self, *_a: Any, **_k: Any) -> None:
+            return None
+
+    admin_a, admin_b = uuid4(), uuid4()
+    for patch in (identity.UserPatchIn(disabled=True), identity.UserPatchIn(role="ENGINEER")):
+        store = AdminStore()
+        monkeypatch.setattr(identity, "fetch_one", store.fetch_one)
+        monkeypatch.setattr(identity, "execute", store.execute)
+        monkeypatch.setattr(identity, "audit", store.audit)
+
+        async def attempt(target: UUID, session: FakeSession) -> str:
+            try:
+                await identity.update_admin_user(
+                    session,  # type: ignore[arg-type]
+                    tenant_id=TENANT,
+                    actor_id=ACTOR,
+                    user_id=target,
+                    body=patch,
+                    correlation_id="cid-race",
+                )
+                await session.commit()
+                return "ok"
+            except AppError as exc:
+                await session.rollback()
+                return exc.code
+
+        results = await asyncio.gather(
+            attempt(admin_a, FakeSession(store)),
+            attempt(admin_b, FakeSession(store)),
+        )
+        assert sorted(results) == ["LAST_ADMIN", "ok"]
+        active = [
+            uid
+            for uid, row in store.admins.items()
+            if row["disabled_at"] is None and row["role"] == P.ADMINISTRATOR
+        ]
+        assert len(active) == 1
 
 
 async def test_audit_logger_redacts_sensitive_keys_and_keeps_safe_actor(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -441,7 +574,387 @@ def test_rbac_migration_is_single_head_and_round_trip_sane() -> None:
     assert "ADD COLUMN IF NOT EXISTS role" in source
     assert "DROP INDEX IF EXISTS one_active_admin" in source
     assert "CHECK (role IN" in source
-    assert "CREATE UNIQUE INDEX one_active_admin" in source
+    assert "CREATE UNIQUE INDEX IF NOT EXISTS one_active_admin" in source
+    assert "Refusing downgrade 0027_rbac_roles" in source
+    assert "active non-Administrator" in source
+    assert "active Administrator accounts exist" in source
+    assert "DO $$" not in source
+    downgrade_body = source[source.index("def downgrade() -> None:") :]
+    assert downgrade_body.index("Refusing downgrade") < downgrade_body.index("DROP COLUMN IF EXISTS role")
+    assert downgrade_body.index("active Administrator accounts exist") < downgrade_body.index(
+        "DROP COLUMN IF EXISTS role"
+    )
+
+
+def test_rbac_migration_downgrade_preflight_blocks_unsafe_and_restores_index_unconditionally(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    versions = Path(__file__).resolve().parents[2] / "migrations" / "versions"
+    spec = importlib.util.spec_from_file_location("m0027", versions / "0027_rbac_roles.py")
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    class Result:
+        def __init__(self, value: Any) -> None:
+            self.value = value
+
+        def scalar(self) -> Any:
+            return self.value
+
+    class FakeBind:
+        def __init__(self, *, role_column: bool, active_total: int, active_admins: int) -> None:
+            self.role_column = role_column
+            self.active_total = active_total
+            self.active_admins = active_admins
+            self.queries: list[str] = []
+
+        def execute(self, clause: Any) -> Result:
+            sql = " ".join(str(clause).split())
+            self.queries.append(sql)
+            if "information_schema.columns" in sql:
+                return Result(1 if self.role_column else None)
+            if "disabled_at IS NULL AND role = 'ADMINISTRATOR'" in sql:
+                return Result(self.active_admins)
+            if "SELECT COUNT(*) FROM admin_accounts WHERE disabled_at IS NULL" in sql:
+                return Result(self.active_total)
+            raise AssertionError(sql)
+
+    def run_downgrade(*, role_column: bool, active_total: int, active_admins: int) -> tuple[list[str], FakeBind]:
+        bind = FakeBind(role_column=role_column, active_total=active_total, active_admins=active_admins)
+        statements: list[str] = []
+        op = types.SimpleNamespace(
+            get_bind=lambda: bind,
+            execute=lambda sql: statements.append(" ".join(str(sql).split())),
+        )
+        monkeypatch.setattr(mod, "op", op)
+        mod.downgrade()
+        return statements, bind
+
+    statements, _ = run_downgrade(role_column=True, active_total=1, active_admins=1)
+    assert "ALTER TABLE admin_accounts DROP COLUMN IF EXISTS role" in statements
+    assert any(
+        "CREATE UNIQUE INDEX IF NOT EXISTS one_active_admin" in statement for statement in statements
+    )
+
+    with pytest.raises(RuntimeError, match="active non-Administrator"):
+        run_downgrade(role_column=True, active_total=2, active_admins=1)
+
+    with pytest.raises(RuntimeError, match="active Administrator accounts exist"):
+        run_downgrade(role_column=True, active_total=2, active_admins=2)
+
+    # Exactly one active administrator and no non-admin active account is the safe legacy roundtrip.
+    statements, bind = run_downgrade(role_column=True, active_total=1, active_admins=1)
+    assert bind.queries.index("SELECT COUNT(*) FROM admin_accounts WHERE disabled_at IS NULL") < len(
+        bind.queries
+    )
+    assert statements[-1].startswith("CREATE UNIQUE INDEX IF NOT EXISTS one_active_admin")
+
+
+# --------------------------------------------------------------------------------------------------
+# Explicit legacy 0026 compatibility vs normal/current schema
+# --------------------------------------------------------------------------------------------------
+
+
+def _auth_session_row(**overrides: Any) -> dict[str, Any]:
+    now = datetime.now(timezone.utc)
+    row: dict[str, Any] = {
+        "session_id": UUID(TEST_SESSION_ID),
+        "csrf_hash": hash_token(CSRF),
+        "expires_at": now + timedelta(hours=1),
+        "revoked_at": None,
+        "admin_id": ACTOR,
+        "tenant_id": TENANT,
+        "login": "legacyadmin",
+        "email": "legacy@example.com",
+        "locale": "en",
+        "timezone": "UTC",
+        "full_name": "Legacy Admin",
+        "disabled_at": None,
+    }
+    row.update(overrides)
+    return row
+
+
+def test_legacy_0026_compat_requires_explicit_triplet() -> None:
+    assert not P.legacy_0026_compat_enabled({})
+    assert P.legacy_0026_compat_enabled(LEGACY_0026_ENV)
+    assert not P.legacy_0026_compat_enabled({**LEGACY_0026_ENV, "FACTORIX_SECURITY_PROFILE": "managed"})
+    assert not P.legacy_0026_compat_enabled({**LEGACY_0026_ENV, "FACTORIX_SCHEMA_MODE": "migrate"})
+    assert not P.legacy_0026_compat_enabled(
+        {**LEGACY_0026_ENV, "FACTORIX_LEGACY_SCHEMA_HEAD": "0027_rbac_roles"}
+    )
+
+
+async def test_legacy_0026_principal_synthesis_only_for_authenticated_existing_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_legacy_env(monkeypatch)
+    seen: list[str] = []
+
+    async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        norm = " ".join(sql.split())
+        seen.append(norm)
+        if "information_schema.columns" in norm:
+            return None
+        if "FROM sessions s" in norm:
+            return _auth_session_row()
+        raise AssertionError(norm)
+
+    monkeypatch.setattr(identity, "fetch_one", fake_fetch_one)
+    principal = await identity.principal_from_token(None, "tok")  # type: ignore[arg-type]
+    assert principal["role"] == P.ADMINISTRATOR
+    session_sql = next(sql for sql in seen if "FROM sessions s" in sql)
+    assert "a.role" not in session_sql and "NULL AS role" in session_sql
+
+    with pytest.raises(AppError) as no_token:
+        await identity.principal_from_token(None, None)  # type: ignore[arg-type]
+    assert no_token.value.status == 401
+
+    now = datetime.now(timezone.utc)
+    for case in (
+        None,
+        _auth_session_row(revoked_at=now),
+        _auth_session_row(disabled_at=now),
+        _auth_session_row(expires_at=now - timedelta(seconds=1)),
+    ):
+
+        async def fake_case(_session: Any, sql: str, _params: dict[str, Any], case: Any = case) -> Any:
+            norm = " ".join(sql.split())
+            if "information_schema.columns" in norm:
+                return None
+            return case
+
+        monkeypatch.setattr(identity, "fetch_one", fake_case)
+        with pytest.raises(AppError) as exc:
+            await identity.principal_from_token(None, "tok")  # type: ignore[arg-type]
+        assert exc.value.status == 401
+
+
+async def test_legacy_0026_with_column_present_fails_closed_for_non_legacy_roles(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_legacy_env(monkeypatch)
+    for role_value, expected in (
+        ("ADMINISTRATOR", P.ADMINISTRATOR),
+        ("VIEWER", "UNKNOWN"),
+        ("admin", "UNKNOWN"),
+        (None, "UNKNOWN"),
+    ):
+
+        async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any], role_value: Any = role_value) -> Any:
+            norm = " ".join(sql.split())
+            if "information_schema.columns" in norm:
+                return {"present": 1}
+            row = _auth_session_row()
+            if role_value is not None:
+                row["role"] = role_value
+            return row
+
+        monkeypatch.setattr(identity, "fetch_one", fake_fetch_one)
+        principal = await identity.principal_from_token(None, "tok")  # type: ignore[arg-type]
+        assert principal["role"] == expected
+
+
+async def test_normal_schema_missing_or_unknown_role_never_elevates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        norm = " ".join(sql.split())
+        assert "information_schema.columns" not in norm
+        assert "FROM sessions s" in norm and "a.role" in norm
+        return _auth_session_row()
+
+    monkeypatch.setattr(identity, "fetch_one", fake_fetch_one)
+    missing = await identity.principal_from_token(None, "tok")  # type: ignore[arg-type]
+    assert missing["role"] == "UNKNOWN"
+    with pytest.raises(AppError) as denied:
+        P.authorize_request(missing, "GET", "/api/v1/connections")
+    assert denied.value.status == 403 and denied.value.code == "FORBIDDEN"
+    me = await identity.touch_me(_auth_session_row())
+    assert me["role"] == "UNKNOWN" and me["permissions"] == []
+
+    for role_value, expected in (("admin", "UNKNOWN"), ("VIEWER", P.VIEWER)):
+        async def fake_role_fetch(
+            _session: Any, sql: str, _params: dict[str, Any], role_value: str = role_value
+        ) -> Any:
+            assert "a.role" in " ".join(sql.split())
+            return _auth_session_row(role=role_value)
+
+        monkeypatch.setattr(identity, "fetch_one", fake_role_fetch)
+        principal = await identity.principal_from_token(None, "tok")  # type: ignore[arg-type]
+        assert principal["role"] == expected
+        if expected == P.VIEWER:
+            assert P.authorize_request(principal, "GET", "/api/v1/connections") == P.METADATA_READ
+            with pytest.raises(AppError):
+                P.authorize_request(principal, "POST", "/api/v1/connections")
+        else:
+            with pytest.raises(AppError):
+                P.authorize_request(principal, "GET", "/api/v1/connections")
+
+
+async def test_legacy_0026_bootstrap_works_without_role_column(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_legacy_env(monkeypatch)
+    executes: list[tuple[str, dict[str, Any]]] = []
+    audits: list[dict[str, Any]] = []
+
+    async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        norm = " ".join(sql.split())
+        if "SELECT id FROM admin_accounts WHERE disabled_at IS NULL" in norm:
+            return None
+        if "information_schema.columns" in norm:
+            return None
+        raise AssertionError(norm)
+
+    async def fake_execute(_session: Any, sql: str, params: dict[str, Any]) -> None:
+        executes.append((" ".join(sql.split()), params))
+
+    async def fake_audit(_session: Any, **kwargs: Any) -> None:
+        audits.append(kwargs)
+
+    monkeypatch.setattr(identity, "fetch_one", fake_fetch_one)
+    monkeypatch.setattr(identity, "execute", fake_execute)
+    monkeypatch.setattr(identity, "audit", fake_audit)
+    created = await identity.bootstrap_admin(
+        None,  # type: ignore[arg-type]
+        identity.BootstrapIn(
+            login="legacyadmin",
+            email="legacy@example.com",
+            password="StrongPassword!123",
+            full_name="Legacy Admin",
+        ),
+        actor_ip_note="",
+    )
+    assert created["login"] == "legacyadmin"
+    admin_inserts = [(sql, params) for sql, params in executes if "INSERT INTO admin_accounts" in sql]
+    assert len(admin_inserts) == 1
+    insert_sql, insert_params = admin_inserts[0]
+    assert "role" not in insert_sql and "role" not in insert_params
+    assert audits and audits[0]["event_type"] == "ADMIN_BOOTSTRAP"
+
+    # Normal schema always uses the role column.
+    monkeypatch.delenv("FACTORIX_SECURITY_PROFILE")
+    monkeypatch.delenv("FACTORIX_SCHEMA_MODE")
+    monkeypatch.delenv("FACTORIX_LEGACY_SCHEMA_HEAD")
+    executes.clear()
+    audits.clear()
+    await identity.bootstrap_admin(
+        None,  # type: ignore[arg-type]
+        identity.BootstrapIn(
+            login="freshadmin",
+            email="fresh@example.com",
+            password="StrongPassword!123",
+            full_name="Fresh Admin",
+        ),
+        actor_ip_note="",
+    )
+    normal_inserts = [(sql, params) for sql, params in executes if "INSERT INTO admin_accounts" in sql]
+    assert normal_inserts and "role" in normal_inserts[0][0] and normal_inserts[0][1]["role"] == P.ADMINISTRATOR
+
+
+async def test_legacy_0026_http_auth_status_me_ordinary_route_and_user_admin_disabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _enable_legacy_env(monkeypatch)
+
+    async def fake_identity_fetch(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        norm = " ".join(sql.split())
+        if "information_schema.columns" in norm:
+            return None
+        if "FROM sessions s" in norm:
+            return _auth_session_row()
+        raise AssertionError(norm)
+
+    async def fake_auth_fetch(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        if "admin_accounts" in sql:
+            return {"id": ACTOR}
+        raise AssertionError(sql)
+
+    async def fake_list_connections(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def fake_replica(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return []
+
+    async def fake_installation_profile(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return {"initialized": True, "role": "CENTER", "display_name": "Legacy Center"}
+
+    monkeypatch.setattr(identity, "fetch_one", fake_identity_fetch)
+    monkeypatch.setattr(auth_router, "fetch_one", fake_auth_fetch)
+    monkeypatch.setattr(installation_router, "get_authenticated_profile", fake_installation_profile)
+    monkeypatch.setattr("factorix.modules.collect.list_connections", fake_list_connections)
+    monkeypatch.setattr(connections_router, "list_replica_connections", fake_replica)
+    monkeypatch.setitem(app_mod.app.dependency_overrides, deps_mod.db_session, _fake_db)
+    async with AsyncClient(
+        transport=ASGITransport(app=app_mod.app),
+        base_url="http://test",
+        cookies={deps_mod.SESSION_COOKIE: "test-session-token"},
+    ) as client:
+        status = await client.get("/api/v1/auth/status")
+        assert status.status_code == 200, status.text
+        user = status.json()["user"]
+        assert user["role"] == P.ADMINISTRATOR
+        assert P.ADMIN_USERS not in user["permissions"]
+        me = await client.get("/api/v1/auth/me")
+        assert me.status_code == 200 and me.json()["role"] == P.ADMINISTRATOR
+        ordinary = await client.get("/api/v1/connections")
+        assert ordinary.status_code == 200 and ordinary.json() == {"items": []}
+        profile = await client.get("/api/v1/installation")
+        assert profile.status_code == 200 and profile.json()["initialized"] is True
+        users = await client.get("/api/v1/admin/users")
+        assert users.status_code == 503 and users.json()["error"]["code"] == "FEATURE_UNAVAILABLE"
+        blocked_write = await client.post(
+            "/api/v1/admin/users",
+            headers={"x-csrf-token": CSRF},
+            json={
+                "login": "newviewer",
+                "email": "newviewer@example.com",
+                "password": "StrongPassword!123",
+                "role": "VIEWER",
+            },
+        )
+        assert blocked_write.status_code == 503
+        assert blocked_write.json()["error"]["code"] == "FEATURE_UNAVAILABLE"
+
+    with pytest.raises(AppError) as unavailable:
+        await identity.list_admin_users(None, TENANT)  # type: ignore[arg-type]
+    assert unavailable.value.status == 503 and unavailable.value.code == "FEATURE_UNAVAILABLE"
+
+
+def test_legacy_0026_websocket_synthesized_admin_works(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_legacy_env(monkeypatch)
+    seen: list[str] = []
+
+    async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
+        norm = " ".join(sql.split())
+        seen.append(norm)
+        if "information_schema.columns" in norm:
+            return None
+        if "FROM sessions s" in norm:
+            return _auth_session_row()
+        raise AssertionError(norm)
+
+    monkeypatch.setattr(identity, "fetch_one", fake_fetch_one)
+    monkeypatch.setattr(stream_mod, "session_factory", _fake_stream_factory)
+    client = TestClient(app_mod.app)
+    with client.websocket_connect("/stream", headers={"cookie": COOKIE}) as socket:
+        socket.send_json({"op": "subscribe_catalog"})
+        assert socket.receive_json() == {"type": "catalog_subscribed"}
+        socket.send_json({"op": "ping"})
+        assert socket.receive_json()["type"] == "pong"
+
+
+def test_legacy_0026_disables_non_legacy_role_semantics(monkeypatch: pytest.MonkeyPatch) -> None:
+    _enable_legacy_env(monkeypatch)
+    assert P.permissions_for_role(P.VIEWER) == []
+    assert not P.has_permission(P.VIEWER, P.METADATA_READ)
+    assert P.permissions_for_role(P.ADMINISTRATOR) == sorted(set(P.PERMISSION_CATALOG) - {P.ADMIN_USERS})
+    with pytest.raises(AppError) as denied:
+        P.authorize_request({"role": P.ADMINISTRATOR}, "GET", "/api/v1/admin/users")
+    assert denied.value.status == 503 and denied.value.code == "FEATURE_UNAVAILABLE"
+    with pytest.raises(AppError) as non_admin:
+        P.authorize_request({"role": P.VIEWER}, "GET", "/api/v1/connections")
+    assert non_admin.value.status == 403
 
 
 # --------------------------------------------------------------------------------------------------
@@ -472,9 +985,9 @@ async def _fake_db():
     yield _FakeSession()
 
 
-def _principal(role: str) -> dict[str, Any]:
+def _principal(role: str, *, session_id: str = TEST_SESSION_ID) -> dict[str, Any]:
     return {
-        "session_id": str(uuid4()),
+        "session_id": session_id,
         "csrf_hash": hash_token(CSRF),
         "expires_at": datetime.now(timezone.utc) + timedelta(hours=1),
         "revoked_at": None,
@@ -500,7 +1013,11 @@ class _ClientContext:
         async def fake_principal(_session: Any, _token: str | None) -> dict[str, Any]:
             return _principal(self.role)
 
+        async def fake_object_fetch(_session: Any, _sql: str, _params: dict[str, Any]) -> dict[str, Any]:
+            return {"found": 1}
+
         self.monkeypatch.setattr(deps_mod, "principal_from_token", fake_principal)
+        self.monkeypatch.setattr(deps_mod, "fetch_one", fake_object_fetch)
         self.monkeypatch.setitem(app_mod.app.dependency_overrides, deps_mod.db_session, _fake_db)
         self.client = AsyncClient(
             transport=ASGITransport(app=app_mod.app),
@@ -630,6 +1147,31 @@ async def test_operator_can_operate_safely_but_cannot_admin(monkeypatch: pytest.
         assert denied_config.status_code == 403
 
 
+async def test_explicit_path_object_scope_enforces_tenant_membership(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def deny_fetch(_session: Any, sql: str, params: dict[str, Any]) -> Any:
+        calls.append((sql, params))
+        return None
+
+    monkeypatch.setattr(deps_mod, "fetch_one", deny_fetch)
+    target = uuid4()
+    with pytest.raises(AppError) as exc:
+        await deps_mod._enforce_path_object_scope(None, _principal(P.ADMINISTRATOR), {"connection_id": str(target)})
+    assert exc.value.status == 404 and exc.value.code == "NOT_FOUND"
+    assert calls and "FROM connections" in calls[0][0]
+    assert calls[0][1]["tenant_id"] == TENANT and calls[0][1]["id"] == target
+
+    async with _client(monkeypatch, P.VIEWER) as client:
+        async def cross_tenant_fetch(_session: Any, _sql: str, _params: dict[str, Any]) -> Any:
+            return None
+
+        monkeypatch.setattr(deps_mod, "fetch_one", cross_tenant_fetch)
+        response = await client.get(f"/api/v1/connections/{uuid4()}")
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
 async def test_administrator_behavior_preserved_and_me_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     async with _client(monkeypatch, P.ADMINISTRATOR) as client:
         response = await client.get("/api/v1/auth/me")
@@ -710,6 +1252,44 @@ async def test_scoped_socket_send_filters_privileged_event_kinds() -> None:
     await send_admin({"type": "admin_notice", "message": "allowed"})
     assert admin_socket.sent == [{"type": "admin_notice", "message": "allowed"}]
 
+    revoked_socket = FakeSocket()
+
+    async def revoked_session() -> bool:
+        return False
+
+    send_revoked = stream_mod._scoped_socket_send(
+        revoked_socket, P.VIEWER, validate_session=revoked_session  # type: ignore[arg-type]
+    )
+    await send_revoked({"type": "latest", "signal_id": "s1"})
+    assert revoked_socket.sent == []
+
+
+async def test_ws_subscription_applies_object_scope_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
+    signal_id = uuid4()
+
+    async def fake_fetch_all(*_a: Any, **_k: Any) -> list[dict[str, Any]]:
+        return [{"id": str(signal_id)}]
+
+    monkeypatch.setattr(stream_mod, "fetch_all", fake_fetch_all)
+    monkeypatch.setattr(stream_mod, "session_factory", _fake_stream_factory)
+
+    def deny_signal(principal: dict[str, Any], permission: str, context: dict[str, Any]) -> bool:
+        del principal, permission
+        return context["path_params"].get("signal_id") != str(signal_id)
+
+    P.register_scope_hook(P.HISTORY_READ, deny_signal)
+    try:
+        channel = stream_mod.Channel(lambda _m: None, str(TENANT))
+        count, rejected = await stream_mod._stream_subscribe_signals(
+            channel,
+            TENANT,
+            {"signal_ids": [str(signal_id)]},
+            _principal(P.VIEWER),
+        )
+    finally:
+        P.clear_scope_hooks()
+    assert count == 0 and rejected == [str(signal_id)]
+
 
 def _fake_stream_factory():
     def factory() -> _FakeCtx:
@@ -754,6 +1334,27 @@ def test_websocket_viewer_can_subscribe_to_allowed_stream(monkeypatch: pytest.Mo
         assert socket.receive_json() == {"type": "catalog_subscribed"}
         socket.send_json({"op": "ping"})
         assert socket.receive_json()["type"] == "pong"
+
+
+def test_websocket_closes_when_session_is_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(stream_mod, "session_factory", _fake_stream_factory)
+    state = {"active": True}
+
+    async def viewer(_session: Any, _token: str | None) -> dict[str, Any]:
+        if not state["active"]:
+            raise AppError(401, "UNAUTHENTICATED", "Invalid session.")
+        return _principal(P.VIEWER)
+
+    monkeypatch.setattr(stream_mod, "principal_from_token", viewer)
+    client = TestClient(app_mod.app)
+    with client.websocket_connect("/stream", headers={"cookie": COOKIE}) as socket:
+        socket.send_json({"op": "subscribe_catalog"})
+        assert socket.receive_json() == {"type": "catalog_subscribed"}
+        state["active"] = False
+        socket.send_json({"op": "ping"})
+        with pytest.raises(WebSocketDisconnect) as exc:
+            socket.receive_json()
+    assert exc.value.code == 4401
 
 
 async def test_stream_denial_audit_uses_safe_principal(monkeypatch: pytest.MonkeyPatch) -> None:

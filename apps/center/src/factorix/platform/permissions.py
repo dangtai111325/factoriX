@@ -12,8 +12,10 @@ back to a legacy allow.  Tests assert that every route depending on ``admin`` is
 from __future__ import annotations
 
 import logging
+import os
 from collections.abc import Callable, Iterable, Mapping
 from typing import Any
+from uuid import UUID
 
 from factorix.platform.errors import AppError
 
@@ -38,13 +40,35 @@ ROLE_DISPLAY_NAMES: dict[str, str] = {
     AUDITOR: "Auditor",
 }
 _ROLE_ALIASES: dict[str, str] = {
-    "ADMIN": ADMINISTRATOR,
     "ADMINISTRATOR": ADMINISTRATOR,
     "ENGINEER": ENGINEER,
     "OPERATOR": OPERATOR,
     "VIEWER": VIEWER,
     "AUDITOR": AUDITOR,
 }
+
+#: Explicit legacy 0026 app-only compatibility head.  Only accepted together with the legacy
+#: security profile and verify-only schema mode; never inferred or widened.
+LEGACY_0026_SCHEMA_HEAD = "0026_archive_retention"
+
+
+def legacy_0026_compat_enabled(environ: Mapping[str, str] | None = None) -> bool:
+    """Whether the process is explicitly running app-only against a 0026 schema.
+
+    All three env switches must be explicit (``FACTORIX_SECURITY_PROFILE=legacy`` (or unset,
+    whose default is legacy), ``FACTORIX_SCHEMA_MODE=verify`` and
+    ``FACTORIX_LEGACY_SCHEMA_HEAD=0026_archive_retention``).  Managed profile or any other head
+    fails closed and keeps strict role semantics.
+    """
+    env = os.environ if environ is None else environ
+    raw_profile = env.get("FACTORIX_SECURITY_PROFILE")
+    profile = "legacy" if raw_profile is None or not raw_profile.strip() else raw_profile.strip().lower()
+    if profile != "legacy":
+        return False
+    mode = (env.get("FACTORIX_SCHEMA_MODE") or "").strip().lower().replace("_", "-")
+    if mode not in {"verify", "verify-only"}:
+        return False
+    return (env.get("FACTORIX_LEGACY_SCHEMA_HEAD") or "").strip() == LEGACY_0026_SCHEMA_HEAD
 
 # --------------------------------------------------------------------------------------------------
 # Permission catalog
@@ -137,19 +161,16 @@ def normalize_role(value: Any) -> str | None:
 
 
 def principal_role(row: Mapping[str, Any] | None) -> str | None:
-    """Resolve the role on a principal row, preserving legacy/administrator rows.
+    """Resolve the exact role on a principal row; missing/unknown roles never elevate.
 
-    The pre-RBAC schema had no role column and ``touch_me`` reported ``role: "admin"``.  Such a
-    row (missing/empty role, or legacy literal ``"admin"``) is the built-in Administrator.
-    Unknown non-empty values are rejected (None) instead of being elevated.
+    Legacy schema 0026 synthesis is done explicitly in ``principal_from_token`` only after the
+    session row is validated and only when the legacy compatibility switches are active.
     """
     if not row:
-        return ADMINISTRATOR
+        return None
     raw = row.get("role")
     if raw is None or (isinstance(raw, str) and not raw.strip()):
-        return ADMINISTRATOR
-    if isinstance(raw, str) and raw.strip().lower() == "admin":
-        return ADMINISTRATOR
+        return None
     return normalize_role(raw)
 
 
@@ -168,6 +189,10 @@ def permissions_for_role(role: str | None) -> list[str]:
     canonical = normalize_role(role)
     if canonical is None:
         return []
+    if legacy_0026_compat_enabled():
+        if canonical != ADMINISTRATOR:
+            return []
+        return sorted(ROLE_PERMISSIONS[ADMINISTRATOR] - {ADMIN_USERS})
     return sorted(ROLE_PERMISSIONS.get(canonical, frozenset()))
 
 
@@ -177,15 +202,15 @@ def has_permission(role: str | None, permission: str | None) -> bool:
     canonical = normalize_role(role)
     if canonical is None:
         return False
+    if legacy_0026_compat_enabled():
+        if canonical != ADMINISTRATOR or permission == ADMIN_USERS:
+            return False
+        return permission in ROLE_PERMISSIONS[ADMINISTRATOR]
     return permission in ROLE_PERMISSIONS.get(canonical, frozenset())
 
 
 def has_any_permission(role: str | None, permissions: Iterable[str]) -> bool:
-    canonical = normalize_role(role)
-    if canonical is None:
-        return False
-    granted = ROLE_PERMISSIONS.get(canonical, frozenset())
-    return any(item in granted for item in permissions)
+    return any(has_permission(role, item) for item in permissions)
 
 
 # --------------------------------------------------------------------------------------------------
@@ -593,6 +618,42 @@ _add(
 )
 
 
+#: Explicit path parameters that identify a tenant-owned row; the HTTP dependency verifies the
+#: row belongs to the authenticated principal's tenant before the handler runs.  Ambiguous path
+#: parameters (e.g. generic job_id/view_id) and body IDs remain validated by the tenant-scoped
+#: service queries of their routes and are not guessed here.
+PATH_OBJECT_TABLES: dict[str, str] = {
+    "connection_id": "connections",
+    "resource_id": "resources",
+    "signal_id": "signal_definitions",
+    "site_id": "sites",
+    "dashboard_id": "dashboards",
+    "template_id": "dashboard_templates",
+    "model_id": "output_groups",
+    "edge_id": "fleet_installations",
+    "policy_id": "retention_policies",
+    "export_id": "export_jobs",
+    "design_id": "storage_designs",
+    "draft_id": "storage_object_drafts",
+    "user_id": "admin_accounts",
+}
+
+
+def explicit_path_object_refs(path_params: Mapping[str, Any]) -> list[tuple[str, str, UUID]]:
+    """Return ``(parameter, table, uuid)`` for explicit tenant-scoped path IDs."""
+    refs: list[tuple[str, str, UUID]] = []
+    for parameter, table in PATH_OBJECT_TABLES.items():
+        raw = path_params.get(parameter)
+        if raw is None or raw == "":
+            continue
+        try:
+            object_id = UUID(str(raw))
+        except (ValueError, AttributeError, TypeError):
+            continue
+        refs.append((parameter, table, object_id))
+    return refs
+
+
 def permission_for_route(method: str, route_path: str) -> str | None:
     """Explicit route/method lookup.  ``None`` means default-deny."""
     if not route_path:
@@ -619,6 +680,15 @@ def authorize_request(
     permission = permission_for_route(method, route_path)
     if permission is None:
         raise AppError(403, "FORBIDDEN", "This endpoint is not available for your role.")
+    if legacy_0026_compat_enabled():
+        if canonical != ADMINISTRATOR:
+            raise AppError(403, "FORBIDDEN", "Legacy schema compatibility mode only supports the built-in Administrator.")
+        if permission == ADMIN_USERS:
+            raise AppError(
+                503,
+                "FEATURE_UNAVAILABLE",
+                "User and role management requires schema 0027_rbac_roles.",
+            )
     if not has_permission(canonical, permission):
         raise AppError(403, "FORBIDDEN", "You do not have permission to perform this action.")
     enforce_object_scope(
