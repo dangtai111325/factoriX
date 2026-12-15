@@ -277,7 +277,8 @@ fn inspect_baseline(d: &Docker, r: &Registry, id: Uuid) -> Result<(Value, Instal
     ))
 }
 
-/// Compare the observed installed structure with a caller-supplied signed source.
+/// Compare the observed installed structure with a signed source using either
+/// the build's embedded public root or an explicit diagnostic caller root.
 ///
 /// Read-only diagnostic only: no enrollment, update freshness, database readiness or apply authority.
 pub fn verify_installed_source(
@@ -333,6 +334,7 @@ pub fn verify_installed_source(
         "release_version": manifest.version.clone(),
         "source_commit": manifest.source_commit.clone(),
         "signed_artifact_sha256": provenance.artifact_sha256.clone(),
+        "root_source": source.root_source,
         "original_zip_reverified": false,
         "installed_state_freshness_verified": false,
     });
@@ -865,6 +867,7 @@ mod tests {
             local_image_reference: app.alias.clone(),
             local_manifest_digest: app.manifest_digest.clone().unwrap(),
             local_config_identity: app.image_id.clone(),
+            root_source: "synthetic_test",
             package_provenance: crate::release_channel::PackageProvenance {
                 schema_version: 1,
                 artifact_sha256: "0".repeat(64),

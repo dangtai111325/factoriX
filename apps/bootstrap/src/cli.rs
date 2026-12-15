@@ -83,6 +83,8 @@ enum UpdateCommand {
     Check(UpdateCheck),
     /// Read local installation structure without authorizing an update
     InspectInstalled(Target),
+    /// Report the compile-time public root pin without granting update authority
+    TrustAnchor,
     /// Compare local installation metadata and runtime identity with a supplied pinned signed source (read-only)
     VerifyInstalledSource(VerifyInstalledSource),
 }
@@ -136,9 +138,9 @@ struct VerifyInstalledSource {
     /// Local metadata-only directory containing the signed channel repository
     #[arg(long)]
     repository: PathBuf,
-    /// Trusted pinned public root metadata file
+    /// Optional diagnostic caller-supplied public root file; defaults to the embedded build pin
     #[arg(long)]
-    root: PathBuf,
+    root: Option<PathBuf>,
 }
 #[derive(Args)]
 struct Setup {
@@ -245,7 +247,7 @@ fn execute(c: Cli) -> Result<Option<Value>> {
                     crate::release_channel::UpdateCheckOptions {
                         channel: c.channel.into(),
                         repository: c.repository,
-                        root: c.root,
+                        root: crate::release_channel::RootSource::CallerFile(c.root),
                         state_dir: c.state_dir,
                         artifact_out: c.artifact_out,
                         stage_image: c.stage_image,
@@ -258,11 +260,16 @@ fn execute(c: Cli) -> Result<Option<Value>> {
                     let d = Docker::local()?;
                     installation::inspect_update_baseline(&d, &r, t.instance)?
                 }
+                UpdateCommand::TrustAnchor => crate::release_channel::trust_anchor_status()?,
                 UpdateCommand::VerifyInstalledSource(s) => {
+                    let root = s
+                        .root
+                        .map(crate::release_channel::RootSource::CallerFile)
+                        .unwrap_or(crate::release_channel::RootSource::Embedded);
                     let source = crate::release_channel::verify_installation_source(
                         s.channel.into(),
                         &s.repository,
-                        s.root,
+                        root,
                     )?;
                     let r = Registry::open()?;
                     let d = Docker::local()?;

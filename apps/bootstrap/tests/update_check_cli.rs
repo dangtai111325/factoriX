@@ -1,4 +1,5 @@
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::fs;
 use std::path::PathBuf;
 use std::process::Command;
@@ -333,4 +334,47 @@ fn cli_verify_installed_source_is_explicit_and_rejects_unverified_source_before_
         String::from_utf8_lossy(&output.stderr)
     );
     let _ = temp;
+}
+
+#[test]
+fn cli_trust_anchor_status_matches_committed_pin_without_update_authority() {
+    let output = run(&["--json", "update", "trust-anchor"]);
+    assert!(output.status.success(), "stderr: {}", String::from_utf8_lossy(&output.stderr));
+    let status: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let embedded = include_bytes!("../src/ota-trust-root.json");
+    let object = status.as_object().unwrap();
+    assert_eq!(object.len(), 4);
+    assert_eq!(status["source"], "embedded_build");
+    assert_eq!(status["apply_authorized"], false);
+    if embedded.trim_ascii() == b"null" {
+        assert_eq!(status["configured"], false);
+        assert!(status["root_sha256"].is_null());
+    } else {
+        assert_eq!(status["configured"], true);
+        assert_eq!(status["root_sha256"], hex::encode(Sha256::digest(embedded)));
+    }
+}
+
+#[test]
+fn cli_verify_installed_source_defaults_to_embedded_pin_without_fallback() {
+    let temp = tempfile::tempdir().unwrap();
+    let empty_repository = temp.path().join("empty-repository");
+    fs::create_dir_all(&empty_repository).unwrap();
+    let output = run(&[
+        "--json", "update", "verify-installed-source",
+        "--instance", "11111111-1111-4111-8111-111111111111",
+        "--channel", "staging",
+        "--repository", empty_repository.to_str().unwrap(),
+    ]);
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let embedded = include_bytes!("../src/ota-trust-root.json");
+    if embedded.trim_ascii() == b"null" {
+        assert!(stderr.contains("No public OTA root is embedded in this build"), "stderr: {stderr}");
+    } else {
+        assert!(!stderr.contains("No public OTA root is embedded"), "stderr: {stderr}");
+        assert!(stderr.to_lowercase().contains("metadata"), "stderr: {stderr}");
+    }
+    assert!(!stderr.contains("Docker"));
 }

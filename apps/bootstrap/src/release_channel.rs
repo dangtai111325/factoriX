@@ -44,6 +44,29 @@ const REMOTE_REPOSITORY_INTERNAL: &str = "ghcr.io/dangtai111325/factorix-applian
 const PRODUCT: &str = "factorix";
 const PLATFORM_LINUX_AMD64: &str = "linux/amd64";
 const STATE_LOCK_FILE: &str = ".update.lock";
+const EMBEDDED_PUBLIC_ROOT: &[u8] = include_bytes!("ota-trust-root.json");
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RootSource {
+    CallerFile(PathBuf),
+    Embedded,
+}
+
+impl RootSource {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::CallerFile(_) => "caller_file",
+            Self::Embedded => "embedded_build",
+        }
+    }
+}
+
+impl From<PathBuf> for RootSource {
+    fn from(path: PathBuf) -> Self {
+        Self::CallerFile(path)
+    }
+}
+
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
@@ -74,7 +97,7 @@ impl Channel {
 pub struct UpdateCheckOptions {
     pub channel: Channel,
     pub repository: String,
-    pub root: PathBuf,
+    pub root: RootSource,
     pub state_dir: PathBuf,
     pub artifact_out: Option<PathBuf>,
     pub stage_image: bool,
@@ -131,6 +154,7 @@ pub(crate) struct VerifiedInstallationSource {
     pub(crate) local_manifest_digest: String,
     pub(crate) local_config_identity: String,
     pub(crate) package_provenance: PackageProvenance,
+    pub(crate) root_source: &'static str,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -302,7 +326,7 @@ where
 pub(crate) fn verify_installation_source(
     channel: Channel,
     repository: &Path,
-    root: PathBuf,
+    root: impl Into<RootSource>,
 ) -> Result<VerifiedInstallationSource> {
     ensure!(
         repository.is_dir(),
@@ -325,7 +349,7 @@ pub(crate) fn verify_installation_source(
         let options = UpdateCheckOptions {
             channel,
             repository: local.to_owned(),
-            root,
+            root: root.into(),
             state_dir: state.path().join("state"),
             artifact_out: None,
             stage_image: false,
@@ -351,7 +375,7 @@ where
     if let Some(installed) = options.installed_version.as_deref() {
         parse_strict_version(installed, "installed_version")?;
     }
-    let root_bytes = read_bounded_regular(&options.root, MAX_METADATA_BYTES, "pinned root metadata")?;
+    let root_bytes = resolve_root_source(&options.root)?;
     let state_dir = ensure_private_dir(&options.state_dir)?;
     let _state_lock = lock_state_dir(&state_dir)?;
     let location = RepositoryLocation::parse(&options.repository, options.channel)?;
@@ -546,6 +570,7 @@ where
                     local_manifest_digest: release.oci.manifest_digest.clone(),
                     local_config_identity: release.oci.config_identity.clone(),
                     package_provenance: provenance.clone(),
+                    root_source: options.root.label(),
                 })
             } else {
                 None
@@ -881,6 +906,169 @@ async fn download_artifact(
     }
     sync_dir(&artifact_dir)?;
     Ok(final_path)
+}
+
+// --------------------------------------------------------------------------- embedded trust root
+const EMBEDDED_ROOT_INVALID: &str = "Embedded public OTA root is not valid public-only TUF root metadata";
+
+fn is_lowercase_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase())
+}
+
+fn validate_embedded_public_root(value: &Value) -> Result<()> {
+    let top = value
+        .as_object()
+        .context(EMBEDDED_ROOT_INVALID)?;
+    ensure!(
+        top.len() == 2 && top.contains_key("signed") && top.contains_key("signatures"),
+        "{}", EMBEDDED_ROOT_INVALID
+    );
+    let signatures = top["signatures"]
+        .as_array()
+        .context(EMBEDDED_ROOT_INVALID)?;
+    ensure!(
+        !signatures.is_empty() && signatures.len() <= 64,
+        "{}", EMBEDDED_ROOT_INVALID
+    );
+    for signature in signatures {
+        let object = signature
+            .as_object()
+            .context(EMBEDDED_ROOT_INVALID)?;
+        ensure!(
+            object.len() == 2
+                && object.contains_key("keyid")
+                && object.contains_key("sig")
+                && signature["keyid"].as_str().is_some_and(|id| is_lowercase_hex(id, 64))
+                && signature["sig"].as_str().is_some_and(|sig| is_lowercase_hex(sig, 128)),
+            "{}", EMBEDDED_ROOT_INVALID
+        );
+    }
+    let signed = top["signed"].as_object().context(EMBEDDED_ROOT_INVALID)?;
+    const SIGNED_FIELDS: [&str; 7] = [
+        "_type", "consistent_snapshot", "expires", "keys", "roles", "spec_version", "version",
+    ];
+    ensure!(
+        signed.len() == SIGNED_FIELDS.len()
+            && SIGNED_FIELDS.iter().all(|field| signed.contains_key(*field)),
+        "{}", EMBEDDED_ROOT_INVALID
+    );
+    ensure!(
+        signed["_type"].as_str() == Some("root")
+            && signed["consistent_snapshot"].as_bool() == Some(true)
+            && signed["spec_version"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty() && value.len() <= 32)
+            && signed["version"].as_u64().is_some_and(|version| version >= 1)
+            && signed["expires"]
+                .as_str()
+                .is_some_and(|value| !value.is_empty() && value.len() <= 64),
+        "{}", EMBEDDED_ROOT_INVALID
+    );
+    let keys = signed["keys"].as_object().context(EMBEDDED_ROOT_INVALID)?;
+    ensure!(
+        !keys.is_empty() && keys.len() <= 1024,
+        "{}", EMBEDDED_ROOT_INVALID
+    );
+    for (keyid, key) in keys {
+        ensure!(is_lowercase_hex(keyid, 64), "{}", EMBEDDED_ROOT_INVALID);
+        let object = key.as_object().context(EMBEDDED_ROOT_INVALID)?;
+        ensure!(
+            object.len() == 3
+                && object.contains_key("keytype")
+                && object.contains_key("scheme")
+                && object.contains_key("keyval")
+                && key["keytype"].as_str() == Some("ed25519")
+                && key["scheme"].as_str() == Some("ed25519"),
+            "{}", EMBEDDED_ROOT_INVALID
+        );
+        let keyval = key["keyval"].as_object().context(EMBEDDED_ROOT_INVALID)?;
+        ensure!(
+            keyval.len() == 1
+                && keyval.contains_key("public")
+                && keyval["public"]
+                    .as_str()
+                    .is_some_and(|public| is_lowercase_hex(public, 64)),
+            "{}", EMBEDDED_ROOT_INVALID
+        );
+    }
+    let roles = signed["roles"].as_object().context(EMBEDDED_ROOT_INVALID)?;
+    const ROLE_NAMES: [&str; 4] = ["root", "snapshot", "targets", "timestamp"];
+    ensure!(
+        roles.len() == ROLE_NAMES.len()
+            && ROLE_NAMES.iter().all(|role| roles.contains_key(*role)),
+        "{}", EMBEDDED_ROOT_INVALID
+    );
+    for role in roles.values() {
+        let object = role.as_object().context(EMBEDDED_ROOT_INVALID)?;
+        ensure!(
+            object.len() == 2
+                && object.contains_key("keyids")
+                && object.contains_key("threshold"),
+            "{}", EMBEDDED_ROOT_INVALID
+        );
+        let keyids = role["keyids"].as_array().context(EMBEDDED_ROOT_INVALID)?;
+        ensure!(
+            !keyids.is_empty() && keyids.len() <= keys.len(),
+            "{}", EMBEDDED_ROOT_INVALID
+        );
+        let mut unique = BTreeSet::new();
+        for keyid in keyids {
+            let keyid = keyid.as_str().context(EMBEDDED_ROOT_INVALID)?;
+            ensure!(
+                is_lowercase_hex(keyid, 64)
+                    && keys.contains_key(keyid)
+                    && unique.insert(keyid),
+                "{}", EMBEDDED_ROOT_INVALID
+            );
+        }
+        let threshold = role["threshold"]
+            .as_u64()
+            .context(EMBEDDED_ROOT_INVALID)?;
+        ensure!(
+            threshold >= 1 && threshold <= keyids.len() as u64,
+            "{}", EMBEDDED_ROOT_INVALID
+        );
+    }
+    Ok(())
+}
+
+fn embedded_public_root(bytes: &[u8]) -> Result<Option<&[u8]>> {
+    ensure!(
+        bytes.len() <= MAX_METADATA_BYTES,
+        "Embedded public OTA root exceeds its size bound"
+    );
+    if bytes.trim_ascii() == b"null" {
+        return Ok(None);
+    }
+    let value = parse_json_strict(bytes, MAX_METADATA_BYTES, "embedded public OTA root")
+        .map_err(|_| anyhow!(EMBEDDED_ROOT_INVALID))?;
+    validate_embedded_public_root(&value)?;
+    Ok(Some(bytes))
+}
+
+fn resolve_root_source(source: &RootSource) -> Result<Vec<u8>> {
+    match source {
+        RootSource::CallerFile(path) => {
+            read_bounded_regular(path, MAX_METADATA_BYTES, "pinned root metadata")
+        }
+        RootSource::Embedded => embedded_public_root(EMBEDDED_PUBLIC_ROOT)?
+            .map(|bytes| bytes.to_vec())
+            .ok_or_else(|| anyhow!("No public OTA root is embedded in this build")),
+    }
+}
+
+/// Report the compile-time public root pin shape and digest without granting authority.
+pub fn trust_anchor_status() -> Result<Value> {
+    let embedded = embedded_public_root(EMBEDDED_PUBLIC_ROOT)?;
+    Ok(json!({
+        "configured": embedded.is_some(),
+        "root_sha256": embedded.map(sha256_hex),
+        "source": "embedded_build",
+        "apply_authorized": false,
+    }))
 }
 
 // --------------------------------------------------------------------------- JSON/schema
@@ -2314,7 +2502,7 @@ mod tests {
         UpdateCheckOptions {
             channel,
             repository: repository.to_string_lossy().to_string(),
-            root,
+            root: RootSource::CallerFile(root),
             state_dir,
             artifact_out: None,
             stage_image: false,
@@ -3766,5 +3954,148 @@ mod tests {
         )
         .unwrap_err();
         assert!(format!("{error:#}").contains("existing local metadata directory"));
+    }
+
+    #[test]
+    fn embedded_public_root_accepts_sentinel_and_strict_public_fixture_only() {
+        assert!(embedded_public_root(b"null\n").unwrap().is_none());
+        assert!(embedded_public_root(b" \r\nnull\t").unwrap().is_none());
+        let bytes = fs::read(trusted_root("signed-oci-v2")).unwrap();
+        assert_eq!(embedded_public_root(&bytes).unwrap().unwrap(), bytes.as_slice());
+
+        let private_marker = b"-----BEGIN PRIVATE KEY-----\nPRIVATE-KEY-SENTINEL";
+        let error = format!("{:#}", embedded_public_root(private_marker).unwrap_err());
+        assert!(error.contains(EMBEDDED_ROOT_INVALID));
+        assert!(!error.contains("PRIVATE"));
+        let oversized = vec![b' '; MAX_METADATA_BYTES + 1];
+        let error = format!("{:#}", embedded_public_root(&oversized).unwrap_err());
+        assert!(error.contains("exceeds its size bound"));
+        assert!(embedded_public_root(br#"{"signed":{},"signed":{}}"#).is_err());
+    }
+
+    #[test]
+    fn embedded_public_root_rejects_non_public_or_malformed_shapes_without_echoing_data() {
+        let bytes = fs::read(trusted_root("signed-oci-v2")).unwrap();
+        let original: Value = parse_json_strict(&bytes, MAX_METADATA_BYTES, "fixture").unwrap();
+        let mut cases: Vec<(&str, Value)> = Vec::new();
+
+        let mut value = original.clone();
+        value.as_object_mut().unwrap().insert("extra".into(), json!("secret-top-marker"));
+        cases.push(("top-extra", value));
+
+        let mut value = original.clone();
+        value["signed"].as_object_mut().unwrap().insert("extra".into(), json!(1));
+        cases.push(("signed-extra", value));
+
+        let mut value = original.clone();
+        value["signed"]["_type"] = json!("targets");
+        cases.push(("wrong-type", value));
+
+        let mut value = original.clone();
+        value["signed"]["consistent_snapshot"] = json!(false);
+        cases.push(("non-consistent", value));
+
+        let mut value = original.clone();
+        value["signatures"] = json!([]);
+        cases.push(("empty-signatures", value));
+
+        let mut value = original.clone();
+        value["signatures"][0]["sig"] = json!("00");
+        cases.push(("short-signature", value));
+
+        let mut value = original.clone();
+        value["signatures"][0]["sig"] = json!("A".repeat(128));
+        cases.push(("uppercase-signature", value));
+
+        let mut value = original.clone();
+        value["signatures"][0].as_object_mut().unwrap().insert("extra".into(), json!(true));
+        cases.push(("signature-extra", value));
+
+        let mut value = original.clone();
+        let first_key = value["signed"]["keys"].as_object().unwrap().keys().next().unwrap().clone();
+        value["signed"]["keys"][&first_key]["keyval"]["private"] = json!("secret-private-marker");
+        cases.push(("private-keyval", value));
+
+        let mut value = original.clone();
+        let first_key = value["signed"]["keys"].as_object().unwrap().keys().next().unwrap().clone();
+        value["signed"]["keys"][&first_key]["keytype"] = json!("rsa");
+        cases.push(("wrong-keytype", value));
+
+        let mut value = original.clone();
+        let first_key = value["signed"]["keys"].as_object().unwrap().keys().next().unwrap().clone();
+        value["signed"]["keys"][&first_key]["keyval"]["public"] = json!("short");
+        cases.push(("short-public", value));
+
+        let mut value = original.clone();
+        value["signed"]["roles"].as_object_mut().unwrap().remove("timestamp");
+        cases.push(("missing-role", value));
+
+        let mut value = original.clone();
+        let root_id = value["signed"]["roles"]["root"]["keyids"][0].clone();
+        value["signed"]["roles"]["root"]["keyids"] = json!([root_id, root_id]);
+        value["signed"]["roles"]["root"]["threshold"] = json!(2);
+        cases.push(("duplicate-role-keyid", value));
+
+        let mut value = original.clone();
+        value["signed"]["roles"]["root"]["threshold"] = json!(0);
+        cases.push(("zero-threshold", value));
+
+        let mut value = original.clone();
+        value["signed"]["roles"]["root"]["keyids"][0] = json!("0".repeat(64));
+        cases.push(("unknown-role-keyid", value));
+
+        for (label, value) in cases {
+            let raw = serde_json::to_vec(&value).unwrap();
+            let error = format!("{:#}", embedded_public_root(&raw).expect_err(label));
+            assert!(error.contains(EMBEDDED_ROOT_INVALID), "{label}: {error}");
+            assert!(!error.contains("secret-") && !error.contains("PRIVATE"), "{label}: {error}");
+        }
+    }
+
+    #[test]
+    fn trust_anchor_status_matches_committed_pin_without_granting_authority() {
+        let status = trust_anchor_status().unwrap();
+        let embedded = embedded_public_root(EMBEDDED_PUBLIC_ROOT).unwrap();
+        assert_eq!(status["configured"], embedded.is_some());
+        assert_eq!(status["source"], "embedded_build");
+        assert_eq!(status["apply_authorized"], false);
+        assert_eq!(status.as_object().unwrap().len(), 4);
+        match embedded {
+            Some(bytes) => assert_eq!(status["root_sha256"], sha256_hex(bytes)),
+            None => assert!(status["root_sha256"].is_null()),
+        }
+    }
+
+    #[test]
+    fn embedded_absent_fails_before_repository_loading_and_compiled_fixture_path_is_exact() {
+        if EMBEDDED_PUBLIC_ROOT.trim_ascii() == b"null" {
+            let error = verify_installation_source(
+                Channel::Staging,
+                &fixtures_root().join("signed_oci_v2"),
+                RootSource::Embedded,
+            )
+            .unwrap_err();
+            assert!(format!("{error:#}").contains("No public OTA root is embedded in this build"));
+        }
+        let fixture = fs::read(trusted_root("signed-oci-v2")).unwrap();
+        if EMBEDDED_PUBLIC_ROOT != fixture.as_slice() {
+            return;
+        }
+        let source = verify_installation_source(
+            Channel::Staging,
+            &fixtures_root().join("signed_oci_v2"),
+            RootSource::Embedded,
+        )
+        .unwrap();
+        assert_eq!(source.root_source, "embedded_build");
+        assert_eq!(source.version, VERSION);
+        let error = verify_installation_source(
+            Channel::Staging,
+            &fixtures_root().join("staging_v1"),
+            RootSource::Embedded,
+        )
+        .unwrap_err();
+        assert!(!format!("{error:#}").contains("Docker"));
+        eprintln!("synthetic embedded-root fixture verification exercised");
     }
 }
