@@ -176,7 +176,7 @@ export function createWizard({ rail, stage, onManager, onRestart }) {
         title: action === 'preflight-probe' ? 'Probing this machine' : 'Reading machine checks',
       });
       state.preflight = result;
-      if (action === 'preflight-probe') state.probed = true;
+      if (action === 'preflight-probe') state.probed = result?.active_probe?.status === 'PASS';
     } catch (error) {
       state.preflightError = error;
     } finally {
@@ -210,6 +210,22 @@ export function createWizard({ rail, stage, onManager, onRestart }) {
     }
 
     if (state.preflight) {
+      if (state.preflight.package_profile === 'online') {
+        body.append(
+          banner(
+            'info',
+            'After you confirm the plan, Setup downloads the exact pinned PostgreSQL and RabbitMQ images from official Docker Hub. It never downloads TDengine: have an approved exact TDengine image present locally first. A failed download stops before provisioning; fix access and retry with the same ZIP.',
+          ),
+        );
+      }
+      if (state.preflight.active_probe?.status === 'SKIPPED') {
+        body.append(
+          banner(
+            'info',
+            'Active probe skipped. ' + (state.preflight.active_probe.reason || 'No verified local probe image is available.'),
+          ),
+        );
+      }
       const checks = normalizeChecks(state.preflight.checks);
       const failing = checks.filter((check) => check.tone === 'fail').length;
       const warning = checks.filter((check) => check.tone === 'warn').length;

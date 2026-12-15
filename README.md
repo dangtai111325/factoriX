@@ -830,7 +830,7 @@ Mỗi máy trong 6 máy sở hữu **6 Data Models** độc lập chạy ở chu
 
 ## 14. Nghiệm thu & phát hành
 
-**Build bộ cài offline:** trên checkout VPS sạch, dùng VS Code Remote-SSH → `Tasks: Run Task` → `FactoriX: Build Installer` ([cấu hình task](.vscode/tasks.json)), hoặc chạy `python3 -B -m tools.release build --ref HEAD --version <version> --platform linux/amd64 --package offline` với version chưa dùng. Xem [runbook phát hành](docs/README.md#developer-runbook--build-verify-list-cleanup) và [wiki cài đặt, Manager và build lại](wiki/README.md#9-cài-đặt-bằng-bộ-cài-offline).
+**Build bộ cài online-dependency:** trên checkout VPS sạch, dùng VS Code Remote-SSH → `Tasks: Run Task` → `FactoriX: Build Installer` ([cấu hình task](.vscode/tasks.json)), hoặc chạy `python3 -B -m tools.release build --ref HEAD --version <version> --platform linux/amd64 --package online` với version chưa dùng. Bộ cài này chỉ chứa image ứng dụng; PostgreSQL/RabbitMQ chính thức được kéo theo digest đã ghim sau khi xác nhận kế hoạch, TDengine phải do người vận hành chuẩn bị bản phù hợp hợp lệ từ trước và bộ cài không tự tải. Xem [runbook phát hành](docs/README.md#developer-runbook--build-verify-list-cleanup) và [wiki cài đặt, Manager và build lại](wiki/README.md#9-cài-đặt-bằng-bộ-cài-offline).
 
 Luồng mặc định FactoriX: xác định source → sửa ngay trên worktree `main` tại VPS → commit local → chạy test liên quan → nếu đổi ứng dụng, đưa đúng commit local lên bản thử `localhost:8080` → kiểm thử UI như người dùng thật → sửa và kiểm lại nếu fail → dọn đúng đồ thử và bàn giao. Không mặc định push, CI/CD, tạo nhánh/worktree, backup hay lab. Nếu chỉ Harness/docs, kiểm checkout, không restart ứng dụng. Chỉ đạo mới nhất của chủ dự án thay mặc định.
 

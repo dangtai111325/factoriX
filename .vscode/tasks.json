@@ -1,13 +1,13 @@
 {
   "version": "2.0.0",
   "tasks": [
-    {"label":"FactoriX: Build Installer","type":"process","command":"python3","args":["-B","-m","tools.release","build","--ref","HEAD","--version","${input:factoriXVersion}","--platform","linux/amd64","--package","offline"],"options":{"cwd":"${workspaceFolder}"},"problemMatcher":[]},
+    {"label":"FactoriX: Build Installer","type":"process","command":"python3","args":["-B","-m","tools.release","build","--ref","HEAD","--version","${input:factoriXVersion}","--platform","linux/amd64","--package","online"],"options":{"cwd":"${workspaceFolder}"},"problemMatcher":[]},
     {"label":"FactoriX: Verify Installer","type":"process","command":"python3","args":["-B","-m","tools.release","verify","--package","${input:factoriXZip}"],"options":{"cwd":"${workspaceFolder}"},"problemMatcher":[]},
     {"label":"FactoriX: View Release Output","type":"process","command":"python3","args":["-B","-m","tools.release","list"],"options":{"cwd":"${workspaceFolder}"},"problemMatcher":[]},
     {"label":"FactoriX: Clean Build Resources","type":"process","command":"python3","args":["-B","-m","tools.release","cleanup","--dry-run"],"options":{"cwd":"${workspaceFolder}"},"problemMatcher":[]}
   ],
   "inputs": [
     {"id":"factoriXVersion","type":"promptString","description":"New local release version","default":"0.1.0-demo.1"},
-    {"id":"factoriXZip","type":"promptString","description":"Path to an offline FactoriX ZIP on this VPS"}
+    {"id":"factoriXZip","type":"promptString","description":"Path to a FactoriX installer ZIP on this VPS"}
   ]
 }

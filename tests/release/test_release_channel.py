@@ -176,6 +176,7 @@ def seed_release(
     active_channels: list[str] | None = None,
     qualified_at: str = "2026-12-14T00:00:00+00:00",
     marker: str | None = None,
+    profile: str = "offline",
 ) -> tuple[Path, dict]:
     qualified = output_root / "qualified"
     qualified.mkdir(parents=True, mode=0o700, exist_ok=True)
@@ -202,7 +203,10 @@ def seed_release(
         "image_id": "sha256:" + hashlib.sha256(b"app").hexdigest(),
         "manifest_digest": "sha256:" + hashlib.sha256(f"manifest-{version}".encode()).hexdigest(),
     }
-    meta = manifest.make_manifest(ROOT, version, source_commit, images)
+    if profile == "online":
+        for service in SERVICES:
+            images[service]["manifest_digest"] = "sha256:" + hashlib.sha256(f"manifest-{version}-{service}".encode()).hexdigest()
+    meta = manifest.make_manifest(ROOT, version, source_commit, images, packaging=profile)
     manifest.dump(bundle_root / "release/manifest.json", meta)
     lines = sorted(
         f"{packaging.digest(path)}  {path.relative_to(bundle_root).as_posix()}\n"
@@ -210,7 +214,7 @@ def seed_release(
         if path.is_file()
     )
     (bundle_root / packaging.CHECKSUMS).write_text("".join(lines), encoding="utf-8")
-    zip_name = f"FactoriX-{version}-linux-amd64-offline.zip"
+    zip_name = f"FactoriX-{version}-linux-amd64-{profile}.zip"
     zip_path = release_dir / zip_name
     packaging.make_zip(bundle_root, zip_path)
     entry = {
@@ -1562,3 +1566,49 @@ def test_version_validation_rejects_non_strict_or_unbounded_forms(bad: str) -> N
         inventory.version_key(bad)
     with pytest.raises(ch.MetadataError):
         ch._expect_version(bad, "version")
+
+
+
+def test_online_profile_publish_and_canonical_artifact_guards(tmp_path: Path) -> None:
+    repo, key_paths, _ = init_channel(tmp_path / "publish", tmp_path / "publish-repo")
+    output_root = tmp_path / "publish" / "releases"
+    zip_path, _ = seed_release(output_root, tmp_path / "publish-builds", VERSION, profile="online")
+    assert zip_path.name == f"FactoriX-{VERSION}-linux-amd64-online.zip"
+    published = publish_simple(tmp_path / "publish", repo, key_paths, VERSION)
+    assert published["status"] == "published"
+    artifact_path = ch.artifact_target_path(VERSION, "linux/amd64", zip_path.name)
+    stored = repo / "staging" / target_storage_relpath(artifact_path, packaging.digest(zip_path))
+    assert stored.is_file()
+    assert packaging.digest(stored) == packaging.digest(zip_path)
+
+    # A v2 archive with a legacy filename must fail closed.
+    mismatch_root = tmp_path / "mismatch"
+    mismatch_releases = mismatch_root / "releases"
+    mismatch_zip, _ = seed_release(mismatch_releases, mismatch_root / "builds", VERSION, profile="online")
+    legacy_name = f"FactoriX-{VERSION}-linux-amd64-offline.zip"
+    mismatch_zip.rename(mismatch_zip.with_name(legacy_name))
+    sidecar = mismatch_zip.with_suffix(".zip.sha256")
+    new_sidecar = mismatch_zip.with_name(legacy_name + ".sha256")
+    sidecar.rename(new_sidecar)
+    new_sidecar.write_text(f"{hashlib.sha256(mismatch_zip.with_name(legacy_name).read_bytes()).hexdigest()}  {legacy_name}\n", encoding="ascii")
+    with pytest.raises(channel_publish.PublicationError, match="filename does not match its package profile"):
+        channel_publish.publish_release(
+            mismatch_releases, VERSION, repository=repo, channel="staging",
+            signers=load_signers(key_paths), apply=True, now=utc_now(),
+        )
+
+    # Two canonical artifact names in one qualified release are ambiguous.
+    ambiguous_root = tmp_path / "ambiguous"
+    ambiguous_releases = ambiguous_root / "releases"
+    ambiguous_zip, _ = seed_release(ambiguous_releases, ambiguous_root / "builds", VERSION, profile="online")
+    import shutil as _shutil
+    alternate = ambiguous_zip.with_name(legacy_name)
+    _shutil.copyfile(ambiguous_zip, alternate)
+    alternate.with_suffix(".zip.sha256").write_text(
+        f"{hashlib.sha256(alternate.read_bytes()).hexdigest()}  {alternate.name}\n", encoding="ascii"
+    )
+    with pytest.raises(channel_publish.PublicationError, match="exactly one canonical"):
+        channel_publish.publish_release(
+            ambiguous_releases, VERSION, repository=repo, channel="staging",
+            signers=load_signers(key_paths), apply=True, now=utc_now(),
+        )

@@ -587,6 +587,7 @@ class Acceptance:
         self.zip_path = Path(zip_path)
         self.scratch = Path(scratch)
         self.manifest = manifest
+        self.package_profile = {1: "offline", 2: "online"}.get(manifest.get("schema_version"), "unknown")
         self.work = self.scratch / f"acceptance-{uuid.uuid4().hex}"
         self.state_home = self.work / "state"
         self.unicode_parent = self.work / UNICODE_DIR
@@ -690,6 +691,7 @@ class Acceptance:
                     "source_commit": packaged.get("source_commit"),
                     "alembic_head": packaged.get("alembic_head"),
                     "schema_version": packaged.get("schema_version"),
+                    "package_profile": self.package_profile,
                     "capabilities": packaged.get("capabilities"),
                     "images": sorted((packaged.get("images") or {}).keys()),
                     "build_info": json.loads((self.package_root / "release/build-info.json").read_text(encoding="utf-8")),
@@ -789,7 +791,7 @@ class Acceptance:
                     digests[service] = {"image_id": identity, "manifest_digest": manifest_digest}
                 if missing:
                     raise ValueError("Manifest lacks dual digests for: " + ", ".join(missing))
-                return {"summary": "All four images carry image_id and manifest_digest", "digests": digests}
+                return {"summary": "All four release image identities carry image_id and manifest_digest", "digests": digests}
 
             runner.check("PKG-08", dual_digests, "Dual image digests are present for all four images")
             runner.require("PKG-08")
@@ -1017,26 +1019,10 @@ class Acceptance:
 
                 runner.check("LCH-01", read_only, "Launcher preflight is PASS with no blockers")
                 runner.require("LCH-01")
-
-                def active_probe() -> dict[str, Any]:
-                    before = self._snapshot()
-                    result = self.launcher(
-                        "--package", self.package_root, "preflight", "--json", "--probe", timeout=600
-                    )
-                    if result["returncode"] != 0:
-                        raise RuntimeError("active probe failed: " + _detail(result))
-                    payload = _json_from(result["stdout"])
-                    after = self._snapshot()
-                    for kind in ("containers", "volumes", "networks"):
-                        if len(before[kind]) != len(after[kind]):
-                            raise RuntimeError(f"Active probe left a new Docker {kind} behind")
-                    return {
-                        "summary": "Active probe completed without new Docker resources",
-                        "active_probe": payload.get("active_probe"),
-                    }
-
-                runner.check("LCH-02", active_probe, "Active probe left no Docker resources")
-                runner.require("LCH-02")
+                if self.package_profile == "online":
+                    runner.note("LCH-02 is deferred until after successful EDGE preparation for an online-dependency package; preflight never downloads dependencies")
+                else:
+                    self._linux_active_probe_gate()
             else:
                 for gate, command in (("WIN-01", self.launcher), ("WIN-02", self.launcher_cmd)):
                     def read_only(command=command, gate=gate) -> dict[str, Any]:
@@ -1053,6 +1039,33 @@ class Acceptance:
 
                     runner.check(gate, read_only, "Windows launcher preflight is PASS")
                     runner.require(gate)
+
+    def _linux_active_probe_gate(self) -> None:
+        runner = self.runner
+
+        def active_probe() -> dict[str, Any]:
+            assert self.package_root is not None
+            before = self._snapshot()
+            result = self.launcher(
+                "--package", self.package_root, "preflight", "--json", "--probe", timeout=600
+            )
+            if result["returncode"] != 0:
+                raise RuntimeError("active probe failed: " + _detail(result))
+            payload = _json_from(result["stdout"])
+            probe = payload.get("active_probe") or {}
+            if probe.get("status") != "PASS":
+                raise RuntimeError("Active probe did not PASS: " + _tail(str(probe), 400))
+            after = self._snapshot()
+            for kind in ("containers", "volumes", "networks"):
+                if len(before[kind]) != len(after[kind]):
+                    raise RuntimeError(f"Active probe left a new Docker {kind} behind")
+            return {
+                "summary": "Active probe completed without new Docker resources",
+                "active_probe": probe,
+            }
+
+        runner.check("LCH-02", active_probe, "Active probe left no Docker resources")
+        runner.require("LCH-02")
 
     @staticmethod
     def _port_free(port: int) -> bool:
@@ -1898,7 +1911,7 @@ class Acceptance:
                 if labels.get("com.factorix.release-version") != self.manifest.get("version"):
                     raise RuntimeError("Running app label does not match the packaged version")
                 return {
-                    "summary": f"All four package images and app label match version {self.manifest.get('version')}",
+                    "summary": f"All four runtime image identities and app label match version {self.manifest.get('version')}",
                     "images": observed,
                     "image_sizes": sizes,
                     "dual_digests": {
@@ -2646,6 +2659,7 @@ class Acceptance:
                 "sha256": pkg.get("sha256"),
                 "size_bytes": pkg.get("size_bytes"),
                 "version": identity.get("version") or self.manifest.get("version"),
+                "profile": self.package_profile,
                 "source_commit": identity.get("source_commit") or self.manifest.get("source_commit"),
                 "alembic_head": identity.get("alembic_head") or self.manifest.get("alembic_head"),
                 "manifest": self.manifest,
@@ -2718,6 +2732,9 @@ def accept(zip_path: Path, scratch: Path, manifest: dict) -> dict:
         edge = state.edge_phase()
         if edge is None:
             raise AcceptanceAbort("EDGE phase produced no instance")
+        if RUNNER == "linux" and state.package_profile == "online":
+            with runner.stage("preflight-probe"):
+                state._linux_active_probe_gate()
         state.update_phase(edge)
         center = state.center_phase(edge)
         state.uninstall_phase(edge, center)

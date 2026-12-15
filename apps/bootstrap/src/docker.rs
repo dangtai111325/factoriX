@@ -181,6 +181,30 @@ impl Docker {
         );
         Ok(())
     }
+    pub fn inspect_image(&self, reference: &str) -> Result<Option<Value>> {
+        let args = [
+            "image",
+            "inspect",
+            "--platform",
+            "linux/amd64",
+            "--format",
+            "{{json .}}",
+            reference,
+        ];
+        let o = self.invoke(
+            &args.iter().map(OsString::from).collect::<Vec<_>>(),
+            None,
+            Duration::from_secs(30),
+        )?;
+        if !o.success {
+            return Ok(None);
+        }
+        let text = String::from_utf8(checked(o, "image inspect")?)?;
+        Ok(Some(
+            serde_json::from_str(text.trim())
+                .context("Docker image inspection output is malformed")?,
+        ))
+    }
     pub fn text(&self, args: &[&str]) -> Result<String> {
         let o = self.invoke(
             &args.iter().map(OsString::from).collect::<Vec<_>>(),

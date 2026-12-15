@@ -23,6 +23,39 @@ REQUIRED = {
 }
 
 
+def _valid_alias(alias) -> bool:
+    if not isinstance(alias, str) or not 1 <= len(alias) <= 255 or "@" in alias:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in alias):
+        return False
+    repository, separator, tag = alias.rpartition(":")
+    if not separator or not 1 <= len(repository) <= 200 or repository.startswith("/") or repository.endswith("/") or "//" in repository:
+        return False
+    if not re.fullmatch(r"[a-z0-9._/-]+", repository):
+        return False
+    return bool(1 <= len(tag) <= 128 and not tag.startswith("-") and re.fullmatch(r"[A-Za-z0-9._-]+", tag))
+
+
+def _validate_v2_images(images) -> None:
+    services = {"app", "postgres", "rabbitmq", "tdengine"}
+    if not isinstance(images, dict) or set(images) != services:
+        raise ValueError("Online manifest must describe exactly four scoped images")
+    aliases, configs, manifests = set(), set(), set()
+    digest = re.compile(r"sha256:[0-9a-f]{64}")
+    for service in sorted(services):
+        entry = images[service]
+        if not isinstance(entry, dict) or set(entry) != {"alias", "image_id", "manifest_digest"}:
+            raise ValueError(f"Online manifest has an unexpected image shape for {service}")
+        alias, config, manifest_digest = entry["alias"], entry["image_id"], entry["manifest_digest"]
+        if not _valid_alias(alias):
+            raise ValueError(f"Online manifest has an invalid alias for {service}")
+        if not isinstance(config, str) or not isinstance(manifest_digest, str) or not digest.fullmatch(config) or not digest.fullmatch(manifest_digest):
+            raise ValueError(f"Online manifest lacks valid dual digests for {service}")
+        if alias in aliases or config in configs or manifest_digest in manifests:
+            raise ValueError("Online manifest repeats an image identity")
+        aliases.add(alias); configs.add(config); manifests.add(manifest_digest)
+
+
 def digest_stream(stream) -> str:
     sha = hashlib.sha256()
     while data := stream.read(4 * 1024 * 1024):
@@ -46,9 +79,13 @@ def assemble(source: Path, binaries: Path, root: Path, manifest: dict, info: dic
     shutil.copyfile(dist / "compose.template.yaml", root / "deployment/compose.yaml")
     for name in ("configuration.schema.json", "defaults.json", "clean-state-allowlist.json", "resource-policy.json", "retention-policy.json"):
         shutil.copyfile(dist / name, root / "deployment" / name)
-    shutil.copyfile(dist / "templates/THIRD-PARTY-NOTICES.txt", root / "licenses/THIRD-PARTY-NOTICES.txt")
+    schema = manifest.get("schema_version")
+    if type(schema) is not int or schema not in (1, 2):
+        raise ValueError("Unsupported release manifest schema")
+    templates = dist / "templates" / ("online" if schema == 2 else "")
+    shutil.copyfile(templates / "THIRD-PARTY-NOTICES.txt", root / "licenses/THIRD-PARTY-NOTICES.txt")
     for name in ("README.md", "README.html", "RELEASE-NOTES.md"):
-        text = (dist / "templates" / name).read_text(encoding="utf-8")
+        text = (templates / name).read_text(encoding="utf-8")
         (root / name).write_text(text.replace("@VERSION@", manifest["version"]).replace("@COMMIT@", manifest["source_commit"]), encoding="utf-8")
     dump(root / "release/manifest.json", manifest)
     dump(root / "release/build-info.json", info)
@@ -148,8 +185,13 @@ def _verify_zip(stream) -> tuple[dict, str, str, str]:
             raise ValueError("Package checksum mismatch for release/manifest.json")
         manifest = json.loads(manifest_raw)
         compose_sha256 = sums["deployment/compose.yaml"]
-    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1 or set(manifest.get("images", {})) != {"app", "postgres", "rabbitmq", "tdengine"}:
+    if not isinstance(manifest, dict):
         raise ValueError("Unsupported release manifest")
+    schema = manifest.get("schema_version")
+    if type(schema) is not int or schema not in (1, 2) or not isinstance(manifest.get("images"), dict) or set(manifest["images"]) != {"app", "postgres", "rabbitmq", "tdengine"}:
+        raise ValueError("Unsupported release manifest")
+    if schema == 2:
+        _validate_v2_images(manifest["images"])
     version = version_key(manifest.get("version", ""))
     if root != f"FactoriX-{version}" or not re.fullmatch(r"[0-9a-f]{40}", manifest.get("source_commit", "")):
         raise ValueError("Release manifest identity does not match package")

@@ -1,4 +1,4 @@
-"""FactoriX developer entry point for offline release builds."""
+"""FactoriX developer entry point for release builds."""
 from argparse import ArgumentParser
 from datetime import datetime, timezone
 import json
@@ -33,6 +33,9 @@ def build(args, root: Path) -> dict:
     from .report import write_reports
 
     version = version_key(args.version)
+    profile = args.package
+    if profile not in {"online", "offline"}:
+        raise ValueError("Unsupported package profile")
     if root == REPO or REPO in root.parents:
         raise ValueError("Release media and state must be outside the Git worktree")
     with locked(root):
@@ -55,23 +58,30 @@ def build(args, root: Path) -> dict:
             builder.build_app(src, app_alias, version, commit, started)
             created_aliases = {"app": {"alias": app_alias, "image_id": images.image_id(app_alias), "temporary_alias": True}}
             try:
+                dependency_pins = images.online_dependency_images(src / "infrastructure/distribution/image-lock.json") if profile == "online" else {}
                 item = images.inspect(app_alias)
                 if item["Config"]["Labels"].get("org.opencontainers.image.revision") != commit:
                     raise ValueError("App image does not have the requested Git revision")
-                created_aliases.update(images.locked_images(src / "infrastructure/distribution/image-lock.json"))
+                if profile == "offline":
+                    created_aliases.update(images.locked_images(src / "infrastructure/distribution/image-lock.json"))
                 media = work / "images.tar.gz"
                 sizes = images.export_images(created_aliases, media)
             finally:
                 images.remove_export_aliases(created_aliases)
             instances = created_aliases
-            meta = manifest.make_manifest(src, version, commit, sizes.pop("identities"))
+            exported_identities = sizes.pop("identities")
+            if profile == "online":
+                exported_identities.update(dependency_pins)
+            meta = manifest.make_manifest(src, version, commit, exported_identities, packaging=profile)
             bundle = work / f"FactoriX-{version}"
             info = {"created_at": started, "channel": "internal-demo", "source_commit": commit, "platform": args.platform,
-                    "packaging": "offline", "images": instances, "image_archive": sizes}
+                    "packaging": profile, "images": instances, "image_archive": sizes}
+            if profile == "online":
+                info["dependency_pins"] = dependency_pins
             packaging.assemble(src, work / "bin", bundle, meta, info, media)
             candidate = root / "candidates" / version
             candidate.mkdir(mode=0o700)
-            zip_name = f"FactoriX-{version}-linux-amd64-offline.zip"
+            zip_name = f"FactoriX-{version}-linux-amd64-{profile}.zip"
             zip_path = candidate / zip_name
             packaging.make_zip(bundle, zip_path)
             if packaging.verify(zip_path) != meta:
@@ -111,7 +121,7 @@ def parser() -> ArgumentParser:
     b.add_argument("--ref", default="HEAD")
     b.add_argument("--version", required=True)
     b.add_argument("--platform", choices=["linux/amd64"], default="linux/amd64")
-    b.add_argument("--package", choices=["offline"], default="offline")
+    b.add_argument("--package", choices=["online", "offline"], default="online")
     b.add_argument("--output-root", type=Path, default=DEFAULT_ROOT)
     b.add_argument("--skip-acceptance", action="store_true")
     v = subs.add_parser("verify")

@@ -202,7 +202,12 @@ def load_qualified_release(output_root: Path, version: str, *, platform: str = D
     release_dir = qualified / version
     if release_dir.is_symlink() or not release_dir.is_dir():
         raise PublicationError(f"Qualified release directory is missing or unsafe for {version}")
-    artifact_name = f"FactoriX-{version}-{platform.replace('/', '-')}-offline.zip"
+    stem = f"FactoriX-{version}-{platform.replace('/', '-')}"
+    names = [f"{stem}-online.zip", f"{stem}-offline.zip"]
+    present = [name for name in names if os.path.lexists(release_dir / name)]
+    if len(present) != 1:
+        raise PublicationError(f"Qualified artifact must have exactly one canonical online or offline ZIP for {version}")
+    artifact_name = present[0]
     zip_path = release_dir / artifact_name
     if zip_path.is_symlink() or not zip_path.is_file():
         raise PublicationError(f"Qualified artifact is missing or unsafe: {artifact_name}")
@@ -228,12 +233,15 @@ def load_qualified_release(output_root: Path, version: str, *, platform: str = D
         raise PublicationError("Artifact checksum sidecar is malformed or names a different artifact")
     declared_sidecar_sha = match.group(1)
 
-    # Exact offline ZIP verification (streams entry checksums, bounded by packaging limits).
+    # Exact ZIP verification (streams entry checksums, bounded by packaging limits).
     try:
         verified = packaging.verify_qualified_zip(zip_path, max_bytes=ch.MAX_ARTIFACT_BYTES)
     except Exception as exc:
-        raise PublicationError(f"Exact offline ZIP verification failed for {artifact_name}: {exc}") from exc
+        raise PublicationError(f"Exact ZIP verification failed for {artifact_name}: {exc}") from exc
     manifest = verified.manifest
+    expected_schema = 2 if artifact_name.endswith("-online.zip") else 1
+    if manifest.get("schema_version") != expected_schema:
+        raise PublicationError("Qualified artifact filename does not match its package profile")
     observed_sha = verified.zip_sha256
     observed_length = verified.zip_length
     if observed_sha != declared_sidecar_sha:

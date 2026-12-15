@@ -582,12 +582,12 @@ Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc h
 
 Commit thay đổi trên VPS trong `/srv/dangtai/iiot-platform/repo` (`main`), kiểm tra worktree sạch, và chọn phiên bản chưa dùng (ví dụ `0.1.0-demo.9`). Builder lấy Git `HEAD`, không lấy phần sửa chưa commit.
 
-**VS Code Remote-SSH vào `vps`:** mở checkout trên VPS → `Ctrl+Shift+P` → `Tasks: Run Task` → **`FactoriX: Build Installer`** → nhập version mới. Docker Buildx (`factorix-release-builder`) build app và hai launcher, đóng gói app cùng ba image phụ thuộc, rồi chạy nghiệm thu Linux. Bản `.demo.8` đạt 46/46 bước bắt buộc trong lượt này.
+**VS Code Remote-SSH vào `vps`:** mở checkout trên VPS → `Ctrl+Shift+P` → `Tasks: Run Task` → **`FactoriX: Build Installer`** → nhập version mới. Docker Buildx (`factorix-release-builder`) build app và hai launcher, đóng gói **chỉ image ứng dụng** theo schema v2 online-dependency, rồi chạy nghiệm thu Linux. PostgreSQL 17 và RabbitMQ 4.4 được Docker kéo theo digest chính thức đã ghim sau khi người dùng xác nhận kế hoạch; TDengine 3.4.3.9 không nằm trong ZIP, không được bộ cài tự tải và phải có bản cục bộ phù hợp được cấp phép riêng trước khi cài, nếu không bộ cài dừng trước bước tạo dữ liệu. Bản `.demo.8` cũ là bằng chứng lịch sử, không phải nghiệm thu gói online.
 
 **Hoặc chạy từ Windows:**
 
 ```powershell
-ssh vps "cd /srv/dangtai/iiot-platform/repo && python3 -B -m tools.release build --ref HEAD --version 0.1.0-demo.9 --platform linux/amd64 --package offline"
+ssh vps "cd /srv/dangtai/iiot-platform/repo && python3 -B -m tools.release build --ref HEAD --version 0.1.0-demo.9 --platform linux/amd64 --package online"
 ```
 
 Trên VPS, chạy trực tiếp phần `python3` trong checkout. Nếu Linux PASS, builder ghi ZIP, checksum và báo cáo vào `/srv/dangtai/iiot-platform/releases/qualified/<version>/`. Nếu chỉ build nhanh để thử, thêm `--skip-acceptance`: ZIP ở `candidates/<version>/` và **chưa nghiệm thu**.

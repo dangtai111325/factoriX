@@ -1,0 +1,36 @@
+FactoriX online-dependency internal-demo media — dependency notices
+
+This ZIP does not bundle PostgreSQL, RabbitMQ, TDengine or Docker Desktop.
+When Setup prepares missing dependencies it requests only the following
+exact official Docker Hub references; it redistributes none of those images:
+
+- PostgreSQL 17 source `postgres:17-alpine`, linux/amd64 manifest
+  sha256:a47ffc115cc828d446c940effea9911ff81d845434449b821e260fbeab6bbf11,
+  config sha256:7ca836c067afa3803fd1bdfe759372265d0b1918a1cae475a16f4490034b3408.
+  PostgreSQL License (see https://www.postgresql.org/about/licence/).
+- RabbitMQ 4.4 source `rabbitmq:4.4-management-alpine`, linux/amd64 manifest
+  sha256:97c0cbb265e7994050df156435d99b45b44be10c50de34ea94831bea16bafe72,
+  config sha256:240d51451a21b3688dc7e3b11b53c94093c293130b23666b30f2929d360db746.
+  MPL-2.0 (see https://www.rabbitmq.com/docs/license).
+- TDengine source `tdengine/tsdb:3.4.3.9`, linux/amd64 manifest
+  sha256:64d21eefac884e0e592dac6d594b5f1ea8671f5e7d2c597e86ccedb1e0f351bf,
+  config sha256:1a17e7be96d5d7e13d4618d298e56e6ecee322b00ce526304af36703e829fbc2.
+  Setup never downloads this image. Obtain any copy separately under the
+  vendor's terms. Its core components are AGPLv3; /usr/bin/entrypoint.sh is
+  marked LicenseRef-TAOSData-Commercial and its notice restricts use to an
+  applicable written vendor agreement. This package grants no rights to it.
+  Obtain license and provenance clearance and satisfy corresponding-source
+  and notice obligations before any distribution or use not otherwise allowed.
+
+The referenced licenses are not a complete inventory of all dependencies and
+OS packages in the images. Docker Desktop use depends on your organization's
+license and is not included:
+https://www.docker.com/legal/docker-subscription-service-agreement/.
+
+Acquisition connector dependencies (see upstream release distributions for notices):
+python-snap7 3.8.0: MIT (https://pypi.org/project/python-snap7/3.8.0/).
+bacpypes3 0.1.1: MIT (https://pypi.org/project/bacpypes3/0.1.1/).
+asyncmy 0.3.0: Apache-2.0 (https://pypi.org/project/asyncmy/0.3.0/).
+python-tds 1.17.1: MIT (https://pypi.org/project/python-tds/1.17.1/).
+pyOpenSSL 26.5.1: Apache-2.0 (https://pypi.org/project/pyOpenSSL/26.5.1/).
+sqlglot 30.40.0: MIT (https://pypi.org/project/sqlglot/30.40.0/).

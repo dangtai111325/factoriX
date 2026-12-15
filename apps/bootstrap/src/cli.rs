@@ -17,7 +17,7 @@ use std::{
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(version, about = "FactoriX offline Setup and Manager")]
+#[command(version, about = "FactoriX Setup and Manager")]
 struct Cli {
     #[arg(long, global = true)]
     package: Option<PathBuf>,
@@ -180,7 +180,7 @@ fn default_package() -> Option<PathBuf> {
 }
 fn package(path: Option<&Path>) -> Result<Package> {
     Package::open(
-        path.ok_or_else(|| anyhow!("Supply a verified extracted offline package using --package"))?,
+        path.ok_or_else(|| anyhow!("Supply a verified extracted release package using --package"))?,
     )
 }
 fn instances(r: &Registry) -> Result<Value> {
@@ -197,7 +197,7 @@ fn checks(d: &Docker, path: Option<&Path>) -> Result<Value> {
     let p = package(path)?;
     let checks = preflight::report(d, &p.root)?;
     Ok(
-        json!({"blocked":preflight::blocked(&checks),"checks":checks,"package_sha256":p.fingerprint()?,"version":p.manifest.version}),
+        json!({"blocked":preflight::blocked(&checks),"checks":checks,"package_sha256":p.fingerprint()?,"version":p.manifest.version,"package_profile":if p.manifest.is_online() {"online"} else {"offline"}}),
     )
 }
 fn target(d: &Docker, r: &Registry, p: Option<&Path>, t: Target, action: &str) -> Result<Value> {
@@ -473,6 +473,18 @@ fn active_probe(d: &Docker, r: &Registry, p: &Package) -> Result<Value> {
     r.init()?;
     let _lock = r.lock("local-daemon")?;
     d.check_identity()?;
+    let online_image = if p.manifest.is_online() {
+        let local = p.local_online_probe_postgres(d)?;
+        if local.is_none() {
+            return Ok(json!({
+                "status": "SKIPPED",
+                "reason": "No verified local PostgreSQL image is available for this explicit probe; Setup downloads official dependencies only after plan confirmation"
+            }));
+        }
+        local
+    } else {
+        None
+    };
     let dir = r.root.join("installations");
     let id = Uuid::new_v4();
     let name = format!("factorix-probe-{}", id.simple());
@@ -483,17 +495,23 @@ fn active_probe(d: &Docker, r: &Registry, p: &Package) -> Result<Value> {
         &json!({"id":id,"daemon":d.id,"name":name,"state":"PROBE_INTENT"}),
     )?;
     let owner = format!("com.factorix.probe={id}");
-    let image = &p
-        .manifest
-        .images
-        .get("postgres")
-        .ok_or_else(|| anyhow!("Missing probe image"))?
-        .alias;
+    let image = match online_image {
+        Some(reference) => reference,
+        None => p
+            .manifest
+            .images
+            .get("postgres")
+            .ok_or_else(|| anyhow!("Missing probe image"))?
+            .alias
+            .clone(),
+    };
     let mut volume = false;
     let mut network = false;
     let mut container = false;
     let run = (|| -> Result<()> {
-        p.load(d)?;
+        if !p.manifest.is_online() {
+            p.load(d)?;
+        }
         ensure!(
             d.text(&["volume", "ls", "-q"])?.lines().all(|n| n != name),
             "Probe target volume already exists"
@@ -509,7 +527,7 @@ fn active_probe(d: &Docker, r: &Registry, p: &Package) -> Result<Value> {
         d.run(&["network", "create", "--label", &owner, &name], None, 20)?;
         network = true;
         let mount = format!("type=volume,src={name},dst=/var/lib/postgresql/data");
-        d.run(&["container","create","--pull","never","--name",&name,"--label",&owner,"--network",&name,"--network-alias","fxprobe","--mount",&mount,"--entrypoint","/bin/sh",image,"-ec","p=/var/lib/postgresql/data/factorix-test; printf ok > \"$p\"; test \"$(cat \"$p\")\" = ok; getent hosts fxprobe; ping -c 1 127.0.0.1 >/dev/null"],None,20)?;
+        d.run(&["container","create","--pull","never","--name",&name,"--label",&owner,"--network",&name,"--network-alias","fxprobe","--mount",&mount,"--entrypoint","/bin/sh",image.as_str(),"-ec","p=/var/lib/postgresql/data/factorix-test; printf ok > \"$p\"; test \"$(cat \"$p\")\" = ok; getent hosts fxprobe; ping -c 1 127.0.0.1 >/dev/null"],None,20)?;
         container = true;
         d.run(&["container", "start", "-a", &name], None, 30)?;
         ensure!(

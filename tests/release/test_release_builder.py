@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.release import builder, inventory, manifest, packaging, retention, source  # noqa: E402
+from tools.release import builder, cli, images, inventory, manifest, packaging, retention, source  # noqa: E402
 
 VERSION = "0.1.0-demo.1"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -35,13 +35,16 @@ CANARY = b"FACTORIX_RELEASE_SECRET_" + b"CANARY_RELEASE1"
 PRIVATE_KEY_HEADER = b"-----BEGIN " + b"RSA PRIVATE KEY-----"
 
 
-def fixture_manifest(version: str = VERSION, commit: str = COMMIT) -> dict:
-    images = {
+def fixture_manifest(version: str = VERSION, commit: str = COMMIT, *, profile: str = "offline") -> dict:
+    image_specs = {
         service: {"alias": f"factorix-deps/{service}:{version}", "image_id": "sha256:" + hashlib.sha256(service.encode()).hexdigest()}
         for service in SERVICES
     }
-    images["app"] = {"alias": f"factorix/appliance:{version}", "image_id": "sha256:" + hashlib.sha256(b"app").hexdigest()}
-    return manifest.make_manifest(ROOT, version, commit, images)
+    image_specs["app"] = {"alias": f"factorix/appliance:{version}", "image_id": "sha256:" + hashlib.sha256(b"app").hexdigest()}
+    if profile == "online":
+        for service in [*SERVICES, "app"]:
+            image_specs[service]["manifest_digest"] = "sha256:" + hashlib.sha256(f"manifest-{service}".encode()).hexdigest()
+    return manifest.make_manifest(ROOT, version, commit, image_specs, packaging=profile)
 
 
 def payload_files() -> dict[str, bytes]:
@@ -65,9 +68,9 @@ def payload_files() -> dict[str, bytes]:
     }
 
 
-def bundle(parent: Path, version: str = VERSION, commit: str = COMMIT) -> tuple[Path, dict]:
+def bundle(parent: Path, version: str = VERSION, commit: str = COMMIT, *, profile: str = "offline") -> tuple[Path, dict]:
     """Assemble a payload that matches the documented package inventory."""
-    meta = fixture_manifest(version, commit)
+    meta = fixture_manifest(version, commit, profile=profile)
     root = parent / f"FactoriX-{version}"
     root.mkdir(parents=True)
     files = payload_files()
@@ -83,9 +86,9 @@ def bundle(parent: Path, version: str = VERSION, commit: str = COMMIT) -> tuple[
     return root, meta
 
 
-def package(parent: Path, **kwargs) -> tuple[Path, dict]:
-    root, meta = bundle(parent, **kwargs)
-    archive = parent / f"FactoriX-{kwargs.get('version', VERSION)}-linux-amd64-offline.zip"
+def package(parent: Path, *, profile: str = "offline", **kwargs) -> tuple[Path, dict]:
+    root, meta = bundle(parent, profile=profile, **kwargs)
+    archive = parent / f"FactoriX-{kwargs.get('version', VERSION)}-linux-amd64-{profile}.zip"
     packaging.make_zip(root, archive)
     return archive, meta
 
@@ -569,3 +572,143 @@ def test_locked_dependencies_accept_only_known_existing_aliases(monkeypatch, for
             images.locked_images(lock)
     else:
         assert all(not entry["temporary_alias"] for entry in images.locked_images(lock).values())
+
+
+
+def _rewrite_manifest(root: Path, meta: dict) -> None:
+    manifest.dump(root / "release/manifest.json", meta)
+    lines = sorted(
+        f"{packaging.digest(path)}  {path.relative_to(root).as_posix()}\n"
+        for path in root.rglob("*") if path.is_file() and path.name != "SHA256SUMS.txt"
+    )
+    (root / packaging.CHECKSUMS).write_text("".join(lines), encoding="utf-8")
+
+
+def test_online_profile_pins_default_and_exact_zip_round_trip(tmp_path: Path) -> None:
+    lock_path = ROOT / "infrastructure/distribution/image-lock.json"
+    import json
+    lock = json.loads(lock_path.read_text())["images"]
+    pins = images.online_dependency_images(lock_path)
+    assert set(pins) == set(SERVICES)
+    for service in SERVICES:
+        assert pins[service]["image_id"] == lock[service]["config_digest"]
+        assert pins[service]["manifest_digest"] == lock[service]["manifest_digest"]
+        assert pins[service]["image_id"] != lock[service]["image_id"]
+        assert pins[service]["alias"] == lock[service]["alias"]
+    assert cli.parser().parse_args(["build", "--version", VERSION]).package == "online"
+    assert cli.parser().parse_args(["build", "--version", VERSION, "--package", "offline"]).package == "offline"
+    meta = fixture_manifest(profile="online")
+    binaries = tmp_path / "binaries"
+    binaries.mkdir()
+    (binaries / "Setup-Windows.exe").write_bytes(b"MZ fixture")
+    (binaries / "factorixctl-linux-amd64").write_bytes(b"\x7fELF fixture")
+    fixture_archive = tmp_path / "fixture.tar.gz"
+    fixture_archive.write_bytes(b"\x1f\x8b fixture")
+    root = tmp_path / f"FactoriX-{VERSION}"
+    packaging.assemble(ROOT, binaries, root, meta, {"packaging": "online"}, fixture_archive)
+    archive = tmp_path / f"FactoriX-{VERSION}-linux-amd64-online.zip"
+    packaging.make_zip(root, archive)
+    assert archive.name.endswith("-online.zip")
+    assert meta["schema_version"] == 2
+    assert packaging.verify(archive) == meta
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    notices = (root / "licenses/THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
+    assert "does not bundle PostgreSQL" in readme
+    assert "never automatically downloads TDengine" in readme
+    assert "This ZIP does not bundle PostgreSQL, RabbitMQ, TDengine" in notices
+    assert lock["tdengine"]["config_digest"] in notices
+
+
+def test_v2_exact_zip_rejects_type_shape_identity_and_alias_drift(tmp_path: Path) -> None:
+    def changed(name, mutate):
+        case = tmp_path / name
+        case.mkdir()
+        root, meta = bundle(case, profile="online")
+        mutate(meta)
+        _rewrite_manifest(root, meta)
+        target = case / f"FactoriX-{VERSION}-linux-amd64-online.zip"
+        packaging.make_zip(root, target)
+        return target
+
+    base = fixture_manifest(profile="online")
+    cases = []
+    cases.append(("bool_schema", changed("bool", lambda m: m.__setitem__("schema_version", True))))
+    cases.append(("missing_pin", changed("missing", lambda m: m["images"]["postgres"].pop("manifest_digest"))))
+    cases.append(("extra_field", changed("extra", lambda m: m["images"]["app"].__setitem__("unexpected", "x"))))
+    cases.append(("bad_alias", changed("alias", lambda m: m["images"]["postgres"].__setitem__("alias", "Bad/Alias:latest"))))
+    cases.append(("duplicate_config", changed("dup", lambda m: m["images"]["postgres"].__setitem__("image_id", base["images"]["app"]["image_id"]))))
+    for name, target in cases:
+        with pytest.raises(ValueError):
+            packaging.verify(target)
+
+
+def test_online_build_exports_only_app_and_merges_dependency_pins(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "releases"
+    root.mkdir()
+    src_lock = ROOT / "infrastructure/distribution/image-lock.json"
+    app_config = "sha256:" + hashlib.sha256(b"online-app-config").hexdigest()
+    app_manifest = "sha256:" + hashlib.sha256(b"online-app-manifest").hexdigest()
+    app_alias = f"factorix/appliance:{VERSION}"
+    captured = {}
+    original_make_manifest = manifest.make_manifest
+    state = {"ids": [None, app_config]}
+
+    def committed_source(repo, ref, dst):
+        lock = dst / "infrastructure/distribution/image-lock.json"
+        lock.parent.mkdir(parents=True)
+        shutil.copyfile(src_lock, lock)
+        return COMMIT
+
+    monkeypatch.setattr(cli.source, "committed_source", committed_source)
+    for attribute in ("require_capacity", "assert_local_engine", "ensure_builder", "build_launchers", "build_app"):
+        monkeypatch.setattr(builder, attribute, lambda *a, **k: None)
+    monkeypatch.setattr(images, "image_id", lambda alias: state["ids"].pop(0))
+    monkeypatch.setattr(images, "inspect", lambda alias: {"Config": {"Labels": {"org.opencontainers.image.revision": COMMIT}}})
+    monkeypatch.setattr(images, "locked_images", lambda lock: (_ for _ in ()).throw(AssertionError("online build must not export dependency images")))
+
+    def export_images(created, media):
+        assert set(created) == {"app"}
+        assert created["app"]["alias"] == app_alias
+        media.write_bytes(b"app-archive-fixture")
+        return {"compressed_bytes": 19, "uncompressed_bytes": 19, "identities": {
+            "app": {"alias": app_alias, "image_id": app_config, "manifest_digest": app_manifest}
+        }}
+
+    def remove_aliases(created):
+        assert set(created) == {"app"}
+
+    monkeypatch.setattr(images, "export_images", export_images)
+    monkeypatch.setattr(images, "remove_export_aliases", remove_aliases)
+
+    def make_manifest(source, version, commit, identities, packaging="offline"):
+        captured["identities"] = dict(identities)
+        captured["packaging"] = packaging
+        return original_make_manifest(ROOT, version, commit, identities, packaging=packaging)
+
+    monkeypatch.setattr(cli.manifest, "make_manifest", make_manifest)
+
+    def assemble(source, binaries, bundle_root, meta, info, media):
+        captured["manifest"] = meta
+        captured["info"] = info
+
+    def make_zip(bundle_root, target):
+        target.write_bytes(b"online-zip-fixture")
+        sidecar = target.with_suffix(target.suffix + ".sha256")
+        sidecar.write_text(f"{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n", encoding="ascii")
+        return sidecar
+
+    monkeypatch.setattr(packaging, "assemble", assemble)
+    monkeypatch.setattr(packaging, "make_zip", make_zip)
+    monkeypatch.setattr(packaging, "verify", lambda path: captured["manifest"])
+    args = types.SimpleNamespace(ref="HEAD", version=VERSION, platform="linux/amd64", package="online",
+                                 output_root=root, skip_acceptance=True)
+    result = cli.build(args, root)
+    assert captured["packaging"] == "online"
+    assert set(captured["identities"]) == {"app", "postgres", "rabbitmq", "tdengine"}
+    expected_pins = images.online_dependency_images(src_lock)
+    for service in SERVICES:
+        assert captured["identities"][service] == expected_pins[service]
+        assert captured["manifest"]["images"][service] == expected_pins[service]
+    assert captured["info"]["packaging"] == "online"
+    assert captured["info"]["dependency_pins"] == expected_pins
+    assert result["zip"].endswith("-online.zip")

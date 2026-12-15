@@ -327,3 +327,39 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
     assert document["networks"]["factorix-net"]["external"] is True
     assert "docker.sock" not in result.stdout
     assert "privileged" not in result.stdout
+
+
+
+def test_dependency_lock_has_exact_platform_manifest_and_config_pins() -> None:
+    lock = artifact("image-lock.json")
+    assert lock["schema_version"] == 1
+    assert lock["platform"] == "linux/amd64"
+    for service in ("postgres", "rabbitmq", "tdengine"):
+        entry = lock["images"][service]
+        for key in ("image_id", "manifest_digest", "config_digest"):
+            assert re.fullmatch(r"sha256:[0-9a-f]{64}", entry[key]), (service, key)
+        assert entry["config_digest"] != entry["manifest_digest"], service
+        assert entry["source"].rpartition(":")[2] != "latest", service
+
+
+def test_online_dependency_templates_are_distinct_honest_and_versioned() -> None:
+    online = DIST / "templates" / "online"
+    for name in ("README.md", "README.html", "RELEASE-NOTES.md", "THIRD-PARTY-NOTICES.txt"):
+        assert (online / name).is_file(), name
+    for name in ("README.md", "RELEASE-NOTES.md"):
+        text = (online / name).read_text(encoding="utf-8")
+        assert "@VERSION@" in text and "@COMMIT@" in text, name
+    readme = (online / "README.md").read_text(encoding="utf-8")
+    notices = (online / "THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
+    notes = (online / "RELEASE-NOTES.md").read_text(encoding="utf-8")
+    assert "does not bundle PostgreSQL, RabbitMQ or TDengine" in readme
+    assert "never automatically downloads TDengine" in readme
+    assert "This ZIP does not bundle PostgreSQL, RabbitMQ, TDengine" in notices
+    assert "Setup never downloads this image" in notices
+    assert "LicenseRef-TAOSData-Commercial" in notices
+    lock = artifact("image-lock.json")
+    tdengine = lock["images"]["tdengine"]
+    assert tdengine["source"] in notices and tdengine["manifest_digest"] in notices
+    assert tdengine["config_digest"] in notices
+    assert tdengine["config_digest"] in notes
+    assert "not bundled or redistributed" in notes
