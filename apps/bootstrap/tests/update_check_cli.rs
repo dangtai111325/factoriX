@@ -1,0 +1,196 @@
+use serde_json::Value;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+
+const VERSION: &str = "1.0.0-beta.1";
+
+fn fixtures_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/tuf")
+}
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_factorixctl")
+}
+
+fn run(args: &[&str]) -> std::process::Output {
+    Command::new(bin())
+        .args(args)
+        .output()
+        .expect("factorixctl should run")
+}
+
+#[test]
+fn update_check_help_lists_command_and_preserves_existing_cli() {
+    let top = run(&["--help"]);
+    assert!(top.status.success(), "stderr: {}", String::from_utf8_lossy(&top.stderr));
+    let top_text = String::from_utf8_lossy(&top.stdout);
+    assert!(top_text.contains("update"));
+    assert!(top_text.contains("setup"));
+    assert!(top_text.contains("manager"));
+
+    let help = run(&["update", "check", "--help"]);
+    assert!(help.status.success(), "stderr: {}", String::from_utf8_lossy(&help.stderr));
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    for flag in [
+        "--channel",
+        "--repository",
+        "--root",
+        "--state-dir",
+        "--artifact-out",
+        "--installed-version",
+        "--current-channel",
+    ] {
+        assert!(help_text.contains(flag), "missing flag {flag} in:\n{help_text}");
+    }
+}
+
+#[test]
+fn cli_update_check_plans_and_stages_artifact() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path().join("state");
+    let artifact_dir = temp.path().join("artifacts");
+    let repository = fixtures_root().join("staging_v1");
+    let root = fixtures_root().join("trusted/staging-root.json");
+
+    let output = run(&[
+        "--json",
+        "update",
+        "check",
+        "--channel",
+        "staging",
+        "--repository",
+        repository.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--state-dir",
+        state_dir.to_str().unwrap(),
+        "--installed-version",
+        "0.9.0",
+        "--current-channel",
+        "staging",
+    ]);
+    assert!(
+        output.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let plan: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(plan["verified"], true);
+    assert_eq!(plan["metadata_verified"], true);
+    assert_eq!(plan["fresh"], true);
+    assert_eq!(plan["channel"], "staging");
+    assert_eq!(plan["action"], "publish");
+    assert_eq!(plan["version"], VERSION);
+    assert_eq!(plan["update_available"], true);
+    assert_eq!(plan["installed_version"], "0.9.0");
+    assert_eq!(plan["current_channel"], "staging");
+    assert_eq!(plan["artifact_verified"], false);
+
+    let planned = run(&[
+        "update",
+        "check",
+        "--channel",
+        "staging",
+        "--repository",
+        repository.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--state-dir",
+        state_dir.to_str().unwrap(),
+        "--artifact-out",
+        artifact_dir.to_str().unwrap(),
+        "--installed-version",
+        VERSION,
+        "--current-channel",
+        "staging",
+    ]);
+    assert!(
+        planned.status.success(),
+        "stdout: {}\nstderr: {}",
+        String::from_utf8_lossy(&planned.stdout),
+        String::from_utf8_lossy(&planned.stderr)
+    );
+    let staged: Value = serde_json::from_slice(&planned.stdout).unwrap();
+    assert_eq!(staged["artifact_verified"], true);
+    assert_eq!(staged["update_available"], false);
+    let staged_path = PathBuf::from(staged["staged_artifact"].as_str().unwrap());
+    assert!(staged_path.starts_with(&artifact_dir));
+    assert!(staged_path.is_file());
+    assert_eq!(
+        fs::read(&staged_path).unwrap().len() as u64,
+        staged["artifact"]["length"].as_u64().unwrap()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let dir_mode = fs::symlink_metadata(&artifact_dir).unwrap().permissions().mode();
+        let file_mode = fs::symlink_metadata(&staged_path).unwrap().permissions().mode();
+        assert_eq!(dir_mode & 0o077, 0);
+        assert_eq!(file_mode & 0o077, 0);
+    }
+}
+
+#[test]
+fn cli_update_check_rejects_stable_invalid_schema_and_exits_nonzero() {
+    let temp = tempfile::tempdir().unwrap();
+    let state_dir = temp.path().join("state");
+    let repository = fixtures_root().join("staging_v1");
+    let root = fixtures_root().join("trusted/staging-root.json");
+
+    let stable = run(&[
+        "update",
+        "check",
+        "--channel",
+        "stable",
+        "--repository",
+        repository.to_str().unwrap(),
+        "--root",
+        root.to_str().unwrap(),
+        "--state-dir",
+        state_dir.to_str().unwrap(),
+    ]);
+    assert!(!stable.status.success());
+    assert!(String::from_utf8_lossy(&stable.stderr).contains("stable"));
+
+    let bad_schema_repository = fixtures_root().join("bad_unknown_field");
+    let bad_schema_root = fixtures_root().join("trusted/bad_unknown_field-root.json");
+    let bad_schema = run(&[
+        "update",
+        "check",
+        "--channel",
+        "staging",
+        "--repository",
+        bad_schema_repository.to_str().unwrap(),
+        "--root",
+        bad_schema_root.to_str().unwrap(),
+        "--state-dir",
+        state_dir.to_str().unwrap(),
+    ]);
+    assert!(!bad_schema.status.success());
+    let stderr = String::from_utf8_lossy(&bad_schema.stderr);
+    assert!(stderr.contains("FactoriX:"), "stderr: {stderr}");
+    assert!(bad_schema.stdout.is_empty());
+
+    // Tampered pinned root must fail non-zero too.
+    let tampered_root = temp.path().join("tampered-root.json");
+    let mut root_bytes = fs::read(&root).unwrap();
+    let middle = root_bytes.len() / 2;
+    root_bytes[middle] ^= 0x01;
+    fs::write(&tampered_root, root_bytes).unwrap();
+    let tampered = run(&[
+        "update",
+        "check",
+        "--channel",
+        "staging",
+        "--repository",
+        repository.to_str().unwrap(),
+        "--root",
+        tampered_root.to_str().unwrap(),
+        "--state-dir",
+        temp.path().join("state-tampered").to_str().unwrap(),
+    ]);
+    assert!(!tampered.status.success());
+    assert!(String::from_utf8_lossy(&tampered.stderr).contains("FactoriX:"));
+}

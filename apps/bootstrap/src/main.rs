@@ -10,6 +10,7 @@ mod ports;
 mod preflight;
 mod provisioning;
 mod registry;
+mod release_channel;
 mod verification;
 mod web;
 

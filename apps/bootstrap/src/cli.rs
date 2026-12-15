@@ -70,6 +70,47 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    Update(Update),
+}
+#[derive(Args)]
+struct Update {
+    #[command(subcommand)]
+    command: UpdateCommand,
+}
+#[derive(Subcommand)]
+enum UpdateCommand {
+    /// Verify signed release channel metadata and plan an update (read-only unless --artifact-out)
+    Check(UpdateCheck),
+}
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum UpdateChannelArg {
+    Staging,
+    Internal,
+}
+impl From<UpdateChannelArg> for crate::release_channel::Channel {
+    fn from(value: UpdateChannelArg) -> Self {
+        match value {
+            UpdateChannelArg::Staging => Self::Staging,
+            UpdateChannelArg::Internal => Self::Internal,
+        }
+    }
+}
+#[derive(Args)]
+struct UpdateCheck {
+    #[arg(long, value_enum)]
+    channel: UpdateChannelArg,
+    #[arg(long)]
+    repository: String,
+    #[arg(long)]
+    root: PathBuf,
+    #[arg(long)]
+    state_dir: PathBuf,
+    #[arg(long)]
+    artifact_out: Option<PathBuf>,
+    #[arg(long)]
+    installed_version: Option<String>,
+    #[arg(long, value_enum)]
+    current_channel: Option<UpdateChannelArg>,
 }
 #[derive(Args)]
 struct Target {
@@ -174,6 +215,22 @@ fn execute(c: Cli) -> Result<Option<Value>> {
         Some(Commands::Manager { no_browser }) => {
             web::serve(path, !no_browser)?;
             return Ok(None);
+        }
+        Some(Commands::Update(u)) => {
+            let output = match u.command {
+                UpdateCommand::Check(c) => crate::release_channel::run_update_check(
+                    crate::release_channel::UpdateCheckOptions {
+                        channel: c.channel.into(),
+                        repository: c.repository,
+                        root: c.root,
+                        state_dir: c.state_dir,
+                        artifact_out: c.artifact_out,
+                        installed_version: c.installed_version,
+                        current_channel: c.current_channel.map(Into::into),
+                    },
+                )?,
+            };
+            return Ok(Some(output));
         }
         Some(Commands::Setup(s)) if !s.non_interactive && !s.dry_run => {
             web::serve(path, !s.no_browser)?;
