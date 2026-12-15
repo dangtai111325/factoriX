@@ -1,3 +1,4 @@
+import { PROTOCOL_LABEL, protocolFromApi } from '../../lib/protocols';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
@@ -102,7 +103,7 @@ function protocolLabel(value: string): string {
   if (key.includes('mqtt')) return 'MQTT';
   if (key.includes('websocket') || key === 'ws') return 'WebSocket';
   if (key.includes('http')) return 'HTTP';
-  return value.toUpperCase();
+  return value ? (protocolFromApi(value) !== 'http' ? PROTOCOL_LABEL[protocolFromApi(value)] : value.toUpperCase()) : '—';
 }
 
 function labeledEdge(id: string, source: string, target: string, relation: string, sourceLabel: string, targetLabel: string, color: string): Edge {

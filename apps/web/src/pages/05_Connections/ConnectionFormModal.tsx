@@ -3,7 +3,7 @@ import { X, AlertCircle, Eye, EyeOff, Activity, Plus, Trash2, Loader2 } from 'lu
 import { ProtocolType, StructuredProtocol, ConnectionItem, EdgeItem } from '../../types';
 import { api, ApiError } from '../../api/client';
 import { CommissionResult, runConnectionTest } from '../../lib/commissioning';
-import { ConnectorType, isNewProtocol, protocolFromApi, storedProtocol, useConnectorTypes } from '../../lib/protocols';
+import { ConnectorType, PROTOCOL_LABEL, isNewProtocol, protocolFromApi, storedProtocol, useConnectorTypes } from '../../lib/protocols';
 import { useApp } from '../../store/AppContext';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
@@ -11,7 +11,8 @@ import { TestResultPanel } from './TestResultPanel';
 import { httpPathsOfConnection, rateBudget } from './httpRate';
 import { pollIntervalMin, validatePollInterval } from './pollInterval';
 import { Button } from '../../components/common/Button';
-import { connectorMap } from './protocolCatalog';
+import { categoryOfProtocol, connectorMap, connectorModeLabel } from './protocolCatalog';
+import { ProtocolIcon } from './protocolVisuals';
 import { ProtocolPicker } from './ProtocolPicker';
 import { NewProtocolFields } from './protocol-config/NewProtocolFields';
 import {
@@ -131,6 +132,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
   const [secretConfigured, setSecretConfigured] = useState(false);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [pickingProtocol, setPickingProtocol] = useState(false);
   // R1-22: an Edit dialog is an edit from the first frame (title, protocol locked), not "New
   // Connection" until the saved configuration has loaded.
   const isEdit = Boolean(savedId) || Boolean(connectionToEdit);
@@ -320,6 +322,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
     setShowSecret(false);
     setDirty(false);
     setSitesLoaded(false);
+    setPickingProtocol(!connectionToEdit && !defaultProtocol && allowedProtocols?.length !== 1);
     let cancelled = false;
     api<{ items: Array<{ id: string; name: string; code?: string }> }>('/api/v1/sites')
       .then((res) => {
@@ -802,14 +805,14 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden"
+        className={`bg-white rounded-2xl border border-[#E2E8F0] shadow-2xl w-full ${pickingProtocol ? 'max-w-3xl' : 'max-w-2xl'} max-h-[90vh] flex flex-col overflow-hidden`}
       >
         <div className="p-4 border-b border-[#E2E8F0] bg-[#F8FAFC] flex items-center justify-between">
           <div>
             <h2 id={titleId} className="text-base font-bold text-[#0B2545]">
-              {isEdit ? 'Edit Connection' : 'New Connection'}
+              {isEdit ? 'Edit Connection' : pickingProtocol ? 'Choose protocol' : 'Configure connection'}
             </h2>
-            <p className="text-xs text-[#64748B]">Endpoint, security and polling parameters used by the collector.</p>
+            <p className="text-xs text-[#64748B]">{pickingProtocol ? 'Find the protocol used by your data source.' : 'Endpoint, security and polling parameters used by the collector.'}</p>
           </div>
           <button
             type="button"
@@ -821,6 +824,15 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
           </button>
         </div>
 
+        {pickingProtocol && !isEdit ? (
+          <div className="min-h-0 overflow-y-auto p-5">
+            <ProtocolPicker value={protocol} onSelect={(next) => {
+              if (next !== protocol) chooseProtocol(next);
+              setPickingProtocol(false);
+              window.setTimeout(() => firstFieldRef.current?.focus(), 0);
+            }} connectorTypes={connectorTypes} allowedProtocols={allowedProtocols} />
+          </div>
+        ) : (
         <form onSubmit={handleSave} className="flex-1 overflow-y-auto p-5 space-y-4" noValidate>
           {generalError && (
             <div role="alert" className="p-3 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700 flex items-center gap-2">
@@ -837,14 +849,16 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
 
           <fieldset disabled={loadingDetail} aria-busy={loadingDetail} className="m-0 p-0 border-0 min-w-0 space-y-4 disabled:opacity-60">
 
-          {!isEdit && (
-            <ProtocolPicker
-              value={protocol}
-              onSelect={chooseProtocol}
-              connectorTypes={connectorTypes}
-              allowedProtocols={allowedProtocols}
-            />
-          )}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <ProtocolIcon protocol={protocol} className="h-5 w-5 shrink-0 text-[#134074]" />
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#0B2545]">{PROTOCOL_LABEL[protocol]}</div>
+                <div className="text-xs text-slate-600">{[categoryOfProtocol(protocol)?.title, connectors.get(protocol)?.transport.toUpperCase(), connectors.get(protocol)?.default_port != null ? `Default port ${connectors.get(protocol)?.default_port}` : '', connectors.get(protocol) && connectorModeLabel(connectors.get(protocol)!)].filter(Boolean).join(' · ')}</div>
+              </div>
+            </div>
+            {!isEdit && allowedProtocols?.length !== 1 && <Button type="button" size="sm" variant="outline" disabled={isSaving || isTesting} onClick={() => setPickingProtocol(true)}>Change protocol</Button>}
+          </div>
 
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
             <div className="md:col-span-2">
@@ -1256,6 +1270,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
             </div>
           </div>
         </form>
+        )}
       </div>
     </div>
     <ConfirmDialog

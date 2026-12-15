@@ -1,4 +1,4 @@
-import type { ConnectorType } from '../../lib/protocols';
+import { PROTOCOL_LABEL, type ConnectorType } from '../../lib/protocols';
 import type { ProtocolType, StoredProtocol } from '../../types';
 
 export type ProtocolCategory = ConnectorType['category'];
@@ -68,4 +68,30 @@ export function connectorCapabilityLabels(connector: ConnectorType): string[] {
   if (caps.can_discover) labels.push('Discover');
   if (caps.can_write) labels.push('Write');
   return labels;
+}
+
+const SEARCH_TERMS: Record<ProtocolType, string> = {
+  modbus: 'plc modbus tcp register coils',
+  siemens_s7: 'plc siemens s7-300 s7-1200 s7-1500 snap7 iso-on-tcp',
+  mitsubishi_mc: 'plc mitsubishi melsec slmp mc 3e gx works',
+  ethernet_ip: 'plc rockwell allen bradley ab logix controllogix compactlogix cip eip',
+  omron_fins: 'plc omron fins cj cs nj nx',
+  beckhoff_ads: 'plc beckhoff twincat ads ams',
+  opcua: 'opc ua unified architecture scada automation',
+  bacnet_ip: 'bms hvac building automation bacnet udp',
+  mqtt: 'mqtt broker telemetry messaging iot pub sub',
+  websocket: 'websocket ws wss stream messaging',
+  http: 'http https rest api json web',
+  sql_database: 'sql database postgres postgresql mysql mariadb mssql sql server rdbms',
+};
+
+const searchWords = (value: string) => value.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+
+export function categoryOfProtocol(protocol: ProtocolType): ProtocolGroup | undefined {
+  return PROTOCOL_GROUPS.find((group) => group.protocols.includes(protocol));
+}
+
+export function matchesProtocolSearch(protocol: ProtocolType, query: string, connector?: ConnectorType): boolean {
+  const words = searchWords([protocol, PROTOCOL_LABEL[protocol], SEARCH_TERMS[protocol], connector?.label, connector?.transport].filter(Boolean).join(' '));
+  return searchWords(query).every((term) => words.some((word) => term.length < 3 ? word === term : word.startsWith(term)));
 }

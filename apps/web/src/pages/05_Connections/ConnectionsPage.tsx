@@ -34,7 +34,7 @@ import { useSubmit } from '../../lib/useSubmit';
 import { translateApiError } from '../../utils/apiErrors';
 import { PauseConnectionDialog } from './PauseConnectionDialog';
 import { collectorSiteLabel } from './collectorName';
-import { ALL_PROTOCOLS } from './protocolCatalog';
+import { PROTOCOL_GROUPS } from './protocolCatalog';
 import { getProtocolIcon } from './protocolVisuals';
 import { notifyModelChanged } from '../../components/shell/modelSync';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
@@ -123,7 +123,7 @@ export const ConnectionsPage: React.FC = () => {
 
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
   const [kpiFilter, setKpiFilter] = useState<KpiFilter>('all');
-  const [protocolFilter, setProtocolFilter] = useState<string>('all');
+  const [protocolFilter, setProtocolFilter] = useState<ProtocolType | 'all'>('all');
   const [searchTerm, setSearchTerm] = useState('');
 
   const [isFormOpen, setIsFormOpen] = useState(false);
@@ -414,7 +414,7 @@ export const ConnectionsPage: React.FC = () => {
         })}
       </div>
 
-      <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+      <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2">
         <div className="flex items-center gap-2 px-3 py-1.5 rounded-xl border border-[#CBD5E1] bg-white text-xs shadow-sm w-full sm:w-64">
           <Search className="w-3.5 h-3.5 text-[#64748B]" />
           <input
@@ -442,21 +442,25 @@ export const ConnectionsPage: React.FC = () => {
               : `Test all shown (${filteredConnections.length})`}
           </button>
         )}
-        <div className="flex items-center gap-1 bg-[#F1F5F9] p-1 rounded-xl border border-[#E2E8F0] text-xs flex-wrap">
-          {(['all', ...ALL_PROTOCOLS] as Array<'all' | ProtocolType>).map((proto) => (
-            <button
-              key={proto}
-              type="button"
-              aria-pressed={protocolFilter === proto}
-              onClick={() => setProtocolFilter(proto)}
-              className={`px-2.5 py-1 rounded-lg text-xs font-bold transition-all ${
-                protocolFilter === proto ? 'bg-white text-[#0B2545] shadow-sm' : 'text-[#64748B] hover:text-[#0B2545]'
-              }`}
-            >
-              {proto === 'all' ? 'All' : PROTOCOL_LABEL[proto]}
-            </button>
-          ))}
-        </div>
+        <select
+          aria-label="Filter by protocol"
+          value={protocolFilter}
+          onChange={(event) => setProtocolFilter(event.target.value as ProtocolType | 'all')}
+          className="min-w-0 max-w-full rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0B2545] shadow-sm focus-visible:ring-2 focus-visible:ring-blue-500"
+        >
+          <option value="all">All protocols ({connections.length})</option>
+          {PROTOCOL_GROUPS.map((group) => <optgroup key={group.category} label={group.title}>
+            {group.protocols.map((protocol) => {
+              const count = connections.filter((connection) => connection.protocol === protocol).length;
+              return <option key={protocol} value={protocol}>{PROTOCOL_LABEL[protocol]}{count ? ` (${count})` : ''}</option>;
+            })}
+          </optgroup>)}
+        </select>
+        {(protocolFilter !== 'all' || kpiFilter !== 'all' || searchTerm.trim()) && (
+          <button type="button" className="self-start whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold text-[#134074] hover:bg-slate-100 sm:self-auto" onClick={() => { setProtocolFilter('all'); setKpiFilter('all'); setSearchTerm(''); }}>
+            Reset filters
+          </button>
+        )}
       </div>
 
       {!testAll.pending && testedShown.length > 1 && !panelConn && (

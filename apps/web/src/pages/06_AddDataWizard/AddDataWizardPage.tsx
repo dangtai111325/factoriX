@@ -31,6 +31,7 @@ import { isNewProtocol, PROTOCOL_LABEL, protocolFromApi, storedProtocol, useConn
 import { ConnectionStatusCell } from '../05_Connections/connectionStatus';
 import { TestResultPanel } from '../05_Connections/TestResultPanel';
 import { DEFAULT_HTTP_RATE_LIMIT, httpPathsOfConnection, rateBudget } from '../05_Connections/httpRate';
+import { PROTOCOL_GROUPS, matchesProtocolSearch } from '../05_Connections/protocolCatalog';
 import { FieldTable } from './FieldTable';
 import { ConfigureAddressModal } from './address-editors/ConfigureAddressModal';
 import { JsonSampleTree } from './JsonSampleTree';
@@ -172,6 +173,8 @@ export const AddDataWizardPage: React.FC = () => {
   const [expandedTargetNodes, setExpandedTargetNodes] = useState<Record<string, boolean>>({});
 
   // Step 2
+  const [connectionSearch, setConnectionSearch] = useState('');
+  const [sourceProtocolFilter, setSourceProtocolFilter] = useState('all');
   const [selectedConnectionId, setSelectedConnectionId] = useState('');
   const [connDetail, setConnDetail] = useState<ConnDetail | null>(null);
   const [connDetailError, setConnDetailError] = useState<string | null>(null);
@@ -350,6 +353,11 @@ export const AddDataWizardPage: React.FC = () => {
     () => (targetSiteId ? connections.filter((c) => !c.siteId || c.siteId === targetSiteId) : connections),
     [connections, targetSiteId],
   );
+  const visibleConnections = siteConnections.filter((connection) => {
+    const query = connectionSearch.trim().toLowerCase();
+    return (sourceProtocolFilter === 'all' || sourceProtocolFilter === connection.protocol)
+      && (!query || `${connection.name} ${connection.endpoint}`.toLowerCase().includes(query) || matchesProtocolSearch(connection.protocol, query));
+  });
 
   const selectedConnection = connections.find((c) => c.id === selectedConnectionId);
   const protocol: ProtocolType = connDetail ? protocolFromApi(connDetail.protocol) : selectedConnection?.protocol || 'mqtt';
@@ -1228,8 +1236,8 @@ export const AddDataWizardPage: React.FC = () => {
             )}
           </div>
           <div className="flex justify-end pt-3 border-t border-slate-100">
-            <Button variant="primary" size="sm" disabled={!selectedTargetId} onClick={() => setCurrentStep(selectedConnectionId ? 3 : 2)}>
-              Next: {selectedConnectionId ? 'Source address' : 'Select source'} <ArrowRight className="w-3.5 h-3.5 ml-1" />
+            <Button variant="primary" size="sm" disabled={!selectedTargetId} onClick={() => setCurrentStep(selectedConnectionId && jobReady ? 3 : 2)}>
+              Next: {selectedConnectionId && jobReady ? 'Source address' : 'Select source'} <ArrowRight className="w-3.5 h-3.5 ml-1" />
             </Button>
           </div>
         </Card>
@@ -1247,13 +1255,21 @@ export const AddDataWizardPage: React.FC = () => {
               <Plus className="w-3.5 h-3.5 mr-1" /> New connection
             </Button>
           </div>
+          {siteConnections.length > 0 && <div className="flex flex-col gap-2 sm:flex-row">
+            <input type="search" aria-label="Search connections in wizard" placeholder="Search connections…" value={connectionSearch} onChange={(event) => setConnectionSearch(event.target.value)} className={inputCls} />
+            <select aria-label="Filter source by protocol" value={sourceProtocolFilter} onChange={(event) => setSourceProtocolFilter(event.target.value)} className={`${inputCls} sm:w-auto`}>
+              <option value="all">All protocols</option>
+              {PROTOCOL_GROUPS.map((group) => <optgroup key={group.category} label={group.title}>{group.protocols.map((protocol) => <option key={protocol} value={protocol}>{PROTOCOL_LABEL[protocol]}</option>)}</optgroup>)}
+            </select>
+          </div>}
           {siteConnections.length === 0 ? (
             <div className="p-8 text-center text-[#657794] border border-dashed border-slate-300 rounded-lg text-[12px]">
               No connection exists for this site yet. Click "New connection".
             </div>
           ) : (
-            <div role="radiogroup" aria-label="Connections" className="divide-y divide-slate-100 border border-slate-200 rounded-lg">
-              {siteConnections.map((c) => (
+            <div role="radiogroup" aria-label="Connections" className="max-h-72 overflow-y-auto divide-y divide-slate-100 border border-slate-200 rounded-lg">
+              {!visibleConnections.length && <p role="status" className="p-4 text-center text-xs text-slate-600">No connections match these filters.</p>}
+              {visibleConnections.map((c) => (
                 <div
                   key={c.id}
                   role="radio"
@@ -1281,15 +1297,21 @@ export const AddDataWizardPage: React.FC = () => {
             </div>
           )}
           {connDetail?.id === selectedConnectionId && (
-            <div className="space-y-1">
-              <label className={labelCls} htmlFor="wiz-job">Acquisition Job</label>
-              <select id="wiz-job" className={inputCls} value={jobChoice} onChange={(e) => chooseJob(e.target.value)}>
-                <option value="">Choose a Job…</option>
-                {(connDetail?.jobs || []).map((item) => <option value={item.id} key={item.id}>
-                  {item.name} · {item.mode} · {item.interval_ms == null ? '—' : `${item.interval_ms} ms`} · {item.field_count} fields · {item.enabled ? 'Enabled' : 'Paused'}
-                </option>)}
-                <option value="new">Create a new Job…</option>
-              </select>
+            <div className="space-y-2 border-t border-slate-200 pt-3">
+              <h4 className="text-sm font-semibold text-[#111B37]">Acquisition Job</h4>
+              <div role="radiogroup" aria-label="Acquisition Jobs" className="max-h-56 space-y-1.5 overflow-y-auto">
+                {(connDetail?.jobs || []).map((item) => <label key={item.id} className={`flex cursor-pointer flex-wrap items-center gap-2 rounded-lg border px-3 py-2 text-xs ${jobChoice === item.id ? 'border-blue-400 bg-blue-50' : 'border-slate-200 hover:bg-slate-50'}`}>
+                  <input type="radio" name="wiz-job" checked={jobChoice === item.id} onChange={() => chooseJob(item.id)} />
+                  <span className="font-semibold text-[#111B37]">{item.name}</span>
+                  <span className="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-slate-700">{item.mode}</span>
+                  <span className="text-slate-600">{item.interval_ms == null ? '—' : `${item.interval_ms} ms`} · {item.field_count} fields</span>
+                  <span className={`ml-auto rounded px-1.5 py-0.5 ${item.enabled ? 'bg-emerald-100 text-emerald-900' : 'bg-slate-100 text-slate-700'}`}>{item.enabled ? 'Enabled' : 'Paused'}</span>
+                </label>)}
+                <label className={`flex cursor-pointer items-center gap-2 rounded-lg border border-dashed px-3 py-2 text-xs font-semibold text-[#134074] ${jobChoice === 'new' ? 'border-blue-400 bg-blue-50' : 'border-slate-300 hover:bg-slate-50'}`}>
+                  <input type="radio" name="wiz-job" checked={jobChoice === 'new'} onChange={() => chooseJob('new')} />
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" /> Create a new Job
+                </label>
+              </div>
             </div>
           )}
           {connDetailError && <p role="alert" className="text-[12px] text-red-600">{connDetailError}</p>}

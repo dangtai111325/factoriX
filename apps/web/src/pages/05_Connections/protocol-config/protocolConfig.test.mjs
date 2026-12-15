@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   ALL_PROTOCOLS,
+  matchesProtocolSearch,
+  categoryOfProtocol,
   PROTOCOL_GROUPS,
   connectorCapabilityLabels,
   connectorModeLabel,
@@ -221,4 +223,16 @@ test('poll interval validation respects backend minimum overrides', () => {
   assert.equal(validatePollInterval('sql_database', 200, 200), null);
   assert.equal(validatePollInterval('http', 500), 'HTTP sources are polled at most once per second: enter 1000 ms or more.');
   assert.equal(validatePollInterval('modbus', 199), 'Enter 200 ms or more.');
+});
+
+
+test('protocol catalog search finds vendor names and partial engine names', () => {
+  assert.equal(matchesProtocolSearch('ethernet_ip', 'Rockwell'), true);
+  assert.equal(matchesProtocolSearch('ethernet_ip', 'Allen-Bradley CIP'), true);
+  assert.equal(matchesProtocolSearch('bacnet_ip', 'bms'), true);
+  assert.equal(matchesProtocolSearch('sql_database', 'postgre'), true);
+  assert.equal(matchesProtocolSearch('siemens_s7', 'PLc'), true);
+  assert.equal(matchesProtocolSearch('opcua', 'plc'), false);
+  assert.equal(matchesProtocolSearch('mqtt', 'sql'), false);
+  assert.equal(categoryOfProtocol('sql_database')?.category, 'database');
 });
