@@ -40,7 +40,7 @@ Biến ghim trong image: `PYTHONPATH=/opt/factorix/apps/{center,acquisition,shar
 | 1 | Chọn PostgreSQL **ngoài** (URL trỏ host khác `127.0.0.1`) hoặc **nhúng** (URL trống / `127.0.0.1`): `initdb` trong `/data/pg` nếu chưa có, `listen_addresses = '127.0.0.1'` |
 | 2 | DB nhúng: ép `synchronous_commit = on`, thêm khối tuning (`shared_buffers`, `work_mem`, `max_wal_size`, …) nếu chưa có, rồi `pg_ctl start` |
 | 3 | Với DB nhúng: `bootstrap_db.py` tạo/cập nhật role ứng dụng **và** tạo database nếu thiếu, **không in mật khẩu** |
-| 4 | `alembic upgrade head` — migration là điều kiện tiên quyết để phục vụ |
+| 4 | Schema guard: `FACTORIX_SECURITY_PROFILE=legacy` (mặc định) chạy `alembic upgrade head`; `managed` mặc định `FACTORIX_SCHEMA_MODE=verify` (chỉ kiểm tra head trong transaction read-only, từ chối phục vụ nếu lệch) và từ chối `migrate`; `FACTORIX_SCHEMA_MODE=migrate-only` là one-shot migration có kiểm soát rồi thoát |
 | 5 | Sinh X.509 identity cho HTTPS `:8443` nếu `/data/tls` chưa có (`tls_identity`) |
 | 6 | Đọc `installation_profile.role`: **EDGE** → acquisition + ingestion (thiếu `FACTORIX_RABBITMQ_URL`/`FACTORIX_TDENGINE_DSN` thì từ chối khởi động); **CENTER** → tắt thu thập OT tại chỗ. API `:8080` bật background workers, HTTPS `:8443` tắt (`FACTORIX_RUN_BACKGROUND_WORKERS`) |
 | 7 | Supervisor chỉ cho worker của role: backoff nhân đôi tới 30 s, reset khi sống ≥ 60 s. uvicorn `:8080`/`:8443` không được supervise — entrypoint `wait` PID `:8080` rồi dừng cả stack khi `TERM`/`INT` |
@@ -52,11 +52,24 @@ Volume: `/data` — trong `docker-compose.yml` là volume tên `factorix-data` (
 `factoriX`) — giữ spool acquisition, TLS identity, LKG config; PostgreSQL nhúng nằm dưới `/data/pg`. Entrypoint còn
 `chown -R postgres:postgres /data` và tạo thêm `/data/exports`.
 
-## `postgres/001_schema.sql`
+## `postgres/001_schema.sql` và `002_managed_roles.sql`
 
-Schema tối thiểu cho một PostgreSQL trống (tenants, sites, resource tree, signal definitions, ...). Chỉ dùng khi
-dựng database mới bằng tay; Alembic (`apps/center/migrations`) mới là nguồn sự thật cho schema hiện tại và sẽ nâng
-lên head `0024_catalog_revision_allocator`.
+`001_schema.sql` là schema tối thiểu cho một PostgreSQL trống (tenants, sites, resource tree, signal definitions, ...).
+Chỉ dùng khi dựng database mới bằng tay; Alembic (`apps/center/migrations`) mới là nguồn sự thật cho schema hiện tại.
+
+`002_managed_roles.sql` là SQL idempotent cấp role least-privilege cho managed/external PostgreSQL: `factorix_owner`
+(NOLOGIN, sở hữu DB/schema), `factorix_migrator` (LOGIN chỉ dùng cho migration one-shot, kế thừa owner),
+`factorix_app` (LOGIN runtime chỉ có CONNECT/USAGE + DML/sequence, không CREATE/owner) và `factorix_explorer_ro`.
+Helper `docker/provision_managed_db.py` nạp mật khẩu từ biến môi trường hoặc `*_FILE` (không đưa vào argv/log) và
+chạy SQL qua stdin. `bootstrap_db.py` vẫn giữ đường embedded dev fallback.
+
+## Secret đầu vào `*_FILE`
+
+Các biến nhạy cảm (`FACTORIX_DATABASE_URL`, `FACTORIX_DATA_KEY`, `FACTORIX_BOOTSTRAP_TOKEN`,
+`FACTORIX_RABBITMQ_URL`, `FACTORIX_TDENGINE_DSN`, `FACTORIX_SMTP_PASSWORD`, ... và các biến mật khẩu của role) nhận
+thêm `<TÊN>_FILE` trỏ tới file secret; khoảng trắng bao quanh được cắt, file thiếu/rỗng/ký tự điều khiển hoặc xung
+đột với biến trực tiếp sẽ fail closed. DSN có thể ghép từ `<PREFIX>_USER/HOST/PORT/NAME` và
+`<PREFIX>_PASSWORD_FILE`. Loader dùng chung: `apps/shared/src/factorix_core/secret_files.py`.
 
 ## Hai công cụ sao lưu
 

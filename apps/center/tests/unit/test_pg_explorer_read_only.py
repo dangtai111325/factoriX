@@ -183,3 +183,51 @@ async def test_count_timeout_and_unknown_table(wired: Any) -> None:
     assert exc.value.status == 404
     with pytest.raises(AppError):
         await svc.count_rows(wired(_Session()), table='x"; DROP TABLE y; --')
+
+
+async def test_managed_profile_without_role_fails_closed_for_every_explorer_call(wired: Any) -> None:
+    svc = PE.PostgresExplorerService(strict=True)
+    for call in _calls(svc):
+        session = wired(_Session(role_usable=False))
+        with pytest.raises(AppError) as exc:
+            await call(session)
+        assert exc.value.status == 503 and exc.value.code == "EXPLORER_ROLE_REQUIRED"
+        assert session.sql[:2] == ["SET TRANSACTION READ ONLY", PE.ROLE_USABLE_SQL]
+        assert not any(q.startswith("SET LOCAL ROLE") for q in session.sql)
+        assert not any("information_schema" in q or "count(*)" in q or "LIMIT" in q for q in session.sql[2:])
+
+
+async def test_managed_profile_still_allows_an_explicitly_isolated_session(wired: Any) -> None:
+    svc = PE.PostgresExplorerService(strict=True)
+    session = wired(_Session(role_usable=True))
+    out = await svc.status(session)
+    assert out["read_only_transaction"] is True and out["privilege_isolation"] is True
+    assert out["role"] == PE.EXPLORER_ROLE
+    assert session.sql[:3] == ["SET TRANSACTION READ ONLY", PE.ROLE_USABLE_SQL, SET_ROLE]
+
+
+async def test_managed_profile_from_settings_fails_closed_without_explicit_strict(
+    wired: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from factorix.platform import settings as S
+
+    monkeypatch.setenv("FACTORIX_SECURITY_PROFILE", "managed")
+    S.get_settings.cache_clear()
+    try:
+        svc = PE.PostgresExplorerService()
+        session = wired(_Session(role_usable=False))
+        with pytest.raises(AppError) as exc:
+            await svc.list_tables(session)
+        assert exc.value.status == 503 and exc.value.code == "EXPLORER_ROLE_REQUIRED"
+        assert not any(q.startswith("SET LOCAL ROLE") for q in session.sql)
+    finally:
+        S.get_settings.cache_clear()
+
+
+async def test_managed_strict_rejects_cached_unisolated_transaction(wired: Any) -> None:
+    session = wired(_Session(role_usable=False))
+    session.info.update({PE._RO_FLAG: True, PE._ROLE_FLAG: False})
+    with pytest.raises(AppError) as exc:
+        await PE.enter_read_only(session, strict=True)
+    assert exc.value.status == 503 and exc.value.code == "EXPLORER_ROLE_REQUIRED"
+    assert session.sql == []

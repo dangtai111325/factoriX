@@ -17,6 +17,11 @@ import asyncpg
 
 from factorix.platform.broker import BrokerConfig, RabbitMQPublisher
 from factorix.platform.settings import BrokerSettings
+from factorix_core.secret_files import (
+    resolve_database_url,
+    resolve_secret,
+    validate_secret_inputs,
+)
 from factorix_acquisition.config_provider import (
     DEFAULT_LOCK_KEY,
     ConfigProvider,
@@ -41,16 +46,22 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-async def build_and_run() -> None:
-    dsn = os.environ.get("FACTORIX_DATABASE_URL", "").strip()
+def resolve_runtime_secrets() -> tuple[str, str, str]:
+    """Resolve required secret inputs (direct env, *_FILE or assembled DSNs); values are never logged."""
+    dsn = (resolve_database_url() or "").strip()
     if not dsn:
         raise SystemExit("Missing FACTORIX_DATABASE_URL.")
-    data_key = os.environ.get("FACTORIX_DATA_KEY", "").strip()
+    data_key = (resolve_secret("FACTORIX_DATA_KEY") or "").strip()
     if not data_key:
         raise SystemExit("Missing FACTORIX_DATA_KEY.")
-    amqp_url = os.environ.get("FACTORIX_RABBITMQ_URL", "").strip()
+    amqp_url = (resolve_secret("FACTORIX_RABBITMQ_URL") or "").strip()
     if not amqp_url:
         raise SystemExit("Missing FACTORIX_RABBITMQ_URL.")
+    return dsn, data_key, amqp_url
+
+
+async def build_and_run() -> None:
+    dsn, data_key, amqp_url = resolve_runtime_secrets()
 
     allow = [
         item.strip()
@@ -122,6 +133,10 @@ def main() -> None:
         level=os.environ.get("FACTORIX_ACQUISITION_LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    try:
+        validate_secret_inputs()
+    except Exception as exc:  # noqa: BLE001 - fail closed without logging secret values
+        raise SystemExit(f"Invalid runtime secret configuration: {exc}") from None
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("aio_pika").setLevel(logging.WARNING)

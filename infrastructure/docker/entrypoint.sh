@@ -1,32 +1,63 @@
 #!/bin/bash
 set -euo pipefail
 
-DB_URL="${FACTORIX_DATABASE_URL:-}"
-USE_EXTERNAL_PG=false
+# Fail closed on malformed/conflicting runtime secret inputs (*_FILE) before any side effect.
+# Values are never printed or passed on a command line.
+python - <<'PY'
+from factorix_core.secret_files import validate_secret_inputs
 
-if [ -n "$DB_URL" ] && ! echo "$DB_URL" | grep -q "127.0.0.1"; then
+validate_secret_inputs()
+PY
+
+DB_PROFILE="$(python - <<'PY'
+from factorix_core.secret_files import database_host, database_target, resolve_database_url
+
+url = resolve_database_url()
+if not url:
+    print("embedded")
+else:
+    host = database_host(url)
+    if host != "127.0.0.1":
+        print(f"external {database_target(url)}")
+    else:
+        print("embedded")
+PY
+)"
+USE_EXTERNAL_PG=false
+DB_TARGET=""
+if [[ "$DB_PROFILE" == external\ * ]]; then
   USE_EXTERNAL_PG=true
+  DB_TARGET="${DB_PROFILE#external }"
 fi
 
 if [ "$USE_EXTERNAL_PG" = true ]; then
   # Never print the DSN itself: it carries the database password (R1 P1-12).
-  DB_TARGET="${DB_URL#*://}"
-  DB_TARGET="${DB_TARGET##*@}"
-  echo "Configured for external PostgreSQL: ${DB_TARGET%%\?*}"
-  until python -c "
-import asyncio, os, sys, asyncpg
-dsn = os.environ.get('FACTORIX_DATABASE_URL', '')
-if dsn.startswith('postgresql+asyncpg://'):
-    dsn = 'postgresql://' + dsn[len('postgresql+asyncpg://'):]
-async def test():
-    try:
-        conn = await asyncpg.connect(dsn, timeout=3)
-        await conn.close()
-        sys.exit(0)
-    except Exception:
-        sys.exit(1)
+  echo "Configured for external PostgreSQL: ${DB_TARGET}"
+  pg_ready() {
+    python - <<'PY'
+import asyncio
+import sys
+
+import asyncpg
+
+from factorix_core.secret_files import resolve_database_url
+
+url = resolve_database_url() or ""
+if url.startswith("postgresql+asyncpg://"):
+    url = "postgresql://" + url[len("postgresql+asyncpg://"):]
+elif url.startswith("postgres+asyncpg://"):
+    url = "postgresql://" + url[len("postgres+asyncpg://"):]
+if not url:
+    sys.exit(1)
+
+async def test() -> None:
+    conn = await asyncpg.connect(url, timeout=3)
+    await conn.close()
+
 asyncio.run(test())
-" 2>/dev/null; do
+PY
+  }
+  until pg_ready 2>/dev/null; do
     echo "Waiting for external PostgreSQL to accept connections..."
     sleep 1
   done
@@ -63,8 +94,51 @@ EOF
   python /opt/factorix/infrastructure/docker/bootstrap_db.py
 fi
 
+# Startup schema guard: managed/protected profile verifies only and never mutates DDL at runtime.
+SECURITY_PROFILE="${FACTORIX_SECURITY_PROFILE:-legacy}"
+SCHEMA_MODE="${FACTORIX_SCHEMA_MODE:-}"
+case "$SECURITY_PROFILE" in
+  legacy|managed) ;;
+  *)
+    echo "Unsupported FACTORIX_SECURITY_PROFILE; refusing startup." >&2
+    exit 2
+    ;;
+esac
+if [ -z "$SCHEMA_MODE" ]; then
+  if [ "$SECURITY_PROFILE" = "managed" ]; then
+    SCHEMA_MODE="verify"
+  else
+    SCHEMA_MODE="migrate"
+  fi
+fi
 cd /opt/factorix/apps/center
-alembic upgrade head
+case "$SCHEMA_MODE" in
+  verify|verify-only|verify_only)
+    python -m factorix.platform.schema_guard verify
+    ;;
+  migrate|upgrade)
+    if [ "$SECURITY_PROFILE" = "managed" ]; then
+      echo "Refusing schema-mutating migrate mode under FACTORIX_SECURITY_PROFILE=managed; use verify or a separate migrate-only job." >&2
+      exit 2
+    fi
+    alembic upgrade head
+    ;;
+  migrate-only|migrate_only)
+    # Authorized separate one-shot migration path: mutates schema and exits before serving.
+    if [ "$SECURITY_PROFILE" = "managed" ]; then
+      python -m factorix.platform.schema_guard validate-migration
+    fi
+    alembic upgrade head
+    if [ "$USE_EXTERNAL_PG" = false ]; then
+      su postgres -c "$PG_BIN/pg_ctl -D $PGDATA -m fast -w stop" || true
+    fi
+    exit 0
+    ;;
+  *)
+    echo "Unsupported FACTORIX_SCHEMA_MODE; refusing startup." >&2
+    exit 2
+    ;;
+esac
 
 supervise_process() {
   local module_name="$1"
@@ -103,10 +177,19 @@ fi
 
 read_installation_role() {
   python - <<'PY' 2>/dev/null || true
-import asyncio, os, asyncpg
-url = os.environ.get("FACTORIX_DATABASE_URL", "").replace("postgresql+asyncpg://", "postgresql://", 1)
+import asyncio
+
+import asyncpg
+from factorix_core.secret_files import resolve_database_url
+
+url = resolve_database_url() or ""
+if url.startswith("postgresql+asyncpg://"):
+    url = "postgresql://" + url[len("postgresql+asyncpg://"):]
+elif url.startswith("postgres+asyncpg://"):
+    url = "postgresql://" + url[len("postgres+asyncpg://"):]
 if not url:
     raise SystemExit(0)
+
 async def main():
     conn = await asyncpg.connect(url, timeout=3)
     try:
@@ -115,6 +198,7 @@ async def main():
             print(str(val).upper())
     finally:
         await conn.close()
+
 asyncio.run(main())
 PY
 }

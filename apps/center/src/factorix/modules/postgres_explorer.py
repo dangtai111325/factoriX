@@ -15,12 +15,14 @@ tables (P1-14). Enforcement (B-14 / OP-19), in this order, once per request tran
    INSERT / UPDATE / DELETE / DDL (``25006 read_only_sql_transaction``) even if a statement were ever built
    wrongly. (Switching a transaction to read-only is allowed at any point; the request's earlier auth
    bookkeeping is unaffected.)
-2. ``SET LOCAL ROLE factorix_explorer_ro`` when the application login may use that role (migration
-   ``0015_explorer_ro_role``, ``factorix.platform.pg_explorer_role``): the role has ``SELECT`` on the
-   non-sensitive tables only, so a sensitive or not-granted table is refused by PostgreSQL (``42501``, answered
-   403) even if the 403 list check below were bypassed, and it has no write privilege at all. Where the role
+2. ``SET LOCAL ROLE factorix_explorer_ro`` (migration ``0015_explorer_ro_role``,
+   ``factorix.platform.pg_explorer_role``): the role has ``SELECT`` on the non-sensitive tables only, so a
+   sensitive or not-granted table is refused by PostgreSQL (``42501``, answered 403) even if the 403 list
+   check below were bypassed, and it has no write privilege at all. In the legacy profile where the role
    could not be provisioned (database user without ``CREATEROLE``) the explorer keeps step 1 alone and
-   ``GET /storage/pg/status`` reports ``privilege_isolation: false``.
+   ``GET /storage/pg/status`` reports ``privilege_isolation: false``. In the managed/protected profile
+   (``FACTORIX_SECURITY_PROFILE=managed``) a missing/unusable role fails closed with 503
+   ``EXPLORER_ROLE_REQUIRED``; it never falls back to the application role/session.
 3. A statement allowlist: only ``SELECT`` / ``WITH`` text without ``;`` reaches the driver.
 4. ``SET LOCAL statement_timeout`` for previews and exact counts.
 5. ``SENSITIVE_TABLES`` (403 before any data is read) and tenant scoping.
@@ -28,6 +30,7 @@ tables (P1-14). Enforcement (B-14 / OP-19), in this order, once per request tran
 
 from __future__ import annotations
 
+import os
 import re
 from typing import Any
 from uuid import UUID
@@ -55,6 +58,7 @@ COUNT_TIMEOUT_MS = 10000
 _READ_STATEMENT = re.compile(r"^\s*(SELECT|WITH)\b", re.IGNORECASE)
 _RO_FLAG = "fx_pg_explorer_read_only"
 _ROLE_FLAG = "fx_pg_explorer_role"
+_STRICT_FLAG = "fx_pg_explorer_requires_role"
 INSUFFICIENT_PRIVILEGE = "42501"
 
 
@@ -64,12 +68,44 @@ def assert_read_statement(sql: str) -> None:
         raise AppError(500, "EXPLORER_STATEMENT_REFUSED", "The explorer only runs single SELECT statements.")
 
 
-async def enter_read_only(session: AsyncSession) -> bool:
+def _strict_profile() -> bool:
+    """Whether the managed/protected profile requires the dedicated read-only role (fail closed)."""
+    try:
+        from factorix.platform.settings import get_settings
+
+        profile = get_settings().security_profile
+    except Exception:  # noqa: BLE001 - if the profile cannot be resolved, fail closed
+        profile = os.environ.get("FACTORIX_SECURITY_PROFILE", "legacy").strip().lower()
+    return str(profile).strip().lower() == "managed"
+
+
+def _role_required_error() -> AppError:
+    return AppError(
+        503,
+        "EXPLORER_ROLE_REQUIRED",
+        f"Managed PostgreSQL explorer requires the dedicated read-only role {EXPLORER_ROLE}; "
+        "refusing to run under the application role.",
+    )
+
+
+async def enter_read_only(session: AsyncSession, *, strict: bool | None = None) -> bool:
     """Once per request transaction: ``SET TRANSACTION READ ONLY``, then ``SET LOCAL ROLE factorix_explorer_ro``
-    when the login may use it. Returns whether the privilege isolation (the role) is in force."""
+    when the login may use it. Returns whether the privilege isolation (the role) is in force.
+
+    ``strict`` (or the managed security profile) fails closed when the dedicated role is unavailable
+    instead of running explorer queries under the application role.
+    """
     info = getattr(session, "info", None)
+    if strict is None:
+        if isinstance(info, dict) and _STRICT_FLAG in info:
+            strict = bool(info[_STRICT_FLAG])
+        else:
+            strict = _strict_profile()
     if isinstance(info, dict) and info.get(_RO_FLAG):
-        return bool(info.get(_ROLE_FLAG))
+        isolated = bool(info.get(_ROLE_FLAG))
+        if strict and not isolated:
+            raise _role_required_error()
+        return isolated
     await execute(session, "SET TRANSACTION READ ONLY", {})
     row = await fetch_one(session, ROLE_USABLE_SQL, {"role": EXPLORER_ROLE})
     isolated = bool(row and row.get("usable"))
@@ -78,6 +114,8 @@ async def enter_read_only(session: AsyncSession) -> bool:
     if isinstance(info, dict):
         info[_RO_FLAG] = True
         info[_ROLE_FLAG] = isolated
+    if strict and not isolated:
+        raise _role_required_error()
     return isolated
 
 
@@ -165,8 +203,17 @@ def _validate_ident(name: str, kind: str = "identifier") -> str:
 class PostgresExplorerService:
     """Read-only introspection and data preview for PostgreSQL."""
 
+    def __init__(self, *, strict: bool | None = None) -> None:
+        self.strict = strict
+
+    def _bind_session(self, session: AsyncSession) -> None:
+        info = getattr(session, "info", None)
+        if isinstance(info, dict) and self.strict is not None:
+            info[_STRICT_FLAG] = bool(self.strict)
+
     async def status(self, session: AsyncSession) -> dict[str, Any]:
-        """How the explorer is confined (shown by the explorer banner); never fails for a missing role."""
+        """How the explorer is confined (legacy reports a missing role; managed fails closed)."""
+        self._bind_session(session)
         isolated = await enter_read_only(session)
         return {
             "read_only_transaction": True,
@@ -184,6 +231,7 @@ class PostgresExplorerService:
 
     async def list_schemas(self, session: AsyncSession) -> list[dict[str, Any]]:
         """Return non-system schemas."""
+        self._bind_session(session)
         rows = await _ro_fetch_all(
             session,
             """
@@ -222,6 +270,7 @@ class PostgresExplorerService:
         schema: str = "public",
     ) -> list[dict[str, Any]]:
         """Return tables and views in the schema with row estimates."""
+        self._bind_session(session)
         _validate_ident(schema, "schema name")
         rows = await _ro_fetch_all(
             session,
@@ -268,6 +317,7 @@ class PostgresExplorerService:
         schema: str = "public",
     ) -> dict[str, Any] | None:
         """Return columns, primary keys, and indexes for a table."""
+        self._bind_session(session)
         _validate_ident(schema, "schema name")
         _validate_ident(table, "table name")
         _assert_not_sensitive(table, "inspected")
@@ -415,6 +465,7 @@ class PostgresExplorerService:
         schema: str = "public",
     ) -> list[dict[str, Any]]:
         """Return real FK constraints and inferred foreign keys."""
+        self._bind_session(session)
         _validate_ident(schema, "schema name")
 
         # 1. Real FK constraints from pg_constraint
@@ -523,6 +574,7 @@ class PostgresExplorerService:
         tenant_id: UUID | str | None = None,
     ) -> dict[str, Any]:
         """Read paginated rows from table with sensitive values masked and tenant filtering."""
+        self._bind_session(session)
         _validate_ident(schema, "schema name")
         _validate_ident(table, "table name")
 
@@ -622,6 +674,7 @@ class PostgresExplorerService:
         For tables whose estimate is "unknown, never analyzed" (``reltuples = -1``). A count that does not
         finish in time answers 504 ``COUNT_TIMEOUT`` (PostgreSQL cancels the statement).
         """
+        self._bind_session(session)
         _validate_ident(schema, "schema name")
         _validate_ident(table, "table name")
         _assert_not_sensitive(table, "counted")

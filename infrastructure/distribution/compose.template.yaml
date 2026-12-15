@@ -23,6 +23,11 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-factorix}
       POSTGRES_DB: ${POSTGRES_DB:-factorix}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?required}
+      POSTGRES_OWNER_ROLE: factorix_owner
+      POSTGRES_APP_USER: factorix_app
+      POSTGRES_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:?required}
+      POSTGRES_MIGRATOR_USER: factorix_migrator
+      POSTGRES_MIGRATOR_PASSWORD: ${POSTGRES_MIGRATOR_PASSWORD:?required}
       POSTGRES_HOST_AUTH_METHOD: scram-sha-256
       POSTGRES_INITDB_ARGS: "--auth-host=scram-sha-256"
     volumes: [pg-data:/var/lib/postgresql/data]
@@ -72,6 +77,8 @@ services:
       - "${FX_HTTPS_BIND:?required}:${FX_HTTPS_PORT:?required}:8443"
     environment:
       FACTORIX_ENVIRONMENT: production
+      FACTORIX_SECURITY_PROFILE: managed
+      FACTORIX_SCHEMA_MODE: verify
       FACTORIX_DATABASE_URL: ${FACTORIX_DATABASE_URL:?required}
       FACTORIX_RABBITMQ_URL: ${FACTORIX_RABBITMQ_URL:?required}
       FACTORIX_RABBITMQ_MGMT_URL: http://rabbitmq:15672

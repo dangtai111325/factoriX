@@ -5,10 +5,12 @@ from __future__ import annotations
 import logging
 import os
 from functools import lru_cache
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from factorix_core.secret_files import resolve_database_url, resolve_secret
 
 _PLACEHOLDERS = {"", "change-me", "changeme", "password", "postgres", "secret"}
 
@@ -23,7 +25,37 @@ REMOVED_ENV_VARS: dict[str, str] = {
 }
 
 
-class BrokerSettings(BaseSettings):
+class _SecretFileSettings(BaseSettings):
+    """Settings base that resolves explicit ``*_FILE`` secret inputs before Pydantic validation.
+
+    Explicit ``__init__`` values keep their normal highest precedence; a direct environment value and
+    a conflicting ``*_FILE`` value fail closed. Nothing is logged or written back to ``os.environ``.
+    """
+
+    SECRET_ENV_FIELDS: ClassVar[dict[str, str]] = {}
+    DATABASE_URL_FIELDS: ClassVar[dict[str, str]] = {}
+
+    def __init__(self, **values: Any) -> None:
+        env = os.environ
+        resolved: dict[str, Any] = {}
+        for field_name, env_name in type(self).SECRET_ENV_FIELDS.items():
+            if field_name in values:
+                continue
+            value = resolve_secret(env_name, env)
+            if value is not None:
+                resolved[field_name] = value
+        for field_name, prefix in type(self).DATABASE_URL_FIELDS.items():
+            if field_name in values:
+                continue
+            value = resolve_database_url(env, prefix=prefix)
+            if value is not None:
+                resolved[field_name] = value
+        if resolved:
+            values = {**resolved, **values}
+        super().__init__(**values)
+
+
+class BrokerSettings(_SecretFileSettings):
     """RabbitMQ section (§4), shared by every process (R2-E C9 / CT-08, CT-09).
 
     Acquisition builds its ``BrokerConfig`` from this section too, so both sides read the same
@@ -31,7 +63,11 @@ class BrokerSettings(BaseSettings):
     It needs no database / key variables, unlike ``Settings``.
     """
 
-    model_config = SettingsConfigDict(env_prefix="FACTORIX_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="FACTORIX_", env_file=".env", extra="ignore", hide_input_in_errors=True)
+    SECRET_ENV_FIELDS: ClassVar[dict[str, str]] = {
+        "rabbitmq_url": "FACTORIX_RABBITMQ_URL",
+        "rabbitmq_mgmt_url": "FACTORIX_RABBITMQ_MGMT_URL",
+    }
 
     rabbitmq_url: str = ""
     rabbitmq_mgmt_url: str = ""
@@ -79,9 +115,19 @@ class BrokerSettings(BaseSettings):
 
 
 class Settings(BrokerSettings):
-    model_config = SettingsConfigDict(env_prefix="FACTORIX_", env_file=".env", extra="ignore")
+    model_config = SettingsConfigDict(env_prefix="FACTORIX_", env_file=".env", extra="ignore", hide_input_in_errors=True)
+    SECRET_ENV_FIELDS: ClassVar[dict[str, str]] = {
+        **BrokerSettings.SECRET_ENV_FIELDS,
+        "data_key": "FACTORIX_DATA_KEY",
+        "bootstrap_token": "FACTORIX_BOOTSTRAP_TOKEN",
+        "smtp_password": "FACTORIX_SMTP_PASSWORD",
+        "tdengine_dsn": "FACTORIX_TDENGINE_DSN",
+    }
+    DATABASE_URL_FIELDS: ClassVar[dict[str, str]] = {"database_url": "FACTORIX_DATABASE"}
 
     environment: Literal["development", "test", "production"] = "production"
+    # legacy = compatibility fallback; managed = protected path (verify-only schema, fail-closed explorer).
+    security_profile: Literal["legacy", "managed"] = "legacy"
     database_url: str
     data_key: str
     bootstrap_token: str = ""

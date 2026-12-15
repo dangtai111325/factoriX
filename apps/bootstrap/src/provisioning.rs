@@ -46,10 +46,13 @@ pub const ENV_KEYS: &[&str] = &[
     "POSTGRES_USER",
     "POSTGRES_DB",
     "POSTGRES_PASSWORD",
+    "POSTGRES_APP_PASSWORD",
+    "POSTGRES_MIGRATOR_PASSWORD",
     "FACTORIX_RABBITMQ_USER",
     "FACTORIX_RABBITMQ_PASSWORD",
     "TAOS_ROOT_PASSWORD",
     "FACTORIX_DATABASE_URL",
+    "FACTORIX_MIGRATION_DATABASE_URL",
     "FACTORIX_RABBITMQ_URL",
     "FACTORIX_TDENGINE_DSN",
     "FACTORIX_DATA_KEY",
@@ -66,6 +69,8 @@ pub const OPTIONAL_ENV_KEYS: &[&str] = &["FX_PROVISIONING_ID"];
 
 const POSTGRES_USER: &str = "factorix";
 const POSTGRES_DB: &str = "factorix";
+const POSTGRES_MIGRATOR_USER: &str = "factorix_migrator";
+const POSTGRES_APP_USER: &str = "factorix_app";
 const RABBITMQ_USER: &str = "factorix_mq";
 const RABBITMQ_HOST: &str = "rabbitmq";
 const TDENGINE_HOST: &str = "tdengine";
@@ -243,6 +248,8 @@ pub fn environment_checked(plan: &Plan, manifest: &Manifest) -> Result<String> {
     };
 
     let postgres_password = secret();
+    let postgres_app_password = secret();
+    let postgres_migrator_password = secret();
     let rabbitmq_password = secret();
     let tdengine_password = secret();
     let data_key = URL_SAFE.encode(random_bytes());
@@ -286,13 +293,21 @@ pub fn environment_checked(plan: &Plan, manifest: &Manifest) -> Result<String> {
     push("POSTGRES_USER", POSTGRES_USER)?;
     push("POSTGRES_DB", POSTGRES_DB)?;
     push("POSTGRES_PASSWORD", &postgres_password)?;
+    push("POSTGRES_APP_PASSWORD", &postgres_app_password)?;
+    push("POSTGRES_MIGRATOR_PASSWORD", &postgres_migrator_password)?;
     push("FACTORIX_RABBITMQ_USER", RABBITMQ_USER)?;
     push("FACTORIX_RABBITMQ_PASSWORD", &rabbitmq_password)?;
     push("TAOS_ROOT_PASSWORD", &tdengine_password)?;
     push(
         "FACTORIX_DATABASE_URL",
         &format!(
-            "postgresql+asyncpg://{POSTGRES_USER}:{postgres_password}@postgres:5432/{POSTGRES_DB}"
+            "postgresql+asyncpg://{POSTGRES_APP_USER}:{postgres_app_password}@postgres:5432/{POSTGRES_DB}"
+        ),
+    )?;
+    push(
+        "FACTORIX_MIGRATION_DATABASE_URL",
+        &format!(
+            "postgresql+asyncpg://{POSTGRES_MIGRATOR_USER}:{postgres_migrator_password}@postgres:5432/{POSTGRES_DB}"
         ),
     )?;
     push(

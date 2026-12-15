@@ -238,6 +238,12 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
     pg_environment = document["services"]["postgres"]["environment"]
     assert pg_environment["POSTGRES_INITDB_ARGS"] == "--auth-host=scram-sha-256"
     assert pg_environment["POSTGRES_HOST_AUTH_METHOD"] == "scram-sha-256"
+    assert pg_environment["POSTGRES_USER"] == "factorix"
+    assert pg_environment["POSTGRES_APP_PASSWORD"] == environment["POSTGRES_APP_PASSWORD"]
+    assert pg_environment["POSTGRES_MIGRATOR_PASSWORD"] == environment["POSTGRES_MIGRATOR_PASSWORD"]
+    assert pg_environment["POSTGRES_OWNER_ROLE"] == "factorix_owner"
+    assert pg_environment["POSTGRES_APP_USER"] == "factorix_app"
+    assert pg_environment["POSTGRES_MIGRATOR_USER"] == "factorix_migrator"
 
     rabbitmq_probe = " ".join(services["rabbitmq"]["healthcheck"]["test"])
     assert "nc -z 127.0.0.1 5672" in rabbitmq_probe
@@ -264,8 +270,14 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
 
     app = services["app"]
     assert app["environment"]["FACTORIX_ENVIRONMENT"] == "production"
+    assert app["environment"]["FACTORIX_SECURITY_PROFILE"] == "managed"
+    assert app["environment"]["FACTORIX_SCHEMA_MODE"] == "verify"
     assert app["environment"]["FACTORIX_COLLECTOR_MODE"] == "acquisition"
     assert app["environment"]["FACTORIX_DATABASE_URL"] == environment["FACTORIX_DATABASE_URL"]
+    # Bootstrap/admin and migrator credentials stay outside the runtime application container.
+    for secret_key in ("POSTGRES_USER", "POSTGRES_PASSWORD", "POSTGRES_APP_PASSWORD", "POSTGRES_MIGRATOR_PASSWORD"):
+        assert secret_key not in app["environment"], secret_key
+    assert "FACTORIX_MIGRATION_DATABASE_URL" not in app["environment"]
     assert {port["published"] for port in app["ports"]} == {environment["FX_HTTP_PORT"], environment["FX_HTTPS_PORT"]}
 
     for name, volume in document["volumes"].items():
