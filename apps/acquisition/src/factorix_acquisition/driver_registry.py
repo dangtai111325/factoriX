@@ -9,8 +9,11 @@ from factorix.domain.network import AllowedEndpoint, assert_allowed
 from factorix_acquisition.connectors.errors import ConnectorError
 from factorix_acquisition.connectors.http_pull import HttpPullConnector
 from factorix_acquisition.connectors.modbus import ModbusConnector
+from factorix_acquisition.connectors.mitsubishi_mc import MitsubishiMcDriver
 from factorix_acquisition.connectors.mqtt import MqttConnector
+from factorix_acquisition.connectors.omron_fins import OmronFinsDriver
 from factorix_acquisition.connectors.opcua import OpcUaConnector
+from factorix_acquisition.connectors.siemens_s7 import SiemensS7Driver
 from factorix_acquisition.connectors.ws import WebSocketConnector
 from factorix_acquisition.driver_contract import ProtocolDriver
 from factorix_acquisition.jobs import http_headers
@@ -115,6 +118,9 @@ DRIVERS = {
     "mqtt": _make_mqtt,
     "http": _make_http,
     "websocket": _make_websocket,
+    "siemens_s7": ReadOnlyFactory(SiemensS7Driver),
+    "mitsubishi_mc": ReadOnlyFactory(MitsubishiMcDriver),
+    "omron_fins": ReadOnlyFactory(OmronFinsDriver),
 }
 
 

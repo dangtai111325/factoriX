@@ -70,7 +70,8 @@ def assert_allowed(
     *,
     scheme: str | None = None,
     transport: Literal["tcp", "udp"] = "tcp",
-) -> None:
+) -> tuple[str, ...]:
+    """Validate the endpoint and return the exact addresses safe to dial."""
     if port < 1 or port > 65535:
         raise NetworkPolicyError("PORT", "Invalid port.")
     normalized = host.strip().lower().rstrip(".")
@@ -95,6 +96,7 @@ def assert_allowed(
         if normalized in {"localhost", "metadata.google.internal"} or normalized.endswith(".local"):
             raise NetworkPolicyError("BLOCKED", "Host is blocked by network policy.")
         raise NetworkPolicyError("NOT_ALLOWLISTED", "Endpoint is not in edge allowlist.")
+    return tuple(dict.fromkeys(addresses))
 
 
 DEFAULT_PORTS: dict[str, int | None] = {
