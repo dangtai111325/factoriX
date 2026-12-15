@@ -180,6 +180,7 @@ def parser() -> ArgumentParser:
         action.add_argument("--channel", choices=channel_metadata.ALL_CHANNELS, default=channel_publish.DEFAULT_CHANNEL)
         if name == "publish":
             action.add_argument("--platform", choices=channel_metadata.PLATFORMS, default=channel_publish.DEFAULT_PLATFORM)
+            action.add_argument("--oci-manifest-digest", default=None)
         action.add_argument("--repository", type=Path, default=None)
         action.add_argument("--targets-key", action="append", default=[])
         action.add_argument("--snapshot-key", action="append", default=[])
@@ -306,6 +307,7 @@ def _publication_command(args, root: Path) -> dict:
             signers=signers,
             apply=apply,
             now=now,
+            oci_manifest_digest=args.oci_manifest_digest,
         )
     if args.command == "promote":
         return channel_publish.promote_release(

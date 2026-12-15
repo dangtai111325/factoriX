@@ -1714,7 +1714,11 @@ def test_online_signed_v2_remote_oci_verify_reads_signed_field_without_artifact_
 
     def load_remote(output, version, *, platform="linux/amd64"):
         base = original(output, version, platform=platform)
-        values = {field.name: getattr(base, field.name) for field in dataclasses.fields(channel_publish.QualifiedRelease)}
+        values = {
+            field.name: getattr(base, field.name)
+            for field in dataclasses.fields(channel_publish.QualifiedRelease)
+            if field.name != "remote_oci"
+        }
         return RemoteQualifiedRelease(**values, remote_oci={
             "repository": ch.REMOTE_REPOSITORY_STAGING,
             "platform": "linux/amd64",

@@ -1,7 +1,7 @@
 """Minimal TUF channel publication, promotion and withdrawal orchestration."""
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -12,7 +12,7 @@ import stat
 from typing import Any, Mapping, Sequence
 
 from . import channel as ch
-from . import inventory, packaging
+from . import inventory, packaging, registry_oci
 from .channel_store import (
     CasConflict,
     ImmutableConflict,
@@ -57,6 +57,7 @@ class QualifiedRelease:
     manifest_sha256: str
     package_fingerprint: str
     compose_sha256: str
+    remote_oci: dict[str, Any] | None = None
 
     def artifact(self) -> dict[str, Any]:
         return {"name": self.artifact_name, "length": self.length, "sha256": self.sha256}
@@ -86,7 +87,7 @@ class QualifiedRelease:
         return {"minimum_agent": self.minimum_agent, "minimum_config_schema": self.minimum_config_schema}
 
     def release_metadata(self) -> dict[str, Any]:
-        return ch.make_release_metadata(
+        values = dict(
             version=self.version,
             source_commit=self.source_commit,
             platform=self.platform,
@@ -99,6 +100,9 @@ class QualifiedRelease:
             minimum_agent=self.minimum_agent,
             minimum_config_schema=self.minimum_config_schema,
         )
+        if self.remote_oci is not None:
+            values["remote_oci"] = self.remote_oci
+        return ch.make_release_metadata(**values)
 
 
 @dataclass
@@ -455,7 +459,12 @@ def _verify_state_chain(store: StaticRepositoryStore, channel: str, *, require_r
     )
 
 
-def _release_matches_pointer(pointer: Mapping[str, Any], release: QualifiedRelease) -> bool:
+def _release_matches_pointer(
+    pointer: Mapping[str, Any],
+    release: QualifiedRelease,
+    *,
+    expected_release_sha256: str | None = None,
+) -> bool:
     return (
         pointer.get("version") == release.version
         and pointer.get("platform") == release.platform
@@ -463,7 +472,26 @@ def _release_matches_pointer(pointer: Mapping[str, Any], release: QualifiedRelea
         and pointer.get("artifact") == release.artifact()
         and pointer.get("oci") == release.oci()
         and pointer.get("compatibility") == release.compatibility()
+        and (
+            expected_release_sha256 is None
+            or pointer.get("release_metadata_sha256") == expected_release_sha256
+        )
     )
+
+
+def _ensure_no_remote_oci_regression(state: "ChannelState | None", release: QualifiedRelease, channel: str) -> None:
+    active_remote = (
+        state is not None
+        and state.pointer is not None
+        and state.pointer.get("action") != "withdraw"
+        and isinstance(state.release, dict)
+        and isinstance(state.release.get("remote_oci"), dict)
+    )
+    if active_remote and release.remote_oci is None:
+        raise PublicationError(
+            f"Channel {channel} active release uses verified remote OCI metadata; "
+            "publish with --oci-manifest-digest instead of legacy metadata"
+        )
 
 
 def _record_channel_state(output_root: Path, version: str, channel: str, action: str, sequence: int) -> None:
@@ -529,6 +557,7 @@ def _result(
                 "source_commit": release.source_commit,
                 "artifact": release.artifact(),
                 "oci": release.oci(),
+                "remote_oci": release.remote_oci,
                 "compatibility": release.compatibility(),
             }
         )
@@ -572,12 +601,18 @@ def _plan_publish_operation(
     release_path = ch.release_target_path(release.version, release.platform)
     artifact_path = ch.artifact_target_path(release.version, release.platform, release.artifact_name)
     provenance_path = ch.package_provenance_target_path(release.version, release.platform)
-    release_bytes = ch.encode_json(release.release_metadata())
+    release_doc = release.release_metadata()
+    try:
+        ch.validate_release_metadata(release_doc, expected_channel=channel)
+    except ch.MetadataError as exc:
+        raise PublicationError(f"Invalid release metadata: {exc}") from exc
+    release_bytes = ch.encode_json(release_doc)
     release_sha = hashlib.sha256(release_bytes).hexdigest()
     provenance_doc = release.package_provenance(release_sha)
     provenance_bytes = ch.encode_json(provenance_doc)
     provenance_sha = hashlib.sha256(provenance_bytes).hexdigest()
     pointer_path = ch.pointer_target_path(channel)
+    _ensure_no_remote_oci_regression(state, release, channel)
     if state is None:
         return _result(
             action=action,
@@ -601,7 +636,11 @@ def _plan_publish_operation(
             source_channel=source_channel,
             repository_initialized=False,
         )
-    if state.pointer is not None and state.pointer["action"] != "withdraw" and _release_matches_pointer(state.pointer, release):
+    if (
+        state.pointer is not None
+        and state.pointer["action"] != "withdraw"
+        and _release_matches_pointer(state.pointer, release, expected_release_sha256=release_sha)
+    ):
         if state.package_provenance is not None and state.package_provenance != provenance_doc:
             raise PublicationError("Channel package provenance does not match the qualified release")
         return _result(
@@ -667,16 +706,25 @@ def _apply_publish_operation(
     with store.lock_channel(channel):
         state = _verify_state_chain(store, channel, require_root=True)
         assert state is not None
+        _ensure_no_remote_oci_regression(state, release, channel)
         release_path = ch.release_target_path(release.version, release.platform)
         artifact_path = ch.artifact_target_path(release.version, release.platform, release.artifact_name)
         provenance_path = ch.package_provenance_target_path(release.version, release.platform)
         release_doc = release.release_metadata()
+        try:
+            ch.validate_release_metadata(release_doc, expected_channel=channel)
+        except ch.MetadataError as exc:
+            raise PublicationError(f"Invalid release metadata: {exc}") from exc
         release_bytes = ch.encode_json(release_doc)
         release_sha = hashlib.sha256(release_bytes).hexdigest()
         provenance_doc = release.package_provenance(release_sha)
         provenance_bytes = ch.encode_json(provenance_doc)
         provenance_sha = hashlib.sha256(provenance_bytes).hexdigest()
-        if state.pointer is not None and state.pointer["action"] != "withdraw" and _release_matches_pointer(state.pointer, release):
+        if (
+            state.pointer is not None
+            and state.pointer["action"] != "withdraw"
+            and _release_matches_pointer(state.pointer, release, expected_release_sha256=release_sha)
+        ):
             if state.package_provenance is not None and state.package_provenance != provenance_doc:
                 raise PublicationError("Channel package provenance does not match the qualified release")
             _record_channel_state(output_root, release.version, channel, action, state.pointer["sequence"])
@@ -818,14 +866,34 @@ def publish_release(
     signers: Mapping[str, Sequence[Any]] | None = None,
     apply: bool = False,
     now: datetime | None = None,
+    oci_manifest_digest: str | None = None,
 ) -> dict[str, Any]:
     ch.require_tuf()
     channel = ch.require_writable_channel(channel)
     now_dt = _resolve_now(now)
     release = load_qualified_release(output_root, version, platform=platform)
-    store = _as_store(repository)
     if apply:
         ch._require_role_signers(signers, ("targets", "snapshot", "timestamp"))
+    if oci_manifest_digest is not None:
+        if release.platform != "linux/amd64" or not release.artifact_name.endswith("-online.zip"):
+            raise PublicationError("Registry OCI proof requires a linux/amd64 online-dependency artifact")
+        try:
+            remote = registry_oci.verify_remote_oci(
+                channel,
+                oci_manifest_digest,
+                version=release.version,
+                source_commit=release.source_commit,
+                expected_config=release.oci_config_identity,
+            )
+        except registry_oci.RegistryProofError as exc:
+            raise PublicationError(f"Remote OCI proof failed: {exc}") from exc
+        release = replace(release, remote_oci=remote)
+    try:
+        ch.validate_release_metadata(release.release_metadata(), expected_channel=channel)
+    except ch.MetadataError as exc:
+        raise PublicationError(f"Invalid release metadata: {exc}") from exc
+    store = _as_store(repository)
+    if apply:
         return _apply_publish_operation(
             store,
             output_root,
@@ -864,6 +932,11 @@ def promote_release(
         raise PublicationError(f"Source channel {from_channel} has no active immutable pointer")
     if source_state.pointer["action"] == "withdraw":
         raise PublicationError(f"Source channel {from_channel} is withdrawn")
+    if isinstance(source_state.release, dict) and isinstance(source_state.release.get("remote_oci"), dict):
+        raise PublicationError(
+            "Source channel uses verified remote OCI metadata; publish this version independently "
+            "with --oci-manifest-digest on the target channel instead of promote"
+        )
     if not _release_matches_pointer(source_state.pointer, release):
         raise PublicationError("Source channel active release does not match the requested qualified release")
     if source_state.package_provenance is not None:
