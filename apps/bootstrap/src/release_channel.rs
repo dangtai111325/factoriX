@@ -37,6 +37,9 @@ const MAX_STATE_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 const MAX_SEQUENCE: u64 = 2_147_483_647;
 const MAX_CONFIG_SCHEMA: u64 = 1_000_000;
+const MAX_REMOTE_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+const REMOTE_REPOSITORY_STAGING: &str = "ghcr.io/dangtai111325/factorix-appliance-staging";
+const REMOTE_REPOSITORY_INTERNAL: &str = "ghcr.io/dangtai111325/factorix-appliance";
 const PRODUCT: &str = "factorix";
 const PLATFORM_LINUX_AMD64: &str = "linux/amd64";
 const STATE_LOCK_FILE: &str = ".update.lock";
@@ -92,6 +95,15 @@ struct Oci {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct RemoteOci {
+    repository: String,
+    platform: String,
+    manifest_digest: String,
+    config_identity: String,
+    manifest_length: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Compatibility {
     minimum_agent: String,
     minimum_config_schema: u64,
@@ -116,6 +128,8 @@ struct ReleaseMetadata {
     platform: String,
     artifact: Artifact,
     oci: Oci,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_oci: Option<RemoteOci>,
     compatibility: Compatibility,
 }
 
@@ -248,6 +262,7 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 "source_commit": Value::Null,
                 "artifact": Value::Null,
                 "oci": Value::Null,
+                "remote_oci": Value::Null,
                 "compatibility": Value::Null,
                 "release_target": Value::Null,
                 "artifact_target": Value::Null,
@@ -288,6 +303,7 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 Some(PLATFORM_LINUX_AMD64),
                 Some(source_commit.as_str()),
             )?;
+            ensure_remote_oci_for_channel(&release, options.channel)?;
             let release_metadata_sha256 = sha256_hex(&release_bytes);
             ensure!(
                 pointer.artifact.as_ref() == Some(&release.artifact)
@@ -376,6 +392,7 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 "source_commit": release.source_commit.clone(),
                 "artifact": release.artifact.clone(),
                 "oci": release.oci.clone(),
+                "remote_oci": release.remote_oci.clone(),
                 "compatibility": release.compatibility.clone(),
                 "release_target": expected_release_target,
                 "artifact_target": artifact_target_path,
@@ -911,6 +928,76 @@ fn validate_oci_value(value: &Value) -> Result<Oci> {
     })
 }
 
+fn validate_remote_oci_value(value: &Value) -> Result<RemoteOci> {
+    let object = expect_object(
+        value,
+        &[
+            "repository",
+            "platform",
+            "manifest_digest",
+            "config_identity",
+            "manifest_length",
+        ],
+        "remote_oci",
+    )?;
+    let repository = expect_str(
+        object.get("repository").expect("validated field"),
+        "remote_oci.repository",
+        256,
+        None,
+    )?;
+    ensure!(
+        repository == REMOTE_REPOSITORY_STAGING || repository == REMOTE_REPOSITORY_INTERNAL,
+        "Unsupported remote OCI repository"
+    );
+    let platform = expect_str(
+        object.get("platform").expect("validated field"),
+        "remote_oci.platform",
+        32,
+        None,
+    )?;
+    ensure!(platform == PLATFORM_LINUX_AMD64, "Unsupported remote OCI platform");
+    let manifest_digest = expect_str(
+        object.get("manifest_digest").expect("validated field"),
+        "remote_oci.manifest_digest",
+        71,
+        Some(oci_digest_regex()),
+    )?;
+    let config_identity = expect_str(
+        object.get("config_identity").expect("validated field"),
+        "remote_oci.config_identity",
+        71,
+        Some(oci_digest_regex()),
+    )?;
+    let manifest_length = expect_int(
+        object.get("manifest_length").expect("validated field"),
+        "remote_oci.manifest_length",
+        1,
+        MAX_REMOTE_MANIFEST_BYTES,
+    )?;
+    Ok(RemoteOci {
+        repository,
+        platform,
+        manifest_digest,
+        config_identity,
+        manifest_length,
+    })
+}
+
+fn ensure_remote_oci_for_channel(release: &ReleaseMetadata, channel: Channel) -> Result<()> {
+    if let Some(remote) = &release.remote_oci {
+        let expected = match channel {
+            Channel::Staging => REMOTE_REPOSITORY_STAGING,
+            Channel::Internal => REMOTE_REPOSITORY_INTERNAL,
+        };
+        ensure!(
+            remote.repository == expected,
+            "Remote OCI repository does not match channel"
+        );
+    }
+    Ok(())
+}
+
 fn validate_compatibility_value(value: &Value) -> Result<Compatibility> {
     let object = expect_object(
         value,
@@ -941,8 +1028,29 @@ fn validate_release_metadata_value(
     expected_platform: Option<&str>,
     expected_source_commit: Option<&str>,
 ) -> Result<ReleaseMetadata> {
-    let object = expect_object(
-        value,
+    let raw = value
+        .as_object()
+        .ok_or_else(|| anyhow!("release metadata must be an object"))?;
+    let schema_version = expect_int(
+        raw.get("schema_version")
+            .ok_or_else(|| anyhow!("Invalid schema_version"))?,
+        "schema_version",
+        1,
+        2,
+    )?;
+    let required: &[&str] = if schema_version == 2 {
+        &[
+            "schema_version",
+            "product",
+            "version",
+            "source_commit",
+            "platform",
+            "artifact",
+            "oci",
+            "remote_oci",
+            "compatibility",
+        ]
+    } else {
         &[
             "schema_version",
             "product",
@@ -952,15 +1060,9 @@ fn validate_release_metadata_value(
             "artifact",
             "oci",
             "compatibility",
-        ],
-        "release metadata",
-    )?;
-    let schema_version = expect_int(
-        object.get("schema_version").expect("validated field"),
-        "schema_version",
-        1,
-        1,
-    )?;
+        ]
+    };
+    let object = expect_object(value, required, "release metadata")?;
     ensure!(
         object.get("product").and_then(Value::as_str) == Some(PRODUCT),
         "Unsupported product"
@@ -986,6 +1088,26 @@ fn validate_release_metadata_value(
     let oci = validate_oci_value(object.get("oci").expect("validated field"))?;
     let compatibility =
         validate_compatibility_value(object.get("compatibility").expect("validated field"))?;
+    let remote_oci = if schema_version == 2 {
+        let remote = validate_remote_oci_value(
+            object.get("remote_oci").expect("validated field"),
+        )?;
+        ensure!(
+            remote.platform == platform,
+            "Remote OCI platform mismatch"
+        );
+        ensure!(
+            artifact.name.ends_with("-online.zip"),
+            "Remote OCI release requires an online-dependency artifact"
+        );
+        ensure!(
+            remote.config_identity == oci.config_identity,
+            "Remote OCI config identity mismatch"
+        );
+        Some(remote)
+    } else {
+        None
+    };
     if let Some(expected) = expected_version {
         ensure!(version == expected, "Version mismatch");
     }
@@ -1003,6 +1125,7 @@ fn validate_release_metadata_value(
         platform,
         artifact,
         oci,
+        remote_oci,
         compatibility,
     })
 }
@@ -2855,5 +2978,102 @@ mod tests {
         );
         assert_eq!(fs::read(&permissive).unwrap(), b"permissive-sentinel");
         assert!(!absolute.join("timestamp.json").exists());
+    }
+
+    #[test]
+    fn remote_oci_schema_is_strict_and_channel_scoped() {
+        let v1 = json!({
+            "schema_version": 1,
+            "product": "factorix",
+            "version": VERSION,
+            "source_commit": COMMIT,
+            "platform": "linux/amd64",
+            "artifact": {
+                "name": format!("FactoriX-{VERSION}-linux-amd64-online.zip"),
+                "length": 123,
+                "sha256": "a".repeat(64),
+            },
+            "oci": {
+                "reference": format!("factorix/appliance:{VERSION}"),
+                "manifest_digest": format!("sha256:{}", "b".repeat(64)),
+                "config_identity": format!("sha256:{}", "c".repeat(64)),
+            },
+            "compatibility": {"minimum_agent": "1.0.0", "minimum_config_schema": 1},
+        });
+        let legacy = validate_release_metadata_value(&v1, Some(VERSION), Some("linux/amd64"), Some(COMMIT)).unwrap();
+        assert!(legacy.remote_oci.is_none());
+        let legacy_value = serde_json::to_value(&legacy).unwrap();
+        assert!(legacy_value.get("remote_oci").is_none());
+        ensure_remote_oci_for_channel(&legacy, Channel::Staging).unwrap();
+        ensure_remote_oci_for_channel(&legacy, Channel::Internal).unwrap();
+
+        let remote = json!({
+            "repository": REMOTE_REPOSITORY_STAGING,
+            "platform": "linux/amd64",
+            "manifest_digest": format!("sha256:{}", "d".repeat(64)),
+            "config_identity": format!("sha256:{}", "c".repeat(64)),
+            "manifest_length": 2048,
+        });
+        let mut v2 = v1.clone();
+        v2["schema_version"] = json!(2);
+        v2["remote_oci"] = remote.clone();
+        let staged = validate_release_metadata_value(&v2, Some(VERSION), Some("linux/amd64"), Some(COMMIT)).unwrap();
+        assert_eq!(staged.remote_oci.as_ref().unwrap().manifest_length, 2048);
+        let staged_value = serde_json::to_value(&staged).unwrap();
+        assert_eq!(staged_value["remote_oci"], remote);
+        ensure_remote_oci_for_channel(&staged, Channel::Staging).unwrap();
+        assert!(ensure_remote_oci_for_channel(&staged, Channel::Internal).is_err());
+
+        let mut internal_value = v2.clone();
+        internal_value["remote_oci"]["repository"] = json!(REMOTE_REPOSITORY_INTERNAL);
+        let internal = validate_release_metadata_value(&internal_value, None, None, None).unwrap();
+        ensure_remote_oci_for_channel(&internal, Channel::Internal).unwrap();
+        assert!(ensure_remote_oci_for_channel(&internal, Channel::Staging).is_err());
+
+        let mut invalid = 0usize;
+        let mut reject = |mutate: &dyn Fn(&mut Value)| {
+            let mut candidate = v2.clone();
+            mutate(&mut candidate);
+            assert!(
+                validate_release_metadata_value(&candidate, None, None, None).is_err(),
+                "invalid remote OCI metadata accepted: {candidate}"
+            );
+            invalid += 1;
+        };
+        for repository in [
+            "ghcr.io/other/factorix-appliance",
+            "https://ghcr.io/dangtai111325/factorix-appliance",
+            "ghcr.io/dangtai111325/factorix-appliance:latest",
+            "GHCR.IO/dangtai111325/factorix-appliance",
+            "user@ghcr.io/dangtai111325/factorix-appliance",
+            "ghcr.io:443/dangtai111325/factorix-appliance",
+            "ghcr.io/dangtai111325/factorix-appliance-staging/child",
+            "",
+        ] {
+            reject(&|candidate| candidate["remote_oci"]["repository"] = json!(repository));
+        }
+        reject(&|candidate| candidate["remote_oci"]["platform"] = json!("windows/amd64"));
+        reject(&|candidate| candidate["platform"] = json!("windows/amd64"));
+        reject(&|candidate| candidate["remote_oci"]["config_identity"] = json!(format!("sha256:{}", "e".repeat(64))));
+        reject(&|candidate| candidate["oci"]["config_identity"] = json!(format!("sha256:{}", "e".repeat(64))));
+        reject(&|candidate| candidate["artifact"]["name"] = json!(format!("FactoriX-{VERSION}-linux-amd64-offline.zip")));
+        for length in [json!(0), json!(4 * 1024 * 1024u64 + 1), json!(true), json!(false), json!("2048")] {
+            reject(&|candidate| candidate["remote_oci"]["manifest_length"] = length.clone());
+        }
+        for digest in [
+            format!("sha256:{}", "D".repeat(64)),
+            format!("sha256:{}", "d".repeat(63)),
+            "d".repeat(64),
+            format!("sha256:{}x", "d".repeat(64)),
+        ] {
+            reject(&|candidate| candidate["remote_oci"]["manifest_digest"] = json!(digest));
+        }
+        reject(&|candidate| { candidate["remote_oci"].as_object_mut().unwrap().remove("manifest_length"); });
+        reject(&|candidate| candidate["remote_oci"]["extra"] = json!(1));
+        reject(&|candidate| candidate["unexpected"] = json!(true));
+        reject(&|candidate| candidate["schema_version"] = json!(1));
+        reject(&|candidate| candidate["schema_version"] = json!(3));
+        reject(&|candidate| { candidate["schema_version"] = json!(2); candidate.as_object_mut().unwrap().remove("remote_oci"); });
+        assert!(invalid > 30);
     }
 }

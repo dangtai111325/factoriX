@@ -100,6 +100,11 @@ MAX_STRING = 512
 MAX_ARTIFACT_BYTES = 32 * 1024**3
 MAX_SEQUENCE = 2**31 - 1
 MAX_CONFIG_SCHEMA = 1_000_000
+MAX_REMOTE_MANIFEST_BYTES = 4 * 1024 * 1024
+REMOTE_REPOSITORY_STAGING = "ghcr.io/dangtai111325/factorix-appliance-staging"
+REMOTE_REPOSITORY_INTERNAL = "ghcr.io/dangtai111325/factorix-appliance"
+REMOTE_REPOSITORIES = (REMOTE_REPOSITORY_STAGING, REMOTE_REPOSITORY_INTERNAL)
+REMOTE_REPOSITORY_BY_CHANNEL = {"staging": REMOTE_REPOSITORY_STAGING, "internal": REMOTE_REPOSITORY_INTERNAL}
 
 ROOT_TTL = timedelta(days=365)
 TARGETS_TTL = timedelta(days=30)
@@ -273,6 +278,24 @@ def validate_oci(value: Any) -> dict[str, str]:
     return oci
 
 
+def validate_remote_oci(value: Any) -> dict[str, Any]:
+    remote = _expect_dict(
+        value,
+        {"repository", "platform", "manifest_digest", "config_identity", "manifest_length"},
+        label="remote_oci",
+    )
+    repository = _expect_str(remote["repository"], "remote_oci.repository", max_len=256)
+    if repository not in REMOTE_REPOSITORIES:
+        raise MetadataError("Unsupported remote OCI repository")
+    _expect_str(remote["platform"], "remote_oci.platform", max_len=32)
+    if remote["platform"] != "linux/amd64":
+        raise MetadataError("Unsupported remote OCI platform")
+    _expect_str(remote["manifest_digest"], "remote_oci.manifest_digest", max_len=71, pattern=OCI_DIGEST_RE)
+    _expect_str(remote["config_identity"], "remote_oci.config_identity", max_len=71, pattern=OCI_DIGEST_RE)
+    _expect_int(remote["manifest_length"], "remote_oci.manifest_length", minimum=1, maximum=MAX_REMOTE_MANIFEST_BYTES)
+    return remote
+
+
 def validate_compatibility(value: Any) -> dict[str, Any]:
     compatibility = _expect_dict(value, {"minimum_agent", "minimum_config_schema"}, label="compatibility")
     _expect_version(compatibility["minimum_agent"], "compatibility.minimum_agent")
@@ -293,9 +316,10 @@ def make_release_metadata(
     oci_config_identity: str,
     minimum_agent: str,
     minimum_config_schema: int,
+    remote_oci: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     document: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 1 if remote_oci is None else 2,
         "product": PRODUCT,
         "version": version,
         "source_commit": source_commit,
@@ -311,6 +335,10 @@ def make_release_metadata(
             "minimum_config_schema": minimum_config_schema,
         },
     }
+    if remote_oci is not None:
+        if not isinstance(remote_oci, Mapping):
+            raise MetadataError("remote_oci must be an object")
+        document["remote_oci"] = dict(remote_oci)
     validate_release_metadata(document)
     return document
 
@@ -323,13 +351,15 @@ def validate_release_metadata(
     expected_source_commit: str | None = None,
     expected_artifact_sha256: str | None = None,
     expected_oci_digest: str | None = None,
+    expected_channel: str | None = None,
 ) -> dict[str, Any]:
-    document = _expect_dict(
-        value,
-        {"schema_version", "product", "version", "source_commit", "platform", "artifact", "oci", "compatibility"},
-        label="release metadata",
-    )
-    _expect_int(document["schema_version"], "schema_version", minimum=1, maximum=1)
+    if not isinstance(value, dict):
+        raise MetadataError("release metadata must be an object")
+    schema_version = _expect_int(value.get("schema_version"), "schema_version", minimum=1, maximum=2)
+    required = {"schema_version", "product", "version", "source_commit", "platform", "artifact", "oci", "compatibility"}
+    if schema_version == 2:
+        required.add("remote_oci")
+    document = _expect_dict(value, required, label="release metadata")
     if document["product"] != PRODUCT:
         raise MetadataError("Unsupported product")
     version = _expect_version(document["version"], "version")
@@ -337,9 +367,21 @@ def validate_release_metadata(
     platform = _expect_str(document["platform"], "platform", max_len=32)
     if platform not in PLATFORMS:
         raise MetadataError("Unsupported platform")
-    validate_artifact(document["artifact"])
-    validate_oci(document["oci"])
+    artifact = validate_artifact(document["artifact"])
+    oci = validate_oci(document["oci"])
     validate_compatibility(document["compatibility"])
+    remote_oci = validate_remote_oci(document["remote_oci"]) if schema_version == 2 else None
+    if remote_oci is not None:
+        if platform != "linux/amd64" or remote_oci["platform"] != platform:
+            raise MetadataError("Remote OCI platform mismatch")
+        if not artifact["name"].endswith("-online.zip"):
+            raise MetadataError("Remote OCI release requires an online-dependency artifact")
+        if remote_oci["config_identity"] != oci["config_identity"]:
+            raise MetadataError("Remote OCI config identity mismatch")
+        if expected_channel is not None:
+            repository = REMOTE_REPOSITORY_BY_CHANNEL.get(expected_channel)
+            if repository is None or remote_oci["repository"] != repository:
+                raise MetadataError("Remote OCI repository does not match channel")
     if expected_version is not None and version != expected_version:
         raise MetadataError("Version mismatch")
     if expected_platform is not None and platform != expected_platform:

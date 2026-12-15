@@ -192,6 +192,7 @@ def _load_verified_channel(
                     "source_commit": None,
                     "artifact": None,
                     "oci": None,
+                    "remote_oci": None,
                     "compatibility": None,
                     "release_target": None,
                     "artifact_target": None,
@@ -222,6 +223,7 @@ def _load_verified_channel(
             expected_source_commit=pointer["source_commit"],
             expected_artifact_sha256=expected_artifact_sha256,
             expected_oci_digest=expected_oci_digest,
+            expected_channel=channel,
         )
         if (
             pointer["artifact"] != release["artifact"]
@@ -251,6 +253,7 @@ def _load_verified_channel(
                 "source_commit": pointer["source_commit"],
                 "artifact": release["artifact"],
                 "oci": release["oci"],
+                "remote_oci": release.get("remote_oci"),
                 "compatibility": release["compatibility"],
                 "release_target": release_path,
                 "artifact_target": artifact_path,

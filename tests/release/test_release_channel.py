@@ -1612,3 +1612,130 @@ def test_online_profile_publish_and_canonical_artifact_guards(tmp_path: Path) ->
             ambiguous_releases, VERSION, repository=repo, channel="staging",
             signers=load_signers(key_paths), apply=True, now=utc_now(),
         )
+
+
+def test_release_metadata_remote_oci_schema_is_strict_and_channel_scoped() -> None:
+    def make(**overrides):
+        values = dict(
+            version=VERSION,
+            source_commit=COMMIT,
+            platform="linux/amd64",
+            artifact_name=f"FactoriX-{VERSION}-linux-amd64-online.zip",
+            artifact_length=123,
+            artifact_sha256="a" * 64,
+            oci_reference=f"factorix/appliance:{VERSION}",
+            oci_manifest_digest="sha256:" + "b" * 64,
+            oci_config_identity="sha256:" + "c" * 64,
+            minimum_agent="1.0.0",
+            minimum_config_schema=1,
+            remote_oci=None,
+        )
+        values.update(overrides)
+        return ch.make_release_metadata(**values)
+
+    remote = {
+        "repository": ch.REMOTE_REPOSITORY_STAGING,
+        "platform": "linux/amd64",
+        "manifest_digest": "sha256:" + "d" * 64,
+        "config_identity": "sha256:" + "c" * 64,
+        "manifest_length": 2048,
+    }
+    legacy = make()
+    assert legacy["schema_version"] == 1 and "remote_oci" not in legacy
+    assert ch.validate_release_metadata(legacy, expected_channel="staging") is legacy
+    assert ch.validate_release_metadata(legacy, expected_channel="internal") is legacy
+    document = make(remote_oci=remote)
+    assert document["schema_version"] == 2 and document["remote_oci"] == remote
+    validated = ch.validate_release_metadata(document, expected_channel="staging")
+    assert validated["remote_oci"] == remote
+    internal = make(remote_oci={**remote, "repository": ch.REMOTE_REPOSITORY_INTERNAL})
+    assert ch.validate_release_metadata(internal, expected_channel="internal")["remote_oci"]["repository"] == ch.REMOTE_REPOSITORY_INTERNAL
+    for bad_channel in ("internal", "stable"):
+        with pytest.raises(ch.MetadataError, match="repository does not match channel"):
+            ch.validate_release_metadata(document, expected_channel=bad_channel)
+    with pytest.raises(ch.MetadataError, match="repository does not match channel"):
+        ch.validate_release_metadata(internal, expected_channel="staging")
+    with pytest.raises(ch.MetadataError):
+        make(remote_oci={**remote, "repository": "ghcr.io/dangtai111325/factorix-appliance/extra"})
+
+    def assert_rejected(mutator, *, channel="staging") -> None:
+        candidate = json.loads(json.dumps(document))
+        mutator(candidate)
+        with pytest.raises(ch.MetadataError):
+            ch.validate_release_metadata(candidate, expected_channel=channel)
+
+    repositories = [
+        "ghcr.io/other/factorix-appliance", "https://ghcr.io/dangtai111325/factorix-appliance",
+        "ghcr.io/dangtai111325/factorix-appliance:latest", "GHCR.IO/dangtai111325/factorix-appliance",
+        "user@ghcr.io/dangtai111325/factorix-appliance", "ghcr.io:443/dangtai111325/factorix-appliance",
+        "ghcr.io/dangtai111325/factorix-appliance-staging/child", "",
+    ]
+    for repository in repositories:
+        assert_rejected(lambda d, r=repository: d["remote_oci"].__setitem__("repository", r))
+    assert_rejected(lambda d: d["remote_oci"].__setitem__("platform", "windows/amd64"))
+    assert_rejected(lambda d: d.__setitem__("platform", "windows/amd64"))
+    assert_rejected(lambda d: d["remote_oci"].__setitem__("config_identity", "sha256:" + "e" * 64))
+    assert_rejected(lambda d: d["oci"].__setitem__("config_identity", "sha256:" + "e" * 64))
+    assert_rejected(lambda d: d["artifact"].__setitem__("name", f"FactoriX-{VERSION}-linux-amd64-offline.zip"))
+    for length in (0, 4 * 1024 * 1024 + 1, True, False, "2048"):
+        assert_rejected(lambda d, value=length: d["remote_oci"].__setitem__("manifest_length", value))
+    for digest in ("sha256:" + "D" * 64, "sha256:" + "d" * 63, "d" * 64, "sha256:" + "d" * 64 + "x"):
+        assert_rejected(lambda d, value=digest: d["remote_oci"].__setitem__("manifest_digest", value))
+    assert_rejected(lambda d: d["remote_oci"].pop("manifest_length"))
+    assert_rejected(lambda d: d["remote_oci"].__setitem__("extra", 1))
+    assert_rejected(lambda d: d.update({"schema_version": 1, "remote_oci": remote}))
+    assert_rejected(lambda d: d.__setitem__("schema_version", 2) if d.pop("remote_oci", None) else None)
+    assert_rejected(lambda d: d.__setitem__("schema_version", 3))
+    assert_rejected(lambda d: d.__setitem__("unexpected", True))
+    assert_rejected(lambda d: d["remote_oci"].__setitem__("repository", ch.REMOTE_REPOSITORY_STAGING), channel="internal")
+
+
+def test_online_signed_v2_remote_oci_verify_reads_signed_field_without_artifact_download(tmp_path: Path, monkeypatch) -> None:
+    import dataclasses
+
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo")
+    output_root = tmp_path / "releases"
+    zip_path, _entry = seed_release(output_root, tmp_path / "builds", VERSION, profile="online")
+    original = channel_publish.load_qualified_release
+
+    @dataclasses.dataclass(frozen=True)
+    class RemoteQualifiedRelease(channel_publish.QualifiedRelease):
+        remote_oci: dict | None = None
+
+        def release_metadata(self) -> dict:
+            values = {field.name: getattr(self, field.name) for field in dataclasses.fields(channel_publish.QualifiedRelease)}
+            return ch.make_release_metadata(
+                version=values["version"], source_commit=values["source_commit"], platform=values["platform"],
+                artifact_name=values["artifact_name"], artifact_length=values["length"], artifact_sha256=values["sha256"],
+                oci_reference=values["oci_reference"], oci_manifest_digest=values["oci_manifest_digest"],
+                oci_config_identity=values["oci_config_identity"], minimum_agent=values["minimum_agent"],
+                minimum_config_schema=values["minimum_config_schema"], remote_oci=self.remote_oci,
+            )
+
+    def load_remote(output, version, *, platform="linux/amd64"):
+        base = original(output, version, platform=platform)
+        values = {field.name: getattr(base, field.name) for field in dataclasses.fields(channel_publish.QualifiedRelease)}
+        return RemoteQualifiedRelease(**values, remote_oci={
+            "repository": ch.REMOTE_REPOSITORY_STAGING,
+            "platform": "linux/amd64",
+            "manifest_digest": "sha256:" + "d" * 64,
+            "config_identity": base.oci_config_identity,
+            "manifest_length": 2048,
+        })
+
+    monkeypatch.setattr(channel_publish, "load_qualified_release", load_remote)
+    publish = channel_publish.publish_release(
+        output_root, VERSION, repository=repo, channel="staging",
+        signers=load_signers(key_paths), apply=True, now=utc_now(),
+    )
+    assert publish["status"] == "published"
+    assert zip_path.stat().st_size > 0
+    # inspect_channel verifies TUF metadata and the signed release target without copying the ZIP.
+    inspected = channel_client.inspect_channel(repo, "staging", pinned, expected_version=VERSION, expected_platform="linux/amd64")
+    assert inspected["verified"] is True and inspected["artifact_verified"] is False
+    assert inspected["remote_oci"]["repository"] == ch.REMOTE_REPOSITORY_STAGING
+    assert inspected["release"]["schema_version"] == 2
+    assert inspected["release"]["remote_oci"] == inspected["remote_oci"]
+    assert inspected["release"]["oci"]["config_identity"] == inspected["remote_oci"]["config_identity"]
+    # v1 output must retain the legacy top-level shape.
+    assert "remote_oci" in inspected and "remote_oci" in inspected["release"]

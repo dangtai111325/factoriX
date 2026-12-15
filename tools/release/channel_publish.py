@@ -396,6 +396,7 @@ def _verify_state_chain(store: StaticRepositoryStore, channel: str, *, require_r
                     expected_source_commit=pointer["source_commit"],
                     expected_artifact_sha256=pointer["artifact"]["sha256"],
                     expected_oci_digest=pointer["oci"]["manifest_digest"],
+                    expected_channel=channel,
                 )
             except Exception as exc:
                 raise PublicationError(f"Invalid release metadata target: {exc}") from exc
