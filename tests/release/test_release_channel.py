@@ -35,6 +35,7 @@ from tools.release.channel_store import (  # noqa: E402
     ImmutableConflict,
     StaticRepositoryStore,
     StoreError,
+    target_storage_relpath,
 )
 
 VERSION = "1.0.0-beta.1"
@@ -375,7 +376,9 @@ def test_staging_publish_valid_update_over_http_and_readonly_cli(tmp_path: Path,
     assert planned["dry_run"] is True
     assert planned["channel"] == "staging"
     assert planned["sequence"] == 1
+    provenance_path = ch.package_provenance_target_path(VERSION, "linux/amd64")
     assert "put_target_stream:" in " ".join(planned["planned_operations"])
+    assert f"put_target_bytes:{provenance_path}" in planned["planned_operations"]
     assert (output_root / "release-index.json").read_bytes() == index_before
     assert tree_snapshot(repo) == repo_before
 
@@ -420,6 +423,7 @@ def test_staging_publish_valid_update_over_http_and_readonly_cli(tmp_path: Path,
         "timestamp",
     ]
     assert [entry["kind"] for entry in result["writes"][:3]] == ["target", "target", "target"]
+    assert any(entry["kind"] == "target" and entry["target"] == provenance_path for entry in result["writes"])
     assert (repo.stat().st_mode & 0o077) == 0
     assert ((repo / "staging" / "targets").stat().st_mode & 0o077) == 0
 
@@ -456,6 +460,38 @@ def test_staging_publish_valid_update_over_http_and_readonly_cli(tmp_path: Path,
         artifact_file = cache / "artifact.zip"
         updater.download_target(artifact_info, str(artifact_file))
         assert artifact_file.read_bytes() == zip_path.read_bytes()
+        provenance_info = updater.get_targetinfo(provenance_path)
+        assert provenance_info is not None
+        provenance_file = cache / "package-provenance.json"
+        updater.download_target(provenance_info, str(provenance_file))
+        provenance = json.loads(provenance_file.read_bytes())
+        assert set(provenance) == {
+            "schema_version",
+            "artifact_sha256",
+            "release_metadata_sha256",
+            "manifest_sha256",
+            "package_fingerprint",
+            "compose_sha256",
+        }
+        with zipfile.ZipFile(zip_path) as archive:
+            archive_root = f"FactoriX-{VERSION}"
+            raw_manifest = archive.read(f"{archive_root}/release/manifest.json")
+            raw_checksums = archive.read(f"{archive_root}/release/SHA256SUMS.txt")
+            raw_compose = archive.read(f"{archive_root}/deployment/compose.yaml")
+        expected_provenance = {
+            "schema_version": 1,
+            "artifact_sha256": result["artifact"]["sha256"],
+            "release_metadata_sha256": pointer["release_metadata_sha256"],
+            "manifest_sha256": hashlib.sha256(raw_manifest).hexdigest(),
+            "package_fingerprint": hashlib.sha256(raw_checksums).hexdigest(),
+            "compose_sha256": hashlib.sha256(raw_compose).hexdigest(),
+        }
+        assert provenance == expected_provenance
+        assert ch.validate_package_provenance(
+            provenance,
+            expected_artifact_sha256=result["artifact"]["sha256"],
+            expected_release_metadata_sha256=pointer["release_metadata_sha256"],
+        ) == expected_provenance
         assert updater._trusted_set.targets.version == 2
         assert updater._trusted_set.snapshot.version == 2
         assert updater._trusted_set.timestamp.version == 2
@@ -487,6 +523,111 @@ def test_staging_publish_valid_update_over_http_and_readonly_cli(tmp_path: Path,
         assert inspected["release"]["oci"]["config_identity"] == result["oci"]["config_identity"]
         assert tree_snapshot(repo) == repo_before_cli
         assert (output_root / "release-index.json").read_bytes() == index_before_cli
+
+
+def test_package_provenance_rejects_tampering_and_legacy_repo_reads(tmp_path: Path) -> None:
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo")
+    output_root = tmp_path / "releases"
+    seed_release(output_root, tmp_path / "builds", VERSION)
+    first = publish_simple(tmp_path, repo, key_paths, VERSION)
+    store = StaticRepositoryStore(repo)
+    channel_dir = repo / "staging"
+    provenance_path = ch.package_provenance_target_path(VERSION, "linux/amd64")
+    state = channel_publish._verify_state_chain(store, "staging")
+    assert state is not None
+    assert state.package_provenance is not None
+    provenance = state.package_provenance
+    assert provenance["artifact_sha256"] == first["artifact"]["sha256"]
+    provenance_bytes = ch.encode_json(provenance)
+    provenance_sha = hashlib.sha256(provenance_bytes).hexdigest()
+    storage_file = channel_dir / target_storage_relpath(provenance_path, provenance_sha)
+    assert storage_file.is_file()
+    original_bytes = storage_file.read_bytes()
+
+    with pytest.raises(ch.MetadataError):
+        ch.validate_package_provenance(
+            {**provenance, "schema_version": True},
+            expected_artifact_sha256=provenance["artifact_sha256"],
+            expected_release_metadata_sha256=provenance["release_metadata_sha256"],
+        )
+    with pytest.raises(ch.MetadataError):
+        ch.validate_package_provenance(
+            {**provenance, "unexpected": 1},
+            expected_artifact_sha256=provenance["artifact_sha256"],
+            expected_release_metadata_sha256=provenance["release_metadata_sha256"],
+        )
+    with pytest.raises(ch.MetadataError):
+        ch.validate_package_provenance(
+            provenance,
+            expected_artifact_sha256="0" * 64,
+            expected_release_metadata_sha256=provenance["release_metadata_sha256"],
+        )
+
+    storage_file.chmod(0o600)
+    storage_file.write_bytes(original_bytes[:-1] + b" ")
+    with pytest.raises(channel_publish.PublicationError, match="Invalid package provenance target"):
+        channel_publish._verify_state_chain(store, "staging")
+    storage_file.unlink()
+    with pytest.raises(channel_publish.PublicationError, match="Package provenance target file is missing"):
+        channel_publish._verify_state_chain(store, "staging")
+    storage_file.write_bytes(original_bytes)
+    storage_file.chmod(0o600)
+
+    state = channel_publish._verify_state_chain(store, "staging")
+    assert state is not None
+    signers = load_signers(key_paths)
+
+    def resign_without_provenance(current) -> None:
+        tuf_repo = ch.StaticTUFRepository(
+            store,
+            "staging",
+            signers,
+            now=utc_now(),
+            expected_latest_sha={"root": current.latest_sha.get("root"), "timestamp": current.latest_sha.get("timestamp")},
+        )
+        with tuf_repo.edit_targets() as targets:
+            del targets.targets[provenance_path]
+        changed, _ = tuf_repo.do_snapshot()
+        assert changed
+        changed, _ = tuf_repo.do_timestamp()
+        assert changed
+
+    resign_without_provenance(state)
+    legacy_state = channel_publish._verify_state_chain(store, "staging")
+    assert legacy_state is not None
+    assert legacy_state.package_provenance is None
+    inspected = channel_client.inspect_channel(repo, "staging", pinned, expected_version=VERSION)
+    assert inspected["verified"] is True
+    legacy_repo_bytes = tree_snapshot(repo)
+    legacy_plan = channel_publish.publish_release(
+        output_root, VERSION, repository=repo, channel="staging", apply=False, now=utc_now()
+    )
+    assert legacy_plan["status"] == "unchanged"
+    assert tree_snapshot(repo) == legacy_repo_bytes
+
+    bad_provenance = {**provenance, "compose_sha256": "f" * 64}
+    bad_bytes = ch.encode_json(bad_provenance)
+    store.put_target_bytes("staging", provenance_path, bad_bytes)
+    tuf_repo = ch.StaticTUFRepository(
+        store,
+        "staging",
+        signers,
+        now=utc_now(),
+        expected_latest_sha={"root": legacy_state.latest_sha.get("root"), "timestamp": legacy_state.latest_sha.get("timestamp")},
+    )
+    with tuf_repo.edit_targets() as targets:
+        targets.targets[provenance_path] = ch.TargetFile.from_data(provenance_path, bad_bytes)
+    changed, _ = tuf_repo.do_snapshot()
+    assert changed
+    changed, _ = tuf_repo.do_timestamp()
+    assert changed
+    state = channel_publish._verify_state_chain(store, "staging")
+    assert state is not None
+    assert state.package_provenance == bad_provenance
+    with pytest.raises(channel_publish.PublicationError, match="package provenance does not match"):
+        channel_publish.publish_release(
+            output_root, VERSION, repository=repo, channel="staging", apply=False, now=utc_now()
+        )
 
 
 def test_idempotent_publish_and_immutable_target_refusal(tmp_path: Path) -> None:

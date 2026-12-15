@@ -476,6 +476,51 @@ def release_target_path(version: str, platform: str) -> str:
     return f"releases/{version}/{platform.replace('/', '-')}/release.json"
 
 
+def package_provenance_target_path(version: str, platform: str) -> str:
+    version_key(version)
+    if platform not in PLATFORMS:
+        raise MetadataError("Unsupported platform")
+    return f"releases/{version}/{platform.replace('/', '-')}/package-provenance.json"
+
+
+def validate_package_provenance(
+    value: Any,
+    *,
+    expected_artifact_sha256: str,
+    expected_release_metadata_sha256: str,
+) -> dict[str, Any]:
+    document = _expect_dict(
+        value,
+        {
+            "schema_version",
+            "artifact_sha256",
+            "release_metadata_sha256",
+            "manifest_sha256",
+            "package_fingerprint",
+            "compose_sha256",
+        },
+        label="package provenance",
+    )
+    _expect_int(document["schema_version"], "schema_version", minimum=1, maximum=1)
+    for field in (
+        "artifact_sha256",
+        "release_metadata_sha256",
+        "manifest_sha256",
+        "package_fingerprint",
+        "compose_sha256",
+    ):
+        _expect_str(document[field], field, max_len=64, pattern=SHA256_RE)
+    if not isinstance(expected_artifact_sha256, str) or not SHA256_RE.fullmatch(expected_artifact_sha256):
+        raise MetadataError("Invalid expected artifact digest")
+    if not isinstance(expected_release_metadata_sha256, str) or not SHA256_RE.fullmatch(expected_release_metadata_sha256):
+        raise MetadataError("Invalid expected release metadata digest")
+    if document["artifact_sha256"] != expected_artifact_sha256:
+        raise MetadataError("Artifact digest mismatch")
+    if document["release_metadata_sha256"] != expected_release_metadata_sha256:
+        raise MetadataError("Release metadata digest mismatch")
+    return document
+
+
 def artifact_target_path(version: str, platform: str, artifact_name: str) -> str:
     version_key(version)
     if platform not in PLATFORMS:

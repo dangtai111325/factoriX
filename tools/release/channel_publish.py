@@ -54,9 +54,26 @@ class QualifiedRelease:
     oci_config_identity: str
     minimum_agent: str
     minimum_config_schema: int
+    manifest_sha256: str
+    package_fingerprint: str
+    compose_sha256: str
 
     def artifact(self) -> dict[str, Any]:
         return {"name": self.artifact_name, "length": self.length, "sha256": self.sha256}
+
+    def package_provenance(self, release_metadata_sha256: str) -> dict[str, Any]:
+        return ch.validate_package_provenance(
+            {
+                "schema_version": 1,
+                "artifact_sha256": self.sha256,
+                "release_metadata_sha256": release_metadata_sha256,
+                "manifest_sha256": self.manifest_sha256,
+                "package_fingerprint": self.package_fingerprint,
+                "compose_sha256": self.compose_sha256,
+            },
+            expected_artifact_sha256=self.sha256,
+            expected_release_metadata_sha256=release_metadata_sha256,
+        )
 
     def oci(self) -> dict[str, str]:
         return {
@@ -97,6 +114,7 @@ class ChannelState:
     release: dict[str, Any] | None
     release_target: Any | None
     artifact_target: Any | None
+    package_provenance: dict[str, Any] | None = None
 
 
 def _resolve_now(now: datetime | None) -> datetime:
@@ -129,39 +147,6 @@ def _read_small_regular(path: Path, *, max_bytes: int, label: str) -> bytes:
         if not data or len(data) > max_bytes:
             raise PublicationError(f"{label} is empty or exceeds its size bound")
         return data
-    finally:
-        if fd >= 0:
-            os.close(fd)
-
-
-def _stream_sha256_file(path: Path, *, max_bytes: int, label: str) -> tuple[str, int]:
-    if path.is_symlink():
-        raise PublicationError(f"{label} must not be a symlink")
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
-    try:
-        fd = os.open(path, flags)
-    except OSError as exc:
-        raise PublicationError(f"Unable to open {label} safely") from exc
-    try:
-        info = os.fstat(fd)
-        if not stat.S_ISREG(info.st_mode):
-            raise PublicationError(f"{label} is not a regular file")
-        # Check on-disk size before reading; do not trust declared lengths.
-        if info.st_size <= 0 or info.st_size > max_bytes:
-            raise PublicationError(f"{label} is empty or exceeds its size bound")
-        expected_stat_size = info.st_size
-        digest = hashlib.sha256()
-        total = 0
-        with os.fdopen(fd, "rb") as stream:
-            fd = -1
-            while chunk := stream.read(4 * 1024 * 1024):
-                total += len(chunk)
-                if total > max_bytes:
-                    raise PublicationError(f"{label} exceeds its size bound while reading")
-                digest.update(chunk)
-        if total != expected_stat_size:
-            raise PublicationError(f"{label} changed size while reading")
-        return digest.hexdigest(), total
     finally:
         if fd >= 0:
             os.close(fd)
@@ -245,13 +230,12 @@ def load_qualified_release(output_root: Path, version: str, *, platform: str = D
 
     # Exact offline ZIP verification (streams entry checksums, bounded by packaging limits).
     try:
-        manifest = packaging.verify(zip_path)
+        verified = packaging.verify_qualified_zip(zip_path, max_bytes=ch.MAX_ARTIFACT_BYTES)
     except Exception as exc:
         raise PublicationError(f"Exact offline ZIP verification failed for {artifact_name}: {exc}") from exc
-
-    observed_sha, observed_length = _stream_sha256_file(
-        zip_path, max_bytes=ch.MAX_ARTIFACT_BYTES, label=f"qualified artifact {artifact_name}"
-    )
+    manifest = verified.manifest
+    observed_sha = verified.zip_sha256
+    observed_length = verified.zip_length
     if observed_sha != declared_sidecar_sha:
         raise PublicationError("Qualified artifact digest does not match its adjacent checksum")
     if entry.get("sha256") != observed_sha:
@@ -300,6 +284,9 @@ def load_qualified_release(output_root: Path, version: str, *, platform: str = D
         oci_config_identity=oci_config_identity,
         minimum_agent=compatibility["minimum_agent"],
         minimum_config_schema=compatibility["minimum_config_schema"],
+        manifest_sha256=verified.manifest_sha256,
+        package_fingerprint=verified.package_fingerprint,
+        compose_sha256=verified.compose_sha256,
     )
 
 
@@ -363,6 +350,7 @@ def _verify_state_chain(store: StaticRepositoryStore, channel: str, *, require_r
     release: dict[str, Any] | None = None
     release_target = None
     artifact_target = None
+    package_provenance: dict[str, Any] | None = None
     pointer_path = ch.pointer_target_path(channel)
     pointer_target = targets_md.signed.targets.get(pointer_path)
     if pointer_target is not None:
@@ -403,11 +391,12 @@ def _verify_state_chain(store: StaticRepositoryStore, channel: str, *, require_r
                 )
             except Exception as exc:
                 raise PublicationError(f"Invalid release metadata target: {exc}") from exc
+            release_metadata_sha = hashlib.sha256(release_bytes).hexdigest()
             if (
                 pointer["artifact"] != release["artifact"]
                 or pointer["oci"] != release["oci"]
                 or pointer["compatibility"] != release["compatibility"]
-                or hashlib.sha256(release_bytes).hexdigest() != pointer["release_metadata_sha256"]
+                or release_metadata_sha != pointer["release_metadata_sha256"]
             ):
                 raise PublicationError("Channel pointer does not match its bound release metadata")
             artifact_path = ch.artifact_target_path(release["version"], release["platform"], release["artifact"]["name"])
@@ -416,6 +405,26 @@ def _verify_state_chain(store: StaticRepositoryStore, channel: str, *, require_r
                 raise PublicationError("Channel pointer references missing artifact target")
             if artifact_target.length != release["artifact"]["length"] or artifact_target.hashes.get("sha256") != release["artifact"]["sha256"]:
                 raise PublicationError("Artifact target does not match release metadata")
+            provenance_path = ch.package_provenance_target_path(release["version"], release["platform"])
+            provenance_target = targets_md.signed.targets.get(provenance_path)
+            if provenance_target is not None:
+                provenance_sha = provenance_target.hashes.get("sha256")
+                if not isinstance(provenance_sha, str):
+                    raise PublicationError("Package provenance target is missing a SHA-256 hash")
+                provenance_bytes = store.read_target_bytes(
+                    channel, provenance_path, provenance_sha, max_bytes=ch.MAX_METADATA_BYTES
+                )
+                if provenance_bytes is None:
+                    raise PublicationError("Package provenance target file is missing")
+                try:
+                    provenance_target.verify_length_and_hashes(provenance_bytes)
+                    package_provenance = ch.validate_package_provenance(
+                        ch.parse_json_strict(provenance_bytes),
+                        expected_artifact_sha256=release["artifact"]["sha256"],
+                        expected_release_metadata_sha256=release_metadata_sha,
+                    )
+                except Exception as exc:
+                    raise PublicationError(f"Invalid package provenance target: {exc}") from exc
     return ChannelState(
         root_md=root_md,
         timestamp_md=timestamp_md,
@@ -433,6 +442,7 @@ def _verify_state_chain(store: StaticRepositoryStore, channel: str, *, require_r
         release=release,
         release_target=release_target,
         artifact_target=artifact_target,
+        package_provenance=package_provenance,
     )
 
 
@@ -520,7 +530,15 @@ def _result(
     return result
 
 
-def _historical_immutability_check(store: StaticRepositoryStore, channel: str, release: QualifiedRelease, release_path: str, release_sha: str) -> None:
+def _historical_immutability_check(
+    store: StaticRepositoryStore,
+    channel: str,
+    release: QualifiedRelease,
+    release_path: str,
+    release_sha: str,
+    provenance_path: str,
+    provenance_sha: str,
+) -> None:
     release_hashes = store.existing_target_hashes(channel, release_path)
     if release_hashes - {release_sha}:
         raise PublicationError("Release version already exists on channel with a different immutable target")
@@ -528,6 +546,9 @@ def _historical_immutability_check(store: StaticRepositoryStore, channel: str, r
     artifact_hashes = store.existing_target_hashes(channel, artifact_path)
     if artifact_hashes - {release.sha256}:
         raise PublicationError("Release version already exists on channel with a different immutable target")
+    provenance_hashes = store.existing_target_hashes(channel, provenance_path)
+    if provenance_hashes - {provenance_sha}:
+        raise PublicationError("Release version already exists on channel with a different package provenance target")
 
 
 def _plan_publish_operation(
@@ -541,8 +562,12 @@ def _plan_publish_operation(
     state = _verify_state_chain(store, channel, require_root=False)
     release_path = ch.release_target_path(release.version, release.platform)
     artifact_path = ch.artifact_target_path(release.version, release.platform, release.artifact_name)
+    provenance_path = ch.package_provenance_target_path(release.version, release.platform)
     release_bytes = ch.encode_json(release.release_metadata())
     release_sha = hashlib.sha256(release_bytes).hexdigest()
+    provenance_doc = release.package_provenance(release_sha)
+    provenance_bytes = ch.encode_json(provenance_doc)
+    provenance_sha = hashlib.sha256(provenance_bytes).hexdigest()
     pointer_path = ch.pointer_target_path(channel)
     if state is None:
         return _result(
@@ -558,6 +583,7 @@ def _plan_publish_operation(
                 "initialize-repository",
                 f"put_target_stream:{artifact_path}",
                 f"put_target_bytes:{release_path}",
+                f"put_target_bytes:{provenance_path}",
                 f"put_target_bytes:{pointer_path}",
                 "write_targets:1",
                 "write_snapshot:1",
@@ -567,6 +593,8 @@ def _plan_publish_operation(
             repository_initialized=False,
         )
     if state.pointer is not None and state.pointer["action"] != "withdraw" and _release_matches_pointer(state.pointer, release):
+        if state.package_provenance is not None and state.package_provenance != provenance_doc:
+            raise PublicationError("Channel package provenance does not match the qualified release")
         return _result(
             action=action,
             status="unchanged",
@@ -586,7 +614,9 @@ def _plan_publish_operation(
         and state.pointer.get("platform") == release.platform
     ):
         raise PublicationError("Release version already exists on channel with a different immutable target")
-    _historical_immutability_check(store, channel, release, release_path, release_sha)
+    _historical_immutability_check(
+        store, channel, release, release_path, release_sha, provenance_path, provenance_sha
+    )
     next_sequence = 1 if state.pointer is None else state.pointer["sequence"] + 1
     if next_sequence > ch.MAX_SEQUENCE:
         raise PublicationError("Channel sequence exceeded its maximum bound")
@@ -602,6 +632,7 @@ def _plan_publish_operation(
         planned_operations=[
             f"put_target_stream:{artifact_path}",
             f"put_target_bytes:{release_path}",
+            f"put_target_bytes:{provenance_path}",
             f"put_target_bytes:{pointer_path}",
             f"write_targets:{state.versions['targets'] + 1}",
             f"write_snapshot:{state.versions['snapshot'] + 1}",
@@ -627,7 +658,18 @@ def _apply_publish_operation(
     with store.lock_channel(channel):
         state = _verify_state_chain(store, channel, require_root=True)
         assert state is not None
+        release_path = ch.release_target_path(release.version, release.platform)
+        artifact_path = ch.artifact_target_path(release.version, release.platform, release.artifact_name)
+        provenance_path = ch.package_provenance_target_path(release.version, release.platform)
+        release_doc = release.release_metadata()
+        release_bytes = ch.encode_json(release_doc)
+        release_sha = hashlib.sha256(release_bytes).hexdigest()
+        provenance_doc = release.package_provenance(release_sha)
+        provenance_bytes = ch.encode_json(provenance_doc)
+        provenance_sha = hashlib.sha256(provenance_bytes).hexdigest()
         if state.pointer is not None and state.pointer["action"] != "withdraw" and _release_matches_pointer(state.pointer, release):
+            if state.package_provenance is not None and state.package_provenance != provenance_doc:
+                raise PublicationError("Channel package provenance does not match the qualified release")
             _record_channel_state(output_root, release.version, channel, action, state.pointer["sequence"])
             return _result(
                 action=action,
@@ -648,12 +690,9 @@ def _apply_publish_operation(
             and state.pointer.get("platform") == release.platform
         ):
             raise PublicationError("Release version already exists on channel with a different immutable target")
-        release_path = ch.release_target_path(release.version, release.platform)
-        artifact_path = ch.artifact_target_path(release.version, release.platform, release.artifact_name)
-        release_doc = release.release_metadata()
-        release_bytes = ch.encode_json(release_doc)
-        release_sha = hashlib.sha256(release_bytes).hexdigest()
-        _historical_immutability_check(store, channel, release, release_path, release_sha)
+        _historical_immutability_check(
+            store, channel, release, release_path, release_sha, provenance_path, provenance_sha
+        )
         next_sequence = 1 if state.pointer is None else state.pointer["sequence"] + 1
         if next_sequence > ch.MAX_SEQUENCE:
             raise PublicationError("Channel sequence exceeded its maximum bound")
@@ -675,6 +714,7 @@ def _apply_publish_operation(
         pointer_sha = hashlib.sha256(pointer_bytes).hexdigest()
         artifact_target = ch.TargetFile(length=release.length, hashes={"sha256": release.sha256}, path=artifact_path)
         release_target = ch.TargetFile.from_data(release_path, release_bytes)
+        provenance_target = ch.TargetFile.from_data(provenance_path, provenance_bytes)
         pointer_target = ch.TargetFile.from_data(pointer_path, pointer_bytes)
         expected_latest = {
             "root": state.latest_sha.get("root"),
@@ -705,6 +745,8 @@ def _apply_publish_operation(
             writes.append({"kind": "target", "target": artifact_path, "result": result})
             result = store.put_target_bytes(channel, release_path, release_bytes)
             writes.append({"kind": "target", "target": release_path, "result": result})
+            result = store.put_target_bytes(channel, provenance_path, provenance_bytes)
+            writes.append({"kind": "target", "target": provenance_path, "result": result})
             result = store.put_target_bytes(channel, pointer_path, pointer_bytes)
             writes.append({"kind": "target", "target": pointer_path, "result": result})
         except ImmutableConflict as exc:
@@ -719,6 +761,7 @@ def _apply_publish_operation(
                 targets.targets.clear()
                 targets.targets[pointer_path] = pointer_target
                 targets.targets[release_path] = release_target
+                targets.targets[provenance_path] = provenance_target
                 targets.targets[artifact_path] = artifact_target
             snapshot_changed, _ = repo.do_snapshot()
             if not snapshot_changed:
@@ -814,6 +857,10 @@ def promote_release(
         raise PublicationError(f"Source channel {from_channel} is withdrawn")
     if not _release_matches_pointer(source_state.pointer, release):
         raise PublicationError("Source channel active release does not match the requested qualified release")
+    if source_state.package_provenance is not None:
+        release_sha = hashlib.sha256(ch.encode_json(release.release_metadata())).hexdigest()
+        if source_state.package_provenance != release.package_provenance(release_sha):
+            raise PublicationError("Source channel package provenance does not match the qualified release")
     artifact_path = ch.artifact_target_path(release.version, release.platform, release.artifact_name)
     if not store.target_file_exists(from_channel, artifact_path, release.sha256, release.length):
         raise PublicationError("Source channel artifact target is missing or does not match the qualified artifact")
