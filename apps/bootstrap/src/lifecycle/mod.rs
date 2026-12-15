@@ -431,7 +431,7 @@ fn validate_project_postgres_target(
     project_ids: &BTreeMap<String, String>,
     postgres: &Value,
     network_info: &Value,
-    pg_image_id: &str,
+    pg_image: &verification::Image,
     other_endpoints: &[(String, Value)],
 ) -> Result<()> {
     let pg_id = project_ids
@@ -440,7 +440,7 @@ fn validate_project_postgres_target(
     ensure!(
         postgres["Id"] == pg_id.as_str() && postgres["State"]["Running"] == true
             && postgres["State"]["Health"]["Status"] == "healthy"
-            && postgres["Image"] == pg_image_id,
+            && postgres["Image"].as_str().is_some_and(|id| pg_image.matches_engine_id(id)),
         "Managed PostgreSQL container is not the healthy pinned project target; refusing maintenance container"
     );
     ensure!(
@@ -519,7 +519,7 @@ fn verify_project_postgres_target(
         }
     }
     validate_project_postgres_target(
-        network_id, network_name, &ids, &postgres, network_info, &pg_image.image_id, &others,
+        network_id, network_name, &ids, &postgres, network_info, pg_image, &others,
     )
 }
 
@@ -543,13 +543,15 @@ fn run_packaged_maintenance_job(
         "Packaged maintenance isolation requires recorded file-secret custody"
     );
     let m = manifest(root, i)?;
-    let image_id = m
+    let app_image = m
         .images
         .get("app")
-        .ok_or_else(|| anyhow!("Release manifest has no application image identity"))?
-        .image_id
-        .clone();
+        .ok_or_else(|| anyhow!("Release manifest has no application image identity"))?;
     d.check_identity()?;
+    let image_id = d
+        .image_id(&app_image.alias)?
+        .filter(|id| app_image.matches_engine_id(id))
+        .ok_or_else(|| anyhow!("Pinned application image is not available for managed database maintenance"))?;
     let network_name = format!("{}-net", i.plan.project);
     let (network_id, _) = owned_network(d, i, j)?;
     let name = maintenance_job_name(i, kind);
@@ -1084,6 +1086,7 @@ mod tests {
         env_snapshots: Mutex<Vec<String>>,
         stale_job: Mutex<Option<(String, Value)>>,
         compose_started: Mutex<bool>,
+        image_identity: Mutex<String>,
     }
 
     impl RecordingDocker {
@@ -1147,7 +1150,7 @@ mod tests {
                         .iter()
                         .find_map(|arg| arg.strip_prefix("reference="))
                     {
-                        let image_id = format!("sha256:{}", "a".repeat(64));
+                        let image_id = self.image_identity.lock().unwrap().clone();
                         stdout = format!("{alias} {image_id}\n").into_bytes();
                     }
                 }
@@ -1199,7 +1202,7 @@ mod tests {
                         networks.insert(self.network_name.clone(), endpoint(target, alias));
                         stdout = serde_json::to_vec(&json!({
                             "Id": target,
-                            "Image": format!("sha256:{}", "a".repeat(64)),
+                            "Image": self.image_identity.lock().unwrap().clone(),
                             "State": {"Running": true, "Status": "running", "Health": {"Status": "healthy"}},
                             "Config": {"Labels": project_labels(service)},
                             "HostConfig": {"NetworkMode": self.network_name},
@@ -1362,6 +1365,7 @@ mod tests {
             env_snapshots: Mutex::new(Vec::new()),
             stale_job: Mutex::new(None),
             compose_started: Mutex::new(false),
+            image_identity: Mutex::new(image_id),
         });
         let d = Docker::with_mock("fixture-daemon", recorder.clone());
         Ok((dir, root, i, j, d, recorder))
@@ -1583,6 +1587,41 @@ mod tests {
     }
 
     #[test]
+    fn packaged_maintenance_uses_observed_engine_manifest_identity() -> Result<()> {
+        let (_dir, root, mut i, mut j, d, recorder) = packaged_fixture("install", "IN_PROGRESS")?;
+        let manifest_id = format!("sha256:{}", "b".repeat(64));
+        let mut m: Manifest = registry::read_json(&root.join("release-manifest.json"))?;
+        for image in m.images.values_mut() {
+            image.manifest_digest = Some(manifest_id.clone());
+        }
+        registry::write_json(&root.join("release-manifest.json"), &m)?;
+        i.manifest_sha256 = verification::hash(&root.join("release-manifest.json"))?;
+        *recorder.image_identity.lock().unwrap() = manifest_id.clone();
+        let error = start_core(&d, &root, &i, &mut j, DatabaseBootstrap::FreshInstall)
+            .expect_err("schema verification failure must refuse startup");
+        assert!(error.to_string().contains("schema verification failed"));
+        let calls = recorder.calls();
+        let provision = calls.iter().find(|call| classify(call) == "provision").expect("direct provision call");
+        let migrate = calls.iter().find(|call| classify(call) == "migrate").expect("direct migrate call");
+        assert_minimal_packaged_job(provision, "provision", &i, &j, &manifest_id);
+        assert_minimal_packaged_job(migrate, "migrate", &i, &j, &manifest_id);
+        let config_id = format!("sha256:{}", "a".repeat(64));
+        for call in calls.iter().filter(|call| call.first().map(String::as_str) == Some("run")) {
+            assert!(!call.iter().any(|arg| arg == &config_id || arg == "factorix/app:0.1.0"), "{call:?}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn packaged_maintenance_refuses_unverified_engine_image_before_run() -> Result<()> {
+        let (_dir, root, i, mut j, d, recorder) = packaged_fixture("install", "IN_PROGRESS")?;
+        *recorder.image_identity.lock().unwrap() = format!("sha256:{}", "c".repeat(64));
+        assert!(start_core(&d, &root, &i, &mut j, DatabaseBootstrap::FreshInstall).is_err());
+        assert!(!recorder.calls().iter().any(|call| call.first().map(String::as_str) == Some("run")));
+        Ok(())
+    }
+
+    #[test]
     fn postgres_endpoint_validation_rejects_ambiguity_and_unhealthy_targets() {
         let pg_id = "1".repeat(64);
         let rabbit_id = "2".repeat(64);
@@ -1590,6 +1629,12 @@ mod tests {
         let network_name = "factorix-abc-net";
         let network_id = "net-fixture-id";
         let image_id = format!("sha256:{}", "a".repeat(64));
+        let manifest_id = format!("sha256:{}", "d".repeat(64));
+        let pg_image = verification::Image {
+            alias: "factorix/postgres:17".into(),
+            image_id: image_id.clone(),
+            manifest_digest: Some(manifest_id.clone()),
+        };
         let ids: BTreeMap<String, String> = [
             ("postgres".into(), pg_id.clone()),
             ("rabbitmq".into(), rabbit_id.clone()),
@@ -1611,27 +1656,34 @@ mod tests {
             (td_id.clone(), base_other(&td_id, None)),
         ];
         let network = json!({"Containers": {pg_id.clone(): {}, rabbit_id.clone(): {}, td_id.clone(): {}}});
-        validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &image_id, &others).unwrap();
+        validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &pg_image, &others).unwrap();
+        let mut manifest_pg = base_pg.clone();
+        manifest_pg["Image"] = json!(manifest_id);
+        validate_project_postgres_target(network_id, network_name, &ids, &manifest_pg, &network, &pg_image, &others).unwrap();
+        let config_only = verification::Image { manifest_digest: None, ..pg_image.clone() };
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &manifest_pg, &network, &config_only, &others).is_err());
         let mut bad_pg = Vec::new();
         let mut v = base_pg.clone(); v["State"]["Health"]["Status"] = json!("starting"); bad_pg.push(v);
         v = base_pg.clone(); v["State"]["Running"] = json!(false); bad_pg.push(v);
         v = base_pg.clone(); v["Image"] = json!(format!("sha256:{}", "c".repeat(64))); bad_pg.push(v);
+        v = base_pg.clone(); v.as_object_mut().unwrap().remove("Image"); bad_pg.push(v);
+        v = base_pg.clone(); v["Image"] = json!(42); bad_pg.push(v);
         v = base_pg.clone(); v["HostConfig"]["NetworkMode"] = json!("other"); bad_pg.push(v);
         v = base_pg.clone(); v["NetworkSettings"]["Networks"][network_name]["NetworkID"] = json!("other"); bad_pg.push(v);
         v = base_pg.clone(); v["NetworkSettings"]["Networks"][network_name]["Aliases"] = json!([]); v["NetworkSettings"]["Networks"][network_name]["DNSNames"] = json!([]); bad_pg.push(v);
         v = base_pg.clone(); v["NetworkSettings"]["Networks"]["extra"] = json!({}); bad_pg.push(v);
         for pg in bad_pg {
-            assert!(validate_project_postgres_target(network_id, network_name, &ids, &pg, &network, &image_id, &others).is_err());
+            assert!(validate_project_postgres_target(network_id, network_name, &ids, &pg, &network, &pg_image, &others).is_err());
         }
         let mut bad_net = network.clone();
         bad_net["Containers"]["foreign"] = json!({});
-        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &bad_net, &image_id, &others).is_err());
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &bad_net, &pg_image, &others).is_err());
         let mut bad_others = others.clone();
         bad_others[0].1["NetworkSettings"]["Networks"][network_name]["Aliases"] = json!(["postgres"]);
-        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &image_id, &bad_others).is_err());
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &pg_image, &bad_others).is_err());
         bad_others = others.clone();
         bad_others[1].1["NetworkSettings"]["Networks"][network_name]["NetworkID"] = json!("other");
-        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &image_id, &bad_others).is_err());
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &pg_image, &bad_others).is_err());
     }
 
     #[test]
