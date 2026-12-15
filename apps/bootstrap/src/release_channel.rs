@@ -200,26 +200,6 @@ fn validate_stage_options(options: &UpdateCheckOptions) -> Result<()> {
     Ok(())
 }
 
-fn image_stage_gate(result: &Value) -> Result<()> {
-    ensure!(
-        result["action"] != "withdraw",
-        "Channel is withdrawn; no active image to stage"
-    );
-    ensure!(
-        result["version_relation"] == "newer",
-        "Image staging requires a strictly newer signed release"
-    );
-    ensure!(
-        result["remote_oci"].is_object(),
-        "Image staging requires signed remote OCI metadata (release schema 2)"
-    );
-    ensure!(
-        result["package_provenance_verified"] == true,
-        "Image staging requires verified signed package provenance"
-    );
-    Ok(())
-}
-
 fn inspect_staged_image(
     docker: &Docker,
     release: &ReleaseMetadata,
@@ -295,6 +275,13 @@ fn stage_remote_image(
 }
 
 async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
+    check_update_with_docker(options, Docker::local).await
+}
+
+async fn check_update_with_docker<F>(options: UpdateCheckOptions, open_docker: F) -> Result<Value>
+where
+    F: FnOnce() -> Result<Docker>,
+{
     validate_stage_options(&options)?;
     if let Some(installed) = options.installed_version.as_deref() {
         parse_strict_version(installed, "installed_version")?;
@@ -350,6 +337,9 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
     let mut result = match pointer.action {
         PointerAction::Withdraw => {
             commit_datastore(&state_dir, &work.path, &previous_state_files)?;
+            if options.stage_image {
+                bail!("Channel is withdrawn; no active image to stage");
+            }
             let withdrawn_version = pointer
                 .withdrawn_version
                 .clone()
@@ -483,9 +473,26 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 }
             };
             let update_available = version_relation == "newer";
+            let mut staged_image = None;
+            if options.stage_image {
+                ensure!(
+                    version_relation == "newer",
+                    "Image staging requires a strictly newer signed release"
+                );
+                let remote = release
+                    .remote_oci
+                    .as_ref()
+                    .context("Image staging requires signed remote OCI metadata (release schema 2)")?;
+                ensure!(
+                    package_provenance.is_some(),
+                    "Image staging requires verified signed package provenance"
+                );
+                let docker = open_docker()?;
+                staged_image = Some(stage_remote_image(&docker, &release, remote)?);
+            }
             let release_json = serde_json::to_value(&release)?;
 
-            json!({
+            let mut result = json!({
                 "verified": true,
                 "metadata_verified": true,
                 "fresh": true,
@@ -519,7 +526,12 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 "package_provenance_verified": package_provenance_verified,
                 "artifact_verified": false,
                 "release": release_json,
-            })
+            });
+            if let Some(staged) = staged_image {
+                result["remote_image_staged"] = json!(true);
+                result["staged_image"] = staged;
+            }
+            result
         }
     };
 
@@ -545,21 +557,6 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
         result["artifact_verified"] = json!(true);
         result["staged_artifact"] = json!(staged.to_string_lossy());
     }
-    if options.stage_image {
-        image_stage_gate(&result)?;
-        let release: ReleaseMetadata = serde_json::from_value(result["release"].clone())
-            .context("Validated release metadata could not be reconstructed")?;
-        let remote = release
-            .remote_oci
-            .as_ref()
-            .context("Image staging requires signed remote OCI metadata (release schema 2)")?;
-        ensure_remote_oci_for_channel(&release, options.channel)?;
-        let docker = Docker::local()?;
-        let staged = stage_remote_image(&docker, &release, remote)?;
-        result["remote_image_staged"] = json!(true);
-        result["staged_image"] = staged;
-    }
-
     Ok(result)
 }
 
@@ -3276,7 +3273,7 @@ mod tests {
         mock.0.lock().unwrap().calls.clone()
     }
 
-    fn signed_v2_release() -> ReleaseMetadata {
+    fn validated_v2_release() -> ReleaseMetadata {
         let config = format!("sha256:{}", "c".repeat(64));
         let value = json!({
             "schema_version": 2,
@@ -3327,7 +3324,7 @@ mod tests {
 
     #[test]
     fn signed_remote_image_stages_from_cache_with_manifest_or_config_identity() {
-        let release = signed_v2_release();
+        let release = validated_v2_release();
         let remote = release.remote_oci.clone().unwrap();
         let reference = remote_reference(&release);
         for id in [&remote.manifest_digest, &remote.config_identity] {
@@ -3350,7 +3347,7 @@ mod tests {
 
     #[test]
     fn signed_remote_image_pulls_exact_digest_on_cache_miss() {
-        let release = signed_v2_release();
+        let release = validated_v2_release();
         let remote = release.remote_oci.clone().unwrap();
         let reference = remote_reference(&release);
         let (docker, mock) = stage_mock(
@@ -3374,7 +3371,7 @@ mod tests {
 
     #[test]
     fn staged_remote_image_rejects_mismatched_cache_without_pull() {
-        let release = signed_v2_release();
+        let release = validated_v2_release();
         let remote = release.remote_oci.clone().unwrap();
         let reference = remote_reference(&release);
         let base = staged_image(&release, &remote.config_identity, &reference);
@@ -3424,7 +3421,7 @@ mod tests {
 
     #[test]
     fn staged_remote_image_rejects_daemon_rebind_at_each_mutation_boundary() {
-        let release = signed_v2_release();
+        let release = validated_v2_release();
         let remote = release.remote_oci.clone().unwrap();
         let reference = remote_reference(&release);
         let good = staged_image(&release, &remote.config_identity, &reference);
@@ -3447,7 +3444,7 @@ mod tests {
 
     #[test]
     fn staged_remote_image_rejects_pull_failure_and_absent_or_mismatched_result() {
-        let release = signed_v2_release();
+        let release = validated_v2_release();
         let remote = release.remote_oci.clone().unwrap();
         let reference = remote_reference(&release);
         let good = staged_image(&release, &remote.config_identity, &reference);
@@ -3484,7 +3481,7 @@ mod tests {
     }
 
     #[test]
-    fn stage_options_and_release_gate_fail_closed_before_docker() {
+    fn stage_options_require_explicit_forward_comparison_and_channel() {
         let mut opts = options(
             Channel::Staging,
             fixtures_root().join("staging_v1"),
@@ -3502,25 +3499,133 @@ mod tests {
         assert!(format!("{:#}", validate_stage_options(&opts).unwrap_err()).contains("must match --channel"));
         opts.current_channel = Some(Channel::Staging);
         validate_stage_options(&opts).unwrap();
+    }
 
-        let mut result = json!({
-            "action": "publish",
-            "version_relation": "newer",
-            "remote_oci": {},
-            "package_provenance_verified": true,
-        });
-        image_stage_gate(&result).unwrap();
-        for relation in [json!("same"), json!("older"), json!("unknown"), Value::Null] {
-            let mut candidate = result.clone();
-            candidate["version_relation"] = relation;
-            assert!(format!("{:#}", image_stage_gate(&candidate).unwrap_err()).contains("strictly newer"));
-        }
-        result["remote_oci"] = Value::Null;
-        assert!(format!("{:#}", image_stage_gate(&result).unwrap_err()).contains("signed remote OCI metadata"));
-        result["remote_oci"] = json!({});
-        result["package_provenance_verified"] = json!(false);
-        assert!(format!("{:#}", image_stage_gate(&result).unwrap_err()).contains("signed package provenance"));
-        result["action"] = json!("withdraw");
-        assert!(format!("{:#}", image_stage_gate(&result).unwrap_err()).contains("withdrawn"));
+    const FIXTURE_REMOTE_MANIFEST: &str =
+        "sha256:491a08eee0b2db99e35fa5e8891d2fa883e8c4cdc6b17718eb08a665829f3366";
+    const FIXTURE_CONFIG: &str =
+        "sha256:bddac3a8addbe06d5236e0f98dc22dc508bf4aae5398221dc43236ff9767f051";
+    const FIXTURE_REPOSITORY: &str = "ghcr.io/dangtai111325/factorix-appliance-staging";
+
+    fn fixture_image(id: &str, reference: &str) -> Value {
+        json!({
+            "Os": "linux",
+            "Architecture": "amd64",
+            "Id": id,
+            "RepoDigests": [reference],
+            "Config": {"Labels": {
+                "com.factorix.product": "FactoriX",
+                "org.opencontainers.image.version": VERSION,
+                "org.opencontainers.image.revision": COMMIT,
+            }},
+        })
+    }
+
+    #[tokio::test]
+    async fn public_schema2_fixture_stages_only_after_tuf_provenance_and_newer_check() {
+        let reference = format!("{FIXTURE_REPOSITORY}@{FIXTURE_REMOTE_MANIFEST}");
+        let (docker, mock) = stage_mock(
+            &["daemon-a", "daemon-a"],
+            vec![Some(fixture_image(FIXTURE_CONFIG, &reference))],
+            false,
+        );
+        let state = tempfile::tempdir().unwrap();
+        let mut opts = options(
+            Channel::Staging,
+            fixtures_root().join("signed_oci_v2"),
+            trusted_root("signed-oci-v2"),
+            state.path().join("stage-warm"),
+        );
+        opts.stage_image = true;
+        opts.installed_version = Some("0.9.0".into());
+        opts.current_channel = Some(Channel::Staging);
+        let output = check_update_with_docker(opts, || Ok(docker)).await.unwrap();
+        assert_eq!(output["verified"], true);
+        assert_eq!(output["version"], VERSION);
+        assert_eq!(output["version_relation"], "newer");
+        assert_eq!(output["apply_authorized"], false);
+        assert_eq!(output["artifact_verified"], false);
+        assert!(output.get("staged_artifact").is_none());
+        assert_eq!(output["package_provenance_verified"], true);
+        assert_eq!(output["package_provenance"]["schema_version"], 1);
+        assert_eq!(output["oci"]["config_identity"], FIXTURE_CONFIG);
+        assert_eq!(output["remote_oci"]["manifest_digest"], FIXTURE_REMOTE_MANIFEST);
+        assert_eq!(output["remote_image_staged"], true);
+        assert_eq!(output["staged_image"]["reference"], reference);
+        assert_eq!(output["staged_image"]["engine_id"], FIXTURE_CONFIG);
+        assert_eq!(output["staged_image"]["pulled"], false);
+        assert_eq!(mock_calls(&mock), vec![
+            vec!["info", "--format", "{{.ID}}"],
+            vec!["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", reference.as_str()],
+            vec!["info", "--format", "{{.ID}}"],
+        ]);
+
+        let (docker, mock) = stage_mock(
+            &["daemon-a", "daemon-a", "daemon-a", "daemon-a"],
+            vec![None, Some(fixture_image(FIXTURE_REMOTE_MANIFEST, &reference))],
+            true,
+        );
+        let mut opts = options(
+            Channel::Staging,
+            fixtures_root().join("signed_oci_v2"),
+            trusted_root("signed-oci-v2"),
+            state.path().join("stage-cold"),
+        );
+        opts.stage_image = true;
+        opts.installed_version = Some("0.9.0".into());
+        let output = check_update_with_docker(opts, || Ok(docker)).await.unwrap();
+        assert_eq!(output["staged_image"]["pulled"], true);
+        assert_eq!(output["staged_image"]["engine_id"], FIXTURE_REMOTE_MANIFEST);
+        assert_eq!(mock_calls(&mock), vec![
+            vec!["info", "--format", "{{.ID}}"],
+            vec!["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", reference.as_str()],
+            vec!["info", "--format", "{{.ID}}"],
+            vec!["image", "pull", "--platform", "linux/amd64", reference.as_str()],
+            vec!["info", "--format", "{{.ID}}"],
+            vec!["image", "inspect", "--platform", "linux/amd64", "--format", "{{json .}}", reference.as_str()],
+            vec!["info", "--format", "{{.ID}}"],
+        ]);
+
+        let mut opts = options(
+            Channel::Staging,
+            fixtures_root().join("signed_oci_v2"),
+            trusted_root("signed-oci-v2"),
+            state.path().join("check-only"),
+        );
+        opts.installed_version = Some("0.9.0".into());
+        let output = check_update_with_docker(opts, || -> Result<Docker> {
+            panic!("Docker must not open for metadata-only check")
+        }).await.unwrap();
+        assert!(output.get("remote_image_staged").is_none());
+        assert!(output.get("staged_image").is_none());
+        assert_eq!(output["package_provenance_verified"], true);
+        assert_eq!(output["artifact_verified"], false);
+        assert_eq!(output["apply_authorized"], false);
+    }
+
+    #[tokio::test]
+    async fn tampered_schema2_fixture_rejects_staging_before_opening_docker() {
+        let state = tempfile::tempdir().unwrap();
+        let (_temp, repo) = temp_repo_copy("signed_oci_v2");
+        let release_path = repo.join(
+            "staging/targets/releases/1.0.0-beta.1/linux-amd64/7b28b80cf262d214577104f9c4d4dc532769eaa9e5616220ca2c8ba62a2cc81e.release.json",
+        );
+        let mut bytes = fs::read(&release_path).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0x01;
+        fs::write(&release_path, bytes).unwrap();
+        let mut opts = options(
+            Channel::Staging,
+            repo,
+            trusted_root("signed-oci-v2"),
+            state.path().join("state-tampered"),
+        );
+        opts.stage_image = true;
+        opts.installed_version = Some("0.9.0".into());
+        let error = check_update_with_docker(opts, || -> Result<Docker> {
+            panic!("Docker must not open for tampered metadata")
+        }).await.unwrap_err();
+        assert!(!format!("{error:#}").contains("Docker must not open"));
+        assert!(state.path().join("state-tampered").exists());
     }
 }

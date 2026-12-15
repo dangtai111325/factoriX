@@ -25,6 +25,13 @@ Fixture sets:
 - `nonconsistent` — signed repository with `consistent_snapshot: false`
 - `bad_unknown_field`, `bad_platform`, `bad_digest` — validly signed TUF
   metadata whose pointer/release payloads violate the strict client schema
+- `signed_oci_v2` — metadata-only staging channel for synthetic `1.0.0-beta.1`
+  with signed schema 2 `remote_oci` and package provenance. Generated offline
+  by the existing Python publisher test fixture (synthetic OCI proof, no real
+  registry) with long-lived test-only TTLs and `channel_export.export_pages`.
+  It contains no installer ZIP, sidecars or private keys; its independent
+  pinned root is `trusted/signed-oci-v2-root.json`. Used only for cross-language
+  TUF verification with simulated Docker, not production trust or GHCR data.
 - `trusted/*-root.json` — pinned test root metadata files for each key set
 
 Metadata expiry is set well in the future for the non-expired fixtures.
