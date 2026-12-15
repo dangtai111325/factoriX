@@ -28,6 +28,7 @@ from .docker_ops import PgEndpoint, pg_target_identity
 from .errors import GuardError, RecoveryError
 from .fsutil import read_secure_bytes
 from .keys import generate_key_file, load_key_source
+from .manifest import ARCHIVE_VERSION, require_complete_archive
 from .postgres import restore_postgres
 
 
@@ -99,6 +100,9 @@ def _manifest_summary(manifest: dict[str, Any]) -> dict[str, Any]:
         "schema": manifest["schema"],
         "backup_id": manifest["backup_id"],
         "created_at": manifest["created_at"],
+        "completeness": manifest["completeness"],
+        "scope": manifest["scope"],
+        "production_restore_eligible": manifest["completeness"] == "complete",
         "files": len(manifest["files"]),
         "components": {
             key: {"status": entry["status"], "reason": entry.get("reason"), "files": len(entry.get("files", []))}
@@ -125,8 +129,18 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
     key_source = load_key_source(key_file=args.key_file, passphrase_file=args.passphrase_file)
     endpoint = _load_pg_endpoint(args)
     release = _parse_release(args)
+    if not args.drill_subset:
+        raise GuardError(
+            "full complete backup is unavailable in this G3 slice because TDengine and RabbitMQ adapters "
+            "are staged NOT_APPLICABLE; partial drill archives require explicit --drill-subset"
+        )
     if endpoint is not None and not args.barrier_dir:
         raise GuardError("PostgreSQL backup requires --barrier-dir for coordinated maintenance barrier state")
+    if endpoint is not None and not args.required_participant:
+        raise GuardError(
+            "coordinated PostgreSQL backup requires at least one --required-participant pause/acknowledgement "
+            "and renewal before snapshot"
+        )
     started_at = utc_now_iso()
     barrier: MaintenanceBarrier | None = None
     lease = None
@@ -164,6 +178,19 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
                 }
                 if lease.required_participants:
                     barrier.wait_for_participants(lease, timeout=args.barrier_wait_timeout)
+                # Renew coordinator lease and reject stale/expired/fenced lease or stale participant acks
+                # immediately before the snapshot starts.
+                lease = barrier.heartbeat(lease)
+                validation = barrier.assert_snapshot_ready(
+                    lease, require_participants=bool(lease.required_participants)
+                )
+                barrier_info.update(
+                    {
+                        "validated_before_snapshot": True,
+                        "snapshot_ready_validated_at": validation["validated_at"],
+                        "acknowledged_participants": validation["acknowledged"],
+                    }
+                )
             components: dict[str, Any] = {}
             targets: dict[str, Any] = {}
             postgres_major: int | None = None
@@ -197,12 +224,16 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
             if release is not None:
                 source["release"] = release
             if lease is not None:
-                barrier.heartbeat(lease)  # type: ignore[union-attr]
+                lease = barrier.heartbeat(lease)  # type: ignore[union-attr]
+                validation = barrier.assert_snapshot_ready(  # type: ignore[union-attr]
+                    lease, require_participants=bool(lease.required_participants)
+                )
                 barrier_info["heartbeat_at"] = utc_now_iso()
+                barrier_info["pre_finish_validated_at"] = validation["validated_at"]
             completed_at = utc_now_iso()
             restore_compat = {
                 "compatibility": {
-                    "min_archive_version": 1,
+                    "min_archive_version": ARCHIVE_VERSION,
                     "postgres_major": postgres_major,
                     "fresh_target_required": True,
                     "clean_supported": False,
@@ -214,7 +245,8 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
                 },
                 "instructions": (
                     "Restore PostgreSQL only into a fresh synthetic container with a matching allow marker; "
-                    "file components restore into a fresh directory without overwrite. No --clean/overwrite path exists."
+                    "file components restore into a fresh directory without overwrite. No --clean/overwrite path exists. "
+                    "Partial drill archives require explicit --allow-partial-drill and are not production/OTA prerequisites."
                 ),
             }
             manifest = writer.finish(
@@ -227,6 +259,7 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
                 },
                 restore=restore_compat,
                 created_at=started_at,
+                allow_partial=bool(args.drill_subset),
             )
             if barrier is not None and lease is not None:
                 barrier.release(lease)
@@ -250,12 +283,22 @@ def _cmd_backup(args: argparse.Namespace) -> dict[str, Any]:
 def _cmd_verify(args: argparse.Namespace) -> dict[str, Any]:
     key_source = load_key_source(key_file=args.key_file, passphrase_file=args.passphrase_file)
     verified = verify_archive(args.archive, key_source)
-    return {
-        "status": "ok",
-        "valid": True,
-        "archive": str(args.archive),
-        "manifest": _manifest_summary(verified.manifest),
-    }
+    try:
+        if args.require_complete:
+            require_complete_archive(
+                verified.manifest,
+                allow_partial_drill=False,
+                purpose="OTA/production prerequisite verification",
+            )
+        summary = _manifest_summary(verified.manifest)
+        return {
+            "status": "ok",
+            "valid": True,
+            "archive": str(args.archive),
+            "manifest": summary,
+        }
+    finally:
+        verified.close()
 
 
 def _cmd_restore(args: argparse.Namespace) -> dict[str, Any]:
@@ -264,47 +307,58 @@ def _cmd_restore(args: argparse.Namespace) -> dict[str, Any]:
     if endpoint is not None and not args.allow_marker_file:
         raise GuardError("PostgreSQL restore requires --allow-marker-file matching the target fingerprint")
     verified = verify_archive(args.archive, key_source)
-    manifest = verified.manifest
-    unhandled = [
-        key for key in ("tdengine", "rmq") if manifest["components"][key]["status"] == "BACKED_UP"
-    ]
-    if unhandled:
-        raise GuardError(
-            f"archive contains backed-up components this restore slice cannot restore: {sorted(unhandled)}"
+    try:
+        manifest = verified.manifest
+        require_complete_archive(
+            manifest,
+            allow_partial_drill=bool(args.allow_partial_drill),
+            purpose="production full restore/OTA prerequisite",
         )
-    restored: dict[str, Any] = {}
-    if endpoint is not None:
-        restored["postgres"] = restore_postgres(
-            verified,
-            endpoint,
-            args.allow_marker_file,
-            max_checksum_rows=args.max_checksum_rows,
-            run_id=args.run_id,
-        )
-    if args.files_target_dir:
-        file_components = {
-            key
-            for key in ("spool", "config_identity")
-            if manifest["components"][key]["status"] == "BACKED_UP"
+        unhandled = [
+            key for key in ("tdengine", "rmq") if manifest["components"][key]["status"] == "BACKED_UP"
+        ]
+        if unhandled:
+            raise GuardError(
+                f"archive contains backed-up components this restore slice cannot restore: {sorted(unhandled)}"
+            )
+        restored: dict[str, Any] = {}
+        if endpoint is not None:
+            restored["postgres"] = restore_postgres(
+                verified,
+                endpoint,
+                args.allow_marker_file,
+                max_checksum_rows=args.max_checksum_rows,
+                run_id=args.run_id,
+                allow_partial_drill=bool(args.allow_partial_drill),
+            )
+        if args.files_target_dir:
+            file_components = {
+                key
+                for key in ("spool", "config_identity")
+                if manifest["components"][key]["status"] == "BACKED_UP"
+            }
+            if not file_components:
+                raise GuardError("archive contains no backed-up file components to restore")
+            extract_verified(verified, args.files_target_dir, components=file_components)
+            restored["files"] = {"components": sorted(file_components), "target": str(args.files_target_dir)}
+        if not restored:
+            raise GuardError("nothing requested to restore (provide PostgreSQL endpoint or --files-target-dir)")
+        skipped = {
+            key: {"status": entry["status"], "reason": entry.get("reason")}
+            for key, entry in manifest["components"].items()
+            if entry["status"] != "BACKED_UP"
         }
-        if not file_components:
-            raise GuardError("archive contains no backed-up file components to restore")
-        extract_verified(verified, args.files_target_dir, components=file_components)
-        restored["files"] = {"components": sorted(file_components), "target": str(args.files_target_dir)}
-    if not restored:
-        raise GuardError("nothing requested to restore (provide PostgreSQL endpoint or --files-target-dir)")
-    skipped = {
-        key: {"status": entry["status"], "reason": entry.get("reason")}
-        for key, entry in manifest["components"].items()
-        if entry["status"] != "BACKED_UP"
-    }
-    return {
-        "status": "ok",
-        "archive": str(args.archive),
-        "backup_id": manifest["backup_id"],
-        "restored": restored,
-        "not_restored": skipped,
-    }
+        return {
+            "status": "ok",
+            "archive": str(args.archive),
+            "backup_id": manifest["backup_id"],
+            "completeness": manifest["completeness"],
+            "drill_partial_override": bool(args.allow_partial_drill and manifest["completeness"] != "complete"),
+            "restored": restored,
+            "not_restored": skipped,
+        }
+    finally:
+        verified.close()
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -337,11 +391,21 @@ def _build_parser() -> argparse.ArgumentParser:
     p_backup.add_argument("--barrier-wait-timeout", type=float, default=10.0)
     p_backup.add_argument("--required-participant", action="append", default=[])
     p_backup.add_argument("--no-block-reads", action="store_true")
+    p_backup.add_argument(
+        "--drill-subset",
+        action="store_true",
+        help="explicitly create a partial drill archive (required because TDengine/RabbitMQ adapters are staged)",
+    )
     p_backup.set_defaults(func=_cmd_backup)
 
     p_verify = sub.add_parser("verify", help="verify authentication, manifest and per-file checksums")
     p_verify.add_argument("--archive", required=True)
     _add_key_args(p_verify)
+    p_verify.add_argument(
+        "--require-complete",
+        action="store_true",
+        help="reject partial drill archives (required for OTA/production prerequisite verification)",
+    )
     p_verify.set_defaults(func=_cmd_verify)
 
     p_restore = sub.add_parser("restore", help="guarded restore from an encrypted archive")
@@ -351,6 +415,11 @@ def _build_parser() -> argparse.ArgumentParser:
     p_restore.add_argument("--allow-marker-file", default=None)
     p_restore.add_argument("--max-checksum-rows", type=int, default=None)
     p_restore.add_argument("--files-target-dir", default=None)
+    p_restore.add_argument(
+        "--allow-partial-drill",
+        action="store_true",
+        help="explicit drill override for partial archives; never valid for production full restore/OTA",
+    )
     p_restore.set_defaults(func=_cmd_restore)
     return parser
 

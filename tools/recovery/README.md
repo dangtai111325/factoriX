@@ -13,21 +13,41 @@ modify any G1/G2/G4 files, application code, Rust orchestration or existing infr
   PATH` (32-byte CSPRNG key, 0600 in a 0700 directory) or pass a passphrase file (scrypt via
   `cryptography`). The key/passphrase is never stored in the archive and is never passed in argv.
   Losing it makes the backup unrecoverable; leaking it compromises confidentiality.
-- **Archive format** (`tools/recovery/archive.py`): header magic `FXRECBAK`, version 1, canonical
-  header JSON (cipher, chunk size, key id, KDF), then streaming records. Every chunk uses a unique
-  12-byte nonce (random 4-byte prefix + 8-byte counter) and AES-256-GCM. The manifest is an
-  encrypted trailer whose plaintext SHA-256 is declared and included in AAD together with a
-  SHA-256 transcript of all data records; data chunks are bound by AAD to the header digest,
-  index, final flag and length. Tampering, truncation, trailing bytes, wrong key/passphrase and
-  duplicate nonces fail closed. Plaintext is never dumped to a temporary file: streams go straight
-  into the encryptor (and `pg_restore` reads decrypted bytes directly from a verified pipe).
+- **Archive format v2** (`tools/recovery/archive.py`): header magic `FXRECBAK`, version 2, canonical
+  header JSON (cipher, chunk size, root `key_id`, KDF descriptor, fresh CSPRNG 32-byte
+  `archive_salt`), then streaming records. Format v1 is explicitly rejected by every reader (no
+  fallback; no v1 artifacts were released). The AES-256-GCM key is **not** the master key directly:
+  it is derived per archive with library `HKDF-SHA256` from the 32-byte key-file master (or scrypt
+  passphrase root) using the authenticated `archive_salt` and fixed domain-separation info
+  `FactoriX-Recovery-Archive-Key-v2\0`. `age`/`pyrage` was not present in the offline dependency
+  set, so maintained `cryptography` primitives (HKDF-SHA256 + AES-256-GCM) are used. Every chunk
+  uses a unique 12-byte nonce (random 4-byte prefix + 8-byte counter) and AES-256-GCM. The manifest
+  is an encrypted trailer whose plaintext SHA-256 is declared and included in AAD together with a
+  SHA-256 transcript of all data records; data chunks are bound by AAD to the header digest
+  (including salt), index, final flag and length. Tampering, salt tamper, truncation, trailing
+  bytes, wrong key/passphrase, repeated nonces and unknown versions fail closed. Plaintext is never
+  dumped to a temporary file: streams go straight into the encryptor.
+- **Single-descriptor TOCTOU defense.** `scan_archive` opens the archive once (`O_NOFOLLOW`,
+  owner-only, regular file) and returns a `VerifiedArchive` holding that open descriptor. All later
+  passes (manifest scan, per-file hash verify, extraction, `iter_file`/`pg_restore` streaming) use
+  the same descriptor via positional reads, never reopening by path; the exact bytes are
+  re-authenticated (GCM + AAD + file SHA-256) during streaming, and a mismatch raises before the
+  final chunk is delivered. `pg_restore` uses `--single-transaction`; if the stream raises mid-way
+  the process is killed before commit and the target transaction rolls back.
 - **Owner-only filesystem.** Outputs/state use 0700 directories and 0600 files; symlinks are
   refused with `O_NOFOLLOW`/`lstat` checks; overwrite is refused with `O_EXCL`/`os.link`.
-- **Manifest:** backup id, created_at, schema/cutoff metadata, source release / optional exact
-  image IDs, redacted/hashed target identities, per-file length + SHA-256, restore compatibility
-  and truthful limitations. All five component keys are always present:
-  `postgres`, `tdengine`, `rmq`, `spool`, `config_identity`. Unsupported components are explicit
-  `NOT_APPLICABLE` entries with reasons (never silently omitted).
+- **Manifest completeness is explicit.** The manifest records `completeness` (`complete` or
+  `partial`) and `scope` (`mode=full` vs `mode=drill_subset, explicit=true` with
+  `included_components`/`excluded_components` reasons). Any placeholder or `NOT_APPLICABLE`
+  component forces `completeness=partial`; a complete manifest requires all five components
+  (`postgres`, `tdengine`, `rmq`, `spool`, `config_identity`) to be `BACKED_UP` with no staged
+  placeholders. Partial archives are only produced with an explicit drill selection
+  (`backup --drill-subset`; library `allow_partial=True`) and are rejected for production full
+  restore/OTA prerequisites unless a caller explicitly passes the drill-only override
+  (`--allow-partial-drill`); `verify --require-complete` rejects partial archives. Manifest also
+  carries backup id, created_at, schema/cutoff metadata, source release / optional exact image IDs,
+  redacted/hashed target identities, per-file length + SHA-256, restore compatibility and truthful
+  limitations.
 
 ## Components in this slice
 
@@ -56,6 +76,14 @@ Non-destructive coordination (no telemetry reset, no data write):
   (raising `MaintenanceActive` while the barrier is active), and explicitly `ack_pause(lease)` after
   draining. The coordinator calls `wait_for_participants(lease, ...)` before taking the cutoff;
   after release participants call `resume()`. Participant state files live in the 0700 state dir.
+- **Complete coordinated pause/ack/renewal is required.** Every required participant must register,
+  stop new operations, acknowledge PAUSED for the current epoch/token, and renew its participant
+  lease (`heartbeat`) so the acknowledgement stays fresh; the coordinator also renews its own lease.
+  `assert_snapshot_ready(lease)` is called immediately before the snapshot and again before finish;
+  it rejects missing, stale, expired or fenced leases (`FencedOut`) and missing/stale/expired
+  participant acknowledgements (`BarrierError`). The CLI PostgreSQL backup requires `--barrier-dir`
+  and at least one `--required-participant` (plus `--drill-subset` in this slice); long cutoffs need
+  participant/coordinator heartbeats covering the whole dump duration (no daemon is started).
 - State transitions are serialized by a POSIX `flock` mutex. An optional advisory mutex (for
   example `PgAdvisoryMutex` using `pg_try_advisory_lock(<derived signed key>)` over a persistent
   `psql` session in the disposable PostgreSQL container) gates distributed acquisition and matches
@@ -73,9 +101,17 @@ Non-destructive coordination (no telemetry reset, no data write):
   path exists. File restore requires a nonexistent/fresh destination directory.
 
 CLI entrypoints: `python -m tools.recovery gen-key|target-id|backup|verify|restore`.
+`backup` in this slice requires `--drill-subset` (TDengine/RabbitMQ are staged) and, for
+PostgreSQL, `--barrier-dir` plus `--required-participant`. `restore` rejects partial archives for
+production full restore/OTA prerequisites unless `--allow-partial-drill` is explicitly passed;
+`verify --require-complete` rejects partial archives.
 Tests: `pytest tests/recovery` (offline unit tests plus a real disposable PostgreSQL 17 container
 integration test when Docker + `postgres:17-alpine` are available; the integration test skips with
-an explicit reason otherwise).
+an explicit reason otherwise). The integration test runner container needs read-only repo/deps
+mounts plus Docker CLI and socket mounted test-only to create synthetic `fxrec-test-*` containers;
+the guards only allow synthetic `fxrec-test-*` containers labelled `factorix.recovery.test=true`
+with no published host ports, never live/production containers, and cleanup removes only its own
+containers/network (no global prune).
 
 ## Not implemented here / remaining for full coordinated recovery
 
@@ -84,6 +120,10 @@ an explicit reason otherwise).
 - Host lifecycle/appliance integration, Rust orchestration, application-side participant hooks.
 - Cross-component atomic restore: PostgreSQL restore and file extraction are separate guarded
   steps; there is no distributed transaction rolling back one after the other succeeds.
+- This slice cannot produce a `completeness=complete` production/OTA archive because TDengine and
+  RabbitMQ adapters are staged; it can only produce explicitly partial drill archives which
+  restore/verification reject for production/OTA prerequisites unless drill override is explicitly
+  requested.
 - Long-running coordinated cutoffs need participant/coordinator heartbeats covering the whole
   dump duration (the CLI heartbeat is explicit around the snapshot, not a daemon).
 - Cluster-global PostgreSQL role/password dump and restore (only logical database objects; owner

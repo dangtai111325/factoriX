@@ -221,3 +221,58 @@ def test_barrier_state_file_safety(tmp_path: Path) -> None:
     os.symlink(target, b.lease_path)
     with pytest.raises(FileSafetyError):
         b.status()
+
+
+def test_assert_snapshot_ready_requires_fresh_participant_ack_renewal_and_valid_lease(
+    tmp_path: Path, clock: FakeClock
+) -> None:
+    state = tmp_path / "barrier-ready"
+    b = MaintenanceBarrier(state)
+    # No participants: coordinated snapshot requires explicit participant acks unless waived.
+    no_participant = b.acquire(holder="coord", ttl_seconds=60)
+    with pytest.raises(BarrierError):
+        b.assert_snapshot_ready(no_participant)
+    check = b.assert_snapshot_ready(no_participant, require_participants=False)
+    assert check["epoch"] == no_participant.epoch
+    b.release(no_participant)
+    # With participants: missing/stale/expired ack rejected; heartbeat renews; lease expiry/takeover fenced.
+    p = BarrierParticipant(b, "acquisition-ready", role="writer", ttl_seconds=10)
+    p.register()
+    lease = b.acquire(
+        holder="coord",
+        ttl_seconds=60,
+        reason="snapshot",
+        required_participants=("acquisition-ready",),
+    )
+    with pytest.raises(BarrierError):
+        b.assert_snapshot_ready(lease)
+    p.ack_pause(lease)
+    ready = b.assert_snapshot_ready(lease)
+    assert ready["acknowledged"] == ["acquisition-ready"]
+    # Participant acknowledgement expires unless renewed by participant heartbeat.
+    clock.advance(11)
+    with pytest.raises(BarrierError):
+        b.assert_snapshot_ready(lease)
+    p.heartbeat()
+    ready2 = b.assert_snapshot_ready(lease)
+    assert ready2["acknowledged"] == ["acquisition-ready"]
+    # Coordinator lease expiry before snapshot is rejected.
+    clock.advance(61)
+    with pytest.raises(FencedOut):
+        b.assert_snapshot_ready(lease)
+    b2 = MaintenanceBarrier(state)
+    lease2 = b2.acquire(
+        holder="coord-2",
+        ttl_seconds=60,
+        reason="takeover",
+        required_participants=("acquisition-ready",),
+    )
+    with pytest.raises(FencedOut):
+        b.assert_snapshot_ready(lease)
+    with pytest.raises(BarrierError):
+        b2.assert_snapshot_ready(lease2)
+    p.ack_pause(lease2)
+    assert b2.assert_snapshot_ready(lease2)["acknowledged"] == ["acquisition-ready"]
+    b2.release(lease2)
+    with pytest.raises(FencedOut):
+        b2.assert_snapshot_ready(lease2)

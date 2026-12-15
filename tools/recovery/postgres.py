@@ -18,7 +18,7 @@ from .docker_ops import (
     verify_restore_guard,
 )
 from .errors import BackupError, CompatibilityError, GuardError, ManifestError
-from .manifest import canonical_json_bytes, sha256_hex
+from .manifest import canonical_json_bytes, require_complete_archive, sha256_hex
 
 PG_DUMP_FILE = "postgres/database.dump"
 
@@ -93,9 +93,15 @@ def restore_postgres(
     *,
     max_checksum_rows: int | None = None,
     run_id: str | None = None,
+    allow_partial_drill: bool = False,
 ) -> dict[str, Any]:
     """Restore the PostgreSQL component into a fresh, explicitly allowed synthetic target."""
     manifest = verified.manifest
+    require_complete_archive(
+        manifest,
+        allow_partial_drill=allow_partial_drill,
+        purpose="production full PostgreSQL restore/OTA prerequisite",
+    )
     component = manifest["components"]["postgres"]
     if component.get("status") != "BACKED_UP":
         raise GuardError("archive does not contain a backed-up postgres component")

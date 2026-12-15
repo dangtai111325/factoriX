@@ -18,6 +18,7 @@ import shutil
 import sqlite3
 import stat
 import subprocess
+import threading
 import time
 from pathlib import Path
 
@@ -57,6 +58,7 @@ from tools.recovery.errors import (
     WrongKeyError,
 )
 from tools.recovery.fsutil import write_new_private
+from tools.recovery.manifest import ARCHIVE_VERSION
 from tools.recovery.keys import load_key_source
 
 PG_IMAGE = "postgres:17-alpine"
@@ -337,6 +339,54 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
     os.chmod(config_dir / "tls" / "cert.pem", 0o600)
     archive_path = work / "backup.fxr"
     barrier_dir = work / "barrier"
+    # Full complete backup is not available while TDengine/RabbitMQ are staged; CLI must require --drill-subset.
+    no_drill_archive = work / "no-drill.fxr"
+    rc, out, err = _run_cli(
+        ["backup", "--archive", str(no_drill_archive), "--key-file", str(key_file), "--spool-file", str(spool_path)]
+    )
+    assert rc != 0 and out == ""
+    assert "--drill-subset" in err
+    assert not no_drill_archive.exists()
+    # Explicit drill participant thread pauses/acks/renews for the CLI barrier lease.
+    stop_event = threading.Event()
+    participant_acked = threading.Event()
+    participant_errors: list[BaseException] = []
+
+    def _participant_worker() -> None:
+        try:
+            deadline = time.monotonic() + 15.0
+            participant: BarrierParticipant | None = None
+            while time.monotonic() < deadline and not stop_event.is_set():
+                try:
+                    b = MaintenanceBarrier(barrier_dir)
+                except RecoveryError:
+                    time.sleep(0.02)
+                    continue
+                if participant is None:
+                    participant = BarrierParticipant(b, "acquisition-1", role="writer", ttl_seconds=60)
+                    participant.register()
+                try:
+                    with b._locked():  # test driver inspecting the same owner-only state dir
+                        lease = b._read_lease_unlocked()
+                except Exception:
+                    lease = None
+                if lease is not None and "acquisition-1" in lease.required_participants:
+                    participant.ack_pause(lease)
+                    participant_acked.set()
+                    while not stop_event.is_set():
+                        try:
+                            participant.heartbeat()
+                        except Exception:
+                            break
+                        stop_event.wait(0.05)
+                    return
+                time.sleep(0.02)
+        except BaseException as exc:  # pragma: no cover - surfaced in assertion
+            participant_errors.append(exc)
+            participant_acked.set()
+
+    participant_thread = threading.Thread(target=_participant_worker, daemon=True)
+    participant_thread.start()
     try:
         argv = [
             "backup",
@@ -364,6 +414,9 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
             "integration-test",
             "--barrier-ttl",
             "120",
+            "--required-participant",
+            "acquisition-1",
+            "--drill-subset",
             "--release-version",
             "1.0.0-recovery-test",
             "--source-commit",
@@ -374,33 +427,59 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
             "1024",
         ]
         rc, out, err = _run_cli(argv)
-        assert rc == 0, err
-        assert ep.password not in out and ep.password not in err
-        backup_summary = json.loads(out)
-        assert backup_summary["status"] == "ok"
-        assert backup_summary["barrier"]["used"] is True
-        assert backup_summary["barrier"]["epoch"] == 1
-        assert backup_summary["manifest"]["components"]["postgres"]["status"] == "BACKED_UP"
-        assert backup_summary["manifest"]["components"]["spool"]["status"] == "BACKED_UP"
-        assert backup_summary["manifest"]["components"]["config_identity"]["status"] == "BACKED_UP"
-        for key in ("tdengine", "rmq"):
-            assert backup_summary["manifest"]["components"][key]["status"] == "NOT_APPLICABLE"
-            assert backup_summary["manifest"]["components"][key]["reason"]
-        assert stat.S_IMODE(os.lstat(archive_path).st_mode) == 0o600
-        assert stat.S_IMODE(os.lstat(barrier_dir).st_mode) == 0o700
-        # barrier released after backup
-        assert MaintenanceBarrier(barrier_dir).status()["active"] is False
     finally:
-        spool_conn.close()
+        stop_event.set()
+        participant_thread.join(timeout=5.0)
+    assert not participant_errors, participant_errors
+    assert participant_acked.is_set()
+    assert rc == 0, err
+    assert ep.password not in out and ep.password not in err
+    backup_summary = json.loads(out)
+    assert backup_summary["status"] == "ok"
+    assert backup_summary["barrier"]["used"] is True
+    assert backup_summary["barrier"]["epoch"] == 1
+    assert backup_summary["barrier"]["validated_before_snapshot"] is True
+    assert backup_summary["manifest"]["completeness"] == "partial"
+    assert backup_summary["manifest"]["scope"]["mode"] == "drill_subset"
+    assert backup_summary["manifest"]["scope"]["explicit"] is True
+    assert backup_summary["manifest"]["production_restore_eligible"] is False
+    assert backup_summary["manifest"]["components"]["postgres"]["status"] == "BACKED_UP"
+    assert backup_summary["manifest"]["components"]["spool"]["status"] == "BACKED_UP"
+    assert backup_summary["manifest"]["components"]["config_identity"]["status"] == "BACKED_UP"
+    for key in ("tdengine", "rmq"):
+        assert backup_summary["manifest"]["components"][key]["status"] == "NOT_APPLICABLE"
+        assert backup_summary["manifest"]["components"][key]["reason"]
+    assert stat.S_IMODE(os.lstat(archive_path).st_mode) == 0o600
+    assert stat.S_IMODE(os.lstat(barrier_dir).st_mode) == 0o700
+    # barrier released after backup
+    assert MaintenanceBarrier(barrier_dir).status()["active"] is False
+    # barrier validated lease before snapshot and participant ack recorded
+    assert backup_summary["barrier"]["snapshot_ready_validated_at"]
+    assert backup_summary["barrier"]["acknowledged_participants"] == ["acquisition-1"]
+    spool_conn.close()
 
     source = load_key_source(key_file=key_file)
-    # CLI verify
+    # CLI verify (partial archive valid cryptographically but clearly marked partial)
     rc, out, err = _run_cli(["verify", "--archive", str(archive_path), "--key-file", str(key_file)])
     assert rc == 0, err
-    assert json.loads(out)["valid"] is True
+    verify_summary = json.loads(out)
+    assert verify_summary["valid"] is True
+    assert verify_summary["manifest"]["completeness"] == "partial"
+    assert verify_summary["manifest"]["production_restore_eligible"] is False
     assert ep.password not in out and ep.password not in err
+    # OTA/production prerequisite verification rejects partial archive clearly
+    rc, out, err = _run_cli(["verify", "--archive", str(archive_path), "--key-file", str(key_file), "--require-complete"])
+    assert rc != 0 and out == ""
+    assert "partial" in err.lower() and "--allow-partial-drill" in err
     verified = verify_archive(archive_path, source)
     m = verified.manifest
+    assert m["schema"] == "factorix.recovery.manifest/2"
+    assert m["format"]["archive_version"] == 2
+    assert m["completeness"] == "partial"
+    assert m["scope"]["mode"] == "drill_subset"
+    assert m["scope"]["explicit"] is True
+    assert sorted(m["scope"]["included_components"]) == ["config_identity", "postgres", "spool"]
+    assert sorted(m["scope"]["excluded_components"]) == ["rmq", "tdengine"]
     assert m["source"]["release"]["version"] == "1.0.0-recovery-test"
     assert m["source"]["release"]["commit"] == "0123456789abcdef0123456789abcdef01234567"
     assert m["source"]["release"]["image_ids"]["postgres"] == "sha256:" + "a" * 64
@@ -409,6 +488,7 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
     assert m["restore"]["compatibility"]["clean_supported"] is False
     assert m["cutoff"]["barrier"]["used"] is True
     assert m["cutoff"]["barrier"]["epoch"] == 1
+    assert m["cutoff"]["barrier"]["validated_before_snapshot"] is True
     assert m["cutoff"]["barrier"]["token_sha256"]
     # redaction/limitations/no plaintext leak
     manifest_text = json.dumps(m, sort_keys=True)
@@ -501,8 +581,38 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
         "--run-id",
         pg_stack["run_id"],
     ]
+    # Partial archive rejected for production full restore/OTA without explicit drill override.
+    files_partial_blocked = work / "partial-blocked"
+    rc, out, err = _run_cli(
+        [
+            "restore",
+            "--archive",
+            str(archive_path),
+            "--key-file",
+            str(key_file),
+            "--allow-marker-file",
+            str(allow_marker),
+            "--files-target-dir",
+            str(files_partial_blocked),
+            *pg_restore_args,
+        ]
+    )
+    assert rc != 0 and out == ""
+    assert "partial" in err.lower() and "--allow-partial-drill" in err
+    assert not files_partial_blocked.exists()
+    check_target_fresh(target_ep)
     # Guard rejections: missing/wrong marker, tampered/wrong-key archive, --clean unsupported
-    rc, _, _ = _run_cli(["restore", "--archive", str(archive_path), "--key-file", str(key_file), *pg_restore_args])
+    rc, _, _ = _run_cli(
+        [
+            "restore",
+            "--archive",
+            str(archive_path),
+            "--key-file",
+            str(key_file),
+            "--allow-partial-drill",
+            *pg_restore_args,
+        ]
+    )
     assert rc != 0
     check_target_fresh(target_ep)
     rc, _, _ = _run_cli(
@@ -512,6 +622,7 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
             str(archive_path),
             "--key-file",
             str(key_file),
+            "--allow-partial-drill",
             "--allow-marker-file",
             str(wrong_marker),
             *pg_restore_args,
@@ -526,6 +637,7 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
             str(tampered),
             "--key-file",
             str(key_file),
+            "--allow-partial-drill",
             "--allow-marker-file",
             str(allow_marker),
             *pg_restore_args,
@@ -540,6 +652,7 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
             str(archive_path),
             "--key-file",
             str(other_key),
+            "--allow-partial-drill",
             "--allow-marker-file",
             str(allow_marker),
             *pg_restore_args,
@@ -556,6 +669,7 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
                 "--key-file",
                 str(key_file),
                 "--clean",
+                "--allow-partial-drill",
                 "--allow-marker-file",
                 str(allow_marker),
                 *pg_restore_args,
@@ -579,12 +693,13 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
             source={"targets": {}},
             restore={
                 "compatibility": {
-                    "min_archive_version": 1,
+                    "min_archive_version": ARCHIVE_VERSION,
                     "postgres_major": 17,
                     "fresh_target_required": True,
                     "clean_supported": False,
                 }
             },
+            allow_partial=True,
         )
     rc, out, err = _run_cli(
         [
@@ -593,6 +708,7 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
             str(invalid_dump_archive),
             "--key-file",
             str(key_file),
+            "--allow-partial-drill",
             "--allow-marker-file",
             str(allow_marker),
             *pg_restore_args,
@@ -611,6 +727,7 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
             str(archive_path),
             "--key-file",
             str(key_file),
+            "--allow-partial-drill",
             "--allow-marker-file",
             str(allow_marker),
             "--files-target-dir",
@@ -623,6 +740,8 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
     assert target_ep.password not in out and target_ep.password not in err
     restore_report = json.loads(out)
     assert restore_report["status"] == "ok"
+    assert restore_report["completeness"] == "partial"
+    assert restore_report["drill_partial_override"] is True
     assert restore_report["restored"]["postgres"]["verification_matched"] is True
     assert restore_report["restored"]["postgres"]["clean_used"] is False
     assert restore_report["restored"]["files"]["components"] == ["config_identity", "spool"]
@@ -663,6 +782,7 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
             str(archive_path),
             "--key-file",
             str(key_file),
+            "--allow-partial-drill",
             "--allow-marker-file",
             str(allow_marker),
             "--files-target-dir",
@@ -673,6 +793,7 @@ def test_encrypted_pg_spool_config_roundtrip_and_guards(pg_stack, tmp_path: Path
     assert rc != 0
     assert not files_target2.exists()
     assert psql_scalar(target_ep, "SELECT count(*)::text FROM app.observations;") == "3"
+    verified.close()
 
     # Guard refuses production names without contacting Docker
     with pytest.raises(GuardError):

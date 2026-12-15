@@ -20,7 +20,7 @@ from .archive import ArchiveWriter, VerifiedArchive, extract_verified, utc_now_i
 from .docker_ops import PgEndpoint
 from .errors import BackupError, FileSafetyError, GuardError, ManifestError
 from .fsutil import open_secure_read_fd, reject_symlink, validate_relative_path
-from .manifest import canonical_json_bytes, sha256_hex
+from .manifest import canonical_json_bytes, require_complete_archive, sha256_hex
 from .postgres import backup_postgres, restore_postgres
 
 SPOOL_ARCHIVE_PATH = "spool/spool.sqlite"
@@ -69,6 +69,7 @@ class PostgresAdapter(ComponentAdapter):
             allow_marker_file,
             max_checksum_rows=kwargs.get("max_checksum_rows", self.max_checksum_rows),
             run_id=self.run_id,
+            allow_partial_drill=bool(kwargs.get("allow_partial_drill", False)),
         )
 
 
@@ -174,6 +175,11 @@ class SpoolAdapter(ComponentAdapter):
         return component, target
 
     def restore(self, verified: VerifiedArchive, **kwargs: Any) -> dict[str, Any]:
+        require_complete_archive(
+            verified.manifest,
+            allow_partial_drill=bool(kwargs.get("allow_partial_drill", False)),
+            purpose="production full restore/OTA prerequisite",
+        )
         component = verified.manifest["components"]["spool"]
         if component.get("status") != "BACKED_UP":
             raise GuardError(
@@ -351,6 +357,11 @@ class ConfigIdentityAdapter(ComponentAdapter):
         return component, target
 
     def restore(self, verified: VerifiedArchive, **kwargs: Any) -> dict[str, Any]:
+        require_complete_archive(
+            verified.manifest,
+            allow_partial_drill=bool(kwargs.get("allow_partial_drill", False)),
+            purpose="production full restore/OTA prerequisite",
+        )
         component = verified.manifest["components"]["config_identity"]
         if component.get("status") != "BACKED_UP":
             raise GuardError(

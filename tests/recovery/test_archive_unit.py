@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import base64
+import copy
 import hashlib
+import json
 import os
 import shutil
 import stat
@@ -11,7 +14,15 @@ from pathlib import Path
 import pytest
 
 from tools.recovery import archive, keys, manifest
-from tools.recovery.archive import ArchiveLimits, ArchiveWriter, extract_archive, scan_archive, verify_archive
+from tools.recovery.archive import (
+    ArchiveLimits,
+    ArchiveWriter,
+    extract_archive,
+    extract_verified,
+    scan_archive,
+    verify_archive,
+    verify_file_hashes,
+)
 from tools.recovery.errors import (
     ArchiveError,
     FileSafetyError,
@@ -23,6 +34,7 @@ from tools.recovery.errors import (
     WrongKeyError,
 )
 from tools.recovery.keys import KeySource, generate_key_file, load_key_file, load_key_source, load_passphrase_file
+from tools.recovery.manifest import require_complete_archive
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -57,6 +69,7 @@ def _write_archive(
     source: dict | None = None,
     restore: dict | None = None,
     cutoff: dict | None = None,
+    allow_partial: bool = True,
 ):
     archive_path = dirpath / f"backup-{os.urandom(4).hex()}.fxr"
     components: dict[str, dict] = {}
@@ -75,8 +88,19 @@ def _write_archive(
             },
             restore=restore,
             cutoff=cutoff or {"started_at": "2026-01-01T00:00:00Z", "completed_at": "2026-01-01T00:00:01Z"},
+            allow_partial=allow_partial,
         )
     return archive_path, m
+
+
+def _parse_archive_header(path: Path) -> tuple[dict, bytes, bytes]:
+    raw = path.read_bytes()
+    magic, version, header_len = archive.HEADER_PREFIX.unpack_from(raw, 0)
+    assert magic == archive.MAGIC
+    header_bytes = raw[archive.HEADER_PREFIX.size : archive.HEADER_PREFIX.size + header_len]
+    header = json.loads(header_bytes.decode("utf-8"))
+    body = raw[archive.HEADER_PREFIX.size + header_len :]
+    return header, header_bytes, body
 
 
 def test_key_generation_load_and_permissions(tmp_path: Path) -> None:
@@ -242,9 +266,9 @@ def test_archive_tamper_truncation_trailing(tmp_path: Path) -> None:
     # tamper header magic
     with pytest.raises(ArchiveError):
         scan_archive(_copy_with(b"XXXX" + data[4:], "badmagic.fxr"), source)
-    # tamper header JSON (version/cipher/etc)
+    # tamper header version byte to an unknown version
     with pytest.raises(ArchiveError):
-        scan_archive(_copy_with(data[:9] + b"\x02" + data[10:], "badversion.fxr"), source)
+        scan_archive(_copy_with(data[:9] + b"\x03" + data[10:], "badversion.fxr"), source)
     # tamper ciphertext bytes in data and trailer
     mid = len(data) // 2
     tampered = bytearray(data)
@@ -321,6 +345,9 @@ def test_manifest_validation_components_and_redaction(tmp_path: Path) -> None:
     joined = " ".join(m["truthful_limitations"]).lower()
     assert "key custody" in joined
     assert "no transparent database encryption" in joined
+    assert m["completeness"] == "partial"
+    assert m["scope"]["mode"] == "drill_subset"
+    assert m["scope"]["explicit"] is True
     assert m["restore"]["compatibility"]["fresh_target_required"] is True
     assert m["restore"]["compatibility"]["clean_supported"] is False
     assert set(m["components"]) == set(manifest.COMPONENT_KEYS)
@@ -359,3 +386,200 @@ def test_manifest_validation_rejects_traversal_files(tmp_path: Path) -> None:
             writer.add_file_stream("a//b", [b"x"], component="spool")
         with pytest.raises(ManifestError):
             writer.add_file_stream("spool/unknown.txt", [b"x"], component="unknown")
+
+
+def test_v2_per_archive_salt_hkdf_distinct_and_salt_tamper(tmp_path: Path) -> None:
+    out = _private_dir(tmp_path, "out")
+    _key_path, source = _key_source(out)
+    payload = b"identical payload " * 100
+    a_path, _ = _write_archive(out, source, [("spool/same.bin", "spool", payload)], chunk_size=64)
+    b_path, _ = _write_archive(out, source, [("spool/same.bin", "spool", payload)], chunk_size=64)
+    h1, _hb1, body1 = _parse_archive_header(a_path)
+    h2, _hb2, body2 = _parse_archive_header(b_path)
+    magic, version, _ = archive.HEADER_PREFIX.unpack_from(a_path.read_bytes(), 0)
+    assert magic == archive.MAGIC and version == 2
+    assert h1["archive_version"] == 2 and h2["archive_version"] == 2
+    salt1 = base64.b64decode(h1["archive_salt"], validate=True)
+    salt2 = base64.b64decode(h2["archive_salt"], validate=True)
+    assert len(salt1) == 32 and len(salt2) == 32
+    assert salt1 != salt2
+    key1 = keys.derive_archive_key(source, h1["kdf"], salt1)
+    key2 = keys.derive_archive_key(source, h2["kdf"], salt2)
+    assert len(key1) == 32 and len(key2) == 32
+    assert key1 != key2
+    # Same master key + same payload still produce different ciphertexts because per-archive key differs.
+    assert body1 != body2
+    assert a_path.read_bytes() != b_path.read_bytes()
+    with verify_archive(a_path, source) as va:
+        assert b"".join(va.iter_file("spool/same.bin")) == payload
+    # Salt tamper: change the authenticated header salt and rewrite header; reader derives wrong key / AAD fails.
+    h1_bad = copy.deepcopy(h1)
+    h1_bad["archive_salt"] = base64.b64encode(os.urandom(32)).decode("ascii")
+    bad_header = manifest.canonical_json_bytes(h1_bad)
+    tampered = out / "salt-tampered.fxr"
+    tampered.write_bytes(archive.HEADER_PREFIX.pack(archive.MAGIC, 2, len(bad_header)) + bad_header + body1)
+    os.chmod(tampered, 0o600)
+    with pytest.raises((TamperError, ArchiveError)):
+        verify_archive(tampered, source)
+    # Missing or malformed salt rejected by header validation.
+    h1_missing = copy.deepcopy(h1)
+    h1_missing.pop("archive_salt")
+    missing_header = manifest.canonical_json_bytes(h1_missing)
+    missing = out / "salt-missing.fxr"
+    missing.write_bytes(archive.HEADER_PREFIX.pack(archive.MAGIC, 2, len(missing_header)) + missing_header + body1)
+    os.chmod(missing, 0o600)
+    with pytest.raises(ArchiveError):
+        verify_archive(missing, source)
+    h1_short = copy.deepcopy(h1)
+    h1_short["archive_salt"] = base64.b64encode(os.urandom(16)).decode("ascii")
+    short_header = manifest.canonical_json_bytes(h1_short)
+    short = out / "salt-short.fxr"
+    short.write_bytes(archive.HEADER_PREFIX.pack(archive.MAGIC, 2, len(short_header)) + short_header + body1)
+    os.chmod(short, 0o600)
+    with pytest.raises(ArchiveError):
+        verify_archive(short, source)
+
+
+def test_v1_rejected_and_unknown_versions_rejected(tmp_path: Path) -> None:
+    out = _private_dir(tmp_path, "out")
+    _key_path, source = _key_source(out)
+
+    def _binary(version: int, header_obj: dict) -> Path:
+        hb = manifest.canonical_json_bytes(header_obj)
+        p = out / f"v{version}.fxr"
+        p.write_bytes(archive.HEADER_PREFIX.pack(archive.MAGIC, version, len(hb)) + hb)
+        os.chmod(p, 0o600)
+        return p
+
+    v1_header = {
+        "format": "factorix-recovery-archive",
+        "archive_version": 1,
+        "cipher": "aes-256-gcm",
+        "chunk_size": 64,
+        "kdf": {"name": "none"},
+        "key_id": "0" * 16,
+        "backup_id": "abcdef0123456789",
+        "manifest_location": "trailer",
+    }
+    with pytest.raises(ArchiveError) as exc_v1:
+        scan_archive(_binary(1, v1_header), source)
+    msg = str(exc_v1.value).lower()
+    assert "version 1" in msg and "reject" in msg
+    for bad_version in (0, 3, 255):
+        h = dict(v1_header)
+        h["archive_version"] = bad_version
+        with pytest.raises(ArchiveError):
+            scan_archive(_binary(bad_version, h), source)
+
+
+def test_repeated_nonce_is_rejected(tmp_path: Path) -> None:
+    out = _private_dir(tmp_path, "out")
+    _key_path, source = _key_source(out)
+    archive_path, _ = _write_archive(
+        out, source, [("spool/multi.bin", "spool", os.urandom(400))], chunk_size=64
+    )
+    raw = bytearray(archive_path.read_bytes())
+    _magic, _version, header_len = archive.HEADER_PREFIX.unpack_from(raw, 0)
+    offset = archive.HEADER_PREFIX.size + header_len
+    kind, _final, cipher_len = archive.RECORD_PREFIX.unpack_from(raw, offset)
+    assert kind == archive.KIND_DATA
+    first_nonce = bytes(raw[offset + archive.RECORD_PREFIX.size : offset + archive.RECORD_PREFIX.size + 12])
+    second_offset = offset + archive.RECORD_PREFIX.size + 12 + cipher_len
+    raw[second_offset + archive.RECORD_PREFIX.size : second_offset + archive.RECORD_PREFIX.size + 12] = first_nonce
+    dup = out / "dup-nonce.fxr"
+    dup.write_bytes(bytes(raw))
+    os.chmod(dup, 0o600)
+    with pytest.raises(TamperError) as exc:
+        verify_archive(dup, source)
+    assert "duplicate nonce" in str(exc.value).lower()
+
+
+def test_completeness_scope_partial_gate_and_complete_manifest(tmp_path: Path) -> None:
+    out = _private_dir(tmp_path, "out")
+    _key_path, source = _key_source(out)
+    # Partial archive requires explicit allow_partial; otherwise fails closed and leaves no file.
+    blocked = out / "blocked.fxr"
+    with ArchiveWriter(blocked, key_source=source) as writer:
+        writer.add_file_stream("spool/x", [b"x"], component="spool")
+        with pytest.raises(ManifestError):
+            writer.finish(components={"spool": {"status": "BACKED_UP", "reason": None, "files": ["spool/x"]}})
+    assert not blocked.exists()
+    assert not list(out.glob(".*.tmp.*"))
+    # Partial archive marked partial with explicit drill scope.
+    partial_path, _ = _write_archive(out, source, [("spool/x", "spool", b"x")])
+    with verify_archive(partial_path, source) as verified:
+        m = verified.manifest
+        assert m["completeness"] == "partial"
+        assert m["scope"]["mode"] == "drill_subset"
+        assert m["scope"]["explicit"] is True
+        assert sorted(m["scope"]["excluded_components"]) == ["config_identity", "postgres", "rmq", "tdengine"]
+        with pytest.raises(ManifestError) as exc:
+            require_complete_archive(m)
+        assert "partial" in str(exc.value).lower() and "production" in str(exc.value).lower()
+        require_complete_archive(m, allow_partial_drill=True)
+        # Forged complete/partial inconsistencies rejected.
+        forged_complete = copy.deepcopy(m)
+        forged_complete["completeness"] = "complete"
+        with pytest.raises(ManifestError):
+            manifest.validate_manifest(forged_complete)
+        forged_scope = copy.deepcopy(m)
+        forged_scope["scope"]["explicit"] = False
+        with pytest.raises(ManifestError):
+            manifest.validate_manifest(forged_scope)
+    # Complete manifest requires all five components BACKED_UP with no staged placeholders.
+    complete_path = out / "complete.fxr"
+    complete_entries: dict[str, dict] = {}
+    with ArchiveWriter(complete_path, key_source=source, chunk_size=64) as writer:
+        for key in manifest.COMPONENT_KEYS:
+            rel = f"{key}/file.bin"
+            writer.add_file_stream(rel, [f"data-{key}".encode()], component=key)
+            complete_entries[key] = {"status": "BACKED_UP", "reason": None, "files": [rel]}
+        complete_manifest = writer.finish(components=complete_entries)
+    assert complete_manifest["completeness"] == "complete"
+    assert complete_manifest["scope"]["mode"] == "full"
+    assert complete_manifest["scope"]["excluded_components"] == {}
+    require_complete_archive(complete_manifest)
+    with verify_archive(complete_path, source) as verified_complete:
+        assert verified_complete.manifest["completeness"] == "complete"
+    forged = copy.deepcopy(complete_manifest)
+    forged["completeness"] = "partial"
+    with pytest.raises(ManifestError):
+        manifest.validate_manifest(forged)
+
+
+def test_toctou_verified_descriptor_and_in_place_tamper(tmp_path: Path) -> None:
+    out = _private_dir(tmp_path, "out")
+    _key_path, source = _key_source(out)
+    payload_a = b"A" * 300
+    payload_b = b"B" * 300
+    path_a, _ = _write_archive(out, source, [("spool/a.bin", "spool", payload_a)], chunk_size=64)
+    path_b, _ = _write_archive(out, source, [("spool/a.bin", "spool", payload_b)], chunk_size=64)
+    verified = verify_archive(path_a, source)
+    try:
+        # Swap the path to a different valid archive (new inode): verified descriptor still authenticates A.
+        os.replace(path_b, path_a)
+        extracted = tmp_path / "toctou-swap-restore"
+        extract_verified(verified, extracted, components={"spool"})
+        assert (extracted / "spool" / "a.bin").read_bytes() == payload_a
+        assert b"".join(verified.iter_file("spool/a.bin")) == payload_a
+    finally:
+        verified.close()
+    # In-place modification of the same inode after verification fails re-authentication before restore.
+    path_c, _ = _write_archive(out, source, [("spool/c.bin", "spool", payload_a)], chunk_size=64)
+    verified_c = verify_archive(path_c, source)
+    try:
+        raw = bytearray(path_c.read_bytes())
+        raw[len(raw) // 2] ^= 0x01
+        with open(path_c, "r+b") as fh:
+            fh.seek(0)
+            fh.write(bytes(raw))
+        with pytest.raises((TamperError, ArchiveError)):
+            verify_file_hashes(verified_c)
+        with pytest.raises((TamperError, ArchiveError)):
+            list(verified_c.iter_file("spool/c.bin"))
+        dest = tmp_path / "toctou-inplace-restore"
+        with pytest.raises((TamperError, ArchiveError)):
+            extract_verified(verified_c, dest, components={"spool"})
+        assert not dest.exists()
+    finally:
+        verified_c.close()

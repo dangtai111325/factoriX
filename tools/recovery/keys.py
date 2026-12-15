@@ -11,6 +11,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from cryptography.hazmat.primitives import hashes
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from cryptography.hazmat.primitives.kdf.scrypt import Scrypt
 
 from .errors import ArchiveFormatError, KeyFileError
@@ -20,6 +22,10 @@ KEY_BYTES = 32
 MAX_KEY_FILE_BYTES = 4096
 MAX_PASSPHRASE_BYTES = 1024
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
+
+ARCHIVE_SALT_BYTES = 32
+# Fixed domain separation for the per-archive AES-GCM key derivation (format v2).
+ARCHIVE_KEY_INFO = b"FactoriX-Recovery-Archive-Key-v2\x00"
 
 KDF_NONE = "none"
 KDF_SCRYPT = "scrypt"
@@ -97,8 +103,61 @@ def load_key_source(
 
 
 def key_id_for_key(key: bytes) -> str:
-    """Non-secret stable identifier for a 256-bit key (to fail fast on the wrong key)."""
+    """Non-secret stable identifier for a 256-bit root/master key (fail-fast on wrong key)."""
     return hashlib.sha256(b"FactoriX-Recovery-KeyId-v1\x00" + key).hexdigest()[:16]
+
+
+def new_archive_salt() -> bytes:
+    """Fresh CSPRNG 32-byte per-archive HKDF salt."""
+    return secrets.token_bytes(ARCHIVE_SALT_BYTES)
+
+
+def validate_archive_salt(salt_text: object) -> bytes:
+    """Validate the base64 `archive_salt` header field (32 bytes, authenticated in header digest)."""
+    if not isinstance(salt_text, str):
+        raise ArchiveFormatError("archive_salt must be base64 text")
+    try:
+        salt = base64.b64decode(salt_text.encode("ascii"), validate=True)
+    except Exception:
+        raise ArchiveFormatError("archive_salt is not valid base64") from None
+    if len(salt) != ARCHIVE_SALT_BYTES:
+        raise ArchiveFormatError("archive_salt must decode to 32 bytes")
+    return salt
+
+
+def derive_archive_key_from_master(master_key: bytes, archive_salt: bytes) -> bytes:
+    """Derive the per-archive AES-256-GCM key via HKDF-SHA256 (format v2).
+
+    The master key is the raw 32-byte key file (kdf=none) or the scrypt output for a passphrase.
+    A fresh 32-byte salt stored in the authenticated archive header makes the derived encryption
+    key unique per archive, so the same key file used across archives never reuses GCM nonces
+    under the same key.
+    """
+    if not isinstance(master_key, (bytes, bytearray)) or len(master_key) != KEY_BYTES:
+        raise KeyFileError("master key must be exactly 32 bytes")
+    if not isinstance(archive_salt, (bytes, bytearray)) or len(archive_salt) != ARCHIVE_SALT_BYTES:
+        raise ArchiveFormatError("archive_salt must be exactly 32 bytes")
+    try:
+        return HKDF(
+            algorithm=hashes.SHA256(),
+            length=KEY_BYTES,
+            salt=bytes(archive_salt),
+            info=ARCHIVE_KEY_INFO,
+        ).derive(bytes(master_key))
+    except Exception:
+        raise ArchiveFormatError("HKDF archive key derivation failed") from None
+
+
+def derive_archive_key(source: KeySource, header_kdf: object, archive_salt: bytes | str) -> bytes:
+    """Resolve the caller key/passphrase and derive the per-archive AES-GCM key."""
+    if isinstance(archive_salt, str):
+        salt = validate_archive_salt(archive_salt)
+    elif isinstance(archive_salt, (bytes, bytearray)) and len(archive_salt) == ARCHIVE_SALT_BYTES:
+        salt = bytes(archive_salt)
+    else:
+        raise ArchiveFormatError("archive_salt must be 32 bytes or base64 text")
+    master = resolve_reader_key(source, header_kdf)
+    return derive_archive_key_from_master(master, salt)
 
 
 def new_scrypt_kdf() -> dict[str, Any]:
@@ -158,7 +217,7 @@ def derive_scrypt_key(passphrase: bytes, kdf: dict[str, Any]) -> bytes:
 
 
 def resolve_writer_key_material(source: KeySource) -> tuple[bytes, dict[str, Any]]:
-    """Return (key, kdf_descriptor) for a new archive."""
+    """Return (root key, kdf_descriptor) for a new archive; root is HKDF-expanded per archive."""
     if source.kind == "key":
         if len(source.secret) != KEY_BYTES:
             raise KeyFileError("key must be exactly 32 bytes")
@@ -172,7 +231,7 @@ def resolve_writer_key_material(source: KeySource) -> tuple[bytes, dict[str, Any
 
 
 def resolve_reader_key(source: KeySource, header_kdf: object) -> bytes:
-    """Derive/validate the key required by an archive header."""
+    """Resolve caller key/passphrase into the root key required by the archive header."""
     cfg = validate_kdf_config(header_kdf)
     if cfg["name"] == KDF_NONE:
         if source.kind != "key":

@@ -90,19 +90,30 @@ def test_spool_sqlite_snapshot_encrypted_roundtrip(tmp_path: Path) -> None:
         adapter = SpoolAdapter(spool_path)
         with ArchiveWriter(archive_path, key_source=source, chunk_size=64) as writer:
             component, target = adapter.backup(writer)
-            manifest = writer.finish(components={"spool": component}, source={"targets": {"spool": target}})
+            manifest = writer.finish(
+                components={"spool": component},
+                source={"targets": {"spool": target}},
+                allow_partial=True,
+            )
     finally:
         conn.close()
     assert component["status"] == "BACKED_UP"
     assert component["verification"]["sqlite_integrity_check"] == "ok"
     assert component["verification"]["table_count"] == 1
+    assert manifest["completeness"] == "partial"
+    assert manifest["scope"]["explicit"] is True
     assert manifest["source"]["targets"]["spool"]["redacted"] is True
     assert str(spool_path) not in str(manifest)
     raw_archive = archive_path.read_bytes()
     assert b"CANARY-SPOOL-PLAINTEXT" not in raw_archive
     verified = verify_archive(archive_path, source)
+    # Partial drill archive is rejected for production restore without explicit drill override.
+    blocked = tmp_path / "blocked-restore"
+    with pytest.raises(ManifestError):
+        SpoolAdapter().restore(verified, dest_root=blocked)
+    assert not blocked.exists()
     dest = tmp_path / "restored"
-    report = SpoolAdapter().restore(verified, dest_root=dest)
+    report = SpoolAdapter().restore(verified, dest_root=dest, allow_partial_drill=True)
     assert report["restored"] is True
     assert report["sqlite_integrity_check"] == "ok"
     restored_path = dest / "spool" / "spool.sqlite"
@@ -125,7 +136,7 @@ def test_spool_sqlite_snapshot_encrypted_roundtrip(tmp_path: Path) -> None:
     assert restored_rows == source_rows
     # restore refuses overwrite
     with pytest.raises(GuardError):
-        SpoolAdapter().restore(verified, dest_root=dest)
+        SpoolAdapter().restore(verified, dest_root=dest, allow_partial_drill=True)
 
 
 def test_spool_adapter_guards_and_not_applicable(tmp_path: Path) -> None:
@@ -134,12 +145,12 @@ def test_spool_adapter_guards_and_not_applicable(tmp_path: Path) -> None:
     archive_path = out / "na.fxr"
     with ArchiveWriter(archive_path, key_source=source) as writer:
         comp, target = SpoolAdapter(None).backup(writer)
-        writer.finish(components={"spool": comp}, source={"targets": {}})
+        writer.finish(components={"spool": comp}, source={"targets": {}}, allow_partial=True)
     assert comp["status"] == "NOT_APPLICABLE"
     assert comp["reason"]
     verified = verify_archive(archive_path, source)
     with pytest.raises(GuardError):
-        SpoolAdapter().restore(verified, dest_root=tmp_path / "nope")
+        SpoolAdapter().restore(verified, dest_root=tmp_path / "nope", allow_partial_drill=True)
     # symlink refused
     real = _private_dir(tmp_path, "real-spool") / "spool.sqlite"
     real.write_bytes(b"SQLite format 3\x00")
@@ -169,13 +180,20 @@ def test_config_identity_adapter_roundtrip_and_guards(tmp_path: Path) -> None:
     adapter = ConfigIdentityAdapter(cfg)
     with ArchiveWriter(archive_path, key_source=source, chunk_size=64) as writer:
         component, target = adapter.backup(writer)
-        manifest = writer.finish(components={"config_identity": component}, source={"targets": {"config_identity": target}})
+        manifest = writer.finish(
+            components={"config_identity": component},
+            source={"targets": {"config_identity": target}},
+            allow_partial=True,
+        )
     assert component["status"] == "BACKED_UP"
     assert component["details"]["file_count"] == 2
     assert str(cfg) not in str(manifest)
     verified = verify_archive(archive_path, source)
     dest = tmp_path / "restored-config"
-    report = adapter.restore(verified, dest_root=dest)
+    with pytest.raises(ManifestError):
+        adapter.restore(verified, dest_root=dest)
+    assert not dest.exists()
+    report = adapter.restore(verified, dest_root=dest, allow_partial_drill=True)
     assert report["files"] == 2
     assert (dest / "config_identity" / "identity.json").read_text() == '{"node":"test"}\n'
     assert (dest / "config_identity" / "tls" / "cert.pem").read_bytes().startswith(b"-----BEGIN")
@@ -191,7 +209,7 @@ def test_config_identity_adapter_roundtrip_and_guards(tmp_path: Path) -> None:
     empty = _private_dir(tmp_path, "config-empty")
     with ArchiveWriter(out / "cfg-empty.fxr", key_source=source) as writer:
         comp, _ = ConfigIdentityAdapter(empty).backup(writer)
-        writer.finish(components={"config_identity": comp}, source={"targets": {}})
+        writer.finish(components={"config_identity": comp}, source={"targets": {}}, allow_partial=True)
     assert comp["status"] == "NOT_APPLICABLE" and comp["reason"]
     # size bound
     big_dir = _private_dir(tmp_path, "config-big")
@@ -215,8 +233,17 @@ def test_staged_tdengine_rabbitmq_are_explicit_not_applicable(tmp_path: Path) ->
             assert entry["details"]["implemented"] is False
             assert entry["details"]["staged"] is True
             components[adapter.key] = entry
-        writer.finish(components=components, source={"targets": {}})
+        writer.finish(components=components, source={"targets": {}}, allow_partial=True)
     verified = verify_archive(archive_path, source)
+    assert verified.manifest["completeness"] == "partial"
+    assert verified.manifest["scope"]["mode"] == "drill_subset"
+    assert sorted(verified.manifest["scope"]["excluded_components"]) == [
+        "config_identity",
+        "postgres",
+        "rmq",
+        "spool",
+        "tdengine",
+    ]
     assert set(verified.manifest["components"]) == {"postgres", "tdengine", "rmq", "spool", "config_identity"}
     for key in ("tdengine", "rmq"):
         assert verified.manifest["components"][key]["status"] == "NOT_APPLICABLE"

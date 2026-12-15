@@ -10,8 +10,8 @@ from typing import Any
 from .errors import ManifestError
 from .fsutil import validate_relative_path
 
-MANIFEST_SCHEMA = "factorix.recovery.manifest/1"
-ARCHIVE_VERSION = 1
+MANIFEST_SCHEMA = "factorix.recovery.manifest/2"
+ARCHIVE_VERSION = 2
 CIPHER_NAME = "aes-256-gcm"
 COMPONENT_KEYS = ("postgres", "tdengine", "rmq", "spool", "config_identity")
 STATUSES = frozenset({"BACKED_UP", "NOT_APPLICABLE"})
@@ -28,18 +28,23 @@ _REQUIRED_TOP = {
     "cutoff",
     "restore",
     "truthful_limitations",
+    "completeness",
+    "scope",
 }
 
 TRUTHFUL_LIMITATIONS = [
-    "Archive confidentiality/integrity is AES-256-GCM with caller-supplied key material. "
-    "No transparent database encryption (TDE), HSM key custody or offsite replication is claimed or implemented.",
+    "Archive confidentiality/integrity is AES-256-GCM with caller-supplied key material and a fresh "
+    "per-archive HKDF-SHA256 salt (format v2). No transparent database encryption (TDE), HSM key custody "
+    "or offsite replication is claimed or implemented.",
     "Key custody is external to this tool. Losing the key/passphrase makes the archive unrecoverable; "
     "leaking it compromises archive confidentiality. Keep key files 0600 in a 0700 directory, offline or separately protected.",
     "PostgreSQL backup is a logical custom-format pg_dump snapshot, not physical WAL/PITR; consistent cutoff "
-    "depends on the maintenance barrier protocol quiescing writers during the dump.",
+    "depends on the maintenance barrier protocol quiescing writers (complete participant pause/ack/renewal) during the dump.",
     "Cluster-global PostgreSQL roles/passwords are not dumped by pg_dump; restore requires the referenced owner "
     "roles to already exist in the fresh target cluster (post-restore verification checks role/owner fingerprints).",
-    "TDengine and RabbitMQ components are explicit NOT_APPLICABLE entries in this slice; they are not silently omitted.",
+    "TDengine and RabbitMQ components are explicit NOT_APPLICABLE entries in this slice; they are not silently omitted. "
+    "Any archive with a placeholder/not-applicable component is marked completeness=partial and is rejected for "
+    "production full restore/OTA prerequisites unless a caller explicitly requests a drill subset/override.",
 ]
 
 _KEY_CUSTODY_PHRASE = "key custody"
@@ -84,6 +89,15 @@ def normalize_components(components: dict[str, Any]) -> dict[str, dict[str, Any]
     return out
 
 
+def _is_staged_or_placeholder(entry: dict[str, Any]) -> bool:
+    if entry.get("status") == "NOT_APPLICABLE":
+        return True
+    details = entry.get("details")
+    if isinstance(details, dict) and (details.get("staged") is True or details.get("implemented") is False):
+        return True
+    return False
+
+
 def make_manifest(
     *,
     backup_id: str,
@@ -95,21 +109,71 @@ def make_manifest(
     cutoff: dict[str, Any],
     restore: dict[str, Any],
     truthful_limitations: list[str] | None = None,
+    allow_partial: bool = False,
 ) -> dict[str, Any]:
+    normalized = normalize_components(components)
+    excluded = {
+        key: (normalized[key].get("reason") or "NOT_APPLICABLE")
+        for key in COMPONENT_KEYS
+        if _is_staged_or_placeholder(normalized[key])
+    }
+    if excluded and not allow_partial:
+        keys = ", ".join(sorted(excluded))
+        raise ManifestError(
+            "backup would be partial because components are staged/NOT_APPLICABLE "
+            f"({keys}); a full complete backup requires all five components backed up. "
+            "Partial archives are only allowed for explicitly selected drill subsets (allow_partial=True)."
+        )
+    if excluded:
+        completeness = "partial"
+        scope = {
+            "mode": "drill_subset",
+            "explicit": True,
+            "included_components": sorted(k for k in COMPONENT_KEYS if normalized[k].get("status") == "BACKED_UP"),
+            "excluded_components": {k: excluded[k] for k in sorted(excluded)},
+        }
+    else:
+        completeness = "complete"
+        scope = {
+            "mode": "full",
+            "explicit": False,
+            "included_components": sorted(COMPONENT_KEYS),
+            "excluded_components": {},
+        }
     manifest = {
         "schema": MANIFEST_SCHEMA,
         "backup_id": backup_id,
         "created_at": created_at,
         "format": dict(format_info),
         "source": dict(source),
-        "components": normalize_components(components),
+        "components": normalized,
         "files": [dict(item) for item in files],
         "cutoff": dict(cutoff),
         "restore": dict(restore),
         "truthful_limitations": list(TRUTHFUL_LIMITATIONS if truthful_limitations is None else truthful_limitations),
+        "completeness": completeness,
+        "scope": scope,
     }
     validate_manifest(manifest)
     return manifest
+
+
+def require_complete_archive(
+    manifest: dict[str, Any],
+    *,
+    allow_partial_drill: bool = False,
+    purpose: str = "production full restore/OTA prerequisite",
+) -> None:
+    validate_manifest(manifest)
+    if manifest["completeness"] != "complete" and not allow_partial_drill:
+        excluded = ", ".join(
+            f"{key}({reason})" for key, reason in sorted(manifest["scope"]["excluded_components"].items())
+        )
+        raise ManifestError(
+            f"archive completeness is partial (scope=drill_subset; excluded: {excluded}); "
+            f"partial archives are rejected as a {purpose}. "
+            "Explicit --allow-partial-drill is required only for drill validation."
+        )
 
 
 def _require_str(value: Any, label: str, *, max_len: int = 4096) -> str:
@@ -235,4 +299,48 @@ def validate_manifest(manifest: Any) -> dict[str, Any]:
         raise ManifestError("manifest must document key custody limitation")
     if _NO_TDE_PHRASE not in joined:
         raise ManifestError("manifest must explicitly disclaim TDE/offsite claims")
+
+    expected_partial = any(_is_staged_or_placeholder(components[key]) for key in COMPONENT_KEYS)
+    completeness = manifest["completeness"]
+    if completeness not in ("complete", "partial"):
+        raise ManifestError("manifest.completeness must be 'complete' or 'partial'")
+    if completeness != ("partial" if expected_partial else "complete"):
+        raise ManifestError("manifest.completeness is inconsistent with component statuses")
+    scope = manifest["scope"]
+    if not isinstance(scope, dict) or set(scope) != {"mode", "explicit", "included_components", "excluded_components"}:
+        raise ManifestError("manifest.scope has invalid fields")
+    if scope.get("mode") not in ("full", "drill_subset"):
+        raise ManifestError("manifest.scope.mode is invalid")
+    if not isinstance(scope.get("explicit"), bool):
+        raise ManifestError("manifest.scope.explicit must be a boolean")
+    included = scope.get("included_components")
+    excluded_map = scope.get("excluded_components")
+    if (
+        not isinstance(included, list)
+        or any(not isinstance(k, str) or k not in COMPONENT_KEYS for k in included)
+        or len(set(included)) != len(included)
+    ):
+        raise ManifestError("manifest.scope.included_components is malformed")
+    if not isinstance(excluded_map, dict) or any(
+        not isinstance(k, str) or k not in COMPONENT_KEYS or not isinstance(v, str) or not v
+        for k, v in excluded_map.items()
+    ):
+        raise ManifestError("manifest.scope.excluded_components is malformed")
+    backed = sorted(k for k in COMPONENT_KEYS if components[k].get("status") == "BACKED_UP")
+    not_applicable = sorted(k for k in COMPONENT_KEYS if components[k].get("status") == "NOT_APPLICABLE")
+    if expected_partial:
+        if scope["mode"] != "drill_subset" or scope["explicit"] is not True:
+            raise ManifestError("partial manifest requires explicit drill_subset scope")
+        if sorted(included) != backed:
+            raise ManifestError("manifest.scope.included_components does not match BACKED_UP components")
+        if sorted(excluded_map) != not_applicable:
+            raise ManifestError("manifest.scope.excluded_components does not match NOT_APPLICABLE components")
+        for key in not_applicable:
+            if excluded_map.get(key) != components[key].get("reason"):
+                raise ManifestError("manifest.scope.excluded_components reason does not match component reason")
+    else:
+        if scope["mode"] != "full" or scope["explicit"] is not False or excluded_map:
+            raise ManifestError("complete manifest must declare full scope with no exclusions")
+        if sorted(included) != sorted(COMPONENT_KEYS):
+            raise ManifestError("complete manifest must include all five components")
     return manifest

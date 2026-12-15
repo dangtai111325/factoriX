@@ -6,6 +6,13 @@ application data and needs no daemon. Coordinators acquire a lease in an owner-o
 participants observe the lease before starting new operations and explicitly acknowledge when they
 are paused. Each acquisition increments a monotonic fencing epoch; stale leases are rejected.
 
+A coordinated snapshot barrier requires the **complete** participant set: every required participant
+must register, stop new operations, acknowledge PAUSED for the current lease epoch/token, and renew
+its participant lease (heartbeat) so the acknowledgement does not expire. The coordinator must also
+renew its own lease. ``assert_snapshot_ready`` is called immediately before taking the snapshot and
+rejects a missing, stale, expired or fenced lease as well as missing/expired participant
+acknowledgements.
+
 An optional distributed advisory mutex (for example the PostgreSQL session advisory lock backed by
 :class:`tools.recovery.docker_ops.PgAdvisoryMutex`) guards acquire/takeover across hosts, mirroring
 the existing ``pg_try_advisory_lock`` pattern used by the application. File state is protected by a
@@ -487,6 +494,56 @@ class MaintenanceBarrier:
             if time.monotonic() >= deadline:
                 raise BarrierTimeout(f"participants did not acknowledge PAUSED in time: {sorted(pending)}")
             time.sleep(min(poll_interval, max(0.0, deadline - time.monotonic())))
+
+    def assert_snapshot_ready(self, lease: Lease, *, require_participants: bool = True) -> dict[str, Any]:
+        """Validate the lease and all participant acks immediately before taking a snapshot.
+
+        Raises ``FencedOut`` for a missing/superseded/expired lease and ``BarrierError`` for missing,
+        stale or expired participant acknowledgements.
+        """
+        if not isinstance(lease, Lease):
+            raise BarrierError("assert_snapshot_ready requires a Lease")
+        required = lease.required_participants
+        if require_participants and not required:
+            raise BarrierError(
+                "coordinated snapshot requires at least one required participant that paused/acknowledged"
+            )
+        with self._locked():
+            now = _now()
+            current = self._read_lease_unlocked()
+            if current is None:
+                raise FencedOut("barrier lease is missing before snapshot")
+            if current.epoch != lease.epoch or not hmac.compare_digest(current.token, lease.token):
+                raise FencedOut("barrier lease was superseded before snapshot (fenced out)")
+            if _parse_iso(current.expires_at) <= now:
+                raise FencedOut("barrier lease expired before snapshot")
+            expected_token_hash = current.token_sha256()
+            acknowledged: list[str] = []
+            for actor in required:
+                data = self._read_participant_unlocked(actor)
+                if data is None:
+                    raise BarrierError(f"participant {actor} has no pause acknowledgement before snapshot")
+                try:
+                    expires_at = _parse_iso(str(data.get("expires_at")))
+                except BarrierError:
+                    raise BarrierError(f"participant {actor} acknowledgement timestamp is malformed") from None
+                fresh = expires_at > now
+                if not (
+                    fresh
+                    and data.get("state") == "PAUSED"
+                    and data.get("epoch") == current.epoch
+                    and data.get("barrier_token_sha256") == expected_token_hash
+                ):
+                    raise BarrierError(
+                        f"participant {actor} is not freshly paused/acknowledged for epoch {current.epoch}"
+                    )
+                acknowledged.append(actor)
+            return {
+                "epoch": current.epoch,
+                "required_participants": list(required),
+                "acknowledged": acknowledged,
+                "validated_at": _iso(now),
+            }
 
 
 class BarrierParticipant:
