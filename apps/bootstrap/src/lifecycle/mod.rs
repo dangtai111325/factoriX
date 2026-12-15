@@ -251,17 +251,89 @@ fn deployment_env_path(root: &Path) -> Result<String> {
         .ok_or_else(|| anyhow!("Deployment environment path is not UTF-8"))
 }
 
-/// One-shot maintenance container inside the explicit Compose project/network. Secrets come from
-/// the protected installation.env via `--env-from-file` (never argv) and `--rm` prevents a fifth
-/// persistent service or a leftover project container.
+const PROVISION_MAINTENANCE_ENV_KEYS: &[&str] = &[
+    "POSTGRES_USER",
+    "POSTGRES_DB",
+    "POSTGRES_PASSWORD",
+    "POSTGRES_APP_PASSWORD",
+    "POSTGRES_MIGRATOR_PASSWORD",
+];
+const MIGRATION_MAINTENANCE_ENV_KEYS: &[&str] = &["FACTORIX_MIGRATION_DATABASE_URL"];
+
+fn projected_maintenance_env(env: &BTreeMap<String, String>, keys: &[&str]) -> Result<String> {
+    let mut body = String::new();
+    for key in keys {
+        let value = env
+            .get(*key)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| anyhow!("Missing required maintenance environment key {key}"))?;
+        ensure!(
+            value.bytes().all(|byte| byte.is_ascii_graphic()),
+            "Maintenance environment value for {key} contains whitespace or control characters"
+        );
+        body.push_str(key);
+        body.push('=');
+        body.push_str(value);
+        body.push('\n');
+    }
+    Ok(body)
+}
+
+fn write_maintenance_env(root: &Path, body: &str) -> Result<tempfile::TempPath> {
+    registry::no_links(root)?;
+    let mut file = tempfile::Builder::new()
+        .prefix(".factorix-maintenance-")
+        .tempfile_in(root)
+        .context("Could not create transient maintenance environment file")?;
+    {
+        use std::io::Write;
+        file.write_all(body.as_bytes())?;
+        file.flush()?;
+        file.as_file().sync_all()?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(file.path(), std::fs::Permissions::from_mode(0o600))?;
+    }
+    let path = file.into_temp_path();
+    registry::no_links(&path)?;
+    let meta = std::fs::symlink_metadata(&path)?;
+    ensure!(
+        meta.file_type().is_file() && !meta.file_type().is_symlink(),
+        "Transient maintenance environment path is not a regular file"
+    );
+    Ok(path)
+}
+
+/// One-shot maintenance container inside the explicit Compose project/network. New packaged
+/// installs receive only an owner-only projected key subset via `--env-from-file` (never argv);
+/// legacy recorded installs without the file-secret marker retain the original custody file.
+/// `--rm` prevents a fifth persistent service or a leftover project container.
 fn compose_run_one_shot(
     d: &Docker,
     root: &Path,
     project: &str,
     extra: &[&str],
+    env_keys: &[&str],
     seconds: u64,
 ) -> Result<()> {
-    let env_path = deployment_env_path(root)?;
+    let deployment_env = verification::deployment_env(root)?;
+    let projected = if crate::provisioning::app_secret_files_enabled(&deployment_env)? {
+        Some(write_maintenance_env(
+            root,
+            &projected_maintenance_env(&deployment_env, env_keys)?,
+        )?)
+    } else {
+        None
+    };
+    let env_path = match &projected {
+        Some(path) => path
+            .to_str()
+            .ok_or_else(|| anyhow!("Transient maintenance environment path is not UTF-8"))?
+            .to_owned(),
+        None => deployment_env_path(root)?,
+    };
     let mut args = vec![
         "run",
         "--rm",
@@ -272,8 +344,9 @@ fn compose_run_one_shot(
         env_path.as_str(),
     ];
     args.extend_from_slice(extra);
-    d.compose(root, project, &args, seconds)?;
-    Ok(())
+    let result = d.compose(root, project, &args, seconds);
+    drop(projected);
+    result
 }
 
 fn provision_managed_database(d: &Docker, root: &Path, project: &str) -> Result<()> {
@@ -292,6 +365,7 @@ fn provision_managed_database(d: &Docker, root: &Path, project: &str) -> Result<
             "/opt/factorix/infrastructure/docker/provision_managed_db.py",
             "provision",
         ],
+        PROVISION_MAINTENANCE_ENV_KEYS,
         300,
     )
 }
@@ -302,6 +376,7 @@ fn migrate_managed_database(d: &Docker, root: &Path, project: &str) -> Result<()
         root,
         project,
         &["-e", "FACTORIX_SCHEMA_MODE=migrate-only", "app"],
+        MIGRATION_MAINTENANCE_ENV_KEYS,
         600,
     )
 }
@@ -587,7 +662,13 @@ pub fn uninstall(
         !j.kind.starts_with("uninstall-") || j.state == "COMPLETE" || j.kind == mode,
         "Resume the originally confirmed uninstall mode first"
     );
-    let app_secret_files = if root.join(verification::ENV_FILE).exists() {
+    let env_file = root.join(verification::ENV_FILE);
+    let app_secret_files = if delete_data && env_file.exists() {
+        registry::no_links(&env_file)?;
+        ensure!(
+            verification::hash(&env_file)? == i.env_sha256,
+            "Installation environment changed; refusing uninstall secret-file cleanup"
+        );
         let env = verification::deployment_env(root)?;
         crate::provisioning::app_secret_files_enabled(&env)?
     } else {
@@ -959,4 +1040,58 @@ mod tests {
         assert!(stages.contains(&"verify-schema"), "{stages:?}");
         Ok(())
     }
+    #[test]
+    fn maintenance_env_projection_is_exact_and_fails_without_leaking_values() {
+        let mut env = BTreeMap::new();
+        for (key, value) in [
+            ("POSTGRES_USER", "factorix"),
+            ("POSTGRES_DB", "factorix"),
+            ("POSTGRES_PASSWORD", "synthetic-admin-password"),
+            ("POSTGRES_APP_PASSWORD", "synthetic-app-password"),
+            ("POSTGRES_MIGRATOR_PASSWORD", "synthetic-migrator-password"),
+            ("FACTORIX_MIGRATION_DATABASE_URL", "postgresql+asyncpg://migrator:synthetic@postgres/factorix"),
+            ("FACTORIX_DATA_KEY", "synthetic-data-key"),
+            ("FACTORIX_BOOTSTRAP_TOKEN", "synthetic-bootstrap-token"),
+        ] {
+            env.insert(key.into(), value.into());
+        }
+        let provision = projected_maintenance_env(&env, PROVISION_MAINTENANCE_ENV_KEYS).unwrap();
+        assert_eq!(
+            provision,
+            "POSTGRES_USER=factorix\nPOSTGRES_DB=factorix\nPOSTGRES_PASSWORD=synthetic-admin-password\nPOSTGRES_APP_PASSWORD=synthetic-app-password\nPOSTGRES_MIGRATOR_PASSWORD=synthetic-migrator-password\n"
+        );
+        assert!(!provision.contains("FACTORIX_MIGRATION_DATABASE_URL"));
+        assert!(!provision.contains("synthetic-data-key"));
+        let migration = projected_maintenance_env(&env, MIGRATION_MAINTENANCE_ENV_KEYS).unwrap();
+        assert_eq!(
+            migration,
+            "FACTORIX_MIGRATION_DATABASE_URL=postgresql+asyncpg://migrator:synthetic@postgres/factorix\n"
+        );
+        assert!(!migration.contains("synthetic-admin-password"));
+        env.remove("POSTGRES_APP_PASSWORD");
+        let error = projected_maintenance_env(&env, PROVISION_MAINTENANCE_ENV_KEYS).unwrap_err();
+        assert!(error.to_string().contains("POSTGRES_APP_PASSWORD"));
+        assert!(!error.to_string().contains("synthetic-admin-password"));
+        env.insert("POSTGRES_APP_PASSWORD".into(), "line1\nline2".into());
+        assert!(projected_maintenance_env(&env, PROVISION_MAINTENANCE_ENV_KEYS).is_err());
+    }
+
+    #[test]
+    fn maintenance_env_file_is_owner_only_regular_and_removed_on_drop() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = write_maintenance_env(dir.path(), "KEY=synthetic-value\n")?;
+        let meta = std::fs::symlink_metadata(&path)?;
+        assert!(meta.file_type().is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(meta.permissions().mode() & 0o077, 0);
+        }
+        assert_eq!(std::fs::read_to_string(&path)?, "KEY=synthetic-value\n");
+        let owned = path.to_path_buf();
+        drop(path);
+        assert!(!owned.exists());
+        Ok(())
+    }
+
 }

@@ -27,10 +27,8 @@ tar = "0.4"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time", "io-util", "signal", "fs"] }
 tough = { version = "0.24.1", default-features = false }
 url = "2"
-uuid = { version = "1", features = ["v4", "serde"] }
-
-[dev-dependencies]
 tempfile = "3"
+uuid = { version = "1", features = ["v4", "serde"] }
 
 [profile.release]
 strip = true

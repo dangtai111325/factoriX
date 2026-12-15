@@ -87,6 +87,11 @@ def test_lifecycle_one_shots_use_protected_env_file_and_are_transient() -> None:
     assert "FACTORIX_SCHEMA_MODE=migrate-only" in migrate
     assert "PASSWORD" not in migrate
     # Runtime verify never receives installation.env (admin/migrator stay out).
+    assert "PROVISION_MAINTENANCE_ENV_KEYS" in provision
+    assert "MIGRATION_MAINTENANCE_ENV_KEYS" in migrate
+    assert "projected_maintenance_env" in source
+    assert "write_maintenance_env" in source
+    assert "compromised" not in source
     verify = _fn_body(source, "verify_managed_runtime")
     assert "--env-from-file" not in verify
     assert "compose_run_one_shot(" not in verify
