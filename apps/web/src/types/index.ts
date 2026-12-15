@@ -31,12 +31,35 @@ export interface ResourceNode {
   updatedAt?: string;
 }
 
-export type ProtocolType = 'modbus' | 'opcua' | 'mqtt' | 'http' | 'websocket';
+export type LegacyProtocol = 'modbus' | 'opcua' | 'mqtt' | 'http' | 'websocket';
+export type StructuredProtocol = 'siemens_s7' | 'mitsubishi_mc' | 'ethernet_ip' | 'omron_fins' | 'beckhoff_ads' | 'bacnet_ip' | 'sql_database';
+export type ProtocolType = LegacyProtocol | StructuredProtocol;
+export type StoredProtocol = Exclude<ProtocolType, 'modbus'> | 'modbus_tcp';
 
-/** Stored protocol keys used by the Center API (`connections.protocol`). */
-export type StoredProtocol = 'modbus_tcp' | 'opcua' | 'mqtt' | 'http' | 'websocket';
+export type JobMode = 'POLL' | 'SUBSCRIBE';
+export type SqlParameter = string | number | boolean | null;
+export interface SqlSourceConfig {
+  kind: 'sql_query';
+  mode: 'SNAPSHOT';
+  query: string;
+  parameters: Record<string, SqlParameter>;
+  timestamp_column: string | null;
+  max_rows: 1;
+  query_timeout_ms: number;
+}
 
-/** Display state of a connection, derived from lifecycle status + server `effective_health`. */
+export interface AcquisitionJob {
+  id: string;
+  name: string;
+  mode: JobMode;
+  interval_ms: number | null;
+  timeout_ms: number;
+  enabled: boolean;
+  version: number;
+  field_count: number;
+  source_config_json: Partial<SqlSourceConfig>;
+}
+
 export type ConnectionDisplayState = 'connected' | 'idle' | 'degraded' | 'paused' | 'unknown';
 
 /** Effective signal status as computed by the Center (`latest_signal_state` evaluation). */
@@ -112,7 +135,7 @@ export type Connection = ConnectionItem;
 
 export type SignalDataType = 'analog' | 'boolean' | 'integer' | 'string' | 'calculated';
 
-export type SignalBindingType = 'modbus_register' | 'opcua_node' | 'mqtt_jsonpath' | 'http_json' | 'calculated_ast';
+export type SignalBindingType = StructuredProtocol | 'modbus_register' | 'opcua_node' | 'mqtt_jsonpath' | 'http_json' | 'http_jsonpath' | 'websocket_jsonpath' | 'calculated_ast';
 
 export interface SignalItem {
   id: string;

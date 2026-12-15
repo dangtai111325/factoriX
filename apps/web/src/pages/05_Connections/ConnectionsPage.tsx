@@ -5,10 +5,6 @@ import {
   Plus,
   Search,
   Network,
-  RadioTower,
-  Cable,
-  Cloud,
-  Waypoints,
   MoreVertical,
   Activity,
   Play,
@@ -38,6 +34,8 @@ import { useSubmit } from '../../lib/useSubmit';
 import { translateApiError } from '../../utils/apiErrors';
 import { PauseConnectionDialog } from './PauseConnectionDialog';
 import { collectorSiteLabel } from './collectorName';
+import { ALL_PROTOCOLS } from './protocolCatalog';
+import { getProtocolIcon } from './protocolVisuals';
 import { notifyModelChanged } from '../../components/shell/modelSync';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { useInstallation } from '../../features/installation';
@@ -47,20 +45,7 @@ type LifecycleOverride = { lifecycleStatus: string; health: string; effectiveHea
 
 type KpiFilter = 'all' | 'connected' | 'idle' | 'degraded' | 'paused';
 
-export const getProtocolIcon = (proto: ProtocolType) => {
-  switch (proto) {
-    case 'mqtt':
-      return <RadioTower className="w-4 h-4 text-[#149580]" />;
-    case 'modbus':
-      return <Network className="w-4 h-4 text-[#1D63BD]" />;
-    case 'opcua':
-      return <Cable className="w-4 h-4 text-[#7B3AE0]" />;
-    case 'websocket':
-      return <Waypoints className="w-4 h-4 text-[#0E7490]" />;
-    default:
-      return <Cloud className="w-4 h-4 text-[#C76114]" />;
-  }
-};
+export { getProtocolIcon };
 
 /** R1-41: per-row state of a connection test (queued by "Test all", running, or its result). */
 const RowTestState: React.FC<{ queued: boolean; running: boolean; result?: CommissionResult; onOpen: () => void }> = ({
@@ -360,7 +345,7 @@ export const ConnectionsPage: React.FC = () => {
           <p className="text-[13px] text-[#657794]">
             {isCenterReadOnly
               ? 'Read-only mirrored connections aggregated from connected Edge installations.'
-              : 'PLCs, OPC UA servers, MQTT brokers, REST APIs and WebSocket streams read by the FactoriX collector.'}
+              : 'PLCs, building automation, OPC UA servers, MQTT brokers, REST APIs, WebSocket streams and SQL databases read by the FactoriX collector.'}
           </p>
         </div>
         {!isCenterReadOnly && (
@@ -458,7 +443,7 @@ export const ConnectionsPage: React.FC = () => {
           </button>
         )}
         <div className="flex items-center gap-1 bg-[#F1F5F9] p-1 rounded-xl border border-[#E2E8F0] text-xs flex-wrap">
-          {(['all', 'mqtt', 'modbus', 'opcua', 'http', 'websocket'] as const).map((proto) => (
+          {(['all', ...ALL_PROTOCOLS] as Array<'all' | ProtocolType>).map((proto) => (
             <button
               key={proto}
               type="button"
@@ -522,7 +507,7 @@ export const ConnectionsPage: React.FC = () => {
             </div>
             <h3 className="text-sm font-bold text-[#0B2545]">No connections found</h3>
             <p className="text-xs text-[#64748B] max-w-sm mx-auto">
-              {connections.length === 0 ? 'Click "New connection" to connect a source: a PLC, OPC UA server, MQTT broker, REST API or WebSocket stream.' : 'No connection matches the filters.'}
+              {connections.length === 0 ? 'Click "New connection" to connect a source: a PLC, building system, OPC UA server, MQTT broker, REST API, WebSocket stream or SQL database.' : 'No connection matches the filters.'}
             </p>
           </div>
         ) : (
@@ -682,6 +667,11 @@ export const ConnectionsPage: React.FC = () => {
           onPauseResume={handlePauseResume}
           pauseBusy={lifecycle.pending}
           onEdit={openEdit}
+          onJobsChanged={() => {
+            notifyModelChanged('connection');
+            notifyCatalogChanged('connections', 'signals');
+            void refresh().catch((error) => console.warn('Refresh after a Job change failed', error));
+          }}
         />
       )}
 

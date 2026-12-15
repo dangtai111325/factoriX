@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { Trash2, X } from 'lucide-react';
 import { indeterminateRef, useRangeSelection } from '../08_SignalsCatalog/useRangeSelection';
 import { ProtocolType } from '../../types';
+import { isNewProtocol } from '../../lib/protocols';
 import {
   DATA_TYPE_LABEL,
   FieldRow,
@@ -12,6 +13,7 @@ import {
   SignalDataType,
   dataTypeForNative,
   registersFor,
+  describeAddress,
 } from './wizardModel';
 
 interface FieldTableProps {
@@ -20,17 +22,19 @@ interface FieldTableProps {
   onChange: (rows: FieldRow[]) => void;
   /** Values returned by the last real test read, keyed by row id. */
   liveValues?: Record<string, string>;
+  onConfigureAddress?: (row: FieldRow) => void;
 }
 
 const cell = 'py-1.5 px-1.5 align-top';
 const input = 'w-full px-1.5 py-1 border border-slate-300 rounded text-[11px]';
 const mono = `${input} font-mono`;
 
-export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange, liveValues }) => {
+export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange, liveValues, onConfigureAddress }) => {
   const update = (id: string, patch: Partial<FieldRow>) => {
     onChange(rows.map((row) => (row.id === id ? { ...row, ...patch, error: undefined } : row)));
   };
   const remove = (id: string) => onChange(rows.filter((row) => row.id !== id));
+  const structured = isNewProtocol(protocol);
   const json = protocol === 'mqtt' || protocol === 'http' || protocol === 'websocket';
 
   // Bulk edit: select rows (Shift+click = range), then set one value on every selected row.
@@ -99,7 +103,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
             aria-label="Round digits for the selected fields (empty = no rounding)"
             type="number"
             min={0}
-            max={12}
+            max={structured ? 10 : 12}
             value={bulkRound}
             placeholder="Round"
             onChange={(e) => setBulkRound(e.target.value)}
@@ -173,6 +177,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                 <th className={cell} title="This field carries the machine's source timestamp (uint64 epoch ms)">Source ts</th>
               </>
             )}
+            {structured && <><th className={cell}>Source address</th><th className={cell}>Native type</th></>}
             <th className={cell}>Type</th>
             <th className={cell}>Unit</th>
             <th className={cell} title="A null value from a successful read is Good">Nullable</th>
@@ -205,6 +210,13 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                 <td className={cell}>
                   <input aria-label="Display name" value={row.displayName} placeholder={row.key} onChange={(e) => update(row.id, { displayName: e.target.value })} className={`${input} min-w-[110px]`} />
                 </td>
+                {structured && <>
+                  <td className={`${cell} min-w-[160px]`}>
+                    <code className="block break-all text-[11px] text-[#657794]">{describeAddress(row, protocol)}</code>
+                    <button type="button" className="mt-0.5 text-[11px] font-semibold text-blue-700 hover:underline" onClick={() => onConfigureAddress?.(row)}>Configure Address</button>
+                  </td>
+                  <td className={`${cell} font-mono text-[11px]`}>{String(row.structuredAddress?.native_type ?? '—')}</td>
+                </>}
                 {protocol === 'mqtt' && (
                   <td className={cell}>
                     <input aria-label="Topic" value={row.topic || ''} onChange={(e) => update(row.id, { topic: e.target.value })} className={`${mono} min-w-[180px]`} />
@@ -311,7 +323,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                   <input aria-label="Nullable" type="checkbox" checked={row.nullable} onChange={(e) => update(row.id, { nullable: e.target.checked })} />
                 </td>
                 <td className={cell}>
-                  <input aria-label="Round digits" type="number" min={0} max={12} value={row.roundDigits} placeholder="—" onChange={(e) => update(row.id, { roundDigits: e.target.value })} className={`${mono} w-12`} />
+                  <input aria-label="Round digits" type="number" min={0} max={structured ? 10 : 12} value={row.roundDigits} placeholder="—" onChange={(e) => update(row.id, { roundDigits: e.target.value })} className={`${mono} w-12`} />
                 </td>
                 <td className={`${cell} font-mono text-[11px] text-[#111B37] max-w-[180px] break-all`}>
                   {live !== undefined ? <span className="text-emerald-700" title="Value from the last test">{live}</span> : row.sample ?? '—'}

@@ -11,6 +11,8 @@
  * `timestamp_path` is omitted for the default sibling `source_timestamp` rule, "" disables it.
  */
 import { ProtocolType } from '../../types';
+import { isNewProtocol } from '../../lib/protocols';
+import { addressSummary, validateAddress } from './address-editors/addressModel';
 
 export type SignalDataType = 'float64' | 'int64' | 'bool' | 'string';
 export type ModbusNativeType =
@@ -64,6 +66,7 @@ export interface FieldRow {
   registerCount?: string;
   wordOrder?: 'big' | 'little';
   isTimestamp?: boolean;
+  structuredAddress?: Record<string, unknown>;
 }
 
 export interface AddressSettings {
@@ -161,6 +164,7 @@ function timestampExtras(settings: AddressSettings): Record<string, unknown> {
 }
 
 export function addressKindFor(protocol: ProtocolType): string {
+  if (isNewProtocol(protocol)) return protocol;
   switch (protocol) {
     case 'modbus':
       return 'modbus_register';
@@ -178,6 +182,7 @@ export function addressKindFor(protocol: ProtocolType): string {
 /** address_json for one field (see file header for the schema per protocol). */
 export function buildAddress(row: FieldRow, settings: AddressSettings): Record<string, unknown> {
   const extras = commonExtras(row);
+  if (isNewProtocol(settings.protocol)) return { ...row.structuredAddress, ...extras, nullable: row.nullable };
   switch (settings.protocol) {
     case 'mqtt':
       return { topic: (row.topic || '').trim(), jsonpath: (row.jsonpath || '$').trim(), qos: settings.mqttQos, ...timestampExtras(settings), ...extras };
@@ -210,6 +215,7 @@ export function buildAddress(row: FieldRow, settings: AddressSettings): Record<s
 }
 
 export function describeAddress(row: FieldRow, protocol: ProtocolType): string {
+  if (isNewProtocol(protocol)) return row.structuredAddress ? addressSummary(protocol, row.structuredAddress) : 'Not configured';
   switch (protocol) {
     case 'mqtt':
       return `${row.topic || '?'} · ${row.jsonpath || '$'}`;
@@ -252,6 +258,10 @@ export function validateRows(
     else if ((seen.get(key) || 0) > 1) error = `Another row uses the key "${key}".`;
     else if (existingKeys.has(key)) error = `This resource already has a signal "${key}".`;
 
+    if (!error && isNewProtocol(protocol)) {
+      const validation = validateAddress(protocol, row.structuredAddress || {});
+      if (!validation.ok) error = validation.errors[0]?.message || 'Configure a valid source address.';
+    }
     if (!error && protocol === 'mqtt') {
       const topic = (row.topic || '').trim();
       if (!topic) error = 'Enter the topic.';
@@ -296,7 +306,8 @@ export function validateRows(
     }
     if (!error && row.roundDigits.trim() !== '') {
       const d = Number(row.roundDigits);
-      if (!Number.isInteger(d) || d < 0 || d > 12) error = 'Round digits: 0–12 or empty.';
+      const max = isNewProtocol(protocol) ? 10 : 12;
+      if (!Number.isInteger(d) || d < 0 || d > max) error = `Round digits: 0–${max} or empty.`;
     }
     if (protocol === 'modbus' && tsRows.length > 1 && row.isTimestamp) error = error || 'Only one source timestamp per machine.';
     if (error) hasError = true;
@@ -637,4 +648,12 @@ export function parseOffsetMatrix(text: string, codes: string[]): Map<string, nu
     out.set(code, parseOffsetList(clean.slice(clean.indexOf(code) + code.length)));
   });
   return out;
+}
+
+export function signalTypeForStructured(native: unknown): SignalDataType {
+  const type = String(native ?? '');
+  if (type === 'bool') return 'bool';
+  if (type === 'string') return 'string';
+  if (/^(?:u?int(?:8|16|32|64)?|u?[sdl]int)$/.test(type)) return 'int64';
+  return 'float64';
 }

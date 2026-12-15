@@ -9,7 +9,6 @@ import {
   DataModelSummary,
   LayoutMachineNode,
   PlantScope,
-  ProtocolType,
   ResourceNode,
   SignalItem,
   TestExecutionState,
@@ -27,7 +26,8 @@ import {
 } from '../lib/liveStream'
 import { CommissionResult, runConnectionTest } from '../lib/commissioning'
 import { displayFreshness, normalizeQuality, serverStaleAfterMs } from '../lib/format'
-import { endpointWithScheme } from '../lib/protocols'
+import { endpointWithScheme, isNewProtocol, protocolFromApi, storedProtocol } from '../lib/protocols'
+import { addressSummary as structuredSummary } from '../pages/06_AddDataWizard/address-editors/addressModel'
 import { connectivityDelay, onConnectivityRestored, reportApiSuccess, useConnectivity } from '../lib/connectivity'
 import { useCatalogSync } from '../lib/catalogSync'
 
@@ -172,19 +172,7 @@ function codeFrom(name: string): string {
   return /^[A-Za-z0-9]/.test(raw) ? raw : `R-${raw}`.slice(0, 64)
 }
 
-export function protocolOf(value: string): ProtocolType {
-  const v = value.toLowerCase()
-  if (v.includes('modbus')) return 'modbus'
-  if (v.includes('opc')) return 'opcua'
-  if (v.includes('mqtt')) return 'mqtt'
-  if (v.includes('websocket') || v === 'ws' || v === 'wss') return 'websocket'
-  return 'http'
-}
-
-function storedProtocol(value: AcquisitionDraft['protocol']): string {
-  if (value === 'modbus') return 'modbus_tcp'
-  return value
-}
+export const protocolOf = protocolFromApi
 
 function signalType(value: string): SignalItem['dataType'] {
   const name = value.toLowerCase()
@@ -315,6 +303,7 @@ export function connectionDisplayState(input: {
 
 function addressSummary(kind: string, address: Record<string, unknown> | undefined): string {
   if (!address) return ''
+  if (isNewProtocol(kind)) return structuredSummary(kind, address)
   if (kind.startsWith('modbus') || address.offset !== undefined) {
     const unit = address.unit_id !== undefined ? `unit ${text(address.unit_id)} · ` : ''
     return `${unit}${text(address.register_area || 'holding')} ${text(address.offset)} (${text(address.native_type || 'uint16')})`

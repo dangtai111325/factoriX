@@ -4,10 +4,16 @@ import { COLLECTOR_STARTING_MESSAGE, CommissionResult, useCollectorStarting } fr
 
 const STAGE_LABEL: Record<string, string> = {
   REACH: 'Reach endpoint',
+  PROTOCOL: 'Protocol handshake',
+  ROUTE: 'Route / session',
   AUTH: 'Authenticate',
+  BROWSE: 'Browse',
   READ: 'Read values',
   SUBSCRIBE: 'Subscribe',
+  DECODE: 'Decode value',
   SAMPLE: 'Receive sample',
+  QUERY: 'Execute query',
+  PREVIEW: 'Result preview',
   MAP: 'Map fields',
   CAPTURE: 'Capture',
   EDGE_ENROLLMENT: 'Collector ready',
@@ -72,7 +78,8 @@ export const TestResultPanel: React.FC<TestResultPanelProps> = ({ running, runni
               {stageIcon(stage.status)}
               <span className="font-semibold min-w-[110px]">{STAGE_LABEL[stage.stage] || stage.stage}</span>
               <span className={`min-w-[80px] ${stage.status.toUpperCase() === 'SKIPPED' ? 'text-[#657794]' : ''}`}>{stageStatusLabel(stage.status)}</span>
-              {typeof stage.duration_ms === 'number' && stage.duration_ms > 0 && (
+              {typeof stage.duration_ms === 'number' &&
+                !['NOT_APPLICABLE', 'SKIPPED'].includes(stage.status.toUpperCase()) && (
                 <span className="font-mono text-[#64748B]">{stage.duration_ms} ms</span>
               )}
               {stage.detail && <span className={`break-all ${stage.status.toUpperCase() === 'SKIPPED' ? 'text-[#657794] italic' : 'text-[#475569]'}`}>{stage.detail}</span>}
