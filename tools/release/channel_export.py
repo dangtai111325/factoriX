@@ -21,6 +21,13 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _reject_symlinks(path: Path, description: str) -> None:
+    candidate = path.absolute()
+    for item in (candidate, *candidate.parents):
+        if item.is_symlink():
+            raise channel_publish.PublicationError(f"{description} must not contain symlinks")
+
+
 def _root_signature(root: Any, signed_bytes: bytes, signatures: Any, message: str) -> None:
     try:
         root.verify_delegate(ch.Root.type, signed_bytes, signatures)
@@ -79,16 +86,17 @@ def export_pages(repository: Path, channel: str, pinned_root: Path, output: Path
     """Export one current coherent signed metadata bundle into a new private directory."""
     channel = ch.require_writable_channel(channel)
     source = Path(repository)
-    if not source.exists() or not source.is_dir() or source.is_symlink():
+    _reject_symlinks(source, "Signed TUF source repository path")
+    if not source.exists() or not source.is_dir():
         raise channel_publish.PublicationError("Signed TUF source repository must be an existing real directory")
     source_resolved = source.resolve()
     root_path = Path(pinned_root)
+    _reject_symlinks(root_path, "Pinned public root path")
     if not root_path.is_file():
         raise channel_publish.PublicationError("Pinned public root file does not exist")
-    if root_path.is_symlink():
-        raise channel_publish.PublicationError("Pinned public root must not be a symlink")
     parent = Path(output).parent
-    if not parent.exists() or not parent.is_dir() or parent.is_symlink():
+    _reject_symlinks(parent, "Export output parent path")
+    if not parent.exists() or not parent.is_dir():
         raise channel_publish.PublicationError("Export output parent must be an existing real directory")
     output_abs = parent.resolve() / Path(output).name
     if Path(output).name in {"", ".", ".."} or os.path.lexists(output_abs):
@@ -97,15 +105,15 @@ def export_pages(repository: Path, channel: str, pinned_root: Path, output: Path
         raise channel_publish.PublicationError("Export output must be separate from the signed source repository")
 
     store = StaticRepositoryStore(source)
+    initial_chain = (store.read_metadata_sha256(channel, "root"), store.read_metadata_sha256(channel, "timestamp"))
+    if None in initial_chain:
+        raise channel_publish.PublicationError("Source signed metadata is incomplete")
     try:
         inspected = channel_client.inspect_channel(store, channel, root_path)
     except Exception as exc:
         raise channel_publish.PublicationError(f"Source signed metadata did not verify: {exc}") from exc
     if inspected.get("channel") != channel:
         raise channel_publish.PublicationError("Source signed metadata channel mismatch")
-    initial_chain = (store.read_metadata_sha256(channel, "root"), store.read_metadata_sha256(channel, "timestamp"))
-    if None in initial_chain:
-        raise channel_publish.PublicationError("Source signed metadata is incomplete")
     try:
         state = channel_publish._verify_state_chain(store, channel, require_root=True)
     except Exception as exc:
@@ -196,10 +204,6 @@ def export_pages(repository: Path, channel: str, pinned_root: Path, output: Path
             exported.append({"path": f"ota/{channel}/{rel}", "length": len(data), "sha256": _digest(data)})
         out_store.put_immutable_bytes(channel, "metadata/timestamp.json", timestamp_bytes)
         exported.append({"path": f"ota/{channel}/metadata/timestamp.json", "length": len(timestamp_bytes), "sha256": _digest(timestamp_bytes)})
-        final_root_sha = store.read_metadata_sha256(channel, "root")
-        final_timestamp_sha = store.read_metadata_sha256(channel, "timestamp")
-        if (final_root_sha, final_timestamp_sha) != initial_chain:
-            raise channel_publish.PublicationError("Source signed metadata changed during export")
         try:
             out_inspected = channel_client.inspect_channel(
                 StaticRepositoryStore(output_abs / "ota"), channel, root_path
@@ -209,6 +213,10 @@ def export_pages(repository: Path, channel: str, pinned_root: Path, output: Path
         for key in ("verified", "channel", "action", "sequence", "version", "withdrawn_version", "platform", "source_commit", "artifact", "oci", "remote_oci", "compatibility", "release_target", "artifact_target", "release_metadata_sha256", "metadata_versions", "pointer", "release"):
             if out_inspected.get(key) != inspected.get(key):
                 raise channel_publish.PublicationError(f"Exported metadata differs from the verified source at {key}")
+        final_root_sha = store.read_metadata_sha256(channel, "root")
+        final_timestamp_sha = store.read_metadata_sha256(channel, "timestamp")
+        if (final_root_sha, final_timestamp_sha) != initial_chain:
+            raise channel_publish.PublicationError("Source signed metadata changed during export")
         return {
             "status": "exported",
             "channel": channel,

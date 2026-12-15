@@ -694,6 +694,59 @@ def test_export_pages_rejects_legacy_stable_wrong_root_expired_and_tampered_inpu
                 blob_path.chmod(0o600)
 
 
+def test_export_pages_cli_rejects_symlinked_inputs_and_ancestors(tmp_path: Path, monkeypatch, capsys) -> None:
+    repo, pinned, *_ = _publish_v2_fixture(tmp_path, monkeypatch)
+    physical = tmp_path / "physical"
+    physical.mkdir()
+    links = {
+        "repository": tmp_path / "repo-link",
+        "output-parent": tmp_path / "parent-link",
+        "pinned-root": tmp_path / "root-link.json",
+    }
+    try:
+        links["repository"].symlink_to(repo, target_is_directory=True)
+        links["output-parent"].symlink_to(physical, target_is_directory=True)
+        links["pinned-root"].symlink_to(pinned)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symlinks are unavailable on this filesystem")
+    cases = [
+        (links["repository"], pinned, tmp_path / "via-repo-link", tmp_path / "via-repo-link"),
+        (repo, links["pinned-root"], tmp_path / "via-root-link", tmp_path / "via-root-link"),
+        (repo, pinned, links["output-parent"] / "nested-site", physical / "nested-site"),
+    ]
+    for repository, root_path, output, physical_output in cases:
+        assert cli.main([
+            "channel", "export-pages", "--repository", str(repository), "--root", str(root_path),
+            "--channel", "staging", "--output", str(output),
+        ]) == 1
+        assert "must not contain symlinks" in capsys.readouterr().err
+        assert not physical_output.exists()
+
+
+def test_export_pages_rejects_source_change_during_output_verification(tmp_path: Path, monkeypatch) -> None:
+    repo, pinned, output_root, key_paths, *_ = _publish_v2_fixture(tmp_path, monkeypatch)
+    original = channel_export.channel_client.inspect_channel
+    calls = {"count": 0}
+
+    def racing(store, channel, root, **kwargs):
+        calls["count"] += 1
+        inspected = original(store, channel, root, **kwargs)
+        if calls["count"] == 2:
+            withdrawn = channel_publish.withdraw_release(
+                output_root, VERSION, repository=repo, channel="staging",
+                signers=_signers(key_paths), apply=True, now=NOW + timedelta(minutes=5),
+            )
+            assert withdrawn["status"] == "withdrawn"
+        return inspected
+
+    monkeypatch.setattr(channel_export.channel_client, "inspect_channel", racing)
+    output = tmp_path / "racing-output"
+    with pytest.raises(channel_publish.PublicationError, match="changed during export"):
+        channel_export.export_pages(repo, "staging", pinned, output)
+    assert calls["count"] == 2
+    assert not output.exists()
+
+
 def test_export_pages_cleans_up_if_output_reverification_fails(tmp_path: Path, monkeypatch) -> None:
     repo, pinned, *_ = _publish_v2_fixture(tmp_path, monkeypatch)
     original = channel_export.channel_client.inspect_channel

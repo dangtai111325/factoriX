@@ -245,9 +245,10 @@ def _channel_command(args) -> dict:
             expected_platform=args.platform,
         )
     if args.channel_command == "export-pages":
-        repository = _ensure_outside_repo(args.repository)
-        output = _ensure_outside_repo(args.output)
-        return channel_export.export_pages(repository, args.channel, args.root, output)
+        # Check resolved boundaries here, but let the exporter inspect the original paths for symlinks.
+        _ensure_outside_repo(args.repository)
+        _ensure_outside_repo(args.output)
+        return channel_export.export_pages(args.repository, args.channel, args.root, args.output)
     if args.apply and args.dry_run:
         raise ValueError("--apply and --dry-run are mutually exclusive")
     apply = bool(args.apply)
