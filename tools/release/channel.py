@@ -15,6 +15,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 from typing import Any, Mapping, Sequence
 
 from .channel_store import (
@@ -24,6 +25,7 @@ from .channel_store import (
     StoreError,
 )
 from .inventory import version_key
+from . import windows_channel_init
 from . import windows_key_acl
 
 try:
@@ -908,9 +910,20 @@ def initialize_repository(
         "metadata_files": sorted(files),
     }
     if apply:
-        store = repository if isinstance(repository, StaticRepositoryStore) else StaticRepositoryStore(Path(repository))
-        with store.lock_channel(channel):
-            written = store.initialize_channel_metadata(channel, files)
+        if os.name == "nt" and sys.platform == "win32":
+            if isinstance(repository, StaticRepositoryStore):
+                if type(repository) is not StaticRepositoryStore:
+                    raise PolicyError(
+                        "Custom StaticRepositoryStore subclasses are not supported for native Windows initialization"
+                    )
+                repository_path = repository.root
+            else:
+                repository_path = Path(repository)
+            written = windows_channel_init.initialize_channel_directory(repository_path, channel, files)
+        else:
+            store = repository if isinstance(repository, StaticRepositoryStore) else StaticRepositoryStore(Path(repository))
+            with store.lock_channel(channel):
+                written = store.initialize_channel_metadata(channel, files)
         result["written"] = written
     return result
 

@@ -10,6 +10,7 @@ the kernel are outside this file-DACL threat model.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
 import base64
 import os
 from pathlib import Path
@@ -292,6 +293,14 @@ def _win32_bindings() -> dict[str, object]:
     kernel32.SetFileInformationByHandle.restype = ctypes.c_int
     kernel32.LocalFree.argtypes = [ctypes.c_void_p]
     kernel32.LocalFree.restype = ctypes.c_void_p
+    kernel32.CreateDirectoryW.argtypes = [ctypes.c_wchar_p, ctypes.c_void_p]
+    kernel32.CreateDirectoryW.restype = ctypes.c_int
+    kernel32.MoveFileExW.argtypes = [ctypes.c_wchar_p, ctypes.c_wchar_p, ctypes.c_uint32]
+    kernel32.MoveFileExW.restype = ctypes.c_int
+    kernel32.DeleteFileW.argtypes = [ctypes.c_wchar_p]
+    kernel32.DeleteFileW.restype = ctypes.c_int
+    kernel32.RemoveDirectoryW.argtypes = [ctypes.c_wchar_p]
+    kernel32.RemoveDirectoryW.restype = ctypes.c_int
     advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes = [
         ctypes.c_wchar_p, ctypes.c_uint32, ctypes.POINTER(ctypes.c_void_p), ctypes.c_void_p,
     ]
@@ -349,6 +358,50 @@ def _open_locked_directory(api: dict[str, object], path: str) -> int:
         raise
 
 
+@contextmanager
+def locked_directories(path: Path, api: dict[str, object]):
+    """Open every component of an absolute conventional path without delete sharing."""
+    raw, parts = _conventional_windows_path(Path(path))
+    ancestors = [raw[:3]]
+    prefix = raw[:3]
+    for part in parts[:-1]:
+        prefix = prefix + part if prefix.endswith("\\") else prefix + "\\" + part
+        ancestors.append(prefix)
+    locked: list[int] = []
+    try:
+        for directory in ancestors:
+            locked.append(_open_locked_directory(api, directory))
+        yield raw, ancestors
+    finally:
+        for handle in reversed(locked):
+            api["kernel32"].CloseHandle(handle)
+
+
+@contextmanager
+def owner_only_attributes(api: dict[str, object], sid: str):
+    """Yield security attributes with an explicit protected owner-only DACL."""
+    if not isinstance(sid, str) or not re.fullmatch(r"S-1-[0-9]+(?:-[0-9]+){1,14}", sid):
+        raise WindowsKeyPolicyError("Windows account SID returned by ACL verification was invalid")
+    ctypes = api["ctypes"]
+    kernel32 = api["kernel32"]
+    advapi32 = api["advapi32"]
+    descriptor = ctypes.c_void_p(0)
+    try:
+        sddl = f"O:{sid}D:P(A;;FA;;;{sid})"
+        if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl, 1, ctypes.byref(descriptor), None
+        ) or not descriptor.value:
+            raise WindowsKeyPolicyError("Windows owner-only security descriptor could not be created")
+        attributes = api["SecurityAttributes"]()
+        attributes.nLength = ctypes.sizeof(attributes)
+        attributes.lpSecurityDescriptor = descriptor.value
+        attributes.bInheritHandle = 0
+        yield attributes
+    finally:
+        if descriptor.value:
+            kernel32.LocalFree(descriptor)
+
+
 def _write_handle(handle: int, data: bytes, kernel32: object, ctypes: object) -> None:
     buffer = ctypes.create_string_buffer(data, len(data))
     offset = 0
@@ -380,89 +433,66 @@ def write_owner_only_key(path: Path, data: bytes, maximum: int = 16 * 1024) -> N
         raise WindowsKeyPolicyError("Invalid signing key size bound")
     if not isinstance(data, bytes) or not data or len(data) > maximum:
         raise WindowsKeyPolicyError("Signing key data is empty or exceeds its size bound")
-    raw, parts = _conventional_windows_path(Path(path))
-    ancestors = [raw[:3]]
-    prefix = raw[:3]
-    for part in parts[:-1]:
-        prefix = prefix + part if prefix.endswith("\\") else prefix + "\\" + part
-        ancestors.append(prefix)
-    parent = ancestors[-1]
     api = _win32_bindings()
     ctypes = api["ctypes"]
     kernel32 = api["kernel32"]
-    advapi32 = api["advapi32"]
-    locked: list[int] = []
-    file_handle: int | None = None
-    created = False
-    descriptor = ctypes.c_void_p(0)
-    try:
-        for directory in ancestors:
-            locked.append(_open_locked_directory(api, directory))
-        sid = _check_acl(Path(parent), "directory", return_sid=True)
-        if sid is None or not re.fullmatch(r"S-1-[0-9]+(?:-[0-9]+){1,14}", sid):
-            raise WindowsKeyPolicyError("Windows account SID returned by ACL verification was invalid")
-        sddl = f"O:{sid}D:P(A;;FA;;;{sid})"
-        if not advapi32.ConvertStringSecurityDescriptorToSecurityDescriptorW(
-            sddl, 1, ctypes.byref(descriptor), None
-        ) or not descriptor.value:
-            raise WindowsKeyPolicyError("Windows owner-only security descriptor could not be created")
-        attributes = api["SecurityAttributes"]()
-        attributes.nLength = ctypes.sizeof(attributes)
-        attributes.lpSecurityDescriptor = descriptor.value
-        attributes.bInheritHandle = 0
-        file_handle = kernel32.CreateFileW(
-            raw, 0x40010080, 0, ctypes.byref(attributes), 1, 0x00200080, None
-        )  # GENERIC_WRITE|DELETE|FILE_READ_ATTRIBUTES, exclusive, CREATE_NEW, NORMAL|OPEN_REPARSE_POINT
-        if _invalid_handle(api, file_handle):
-            error = ctypes.get_last_error()
+    with locked_directories(Path(path), api) as (raw, ancestors):
+        parent = ancestors[-1]
+        file_handle: int | None = None
+        created = False
+        try:
+            sid = _check_acl(Path(parent), "directory", return_sid=True)
+            if sid is None:
+                raise WindowsKeyPolicyError("Windows account SID returned by ACL verification was invalid")
+            with owner_only_attributes(api, sid) as attributes:
+                file_handle = kernel32.CreateFileW(
+                    raw, 0x40010080, 0, ctypes.byref(attributes), 1, 0x00200080, None
+                )  # GENERIC_WRITE|DELETE|FILE_READ_ATTRIBUTES, exclusive, CREATE_NEW, NORMAL|OPEN_REPARSE_POINT
+            if _invalid_handle(api, file_handle):
+                error = ctypes.get_last_error()
+                file_handle = None
+                if error in (80, 183):
+                    raise WindowsKeyPolicyError("Signing key already exists; refusing to overwrite")
+                raise WindowsKeyPolicyError("Windows signing key could not be created exclusively")
+            created = True
+            file_attributes, links = _handle_basics(api, file_handle)
+            if file_attributes & 0x10 or file_attributes & 0x400:
+                raise WindowsKeyPolicyError("New signing key must be a real non-reparse file")
+            if links != 1:
+                raise WindowsKeyPolicyError("New signing key must have exactly one hard link")
+            _verify_final_path(api, file_handle, raw)
+            _write_handle(file_handle, data, kernel32, ctypes)
+            _flush_handle(file_handle, kernel32, ctypes)
+            closing = file_handle
+            if not kernel32.CloseHandle(closing):
+                file_handle = None
+                raise WindowsKeyPolicyError("New Windows signing key could not be finalized safely")
             file_handle = None
-            if error in (80, 183):
-                raise WindowsKeyPolicyError("Signing key already exists; refusing to overwrite")
-            raise WindowsKeyPolicyError("Windows signing key could not be created exclusively")
-        created = True
-        file_attributes, links = _handle_basics(api, file_handle)
-        if file_attributes & 0x10 or file_attributes & 0x400:
-            raise WindowsKeyPolicyError("New signing key must be a real non-reparse file")
-        if links != 1:
-            raise WindowsKeyPolicyError("New signing key must have exactly one hard link")
-        _verify_final_path(api, file_handle, raw)
-        _write_handle(file_handle, data, kernel32, ctypes)
-        _flush_handle(file_handle, kernel32, ctypes)
-        closing = file_handle
-        if not kernel32.CloseHandle(closing):
-            file_handle = None
-            raise WindowsKeyPolicyError("New Windows signing key could not be finalized safely")
-        file_handle = None
-    except BaseException as exc:
-        cleanup_failed = False
-        if file_handle is not None:
-            if created:
-                disposition = api["FileDispositionInfo"](1)
-                if not kernel32.SetFileInformationByHandle(
-                    file_handle, 4, ctypes.byref(disposition), ctypes.sizeof(disposition)
-                ):
+        except BaseException as exc:
+            cleanup_failed = False
+            if file_handle is not None:
+                if created:
+                    disposition = api["FileDispositionInfo"](1)
+                    if not kernel32.SetFileInformationByHandle(
+                        file_handle, 4, ctypes.byref(disposition), ctypes.sizeof(disposition)
+                    ):
+                        cleanup_failed = True
+                if not kernel32.CloseHandle(file_handle):
                     cleanup_failed = True
-            if not kernel32.CloseHandle(file_handle):
-                cleanup_failed = True
-            file_handle = None
-            if created:
-                try:
-                    os.lstat(raw)
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    cleanup_failed = True
-                else:
-                    cleanup_failed = True
-        if cleanup_failed:
-            raise WindowsKeyPolicyError("Newly created Windows signing key could not be removed safely") from None
-        if isinstance(exc, WindowsKeyPolicyError):
+                file_handle = None
+                if created:
+                    try:
+                        os.lstat(raw)
+                    except FileNotFoundError:
+                        pass
+                    except OSError:
+                        cleanup_failed = True
+                    else:
+                        cleanup_failed = True
+            if cleanup_failed:
+                raise WindowsKeyPolicyError("Newly created Windows signing key could not be removed safely") from None
+            if isinstance(exc, WindowsKeyPolicyError):
+                raise
+            if isinstance(exc, OSError):
+                raise WindowsKeyPolicyError("Windows signing key could not be created safely") from None
             raise
-        if isinstance(exc, OSError):
-            raise WindowsKeyPolicyError("Windows signing key could not be created safely") from None
-        raise
-    finally:
-        if descriptor.value:
-            kernel32.LocalFree(descriptor)
-        for handle in reversed(locked):
-            kernel32.CloseHandle(handle)

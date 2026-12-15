@@ -2,6 +2,7 @@
 from argparse import ArgumentParser
 from datetime import datetime, timezone
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ import sys
 import tempfile
 
 from . import builder, channel as channel_metadata, channel_client, channel_export, channel_keys, channel_publish, images, manifest, packaging, source
+from . import windows_key_acl
 from .cleanup import cleanup
 from .inventory import locked, promote, read_index, version_key, write_index
 
@@ -270,7 +272,17 @@ def _channel_command(args) -> dict:
         raise ValueError("--apply and --dry-run are mutually exclusive")
     apply = bool(args.apply)
     if args.channel_command == "init":
-        repository = _ensure_outside_repo(args.repository)
+        if os.name == "nt" and sys.platform == "win32":
+            try:
+                windows_key_acl._conventional_windows_path(args.repository)
+            except windows_key_acl.WindowsKeyPolicyError as exc:
+                raise ValueError(str(exc)) from None
+            resolved = Path(args.repository).resolve()
+            if resolved == REPO or REPO in resolved.parents or resolved in REPO.parents:
+                raise ValueError("Channel repository state must be outside the Git worktree")
+            repository = Path(args.repository)
+        else:
+            repository = _ensure_outside_repo(args.repository)
         paths = {
             "root": args.root_key,
             "targets": args.targets_key,
