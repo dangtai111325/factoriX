@@ -110,12 +110,14 @@ Vào `Data Collector` → `Connections` → `New connection`. Chọn Site, tên,
 | `WebSocket` | URL kết nối, xác thực nếu nguồn yêu cầu | Định dạng message, trường nguồn và chu kỳ phát dữ liệu nếu áp dụng |
 
 | `Siemens S7` | Classic S7, host/cổng 102 và rack/slot; với S7-1200/1500 cần PUT/GET được phép và DB không tối ưu | `DB1.DBX10.0`, `DB1.DBW10`; nhập số DB, byte/bit và datatype |
-| `Mitsubishi MC / SLMP` | TCP 3E binary, cổng và route theo GX Works (không đoán cổng của PLC) | `D100`, `X1Fh`; chọn device code, radix, số và kiểu |
-| `EtherNet/IP (CIP)` | Logix Explicit Messaging qua TCP 44818; slot/backplane nếu cần | `MotorSpeed`, `Program:Main.Speed`, tag/array và datatype |
-| `Omron FINS` | FINS/TCP, thường cổng 9600; cấu hình node và route theo PLC | `CIO10.02`, `D100`; chọn vùng, số word và bit |
+| `Mitsubishi MC / SLMP` | Chọn 3E/4E, Binary/ASCII và TCP/UDP unicast theo GX Works; nhập cổng và route thật của PLC | `D100`, `X1Fh`; chọn device code, radix, số và kiểu |
+| `EtherNet/IP (CIP)` | Explicit TCP, thường 44818; chọn Logix hoặc Generic CIP; route nếu cần | `MotorSpeed` cho Logix; `cip:4/100/3` cho Generic CIP, đối chiếu object map của thiết bị |
+| `Omron FINS` | FINS/TCP hoặc FINS/UDP unicast, thường cổng 9600; cấu hình node và route theo PLC | `CIO10.02`, `D100`; chọn vùng, số word và bit |
 | `Beckhoff ADS / AMS` | TCP 48898, TwinCAT route, cả hai AMS Net ID và ADS runtime port | `GVL.Speed`; symbol hoặc index group/offset |
 | `BACnet/IP` | IPv4 unicast UDP, thường 47808; Device Instance và DNET/DADR nếu qua route tĩnh | `analog-value,1,present-value`; chọn object, instance, property |
 | `SQL / Database` | PostgreSQL, MySQL/MariaDB hoặc SQL Server; tài khoản chỉ `SELECT`, database và CA tin cậy | Ví dụ `SELECT temperature FROM samples WHERE machine_id = :machine_id`; map cột `temperature` |
+
+Để dùng UDP, chọn đúng `Transport` trong Advanced và cấp riêng `udp://host:port` trong allowlist Collector. Cổng TCP được phép không cấp quyền UDP. Không tự dò frame hay encoding. Mitsubishi hiện dùng định dạng thiết bị tương thích QnA; 1E (A-series), mã thiết bị iQ-R mở rộng và Rockwell PCCC (SLC/PLC-5) chưa hỗ trợ.
 
 Bảy connector mới chỉ đọc. Quản trị viên cấu hình allowlist cho **host, cổng và TCP/UDP** trước khi kết nối; lưu Connection không tự cấp quyền mạng. SQL mặc định xác thực TLS và hostname: dùng DNS và chuỗi chứng chỉ tin cậy trên Collector. Không tắt TLS để sửa lỗi CA. Phạm vi đã kiểm: 6 giao thức công nghiệp/BMS với simulator, SQL trên container của từng hệ quản trị; chưa chứng nhận trên PLC/BMS thật. Không có CIP implicit I/O, BACnet broadcast/COV hoặc SQL incremental.
 
