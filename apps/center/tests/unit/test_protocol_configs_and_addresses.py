@@ -80,3 +80,25 @@ def test_new_driver_cannot_authorize_itself_from_a_saved_or_draft_connection():
             assert_allowed(host, port, allowed, transport=transport)
         assert exc.value.code == 'NOT_ALLOWLISTED'
     assert_allowed('192.0.2.4', 47808, AcquisitionRuntime.allowlist_for(policy, 'bacnet_ip', {}), transport='udp')
+
+
+def test_extended_read_only_profiles_keep_legacy_defaults_and_explicit_modes():
+    host = '192.0.2.3'
+    base = parse_config('mitsubishi_mc', {'host': host, 'plc_series': 'Q'})
+    assert (base['transport'], base['frame'], base['encoding']) == ('tcp', '3E', 'binary')
+    mc = parse_config('mitsubishi_mc', {**base, 'frame': '4E', 'encoding': 'ascii', 'transport': 'udp'})
+    assert redacted_endpoint('mitsubishi_mc', mc) == 'mc+udp://192.0.2.3:5007'
+    fins = parse_config('omron_fins', {'host': host, 'equipment_type': 'CJ', 'transport': 'udp'})
+    assert redacted_endpoint('omron_fins', fins) == 'fins+udp://192.0.2.3:9600'
+    assert parse_config('ethernet_ip', {'host': host, 'target_profile': 'generic_cip'})['mode'] == 'explicit'
+    for key, config in [('mitsubishi_mc', {**mc, 'frame': '1E'}), ('ethernet_ip', {'host': host, 'mode': 'implicit'})]:
+        with pytest.raises(AppError):
+            parse_config(key, config)
+
+
+def test_cip_object_address_validates_exclusive_selectors():
+    access = dict(address_mode='cip_object', class_id=4, instance_id=100, attribute_id=3, byte_offset=2, native_type='float32')
+    assert validate_address_patch('ethernet_ip', None, access, data_type='float64').ok
+    for invalid in (dict(tag_path='A'), dict(array_index=0), dict(attribute_id=None), dict(bit_offset=2), dict(string_length=8)):
+        assert not validate_address_patch('ethernet_ip', None, access | invalid, data_type='float64').ok
+    assert not validate_address_patch('ethernet_ip', None, dict(tag_path='A', class_id=1, native_type='uint16'), data_type='float64').ok

@@ -1,4 +1,4 @@
-"""Read-only EtherNet/IP explicit messaging (CIP) driver for Logix symbolic tags."""
+"""Read-only EtherNet/IP explicit messaging (CIP) driver for Logix tags and Generic CIP attributes."""
 
 from __future__ import annotations
 
@@ -31,6 +31,7 @@ _REGISTER_SESSION = 0x0065
 _SEND_RR_DATA = 0x006F
 _SERVICE_GET_ATTRIBUTES_ALL = 0x01
 _SERVICE_MULTIPLE_SERVICE = 0x0A
+_SERVICE_GET_ATTRIBUTE_SINGLE = 0x0E
 _SERVICE_READ_TAG = 0x4C
 _SERVICE_UNCONNECTED_SEND = 0x52
 _SERVICE_GET_INSTANCE_ATTRIBUTE_LIST = 0x55
@@ -43,6 +44,16 @@ _MSG_ROUTER_PATH = bytes((0x20, 0x02, 0x24, 0x01))
 _CONNECTION_MANAGER_PATH = bytes((0x20, 0x06, 0x24, 0x01))
 _IDENTITY_PATH = bytes((0x20, 0x01, 0x24, 0x01))
 _SYMBOL_CLASS_PATH = bytes((0x20, 0x6B))
+_IDENTITY_CLASS = 0x01
+_IDENTITY_INSTANCE = 0x01
+_IDENTITY_BROWSE_ATTRIBUTES = (
+    (1, "VendorId", "Vendor ID", "uint16"),
+    (2, "DeviceType", "Device Type", "uint16"),
+    (3, "ProductCode", "Product Code", "uint16"),
+    (5, "Status", "Status", "uint16"),
+    (6, "SerialNumber", "Serial Number", "uint32"),
+    (7, "ProductName", "Product Name", "string"),
+)
 _MAX_ENCAP_BODY = 65535
 _MAX_MSP_SERVICES = 32
 _MAX_BROWSE_PAGES = 32
@@ -130,6 +141,12 @@ def _symbol_segment(name: str) -> bytes:
     return bytes((0x91, len(encoded))) + encoded + (b"\x00" if len(encoded) & 1 else b"")
 
 
+def _logical_segment(short_code: int, long_code: int, value: int) -> bytes:
+    if value <= 0xFF:
+        return bytes((short_code, value))
+    return bytes((long_code, 0x00)) + struct.pack("<H", value)
+
+
 def _element_segment(index: int) -> bytes:
     if not 0 <= index <= 0xFFFFFFFF:
         raise _FieldReject("ADDRESS", "CIP array index is outside the 32-bit range.")
@@ -167,7 +184,7 @@ class EthernetIpDriver:
         except (ValueError, TypeError):
             raise ConnectorError(
                 "CONFIG",
-                "Invalid EtherNet/IP configuration; use TCP explicit messaging, Logix profile and an optional backplane slot.",
+                "Invalid EtherNet/IP configuration; use TCP explicit messaging, Logix or Generic CIP profile and an optional backplane slot.",
             ) from None
         self._allowlist = allowlist
         self._route_slot: int | None = None
@@ -468,12 +485,15 @@ class EthernetIpDriver:
                     try:
                         if self._session is None:
                             await self._register_session_locked()
-                        status, identity = await self._cip_request_locked(
-                            bytes((_SERVICE_GET_ATTRIBUTES_ALL, len(_IDENTITY_PATH) // 2)) + _IDENTITY_PATH
-                        )
-                        if status != 0:
-                            raise ConnectorError("EIP_IDENTITY", f"Controller identity request failed with status 0x{status:02X}.")
-                        detail = self._identity_detail(identity)
+                        if self.config.target_profile == "generic_cip":
+                            detail = await self._generic_identity_probe_locked()
+                        else:
+                            status, identity = await self._cip_request_locked(
+                                bytes((_SERVICE_GET_ATTRIBUTES_ALL, len(_IDENTITY_PATH) // 2)) + _IDENTITY_PATH
+                            )
+                            if status != 0:
+                                raise ConnectorError("EIP_IDENTITY", f"Controller identity request failed with status 0x{status:02X}.")
+                            detail = self._identity_detail(identity)
                     except ConnectorError as exc:
                         self._last_error = exc.code
                         self._drop_transport_locked()
@@ -506,7 +526,48 @@ class EthernetIpDriver:
             f"device type {device_type}, product {product_code}, revision {major}.{minor}, serial {serial}{suffix}."
         )
 
+    async def _generic_identity_probe_locked(self) -> str:
+        status, payload = await self._cip_request_locked(self._identity_request(1))
+        if status != 0:
+            raise ConnectorError("EIP_IDENTITY", f"Identity vendor probe failed with status 0x{status:02X}.")
+        if len(payload) < 2:
+            raise ConnectorError("EIP_IDENTITY", "Identity vendor probe returned no vendor ID.")
+        vendor_id = struct.unpack_from("<H", payload, 0)[0]
+        route = f" via backplane slot {self._route_slot}" if self._route_slot is not None else " direct"
+        return f"CIP session registered{route}; Generic CIP identity vendor {vendor_id}."
+
     # ------------------------------------------------------------------ reads
+
+    @staticmethod
+    def _build_object_path(address: dict[str, Any]) -> bytes:
+        raw = (address.get("class_id"), address.get("instance_id"), address.get("attribute_id"))
+        if any(part is None or isinstance(part, bool) or not isinstance(part, int) for part in raw):
+            raise _FieldReject("ADDRESS", "CIP object addressing requires integer Class, Instance and Attribute.")
+        class_id, instance_id, attribute_id = raw
+        if not 1 <= class_id <= 0xFFFF or not 0 <= instance_id <= 0xFFFF or not 1 <= attribute_id <= 0xFFFF:
+            raise _FieldReject("ADDRESS", "CIP Class, Instance and Attribute must fit unsigned 16-bit segments.")
+        path = (
+            _logical_segment(0x20, 0x21, class_id)
+            + _logical_segment(0x24, 0x25, instance_id)
+            + _logical_segment(0x30, 0x31, attribute_id)
+        )
+        if len(path) % 2 or len(path) // 2 > 255:
+            raise _FieldReject("ADDRESS", "CIP object path exceeds the 255-word EPATH limit.")
+        return path
+
+    @staticmethod
+    def _build_get_attribute_request(address: dict[str, Any]) -> bytes:
+        path = EthernetIpDriver._build_object_path(address)
+        return bytes((_SERVICE_GET_ATTRIBUTE_SINGLE, len(path) // 2)) + path
+
+    @staticmethod
+    def _identity_request(attribute_id: int) -> bytes:
+        path = EthernetIpDriver._build_object_path({
+            "class_id": _IDENTITY_CLASS,
+            "instance_id": _IDENTITY_INSTANCE,
+            "attribute_id": attribute_id,
+        })
+        return bytes((_SERVICE_GET_ATTRIBUTE_SINGLE, len(path) // 2)) + path
 
     @staticmethod
     def _build_tag_path(address: dict[str, Any]) -> bytes:
@@ -618,8 +679,16 @@ class EthernetIpDriver:
             if native not in _NATIVE_ALIASES:
                 results[index] = self._bad_result(field_id, self._result_native_type(address), "ADDRESS")
                 continue
+            expected_mode = "cip_object" if self.config.target_profile == "generic_cip" else "tag"
+            if str(address.get("address_mode") or "tag") != expected_mode:
+                results[index] = self._bad_result(field_id, self._result_native_type(address), "ADDRESS")
+                continue
             try:
-                request = self._build_read_tag_request(address)
+                request = (
+                    self._build_get_attribute_request(address)
+                    if expected_mode == "cip_object"
+                    else self._build_read_tag_request(address)
+                )
             except (_FieldReject, TypeError, ValueError):
                 results[index] = self._bad_result(field_id, self._result_native_type(address), "ADDRESS")
                 continue
@@ -642,8 +711,13 @@ class EthernetIpDriver:
             async with asyncio.timeout(timeout_s):
                 async with self._lock:
                     await self._connect_locked()
-                    for chunk in self._plan_chunks(valid):
-                        await self._read_chunk_locked(chunk, results)
+                    if self.config.target_profile == "generic_cip":
+                        for item in valid:
+                            status, data = await self._cip_request_locked(item.request)
+                            results[item.index] = self._decode_read_reply(item.field_id, item.address, status, data)
+                    else:
+                        for chunk in self._plan_chunks(valid):
+                            await self._read_chunk_locked(chunk, results)
         except TimeoutError:
             self._last_error = "TIMEOUT"
             self._drop_transport_locked()
@@ -703,11 +777,14 @@ class EthernetIpDriver:
             return self._bad_result(field_id, native, "EIP_CIP_STATUS")
         acquired_at = now_iso()
         try:
-            if len(data) < 2:
-                raise _DecodeReject("DECODE", "Read Tag reply is missing the data type.")
-            type_code = data[0]
-            payload = data[2:]
-            value = self._decode_value(address, type_code, payload)
+            if address.get("address_mode") == "cip_object":
+                value = self._decode_attribute_value(address, data)
+            else:
+                if len(data) < 2:
+                    raise _DecodeReject("DECODE", "Read Tag reply is missing the data type.")
+                type_code = data[0]
+                payload = data[2:]
+                value = self._decode_value(address, type_code, payload)
             return ReadResult(field_id, value, native, acquired_at, quality="GOOD", error_code=None)
         except _DecodeReject as exc:
             return ReadResult(field_id, None, native, acquired_at, quality="BAD", error_code=exc.code)
@@ -779,6 +856,56 @@ class EthernetIpDriver:
             raise _DecodeReject("DECODE", "Returned CIP value is shorter than the configured datatype.")
         return decode_scalar(payload[:size], canonical, byte_order="little")
 
+    @staticmethod
+    def _decode_attribute_value(address: dict[str, Any], payload: bytes) -> bool | int | float | str:
+        kind = str(address.get("native_type") or "").strip().lower()
+        canonical = _NATIVE_ALIASES.get(kind)
+        if canonical is None:
+            raise _DecodeReject("DECODE", "Unsupported configured datatype.")
+        raw_offset = address.get("byte_offset")
+        if raw_offset is None:
+            offset = 0
+        elif isinstance(raw_offset, bool) or not isinstance(raw_offset, int) or not 0 <= raw_offset <= 4096:
+            raise _DecodeReject("ADDRESS", "Byte offset is outside the permitted attribute range.")
+        else:
+            offset = raw_offset
+        bit_offset = address.get("bit_offset")
+        if bit_offset is not None and (
+            isinstance(bit_offset, bool) or not isinstance(bit_offset, int) or not 0 <= bit_offset <= 63
+        ):
+            raise _DecodeReject("ADDRESS", "Bit offset is outside the permitted range.")
+        if canonical == "string":
+            if bit_offset is not None:
+                raise _DecodeReject("ADDRESS", "A bit selector requires an integer attribute.")
+            string_length = address.get("string_length")
+            if string_length is not None:
+                if isinstance(string_length, bool) or not isinstance(string_length, int) or not 1 <= string_length <= 256:
+                    raise _DecodeReject("ADDRESS", "String length is outside the permitted range.")
+                if offset + string_length > len(payload):
+                    raise _DecodeReject("DECODE", "Fixed-length string exceeds the returned attribute data.")
+                raw_text = payload[offset:offset + string_length].split(b"\x00", 1)[0]
+                return raw_text.decode("utf-8")
+            if offset >= len(payload):
+                raise _DecodeReject("DECODE", "Truncated SHORT_STRING attribute.")
+            length = payload[offset]
+            if length > len(payload) - offset - 1:
+                raise _DecodeReject("DECODE", "SHORT_STRING length exceeds the returned attribute data.")
+            raw_text = payload[offset + 1:offset + 1 + length].split(b"\x00", 1)[0]
+            return raw_text.decode("utf-8")
+        if bit_offset is not None and canonical in {"float32", "float64"}:
+            raise _DecodeReject("ADDRESS", "A bit selector requires an integer attribute.")
+        size = scalar_size(canonical)
+        if offset + size > len(payload):
+            raise _DecodeReject("DECODE", "Returned attribute is shorter than the configured offset and datatype.")
+        raw = payload[offset:offset + size]
+        if bit_offset is not None:
+            bit = int(bit_offset)
+            if bit >= size * 8:
+                raise _DecodeReject("DECODE", "Bit offset is outside the configured datatype width.")
+            integer = int(raw[0]) if canonical == "bool" else int(decode_scalar(raw, canonical, byte_order="little"))
+            return bool((integer >> bit) & 1)
+        return decode_scalar(raw, canonical, byte_order="little")
+
     # ------------------------------------------------------------------ browse
 
     @staticmethod
@@ -815,9 +942,74 @@ class EthernetIpDriver:
             entries.append((instance, name, symbol_type))
         return entries
 
+    async def _browse_generic(self, wanted: str, limit: int) -> BrowseResult:
+        matches: list[dict[str, Any]] = []
+        truncated = False
+        try:
+            async with asyncio.timeout(self.config.timeout_ms / 1000.0):
+                async with self._lock:
+                    await self._connect_locked()
+                    for attribute_id, name, label, native_type in _IDENTITY_BROWSE_ATTRIBUTES:
+                        if wanted and not (
+                            name.casefold().startswith(wanted) or label.casefold().startswith(wanted)
+                        ):
+                            continue
+                        if len(matches) >= limit:
+                            truncated = True
+                            break
+                        status, payload = await self._cip_request_locked(self._identity_request(attribute_id))
+                        if status != 0:
+                            raise ConnectorError(
+                                "EIP_BROWSE",
+                                f"Generic CIP identity attribute {attribute_id} browse failed with status 0x{status:02X}.",
+                            )
+                        try:
+                            value = self._decode_attribute_value(
+                                {
+                                    "address_mode": "cip_object",
+                                    "class_id": _IDENTITY_CLASS,
+                                    "instance_id": _IDENTITY_INSTANCE,
+                                    "attribute_id": attribute_id,
+                                    "native_type": native_type,
+                                },
+                                payload,
+                            )
+                        except _DecodeReject as exc:
+                            raise ConnectorError(
+                                "EIP_BROWSE",
+                                f"Generic CIP identity attribute {attribute_id} could not be decoded: {exc}.",
+                            ) from None
+                        matches.append({
+                            "name": name,
+                            "label": label,
+                            "class_id": _IDENTITY_CLASS,
+                            "instance_id": _IDENTITY_INSTANCE,
+                            "attribute_id": attribute_id,
+                            "native_type": native_type,
+                            "value": value,
+                            "address": {
+                                "address_mode": "cip_object",
+                                "class_id": _IDENTITY_CLASS,
+                                "instance_id": _IDENTITY_INSTANCE,
+                                "attribute_id": attribute_id,
+                                "native_type": native_type,
+                            },
+                        })
+        except TimeoutError:
+            self._last_error = "TIMEOUT"
+            self._drop_transport_locked()
+            raise ConnectorError("TIMEOUT", "Generic CIP identity browse timed out.") from None
+        except ConnectorError as exc:
+            self._last_error = exc.code
+            raise
+        self._last_error = None
+        return BrowseResult(tuple(matches), truncated=truncated)
+
     async def browse(self, prefix: str | None = None, limit: int = 100) -> BrowseResult:
         limit = min(500, max(1, int(limit)))
         wanted = str(prefix).casefold() if prefix not in (None, "") else ""
+        if self.config.target_profile == "generic_cip":
+            return await self._browse_generic(wanted, limit)
         matches: list[dict[str, Any]] = []
         truncated = False
         scanned = 0

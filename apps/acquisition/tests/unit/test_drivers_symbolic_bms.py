@@ -95,6 +95,117 @@ async def test_eip_backplane_route_failure_and_direct_reads_remain_isolated():
 
 
 @pytest.mark.asyncio
+async def test_generic_cip_attribute_reads_identity_browse_and_no_write():
+    from factorix_acquisition.connectors.ethernet_ip import EthernetIpDriver
+    from tests.simulators.protocol_simulators import ethernet_ip_tcp
+
+    def obj(class_id, instance_id, attribute_id, native_type, **extra):
+        return {'address_mode': 'cip_object', 'class_id': class_id, 'instance_id': instance_id,
+                'attribute_id': attribute_id, 'native_type': native_type, **extra}
+
+    async with ethernet_ip_tcp() as (host, port, calls):
+        driver = EthernetIpDriver(
+            {'host': host, 'port': port, 'target_profile': 'generic_cip'},
+            parse_allowlist([f'{host}:{port}']),
+        )
+        try:
+            tested = await driver.test_connection()
+            assert not tested.error_code
+            assert any('vendor 1' in stage.detail for stage in tested.stages)
+            fields = [
+                {'id': 'vendor', 'address': obj(1, 1, 1, 'uint16')},
+                {'id': 'serial', 'address': obj(1, 1, 6, 'uint32')},
+                {'id': 'product', 'address': obj(1, 1, 7, 'string')},
+                {'id': 'assembly', 'address': obj(4, 100, 3, 'int16')},
+                {'id': 'pressure', 'address': obj(4, 100, 3, 'real', byte_offset=2)},
+                {'id': 'flag', 'address': obj(4, 100, 3, 'uint16', byte_offset=0, bit_offset=2)},
+                {'id': 'wide', 'address': obj(0x1234, 0x5678, 0x9ABC, 'uint16')},
+                {'id': 'fixed_ab', 'address': obj(100, 1, 1, 'string', string_length=2)},
+                {'id': 'fixed_cd', 'address': obj(100, 1, 1, 'string', string_length=2, byte_offset=4)},
+                {'id': 'missing', 'address': obj(1, 1, 99, 'uint16')},
+            ]
+            reads = {row.field_id: row for row in await driver.read_batch(fields, timeout_ms=3000, job_source_config={})}
+            assert [reads[key].value for key in ('vendor', 'serial', 'product', 'assembly', 'wide', 'fixed_ab', 'fixed_cd')] == [
+                1, 42, 'FactoriXSim', 420, 33, 'AB', 'CD',
+            ]
+            assert reads['pressure'].value == pytest.approx(27.5)
+            assert reads['flag'].value is True and reads['flag'].native_type == 'bool'
+            assert reads['missing'].quality == 'BAD' and reads['missing'].error_code == 'EIP_CIP_STATUS'
+            assert driver.can_write is False
+
+            browse = await driver.browse(limit=10)
+            assert not browse.truncated
+            assert [item['attribute_id'] for item in browse.items] == [1, 2, 3, 5, 6, 7]
+            assert [item['value'] for item in browse.items] == [1, 14, 1, 0, 42, 'FactoriXSim']
+            assert all(item['address']['address_mode'] == 'cip_object' for item in browse.items)
+            assert browse.items[-1]['native_type'] == 'string'
+            filtered = await driver.browse(prefix='S', limit=1)
+            assert [item['name'] for item in filtered.items] == ['Status'] and filtered.truncated
+
+            assert {service for service, _, _ in calls} == {0x0E}
+            paths = [path for _, path, _ in calls]
+            assert bytes.fromhex('200124013001') in paths
+            assert bytes.fromhex('21003412250078563100bc9a') in paths
+        finally:
+            await driver.close()
+
+
+@pytest.mark.asyncio
+async def test_generic_cip_bounded_decoding_mode_gating_and_authorization():
+    from factorix_acquisition.connectors.ethernet_ip import EthernetIpDriver
+    from tests.simulators.protocol_simulators import ethernet_ip_tcp
+
+    def obj(class_id, instance_id, attribute_id, native_type, **extra):
+        return {'address_mode': 'cip_object', 'class_id': class_id, 'instance_id': instance_id,
+                'attribute_id': attribute_id, 'native_type': native_type, **extra}
+
+    async with ethernet_ip_tcp() as (host, port, calls):
+        allowed = parse_allowlist([f'{host}:{port}'])
+        generic = EthernetIpDriver({'host': host, 'port': port, 'target_profile': 'generic_cip'}, allowed)
+        logix = EthernetIpDriver({'host': host, 'port': port}, allowed)
+        try:
+            generic_tag = {'id': 'tag_on_generic', 'address': {'tag_path': 'MotorSpeed', 'native_type': 'real'}}
+            logix_object = {'id': 'object_on_logix', 'address': obj(1, 1, 1, 'uint16')}
+            rows = await generic.read_batch([generic_tag], timeout_ms=2000, job_source_config={})
+            assert rows[0].quality == 'BAD' and rows[0].error_code == 'ADDRESS'
+            rows = await logix.read_batch([logix_object], timeout_ms=2000, job_source_config={})
+            assert rows[0].quality == 'BAD' and rows[0].error_code == 'ADDRESS'
+            assert not calls
+
+            fields = [
+                {'id': 'short_prefix_misuse', 'address': obj(100, 1, 1, 'string')},
+                {'id': 'fixed_too_long', 'address': obj(100, 1, 1, 'string', string_length=9)},
+                {'id': 'offset_past_end', 'address': obj(4, 100, 3, 'uint16', byte_offset=7)},
+                {'id': 'bit_past_width', 'address': obj(4, 100, 3, 'uint16', bit_offset=16)},
+                {'id': 'float_bit', 'address': obj(4, 100, 3, 'real', bit_offset=1)},
+                {'id': 'non_string_length', 'address': obj(4, 100, 3, 'uint16', string_length=2)},
+            ]
+            rows = {row.field_id: row for row in await generic.read_batch(fields, timeout_ms=3000, job_source_config={})}
+            assert rows['short_prefix_misuse'].error_code == 'DECODE'
+            assert rows['fixed_too_long'].error_code == 'DECODE'
+            assert rows['offset_past_end'].error_code == 'DECODE'
+            assert rows['bit_past_width'].error_code == 'DECODE'
+            assert rows['float_bit'].error_code == 'ADDRESS'
+            assert rows['non_string_length'].error_code == 'ADDRESS'
+            assert {service for service, _, _ in calls} == {0x0E}
+
+            before = len(calls)
+            denied = EthernetIpDriver(
+                {'host': host, 'port': port, 'target_profile': 'generic_cip'},
+                parse_allowlist([f'{host}:{port + 1}']),
+            )
+            try:
+                assert (await denied.test_connection()).error_code in {'BLOCKED', 'NOT_ALLOWLISTED'}
+                assert not (await denied.health()).connected
+                assert len(calls) == before
+            finally:
+                await denied.close()
+        finally:
+            await generic.close()
+            await logix.close()
+
+
+@pytest.mark.asyncio
 async def test_bacnet_udp_reads_and_browses_from_an_explicit_endpoint():
     from factorix_acquisition.connectors.bacnet_ip import BacnetIpDriver
     from tests.simulators.protocol_simulators import bacnet_udp

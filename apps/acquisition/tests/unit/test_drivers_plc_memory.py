@@ -118,3 +118,98 @@ async def test_classic_s7_serializes_concurrent_jobs_and_reopens_after_close():
             assert reads[0].value == -150
         finally:
             await driver.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('frame', ['3E', '4E'])
+@pytest.mark.parametrize('encoding', ['binary', 'ascii'])
+@pytest.mark.parametrize('transport', ['tcp', 'udp'])
+async def test_mc_wire_modes(frame, encoding, transport):
+    from factorix_acquisition.connectors.mitsubishi_mc import MitsubishiMcDriver
+    from tests.simulators.protocol_simulators import mc_fixture
+
+    async with mc_fixture(frame=frame, encoding=encoding, transport=transport) as (host, port, calls):
+        cfg = dict(host=host, port=port, plc_series='Q', frame=frame, encoding=encoding, transport=transport)
+        if transport == 'udp':
+            denied = MitsubishiMcDriver(cfg, parse_allowlist([f'{host}:{port}']))
+            try:
+                with pytest.raises(ConnectorError) as exc:
+                    await denied.connect()
+                assert exc.value.code == 'NOT_ALLOWLISTED'
+                assert not calls
+            finally:
+                await denied.close()
+        driver = MitsubishiMcDriver(cfg, parse_allowlist([f'{transport}://{host}:{port}']))
+        try:
+            assert not (await driver.test_connection()).error_code
+            fields = [
+                {'id': 'word', 'address': dict(device_code='D', device_number=100, device_radix='decimal', native_type='uint16')},
+                {'id': 'bit', 'address': dict(device_code='X', device_number='1F', device_radix='hex', native_type='bool')},
+                {'id': 'missing', 'address': dict(device_code='D', device_number=401, device_radix='decimal', native_type='uint16')},
+            ]
+            result = {row.field_id: row for row in await driver.read_batch(fields, timeout_ms=3000, job_source_config={})}
+            assert [result[key].value for key in ('word', 'bit')] == [600, True]
+            assert [result[key].quality for key in ('word', 'bit', 'missing')] == ['GOOD', 'GOOD', 'BAD']
+            assert {cmd for cmd, _, _ in calls} == {0x0101, 0x0401}
+            if encoding == 'ascii':
+                assert (0x0401, 0, b'D*0001000001') in calls
+                assert (0x0401, 1, b'X*00001F0001') in calls
+        finally:
+            await driver.close()
+
+
+@pytest.mark.asyncio
+async def test_fins_udp_wire_commands_and_transport_policy():
+    from factorix_acquisition.connectors.omron_fins import OmronFinsDriver
+    from tests.simulators.protocol_simulators import fins_udp
+
+    async with fins_udp() as (host, port, calls):
+        cfg = dict(host=host, port=port, equipment_type='CJ', transport='udp', local_node=1, target_node=2)
+        denied = OmronFinsDriver(cfg, parse_allowlist([f'{host}:{port}']))
+        try:
+            with pytest.raises(ConnectorError) as exc:
+                await denied.connect()
+            assert exc.value.code == 'NOT_ALLOWLISTED' and not calls
+        finally:
+            await denied.close()
+        driver = OmronFinsDriver(cfg, parse_allowlist([f'udp://{host}:{port}']))
+        try:
+            assert not (await driver.test_connection()).error_code
+            fields = [{'id': 'word', 'address': dict(memory_area='D', word_address=100, native_type='uint16')}]
+            reads = await driver.read_batch(fields, timeout_ms=3000, job_source_config={})
+            assert reads[0].value == 356 and reads[0].quality == 'GOOD'
+            assert [command for command, _ in calls] == [b'\x05\x01', b'\x01\x01']
+            assert all(packet[4] == 2 and packet[7] == 1 for _, packet in calls)
+        finally:
+            await driver.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('encoding', ['binary', 'ascii'])
+async def test_mc4e_rejects_other_request_serial(encoding):
+    from factorix_acquisition.connectors.mitsubishi_mc import MitsubishiMcDriver
+    from tests.simulators.protocol_simulators import mc_fixture
+
+    async with mc_fixture(frame='4E', encoding=encoding, wrong_serial=True) as (host, port, calls):
+        config = dict(host=host, port=port, plc_series='Q', frame='4E', encoding=encoding, timeout_ms=250, retries=0)
+        driver = MitsubishiMcDriver(config, parse_allowlist([f'{host}:{port}']))
+        try:
+            assert (await driver.test_connection()).error_code
+            assert any(command == 0x0101 for command, _, _ in calls)
+        finally:
+            await driver.close()
+
+
+@pytest.mark.asyncio
+async def test_fins_udp_rejects_other_request_sid():
+    from factorix_acquisition.connectors.omron_fins import OmronFinsDriver
+    from tests.simulators.protocol_simulators import fins_udp
+
+    async with fins_udp(wrong_sid=True) as (host, port, calls):
+        config = dict(host=host, port=port, equipment_type='CJ', transport='udp', timeout_ms=250, retries=0)
+        driver = OmronFinsDriver(config, parse_allowlist([f'udp://{host}:{port}']))
+        try:
+            assert (await driver.test_connection()).error_code
+            assert [command for command, _ in calls] == [b'\x05\x01']
+        finally:
+            await driver.close()

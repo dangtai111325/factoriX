@@ -135,9 +135,9 @@ class SiemensS7Config(_PlcConfig):
 
 class MitsubishiMcConfig(_PlcConfig):
     port: int = Field(default=5007, ge=1, le=65535)
-    transport: Literal["tcp"] = "tcp"
-    frame: Literal["3E"] = "3E"
-    encoding: Literal["binary"] = "binary"
+    transport: Literal["tcp", "udp"] = "tcp"
+    frame: Literal["3E", "4E"] = "3E"
+    encoding: Literal["binary", "ascii"] = "binary"
     plc_series: Literal["Q", "L", "iQ-F", "iQ-L", "iQ-R"]
     network_no: int = Field(default=0, ge=0, le=239)
     pc_no: int = Field(default=255, ge=0, le=255)
@@ -147,7 +147,7 @@ class MitsubishiMcConfig(_PlcConfig):
 
 class EthernetIpConfig(_PlcConfig):
     port: int = Field(default=44818, ge=1, le=65535)
-    target_profile: Literal["logix"] = "logix"
+    target_profile: Literal["logix", "generic_cip"] = "logix"
     mode: Literal["explicit"] = "explicit"
     route_path: str | None = Field(default=None, max_length=5, pattern=r"^1,[0-9]{1,2}$")
     cpu_slot: int | None = Field(default=None, ge=0, le=16)
@@ -164,7 +164,7 @@ class EthernetIpConfig(_PlcConfig):
 
 class OmronFinsConfig(_PlcConfig):
     port: int = Field(default=9600, ge=1, le=65535)
-    transport: Literal["tcp"] = "tcp"
+    transport: Literal["tcp", "udp"] = "tcp"
     equipment_type: Literal["CP", "CJ", "CS", "NJ", "NX"]
     local_node: int | None = Field(default=None, ge=0, le=254)
     target_node: int | None = Field(default=None, ge=0, le=254)
@@ -475,4 +475,6 @@ def redacted_endpoint(protocol: str, config: dict[str, Any]) -> str:
     authority = f"[{host}]" if ":" in host else host
     scheme = {"siemens_s7": "s7", "mitsubishi_mc": "mc", "ethernet_ip": "eip", "omron_fins": "fins",
               "beckhoff_ads": "ads", "bacnet_ip": "bacnet", "sql_database": "sql"}[protocol]
+    if protocol in {"mitsubishi_mc", "omron_fins"} and config.get("transport") == "udp":
+        scheme += "+udp"
     return f"{scheme}://{authority}:{config['port']}"

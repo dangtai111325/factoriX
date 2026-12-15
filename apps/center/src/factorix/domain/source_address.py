@@ -87,15 +87,30 @@ class _McAddress(_Address):
 
 
 class _CipAddress(_Address):
-    tag_path: str = Field(max_length=256, pattern=r"^(?:Program:[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]{1,9}\])?(?:\.[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]{1,9}\])?)*$")
+    address_mode: Literal["tag", "cip_object"] = "tag"
+    tag_path: str | None = Field(default=None, max_length=256, pattern=r"^(?:Program:[A-Za-z_][A-Za-z0-9_]*\.)?[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]{1,9}\])?(?:\.[A-Za-z_][A-Za-z0-9_]*(?:\[[0-9]{1,9}\])?)*$")
+    class_id: int | None = Field(default=None, ge=1, le=65535)
+    instance_id: int | None = Field(default=None, ge=0, le=65535)
+    attribute_id: int | None = Field(default=None, ge=1, le=65535)
+    byte_offset: int | None = Field(default=None, ge=0, le=4096)
+    string_length: int | None = Field(default=None, ge=1, le=256)
     array_index: int | None = Field(default=None, ge=0, le=0xFFFFFFFF)
     bit_offset: int | None = Field(default=None, ge=0, le=63)
     native_type: _Native | Literal["sint", "usint", "int", "uint", "dint", "udint", "lint", "ulint", "real", "lreal"]
 
     @model_validator(mode="after")
     def _selectors(self):
-        if self.array_index is not None and self.tag_path.endswith("]"):
-            raise ValueError("Use an inline or separate array index, not both.")
+        object_ids = (self.class_id, self.instance_id, self.attribute_id)
+        if self.address_mode == "tag":
+            if self.tag_path is None or any(part is not None for part in (*object_ids, self.byte_offset, self.string_length)):
+                raise ValueError("Tag mode requires a tag path and no CIP object selectors.")
+            if self.array_index is not None and self.tag_path.endswith("]"):
+                raise ValueError("Use an inline or separate array index, not both.")
+        else:
+            if any(part is None for part in object_ids) or self.tag_path is not None or self.array_index is not None:
+                raise ValueError("CIP object mode requires Class, Instance and Attribute, with no tag path or array selector.")
+            if self.string_length is not None and self.native_type != "string":
+                raise ValueError("String length applies to string fields only.")
         if self.bit_offset is not None and self.native_type in {"real", "lreal", "float32", "float64", "string"}:
             raise ValueError("A bit selector requires an integer tag.")
         return self
