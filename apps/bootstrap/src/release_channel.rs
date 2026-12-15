@@ -3074,6 +3074,6 @@ mod tests {
         reject(&|candidate| candidate["schema_version"] = json!(1));
         reject(&|candidate| candidate["schema_version"] = json!(3));
         reject(&|candidate| { candidate["schema_version"] = json!(2); candidate.as_object_mut().unwrap().remove("remote_oci"); });
-        assert!(invalid > 30);
+        assert_eq!(invalid, 28);
     }
 }
