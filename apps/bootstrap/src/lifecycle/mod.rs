@@ -4,7 +4,7 @@ use crate::{
     registry::{self, Installation, Registry},
     verification::{self, Manifest},
 };
-use anyhow::{anyhow, ensure, Result};
+use anyhow::{anyhow, ensure, Context, Result};
 use serde_json::{json, Value};
 use std::{
     collections::{BTreeMap, BTreeSet},
