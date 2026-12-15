@@ -11,6 +11,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import stat
@@ -23,6 +24,7 @@ from .channel_store import (
     StoreError,
 )
 from .inventory import version_key
+from . import windows_key_acl
 
 try:
     from cryptography.hazmat.primitives import serialization
@@ -576,22 +578,28 @@ def artifact_target_path(version: str, platform: str, artifact_name: str) -> str
 def load_signer(path: Path) -> Any:
     require_tuf()
     p = Path(path)
-    if p.is_symlink():
-        raise PolicyError("Signing key path must not be a symlink")
-    try:
-        info = p.lstat()
-    except OSError as exc:
-        raise PolicyError("Unable to inspect signing key file") from exc
-    if not stat.S_ISREG(info.st_mode):
-        raise PolicyError("Signing key path is not a regular file")
-    if info.st_mode & 0o077:
-        raise PolicyError("Signing key file must be owner-only (0600)")
-    if info.st_size <= 0 or info.st_size > MAX_KEY_FILE_BYTES:
-        raise PolicyError("Signing key file is empty or exceeds its size bound")
-    try:
-        data = p.read_bytes()
-    except OSError as exc:
-        raise PolicyError("Unable to read signing key file") from exc
+    if os.name == "nt":
+        try:
+            data = windows_key_acl.read_owner_only_key(p, MAX_KEY_FILE_BYTES)
+        except windows_key_acl.WindowsKeyPolicyError as exc:
+            raise PolicyError(str(exc)) from exc
+    else:
+        if p.is_symlink():
+            raise PolicyError("Signing key path must not be a symlink")
+        try:
+            info = p.lstat()
+        except OSError as exc:
+            raise PolicyError("Unable to inspect signing key file") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise PolicyError("Signing key path is not a regular file")
+        if info.st_mode & 0o077:
+            raise PolicyError("Signing key file must be owner-only (0600)")
+        if info.st_size <= 0 or info.st_size > MAX_KEY_FILE_BYTES:
+            raise PolicyError("Signing key file is empty or exceeds its size bound")
+        try:
+            data = p.read_bytes()
+        except OSError as exc:
+            raise PolicyError("Unable to read signing key file") from exc
     try:
         private_key = serialization.load_pem_private_key(data, password=None)
     except Exception as exc:
