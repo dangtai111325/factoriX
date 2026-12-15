@@ -127,8 +127,7 @@ def test_entrypoint_contract_has_verify_only_and_refuses_managed_migrate() -> No
     assert "FACTORIX_SECURITY_PROFILE:-legacy" in text
     assert "SCHEMA_MODE=\"verify\"" in text
     assert "SCHEMA_MODE=\"migrate\"" in text
-    migrate_start = text.index("migrate|upgrade)")
-    assert "alembic upgrade head" in text[migrate_start : text.index(";;", migrate_start)]
+    assert "  migrate)\n    alembic upgrade head" in text
     assert "Refusing schema-mutating migrate mode" in text
     assert "migrate-only|migrate_only)" in text
     assert "python -m factorix.platform.schema_guard validate-migration" in text
@@ -139,3 +138,32 @@ def test_entrypoint_contract_has_verify_only_and_refuses_managed_migrate() -> No
     assert "alembic upgrade head" not in verify_branch
     assert "resolve_database_url" in text
     assert "FACTORIX_DATABASE_URL\", \"\"" not in text  # no direct raw env read left in Python helpers
+
+def test_entrypoint_validates_profile_and_mode_before_any_db_side_effect() -> None:
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    profile_idx = text.index('SECURITY_PROFILE="${FACTORIX_SECURITY_PROFILE:-legacy}"')
+    schema_idx = text.index('SCHEMA_MODE="${FACTORIX_SCHEMA_MODE:-}"')
+    for side_effect in ('mkdir -p "$PGDATA"', "initdb", "pg_ctl", "bootstrap_db.py"):
+        assert profile_idx < text.index(side_effect), side_effect
+        assert schema_idx < text.index(side_effect), side_effect
+    assert "Managed security profile requires an external PostgreSQL URL (missing or loopback host)" in text
+    assert "Schema verify mode requires a reachable PostgreSQL database; refusing to initialize embedded PostgreSQL." in text
+    assert text.index("Schema verify mode requires a reachable PostgreSQL database") < text.index("initdb")
+    assert "Refusing embedded PostgreSQL startup for this profile/mode." in text
+    assert "FACTORIX_VERIFY_DB_WAIT_ATTEMPTS" in text
+
+    migrate_only = text.index("migrate-only)")
+    block = text[migrate_only : text.index(";;", migrate_only)]
+    assert "alembic upgrade head" in block and "provision_managed_db.py apply-grants" in block
+    assert block.index("alembic upgrade head") < block.index("apply-grants")
+    assert "exit 0" in block
+
+
+def test_runtime_entrypoint_never_runs_migrations_in_managed_verify_mode() -> None:
+    text = ENTRYPOINT.read_text(encoding="utf-8")
+    verify_start = text.index("verify)")
+    verify_block = text[verify_start : text.index(";;", verify_start)]
+    assert "schema_guard verify" in verify_block
+    assert "alembic upgrade head" not in verify_block
+    assert "bootstrap_db.py" not in verify_block
+    assert "initdb" not in verify_block

@@ -8,7 +8,7 @@ from datetime import date
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from factorix.platform.settings import get_settings
+from factorix.platform.settings import get_settings, managed_profile_enabled
 
 _engine = None
 _session_factory: async_sessionmaker[AsyncSession] | None = None
@@ -46,6 +46,7 @@ async def session_scope() -> AsyncIterator[AsyncSession]:
 async def ensure_observation_partitions(session: AsyncSession, *, today: date | None = None) -> list[str]:
     """Create the previous, current and next month partitions if they are missing."""
     anchor = today or date.today()
+    managed = managed_profile_enabled()
     months = [_shift_month(anchor, -1), _month_start(anchor), _shift_month(anchor, 1)]
     created: list[str] = []
     for start in months:
@@ -56,6 +57,11 @@ async def ensure_observation_partitions(session: AsyncSession, *, today: date | 
         exists = await session.execute(text("SELECT to_regclass(:name)"), {"name": f"public.{name}"})
         if exists.scalar() is not None:
             continue
+        if managed:
+            raise RuntimeError(
+                f"Observation partition {name} is missing; managed runtime does not create DDL partitions. "
+                "Run the managed maintenance job (provision_managed_db.py apply-grants)."
+            )
         await session.execute(
             text(
                 f"CREATE TABLE IF NOT EXISTS {name} PARTITION OF observations "

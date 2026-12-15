@@ -350,12 +350,23 @@ class _LatestStateStore:
         now: datetime,
     ) -> None:
         """Optional dual-path shadow insert into PostgreSQL ``observations`` for S06 parity tests."""
-        # Ensure partitions exist for each month referenced by shadow batch
+        # Managed runtime never issues DDL: partitions are pre-provisioned by the maintenance job.
+        from factorix.platform.settings import managed_profile_enabled
+
+        managed = managed_profile_enabled()
         months = {(r["event_time"].year, r["event_time"].month) for r in rows}
         for year, month in sorted(months):
             part_start = datetime(year, month, 1, tzinfo=timezone.utc)
             part_end = datetime(year + 1, 1, 1, tzinfo=timezone.utc) if month == 12 else datetime(year, month + 1, 1, tzinfo=timezone.utc)
             part_name = f"observations_{year}_{month:02d}"
+            if managed:
+                exists = await conn.fetchval("SELECT to_regclass($1) IS NOT NULL", f"public.{part_name}")
+                if not exists:
+                    raise RuntimeError(
+                        f"Observation partition {part_name} is missing; managed runtime does not create DDL partitions. "
+                        "Run the managed maintenance job (provision_managed_db.py apply-grants)."
+                    )
+                continue
             await conn.execute(
                 f"CREATE TABLE IF NOT EXISTS {part_name} PARTITION OF observations "
                 f"FOR VALUES FROM ('{part_start.isoformat()}') TO ('{part_end.isoformat()}')"

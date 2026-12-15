@@ -74,12 +74,15 @@ GRANT USAGE, CREATE ON SCHEMA public TO :"owner_role";
 GRANT USAGE ON SCHEMA public TO :"migrator_user", :"app_user";
 REVOKE CREATE ON SCHEMA public FROM :"app_user";
 
--- Runtime DML on current and future owner-created tables/sequences only.
-GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"app_user";
+-- Fail-safe baseline: future owner-created tables are readable but not writable until the
+-- post-migration maintenance matrix (003_managed_grants.sql) grants the minimal DML set.
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO :"app_user";
 GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO :"app_user";
-ALTER DEFAULT PRIVILEGES FOR ROLE :"owner_role" IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO :"app_user";
+ALTER DEFAULT PRIVILEGES FOR ROLE :"owner_role" IN SCHEMA public GRANT SELECT ON TABLES TO :"app_user";
 ALTER DEFAULT PRIVILEGES FOR ROLE :"owner_role" IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO :"app_user";
 
--- The runtime application never mutates the migration ledger, even if the table already exists.
-SELECT format('REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.alembic_version FROM %I', :'app_user')
+-- The runtime application never mutates the migration ledger.
+SELECT format('REVOKE ALL ON TABLE public.alembic_version FROM %I', :'app_user')
+WHERE to_regclass('public.alembic_version') IS NOT NULL \gexec
+SELECT format('GRANT SELECT ON TABLE public.alembic_version TO %I', :'app_user')
 WHERE to_regclass('public.alembic_version') IS NOT NULL \gexec

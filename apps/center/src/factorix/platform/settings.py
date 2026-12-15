@@ -218,6 +218,19 @@ def warn_removed_env_vars(environ: dict[str, str] | None = None) -> list[str]:
     return found
 
 
+def managed_profile_enabled(environ: dict[str, str] | None = None) -> bool:
+    """Whether the managed/protected security profile is active (explicit env wins over cached settings)."""
+    env = os.environ if environ is None else environ
+    raw = env.get("FACTORIX_SECURITY_PROFILE")
+    if raw is not None and raw.strip():
+        profile = raw.strip().lower()
+        return profile == "managed" or profile not in {"legacy", "managed"}
+    try:
+        return get_settings().security_profile == "managed"
+    except Exception:  # noqa: BLE001 - if the profile cannot be resolved, fail closed
+        return True
+
+
 @lru_cache
 def get_settings() -> Settings:
     warn_removed_env_vars()

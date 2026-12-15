@@ -30,7 +30,6 @@ tables (P1-14). Enforcement (B-14 / OP-19), in this order, once per request tran
 
 from __future__ import annotations
 
-import os
 import re
 from typing import Any
 from uuid import UUID
@@ -70,13 +69,9 @@ def assert_read_statement(sql: str) -> None:
 
 def _strict_profile() -> bool:
     """Whether the managed/protected profile requires the dedicated read-only role (fail closed)."""
-    try:
-        from factorix.platform.settings import get_settings
+    from factorix.platform.settings import managed_profile_enabled
 
-        profile = get_settings().security_profile
-    except Exception:  # noqa: BLE001 - if the profile cannot be resolved, fail closed
-        profile = os.environ.get("FACTORIX_SECURITY_PROFILE", "legacy").strip().lower()
-    return str(profile).strip().lower() == "managed"
+    return managed_profile_enabled()
 
 
 def _role_required_error() -> AppError:

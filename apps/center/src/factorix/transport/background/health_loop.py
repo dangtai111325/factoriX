@@ -263,6 +263,32 @@ async def _delete_in_batches(session: AsyncSession, sql: str, params: dict[str, 
     return total
 
 
+async def _prune_audit_noise(session: AsyncSession, *, cutoff: Any, batch: int = PRUNE_BATCH) -> int:
+    """Prune only the fixed health-noise event types; managed runtime uses the controlled owner function."""
+    from factorix.platform.settings import managed_profile_enabled
+
+    if managed_profile_enabled():
+        total = 0
+        for _ in range(PRUNE_MAX_BATCHES):
+            row = await fetch_one(
+                session,
+                "SELECT public.factorix_prune_audit_noise(CAST(:cutoff AS timestamptz), CAST(:batch AS integer)) AS deleted",
+                {"cutoff": cutoff, "batch": batch},
+            )
+            deleted = int((row or {}).get("deleted") or 0)
+            if hasattr(session, "commit"):
+                await session.commit()
+            total += deleted
+            if deleted < batch:
+                break
+        return total
+    return await _delete_in_batches(
+        session,
+        "DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE event_type = ANY(:types) AND occurred_at < :cutoff LIMIT :batch)",
+        {"cutoff": cutoff, "types": AUDIT_NOISE_TYPES},
+    )
+
+
 async def _prune(session: AsyncSession) -> None:
     """Bounded housekeeping: dedup keys > 7 days, quarantine > 30 days, health audit noise > 30 days,
     and observations past enabled retention policies."""
@@ -277,11 +303,7 @@ async def _prune(session: AsyncSession) -> None:
         "DELETE FROM observation_quarantine WHERE id IN (SELECT id FROM observation_quarantine WHERE received_time < :cutoff LIMIT :batch)",
         {"cutoff": now - QUARANTINE_KEEP},
     )
-    noise = await _delete_in_batches(
-        session,
-        "DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events WHERE event_type = ANY(:types) AND occurred_at < :cutoff LIMIT :batch)",
-        {"cutoff": now - AUDIT_NOISE_KEEP, "types": AUDIT_NOISE_TYPES},
-    )
+    noise = await _prune_audit_noise(session, cutoff=now - AUDIT_NOISE_KEEP)
     observations = await telemetry.apply_retention_policies(session, now, batch=PRUNE_BATCH, max_batches=PRUNE_MAX_BATCHES)
     from factorix.modules import historian_service
 

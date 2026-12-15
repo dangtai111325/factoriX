@@ -34,6 +34,7 @@ DEFAULT_EXPLORER_ROLE = "factorix_explorer_ro"
 _ROLENAME = re.compile(r"^[a-z_][a-z0-9_]{0,62}$")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 DEFAULT_SQL_PATH = Path(__file__).resolve().parents[1] / "postgres" / "002_managed_roles.sql"
+DEFAULT_GRANTS_SQL_PATH = Path(__file__).resolve().parents[1] / "postgres" / "003_managed_grants.sql"
 
 
 class ProvisioningError(RuntimeError):
@@ -221,14 +222,113 @@ def run_managed_provisioning(
         raise ProvisioningError(f"psql failed with exit code {result.returncode}; output withheld.")
 
 
-def main(argv: Sequence[str] | None = None) -> int:
-    _ = list(sys.argv[1:] if argv is None else argv)
+@dataclass(frozen=True)
+class MigrationConnection:
+    host: str
+    port: str
+    user: str
+    password: str
+    database: str
+    owner_role: str
+    app_user: str
+    explorer_role: str
+
+
+def load_migration_connection(environ: Mapping[str, str] | None = None) -> MigrationConnection:
+    """Load the separate migration login used by the post-migration maintenance matrix."""
+    env = os.environ if environ is None else environ
+    url = resolve_database_url(env, prefix="FACTORIX_MIGRATION_DATABASE")
+    if not url:
+        raise SecretError(
+            "Managed grants require FACTORIX_MIGRATION_DATABASE_URL or FACTORIX_MIGRATION_DATABASE_* credentials."
+        )
+    host, port, user, password, database = _parse_admin_url(url)
+    if not password:
+        raise SecretError("Managed migration URL must include the migrator password.")
+    owner_role = _validate_role_name(
+        _first_text(env, "FACTORIX_DB_OWNER_ROLE", "POSTGRES_OWNER_ROLE", default=DEFAULT_OWNER_ROLE), "owner role"
+    )
+    app_user = _validate_role_name(
+        _first_text(env, "FACTORIX_DB_APP_USER", "POSTGRES_APP_USER", default=DEFAULT_APP_USER), "application login"
+    )
+    explorer_role = _validate_role_name(
+        _first_text(env, "FACTORIX_EXPLORER_ROLE", "POSTGRES_EXPLORER_ROLE", default=DEFAULT_EXPLORER_ROLE),
+        "explorer role",
+    )
+    if user in {app_user, explorer_role}:
+        raise SecretError("Post-migration grants must run as the migration/owner login, not the runtime login.")
+    if len({owner_role, app_user, explorer_role}) != 3:
+        raise SecretError("Managed PostgreSQL role names must be distinct.")
+    return MigrationConnection(
+        host=host,
+        port=port,
+        user=user,
+        password=password,
+        database=database,
+        owner_role=owner_role,
+        app_user=app_user,
+        explorer_role=explorer_role,
+    )
+
+
+def build_grants_psql_environment(conn: MigrationConnection, base_env: Mapping[str, str] | None = None) -> dict[str, str]:
+    env = dict(os.environ if base_env is None else base_env)
+    env.update(
+        {
+            "PGHOST": conn.host,
+            "PGPORT": conn.port,
+            "PGUSER": conn.user,
+            "PGPASSWORD": conn.password,
+            "PGDATABASE": conn.database,
+            "POSTGRES_DB": conn.database,
+            "POSTGRES_OWNER_ROLE": conn.owner_role,
+            "POSTGRES_APP_USER": conn.app_user,
+            "POSTGRES_EXPLORER_ROLE": conn.explorer_role,
+        }
+    )
+    return env
+
+
+def run_managed_grants(
+    environ: Mapping[str, str] | None = None,
+    *,
+    runner: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
+    sql_path: Path | None = None,
+    base_env: Mapping[str, str] | None = None,
+) -> None:
+    """Apply 003_managed_grants.sql as the migration login (no secrets in argv/logs)."""
+    conn = load_migration_connection(environ)
+    path = sql_path or DEFAULT_GRANTS_SQL_PATH
     try:
-        run_managed_provisioning()
+        sql = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise ProvisioningError(f"Managed grants SQL is not readable ({type(exc).__name__}).") from exc
+    result = runner(
+        psql_command(),
+        input=sql,
+        text=True,
+        capture_output=True,
+        env=build_grants_psql_environment(conn, base_env),
+    )
+    if result.returncode != 0:
+        raise ProvisioningError(f"psql failed with exit code {result.returncode}; output withheld.")
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    command = args[0] if args else "provision"
+    try:
+        if command in {"provision", "roles"}:
+            run_managed_provisioning()
+            print("Managed PostgreSQL roles provisioned.")
+        elif command in {"apply-grants", "grants"}:
+            run_managed_grants()
+            print("Managed PostgreSQL grant matrix applied.")
+        else:
+            raise ProvisioningError(f"Unknown managed DB command: {command!r}.")
     except (SecretError, ProvisioningError, ValueError) as exc:
-        print(f"Managed PostgreSQL provisioning refused: {exc}", file=sys.stderr)
+        print(f"Managed PostgreSQL maintenance refused: {exc}", file=sys.stderr)
         return 2
-    print("Managed PostgreSQL roles provisioned.")
     return 0
 
 

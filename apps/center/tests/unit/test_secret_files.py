@@ -64,6 +64,25 @@ def test_empty_whitespace_and_control_secrets_fail_closed(tmp_path: Path) -> Non
         SF.resolve_secret("FACTORIX_DATA_KEY", {"FACTORIX_DATA_KEY_FILE": str(nul)})
 
 
+def test_non_regular_oversized_and_invalid_utf8_files_fail_closed(tmp_path: Path) -> None:
+    import os
+
+    oversized = tmp_path / "oversized"
+    oversized.write_bytes(b"a" * (SF.MAX_SECRET_FILE_BYTES + 1))
+    with pytest.raises(SF.SecretFileError, match="maximum"):
+        SF.resolve_secret("FACTORIX_DATA_KEY", {"FACTORIX_DATA_KEY_FILE": str(oversized)})
+    invalid = tmp_path / "invalid_utf8"
+    invalid.write_bytes(b"\xff\xfe" + SECRET.encode("utf-8"))
+    with pytest.raises(SF.SecretFileError, match="UTF-8") as exc:
+        SF.resolve_secret("FACTORIX_DATA_KEY", {"FACTORIX_DATA_KEY_FILE": str(invalid)})
+    assert SECRET not in str(exc.value)
+    if hasattr(os, "mkfifo"):
+        fifo = tmp_path / "fifo"
+        os.mkfifo(fifo)
+        with pytest.raises(SF.SecretFileError, match="regular file"):
+            SF.resolve_secret("FACTORIX_DATA_KEY", {"FACTORIX_DATA_KEY_FILE": str(fifo)})
+
+
 def test_missing_or_unreadable_secret_file_fails_closed(tmp_path: Path) -> None:
     missing = tmp_path / "does-not-exist"
     with pytest.raises(SF.SecretFileError) as exc:

@@ -214,6 +214,92 @@ pub fn assert_images(d: &Docker, m: &Manifest) -> Result<()> {
     }
     Ok(())
 }
+fn deployment_env_path(root: &Path) -> Result<String> {
+    root.join("installation.env")
+        .to_str()
+        .map(str::to_owned)
+        .ok_or_else(|| anyhow!("Deployment environment path is not UTF-8"))
+}
+
+/// One-shot maintenance container inside the explicit Compose project/network. Secrets come from
+/// the protected installation.env via `--env-from-file` (never argv) and `--rm` prevents a fifth
+/// persistent service or a leftover project container.
+fn compose_run_one_shot(
+    d: &Docker,
+    root: &Path,
+    project: &str,
+    extra: &[&str],
+    seconds: u64,
+) -> Result<()> {
+    let env_path = deployment_env_path(root)?;
+    let mut args = vec![
+        "run",
+        "--rm",
+        "--no-deps",
+        "--pull",
+        "never",
+        "--env-from-file",
+        env_path.as_str(),
+    ];
+    args.extend_from_slice(extra);
+    d.compose(root, project, &args, seconds)?;
+    Ok(())
+}
+
+fn provision_managed_database(d: &Docker, root: &Path, project: &str) -> Result<()> {
+    compose_run_one_shot(
+        d,
+        root,
+        project,
+        &[
+            "-e",
+            "POSTGRES_HOST=postgres",
+            "-e",
+            "POSTGRES_PORT=5432",
+            "--entrypoint",
+            "/usr/local/bin/python",
+            "app",
+            "/opt/factorix/infrastructure/docker/provision_managed_db.py",
+            "provision",
+        ],
+        300,
+    )
+}
+
+fn migrate_managed_database(d: &Docker, root: &Path, project: &str) -> Result<()> {
+    compose_run_one_shot(
+        d,
+        root,
+        project,
+        &["-e", "FACTORIX_SCHEMA_MODE=migrate-only", "app"],
+        600,
+    )
+}
+
+fn verify_managed_runtime(d: &Docker, root: &Path, project: &str) -> Result<()> {
+    // Runtime verification deliberately does NOT receive installation.env: admin/migrator
+    // credentials stay out of the app runtime and this one-shot verify container.
+    d.compose(
+        root,
+        project,
+        &[
+            "run",
+            "--rm",
+            "--no-deps",
+            "--pull",
+            "never",
+            "--entrypoint",
+            "/usr/local/bin/python",
+            "app",
+            "-m",
+            "factorix.platform.schema_guard",
+            "verify",
+        ],
+        120,
+    )?;
+    Ok(())
+}
+
 fn start_core(d: &Docker, root: &Path, i: &Installation, j: &mut Journal) -> Result<Value> {
     let m = manifest(root, i)?;
     assert_images(d, &m)?;
@@ -247,6 +333,15 @@ fn start_core(d: &Docker, root: &Path, i: &Installation, j: &mut Journal) -> Res
         ],
         390,
     )?;
+    crate::installation::cancel_boundary(root, j)?;
+    j.stage(root, "ProvisioningDatabase")?;
+    provision_managed_database(d, root, &i.plan.project)?;
+    crate::installation::cancel_boundary(root, j)?;
+    j.stage(root, "MigratingDatabase")?;
+    migrate_managed_database(d, root, &i.plan.project)?;
+    crate::installation::cancel_boundary(root, j)?;
+    j.stage(root, "VerifyingDatabaseRuntime")?;
+    verify_managed_runtime(d, root, &i.plan.project)?;
     crate::installation::cancel_boundary(root, j)?;
     j.stage(root, "StartingApplication")?;
     d.compose(

@@ -157,7 +157,7 @@ def provision_explorer_role(conn: Connection, role: str = EXPLORER_ROLE) -> Prov
     if not role_usable(conn, role):
         try:
             with conn.begin_nested():
-                conn.execute(text(f"GRANT {q_role} TO CURRENT_USER"))
+                conn.execute(text(f"GRANT {q_role} TO CURRENT_USER WITH INHERIT FALSE, SET TRUE"))
         except DBAPIError as exc:
             result.reason = f"the database user can not be granted {role}: {_db_error(exc)}"
     result.available = role_usable(conn, role)

@@ -90,7 +90,7 @@ def test_superuser_creates_the_role_grants_select_on_non_sensitive_tables_and_me
         f'GRANT USAGE ON SCHEMA "public" TO {role}',
         f'GRANT SELECT ON "public"."resources" TO {role}',
         f'GRANT SELECT ON "public"."tenants" TO {role}',
-        f"GRANT {role} TO CURRENT_USER",
+        f"GRANT {role} TO CURRENT_USER WITH INHERIT FALSE, SET TRUE",
     ]
     assert not any("DEFAULT PRIVILEGES" in q for q in conn.sql)  # later tables are not granted by accident
     assert not any(q.startswith(("GRANT INSERT", "GRANT UPDATE", "GRANT DELETE", "GRANT ALL")) for q in conn.sql)

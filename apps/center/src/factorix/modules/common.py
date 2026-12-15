@@ -194,7 +194,9 @@ _KNOWN_PARTITIONS: set[str] = set()
 
 async def create_partitions_for(session: AsyncSession, moment: datetime) -> None:
     from factorix.platform.db import _month_start, _shift_month
+    from factorix.platform.settings import managed_profile_enabled
 
+    managed = managed_profile_enabled()
     months = [_shift_month(moment.date(), -1), _month_start(moment.date()), _shift_month(moment.date(), 1)]
     for start in months:
         name = f"observations_{start.year}_{start.month:02d}"
@@ -210,6 +212,11 @@ async def create_partitions_for(session: AsyncSession, moment: datetime) -> None
         if exists.scalar() is not None:
             _KNOWN_PARTITIONS.add(name)
             continue
+        if managed:
+            raise RuntimeError(
+                f"Observation partition {name} is missing; managed runtime does not create DDL partitions. "
+                "Run the managed maintenance job (provision_managed_db.py apply-grants)."
+            )
         await session.execute(
             text(
                 f"CREATE TABLE {name} PARTITION OF observations "

@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import os
 import re
+import stat
 from collections.abc import Mapping
-from pathlib import Path
 from urllib.parse import quote, urlsplit
 
 MAX_SECRET_FILE_BYTES = 64 * 1024
@@ -56,23 +56,46 @@ def _file_var_name(env_name: str) -> str:
 
 
 def read_secret_file(path: str | os.PathLike[str], *, env_name: str) -> str:
-    """Read one secret from a file. Surrounding whitespace/newlines are trimmed; control bytes fail closed."""
+    """Read one regular secret file with a bounded read. Never blocks on FIFOs or echoes content.
+
+    Surrounding whitespace/newlines are trimmed; non-regular files, oversized files, invalid UTF-8,
+    empty content and control bytes fail closed with messages that never include secret bytes.
+    """
     file_var = _file_var_name(env_name)
     raw_path = os.fspath(path).strip()
     if not raw_path:
         raise SecretFileError(f"{file_var} does not name a secret file.")
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0)
     try:
-        stat_result = os.stat(raw_path)
+        fd = os.open(raw_path, flags)
     except OSError as exc:
         raise SecretFileError(f"{file_var} is not readable ({type(exc).__name__}).") from exc
-    if stat_result.st_size > MAX_SECRET_FILE_BYTES:
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise SecretFileError(f"{file_var} must be a regular file.")
+        if st.st_size > MAX_SECRET_FILE_BYTES:
+            raise SecretFileError(f"{file_var} exceeds the maximum secret size.")
+        chunks: list[bytes] = []
+        remaining = MAX_SECRET_FILE_BYTES + 1
+        while remaining > 0:
+            try:
+                chunk = os.read(fd, remaining)
+            except OSError as exc:
+                raise SecretFileError(f"{file_var} is not readable ({type(exc).__name__}).") from exc
+            if not chunk:
+                break
+            chunks.append(chunk)
+            remaining -= len(chunk)
+        data = b"".join(chunks)
+    finally:
+        os.close(fd)
+    if len(data) > MAX_SECRET_FILE_BYTES:
         raise SecretFileError(f"{file_var} exceeds the maximum secret size.")
     try:
-        raw = Path(raw_path).read_text(encoding="utf-8")
-    except UnicodeDecodeError as exc:
-        raise SecretFileError(f"{file_var} is not valid UTF-8.") from exc
-    except OSError as exc:
-        raise SecretFileError(f"{file_var} is not readable ({type(exc).__name__}).") from exc
+        raw = data.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SecretFileError(f"{file_var} is not valid UTF-8.") from None
     if raw.startswith("\ufeff"):
         raw = raw[1:]
     value = raw.strip()

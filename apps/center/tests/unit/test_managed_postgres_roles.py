@@ -17,6 +17,7 @@ from factorix_core.secret_files import SecretConflictError, SecretError  # noqa:
 from infrastructure.docker import provision_managed_db as PM  # noqa: E402
 
 SQL_PATH = REPO / "infrastructure" / "postgres" / "002_managed_roles.sql"
+GRANTS_SQL_PATH = REPO / "infrastructure" / "postgres" / "003_managed_grants.sql"
 APP_PW = "app-password-never-argv-0123456789"
 MIG_PW = "migrator-password-never-argv-987654"
 
@@ -33,7 +34,7 @@ def _env(**extra: str) -> dict[str, str]:
     return base
 
 
-def test_sql_is_idempotent_and_least_privilege() -> None:
+def test_role_sql_is_idempotent_and_least_privilege() -> None:
     sql = SQL_PATH.read_text(encoding="utf-8")
     assert "\\getenv app_password POSTGRES_APP_PASSWORD" in sql
     assert "\\getenv migrator_password POSTGRES_MIGRATOR_PASSWORD" in sql
@@ -46,10 +47,10 @@ def test_sql_is_idempotent_and_least_privilege() -> None:
     assert 'ALTER SCHEMA public OWNER TO :"owner_role"' in sql
     assert 'REVOKE ALL ON SCHEMA public FROM PUBLIC' in sql
     assert 'REVOKE CREATE ON SCHEMA public FROM :"app_user"' in sql
-    assert 'GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO :"app_user"' in sql
-    assert 'GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO :"app_user"' in sql
-    assert 'ALTER DEFAULT PRIVILEGES FOR ROLE :"owner_role"' in sql
-    assert 'GRANT :"explorer_role" TO :"app_user", :"migrator_user"' in sql
+    assert 'GRANT :"explorer_role" TO :"app_user", :"migrator_user" WITH INHERIT FALSE, SET TRUE' in sql
+    assert "GRANT SELECT ON ALL TABLES IN SCHEMA public TO :\"app_user\"" in sql
+    assert "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES" not in sql
+    assert "GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES" not in sql
     assert "GRANT ALL" not in sql
     assert "SUPERUSER" in sql and "NOSUPERUSER" in sql
     # Role provisioning never mutates application data/schema, keeping the clean-state contract intact.
@@ -58,6 +59,58 @@ def test_sql_is_idempotent_and_least_privilege() -> None:
     # Passwords are never passed via psql -v / argv.
     assert "-v" in " ".join(PM.psql_command())
     assert not any("PASSWORD" in part or APP_PW in part or MIG_PW in part for part in PM.psql_command())
+
+
+def test_grants_sql_is_explicit_least_privilege_matrix() -> None:
+    sql = GRANTS_SQL_PATH.read_text(encoding="utf-8")
+    assert "REVOKE ALL ON ALL TABLES IN SCHEMA public FROM :\"app_user\"" in sql
+    assert "GRANT SELECT ON ALL TABLES IN SCHEMA public TO :\"app_user\"" in sql
+    assert "GRANT INSERT ON TABLE" in sql and "GRANT UPDATE ON TABLE" in sql and "GRANT DELETE ON TABLE" in sql
+    assert "GRANT ALL" not in sql
+    assert "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES" not in sql
+    # Append-only audit log: insert/select only; controlled fixed-type function handles noise prune.
+    assert 'REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON TABLE public.audit_events FROM :"app_user"' in sql
+    assert 'GRANT SELECT, INSERT ON TABLE public.audit_events TO :"app_user"' in sql
+    assert "CREATE OR REPLACE FUNCTION public.factorix_prune_audit_noise" in sql
+    assert "SECURITY DEFINER" in sql and "SET search_path = pg_catalog, public" in sql
+    assert "ALTER FUNCTION public.factorix_prune_audit_noise(timestamptz, integer) OWNER TO :\"owner_role\"" in sql
+    assert "REVOKE ALL ON FUNCTION public.factorix_prune_audit_noise(timestamptz, integer) FROM PUBLIC" in sql
+    for noise in ("INGEST_REJECTED", "CONNECTION_DEGRADED", "CONNECTION_RECOVERED", "EDGE_OFFLINE", "EDGE_ONLINE"):
+        assert f"'{noise}'" in sql
+    # Migration ledger is read-only to runtime on fresh provision too.
+    assert 'REVOKE ALL ON TABLE public.alembic_version FROM :"app_user"' in sql
+    assert 'GRANT SELECT ON TABLE public.alembic_version TO :"app_user"' in sql
+    assert 'REVOKE UPDATE, TRUNCATE ON TABLE public.observations FROM :"app_user"' in sql
+    assert "CREATE TABLE IF NOT EXISTS public.%I PARTITION OF public.observations" in sql
+
+    # Tables that must not be in the UPDATE/INSERT/DELETE grant lists.
+    def block(marker: str) -> str:
+        start = sql.index(marker)
+        return sql[start : sql.index("TO :\"app_user\";", start)]
+
+    insert_block = block("-- INSERT grants")
+    update_block = block("-- UPDATE grants")
+    delete_block = block("-- DELETE grants")
+    assert "public.audit_events" in insert_block and "public.audit_events" not in update_block
+    assert "public.audit_events" not in delete_block
+    assert "public.observations" in insert_block and "public.observations" not in update_block
+    for append_only in (
+        "public.replica_history_records",
+        "public.replica_catalog_changes",
+        "public.replication_gap_ranges",
+        "public.storage_design_versions",
+        "public.retention_jobs",
+        "public.alembic_version",
+    ):
+        assert append_only not in update_block, append_only
+        assert append_only not in delete_block, append_only
+    # Required runtime mutations are present.
+    for table in ("public.audit_events", "public.observations", "public.storage_operations", "public.connections"):
+        assert table in insert_block, table
+    for table in ("public.storage_operations", "public.connections", "public.storage_record_outbox"):
+        assert table in update_block, table
+    for table in ("public.observations", "public.storage_record_outbox", "public.saved_queries"):
+        assert table in delete_block, table
 
 
 def test_load_managed_roles_separates_admin_app_and_migrator(tmp_path: Path) -> None:
@@ -127,3 +180,37 @@ def test_run_managed_provisioning_failure_withholds_output_and_secrets() -> None
     message = str(exc.value)
     assert "exit code 1" in message
     assert APP_PW not in message and MIG_PW not in message
+
+def test_apply_managed_grants_uses_migrator_env_without_argv_secrets() -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_runner(argv: list[str], **kwargs: Any) -> subprocess.CompletedProcess[str]:
+        captured["argv"] = argv
+        captured.update(kwargs)
+        return subprocess.CompletedProcess(argv, 0, "", "")
+
+    env = {
+        "FACTORIX_MIGRATION_DATABASE_URL": "postgresql+asyncpg://factorix_migrator:mig-pw-123@postgres:5432/factorix",
+        "FACTORIX_DATABASE_URL": "postgresql+asyncpg://factorix_app:app-pw-123@postgres:5432/factorix",
+    }
+    PM.run_managed_grants(env, runner=fake_runner)
+    assert captured["argv"] == ["psql", "-X", "-v", "ON_ERROR_STOP=1", "-f", "-"]
+    assert captured["input"] == GRANTS_SQL_PATH.read_text(encoding="utf-8")
+    assert "mig-pw-123" not in " ".join(captured["argv"])
+    assert captured["env"]["PGUSER"] == "factorix_migrator"
+    assert captured["env"]["PGPASSWORD"] == "mig-pw-123"
+    assert captured["env"]["POSTGRES_OWNER_ROLE"] == "factorix_owner"
+    assert captured["env"]["POSTGRES_APP_USER"] == "factorix_app"
+    assert "POSTGRES_APP_PASSWORD" not in captured["env"]
+
+
+def test_apply_managed_grants_refuses_runtime_login_and_missing_url() -> None:
+    with pytest.raises(SecretError):
+        PM.run_managed_grants({"FACTORIX_DATABASE_URL": "postgresql+asyncpg://factorix_app:pw@postgres:5432/factorix"})
+    with pytest.raises(SecretError, match="runtime login"):
+        PM.run_managed_grants(
+            {
+                "FACTORIX_DATABASE_URL": "postgresql+asyncpg://factorix_app:pw@postgres:5432/factorix",
+                "FACTORIX_MIGRATION_DATABASE_URL": "postgresql+asyncpg://factorix_app:other@postgres:5432/factorix",
+            }
+        )

@@ -9,30 +9,107 @@ from factorix_core.secret_files import validate_secret_inputs
 validate_secret_inputs()
 PY
 
+# Validate security profile + startup schema mode BEFORE any PostgreSQL side effect.
+SECURITY_PROFILE="${FACTORIX_SECURITY_PROFILE:-legacy}"
+SCHEMA_MODE="${FACTORIX_SCHEMA_MODE:-}"
+case "$SECURITY_PROFILE" in
+  legacy|managed) ;;
+  *)
+    echo "Unsupported FACTORIX_SECURITY_PROFILE; refusing startup." >&2
+    exit 2
+    ;;
+esac
+case "$SCHEMA_MODE" in
+  ""|verify|verify-only|verify_only|migrate|upgrade|migrate-only|migrate_only) ;;
+  *)
+    echo "Unsupported FACTORIX_SCHEMA_MODE; refusing startup." >&2
+    exit 2
+    ;;
+esac
+if [ -z "$SCHEMA_MODE" ]; then
+  if [ "$SECURITY_PROFILE" = "managed" ]; then
+    SCHEMA_MODE="verify"
+  else
+    SCHEMA_MODE="migrate"
+  fi
+fi
+case "$SCHEMA_MODE" in
+  verify|verify-only|verify_only) SCHEMA_ACTION="verify" ;;
+  migrate|upgrade) SCHEMA_ACTION="migrate" ;;
+  migrate-only|migrate_only) SCHEMA_ACTION="migrate-only" ;;
+esac
+if [ "$SECURITY_PROFILE" = "managed" ] && [ "$SCHEMA_ACTION" = "migrate" ]; then
+  echo "Refusing schema-mutating migrate mode under FACTORIX_SECURITY_PROFILE=managed; use verify or a separate migrate-only job." >&2
+  exit 2
+fi
+
+if [ "$SECURITY_PROFILE" = "managed" ]; then
+  if ! python - <<'PY'
+import sys
+
+from factorix_core.secret_files import database_host, resolve_database_url
+
+url = resolve_database_url()
+host = database_host(url or "")
+if not url or host in {"", "127.0.0.1", "localhost", "::1"}:
+    print("Managed security profile requires an external PostgreSQL URL (missing or loopback host); refusing startup.", file=sys.stderr)
+    sys.exit(1)
+PY
+  then
+    exit 2
+  fi
+fi
+
 DB_PROFILE="$(python - <<'PY'
 from factorix_core.secret_files import database_host, database_target, resolve_database_url
 
 url = resolve_database_url()
 if not url:
-    print("embedded")
+    print("none")
 else:
     host = database_host(url)
-    if host != "127.0.0.1":
-        print(f"external {database_target(url)}")
+    if host == "127.0.0.1":
+        print(f"loopback {database_target(url)}")
     else:
-        print("embedded")
+        print(f"external {database_target(url)}")
 PY
 )"
 USE_EXTERNAL_PG=false
 DB_TARGET=""
-if [[ "$DB_PROFILE" == external\ * ]]; then
-  USE_EXTERNAL_PG=true
-  DB_TARGET="${DB_PROFILE#external }"
+case "$DB_PROFILE" in
+  external\ *)
+    USE_EXTERNAL_PG=true
+    DB_TARGET="${DB_PROFILE#external }"
+    ;;
+  loopback\ *)
+    DB_TARGET="${DB_PROFILE#loopback }"
+    ;;
+esac
+
+if [ "$SECURITY_PROFILE" = "managed" ]; then
+  case "$DB_PROFILE" in
+    external\ *) ;;
+    *)
+      echo "Managed security profile requires an external PostgreSQL URL (missing or loopback host); refusing startup." >&2
+      exit 2
+      ;;
+  esac
+fi
+if [ "$SCHEMA_ACTION" = "verify" ] && [ "$DB_PROFILE" = "none" ]; then
+  echo "Schema verify mode requires a reachable PostgreSQL database; refusing to initialize embedded PostgreSQL." >&2
+  exit 2
+fi
+if [ "$SECURITY_PROFILE" = "managed" ] && [ "$SCHEMA_ACTION" = "migrate-only" ]; then
+  python -m factorix.platform.schema_guard validate-migration
 fi
 
-if [ "$USE_EXTERNAL_PG" = true ]; then
+if [ "$USE_EXTERNAL_PG" = true ] || [ "$SCHEMA_ACTION" = "verify" ]; then
   # Never print the DSN itself: it carries the database password (R1 P1-12).
-  echo "Configured for external PostgreSQL: ${DB_TARGET}"
+  if [ "$USE_EXTERNAL_PG" = true ]; then
+    echo "Configured for external PostgreSQL: ${DB_TARGET}"
+  else
+    echo "Verifying existing PostgreSQL endpoint: ${DB_TARGET}"
+  fi
   pg_ready() {
     python - <<'PY'
 import asyncio
@@ -57,12 +134,22 @@ async def test() -> None:
 asyncio.run(test())
 PY
   }
+  wait_attempts=0
   until pg_ready 2>/dev/null; do
+    wait_attempts=$((wait_attempts + 1))
+    if [ "$SCHEMA_ACTION" = "verify" ] && [ "$wait_attempts" -ge "${FACTORIX_VERIFY_DB_WAIT_ATTEMPTS:-30}" ]; then
+      echo "External PostgreSQL is not reachable; schema verify refused." >&2
+      exit 1
+    fi
     echo "Waiting for external PostgreSQL to accept connections..."
     sleep 1
   done
   echo "External PostgreSQL is ready!"
 else
+  if [ "$SCHEMA_ACTION" = "verify" ] || [ "$SECURITY_PROFILE" = "managed" ]; then
+    echo "Refusing embedded PostgreSQL startup for this profile/mode." >&2
+    exit 2
+  fi
   PG_BIN=/usr/lib/postgresql/17/bin
   export PGDATA=/data/pg
   mkdir -p "$PGDATA"
@@ -94,49 +181,25 @@ EOF
   python /opt/factorix/infrastructure/docker/bootstrap_db.py
 fi
 
-# Startup schema guard: managed/protected profile verifies only and never mutates DDL at runtime.
-SECURITY_PROFILE="${FACTORIX_SECURITY_PROFILE:-legacy}"
-SCHEMA_MODE="${FACTORIX_SCHEMA_MODE:-}"
-case "$SECURITY_PROFILE" in
-  legacy|managed) ;;
-  *)
-    echo "Unsupported FACTORIX_SECURITY_PROFILE; refusing startup." >&2
-    exit 2
-    ;;
-esac
-if [ -z "$SCHEMA_MODE" ]; then
-  if [ "$SECURITY_PROFILE" = "managed" ]; then
-    SCHEMA_MODE="verify"
-  else
-    SCHEMA_MODE="migrate"
-  fi
-fi
+# Execute the validated schema action. Managed verify/verify-only never mutates DDL;
+# migrate-only is the authorized one-shot migration path and exits before serving.
 cd /opt/factorix/apps/center
-case "$SCHEMA_MODE" in
-  verify|verify-only|verify_only)
+case "$SCHEMA_ACTION" in
+  verify)
     python -m factorix.platform.schema_guard verify
     ;;
-  migrate|upgrade)
-    if [ "$SECURITY_PROFILE" = "managed" ]; then
-      echo "Refusing schema-mutating migrate mode under FACTORIX_SECURITY_PROFILE=managed; use verify or a separate migrate-only job." >&2
-      exit 2
-    fi
+  migrate)
     alembic upgrade head
     ;;
-  migrate-only|migrate_only)
-    # Authorized separate one-shot migration path: mutates schema and exits before serving.
-    if [ "$SECURITY_PROFILE" = "managed" ]; then
-      python -m factorix.platform.schema_guard validate-migration
-    fi
+  migrate-only)
     alembic upgrade head
+    if [ "$SECURITY_PROFILE" = "managed" ]; then
+      python /opt/factorix/infrastructure/docker/provision_managed_db.py apply-grants
+    fi
     if [ "$USE_EXTERNAL_PG" = false ]; then
       su postgres -c "$PG_BIN/pg_ctl -D $PGDATA -m fast -w stop" || true
     fi
     exit 0
-    ;;
-  *)
-    echo "Unsupported FACTORIX_SCHEMA_MODE; refusing startup." >&2
-    exit 2
     ;;
 esac
 
