@@ -201,3 +201,21 @@ fn cli_update_check_rejects_stable_invalid_schema_and_exits_nonzero() {
     assert!(!tampered.status.success());
     assert!(String::from_utf8_lossy(&tampered.stderr).contains("FactoriX:"));
 }
+
+#[test]
+fn cli_update_inspect_installed_help_and_required_instance() {
+    let top = run(&["update", "--help"]);
+    assert!(top.status.success(), "stderr: {}", String::from_utf8_lossy(&top.stderr));
+    assert!(String::from_utf8_lossy(&top.stdout).contains("inspect-installed"));
+
+    let help = run(&["update", "inspect-installed", "--help"]);
+    assert!(help.status.success(), "stderr: {}", String::from_utf8_lossy(&help.stderr));
+    let help_text = String::from_utf8_lossy(&help.stdout);
+    assert!(help_text.contains("--instance"), "missing --instance in:\n{help_text}");
+    assert!(help_text.contains("Read local installation structure without authorizing an update"));
+    assert!(help_text.contains("--instance"));
+
+    let missing = run(&["update", "inspect-installed"]);
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("--instance"));
+}

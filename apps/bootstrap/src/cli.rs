@@ -81,6 +81,8 @@ struct Update {
 enum UpdateCommand {
     /// Verify signed release channel metadata and plan an update (read-only unless --artifact-out)
     Check(UpdateCheck),
+    /// Read local installation structure without authorizing an update
+    InspectInstalled(Target),
 }
 #[derive(Clone, Copy, Debug, clap::ValueEnum)]
 enum UpdateChannelArg {
@@ -232,6 +234,11 @@ fn execute(c: Cli) -> Result<Option<Value>> {
                         current_channel: c.current_channel.map(Into::into),
                     },
                 )?,
+                UpdateCommand::InspectInstalled(t) => {
+                    let r = Registry::open()?;
+                    let d = Docker::local()?;
+                    installation::inspect_update_baseline(&d, &r, t.instance)?
+                }
             };
             return Ok(Some(output));
         }

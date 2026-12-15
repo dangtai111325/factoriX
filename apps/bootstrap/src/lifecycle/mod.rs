@@ -777,18 +777,25 @@ pub fn start(
     start_core(d, root, i, j, bootstrap)
 }
 
-pub fn verify(d: &Docker, root: &Path, i: &Installation, j: &Journal) -> Result<Value> {
-    let m = manifest(root, i)?;
+pub(crate) fn inspect_installed_containers(
+    d: &Docker,
+    root: &Path,
+    i: &Installation,
+    j: &Journal,
+    m: &Manifest,
+) -> Result<BTreeMap<String, (String, String)>> {
     d.check_identity()?;
     let ids = project_containers(d, i, j)?;
     ensure!(ids.len() == 4, "Expected four owned service containers");
+    let mut observed = BTreeMap::new();
     for (svc, id) in &ids {
         let approved = m
             .images
             .get(svc)
             .ok_or_else(|| anyhow!("Manifest has no image for {svc}"))?;
+        let image_id = d.text(&["container", "inspect", "--format", "{{.Image}}", id])?;
         ensure!(
-            approved.matches_engine_id(&d.text(&["container", "inspect", "--format", "{{.Image}}", id])?),
+            approved.matches_engine_id(&image_id),
             "Running service image differs from confirmed release for {svc}"
         );
         let v = d.json(&["container", "inspect", "--format", "{{json .Mounts}}", id])?;
@@ -847,7 +854,14 @@ pub fn verify(d: &Docker, root: &Path, i: &Installation, j: &Journal) -> Result<
                 "Unexpected published database port"
             );
         }
+        observed.insert(svc.clone(), (id.clone(), image_id));
     }
+    Ok(observed)
+}
+
+pub fn verify(d: &Docker, root: &Path, i: &Installation, j: &Journal) -> Result<Value> {
+    let m = manifest(root, i)?;
+    inspect_installed_containers(d, root, i, j, &m)?;
     verification::verify_runtime(d, root, &i.plan.project, &m, &i.plan.url)
 }
 
