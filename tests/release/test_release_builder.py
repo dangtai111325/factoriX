@@ -597,6 +597,12 @@ def test_online_profile_pins_default_and_exact_zip_round_trip(tmp_path: Path) ->
         assert pins[service]["alias"] == lock[service]["alias"]
     assert cli.parser().parse_args(["build", "--version", VERSION]).package == "online"
     assert cli.parser().parse_args(["build", "--version", VERSION, "--package", "offline"]).package == "offline"
+    altered = tmp_path / "altered-lock.json"
+    bad = json.loads(lock_path.read_text())
+    bad["images"]["tdengine"]["source"] = "mirror.example/tdengine:3.4.3.9"
+    altered.write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="official repository"):
+        images.online_dependency_images(altered)
     meta = fixture_manifest(profile="online")
     binaries = tmp_path / "binaries"
     binaries.mkdir()
@@ -614,7 +620,8 @@ def test_online_profile_pins_default_and_exact_zip_round_trip(tmp_path: Path) ->
     readme = (root / "README.md").read_text(encoding="utf-8")
     notices = (root / "licenses/THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
     assert "does not bundle PostgreSQL" in readme
-    assert "never automatically downloads TDengine" in readme
+    assert "requests the exact pinned `tdengine/tsdb:3.4.3.9`" in readme
+    assert "No dependency image is bundled or redistributed" in readme
     assert "This ZIP does not bundle PostgreSQL, RabbitMQ, TDengine" in notices
     assert lock["tdengine"]["config_digest"] in notices
 

@@ -353,9 +353,11 @@ def test_online_dependency_templates_are_distinct_honest_and_versioned() -> None
     notices = (online / "THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
     notes = (online / "RELEASE-NOTES.md").read_text(encoding="utf-8")
     assert "does not bundle PostgreSQL, RabbitMQ or TDengine" in readme
-    assert "never automatically downloads TDengine" in readme
+    assert "requests the exact pinned `tdengine/tsdb:3.4.3.9`" in readme
+    assert "No dependency image is bundled or redistributed" in readme
     assert "This ZIP does not bundle PostgreSQL, RabbitMQ, TDengine" in notices
-    assert "Setup never downloads this image" in notices
+    assert "Setup requests this image directly from official Docker Hub" in notices
+    assert "not bundled or redistributed" in notices
     assert "LicenseRef-TAOSData-Commercial" in notices
     lock = artifact("image-lock.json")
     tdengine = lock["images"]["tdengine"]

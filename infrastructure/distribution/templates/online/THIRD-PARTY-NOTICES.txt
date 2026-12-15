@@ -4,19 +4,20 @@ This ZIP does not bundle PostgreSQL, RabbitMQ, TDengine or Docker Desktop.
 When Setup prepares missing dependencies it requests only the following
 exact official Docker Hub references; it redistributes none of those images:
 
-- PostgreSQL 17 source `postgres:17-alpine`, linux/amd64 manifest
-  sha256:a47ffc115cc828d446c940effea9911ff81d845434449b821e260fbeab6bbf11,
-  config sha256:7ca836c067afa3803fd1bdfe759372265d0b1918a1cae475a16f4490034b3408.
+- PostgreSQL 17.11 source `postgres:17.11-alpine`, linux/amd64 manifest
+  sha256:4717f90960a225c2d1c5dac50508c401230f693ff626e06e84e6db0a68ded508,
+  config sha256:aac5ed9e090c8b3e134bf1dcf3f9fe0787a29cecdf7867de8b53b5d8abc3eef2.
   PostgreSQL License (see https://www.postgresql.org/about/licence/).
-- RabbitMQ 4.4 source `rabbitmq:4.4-management-alpine`, linux/amd64 manifest
-  sha256:97c0cbb265e7994050df156435d99b45b44be10c50de34ea94831bea16bafe72,
-  config sha256:240d51451a21b3688dc7e3b11b53c94093c293130b23666b30f2929d360db746.
+- RabbitMQ 4.4.0 source `rabbitmq:4.4.0-management-alpine`, linux/amd64 manifest
+  sha256:598b474e2511f37a7408f3fa580f002684638f4ad6401395102b51e3209a9a51,
+  config sha256:9c5c92b5a7efbf167cbcc17c6902dd013057924ef9c5358967fb3f2ddad5081f.
   MPL-2.0 (see https://www.rabbitmq.com/docs/license).
 - TDengine source `tdengine/tsdb:3.4.3.9`, linux/amd64 manifest
   sha256:64d21eefac884e0e592dac6d594b5f1ea8671f5e7d2c597e86ccedb1e0f351bf,
   config sha256:1a17e7be96d5d7e13d4618d298e56e6ecee322b00ce526304af36703e829fbc2.
-  Setup never downloads this image. Obtain any copy separately under the
-  vendor's terms. Its core components are AGPLv3; /usr/bin/entrypoint.sh is
+  Setup requests this image directly from official Docker Hub after plan
+  confirmation; it is not bundled or redistributed. Use must be permitted
+  under applicable vendor terms. Its core components are AGPLv3; /usr/bin/entrypoint.sh is
   marked LicenseRef-TAOSData-Commercial and its notice restricts use to an
   applicable written vendor agreement. This package grants no rights to it.
   Obtain license and provenance clearance and satisfy corresponding-source

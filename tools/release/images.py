@@ -32,8 +32,12 @@ def online_dependency_images(lock: Path) -> dict:
     config = json.loads(lock.read_text(encoding="utf-8"))
     if config.get("platform") != "linux/amd64" or set(config.get("images", {})) != {"postgres", "rabbitmq", "tdengine"} or config.get("schema_version") != 1:
         raise ValueError("Unrecognized dependency image lock")
+    repositories = {"postgres": "postgres", "rabbitmq": "rabbitmq", "tdengine": "tdengine/tsdb"}
     result = {}
     for service, spec in config["images"].items():
+        source = spec.get("source")
+        if not isinstance(source, str) or ":" not in source or source.rpartition(":")[0] != repositories[service] or source.rpartition(":")[2] == "latest":
+            raise ValueError(f"Dependency source for {service} is not pinned to its official repository")
         digest = re.compile(r"sha256:[0-9a-f]{64}")
         if not all(isinstance(spec.get(key), str) and digest.fullmatch(spec[key]) for key in ("image_id", "manifest_digest", "config_digest")):
             raise ValueError(f"Incomplete online digest pins for {service}")

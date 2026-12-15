@@ -214,7 +214,7 @@ export function createWizard({ rail, stage, onManager, onRestart }) {
         body.append(
           banner(
             'info',
-            'After you confirm the plan, Setup downloads the exact pinned PostgreSQL and RabbitMQ images from official Docker Hub. It never downloads TDengine: have an approved exact TDengine image present locally first. A failed download stops before provisioning; fix access and retry with the same ZIP.',
+            'After you confirm the plan, Setup downloads the exact pinned PostgreSQL, RabbitMQ and TDengine images from their official Docker Hub repositories. No dependency image is bundled; first-run network access and permission under applicable vendor terms are required. A failed download stops before provisioning; later failures can be retried with the same ZIP after fixing access.',
           ),
         );
       }

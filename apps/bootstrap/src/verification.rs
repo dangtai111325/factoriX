@@ -412,28 +412,8 @@ impl Package {
     }
 
     fn prepare_online_dependencies(&self, docker: &Docker) -> Result<()> {
-        let tdengine = self
-            .manifest
-            .images
-            .get("tdengine")
-            .ok_or_else(|| anyhow!("Online release manifest has no TDengine identity"))?;
-        if !Self::online_alias_is_ready(docker, tdengine)? {
-            let digest = tdengine
-                .manifest_digest
-                .as_deref()
-                .ok_or_else(|| anyhow!("TDengine has no pinned manifest digest"))?;
-            let exact = format!("docker.io/tdengine/tsdb@{digest}");
-            const PINNED_OFFICIAL_TAG: &str = "docker.io/tdengine/tsdb:3.4.3.9";
-            let source = if Self::inspect_online_reference(docker, &exact, tdengine)?.is_some() {
-                exact
-            } else if let Some(id) = Self::inspect_online_reference(docker, PINNED_OFFICIAL_TAG, tdengine)? {
-                id
-            } else {
-                bail!("TDengine prerequisite is missing; supply the approved exact image locally; Setup never downloads it");
-            };
-            Self::tag_online_alias(docker, tdengine, &source)?;
-        }
         for (service, repository) in [
+            ("tdengine", "docker.io/tdengine/tsdb"),
             ("postgres", "docker.io/library/postgres"),
             ("rabbitmq", "docker.io/library/rabbitmq"),
         ] {
@@ -2859,71 +2839,85 @@ mod online_installer_tests {
         json!({"Id": id, "Os": "linux", "Architecture": "amd64"})
     }
 
-    #[test]
-    fn online_load_stops_before_pull_or_load_when_tdengine_is_missing() {
-        let (dir, package, manifest) = make_online_package();
-        let alias = manifest.images["app"].alias.clone();
-        let app_id = manifest.images["app"].manifest_digest.clone().unwrap();
-        let fake = std::sync::Arc::new(OnlineDocker::new(&alias, &app_id));
-        let docker = Docker::with_mock("daemon-fixture", fake.clone());
-        let err = package.load(&docker).unwrap_err().to_string();
-        assert!(err.contains("TDengine prerequisite is missing"), "{err}");
-        assert!(fake.mutating_calls().is_empty(), "{:?}", fake.calls());
-        assert!(!fake.calls().iter().any(|a| a.get(1) == Some(&"pull".to_string())));
-        let _ = fs::remove_file(&package.archive);
-        let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn online_load_pulls_exact_official_dependencies_and_uses_verified_local_tdengine() {
-        let (dir, package, manifest) = make_online_package();
-        let app = OnlineDocker::image(&manifest, "app");
-        let app_alias = app.alias.clone();
-        let app_id = app.manifest_digest.clone().unwrap();
-        let fake = std::sync::Arc::new(OnlineDocker::new(&app_alias, &app_id));
-        let td = OnlineDocker::image(&manifest, "tdengine");
-        let td_id = td.manifest_digest.clone().unwrap();
-        fake.available.lock().unwrap().insert(
-            "docker.io/tdengine/tsdb:3.4.3.9".into(),
-            linux_image(&td_id),
-        );
+    fn populate_official_pulls(fake: &OnlineDocker, manifest: &Manifest) {
         for (service, repo) in [
+            ("tdengine", "docker.io/tdengine/tsdb"),
             ("postgres", "docker.io/library/postgres"),
             ("rabbitmq", "docker.io/library/rabbitmq"),
         ] {
-            let image = OnlineDocker::image(&manifest, service);
+            let image = OnlineDocker::image(manifest, service);
             fake.pull_populates.lock().unwrap().insert(
                 format!("{repo}@{}", image.manifest_digest.clone().unwrap()),
                 linux_image(&image.manifest_digest.clone().unwrap()),
             );
         }
+    }
+
+    #[test]
+    fn online_load_stops_on_first_tdengine_pull_without_later_actions() {
+        let (dir, package, manifest) = make_online_package();
+        let app = OnlineDocker::image(&manifest, "app");
+        let app_id = app.manifest_digest.clone().unwrap();
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        populate_official_pulls(&fake, &manifest);
+        fake.pull_fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let docker = Docker::with_mock("daemon-fixture", fake.clone());
+        let err = package.load(&docker).unwrap_err().to_string();
+        assert!(err.contains("Could not download pinned official image for tdengine"), "{err}");
+        let td_ref = format!("docker.io/tdengine/tsdb@{}", manifest.images["tdengine"].manifest_digest.clone().unwrap());
+        assert_eq!(fake.mutating_calls(), vec![vec![
+            "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(), td_ref,
+        ]]);
+        assert!(!fake.calls().iter().any(|a| a.iter().any(|x| x.contains("postgres") || x.contains("rabbitmq"))));
+        let _ = fs::remove_file(&package.archive);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn online_load_rejects_wrong_tdengine_pull_identity_without_later_actions() {
+        let (dir, package, manifest) = make_online_package();
+        let app = OnlineDocker::image(&manifest, "app");
+        let app_id = app.manifest_digest.clone().unwrap();
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        populate_official_pulls(&fake, &manifest);
+        let td_ref = format!("docker.io/tdengine/tsdb@{}", manifest.images["tdengine"].manifest_digest.clone().unwrap());
+        let wrong = format!("sha256:{}", "8".repeat(64));
+        fake.pull_populates.lock().unwrap().insert(td_ref.clone(), linux_image(&wrong));
+        let docker = Docker::with_mock("daemon-fixture", fake.clone());
+        let err = package.load(&docker).unwrap_err().to_string();
+        assert!(err.contains("does not match the pinned release identity"), "{err}");
+        assert_eq!(fake.mutating_calls(), vec![vec![
+            "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(), td_ref,
+        ]]);
+        assert!(!fake.calls().iter().any(|a| a.iter().any(|x| x.contains("postgres") || x.contains("rabbitmq"))));
+        let _ = fs::remove_file(&package.archive);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn online_load_pulls_exact_official_dependencies_before_app_only_load() {
+        let (dir, package, manifest) = make_online_package();
+        let app = OnlineDocker::image(&manifest, "app");
+        let app_id = app.manifest_digest.clone().unwrap();
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        populate_official_pulls(&fake, &manifest);
         let docker = Docker::with_mock("daemon-fixture", fake.clone());
         package.load(&docker).expect("online load");
-        let mutating = fake.mutating_calls();
-        let expected = vec![
-            vec!["image".into(), "tag".into(), td_id, td.alias.clone()],
-            vec![
-                "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(),
-                format!("docker.io/library/postgres@{}", manifest.images["postgres"].manifest_digest.clone().unwrap()),
-            ],
-            vec![
-                "image".into(), "tag".into(),
-                format!("docker.io/library/postgres@{}", manifest.images["postgres"].manifest_digest.clone().unwrap()),
-                manifest.images["postgres"].alias.clone(),
-            ],
-            vec![
-                "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(),
-                format!("docker.io/library/rabbitmq@{}", manifest.images["rabbitmq"].manifest_digest.clone().unwrap()),
-            ],
-            vec![
-                "image".into(), "tag".into(),
-                format!("docker.io/library/rabbitmq@{}", manifest.images["rabbitmq"].manifest_digest.clone().unwrap()),
-                manifest.images["rabbitmq"].alias.clone(),
-            ],
-            vec!["load".into(), "--input".into(), package.archive.to_string_lossy().into_owned()],
-        ];
-        assert_eq!(mutating, expected);
-        assert!(!fake.calls().iter().any(|a| a.iter().any(|x| x.contains("tdengine") && x.contains("pull"))));
+        let mut expected = Vec::new();
+        for (service, repo) in [
+            ("tdengine", "docker.io/tdengine/tsdb"),
+            ("postgres", "docker.io/library/postgres"),
+            ("rabbitmq", "docker.io/library/rabbitmq"),
+        ] {
+            let image = OnlineDocker::image(&manifest, service);
+            let reference = format!("{repo}@{}", image.manifest_digest.clone().unwrap());
+            expected.push(vec![
+                "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(), reference.clone(),
+            ]);
+            expected.push(vec!["image".into(), "tag".into(), reference, image.alias.clone()]);
+        }
+        expected.push(vec!["load".into(), "--input".into(), package.archive.to_string_lossy().into_owned()]);
+        assert_eq!(fake.mutating_calls(), expected);
         for image in manifest.images.values() {
             assert!(fake.aliases.lock().unwrap().contains_key(&image.alias));
         }
@@ -2962,7 +2956,6 @@ mod online_installer_tests {
         let app_id = app.manifest_digest.clone().unwrap();
         let pg = OnlineDocker::image(&manifest, "postgres");
         let rmq = OnlineDocker::image(&manifest, "rabbitmq");
-        let td = OnlineDocker::image(&manifest, "tdengine");
 
         // A conflicting existing alias fails before any pull.
         let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
@@ -2993,17 +2986,9 @@ mod online_installer_tests {
         assert!(package.load(&docker).unwrap_err().to_string().contains("daemon identity changed"));
         assert!(moved.mutating_calls().is_empty());
 
-        // First pull fails, no tag/load for dependencies beyond local TD preparation, retry succeeds.
+        // First official pull fails before any tag/load; retry succeeds with the same package.
         let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
-        let td_id = td.manifest_digest.clone().unwrap();
-        fake.available.lock().unwrap().insert("docker.io/tdengine/tsdb:3.4.3.9".into(), linux_image(&td_id));
-        for (service, repo) in [("postgres", "docker.io/library/postgres"), ("rabbitmq", "docker.io/library/rabbitmq")] {
-            let image = OnlineDocker::image(&manifest, service);
-            fake.pull_populates.lock().unwrap().insert(
-                format!("{repo}@{}", image.manifest_digest.clone().unwrap()),
-                linux_image(&image.manifest_digest.clone().unwrap()),
-            );
-        }
+        populate_official_pulls(&fake, &manifest);
         fake.pull_fail.store(true, std::sync::atomic::Ordering::SeqCst);
         let docker = Docker::with_mock("daemon-fixture", fake.clone());
         assert!(package.load(&docker).is_err());
