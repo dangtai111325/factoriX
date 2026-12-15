@@ -11,20 +11,64 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from urllib.parse import unquote, urlparse
 
 import asyncpg
 import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from factorix.modules.identity import UserPatchIn, principal_from_token, update_admin_user
+from factorix.platform.errors import AppError
 from factorix.platform.schema_guard import SchemaIncompatibleError, expected_schema_heads, verify_schema
 
+_ACTIVATED = os.environ.get("FACTORIX_MANAGED_TEST_DB") == "1"
 pytestmark = pytest.mark.skipif(
-    os.environ.get("FACTORIX_MANAGED_TEST_DB") != "1",
+    not _ACTIVATED,
     reason="managed PostgreSQL integration requires explicit disposable database URLs",
 )
 
 APP_DSN = os.environ.get("FACTORIX_MANAGED_TEST_APP_URL", "")
 MIGRATION_DSN = os.environ.get("FACTORIX_MANAGED_TEST_MIGRATION_URL", "")
 ADMIN_DSN = os.environ.get("FACTORIX_MANAGED_TEST_ADMIN_URL", "")
+_ALLOWED_HOSTS = {"127.0.0.1", "localhost", "postgres-test", "factorix-pg-test"}
+_ALLOWED_DBS = {"factorix_test", "factorix_ci", "test_db"}
+
+
+def _assert_disposable_targets() -> None:
+    """Fail closed before mutation: every explicit DSN must target the guarded disposable test DB."""
+    if os.environ.get("FACTORIX_ENABLE_DESTRUCTIVE_TESTS") != "YES_I_USE_EPHEMERAL_DB":
+        raise RuntimeError("Managed integration guard missing for explicit disposable database.")
+    app = urlparse(os.environ.get("FACTORIX_DATABASE_URL", ""))
+    if app.scheme != "postgresql+asyncpg" or app.query or app.fragment:
+        raise RuntimeError("Managed integration guard requires a plain app SQLAlchemy PostgreSQL URL.")
+    if not app.username or not app.password:
+        raise RuntimeError("Managed integration guard requires primary app credentials.")
+    host = (app.hostname or "").lower()
+    database = unquote(app.path.lstrip("/")).lower()
+    port = app.port or 5432
+    if host not in _ALLOWED_HOSTS or (database not in _ALLOWED_DBS and not database.endswith(("_test", "-test"))):
+        raise RuntimeError("Managed integration guard refused: primary target is not an authorized test database.")
+    for name, dsn in (
+        ("APP", APP_DSN),
+        ("MIGRATION", MIGRATION_DSN),
+        ("ADMIN", ADMIN_DSN),
+    ):
+        parsed = urlparse(dsn)
+        if parsed.scheme not in {"postgresql", "postgres"} or parsed.query or parsed.fragment:
+            raise RuntimeError(f"Managed integration {name} DSN must use plain postgresql:// without query overrides.")
+        if (
+            (parsed.hostname or "").lower() != host
+            or unquote(parsed.path.lstrip("/")).lower() != database
+            or (parsed.port or 5432) != port
+        ):
+            raise RuntimeError(f"Managed integration {name} DSN must match the guarded test target.")
+        if not parsed.username or not parsed.password:
+            raise RuntimeError(f"Managed integration {name} DSN must include synthetic credentials.")
+
+
+if _ACTIVATED:
+    _assert_disposable_targets()
 
 
 def test_schema_verify_success_and_mismatch_refusal() -> None:
@@ -141,6 +185,11 @@ async def test_runtime_app_minimal_permissions_and_append_only_audit() -> None:
         assert privs["alembic_select"]
         assert not privs["explorer_usage"] and privs["explorer_set"]
         assert not privs["owner_set"]
+        tenant_update = await conn.fetchrow(
+            "SELECT has_table_privilege('factorix_app', 'public.tenants', 'UPDATE') AS table_update, "
+            "has_column_privilege('factorix_app', 'public.tenants', 'id', 'UPDATE') AS id_update"
+        )
+        assert not tenant_update["table_update"] and not tenant_update["id_update"]
     finally:
         await conn.close()
 
@@ -202,3 +251,144 @@ async def test_role_attributes_ownership_and_explorer_membership_model() -> None
         assert membership["can_set"] is True and membership["inherits"] is False
     finally:
         await conn.close()
+
+
+@pytest.mark.asyncio
+async def test_two_real_sessions_serialize_last_admin_and_revoke_sessions() -> None:
+    """Two independent sessions contend for the tenant advisory lock; only one can leave a sole admin."""
+    from factorix.platform.security import hash_token
+
+    suffix = uuid.uuid4().hex[:10]
+    tenant_id = uuid.uuid4()
+    admin_a = uuid.uuid4()
+    admin_b = uuid.uuid4()
+    token_a = f"tok-a-{suffix}"
+    token_b = f"tok-b-{suffix}"
+    engine = create_async_engine(os.environ["FACTORIX_DATABASE_URL"], pool_size=4, max_overflow=2)
+    factory = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with factory() as setup:
+            await setup.begin()
+            await setup.execute(
+                text(
+                    "INSERT INTO tenants (id, code, display_name, status, created_at) "
+                    "VALUES (:id, :code, 'Synthetic RBAC', 'ACTIVE', now())"
+                ),
+                {"id": tenant_id, "code": f"rbac-{suffix}"},
+            )
+            for admin_id, label in ((admin_a, "admina"), (admin_b, "adminb")):
+                await setup.execute(
+                    text(
+                        "INSERT INTO admin_accounts "
+                        "(id, tenant_id, login, email, password_hash, locale, timezone, full_name, role, created_at) "
+                        "VALUES (:id, :tenant_id, :login, :email, 'synthetic-unused-hash', 'en', 'UTC', :name, "
+                        "'ADMINISTRATOR', now())"
+                    ),
+                    {
+                        "id": admin_id,
+                        "tenant_id": tenant_id,
+                        "login": f"{label}{suffix}",
+                        "email": f"{label}{suffix}@example.com",
+                        "name": label,
+                    },
+                )
+            for admin_id, token, csrf in ((admin_a, token_a, "csrf-a"), (admin_b, token_b, "csrf-b")):
+                await setup.execute(
+                    text(
+                        "INSERT INTO sessions (id, admin_id, token_hash, csrf_hash, expires_at, created_at) "
+                        "VALUES (:id, :admin_id, :token, :csrf, now() + interval '1 hour', now())"
+                    ),
+                    {
+                        "id": uuid.uuid4(),
+                        "admin_id": admin_id,
+                        "token": hash_token(token),
+                        "csrf": hash_token(csrf),
+                    },
+                )
+            await setup.commit()
+
+        async with factory() as session:
+            principal = await principal_from_token(session, token_b)
+            assert principal["role"] == "ADMINISTRATOR" and principal["admin_id"] == admin_b
+
+        async with factory() as session_a:
+            await session_a.begin()
+            pid_a = (await session_a.execute(text("SELECT pg_backend_pid()"))).scalar_one()
+            # A demotes A; tenant lock + role update are not committed yet.
+            await update_admin_user(
+                session_a,
+                tenant_id=tenant_id,
+                actor_id=admin_b,
+                user_id=admin_a,
+                body=UserPatchIn(role="VIEWER"),
+                correlation_id=f"demote-a-{suffix}",
+            )
+
+            async def competing_update() -> None:
+                async with factory() as session_b:
+                    await session_b.begin()
+                    try:
+                        await update_admin_user(
+                            session_b,
+                            tenant_id=tenant_id,
+                            actor_id=admin_a,
+                            user_id=admin_b,
+                            body=UserPatchIn(role="VIEWER"),
+                            correlation_id=f"demote-b-{suffix}",
+                        )
+                        await session_b.commit()
+                    except AppError:
+                        await session_b.rollback()
+                        raise
+
+            task_b = asyncio.create_task(competing_update())
+            try:
+                admin_conn = await asyncpg.connect(ADMIN_DSN)
+                try:
+                    observed_blocker: list[int] = []
+                    for _ in range(60):
+                        waiters = await admin_conn.fetch(
+                            "SELECT pid, pg_blocking_pids(pid) AS blockers FROM pg_stat_activity "
+                            "WHERE datname = current_database() AND usename = 'factorix_app' "
+                            "AND wait_event_type = 'Lock' AND pid <> $1",
+                            pid_a,
+                        )
+                        for waiter in waiters:
+                            if pid_a in waiter["blockers"]:
+                                observed_blocker = list(waiter["blockers"])
+                                break
+                        if observed_blocker:
+                            break
+                        await asyncio.sleep(0.05)
+                    assert observed_blocker and not task_b.done()
+                finally:
+                    await admin_conn.close()
+                await session_a.commit()
+                with pytest.raises(AppError) as conflict:
+                    await asyncio.wait_for(task_b, timeout=5)
+                assert conflict.value.status == 409 and conflict.value.code == "LAST_ADMIN"
+            finally:
+                if not task_b.done():
+                    task_b.cancel()
+                await asyncio.gather(task_b, return_exceptions=True)
+                if session_a.in_transaction():
+                    await session_a.rollback()
+
+        async with factory() as check_session:
+            active_admins = (
+                await check_session.execute(
+                    text(
+                        "SELECT count(*) FROM admin_accounts WHERE tenant_id = :tenant_id "
+                        "AND disabled_at IS NULL AND role = 'ADMINISTRATOR'"
+                    ),
+                    {"tenant_id": tenant_id},
+                )
+            ).scalar_one()
+            assert active_admins == 1
+            with pytest.raises(AppError) as revoked:
+                await principal_from_token(check_session, token_a)
+            assert revoked.value.status == 401
+            still_admin = await principal_from_token(check_session, token_b)
+            assert still_admin["role"] == "ADMINISTRATOR" and still_admin["admin_id"] == admin_b
+    finally:
+        await engine.dispose()

@@ -203,7 +203,7 @@ async def test_create_admin_user_hashes_password_and_audits(monkeypatch: pytest.
     audits: list[dict[str, Any]] = []
 
     async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
-        if "FROM tenants" in sql and "FOR UPDATE" in sql:
+        if "FROM tenants" in sql and "pg_advisory_xact_lock" in sql:
             return {"id": TENANT}
         assert "admin_accounts" in sql
         return None
@@ -251,7 +251,7 @@ async def test_create_admin_user_hashes_password_and_audits(monkeypatch: pytest.
 
 async def test_create_admin_user_rejects_duplicates_and_invalid_roles(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
-        if "FROM tenants" in sql and "FOR UPDATE" in sql:
+        if "FROM tenants" in sql and "pg_advisory_xact_lock" in sql:
             return {"id": TENANT}
         if "WHERE login" in sql:
             return {"id": uuid4()}
@@ -289,7 +289,7 @@ async def test_update_admin_user_role_change_revokes_sessions_and_audits(monkeyp
     audits: list[dict[str, Any]] = []
 
     async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
-        if "FROM tenants" in sql and "FOR UPDATE" in sql:
+        if "FROM tenants" in sql and "pg_advisory_xact_lock" in sql:
             return {"id": TENANT}
         if "COUNT(*)" in sql:
             return {"count": 1}
@@ -328,7 +328,7 @@ async def test_last_active_administrator_cannot_be_disabled_or_demoted(monkeypat
     executes: list[tuple[str, dict[str, Any]]] = []
 
     async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
-        if "FROM tenants" in sql and "FOR UPDATE" in sql:
+        if "FROM tenants" in sql and "pg_advisory_xact_lock" in sql:
             return {"id": TENANT}
         if "COUNT(*)" in sql:
             return {"count": 0}
@@ -361,7 +361,7 @@ async def test_disable_and_admin_password_reset_revoke_sessions_and_audit(monkey
     audits: list[dict[str, Any]] = []
 
     async def fake_fetch_one(_session: Any, sql: str, _params: dict[str, Any]) -> Any:
-        if "FROM tenants" in sql and "FOR UPDATE" in sql:
+        if "FROM tenants" in sql and "pg_advisory_xact_lock" in sql:
             return {"id": TENANT}
         if "SELECT id, login, disabled_at" in sql:
             return {"id": target["id"], "login": target["login"], "disabled_at": None}
@@ -451,7 +451,7 @@ async def test_concurrent_admin_removal_serializes_on_tenant_lock(monkeypatch: p
 
         async def fetch_one(self, session: FakeSession, sql: str, params: dict[str, Any]) -> Any:
             norm = " ".join(sql.split())
-            if "FROM tenants" in norm and "FOR UPDATE" in norm:
+            if "FROM tenants" in norm and "pg_advisory_xact_lock" in norm:
                 await self.lock.acquire()
                 session.holds_lock = True
                 return {"id": params["tenant_id"]}

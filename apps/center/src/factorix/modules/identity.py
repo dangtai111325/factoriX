@@ -349,9 +349,12 @@ async def _admin_role_column_available(session: AsyncSession) -> bool:
 
 
 async def _lock_tenant_admin_scope(session: AsyncSession, tenant_id: UUID) -> None:
+    # Namespaced transaction advisory lock avoids granting runtime UPDATE on tenants while
+    # serializing all user/role mutations for one tenant on the matched row.
     row = await fetch_one(
         session,
-        "SELECT id FROM tenants WHERE id = :tenant_id FOR UPDATE",
+        "SELECT id, pg_advisory_xact_lock(hashtextextended('factorix:tenant-admin:' || CAST(id AS text), 0)) AS admin_lock "
+        "FROM tenants WHERE id = :tenant_id",
         {"tenant_id": tenant_id},
     )
     if row is None:
