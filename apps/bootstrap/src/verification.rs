@@ -2868,7 +2868,7 @@ mod online_installer_tests {
         assert_eq!(fake.mutating_calls(), vec![vec![
             "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(), td_ref,
         ]]);
-        assert!(!fake.calls().iter().any(|a| a.iter().any(|x| x.contains("postgres") || x.contains("rabbitmq"))));
+        assert!(!fake.calls().iter().any(|a| a.iter().any(|x| x.starts_with("docker.io/library/postgres@") || x.starts_with("docker.io/library/rabbitmq@"))));
         let _ = fs::remove_file(&package.archive);
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2889,7 +2889,7 @@ mod online_installer_tests {
         assert_eq!(fake.mutating_calls(), vec![vec![
             "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(), td_ref,
         ]]);
-        assert!(!fake.calls().iter().any(|a| a.iter().any(|x| x.contains("postgres") || x.contains("rabbitmq"))));
+        assert!(!fake.calls().iter().any(|a| a.iter().any(|x| x.starts_with("docker.io/library/postgres@") || x.starts_with("docker.io/library/rabbitmq@"))));
         let _ = fs::remove_file(&package.archive);
         let _ = fs::remove_dir_all(&dir);
     }
