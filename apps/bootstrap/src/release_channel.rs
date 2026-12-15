@@ -1,4 +1,4 @@
-//! Read-only signed release-channel verification and update planning.
+//! Signed release-channel verification and update planning (read-only for installations).
 //!
 //! All TUF metadata parsing, canonicalization, signature/threshold verification,
 //! expiry enforcement, consistent-snapshot handling and anti-rollback state are
@@ -10,6 +10,7 @@
 
 use crate::host;
 use anyhow::{anyhow, bail, ensure, Context, Result};
+use fs2::FileExt;
 use futures_util::StreamExt;
 use regex::Regex;
 use semver::Version;
@@ -38,6 +39,7 @@ const MAX_SEQUENCE: u64 = 2_147_483_647;
 const MAX_CONFIG_SCHEMA: u64 = 1_000_000;
 const PRODUCT: &str = "factorix";
 const PLATFORM_LINUX_AMD64: &str = "linux/amd64";
+const STATE_LOCK_FILE: &str = ".update.lock";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Channel {
@@ -157,6 +159,7 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
     }
     let root_bytes = read_bounded_regular(&options.root, MAX_METADATA_BYTES, "pinned root metadata")?;
     let state_dir = ensure_private_dir(&options.state_dir)?;
+    let _state_lock = lock_state_dir(&state_dir)?;
     let location = RepositoryLocation::parse(&options.repository, options.channel)?;
     let transport = FactorixTransport::new(&location)?;
     let (work, previous_state_files) = prepare_work_datastore(&state_dir)?;
@@ -1538,6 +1541,66 @@ fn ensure_private_dir(path: &Path) -> Result<PathBuf> {
     Ok(absolute)
 }
 
+fn validate_state_lock_metadata(metadata: &fs::Metadata, label: &str) -> Result<()> {
+    ensure!(
+        !metadata.file_type().is_symlink() && metadata.is_file(),
+        "{label} must be a regular file"
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            metadata.permissions().mode() & 0o077 == 0,
+            "{label} must be owner-only (0600)"
+        );
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        ensure!(
+            metadata.file_attributes() & 0x400 == 0,
+            "{label} must not be a reparse point"
+        );
+    }
+    Ok(())
+}
+
+fn lock_state_dir(state_dir: &Path) -> Result<fs::File> {
+    let lock_path = state_dir.join(STATE_LOCK_FILE);
+    reject_symlink_components(&lock_path)?;
+    match fs::symlink_metadata(&lock_path) {
+        Ok(metadata) => validate_state_lock_metadata(&metadata, "State lock path")?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error).context("Could not inspect state lock file"),
+    }
+    let mut options = fs::OpenOptions::new();
+    options.read(true).write(true).create(true).truncate(false);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options
+        .open(&lock_path)
+        .context("Could not open state lock file")?;
+    let opened = file.metadata().context("Could not inspect state lock file")?;
+    validate_state_lock_metadata(&opened, "State lock file")?;
+    let path_after = fs::symlink_metadata(&lock_path)
+        .context("Could not re-inspect state lock file")?;
+    validate_state_lock_metadata(&path_after, "State lock path")?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(
+            opened.dev() == path_after.dev() && opened.ino() == path_after.ino(),
+            "State lock file changed while opening"
+        );
+    }
+    FileExt::try_lock_exclusive(&file)
+        .context("Another update check is using this state directory")?;
+    Ok(file)
+}
+
 fn read_bounded_regular(path: &Path, max_bytes: usize, label: &str) -> Result<Vec<u8>> {
     let absolute = absolute_path(path)?;
     reject_symlink_components(&absolute)?;
@@ -1619,6 +1682,10 @@ fn prepare_work_datastore(state_dir: &Path) -> Result<(TempDatastore, Vec<String
             metadata.is_file(),
             "State directory contains an unexpected non-file entry"
         );
+        if name == STATE_LOCK_FILE {
+            validate_state_lock_metadata(&metadata, "State lock file")?;
+            continue;
+        }
         ensure!(
             is_safe_state_filename(&name),
             "State directory contains an unexpected file"
@@ -2492,5 +2559,119 @@ mod tests {
             state_dir,
         );
         assert!(check_update_async(opts).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn update_check_lock_serializes_same_state_and_reuses_after_release() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let opts = options(
+            Channel::Staging,
+            fixtures_root().join("staging_v1"),
+            trusted_root("staging"),
+            state_dir.clone(),
+        );
+        let absolute = ensure_private_dir(&state_dir).unwrap();
+        let held = lock_state_dir(&absolute).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::symlink_metadata(absolute.join(STATE_LOCK_FILE))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o077,
+                0
+            );
+        }
+        let work = absolute.join(format!(".work-{}", Uuid::new_v4()));
+        fs::create_dir(&work).unwrap();
+        let sentinel = work.join("sentinel.txt");
+        fs::write(&sentinel, b"unchanged").unwrap();
+        let other_state = ensure_private_dir(&temp.path().join("other-state")).unwrap();
+        let _other_lock = lock_state_dir(&other_state).unwrap();
+
+        let error = check_update_async(opts.clone())
+            .await
+            .expect_err("contending update check must fail closed");
+        assert!(
+            format!("{error:#}").contains("Another update check is using this state directory"),
+            "unexpected lock error: {error:#}"
+        );
+        assert_eq!(fs::read(&sentinel).unwrap(), b"unchanged");
+        assert!(absolute.join(STATE_LOCK_FILE).is_file());
+        assert!(!absolute.join("timestamp.json").exists());
+
+        drop(held);
+        let first = check_update_async(opts.clone()).await.unwrap();
+        assert_eq!(first["verified"], true);
+        assert!(!work.exists());
+        assert!(absolute.join("timestamp.json").is_file());
+        assert!(absolute.join(STATE_LOCK_FILE).is_file());
+
+        let second = check_update_async(opts).await.unwrap();
+        assert_eq!(second["verified"], true);
+    }
+
+    #[tokio::test]
+    async fn state_lock_rejects_directory_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let absolute = ensure_private_dir(&state_dir).unwrap();
+        fs::create_dir(absolute.join(STATE_LOCK_FILE)).unwrap();
+        let opts = options(
+            Channel::Staging,
+            fixtures_root().join("staging_v1"),
+            trusted_root("staging"),
+            state_dir,
+        );
+        let error = check_update_async(opts).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("must be a regular file"),
+            "unexpected lock path error: {error:#}"
+        );
+        assert!(!absolute.join("timestamp.json").exists());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn state_lock_rejects_symlink_and_permissive_file() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+        let temp = tempfile::tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let absolute = ensure_private_dir(&state_dir).unwrap();
+        let outside = temp.path().join("outside-sentinel.txt");
+        fs::write(&outside, b"outside-unchanged").unwrap();
+        symlink(&outside, absolute.join(STATE_LOCK_FILE)).unwrap();
+        let opts = options(
+            Channel::Staging,
+            fixtures_root().join("staging_v1"),
+            trusted_root("staging"),
+            state_dir.clone(),
+        );
+        let error = check_update_async(opts.clone()).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("symbolic link"),
+            "unexpected symlink lock error: {error:#}"
+        );
+        assert_eq!(fs::read(&outside).unwrap(), b"outside-unchanged");
+        assert!(fs::symlink_metadata(absolute.join(STATE_LOCK_FILE))
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(!absolute.join("timestamp.json").exists());
+
+        fs::remove_file(absolute.join(STATE_LOCK_FILE)).unwrap();
+        let permissive = absolute.join(STATE_LOCK_FILE);
+        fs::write(&permissive, b"permissive-sentinel").unwrap();
+        fs::set_permissions(&permissive, fs::Permissions::from_mode(0o644)).unwrap();
+        let error = check_update_async(opts).await.unwrap_err();
+        assert!(
+            format!("{error:#}").contains("owner-only (0600)"),
+            "unexpected permissive lock error: {error:#}"
+        );
+        assert_eq!(fs::read(&permissive).unwrap(), b"permissive-sentinel");
+        assert!(!absolute.join("timestamp.json").exists());
     }
 }

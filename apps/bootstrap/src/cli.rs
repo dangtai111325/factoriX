@@ -79,7 +79,7 @@ struct Update {
 }
 #[derive(Subcommand)]
 enum UpdateCommand {
-    /// Verify signed release channel metadata and plan an update (read-only unless --artifact-out)
+    /// Verify signed release channel metadata and plan an update (writes private state; never mutates an installation)
     Check(UpdateCheck),
     /// Read local installation structure without authorizing an update
     InspectInstalled(Target),
