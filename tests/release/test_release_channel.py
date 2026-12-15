@@ -1,64 +1,131 @@
-"""G4 release-tooling slice: signed static channel metadata and staging publication.
+"""G4 release-tooling slice: minimal python-tuf static channels.
 
-All tests stay offline: they use temporary local directories and an injected
-pluggable LocalFileTransport. They never contact a registry or remote network.
+All tests are offline: temporary local directories and a loopback HTTP server on
+an ephemeral 127.0.0.1 port. No external network, registry, GHCR or live service
+is contacted. Test Ed25519 signing keys are ephemeral and generated per test.
 """
 from __future__ import annotations
 
-from copy import deepcopy
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
+import functools
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import sys
+import threading
 import zipfile
 
 import pytest
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from securesystemslib.signer import CryptoSigner
+from tuf.api import exceptions as tuf_exc
+from tuf.api.metadata import MetaFile, Metadata, TargetFile
+from tuf.ngclient import Updater
 
 ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.release import channel as cm  # noqa: E402
-from tools.release import channel_publish, cli, inventory, manifest, packaging, retention  # noqa: E402
-from tools.release.channel_store import CasConflict, ImmutableConflict, LocalFileTransport  # noqa: E402
+from tools.release import channel as ch  # noqa: E402
+from tools.release import channel_client, channel_publish, cli, inventory, manifest, packaging, retention  # noqa: E402
+from tools.release.channel_store import (  # noqa: E402
+    CasConflict,
+    ImmutableConflict,
+    StaticRepositoryStore,
+    StoreError,
+)
 
 VERSION = "1.0.0-beta.1"
+VERSION2 = "1.0.0-beta.2"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
-NOW = datetime(2026, 12, 15, 10, 0, tzinfo=timezone.utc)
 SERVICES = ("postgres", "rabbitmq", "tdengine")
 
 
-def keypair() -> tuple[Ed25519PrivateKey, str]:
-    private = Ed25519PrivateKey.generate()
-    public = private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
-    return private, public
+@pytest.fixture(autouse=True)
+def _no_loopback_proxy(monkeypatch):
+    for name in ("http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY"):
+        monkeypatch.delenv(name, raising=False)
 
 
-def keyring(*entries: tuple[str, str, str]) -> cm.Keyring:
-    return cm.Keyring.from_keys(
-        {key_id: {"public_key": public, "status": status} for key_id, public, status in entries}
-    )
+def utc_now() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
 
 
-def write_keyring_file(path: Path, *entries: tuple[str, str, str]) -> None:
-    data = {
-        "schema_version": 1,
-        "keys": {key_id: {"public_key": public, "status": status} for key_id, public, status in entries},
-    }
-    path.write_text(json.dumps(data), encoding="utf-8")
-
-
-def write_private_key_file(path: Path, private: Ed25519PrivateKey) -> None:
-    raw = private.private_bytes(
-        serialization.Encoding.Raw,
-        serialization.PrivateFormat.Raw,
-        serialization.NoEncryption(),
-    )
-    path.write_bytes(raw)
+def make_key_file(directory: Path, name: str) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    signer = CryptoSigner.generate_ed25519()
+    path = directory / f"{name}.pem"
+    path.write_bytes(signer.private_bytes)
     path.chmod(0o600)
+    return path
+
+
+def make_key_set(base: Path, prefix: str) -> dict[str, Path]:
+    keys = base / prefix
+    return {role: make_key_file(keys, f"{prefix}-{role}") for role in ch.ROLES}
+
+
+def load_signers(paths: dict[str, Path | list[Path]], roles=("targets", "snapshot", "timestamp")) -> dict[str, list]:
+    result = {}
+    for role in roles:
+        raw = paths.get(role)
+        if raw is None:
+            continue
+        items = raw if isinstance(raw, list) else [raw]
+        result[role] = [ch.load_signer(Path(item)) for item in items]
+    return result
+
+
+def copy_pinned_root(repo: Path, channel: str, destination: Path, *, version: int = 1) -> Path:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(repo / channel / "metadata" / f"{version}.root.json", destination)
+    destination.chmod(0o600)
+    return destination
+
+
+def init_channel(
+    tmp_path: Path,
+    repo: Path,
+    channel: str = "staging",
+    *,
+    prefix: str | None = None,
+    thresholds: dict[str, int] | None = None,
+    now: datetime | None = None,
+    ttls: dict[str, timedelta] | None = None,
+    extra_keys: dict[str, list[Path]] | None = None,
+) -> tuple[Path, dict[str, Path | list[Path]], Path]:
+    prefix = prefix or channel
+    key_paths: dict[str, Path | list[Path]] = make_key_set(tmp_path / "keys", prefix)
+    if extra_keys:
+        for role, paths in extra_keys.items():
+            existing = key_paths.get(role)
+            items = existing if isinstance(existing, list) else ([existing] if existing else [])
+            key_paths[role] = items + list(paths)
+    role_signers = load_signers(key_paths, roles=ch.ROLES)
+    result = ch.initialize_repository(
+        repo,
+        channel,
+        role_signers=role_signers,
+        thresholds=thresholds,
+        apply=True,
+        now=now,
+        ttls=ttls,
+    )
+    assert result["status"] == "initialized"
+    pinned = copy_pinned_root(repo, channel, tmp_path / "pinned" / f"{prefix}-{channel}-root.json")
+    return repo, key_paths, pinned
+
+
+def tree_snapshot(root: Path) -> dict[str, bytes]:
+    if not root.exists():
+        return {}
+    result = {}
+    for path in sorted(root.rglob("*")):
+        if path.is_file() and not path.is_symlink():
+            result[path.relative_to(root).as_posix()] = path.read_bytes()
+    return result
 
 
 def payload_files() -> dict[str, bytes]:
@@ -83,7 +150,8 @@ def payload_files() -> dict[str, bytes]:
 
 
 def _write_sidecar_and_index(output_root: Path, zip_path: Path, version: str, entry_update: dict | None = None) -> None:
-    digest = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    raw = zip_path.read_bytes()
+    digest = hashlib.sha256(raw).hexdigest()
     sidecar = zip_path.with_suffix(zip_path.suffix + ".sha256")
     sidecar.write_text(f"{digest}  {zip_path.name}\n", encoding="ascii")
     index = inventory.read_index(output_root) if (output_root / "release-index.json").exists() else {"schema_version": 1, "releases": {}}
@@ -164,385 +232,65 @@ def seed_release(
     return zip_path, entry
 
 
-def make_release_payload(**overrides) -> dict:
-    values = dict(
-        version=VERSION,
-        channel="staging",
-        sequence=1,
-        source_commit=COMMIT,
-        platform="linux/amd64",
-        artifact_name=f"FactoriX-{VERSION}-linux-amd64-offline.zip",
-        artifact_length=123,
-        artifact_sha256="a" * 64,
-        oci_reference=f"factorix/appliance:{VERSION}",
-        oci_digest="sha256:" + "b" * 64,
-        minimum_agent="1.0.0",
-        minimum_config_schema=1,
-        issued_at=NOW,
-        expires_at=NOW + timedelta(days=30),
-        key_policy=cm.make_key_policy(),
+class _QuietHandler(SimpleHTTPRequestHandler):
+    def log_message(self, format, *args):  # noqa: A002
+        return
+
+
+@contextmanager
+def serve_channel(channel_dir: Path):
+    handler = functools.partial(_QuietHandler, directory=str(channel_dir))
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        port = server.server_address[1]
+        yield f"http://127.0.0.1:{port}/metadata/", f"http://127.0.0.1:{port}/targets/"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def make_updater(metadata_url: str, target_url: str, base: Path, bootstrap: bytes) -> Updater:
+    metadata_dir = base / "metadata"
+    target_dir = base / "targets"
+    metadata_dir.mkdir(parents=True, exist_ok=True)
+    target_dir.mkdir(parents=True, exist_ok=True)
+    return Updater(
+        metadata_dir=str(metadata_dir),
+        metadata_base_url=metadata_url,
+        target_dir=str(target_dir),
+        target_base_url=target_url,
+        bootstrap=bootstrap,
     )
-    values.update(overrides)
-    return cm.make_release_payload(**values)
 
 
-class RecordingTransport:
-    def __init__(self, inner: LocalFileTransport):
-        self.inner = inner
-        self.events: list[tuple] = []
-
-    def ensure_layout(self) -> None:
-        self.events.append(("ensure_layout",))
-        self.inner.ensure_layout()
-
-    def put_immutable(self, key: str, data: bytes) -> str:
-        self.events.append(("put_immutable", key))
-        return self.inner.put_immutable(key, data)
-
-    def get_immutable(self, key: str) -> bytes | None:
-        return self.inner.get_immutable(key)
-
-    def read_pointer(self, channel: str):
-        return self.inner.read_pointer(channel)
-
-    def cas_pointer(self, channel: str, expected_revision: str | None, data: bytes) -> str:
-        self.events.append(("cas_pointer", channel, expected_revision))
-        return self.inner.cas_pointer(channel, expected_revision, data)
+def refresh_pointer(meta_url: str, target_url: str, cache: Path, bootstrap: bytes, channel_name: str = "staging"):
+    updater = make_updater(meta_url, target_url, cache, bootstrap)
+    updater.refresh()
+    pointer_path = ch.pointer_target_path(channel_name)
+    info = updater.get_targetinfo(pointer_path)
+    assert info is not None
+    pointer_file = cache / "downloaded-pointer.json"
+    updater.download_target(info, str(pointer_file))
+    pointer = json.loads(pointer_file.read_bytes())
+    return updater, pointer
 
 
-class FailCasOnceTransport(RecordingTransport):
-    def __init__(self, inner: LocalFileTransport):
-        super().__init__(inner)
-        self.fail_next = True
-
-    def cas_pointer(self, channel: str, expected_revision: str | None, data: bytes) -> str:
-        if self.fail_next:
-            self.fail_next = False
-            self.events.append(("cas_pointer_failed", channel, expected_revision))
-            raise CasConflict("simulated pointer CAS failure")
-        return super().cas_pointer(channel, expected_revision, data)
-
-
-def publish_fixture(tmp_path: Path) -> tuple[Path, Path, cm.Keyring, Ed25519PrivateKey, str]:
+def publish_simple(tmp_path: Path, repo: Path, key_paths: dict[str, Path | list[Path]], version: str = VERSION, channel: str = "staging", now: datetime | None = None) -> dict:
     output_root = tmp_path / "releases"
-    seed_release(output_root, tmp_path / "builds")
-    private, public = keypair()
-    kr = keyring(("release-1", public, "active"))
-    repo = tmp_path / "repo"
-    return output_root, repo, kr, private, "release-1"
-
-
-def test_signed_publish_layout_and_roundtrip(tmp_path: Path) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    transport = LocalFileTransport(repo)
-    result = channel_publish.publish_release(
+    if not (output_root / "release-index.json").exists() or version not in inventory.read_index(output_root)["releases"]:
+        seed_release(output_root, tmp_path / "builds", version)
+    return channel_publish.publish_release(
         output_root,
-        VERSION,
-        transport=transport,
-        keyring=kr,
-        signing_key=private,
-        key_id=key_id,
+        version,
+        repository=repo,
+        channel=channel,
+        signers=load_signers(key_paths),
         apply=True,
-        now=NOW,
+        now=now or utc_now(),
     )
-    assert result["status"] == "published"
-    assert result["channel"] == "staging"
-    assert result["sequence"] == 1
-    assert result["dry_run"] is False
-    state = transport.read_pointer("staging")
-    assert state is not None
-    channel_doc = cm.verify_signed_document(
-        state.data,
-        keyring=kr,
-        now=NOW,
-        expected_kind="channel",
-        expected_channel="staging",
-        expected_version=VERSION,
-        expected_platform="linux/amd64",
-        expected_artifact_sha256=result["artifact"]["sha256"],
-    )
-    release_raw = transport.get_immutable(
-        channel_publish._release_metadata_key(channel_doc.payload["release_metadata_sha256"])
-    )
-    assert release_raw is not None
-    verified_channel, release_doc = cm.verify_release_pair(state.data, release_raw, keyring=kr, now=NOW)
-    assert release_doc is not None
-    payload = verified_channel.payload
-    assert payload["product"] == "factorix"
-    assert payload["version"] == VERSION
-    assert payload["channel"] == "staging"
-    assert payload["sequence"] == 1
-    assert payload["source_commit"] == COMMIT
-    assert payload["platform"] == "linux/amd64"
-    assert payload["artifact"] == result["artifact"]
-    assert payload["oci"] == result["oci"]
-    assert payload["compatibility"] == {"minimum_agent": "1.0.0", "minimum_config_schema": 1}
-    assert cm.parse_utc_timestamp(payload["expires_at"]) > cm.parse_utc_timestamp(payload["issued_at"])
-    assert payload["release_metadata_sha256"] == hashlib.sha256(release_raw).hexdigest()
-    artifact_raw = transport.get_immutable(channel_publish._artifact_key(result["artifact"]["sha256"]))
-    assert artifact_raw is not None
-    assert cm.verify_artifact_bytes(artifact_raw, release_doc.payload) == result["artifact"]["sha256"]
-    assert repo.stat().st_mode & 0o077 == 0
-    assert (repo / "artifacts" / "sha256" / result["artifact"]["sha256"]).stat().st_mode & 0o077 == 0
-    assert (repo / "channels" / "staging").stat().st_mode & 0o077 == 0
-
-
-def test_signature_tamper_wrong_key_and_unsigned_fallback_are_rejected(tmp_path: Path) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    transport = LocalFileTransport(repo)
-    channel_publish.publish_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    raw = transport.read_pointer("staging").data
-    tampered = raw.replace(VERSION.encode("utf-8"), b"1.0.0-beta.2")
-    assert tampered != raw
-    with pytest.raises(cm.SignatureError, match="signature"):
-        cm.verify_signed_document(tampered, keyring=kr, now=NOW, expected_kind="channel")
-    with pytest.raises(cm.MetadataError, match="canonical"):
-        cm.verify_signed_document(raw + b"\n", keyring=kr, now=NOW, expected_kind="channel")
-    _, other_public = keypair()
-    wrong_same_id = keyring(("release-1", other_public, "active"))
-    with pytest.raises(cm.SignatureError, match="signature"):
-        cm.verify_signed_document(raw, keyring=wrong_same_id, now=NOW, expected_kind="channel")
-    unknown_id = keyring(("other-key", other_public, "active"))
-    with pytest.raises(cm.SignatureError, match="untrusted"):
-        cm.verify_signed_document(raw, keyring=unknown_id, now=NOW, expected_kind="channel")
-    envelope = json.loads(raw)
-    unsigned_payload = cm.canonical_json_bytes(envelope["payload"])
-    with pytest.raises(cm.MetadataError, match="unexpected fields"):
-        cm.verify_signed_document(unsigned_payload, keyring=kr, now=NOW, expected_kind="channel")
-    envelope["signature"]["algorithm"] = "rsa"
-    with pytest.raises(cm.SignatureError, match="Unsupported signature algorithm"):
-        cm.verify_signed_document(cm.canonical_json_bytes(envelope), keyring=kr, now=NOW, expected_kind="channel")
-
-
-def test_expired_metadata_and_invalid_validity_window_are_rejected(tmp_path: Path) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    transport = LocalFileTransport(repo)
-    channel_publish.publish_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    raw = transport.read_pointer("staging").data
-    with pytest.raises(cm.MetadataError, match="expired"):
-        cm.verify_signed_document(raw, keyring=kr, now=NOW + timedelta(days=15), expected_kind="channel")
-    envelope = json.loads(raw)
-    release_raw = transport.get_immutable(
-        channel_publish._release_metadata_key(envelope["payload"]["release_metadata_sha256"])
-    )
-    assert release_raw is not None
-    with pytest.raises(cm.MetadataError, match="expired"):
-        cm.verify_signed_document(release_raw, keyring=kr, now=NOW + timedelta(days=31), expected_kind="release")
-    overlong = None
-    with pytest.raises(cm.MetadataError, match="validity window"):
-        overlong = make_release_payload(expires_at=NOW + timedelta(days=500))
-    assert overlong is None
-
-
-def test_duplicate_keys_malformed_json_and_schema_bounds_are_rejected(tmp_path: Path) -> None:
-    with pytest.raises(cm.MetadataError, match="Duplicate JSON key"):
-        cm.parse_json_strict(b'{"schema_version":1,"schema_version":1}')
-    with pytest.raises(cm.MetadataError, match="Duplicate JSON key"):
-        cm.verify_signed_document(
-            b'{"schema_version":1,"schema_version":1,"payload":{},"signature":{}}',
-            keyring=keyring(("release-1", keypair()[1], "active")),
-            now=NOW,
-        )
-    with pytest.raises(cm.MetadataError, match="Malformed JSON"):
-        cm.parse_json_strict(b'{"schema_version":')
-    with pytest.raises(cm.MetadataError, match="UTF-8"):
-        cm.parse_json_strict(b"\xff\xfe")
-    private, public = keypair()
-    kr = keyring(("release-1", public, "active"))
-
-    def signed(payload):
-        return cm.sign_payload(payload, private, "release-1", keyring=kr)
-
-    invalid_cases = [
-        (lambda: signed(make_release_payload(sequence=0)), "Invalid sequence"),
-        (lambda: signed(make_release_payload(sequence=cm.MAX_SEQUENCE + 1)), "Invalid sequence"),
-        (lambda: signed(make_release_payload(artifact_length=0)), "Invalid artifact.length"),
-        (lambda: signed(make_release_payload(artifact_length=cm.MAX_ARTIFACT_BYTES + 1)), "Invalid artifact.length"),
-        (lambda: signed(make_release_payload(artifact_name="../escape.zip")), "Invalid artifact.name"),
-        (lambda: signed(make_release_payload(source_commit="0" * 39)), "Invalid source_commit"),
-        (lambda: signed(make_release_payload(platform="linux/arm64")), "Unsupported platform"),
-        (lambda: signed(make_release_payload(channel="production")), "Unsupported channel"),
-        (lambda: signed(make_release_payload(issued_at=NOW.replace(tzinfo=None))), "timezone-aware"),
-    ]
-    unsigned_extra = make_release_payload()
-    unsigned_extra["unexpected"] = "field"
-    invalid_cases.append((lambda: signed(unsigned_extra), "unexpected fields"))
-    for action, message in invalid_cases:
-        with pytest.raises(cm.MetadataError, match=message):
-            action()
-
-
-def test_wrong_digest_platform_channel_version_and_mixed_metadata_are_rejected(tmp_path: Path) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    transport = LocalFileTransport(repo)
-    result = channel_publish.publish_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    raw = transport.read_pointer("staging").data
-    with pytest.raises(cm.MetadataError, match="Channel mismatch"):
-        cm.verify_signed_document(raw, keyring=kr, now=NOW, expected_kind="channel", expected_channel="stable")
-    with pytest.raises(cm.MetadataError, match="Platform mismatch"):
-        cm.verify_signed_document(raw, keyring=kr, now=NOW, expected_kind="channel", expected_platform="windows/amd64")
-    with pytest.raises(cm.MetadataError, match="Version mismatch"):
-        cm.verify_signed_document(raw, keyring=kr, now=NOW, expected_kind="channel", expected_version="1.0.0-beta.2")
-    with pytest.raises(cm.MetadataError, match="Artifact digest mismatch"):
-        cm.verify_signed_document(raw, keyring=kr, now=NOW, expected_kind="channel", expected_artifact_sha256="0" * 64)
-    with pytest.raises(cm.MetadataError, match="OCI digest mismatch"):
-        cm.verify_signed_document(raw, keyring=kr, now=NOW, expected_kind="channel", expected_oci_digest="sha256:" + "0" * 64)
-    envelope = json.loads(raw)
-    release_raw = transport.get_immutable(
-        channel_publish._release_metadata_key(envelope["payload"]["release_metadata_sha256"])
-    )
-    assert release_raw is not None
-    mixed_payload = deepcopy(envelope["payload"])
-    mixed_payload["artifact"]["sha256"] = "c" * 64
-    mixed_raw = cm.sign_payload(mixed_payload, private, key_id, keyring=kr)
-    with pytest.raises(cm.MetadataError):
-        cm.verify_release_pair(mixed_raw, release_raw, keyring=kr, now=NOW)
-    artifact_raw = transport.get_immutable(channel_publish._artifact_key(result["artifact"]["sha256"]))
-    assert artifact_raw is not None
-    with pytest.raises(cm.MetadataError, match="Artifact length mismatch"):
-        cm.verify_artifact_bytes(artifact_raw[:-1], envelope["payload"])
-    with pytest.raises(cm.MetadataError, match="Artifact digest mismatch"):
-        cm.verify_artifact_bytes(b"x" * len(artifact_raw), envelope["payload"])
-
-
-def test_rollback_and_non_increasing_sequence_are_rejected(tmp_path: Path) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    transport = LocalFileTransport(repo)
-    versions = ["1.0.0-beta.1", "1.0.0-beta.2"]
-    # Seed both qualified releases before publishing.
-    seed_release(output_root, tmp_path / "builds", "1.0.0-beta.2")
-    channel_publish.publish_release(
-        output_root, versions[0], transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    old_raw = transport.read_pointer("staging").data
-    channel_publish.publish_release(
-        output_root, versions[1], transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    current_raw = transport.read_pointer("staging").data
-    with pytest.raises(cm.SequenceError, match="rollback"):
-        cm.verify_signed_document(old_raw, keyring=kr, now=NOW, expected_kind="channel", previous=current_raw)
-    current_payload = json.loads(current_raw)["payload"]
-    equal_sequence_payload = deepcopy(current_payload)
-    equal_sequence_payload["issued_at"] = cm.format_utc(NOW + timedelta(seconds=1))
-    equal_sequence_raw = cm.sign_payload(equal_sequence_payload, private, key_id, keyring=kr)
-    with pytest.raises(cm.SequenceError, match="non-increasing"):
-        cm.verify_signed_document(equal_sequence_raw, keyring=kr, now=NOW, expected_kind="channel", previous=current_raw)
-
-
-def test_publish_retry_idempotent_and_pointer_written_last(tmp_path: Path) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    transport = RecordingTransport(LocalFileTransport(repo))
-    first = channel_publish.publish_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    assert first["status"] == "published"
-    assert transport.events[-1] == ("cas_pointer", "staging", None)
-    assert all(event[0] == "put_immutable" for event in transport.events[:-1])
-    pointer_after_first = transport.read_pointer("staging").data
-    transport.events.clear()
-    second = channel_publish.publish_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    assert second["status"] == "unchanged"
-    assert second["sequence"] == first["sequence"] == 1
-    assert transport.events == []
-    assert transport.read_pointer("staging").data == pointer_after_first
-
-
-def test_cas_failure_preserves_previous_pointer_and_retry_succeeds(tmp_path: Path) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    seed_release(output_root, tmp_path / "builds", "1.0.0-beta.2")
-    inner = LocalFileTransport(repo)
-    first = channel_publish.publish_release(
-        output_root, "1.0.0-beta.1", transport=inner, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    previous_pointer = inner.read_pointer("staging").data
-    failing = FailCasOnceTransport(inner)
-    with pytest.raises(CasConflict, match="simulated"):
-        channel_publish.publish_release(
-            output_root,
-            "1.0.0-beta.2",
-            transport=failing,
-            keyring=kr,
-            signing_key=private,
-            key_id=key_id,
-            apply=True,
-            now=NOW,
-        )
-    assert inner.read_pointer("staging").data == previous_pointer
-    index = inventory.read_index(output_root)
-    assert index["releases"]["1.0.0-beta.1"]["active_channels"] == ["staging"]
-    assert "active_channels" not in index["releases"]["1.0.0-beta.2"]
-    # Immutable v2 artifacts were written before the failed pointer CAS.
-    v2_sha = index["releases"]["1.0.0-beta.2"]["sha256"]
-    assert inner.get_immutable(channel_publish._artifact_key(v2_sha)) is not None
-    # Retry sees the old pointer, rewrites immutables idempotently, and updates the pointer last.
-    retry = channel_publish.publish_release(
-        output_root,
-        "1.0.0-beta.2",
-        transport=inner,
-        keyring=kr,
-        signing_key=private,
-        key_id=key_id,
-        apply=True,
-        now=NOW,
-    )
-    assert retry["status"] == "published"
-    assert retry["sequence"] == 2
-    assert inner.read_pointer("staging").data != previous_pointer
-    verified = cm.verify_signed_document(
-        inner.read_pointer("staging").data,
-        keyring=kr,
-        now=NOW,
-        expected_kind="channel",
-        expected_version="1.0.0-beta.2",
-        previous=previous_pointer,
-    )
-    assert verified.payload["sequence"] == 2
-    with pytest.raises(CasConflict):
-        inner.cas_pointer("staging", "0" * 64, previous_pointer)
-    assert inner.read_pointer("staging").data != previous_pointer
-
-
-def test_republishing_same_version_with_different_artifact_is_refused_without_overwrite(tmp_path: Path) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    transport = LocalFileTransport(repo)
-    first = channel_publish.publish_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    pointer_before = transport.read_pointer("staging").data
-    old_artifact = transport.get_immutable(channel_publish._artifact_key(first["artifact"]["sha256"]))
-    assert old_artifact is not None
-
-    other_root = tmp_path / "other-releases"
-    replacement_zip, _ = seed_release(other_root, tmp_path / "other-builds", marker="changed payload\n")
-    qualified_zip = output_root / "qualified" / VERSION / replacement_zip.name
-    qualified_zip.write_bytes(replacement_zip.read_bytes())
-    _write_sidecar_and_index(output_root, qualified_zip, VERSION)
-
-    with pytest.raises(channel_publish.PublicationError, match="different immutable target"):
-        channel_publish.publish_release(
-            output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-        )
-    assert transport.read_pointer("staging").data == pointer_before
-    assert transport.get_immutable(channel_publish._artifact_key(first["artifact"]["sha256"])) == old_artifact
-
-
-def test_immutable_transport_refuses_overwrite_of_assets_tags_and_digests(tmp_path: Path) -> None:
-    repo = tmp_path / "repo"
-    transport = LocalFileTransport(repo)
-    key = channel_publish._artifact_key("a" * 64)
-    assert transport.put_immutable(key, b"first") == "created"
-    assert transport.put_immutable(key, b"first") == "unchanged"
-    with pytest.raises(ImmutableConflict):
-        transport.put_immutable(key, b"second")
-    assert transport.get_immutable(key) == b"first"
 
 
 def _make_corrupt_valid_zip(zip_path: Path) -> None:
@@ -559,31 +307,415 @@ def _make_corrupt_valid_zip(zip_path: Path) -> None:
     temporary.replace(zip_path)
 
 
-@pytest.mark.parametrize("kind", ["corrupt", "truncated"])
-def test_corrupt_or_truncated_artifact_is_rejected_before_publish(tmp_path: Path, kind: str) -> None:
+def test_requirements_file_pins_release_only_tuf_stack() -> None:
+    requirements = (ROOT / "tools/release/requirements-release.txt").read_text(encoding="utf-8")
+    for line in (
+        "tuf==7.0.1",
+        "securesystemslib==1.6.0",
+        "urllib3==2.8.1",
+        "cryptography==50.0.2",
+        "cffi==2.1.1",
+        "pycparser==3.12",
+    ):
+        assert line in requirements.splitlines()
+
+
+def test_tuf_repository_init_layout_and_cli_dry_run(tmp_path: Path, capsys) -> None:
+    repo = tmp_path / "repo"
+    keys = make_key_set(tmp_path / "keys", "init")
+    cli_args = [
+        "--output-root",
+        str(tmp_path / "releases"),
+        "channel",
+        "init",
+        "--repository",
+        str(repo),
+        "--channel",
+        "staging",
+    ]
+    for role, path in keys.items():
+        cli_args.extend([f"--{role}-key", str(path)])
+    assert cli.main(cli_args) == 0
+    planned = json.loads(capsys.readouterr().out)
+    assert planned["status"] == "planned"
+    assert planned["dry_run"] is True
+    assert not repo.exists()
+
+    assert cli.main(cli_args + ["--apply"]) == 0
+    applied = json.loads(capsys.readouterr().out)
+    assert applied["status"] == "initialized"
+    assert applied["dry_run"] is False
+    metadata = repo / "staging" / "metadata"
+    assert {p.name for p in metadata.iterdir() if p.is_file()} == {
+        "1.root.json",
+        "root.json",
+        "1.targets.json",
+        "1.snapshot.json",
+        "timestamp.json",
+    }
+    assert (repo.stat().st_mode & 0o077) == 0
+    assert ((repo / "staging").stat().st_mode & 0o077) == 0
+    assert (metadata.stat().st_mode & 0o077) == 0
+    for path in metadata.iterdir():
+        assert path.stat().st_mode & 0o077 == 0
+        Metadata.from_bytes(path.read_bytes())
+
+
+def test_staging_publish_valid_update_over_http_and_readonly_cli(tmp_path: Path, capsys) -> None:
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo")
     output_root = tmp_path / "releases"
-    zip_path, _ = seed_release(output_root, tmp_path / "builds")
+    zip_path, entry = seed_release(output_root, tmp_path / "builds", VERSION)
+    index_before = (output_root / "release-index.json").read_bytes()
+    repo_before = tree_snapshot(repo)
+
+    planned = channel_publish.publish_release(
+        output_root, VERSION, repository=repo, channel="staging", apply=False, now=utc_now()
+    )
+    assert planned["status"] == "planned"
+    assert planned["dry_run"] is True
+    assert planned["channel"] == "staging"
+    assert planned["sequence"] == 1
+    assert "put_target_stream:" in " ".join(planned["planned_operations"])
+    assert (output_root / "release-index.json").read_bytes() == index_before
+    assert tree_snapshot(repo) == repo_before
+
+    assert cli.main([
+        "--output-root", str(output_root), "publish", "--version", VERSION,
+        "--repository", str(repo), "--channel", "staging",
+    ]) == 0
+    cli_plan = json.loads(capsys.readouterr().out)
+    assert cli_plan["dry_run"] is True
+    assert cli_plan["status"] == "planned"
+    assert cli_plan["channel"] == "staging"
+    assert (output_root / "release-index.json").read_bytes() == index_before
+    assert tree_snapshot(repo) == repo_before
+
+    result = channel_publish.publish_release(
+        output_root,
+        VERSION,
+        repository=repo,
+        channel="staging",
+        signers=load_signers(key_paths),
+        apply=True,
+        now=utc_now(),
+    )
+    assert result["status"] == "published"
+    assert result["channel"] == "staging"
+    assert result["sequence"] == 1
+    assert result["dry_run"] is False
+    assert result["targets_version"] == 2
+    assert result["snapshot_version"] == 2
+    assert result["timestamp_version"] == 2
+    assert result["source_commit"] == COMMIT
+    assert result["platform"] == "linux/amd64"
+    assert result["artifact"]["length"] == zip_path.stat().st_size
+    assert result["artifact"]["sha256"] == entry["sha256"]
+    assert result["oci"]["reference"] == f"factorix/appliance:{VERSION}"
+    assert result["oci"]["manifest_digest"].startswith("sha256:")
+    assert result["oci"]["config_identity"].startswith("sha256:")
+    assert result["compatibility"] == {"minimum_agent": "1.0.0", "minimum_config_schema": 1}
+    assert [entry["role"] for entry in result["writes"] if entry["kind"] == "metadata"] == [
+        "targets",
+        "snapshot",
+        "timestamp",
+    ]
+    assert [entry["kind"] for entry in result["writes"][:3]] == ["target", "target", "target"]
+    assert (repo.stat().st_mode & 0o077) == 0
+    assert ((repo / "staging" / "targets").stat().st_mode & 0o077) == 0
+
+    channel_dir = repo / "staging"
+    with serve_channel(channel_dir) as (meta_url, target_url):
+        cache = tmp_path / "http-cache"
+        updater = make_updater(meta_url, target_url, cache, pinned.read_bytes())
+        updater.refresh()
+        pointer_info = updater.get_targetinfo(ch.pointer_target_path("staging"))
+        assert pointer_info is not None
+        pointer_file = cache / "pointer.json"
+        updater.download_target(pointer_info, str(pointer_file))
+        pointer = ch.validate_pointer(json.loads(pointer_file.read_bytes()), expected_channel="staging")
+        assert pointer["action"] == "publish"
+        assert pointer["sequence"] == 1
+        assert pointer["version"] == VERSION
+        assert pointer["source_commit"] == COMMIT
+        assert pointer["artifact"] == result["artifact"]
+        assert pointer["oci"] == result["oci"]
+
+        release_info = updater.get_targetinfo(pointer["release_target"])
+        assert release_info is not None
+        release_file = cache / "release.json"
+        updater.download_target(release_info, str(release_file))
+        release_bytes = release_file.read_bytes()
+        assert hashlib.sha256(release_bytes).hexdigest() == pointer["release_metadata_sha256"]
+        release = ch.validate_release_metadata(json.loads(release_bytes), expected_version=VERSION, expected_platform="linux/amd64")
+        assert release["artifact"] == result["artifact"]
+        assert release["oci"] == result["oci"]
+
+        artifact_path = ch.artifact_target_path(VERSION, "linux/amd64", release["artifact"]["name"])
+        artifact_info = updater.get_targetinfo(artifact_path)
+        assert artifact_info is not None
+        artifact_file = cache / "artifact.zip"
+        updater.download_target(artifact_info, str(artifact_file))
+        assert artifact_file.read_bytes() == zip_path.read_bytes()
+        assert updater._trusted_set.targets.version == 2
+        assert updater._trusted_set.snapshot.version == 2
+        assert updater._trusted_set.timestamp.version == 2
+
+        repo_before_cli = tree_snapshot(repo)
+        index_before_cli = (output_root / "release-index.json").read_bytes()
+        assert cli.main([
+            "--output-root", str(output_root), "channel", "verify",
+            "--repository", str(repo), "--root", str(pinned), "--channel", "staging",
+            "--version", VERSION, "--platform", "linux/amd64",
+            "--sha256", result["artifact"]["sha256"], "--oci-digest", result["oci"]["manifest_digest"],
+        ]) == 0
+        verified = json.loads(capsys.readouterr().out)
+        assert verified["verified"] is True
+        assert verified["action"] == "publish"
+        assert verified["channel"] == "staging"
+        assert verified["version"] == VERSION
+        assert verified["artifact_verified"] is True
+        assert verified["targets_version"] == 2
+
+        assert cli.main([
+            "--output-root", str(output_root), "channel", "inspect",
+            "--repository", str(repo), "--root", str(pinned), "--channel", "staging",
+            "--version", VERSION, "--platform", "linux/amd64",
+        ]) == 0
+        inspected = json.loads(capsys.readouterr().out)
+        assert inspected["verified"] is True
+        assert inspected["artifact_verified"] is False
+        assert inspected["release"]["oci"]["config_identity"] == result["oci"]["config_identity"]
+        assert tree_snapshot(repo) == repo_before_cli
+        assert (output_root / "release-index.json").read_bytes() == index_before_cli
+
+
+def test_idempotent_publish_and_immutable_target_refusal(tmp_path: Path) -> None:
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo")
+    first = publish_simple(tmp_path, repo, key_paths, VERSION)
+    assert first["status"] == "published"
+    after_first = tree_snapshot(repo)
+    index_after_first = (tmp_path / "releases/release-index.json").read_bytes()
+
+    second = publish_simple(tmp_path, repo, key_paths, VERSION)
+    assert second["status"] == "unchanged"
+    assert second["sequence"] == 1
+    assert tree_snapshot(repo) == after_first
+    assert (tmp_path / "releases/release-index.json").read_bytes() == index_after_first
+
+    # Replace the qualified artifact for the same version with different content.
+    other_root = tmp_path / "other-releases"
+    replacement_zip, _ = seed_release(other_root, tmp_path / "other-builds", VERSION, marker="changed payload\n")
+    qualified_zip = tmp_path / "releases" / "qualified" / VERSION / replacement_zip.name
+    qualified_zip.write_bytes(replacement_zip.read_bytes())
+    _write_sidecar_and_index(tmp_path / "releases", qualified_zip, VERSION)
+    with pytest.raises(channel_publish.PublicationError, match="different immutable target"):
+        publish_simple(tmp_path, repo, key_paths, VERSION)
+    assert tree_snapshot(repo) == after_first
+
+    store = StaticRepositoryStore(repo)
+    rel_key = "targets/artifacts/demo/immutable.bin"
+    assert store.put_immutable_bytes("staging", rel_key, b"first") == "created"
+    assert store.put_immutable_bytes("staging", rel_key, b"first") == "unchanged"
+    with pytest.raises(ImmutableConflict):
+        store.put_immutable_bytes("staging", rel_key, b"second")
+    assert store.read_file("staging", rel_key) == b"first"
+
+
+def test_tampered_metadata_and_pointer_target_signature_or_hash_rejected(tmp_path: Path) -> None:
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo")
+    publish_simple(tmp_path, repo, key_paths, VERSION)
+    channel_dir = repo / "staging"
+    timestamp_path = channel_dir / "metadata" / "timestamp.json"
+    original_timestamp = timestamp_path.read_bytes()
+    with serve_channel(channel_dir) as (meta_url, target_url):
+        fresh = tmp_path / "baseline-cache"
+        updater = make_updater(meta_url, target_url, fresh, pinned.read_bytes())
+        updater.refresh()
+
+        doc = json.loads(original_timestamp)
+        doc["signed"]["version"] = doc["signed"]["version"] + 1
+        timestamp_path.write_bytes(json.dumps(doc, sort_keys=True, separators=(",", ":")).encode())
+        tampered = make_updater(meta_url, target_url, tmp_path / "tampered-cache", pinned.read_bytes())
+        with pytest.raises(tuf_exc.RepositoryError):
+            tampered.refresh()
+        timestamp_path.write_bytes(original_timestamp)
+
+        pointer_files = list((channel_dir / "targets" / "channels" / "staging").glob("*.current.json"))
+        assert len(pointer_files) == 1
+        pointer_file = pointer_files[0]
+        original_pointer = pointer_file.read_bytes()
+        tampered_bytes = bytearray(original_pointer)
+        tampered_bytes[len(tampered_bytes) // 2] ^= 0x01
+        pointer_file.write_bytes(bytes(tampered_bytes))
+        try:
+            cache = tmp_path / "pointer-tamper-cache"
+            updater = make_updater(meta_url, target_url, cache, pinned.read_bytes())
+            updater.refresh()
+            info = updater.get_targetinfo(ch.pointer_target_path("staging"))
+            assert info is not None
+            with pytest.raises(tuf_exc.LengthOrHashMismatchError):
+                updater.download_target(info, str(cache / "pointer.json"))
+        finally:
+            pointer_file.write_bytes(original_pointer)
+
+
+def test_wrong_root_unknown_key_and_invalid_bootstrap_rejected(tmp_path: Path) -> None:
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo", prefix="one")
+    publish_simple(tmp_path, repo, key_paths, VERSION)
+    other_repo, _, other_pinned = init_channel(tmp_path, tmp_path / "other-repo", prefix="two")
+    channel_dir = repo / "staging"
+    with serve_channel(channel_dir) as (meta_url, target_url):
+        cache = tmp_path / "wrong-root-cache"
+        updater = make_updater(meta_url, target_url, cache, other_pinned.read_bytes())
+        with pytest.raises(tuf_exc.RepositoryError):
+            updater.refresh()
+
+        root_doc = json.loads(pinned.read_bytes())
+        root_doc["signed"]["consistent_snapshot"] = False
+        tampered_root = json.dumps(root_doc, sort_keys=True, separators=(",", ":")).encode()
+        with pytest.raises(tuf_exc.RepositoryError):
+            make_updater(meta_url, target_url, tmp_path / "bad-bootstrap-cache", tampered_root)
+
+
+def test_expired_timestamp_and_root_metadata_rejected_over_http(tmp_path: Path) -> None:
+    past = utc_now() - timedelta(days=2)
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo-ts", now=past)
+    publish_simple(tmp_path, repo, key_paths, VERSION, now=past)
+    with serve_channel(repo / "staging") as (meta_url, target_url):
+        updater = make_updater(meta_url, target_url, tmp_path / "expired-ts-cache", pinned.read_bytes())
+        with pytest.raises(tuf_exc.ExpiredMetadataError, match="timestamp"):
+            updater.refresh()
+
+    old = utc_now() - timedelta(days=400)
+    repo2, key_paths2, pinned2 = init_channel(tmp_path, tmp_path / "repo-root", prefix="rootexp", now=old)
+    publish_simple(tmp_path, repo2, key_paths2, VERSION, now=utc_now())
+    with serve_channel(repo2 / "staging") as (meta_url, target_url):
+        updater = make_updater(meta_url, target_url, tmp_path / "expired-root-cache", pinned2.read_bytes())
+        with pytest.raises(tuf_exc.ExpiredMetadataError, match="root"):
+            updater.refresh()
+
+
+def test_rollback_and_mixed_metadata_versions_rejected_over_http(tmp_path: Path) -> None:
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo")
+    output_root = tmp_path / "releases"
+    seed_release(output_root, tmp_path / "builds", VERSION)
+    seed_release(output_root, tmp_path / "builds", VERSION2)
+    publish_simple(tmp_path, repo, key_paths, VERSION)
+    channel_dir = repo / "staging"
+    backup_v1 = tmp_path / "channel-v1"
+    shutil.copytree(channel_dir, backup_v1)
+
+    cache = tmp_path / "rollback-cache"
+    with serve_channel(channel_dir) as (meta_url, target_url):
+        updater, pointer1 = refresh_pointer(meta_url, target_url, cache, pinned.read_bytes())
+        assert pointer1["version"] == VERSION
+        publish_simple(tmp_path, repo, key_paths, VERSION2)
+        updater2, pointer2 = refresh_pointer(meta_url, target_url, cache, pinned.read_bytes())
+        assert pointer2["version"] == VERSION2
+        assert pointer2["sequence"] == 2
+
+        # Mixed version: timestamp v3/snapshot v3 but targets metadata replaced with v2 bytes.
+        mixed = tmp_path / "channel-mixed"
+        shutil.copytree(channel_dir, mixed)
+        old_targets = backup_v1 / "metadata" / "2.targets.json"
+        new_targets = mixed / "metadata" / "3.targets.json"
+        assert old_targets.exists() and new_targets.exists()
+        new_targets.write_bytes(old_targets.read_bytes())
+        with serve_channel(mixed) as (mixed_meta, mixed_target):
+            mixed_updater = make_updater(mixed_meta, mixed_target, tmp_path / "mixed-cache", pinned.read_bytes())
+            with pytest.raises(tuf_exc.RepositoryError):
+                mixed_updater.refresh()
+
+    # Rollback attack: serve the old v1 metadata to a client that cached v2.
+    with serve_channel(backup_v1) as (old_meta, old_target):
+        rollback_updater = make_updater(old_meta, old_target, cache, pinned.read_bytes())
+        with pytest.raises(tuf_exc.BadVersionNumberError):
+            rollback_updater.refresh()
+
+
+def test_missing_metadata_and_mismatched_artifact_hash_length_rejected(tmp_path: Path) -> None:
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo")
+    publish_simple(tmp_path, repo, key_paths, VERSION)
+    channel_dir = repo / "staging"
+    with serve_channel(channel_dir) as (meta_url, target_url):
+        # Artifact hash mismatch (same length).
+        artifact_files = [p for p in (channel_dir / "targets" / "artifacts").rglob("*.zip")]
+        assert len(artifact_files) == 1
+        artifact_file = artifact_files[0]
+        original = artifact_file.read_bytes()
+        mutated = bytearray(original)
+        mutated[len(mutated) // 2] ^= 0x01
+        artifact_file.write_bytes(bytes(mutated))
+        try:
+            updater, pointer = refresh_pointer(meta_url, target_url, tmp_path / "hash-cache", pinned.read_bytes())
+            info = updater.get_targetinfo(ch.artifact_target_path(VERSION, "linux/amd64", pointer["artifact"]["name"]))
+            assert info is not None
+            with pytest.raises(tuf_exc.LengthOrHashMismatchError):
+                updater.download_target(info, str(tmp_path / "hash-cache" / "bad.zip"))
+        finally:
+            artifact_file.write_bytes(original)
+        # Artifact length mismatch (truncated).
+        artifact_file.write_bytes(original[:-1])
+        try:
+            updater, pointer = refresh_pointer(meta_url, target_url, tmp_path / "length-cache", pinned.read_bytes())
+            info = updater.get_targetinfo(ch.artifact_target_path(VERSION, "linux/amd64", pointer["artifact"]["name"]))
+            assert info is not None
+            with pytest.raises(tuf_exc.LengthOrHashMismatchError):
+                updater.download_target(info, str(tmp_path / "length-cache" / "short.zip"))
+        finally:
+            artifact_file.write_bytes(original)
+
+    # Missing metadata files each fail closed through the real HTTP client.
+    for missing in ("timestamp.json", "2.snapshot.json", "2.targets.json"):
+        copy = tmp_path / f"missing-{missing.replace('.', '-')}"
+        shutil.copytree(channel_dir, copy)
+        (copy / "metadata" / missing).unlink()
+        with serve_channel(copy) as (bad_meta, bad_target):
+            updater = make_updater(bad_meta, bad_target, tmp_path / f"cache-{missing.replace('.', '-')}", pinned.read_bytes())
+            with pytest.raises(tuf_exc.DownloadError):
+                updater.refresh()
+
+    # Missing pointer target file fails when downloading the verified target.
+    copy = tmp_path / "missing-pointer"
+    shutil.copytree(channel_dir, copy)
+    for pointer_file in (copy / "targets" / "channels" / "staging").glob("*.current.json"):
+        pointer_file.unlink()
+    with serve_channel(copy) as (bad_meta, bad_target):
+        cache = tmp_path / "cache-missing-pointer"
+        updater = make_updater(bad_meta, bad_target, cache, pinned.read_bytes())
+        updater.refresh()
+        info = updater.get_targetinfo(ch.pointer_target_path("staging"))
+        assert info is not None
+        with pytest.raises(tuf_exc.DownloadError):
+            updater.download_target(info, str(cache / "pointer.json"))
+
+
+@pytest.mark.parametrize("kind", ["corrupt", "truncated"])
+def test_corrupt_or_truncated_artifact_rejected_before_publish(tmp_path: Path, kind: str) -> None:
+    repo, key_paths, _ = init_channel(tmp_path, tmp_path / "repo")
+    output_root = tmp_path / "releases"
+    zip_path, _ = seed_release(output_root, tmp_path / "builds", VERSION)
     if kind == "truncated":
         raw = zip_path.read_bytes()
         zip_path.write_bytes(raw[: len(raw) // 2])
     else:
         _make_corrupt_valid_zip(zip_path)
     _write_sidecar_and_index(output_root, zip_path, VERSION)
-    private, public = keypair()
-    kr = keyring(("release-1", public, "active"))
-    transport = LocalFileTransport(tmp_path / "repo")
+    before = tree_snapshot(repo)
     with pytest.raises(channel_publish.PublicationError, match="ZIP verification failed"):
-        channel_publish.publish_release(
-            output_root,
-            VERSION,
-            transport=transport,
-            keyring=kr,
-            signing_key=private,
-            key_id="release-1",
-            apply=True,
-            now=NOW,
-        )
-    assert transport.read_pointer("staging") is None
+        publish_simple(tmp_path, repo, key_paths, VERSION)
+    assert tree_snapshot(repo) == before
+
+
+def test_index_digest_mismatch_rejected_before_publish(tmp_path: Path) -> None:
+    repo, key_paths, _ = init_channel(tmp_path, tmp_path / "repo")
+    output_root = tmp_path / "releases"
+    seed_release(output_root, tmp_path / "builds", VERSION)
+    index = inventory.read_index(output_root)
+    index["releases"][VERSION]["sha256"] = "0" * 64
+    inventory.write_index(output_root, index)
+    with pytest.raises(channel_publish.PublicationError, match="digest does not match"):
+        publish_simple(tmp_path, repo, key_paths, VERSION)
 
 
 @pytest.mark.parametrize(
@@ -595,80 +727,284 @@ def test_corrupt_or_truncated_artifact_is_rejected_before_publish(tmp_path: Path
         ({"linux": "NOT_RUN", "windows": "PASS"}, "qualified", "linux/amd64.*NOT_RUN"),
     ],
 )
-def test_candidate_and_required_platform_qualification_gate_blocks_publish(
-    tmp_path: Path, qualification: dict, state: str, match: str
-) -> None:
+def test_qualification_gate_blocks_publish_before_any_writes(tmp_path: Path, qualification: dict, state: str, match: str) -> None:
+    repo, key_paths, _ = init_channel(tmp_path, tmp_path / "repo")
     output_root = tmp_path / "releases"
-    seed_release(output_root, tmp_path / "builds", state=state, qualification=qualification)
-    private, public = keypair()
-    kr = keyring(("release-1", public, "active"))
-    transport = LocalFileTransport(tmp_path / "repo")
+    seed_release(output_root, tmp_path / "builds", VERSION, state=state, qualification=qualification)
+    before = tree_snapshot(repo)
     with pytest.raises(channel_publish.QualificationError, match=match):
+        publish_simple(tmp_path, repo, key_paths, VERSION)
+    assert tree_snapshot(repo) == before
+
+
+def test_cas_failure_preserves_previous_timestamp_and_retry_succeeds(tmp_path: Path) -> None:
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo")
+    output_root = tmp_path / "releases"
+    seed_release(output_root, tmp_path / "builds", VERSION)
+    seed_release(output_root, tmp_path / "builds", VERSION2)
+    publish_simple(tmp_path, repo, key_paths, VERSION)
+    channel_dir = repo / "staging"
+    timestamp_path = channel_dir / "metadata" / "timestamp.json"
+    old_timestamp = timestamp_path.read_bytes()
+
+    class FailTimestampOnceStore(StaticRepositoryStore):
+        fail_next = True
+
+        def write_metadata(self, channel, role, version, data, *, expected_previous_sha256=None):
+            if role == "timestamp" and self.fail_next:
+                self.fail_next = False
+                raise CasConflict("simulated timestamp CAS failure")
+            return super().write_metadata(channel, role, version, data, expected_previous_sha256=expected_previous_sha256)
+
+    failing_store = FailTimestampOnceStore(repo)
+    with pytest.raises(CasConflict, match="simulated timestamp CAS failure"):
         channel_publish.publish_release(
             output_root,
-            VERSION,
-            transport=transport,
-            keyring=kr,
-            signing_key=private,
-            key_id="release-1",
+            VERSION2,
+            repository=failing_store,
+            channel="staging",
+            signers=load_signers(key_paths),
             apply=True,
-            now=NOW,
+            now=utc_now(),
         )
-    assert transport.read_pointer("staging") is None
+    assert timestamp_path.read_bytes() == old_timestamp
+    index = inventory.read_index(output_root)
+    assert index["releases"][VERSION]["active_channels"] == ["staging"]
+    assert "active_channels" not in index["releases"][VERSION2]
 
+    # The old timestamp still pins the old consistent-snapshot state.
+    with serve_channel(channel_dir) as (meta_url, target_url):
+        _, pointer = refresh_pointer(meta_url, target_url, tmp_path / "after-cas-cache", pinned.read_bytes())
+        assert pointer["version"] == VERSION
 
-def test_withdrawal_is_monotonic_idempotent_and_preserves_metadata_sequence(tmp_path: Path) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    seed_release(output_root, tmp_path / "builds", "1.0.0-beta.2")
-    transport = LocalFileTransport(repo)
-    published = channel_publish.publish_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
+    retry = channel_publish.publish_release(
+        output_root,
+        VERSION2,
+        repository=StaticRepositoryStore(repo),
+        channel="staging",
+        signers=load_signers(key_paths),
+        apply=True,
+        now=utc_now(),
     )
-    previous_pointer = transport.read_pointer("staging").data
+    assert retry["status"] == "published"
+    assert retry["sequence"] == 2
+    assert retry["targets_version"] == 3
+    assert retry["snapshot_version"] == 3
+    assert retry["timestamp_version"] == 3
+    with serve_channel(channel_dir) as (meta_url, target_url):
+        _, pointer = refresh_pointer(meta_url, target_url, tmp_path / "retry-cache", pinned.read_bytes())
+        assert pointer["version"] == VERSION2
+        assert pointer["sequence"] == 2
+
+    store = StaticRepositoryStore(repo)
+    with pytest.raises(CasConflict):
+        store.write_metadata("staging", "timestamp", 9, b"{}", expected_previous_sha256="0" * 64)
+
+
+def test_withdraw_denies_target_is_idempotent_and_allows_new_release(tmp_path: Path) -> None:
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo")
+    output_root = tmp_path / "releases"
+    seed_release(output_root, tmp_path / "builds", VERSION)
+    seed_release(output_root, tmp_path / "builds", VERSION2)
+    published = publish_simple(tmp_path, repo, key_paths, VERSION)
+    channel_dir = repo / "staging"
+    before_versions = (published["targets_version"], published["snapshot_version"], published["timestamp_version"])
+
+    before_withdraw_plan = tree_snapshot(channel_dir)
+    planned = channel_publish.withdraw_release(
+        output_root, VERSION, repository=repo, channel="staging", apply=False, now=utc_now()
+    )
+    assert planned["status"] == "planned"
+    assert planned["dry_run"] is True
+    assert tree_snapshot(channel_dir) == before_withdraw_plan
+
     withdrawn = channel_publish.withdraw_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
+        output_root,
+        VERSION,
+        repository=repo,
+        channel="staging",
+        signers=load_signers(key_paths),
+        apply=True,
+        now=utc_now(),
     )
     assert withdrawn["status"] == "withdrawn"
-    assert withdrawn["sequence"] == published["sequence"] + 1
-    pointer = transport.read_pointer("staging")
-    doc = cm.verify_signed_document(
-        pointer.data, keyring=kr, now=NOW, expected_kind="channel", previous=previous_pointer
+    assert withdrawn["sequence"] == 2
+    assert (withdrawn["targets_version"], withdrawn["snapshot_version"], withdrawn["timestamp_version"]) == (
+        before_versions[0] + 1,
+        before_versions[1] + 1,
+        before_versions[2] + 1,
     )
-    assert doc.payload["action"] == "withdraw"
-    assert doc.payload["withdrawn_version"] == VERSION
-    assert doc.payload["version"] is None
-    assert doc.payload["release_metadata_sha256"] is None
-    assert doc.payload["sequence"] == 2
     index = inventory.read_index(output_root)
     assert index["releases"][VERSION]["active_channels"] == []
     assert index["releases"][VERSION]["distributed"] is True
-    assert index["releases"][VERSION]["channel_sequences"]["staging"] == 2
-    # Retry is idempotent and does not increment sequence or rewrite the pointer.
+
+    with serve_channel(channel_dir) as (meta_url, target_url):
+        cache = tmp_path / "withdraw-cache"
+        updater, pointer = refresh_pointer(meta_url, target_url, cache, pinned.read_bytes())
+        assert pointer["action"] == "withdraw"
+        assert pointer["withdrawn_version"] == VERSION
+        assert updater.get_targetinfo(ch.artifact_target_path(VERSION, "linux/amd64", f"FactoriX-{VERSION}-linux-amd64-offline.zip")) is None
+        assert updater.get_targetinfo(ch.release_target_path(VERSION, "linux/amd64")) is None
+
+    timestamp_before_retry = (channel_dir / "metadata" / "timestamp.json").read_bytes()
     retry = channel_publish.withdraw_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
+        output_root,
+        VERSION,
+        repository=repo,
+        channel="staging",
+        signers=load_signers(key_paths),
+        apply=True,
+        now=utc_now(),
     )
     assert retry["status"] == "unchanged"
     assert retry["sequence"] == 2
-    assert transport.read_pointer("staging").data == pointer.data
+    assert (channel_dir / "metadata" / "timestamp.json").read_bytes() == timestamp_before_retry
     with pytest.raises(channel_publish.PublicationError, match="different version"):
         channel_publish.withdraw_release(
             output_root,
-            "1.0.0-beta.2",
-            transport=transport,
-            keyring=kr,
-            signing_key=private,
-            key_id=key_id,
+            VERSION2,
+            repository=repo,
+            channel="staging",
+            signers=load_signers(key_paths),
             apply=True,
-            now=NOW,
+            now=utc_now(),
         )
-    with pytest.raises(cm.SequenceError):
-        cm.verify_signed_document(previous_pointer, keyring=kr, now=NOW, expected_kind="channel", previous=pointer.data)
+
+    republished = publish_simple(tmp_path, repo, key_paths, VERSION2)
+    assert republished["status"] == "published"
+    assert republished["sequence"] == 3
+    with serve_channel(channel_dir) as (meta_url, target_url):
+        _, pointer = refresh_pointer(meta_url, target_url, tmp_path / "post-withdraw-cache", pinned.read_bytes())
+        assert pointer["action"] == "publish"
+        assert pointer["version"] == VERSION2
+        assert pointer["sequence"] == 3
 
 
-def test_retention_protects_active_pinned_distributed_and_withdrawn_releases(tmp_path: Path) -> None:
+def _convert_channel_reference(channel_dir: Path, key_paths: dict[str, Path | list[Path]], old_channel: str, new_channel: str) -> None:
+    """Test-only helper to turn a published copy into an existing reference for another channel name."""
+    metadata_dir = channel_dir / "metadata"
+    old_path = ch.pointer_target_path(old_channel)
+    new_path = ch.pointer_target_path(new_channel)
+    targets_md = Metadata.from_bytes((metadata_dir / "2.targets.json").read_bytes())
+    old_info = targets_md.signed.targets.pop(old_path)
+    old_file = channel_dir / "targets" / old_info.get_prefixed_paths()[0]
+    pointer_doc = json.loads(old_file.read_bytes())
+    pointer_doc["channel"] = new_channel
+    pointer_bytes = ch.encode_json(pointer_doc)
+    new_info = TargetFile.from_data(new_path, pointer_bytes)
+    targets_md.signed.targets[new_path] = new_info
+    new_file = channel_dir / "targets" / new_info.get_prefixed_paths()[0]
+    new_file.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    new_file.write_bytes(pointer_bytes)
+    new_file.chmod(0o600)
+    old_file.unlink()
+    try:
+        old_file.parent.rmdir()
+    except OSError:
+        pass
+    targets_md.signatures.clear()
+    for signer in load_signers(key_paths)["targets"]:
+        targets_md.sign(signer, append=True)
+    targets_bytes = targets_md.to_bytes()
+    (metadata_dir / "2.targets.json").write_bytes(targets_bytes)
+
+    snapshot_md = Metadata.from_bytes((metadata_dir / "2.snapshot.json").read_bytes())
+    snapshot_md.signed.meta["targets.json"] = MetaFile.from_data(2, targets_bytes, ["sha256"])
+    snapshot_md.signatures.clear()
+    for signer in load_signers(key_paths)["snapshot"]:
+        snapshot_md.sign(signer, append=True)
+    snapshot_bytes = snapshot_md.to_bytes()
+    (metadata_dir / "2.snapshot.json").write_bytes(snapshot_bytes)
+
+    timestamp_md = Metadata.from_bytes((metadata_dir / "timestamp.json").read_bytes())
+    timestamp_md.signed.snapshot_meta = MetaFile.from_data(2, snapshot_bytes, ["sha256"])
+    timestamp_md.signatures.clear()
+    for signer in load_signers(key_paths)["timestamp"]:
+        timestamp_md.sign(signer, append=True)
+    (metadata_dir / "timestamp.json").write_bytes(timestamp_md.to_bytes())
+
+
+def test_stable_writes_hard_denied_and_stable_reference_inspect_unchanged(tmp_path: Path) -> None:
+    repo, key_paths, pinned = init_channel(tmp_path, tmp_path / "repo")
+    output_root = tmp_path / "releases"
+    seed_release(output_root, tmp_path / "builds", VERSION)
+    published = publish_simple(tmp_path, repo, key_paths, VERSION)
+
+    # Simulate an existing stable reference (never written by this module) for read-only inspection.
+    stable_dir = repo / "stable"
+    shutil.copytree(repo / "staging", stable_dir)
+    _convert_channel_reference(stable_dir, key_paths, "staging", "stable")
+    stable_before = tree_snapshot(stable_dir)
+
+    inspected = channel_client.inspect_channel(repo, "stable", pinned, expected_version=VERSION)
+    assert inspected["verified"] is True
+    assert inspected["channel"] == "stable"
+    assert inspected["version"] == VERSION
+    assert tree_snapshot(stable_dir) == stable_before
+
+    for apply in (False, True):
+        with pytest.raises(channel_publish.PolicyError, match="Stable"):
+            channel_publish.publish_release(
+                output_root,
+                VERSION,
+                repository=repo,
+                channel="stable",
+                signers=load_signers(key_paths) if apply else None,
+                apply=apply,
+                now=utc_now(),
+            )
+    with pytest.raises(channel_publish.PolicyError, match="Stable"):
+        channel_publish.promote_release(
+            output_root,
+            VERSION,
+            repository=repo,
+            from_channel="staging",
+            to_channel="stable",
+            signers=load_signers(key_paths),
+            apply=True,
+            now=utc_now(),
+        )
+    with pytest.raises(channel_publish.PolicyError, match="Stable"):
+        channel_publish.withdraw_release(
+            output_root,
+            VERSION,
+            repository=repo,
+            channel="stable",
+            signers=load_signers(key_paths),
+            apply=True,
+            now=utc_now(),
+        )
+    with pytest.raises(channel_publish.PolicyError, match="Stable"):
+        ch.initialize_repository(
+            repo,
+            "stable",
+            role_signers=load_signers(key_paths, roles=ch.ROLES),
+            apply=True,
+            now=utc_now(),
+        )
+    with pytest.raises(channel_publish.PolicyError, match="Stable"):
+        ch.rotate_root(
+            repo,
+            "stable",
+            old_root_signers=[ch.load_signer(key_paths["root"])],
+            new_root_signers=[ch.load_signer(key_paths["root"])],
+            apply=True,
+            now=utc_now(),
+        )
+    assert tree_snapshot(stable_dir) == stable_before
+    assert published["channel"] == "staging"
+
+
+def test_retention_protects_active_promoted_withdrawn_pinned_and_distributed(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    staging_keys = make_key_set(tmp_path / "keys", "stg")
+    internal_keys = make_key_set(tmp_path / "keys", "int")
+    ch.initialize_repository(repo, "staging", role_signers=load_signers(staging_keys, roles=ch.ROLES), apply=True, now=utc_now())
+    ch.initialize_repository(repo, "internal", role_signers=load_signers(internal_keys, roles=ch.ROLES), apply=True, now=utc_now())
     output_root = tmp_path / "releases"
     versions = {
         "published": "1.0.0-published",
+        "promoted": "1.0.0-promoted",
         "withdrawn": "1.0.0-withdrawn",
         "pinned": "1.0.0-pinned",
         "active": "1.0.0-active",
@@ -685,373 +1021,377 @@ def test_retention_protects_active_pinned_distributed_and_withdrawn_releases(tmp
             qualified_at=f"2026-12-{day:02d}T00:00:00+00:00",
         )
         day += 1
-    private, public = keypair()
-    kr = keyring(("release-1", public, "active"))
-    transport = LocalFileTransport(tmp_path / "repo")
-    channel_publish.publish_release(
+
+    publish_simple(tmp_path, repo, staging_keys, versions["published"])
+    publish_simple(tmp_path, repo, staging_keys, versions["promoted"])
+    promoted = channel_publish.promote_release(
         output_root,
-        versions["published"],
-        transport=transport,
-        keyring=kr,
-        signing_key=private,
-        key_id="release-1",
+        versions["promoted"],
+        repository=repo,
+        from_channel="staging",
+        to_channel="internal",
+        signers=load_signers(internal_keys),
         apply=True,
-        now=NOW,
+        now=utc_now(),
     )
-    channel_publish.publish_release(
-        output_root,
-        versions["withdrawn"],
-        transport=transport,
-        keyring=kr,
-        signing_key=private,
-        key_id="release-1",
-        apply=True,
-        now=NOW,
-    )
+    assert promoted["status"] == "promoted"
+    assert promoted["channel"] == "internal"
+    publish_simple(tmp_path, repo, staging_keys, versions["withdrawn"])
     channel_publish.withdraw_release(
         output_root,
         versions["withdrawn"],
-        transport=transport,
-        keyring=kr,
-        signing_key=private,
-        key_id="release-1",
+        repository=repo,
+        channel="staging",
+        signers=load_signers(staging_keys),
         apply=True,
-        now=NOW,
+        now=utc_now(),
     )
     candidates = retention.retention_candidates(output_root, limit=0)
     assert [path.name for path in candidates] == [versions["free"]]
     index = inventory.read_index(output_root)
-    assert index["releases"][versions["published"]]["distributed"] is True
+    assert index["releases"][versions["published"]]["active_channels"] == ["staging"]
+    assert index["releases"][versions["promoted"]]["active_channels"] == ["internal", "staging"]
+    assert index["releases"][versions["withdrawn"]]["active_channels"] == []
     assert index["releases"][versions["withdrawn"]]["distributed"] is True
-    assert index["releases"][versions["active"]]["active_channels"] == ["staging"]
     assert index["releases"][versions["pinned"]]["pinned"] is True
+    assert index["releases"][versions["active"]]["active_channels"] == ["staging"]
 
 
-def test_stable_channel_is_never_default_and_cli_default_is_read_only(tmp_path: Path, capsys) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    default_result = channel_publish.publish_release(
-        output_root, VERSION, transport=LocalFileTransport(repo), keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    assert default_result["channel"] == "staging"
-    transport = LocalFileTransport(repo)
-    assert transport.read_pointer("staging") is not None
-    assert transport.read_pointer("stable") is None
-    assert inventory.read_index(output_root)["releases"][VERSION]["active_channels"] == ["staging"]
-    with pytest.raises(channel_publish.PolicyError, match="allow_stable"):
-        channel_publish.publish_release(
-            output_root,
-            VERSION,
-            transport=transport,
-            keyring=kr,
-            signing_key=private,
-            key_id=key_id,
-            channel="stable",
-            apply=True,
-            now=NOW,
-        )
-    assert transport.read_pointer("stable") is None
-    with pytest.raises(channel_publish.PolicyError, match="allow_stable"):
-        channel_publish.publish_release(
-            output_root,
-            VERSION,
-            transport=transport,
-            keyring=kr,
-            signing_key=None,
-            channel="stable",
-            apply=False,
-            now=NOW,
-        )
-    stable_result = channel_publish.publish_release(
-        output_root,
-        VERSION,
-        transport=transport,
-        keyring=kr,
-        signing_key=private,
-        key_id=key_id,
-        channel="stable",
-        allow_stable=True,
-        apply=True,
-        now=NOW,
-    )
-    assert stable_result["status"] == "published"
-    assert transport.read_pointer("stable") is not None
-    assert sorted(inventory.read_index(output_root)["releases"][VERSION]["active_channels"]) == ["stable", "staging"]
-
-    # CLI parser defaults: staging, dry-run (no --apply).
-    public_hex = private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
-    keyring_path = tmp_path / "keyring.json"
-    write_keyring_file(keyring_path, (key_id, public_hex, "active"))
-    parsed = cli.parser().parse_args(["publish", "--version", VERSION, "--keyring", str(keyring_path)])
-    assert parsed.channel == "staging"
-    assert parsed.apply is False
-    assert parsed.dry_run is False
-    cli_repo = tmp_path / "cli-repo"
-    index_before = (output_root / "release-index.json").read_bytes()
-    code = cli.main(
-        [
-            "--output-root",
-            str(output_root),
-            "publish",
-            "--version",
-            VERSION,
-            "--keyring",
-            str(keyring_path),
-            "--repository",
-            str(cli_repo),
-            "--now",
-            cm.format_utc(NOW),
-        ]
-    )
-    assert code == 0
-    printed = json.loads(capsys.readouterr().out)
-    assert printed["dry_run"] is True
-    assert printed["status"] in {"planned", "unchanged"}
-    assert printed["channel"] == "staging"
-    assert not cli_repo.exists()
-    assert (output_root / "release-index.json").read_bytes() == index_before
-
-
-def test_promote_release_to_stable_is_explicit_and_preserves_staging(tmp_path: Path) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    transport = LocalFileTransport(repo)
-    channel_publish.publish_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    staging_pointer = transport.read_pointer("staging").data
-    promoted = channel_publish.promote_release(
-        output_root,
-        VERSION,
-        transport=transport,
-        keyring=kr,
-        signing_key=private,
-        key_id=key_id,
-        from_channel="staging",
-        to_channel="stable",
-        allow_stable=True,
-        apply=True,
-        now=NOW,
-    )
-    assert promoted["status"] == "promoted"
-    assert promoted["channel"] == "stable"
-    assert promoted["sequence"] == 1
-    assert transport.read_pointer("staging").data == staging_pointer
-    stable_doc = cm.verify_signed_document(
-        transport.read_pointer("stable").data,
-        keyring=kr,
-        now=NOW,
-        expected_kind="channel",
-        expected_channel="stable",
-        expected_version=VERSION,
-    )
-    assert stable_doc.payload["action"] == "promote"
-    assert sorted(inventory.read_index(output_root)["releases"][VERSION]["active_channels"]) == ["stable", "staging"]
-    with pytest.raises(channel_publish.PolicyError, match="allow_stable"):
-        channel_publish.promote_release(
-            output_root,
-            VERSION,
-            transport=transport,
-            keyring=kr,
-            signing_key=None,
-            from_channel="staging",
-            to_channel="stable",
-            allow_stable=False,
-            apply=False,
-            now=NOW,
-        )
-
-
-def test_key_rotation_and_revocation_metadata(tmp_path: Path) -> None:
-    output_root, repo, kr1, private1, key_id1 = publish_fixture(tmp_path)
-    private2, public2 = keypair()
-    seed_release(output_root, tmp_path / "builds", "1.0.0-beta.2")
-    transport = LocalFileTransport(repo)
-    channel_publish.publish_release(
-        output_root, VERSION, transport=transport, keyring=kr1, signing_key=private1, key_id=key_id1, apply=True, now=NOW
-    )
-    first_pointer = transport.read_pointer("staging").data
-    both = keyring((key_id1, keyring_public_hex(private1), "active"), ("release-2", public2, "active"))
-    rotated = channel_publish.publish_release(
-        output_root,
-        "1.0.0-beta.2",
-        transport=transport,
-        keyring=both,
-        signing_key=private2,
-        key_id="release-2",
-        apply=True,
-        now=NOW,
-    )
-    second_pointer = transport.read_pointer("staging").data
-    assert rotated["sequence"] == 2
-    second_doc = cm.verify_signed_document(
-        second_pointer, keyring=both, now=NOW, expected_kind="channel", previous=first_pointer
-    )
-    assert second_doc.payload["key_policy"]["previous_key_id"] == key_id1
-    retired = keyring((key_id1, keyring_public_hex(private1), "retired"), ("release-2", public2, "active"))
-    assert cm.verify_signed_document(first_pointer, keyring=retired, now=NOW, expected_kind="channel").key_id == key_id1
-    revoked = keyring((key_id1, keyring_public_hex(private1), "revoked"), ("release-2", public2, "active"))
-    with pytest.raises(cm.KeyPolicyError, match="revoked"):
-        cm.verify_signed_document(first_pointer, keyring=revoked, now=NOW, expected_kind="channel")
-    assert cm.verify_signed_document(second_pointer, keyring=revoked, now=NOW, expected_kind="channel").key_id == "release-2"
-
-    # Rotating key id without previous_key_id metadata is rejected.
-    bad_payload = deepcopy(second_doc.payload)
-    bad_payload["sequence"] = 3
-    bad_payload["issued_at"] = cm.format_utc(NOW)
-    bad_payload["expires_at"] = cm.format_utc(NOW + timedelta(days=14))
-    bad_payload["key_policy"] = cm.make_key_policy(previous_key_id=None, revoked_key_ids=[])
-    bad_raw = cm.sign_payload(bad_payload, private2, "release-2", keyring=both)
-    with pytest.raises(cm.KeyPolicyError, match="previous_key_id"):
-        cm.verify_signed_document(bad_raw, keyring=both, now=NOW, expected_kind="channel", previous=first_pointer)
-
-    # A metadata document cannot revoke the key that signs it.
-    self_revoked = deepcopy(second_doc.payload)
-    self_revoked["sequence"] = 3
-    self_revoked["key_policy"] = cm.make_key_policy(previous_key_id=key_id1, revoked_key_ids=["release-2"])
-    with pytest.raises(cm.KeyPolicyError, match="it revokes"):
-        cm.sign_payload(self_revoked, private2, "release-2", keyring=both)
-
-
-def keyring_public_hex(private: Ed25519PrivateKey) -> str:
-    return private.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw).hex()
-
-
-def test_cli_publish_defaults_to_dry_run_and_requires_apply_and_stable_opt_in(tmp_path: Path, capsys) -> None:
-    output_root = tmp_path / "releases"
-    seed_release(output_root, tmp_path / "builds")
-    private, public = keypair()
-    keyring_file = tmp_path / "keyring.json"
-    key_file = tmp_path / "signing.key"
-    write_keyring_file(keyring_file, ("release-1", public, "active"))
-    write_private_key_file(key_file, private)
+def test_root_threshold_is_enforced_by_python_tuf_and_rotation_supported(tmp_path: Path) -> None:
     repo = tmp_path / "repo"
-    now_text = cm.format_utc(NOW)
-    base = [
-        "--output-root",
-        str(output_root),
-        "publish",
-        "--version",
+    key_paths = make_key_set(tmp_path / "keys", "rootthr")
+    extra_root = make_key_file(tmp_path / "keys" / "rootthr", "rootthr-root-2")
+    role_paths: dict[str, Path | list[Path]] = dict(key_paths)
+    role_paths["root"] = [key_paths["root"], extra_root]
+    role_signers = load_signers(role_paths, roles=ch.ROLES)
+    result = ch.initialize_repository(
+        repo,
+        "staging",
+        role_signers=role_signers,
+        thresholds={"root": 2},
+        apply=True,
+        now=utc_now(),
+    )
+    assert result["thresholds"]["root"] == 2
+    pinned = copy_pinned_root(repo, "staging", tmp_path / "pinned" / "rootthr-root.json")
+    root_md = Metadata.from_bytes(pinned.read_bytes())
+    assert len(root_md.signatures) == 2
+
+    # python-tuf rejects a bootstrap root that only meets 1/2 threshold.
+    root_doc = json.loads(pinned.read_bytes())
+    root_doc["signatures"] = root_doc["signatures"][:1]
+    bad_root = json.dumps(root_doc).encode()
+    with pytest.raises(tuf_exc.UnsignedMetadataError, match="1/2"):
+        Updater(
+            metadata_dir=str(tmp_path / "bad-root-meta"),
+            metadata_base_url="http://127.0.0.1:1/metadata/",
+            target_dir=str(tmp_path / "bad-root-targets"),
+            target_base_url="http://127.0.0.1:1/targets/",
+            bootstrap=bad_root,
+        )
+
+    output_root = tmp_path / "releases"
+    seed_release(output_root, tmp_path / "builds", VERSION)
+    published = channel_publish.publish_release(
+        output_root,
         VERSION,
-        "--keyring",
-        str(keyring_file),
-        "--repository",
-        str(repo),
-        "--now",
-        now_text,
-    ]
-    assert cli.main(base) == 0
+        repository=repo,
+        channel="staging",
+        signers=load_signers(role_paths),
+        apply=True,
+        now=utc_now(),
+    )
+    assert published["status"] == "published"
+
+    new_root_file = make_key_file(tmp_path / "keys" / "rootthr", "rootthr-root-new")
+    old_signers = [ch.load_signer(key_paths["root"]), ch.load_signer(extra_root)]
+    new_signer = ch.load_signer(new_root_file)
+    rotated = ch.rotate_root(
+        repo,
+        "staging",
+        old_root_signers=old_signers,
+        new_root_signers=[new_signer],
+        new_threshold=1,
+        apply=True,
+        now=utc_now(),
+    )
+    assert rotated["status"] == "rotated"
+    assert rotated["root_version"] == 2
+    assert (repo / "staging" / "metadata" / "2.root.json").exists()
+
+    with serve_channel(repo / "staging") as (meta_url, target_url):
+        cache = tmp_path / "rotated-client-cache"
+        updater, pointer = refresh_pointer(meta_url, target_url, cache, pinned.read_bytes())
+        assert pointer["version"] == VERSION
+        assert (cache / "metadata" / "root_history" / "2.root.json").exists()
+
+    # Rotation without old-root threshold fails closed and leaves root current.
+    with pytest.raises(channel_publish.PublicationError, match="old root threshold"):
+        ch.rotate_root(
+            repo,
+            "staging",
+            old_root_signers=[old_signers[0]],
+            new_root_signers=[ch.load_signer(key_paths["root"])],
+            new_threshold=1,
+            apply=True,
+            now=utc_now(),
+        )
+    assert Metadata.from_bytes((repo / "staging" / "metadata" / "root.json").read_bytes()).signed.version == 2
+
+
+def test_publisher_enforces_role_thresholds_and_authorized_keys_before_writes(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    key_paths = make_key_set(tmp_path / "keys", "tthr")
+    extra_target = make_key_file(tmp_path / "keys" / "tthr", "tthr-targets-2")
+    role_paths: dict[str, Path | list[Path]] = dict(key_paths)
+    role_paths["targets"] = [key_paths["targets"], extra_target]
+    ch.initialize_repository(
+        repo,
+        "staging",
+        role_signers=load_signers(role_paths, roles=ch.ROLES),
+        thresholds={"targets": 2},
+        apply=True,
+        now=utc_now(),
+    )
+    pinned = copy_pinned_root(repo, "staging", tmp_path / "pinned" / "tthr-root.json")
+    output_root = tmp_path / "releases"
+    seed_release(output_root, tmp_path / "builds", VERSION)
+    before = tree_snapshot(repo)
+
+    partial_signers = {
+        "targets": [ch.load_signer(key_paths["targets"])],
+        "snapshot": [ch.load_signer(key_paths["snapshot"])],
+        "timestamp": [ch.load_signer(key_paths["timestamp"])],
+    }
+    with pytest.raises(channel_publish.PolicyError, match="Insufficient authorized targets signing keys"):
+        channel_publish.publish_release(
+            output_root,
+            VERSION,
+            repository=repo,
+            channel="staging",
+            signers=partial_signers,
+            apply=True,
+            now=utc_now(),
+        )
+    assert tree_snapshot(repo) == before
+
+    full_signers = {
+        "targets": [ch.load_signer(key_paths["targets"]), ch.load_signer(extra_target)],
+        "snapshot": [ch.load_signer(key_paths["snapshot"])],
+        "timestamp": [ch.load_signer(key_paths["timestamp"])],
+    }
+    published = channel_publish.publish_release(
+        output_root,
+        VERSION,
+        repository=repo,
+        channel="staging",
+        signers=full_signers,
+        apply=True,
+        now=utc_now(),
+    )
+    assert published["status"] == "published"
+    with serve_channel(repo / "staging") as (meta_url, target_url):
+        _, pointer = refresh_pointer(meta_url, target_url, tmp_path / "thr-cache", pinned.read_bytes())
+        assert pointer["version"] == VERSION
+
+
+def test_missing_tuf_dependency_fails_closed_with_clear_message(tmp_path: Path, monkeypatch) -> None:
+    output_root = tmp_path / "releases"
+    seed_release(output_root, tmp_path / "builds", VERSION)
+    monkeypatch.setattr(ch, "_TUF_IMPORT_ERROR", ImportError("simulated missing python-tuf"))
+    with pytest.raises(ch.TufDependencyError, match="requirements-release.txt"):
+        ch.initialize_repository(tmp_path / "repo", "staging", role_signers={}, apply=True)
+    with pytest.raises(ch.TufDependencyError, match="requirements-release.txt"):
+        channel_publish.publish_release(output_root, VERSION, repository=tmp_path / "repo", apply=True)
+    with pytest.raises(ch.TufDependencyError, match="requirements-release.txt"):
+        channel_publish.load_qualified_release(output_root, VERSION)
+    with pytest.raises(ch.TufDependencyError, match="requirements-release.txt"):
+        channel_client.verify_channel(tmp_path / "repo", "staging", tmp_path / "root.json")
+    assert not (tmp_path / "repo").exists()
+
+
+def test_streaming_artifact_reads_and_bounded_immutable_store(tmp_path: Path, monkeypatch) -> None:
+    repo, key_paths, _ = init_channel(tmp_path, tmp_path / "repo")
+    output_root = tmp_path / "releases"
+    zip_path, _ = seed_release(output_root, tmp_path / "builds", VERSION)
+    zip_name = zip_path.name
+    original_read_bytes = Path.read_bytes
+
+    def guarded_read_bytes(self):
+        if self.name == zip_name:
+            raise AssertionError("artifact must be read through bounded streaming, not read_bytes")
+        return original_read_bytes(self)
+
+    monkeypatch.setattr(Path, "read_bytes", guarded_read_bytes)
+    result = channel_publish.publish_release(
+        output_root,
+        VERSION,
+        repository=repo,
+        channel="staging",
+        signers=load_signers(key_paths),
+        apply=True,
+        now=utc_now(),
+    )
+    assert result["status"] == "published"
+    monkeypatch.setattr(Path, "read_bytes", original_read_bytes)
+
+    store = StaticRepositoryStore(repo)
+    source = tmp_path / "source.bin"
+    source.write_bytes(b"x" * 100)
+    with pytest.raises(StoreError, match="does not match expected bounded length"):
+        store.put_immutable_stream(
+            "staging",
+            "targets/bounded.bin",
+            source,
+            expected_length=101,
+            expected_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+            max_bytes=1024,
+        )
+    with pytest.raises(StoreError, match="size bound|does not match"):
+        store.put_immutable_stream(
+            "staging",
+            "targets/bounded.bin",
+            source,
+            expected_length=100,
+            expected_sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+            max_bytes=50,
+        )
+    with pytest.raises(StoreError, match="did not match its expected length/SHA-256"):
+        store.put_immutable_stream(
+            "staging",
+            "targets/bounded.bin",
+            source,
+            expected_length=100,
+            expected_sha256="0" * 64,
+            max_bytes=1024,
+        )
+    assert store.read_file("staging", "targets/bounded.bin") is None
+
+    # Publisher refuses oversized on-disk artifact before reading it.
+    monkeypatch.setattr(ch, "MAX_ARTIFACT_BYTES", 10)
+    before = tree_snapshot(repo)
+    with pytest.raises(channel_publish.PublicationError, match="size bound"):
+        channel_publish.load_qualified_release(output_root, VERSION)
+    assert tree_snapshot(repo) == before
+
+
+def test_cli_publish_promote_withdraw_and_stable_denial(tmp_path: Path, capsys) -> None:
+    repo = tmp_path / "repo"
+    staging_keys = make_key_set(tmp_path / "keys", "cli-stg")
+    internal_keys = make_key_set(tmp_path / "keys", "cli-int")
+    ch.initialize_repository(repo, "staging", role_signers=load_signers(staging_keys, roles=ch.ROLES), apply=True, now=utc_now())
+    ch.initialize_repository(repo, "internal", role_signers=load_signers(internal_keys, roles=ch.ROLES), apply=True, now=utc_now())
+    staging_pinned = copy_pinned_root(repo, "staging", tmp_path / "pinned" / "cli-staging-root.json")
+    internal_pinned = copy_pinned_root(repo, "internal", tmp_path / "pinned" / "cli-internal-root.json")
+    output_root = tmp_path / "releases"
+    seed_release(output_root, tmp_path / "builds", VERSION)
+    now_text = ch.format_utc(utc_now())
+
+    def pub_args(apply: bool, channel: str = "staging", keys: dict[str, Path | list[Path]] | None = None):
+        keys = keys or staging_keys
+        args = [
+            "--output-root", str(output_root), "publish", "--version", VERSION,
+            "--repository", str(repo), "--channel", channel, "--now", now_text,
+        ]
+        if apply:
+            args.append("--apply")
+            raw_targets = keys["targets"]
+            target_items = raw_targets if isinstance(raw_targets, list) else [raw_targets]
+            for path in target_items:
+                args.extend(["--targets-key", str(path)])
+            args.extend([
+                "--snapshot-key", str(keys["snapshot"]),
+                "--timestamp-key", str(keys["timestamp"]),
+            ])
+        return args
+
+    before_repo = tree_snapshot(repo)
+    before_index = (output_root / "release-index.json").read_bytes()
+    assert cli.main(pub_args(False)) == 0
     planned = json.loads(capsys.readouterr().out)
     assert planned["dry_run"] is True
     assert planned["status"] == "planned"
     assert planned["channel"] == "staging"
-    assert not repo.exists()
+    assert tree_snapshot(repo) == before_repo
+    assert (output_root / "release-index.json").read_bytes() == before_index
 
-    apply_args = base + ["--apply", "--signing-key", str(key_file), "--key-id", "release-1"]
-    assert cli.main(apply_args) == 0
-    applied = json.loads(capsys.readouterr().out)
-    assert applied["dry_run"] is False
-    assert applied["status"] == "published"
-    transport = LocalFileTransport(repo)
-    assert transport.read_pointer("staging") is not None
+    assert cli.main(pub_args(True)) == 0
+    published = json.loads(capsys.readouterr().out)
+    assert published["status"] == "published"
+    assert published["channel"] == "staging"
 
-    stable_args = [
-        "--output-root",
-        str(output_root),
-        "publish",
-        "--version",
-        VERSION,
-        "--channel",
-        "stable",
-        "--keyring",
-        str(keyring_file),
-        "--repository",
-        str(repo),
-        "--now",
-        now_text,
-        "--apply",
-        "--signing-key",
-        str(key_file),
-        "--key-id",
-        "release-1",
+    assert cli.main(pub_args(True)) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "unchanged"
+
+    promote_dry_args = [
+        "--output-root", str(output_root), "promote", "--version", VERSION,
+        "--repository", str(repo), "--from-channel", "staging", "--to-channel", "internal",
+        "--now", now_text,
     ]
+    before_promote_dry = tree_snapshot(repo)
+    before_index_dry = (output_root / "release-index.json").read_bytes()
+    assert cli.main(promote_dry_args) == 0
+    promote_plan = json.loads(capsys.readouterr().out)
+    assert promote_plan["dry_run"] is True
+    assert promote_plan["status"] == "planned"
+    assert promote_plan["channel"] == "internal"
+    assert tree_snapshot(repo) == before_promote_dry
+    assert (output_root / "release-index.json").read_bytes() == before_index_dry
+
+    promote_args = [
+        "--output-root", str(output_root), "promote", "--version", VERSION,
+        "--repository", str(repo), "--from-channel", "staging", "--to-channel", "internal",
+        "--apply", "--targets-key", str(internal_keys["targets"]),
+        "--snapshot-key", str(internal_keys["snapshot"]), "--timestamp-key", str(internal_keys["timestamp"]),
+        "--now", now_text,
+    ]
+    assert cli.main(promote_args) == 0
+    promoted = json.loads(capsys.readouterr().out)
+    assert promoted["status"] == "promoted"
+    assert promoted["channel"] == "internal"
+    assert promoted["source_channel"] == "staging"
+
+    assert cli.main([
+        "--output-root", str(output_root), "channel", "verify",
+        "--repository", str(repo), "--root", str(staging_pinned), "--channel", "staging",
+        "--version", VERSION,
+    ]) == 0
+    verified_staging = json.loads(capsys.readouterr().out)
+    assert verified_staging["verified"] is True
+    assert verified_staging["action"] == "publish"
+
+    assert cli.main([
+        "--output-root", str(output_root), "channel", "verify",
+        "--repository", str(repo), "--root", str(internal_pinned), "--channel", "internal",
+        "--version", VERSION,
+    ]) == 0
+    verified_internal = json.loads(capsys.readouterr().out)
+    assert verified_internal["action"] == "promote"
+
+    withdraw_args = [
+        "--output-root", str(output_root), "withdraw", "--version", VERSION,
+        "--repository", str(repo), "--channel", "staging",
+        "--apply", "--targets-key", str(staging_keys["targets"]),
+        "--snapshot-key", str(staging_keys["snapshot"]), "--timestamp-key", str(staging_keys["timestamp"]),
+        "--now", now_text,
+    ]
+    assert cli.main(withdraw_args) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "withdrawn"
+    assert cli.main([
+        "--output-root", str(output_root), "channel", "verify",
+        "--repository", str(repo), "--root", str(staging_pinned), "--channel", "staging",
+    ]) == 0
+    assert json.loads(capsys.readouterr().out)["action"] == "withdraw"
+
+    stable_args = pub_args(True, channel="stable")
     assert cli.main(stable_args) == 1
-    assert "allow_stable" in capsys.readouterr().err
-    assert transport.read_pointer("stable") is None
+    assert "Stable" in capsys.readouterr().err
 
-
-def test_channel_cli_verify_and_inspect_are_read_only(tmp_path: Path, capsys) -> None:
-    output_root, repo, kr, private, key_id = publish_fixture(tmp_path)
-    transport = LocalFileTransport(repo)
-    published = channel_publish.publish_release(
-        output_root, VERSION, transport=transport, keyring=kr, signing_key=private, key_id=key_id, apply=True, now=NOW
-    )
-    pointer = transport.read_pointer("staging")
-    envelope = json.loads(pointer.data)
-    release_raw = transport.get_immutable(
-        channel_publish._release_metadata_key(envelope["payload"]["release_metadata_sha256"])
-    )
-    assert release_raw is not None
-    metadata_file = tmp_path / "channel.json"
-    release_file = tmp_path / "release.json"
-    metadata_file.write_bytes(pointer.data)
-    release_file.write_bytes(release_raw)
-    keyring_file = tmp_path / "keyring.json"
-    write_keyring_file(keyring_file, (key_id, keyring_public_hex(private), "active"))
-    now_text = cm.format_utc(NOW)
-    pointer_before = pointer.data
-    code = cli.main(
-        [
-            "--output-root",
-            str(output_root),
-            "channel",
-            "verify",
-            "--metadata",
-            str(metadata_file),
-            "--release-metadata",
-            str(release_file),
-            "--keyring",
-            str(keyring_file),
-            "--channel",
-            "staging",
-            "--version",
-            VERSION,
-            "--platform",
-            "linux/amd64",
-            "--sha256",
-            published["artifact"]["sha256"],
-            "--oci-digest",
-            published["oci"]["digest"],
-            "--now",
-            now_text,
-        ]
-    )
-    assert code == 0
-    output = json.loads(capsys.readouterr().out)
-    assert output["verified"] is True
-    assert output["channel"] == "staging"
-    assert output["sequence"] == 1
-    assert output["action"] == "publish"
-    assert output["version"] == VERSION
-    assert output["metadata_sha256"] == hashlib.sha256(pointer.data).hexdigest()
-    code = cli.main(
-        [
-            "--output-root",
-            str(output_root),
-            "channel",
-            "inspect",
-            "--metadata",
-            str(metadata_file),
-            "--release-metadata",
-            str(release_file),
-            "--keyring",
-            str(keyring_file),
-            "--now",
-            now_text,
-        ]
-    )
-    assert code == 0
-    inspected = json.loads(capsys.readouterr().out)
-    assert inspected["verified"] is True
-    assert inspected["channel"]["version"] == VERSION
-    assert inspected["channel"]["artifact"]["sha256"] == published["artifact"]["sha256"]
-    assert inspected["release"]["oci"]["digest"] == published["oci"]["digest"]
-    assert transport.read_pointer("staging").data == pointer_before
+    parser = cli.parser()
+    parsed = parser.parse_args(["publish", "--version", VERSION, "--repository", str(repo)])
+    assert parsed.channel == "staging"
+    assert parsed.apply is False
+    assert not hasattr(parsed, "allow_stable")
+    verify_parsed = parser.parse_args(["channel", "verify", "--repository", str(repo), "--root", str(staging_pinned)])
+    assert verify_parsed.channel == "staging"
+    assert not hasattr(verify_parsed, "apply")

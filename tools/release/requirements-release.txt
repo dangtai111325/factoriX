@@ -1,0 +1,9 @@
+# Pinned release-tooling dependencies for G4 minimal TUF static channels.
+# This file is only for the release channel publisher/client environment; it is
+# not part of the runtime application dependency set.
+tuf==7.0.1
+securesystemslib==1.6.0
+urllib3==2.8.1
+cryptography==50.0.2
+cffi==2.1.1
+pycparser==3.12

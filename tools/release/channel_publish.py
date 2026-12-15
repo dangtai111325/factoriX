@@ -1,39 +1,43 @@
-"""Staging/channel publish, promote and withdraw orchestration over a pluggable transport."""
+"""Minimal TUF channel publication, promotion and withdrawal orchestration."""
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 import hashlib
+import json
+import os
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+import re
+import stat
+from typing import Any, Mapping, Sequence
 
-from . import channel as cm
+from . import channel as ch
 from . import inventory, packaging
-from .channel_store import ChannelTransport, PointerState
+from .channel_store import (
+    CasConflict,
+    ImmutableConflict,
+    StaticRepositoryStore,
+    StoreError,
+)
 
 DEFAULT_CHANNEL = "staging"
 DEFAULT_PLATFORM = "linux/amd64"
 DEFAULT_REPOSITORY_NAME = "channel-repository"
 DEFAULT_MINIMUM_AGENT = "1.0.0"
 DEFAULT_MINIMUM_CONFIG_SCHEMA = 1
-RELEASE_METADATA_TTL = timedelta(days=30)
-CHANNEL_METADATA_TTL = timedelta(days=14)
 REQUIRED_QUALIFICATIONS = {
     "linux/amd64": "linux",
     "windows/amd64": "windows",
 }
 
-
-class PublicationError(RuntimeError):
-    """Publication or repository integrity failure."""
-
-
-class PolicyError(PublicationError):
-    """Publication policy refusal (channel, qualification, opt-in)."""
-
-
-class QualificationError(PolicyError):
-    """Required platform qualification is missing or not PASS."""
+# Re-exported error hierarchy for callers/tests.
+ChannelError = ch.ChannelError
+TufDependencyError = ch.TufDependencyError
+MetadataError = ch.MetadataError
+RepositoryStateError = ch.RepositoryStateError
+PolicyError = ch.PolicyError
+PublicationError = ch.PublicationError
+QualificationError = ch.QualificationError
 
 
 @dataclass(frozen=True)
@@ -43,11 +47,11 @@ class QualifiedRelease:
     source_commit: str
     zip_path: Path
     artifact_name: str
-    data: bytes
     sha256: str
     length: int
     oci_reference: str
-    oci_digest: str
+    oci_manifest_digest: str
+    oci_config_identity: str
     minimum_agent: str
     minimum_config_schema: int
 
@@ -55,36 +59,112 @@ class QualifiedRelease:
         return {"name": self.artifact_name, "length": self.length, "sha256": self.sha256}
 
     def oci(self) -> dict[str, str]:
-        return {"reference": self.oci_reference, "digest": self.oci_digest}
+        return {
+            "reference": self.oci_reference,
+            "manifest_digest": self.oci_manifest_digest,
+            "config_identity": self.oci_config_identity,
+        }
 
     def compatibility(self) -> dict[str, Any]:
         return {"minimum_agent": self.minimum_agent, "minimum_config_schema": self.minimum_config_schema}
 
-    def target(self) -> dict[str, Any]:
-        return {
-            "version": self.version,
-            "source_commit": self.source_commit,
-            "platform": self.platform,
-            "artifact": self.artifact(),
-            "oci": self.oci(),
-            "compatibility": self.compatibility(),
-        }
+    def release_metadata(self) -> dict[str, Any]:
+        return ch.make_release_metadata(
+            version=self.version,
+            source_commit=self.source_commit,
+            platform=self.platform,
+            artifact_name=self.artifact_name,
+            artifact_length=self.length,
+            artifact_sha256=self.sha256,
+            oci_reference=self.oci_reference,
+            oci_manifest_digest=self.oci_manifest_digest,
+            oci_config_identity=self.oci_config_identity,
+            minimum_agent=self.minimum_agent,
+            minimum_config_schema=self.minimum_config_schema,
+        )
+
+
+@dataclass
+class ChannelState:
+    root_md: Any
+    timestamp_md: Any
+    snapshot_md: Any
+    targets_md: Any
+    versions: dict[str, int]
+    latest_sha: dict[str, str | None]
+    pointer: dict[str, Any] | None
+    pointer_target: Any | None
+    release: dict[str, Any] | None
+    release_target: Any | None
+    artifact_target: Any | None
 
 
 def _resolve_now(now: datetime | None) -> datetime:
-    if now is None:
-        return datetime.now(timezone.utc)
-    if not isinstance(now, datetime) or now.tzinfo is None or now.utcoffset() is None:
-        raise PublicationError("now must be a timezone-aware datetime")
-    return now.astimezone(timezone.utc)
+    return ch.resolve_now(now)
 
 
-def _require_channel(channel: str, *, allow_stable: bool) -> str:
-    if channel not in cm.CHANNELS:
-        raise PolicyError(f"Unsupported channel: {channel!r}")
-    if channel == "stable" and not allow_stable:
-        raise PolicyError("Stable channel publication requires explicit allow_stable opt-in")
-    return channel
+def _as_store(repository: Path | StaticRepositoryStore) -> StaticRepositoryStore:
+    if isinstance(repository, StaticRepositoryStore):
+        return repository
+    return StaticRepositoryStore(Path(repository))
+
+
+def _read_small_regular(path: Path, *, max_bytes: int, label: str) -> bytes:
+    if path.is_symlink():
+        raise PublicationError(f"{label} must not be a symlink")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise PublicationError(f"Unable to open {label} safely") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise PublicationError(f"{label} is not a regular file")
+        if info.st_size <= 0 or info.st_size > max_bytes:
+            raise PublicationError(f"{label} is empty or exceeds its size bound")
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            data = stream.read(max_bytes + 1)
+        if not data or len(data) > max_bytes:
+            raise PublicationError(f"{label} is empty or exceeds its size bound")
+        return data
+    finally:
+        if fd >= 0:
+            os.close(fd)
+
+
+def _stream_sha256_file(path: Path, *, max_bytes: int, label: str) -> tuple[str, int]:
+    if path.is_symlink():
+        raise PublicationError(f"{label} must not be a symlink")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise PublicationError(f"Unable to open {label} safely") from exc
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise PublicationError(f"{label} is not a regular file")
+        # Check on-disk size before reading; do not trust declared lengths.
+        if info.st_size <= 0 or info.st_size > max_bytes:
+            raise PublicationError(f"{label} is empty or exceeds its size bound")
+        expected_stat_size = info.st_size
+        digest = hashlib.sha256()
+        total = 0
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            while chunk := stream.read(4 * 1024 * 1024):
+                total += len(chunk)
+                if total > max_bytes:
+                    raise PublicationError(f"{label} exceeds its size bound while reading")
+                digest.update(chunk)
+        if total != expected_stat_size:
+            raise PublicationError(f"{label} changed size while reading")
+        return digest.hexdigest(), total
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def _qualification_status(entry: Mapping[str, Any], platform: str) -> str | None:
@@ -119,8 +199,12 @@ def require_qualified(entry: Mapping[str, Any], version: str) -> None:
 
 
 def load_qualified_release(output_root: Path, version: str, *, platform: str = DEFAULT_PLATFORM) -> QualifiedRelease:
-    version = inventory.version_key(version)
-    if platform not in cm.PLATFORMS:
+    ch.require_tuf()
+    try:
+        version = inventory.version_key(version)
+    except ValueError as exc:
+        raise PublicationError(str(exc)) from exc
+    if platform not in ch.PLATFORMS:
         raise PublicationError(f"Unsupported platform: {platform!r}")
     index = inventory.read_index(output_root)
     entry = index["releases"].get(version)
@@ -141,35 +225,57 @@ def load_qualified_release(output_root: Path, version: str, *, platform: str = D
     if sidecar.is_symlink() or not sidecar.is_file():
         raise PublicationError(f"Qualified artifact is missing its adjacent checksum: {sidecar.name}")
     try:
-        data = zip_path.read_bytes()
+        zip_info = zip_path.lstat()
     except OSError as exc:
-        raise PublicationError(f"Unable to read qualified artifact: {artifact_name}") from exc
-    if not data or len(data) > cm.MAX_ARTIFACT_BYTES:
+        raise PublicationError(f"Unable to stat qualified artifact: {artifact_name}") from exc
+    if not stat.S_ISREG(zip_info.st_mode):
+        raise PublicationError(f"Qualified artifact is not a regular file: {artifact_name}")
+    if zip_info.st_size <= 0 or zip_info.st_size > ch.MAX_ARTIFACT_BYTES:
         raise PublicationError("Qualified artifact is empty or exceeds its size bound")
+
+    sidecar_data = _read_small_regular(sidecar, max_bytes=4096, label="artifact checksum sidecar")
+    try:
+        sidecar_text = sidecar_data.decode("ascii")
+    except UnicodeDecodeError as exc:
+        raise PublicationError("Artifact checksum sidecar is not ASCII") from exc
+    match = re.fullmatch(r"([0-9a-f]{64}) [ *]([^\r\n]+)\r?\n?", sidecar_text)
+    if not match or match.group(2) != artifact_name:
+        raise PublicationError("Artifact checksum sidecar is malformed or names a different artifact")
+    declared_sidecar_sha = match.group(1)
+
+    # Exact offline ZIP verification (streams entry checksums, bounded by packaging limits).
     try:
         manifest = packaging.verify(zip_path)
     except Exception as exc:
         raise PublicationError(f"Exact offline ZIP verification failed for {artifact_name}: {exc}") from exc
+
+    observed_sha, observed_length = _stream_sha256_file(
+        zip_path, max_bytes=ch.MAX_ARTIFACT_BYTES, label=f"qualified artifact {artifact_name}"
+    )
+    if observed_sha != declared_sidecar_sha:
+        raise PublicationError("Qualified artifact digest does not match its adjacent checksum")
+    if entry.get("sha256") != observed_sha:
+        raise PublicationError("Release index artifact digest does not match the qualified artifact")
     source_commit = manifest.get("source_commit")
-    if not isinstance(source_commit, str) or not cm.COMMIT_RE.fullmatch(source_commit):
+    if not isinstance(source_commit, str) or not ch.COMMIT_RE.fullmatch(source_commit):
         raise PublicationError("Release manifest has an invalid source commit")
     if manifest.get("version") != version:
         raise PublicationError("Release manifest version does not match the qualified version")
     if entry.get("source_commit") != source_commit:
         raise PublicationError("Release index source commit does not match the verified manifest")
-    observed_sha = hashlib.sha256(data).hexdigest()
-    if entry.get("sha256") != observed_sha:
-        raise PublicationError("Release index artifact digest does not match the qualified artifact")
     images = manifest.get("images")
     app = images.get("app") if isinstance(images, dict) else None
     if not isinstance(app, dict):
         raise PublicationError("Release manifest is missing app image identity")
     oci_reference = app.get("alias")
-    oci_digest = app.get("manifest_digest")
-    if not isinstance(oci_reference, str) or not cm.OCI_REF_RE.fullmatch(oci_reference):
+    oci_manifest_digest = app.get("manifest_digest")
+    oci_config_identity = app.get("image_id")
+    if not isinstance(oci_reference, str) or not ch.OCI_REF_RE.fullmatch(oci_reference):
         raise PublicationError("Release manifest has an invalid OCI reference")
-    if not isinstance(oci_digest, str) or not cm.OCI_DIGEST_RE.fullmatch(oci_digest):
+    if not isinstance(oci_manifest_digest, str) or not ch.OCI_DIGEST_RE.fullmatch(oci_manifest_digest):
         raise PublicationError("Release manifest is missing a valid OCI manifest digest")
+    if not isinstance(oci_config_identity, str) or not ch.OCI_DIGEST_RE.fullmatch(oci_config_identity):
+        raise PublicationError("Release manifest is missing a valid local OCI config identity")
     raw_compat = entry.get("compatibility")
     if raw_compat is None:
         compatibility = {
@@ -178,8 +284,8 @@ def load_qualified_release(output_root: Path, version: str, *, platform: str = D
         }
     else:
         try:
-            compatibility = cm.validate_compatibility(raw_compat)
-        except cm.MetadataError as exc:
+            compatibility = ch.validate_compatibility(raw_compat)
+        except ch.MetadataError as exc:
             raise PublicationError(f"Release index compatibility metadata is invalid: {exc}") from exc
     return QualifiedRelease(
         version=version,
@@ -187,171 +293,158 @@ def load_qualified_release(output_root: Path, version: str, *, platform: str = D
         source_commit=source_commit,
         zip_path=zip_path,
         artifact_name=artifact_name,
-        data=data,
         sha256=observed_sha,
-        length=len(data),
+        length=observed_length,
         oci_reference=oci_reference,
-        oci_digest=oci_digest,
+        oci_manifest_digest=oci_manifest_digest,
+        oci_config_identity=oci_config_identity,
         minimum_agent=compatibility["minimum_agent"],
         minimum_config_schema=compatibility["minimum_config_schema"],
     )
 
 
-def _payload_matches_release(payload: Mapping[str, Any], release: QualifiedRelease) -> bool:
-    if payload.get("kind") == "channel" and payload.get("action") == "withdraw":
-        return False
+def _verify_state_chain(store: StaticRepositoryStore, channel: str, *, require_root: bool = True) -> ChannelState | None:
+    ch.require_tuf()
+    root_bytes = store.read_metadata(channel, "root")
+    if root_bytes is None:
+        if not require_root:
+            return None
+        raise PublicationError(f"TUF repository is not initialized for channel {channel!r}; run `channel init --apply` first")
+    timestamp_bytes = store.read_metadata(channel, "timestamp")
+    if timestamp_bytes is None:
+        raise PublicationError("TUF repository timestamp metadata is missing")
+    latest_sha = {
+        "root": store.read_metadata_sha256(channel, "root"),
+        "timestamp": store.read_metadata_sha256(channel, "timestamp"),
+        "targets": None,
+        "snapshot": None,
+    }
+    try:
+        root_md = ch.Metadata.from_bytes(root_bytes)
+        if not isinstance(root_md.signed, ch.Root):
+            raise PublicationError("Repository root metadata has the wrong type")
+        root_md.signed.verify_delegate(ch.Root.type, root_md.signed_bytes, root_md.signatures)
+        timestamp_md = ch.Metadata.from_bytes(timestamp_bytes)
+        if not isinstance(timestamp_md.signed, ch.Timestamp):
+            raise PublicationError("Repository timestamp metadata has the wrong type")
+        root_md.signed.verify_delegate(ch.Timestamp.type, timestamp_md.signed_bytes, timestamp_md.signatures)
+        snapshot_version = timestamp_md.signed.snapshot_meta.version
+        snapshot_bytes = store.read_versioned_metadata(channel, "snapshot", snapshot_version)
+        if snapshot_bytes is None:
+            raise PublicationError("Repository snapshot metadata referenced by timestamp is missing")
+        snapshot_md = ch.Metadata.from_bytes(snapshot_bytes)
+        if not isinstance(snapshot_md.signed, ch.Snapshot):
+            raise PublicationError("Repository snapshot metadata has the wrong type")
+        root_md.signed.verify_delegate(ch.Snapshot.type, snapshot_md.signed_bytes, snapshot_md.signatures)
+        timestamp_md.signed.snapshot_meta.verify_length_and_hashes(snapshot_bytes)
+        if snapshot_md.signed.version != snapshot_version:
+            raise PublicationError("Repository snapshot version does not match timestamp metadata")
+        targets_meta = snapshot_md.signed.meta.get("targets.json")
+        if targets_meta is None:
+            raise PublicationError("Repository snapshot metadata does not list targets.json")
+        targets_version = targets_meta.version
+        targets_bytes = store.read_versioned_metadata(channel, "targets", targets_version)
+        if targets_bytes is None:
+            raise PublicationError("Repository targets metadata referenced by snapshot is missing")
+        targets_md = ch.Metadata.from_bytes(targets_bytes)
+        if not isinstance(targets_md.signed, ch.Targets):
+            raise PublicationError("Repository targets metadata has the wrong type")
+        root_md.signed.verify_delegate(ch.Targets.type, targets_md.signed_bytes, targets_md.signatures)
+        targets_meta.verify_length_and_hashes(targets_bytes)
+        if targets_md.signed.version != targets_version:
+            raise PublicationError("Repository targets version does not match snapshot metadata")
+    except PublicationError:
+        raise
+    except Exception as exc:
+        raise PublicationError(f"Invalid TUF repository metadata: {exc}") from exc
+
+    pointer: dict[str, Any] | None = None
+    pointer_target = None
+    release: dict[str, Any] | None = None
+    release_target = None
+    artifact_target = None
+    pointer_path = ch.pointer_target_path(channel)
+    pointer_target = targets_md.signed.targets.get(pointer_path)
+    if pointer_target is not None:
+        pointer_sha = pointer_target.hashes.get("sha256")
+        if not isinstance(pointer_sha, str):
+            raise PublicationError("Channel pointer target is missing a SHA-256 hash")
+        pointer_bytes = store.read_target_bytes(channel, pointer_path, pointer_sha, max_bytes=ch.MAX_METADATA_BYTES)
+        if pointer_bytes is None:
+            raise PublicationError("Channel pointer target file is missing")
+        try:
+            pointer_target.verify_length_and_hashes(pointer_bytes)
+            pointer = ch.validate_pointer(ch.parse_json_strict(pointer_bytes), expected_channel=channel)
+        except Exception as exc:
+            raise PublicationError(f"Invalid channel pointer metadata: {exc}") from exc
+        if pointer["action"] != "withdraw":
+            expected_release_path = ch.release_target_path(pointer["version"], pointer["platform"])
+            if pointer["release_target"] != expected_release_path:
+                raise PublicationError("Channel pointer references an unexpected release metadata path")
+            release_path = pointer["release_target"]
+            release_target = targets_md.signed.targets.get(release_path)
+            if release_target is None:
+                raise PublicationError("Channel pointer references missing release metadata target")
+            release_sha = release_target.hashes.get("sha256")
+            if not isinstance(release_sha, str):
+                raise PublicationError("Release metadata target is missing a SHA-256 hash")
+            release_bytes = store.read_target_bytes(channel, release_path, release_sha, max_bytes=ch.MAX_METADATA_BYTES)
+            if release_bytes is None:
+                raise PublicationError("Release metadata target file is missing")
+            try:
+                release_target.verify_length_and_hashes(release_bytes)
+                release = ch.validate_release_metadata(
+                    ch.parse_json_strict(release_bytes),
+                    expected_version=pointer["version"],
+                    expected_platform=pointer["platform"],
+                    expected_source_commit=pointer["source_commit"],
+                    expected_artifact_sha256=pointer["artifact"]["sha256"],
+                    expected_oci_digest=pointer["oci"]["manifest_digest"],
+                )
+            except Exception as exc:
+                raise PublicationError(f"Invalid release metadata target: {exc}") from exc
+            if (
+                pointer["artifact"] != release["artifact"]
+                or pointer["oci"] != release["oci"]
+                or pointer["compatibility"] != release["compatibility"]
+                or hashlib.sha256(release_bytes).hexdigest() != pointer["release_metadata_sha256"]
+            ):
+                raise PublicationError("Channel pointer does not match its bound release metadata")
+            artifact_path = ch.artifact_target_path(release["version"], release["platform"], release["artifact"]["name"])
+            artifact_target = targets_md.signed.targets.get(artifact_path)
+            if artifact_target is None:
+                raise PublicationError("Channel pointer references missing artifact target")
+            if artifact_target.length != release["artifact"]["length"] or artifact_target.hashes.get("sha256") != release["artifact"]["sha256"]:
+                raise PublicationError("Artifact target does not match release metadata")
+    return ChannelState(
+        root_md=root_md,
+        timestamp_md=timestamp_md,
+        snapshot_md=snapshot_md,
+        targets_md=targets_md,
+        versions={
+            "root": root_md.signed.version,
+            "targets": targets_md.signed.version,
+            "snapshot": snapshot_md.signed.version,
+            "timestamp": timestamp_md.signed.version,
+        },
+        latest_sha=latest_sha,
+        pointer=pointer,
+        pointer_target=pointer_target,
+        release=release,
+        release_target=release_target,
+        artifact_target=artifact_target,
+    )
+
+
+def _release_matches_pointer(pointer: Mapping[str, Any], release: QualifiedRelease) -> bool:
     return (
-        payload.get("product") == cm.PRODUCT
-        and payload.get("version") == release.version
-        and payload.get("platform") == release.platform
-        and payload.get("source_commit") == release.source_commit
-        and payload.get("artifact") == release.artifact()
-        and payload.get("oci") == release.oci()
-        and payload.get("compatibility") == release.compatibility()
+        pointer.get("version") == release.version
+        and pointer.get("platform") == release.platform
+        and pointer.get("source_commit") == release.source_commit
+        and pointer.get("artifact") == release.artifact()
+        and pointer.get("oci") == release.oci()
+        and pointer.get("compatibility") == release.compatibility()
     )
-
-
-def _read_pointer(
-    transport: ChannelTransport,
-    channel: str,
-    keyring: cm.Keyring,
-    now: datetime,
-) -> tuple[PointerState | None, cm.VerifiedDocument | None]:
-    state = transport.read_pointer(channel)
-    if state is None:
-        return None, None
-    document = cm.verify_signed_document(
-        state.data,
-        keyring=keyring,
-        now=now,
-        expected_kind="channel",
-        expected_channel=channel,
-    )
-    if state.revision != hashlib.sha256(state.data).hexdigest():
-        raise PublicationError("Channel transport returned an inconsistent pointer revision")
-    return state, document
-
-
-def _merged_revoked(current: cm.VerifiedDocument | None, extras: Iterable[str]) -> list[str]:
-    revoked: set[str] = set()
-    if current is not None:
-        policy = current.payload.get("key_policy")
-        if policy:
-            revoked.update(policy["revoked_key_ids"])
-    for key_id in extras or ():
-        revoked.add(cm.validate_key_id(key_id, "revoked key id"))
-    return sorted(revoked)
-
-
-def _policy(current: cm.VerifiedDocument | None, signing_key_id: str | None, revoked: list[str]) -> dict[str, Any]:
-    previous_key_id = None
-    if current is not None and signing_key_id is not None and signing_key_id != current.key_id:
-        previous_key_id = current.key_id
-    return cm.make_key_policy(previous_key_id=previous_key_id, revoked_key_ids=revoked)
-
-
-def _artifact_key(sha256: str) -> str:
-    return f"artifacts/sha256/{sha256}"
-
-
-def _oci_manifest_key(oci_digest: str) -> str:
-    return f"oci/manifests/sha256/{oci_digest.split(':', 1)[1]}.json"
-
-
-def _oci_tag_key(reference: str) -> str:
-    return f"oci/tags/sha256/{hashlib.sha256(reference.encode('utf-8')).hexdigest()}.json"
-
-
-def _version_record_key(channel: str, version: str, platform: str) -> str:
-    return f"releases/by-version/{channel}/{version}/{platform.replace('/', '-')}.json"
-
-
-def _release_metadata_key(sha256: str) -> str:
-    return f"releases/metadata/sha256/{sha256}.json"
-
-
-def _channel_metadata_key(channel: str, sha256: str) -> str:
-    return f"channels/{channel}/metadata/sha256/{sha256}.json"
-
-
-def _oci_manifest_bytes(release: QualifiedRelease) -> bytes:
-    return cm.canonical_json_bytes(
-        {
-            "schema_version": 1,
-            "digest": release.oci_digest,
-            "reference": release.oci_reference,
-            "platform": release.platform,
-            "version": release.version,
-            "source_commit": release.source_commit,
-            "artifact_sha256": release.sha256,
-        }
-    )
-
-
-def _oci_tag_bytes(release: QualifiedRelease) -> bytes:
-    return cm.canonical_json_bytes(
-        {
-            "schema_version": 1,
-            "reference": release.oci_reference,
-            "digest": release.oci_digest,
-        }
-    )
-
-
-def _version_record_bytes(release: QualifiedRelease, channel: str) -> bytes:
-    return cm.canonical_json_bytes(
-        {
-            "schema_version": 1,
-            "channel": channel,
-            "version": release.version,
-            "platform": release.platform,
-            "source_commit": release.source_commit,
-            "artifact": release.artifact(),
-            "oci": release.oci(),
-            "compatibility": release.compatibility(),
-        }
-    )
-
-
-def _verify_repository_pair(
-    transport: ChannelTransport,
-    keyring: cm.Keyring,
-    now: datetime,
-    state: PointerState,
-    document: cm.VerifiedDocument,
-) -> None:
-    payload = document.payload
-    if payload["action"] == "withdraw":
-        return
-    release_raw = transport.get_immutable(_release_metadata_key(payload["release_metadata_sha256"]))
-    if release_raw is None:
-        raise PublicationError("Channel pointer references missing signed release metadata")
-    cm.verify_release_pair(
-        state.data,
-        release_raw,
-        keyring=keyring,
-        now=now,
-        expected_channel=payload["channel"],
-        expected_version=payload["version"],
-        expected_platform=payload["platform"],
-        expected_artifact_sha256=payload["artifact"]["sha256"],
-    )
-    artifact_raw = transport.get_immutable(_artifact_key(payload["artifact"]["sha256"]))
-    if artifact_raw is None:
-        raise PublicationError("Channel pointer references a missing immutable artifact")
-    cm.verify_artifact_bytes(artifact_raw, payload)
-    manifest_raw = transport.get_immutable(_oci_manifest_key(payload["oci"]["digest"]))
-    if manifest_raw is None:
-        raise PublicationError("Channel pointer references a missing OCI manifest record")
-    tag_raw = transport.get_immutable(_oci_tag_key(payload["oci"]["reference"]))
-    if tag_raw is None:
-        raise PublicationError("Channel pointer references a missing OCI tag record")
-    manifest = cm.parse_json_strict(manifest_raw, require_canonical=True, max_bytes=64 * 1024)
-    tag = cm.parse_json_strict(tag_raw, require_canonical=True, max_bytes=64 * 1024)
-    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1 or manifest.get("digest") != payload["oci"]["digest"] or manifest.get("reference") != payload["oci"]["reference"]:
-        raise PublicationError("OCI manifest record does not match channel metadata")
-    if not isinstance(tag, dict) or tag.get("schema_version") != 1 or tag.get("digest") != payload["oci"]["digest"] or tag.get("reference") != payload["oci"]["reference"]:
-        raise PublicationError("OCI tag record does not match channel metadata")
 
 
 def _record_channel_state(output_root: Path, version: str, channel: str, action: str, sequence: int) -> None:
@@ -364,10 +457,9 @@ def _record_channel_state(output_root: Path, version: str, channel: str, action:
         active = {item for item in raw_active if isinstance(item, str)} if isinstance(raw_active, list) else set()
         if action == "withdraw":
             active.discard(channel)
-            entry["distributed"] = True
         else:
             active.add(channel)
-            entry["distributed"] = True
+        entry["distributed"] = True
         entry["active_channels"] = sorted(active)
         raw_sequences = entry.get("channel_sequences")
         sequences = dict(raw_sequences) if isinstance(raw_sequences, dict) else {}
@@ -376,61 +468,21 @@ def _record_channel_state(output_root: Path, version: str, channel: str, action:
         inventory.write_index(output_root, index)
 
 
-def _immutable_bundle_plan(release: QualifiedRelease, channel: str) -> list[str]:
-    return [
-        _artifact_key(release.sha256),
-        _oci_manifest_key(release.oci_digest),
-        _oci_tag_key(release.oci_reference),
-        _version_record_key(channel, release.version, release.platform),
-        "signed-release-metadata",
-        "signed-channel-metadata",
-        f"pointer:channels/{channel}/pointer.json",
-    ]
-
-
-def _put_bundle(
-    transport: ChannelTransport,
-    release: QualifiedRelease,
-    channel: str,
-    release_bytes: bytes,
-    channel_bytes: bytes,
-) -> list[dict[str, str]]:
-    release_sha = hashlib.sha256(release_bytes).hexdigest()
-    channel_sha = hashlib.sha256(channel_bytes).hexdigest()
-    writes = [
-        (_artifact_key(release.sha256), release.data),
-        (_oci_manifest_key(release.oci_digest), _oci_manifest_bytes(release)),
-        (_oci_tag_key(release.oci_reference), _oci_tag_bytes(release)),
-        (_version_record_key(channel, release.version, release.platform), _version_record_bytes(release, channel)),
-        (_release_metadata_key(release_sha), release_bytes),
-        (_channel_metadata_key(channel, channel_sha), channel_bytes),
-    ]
-    outcomes = []
-    for key, data in writes:
-        result = transport.put_immutable(key, data)
-        outcomes.append({"key": key, "result": result})
-    return outcomes
-
-
-def _require_signing_inputs(signing_key: Any, key_id: str | None) -> str:
-    if signing_key is None or not key_id:
-        raise PublicationError("Signing key and key id are required to apply publication changes")
-    return cm.validate_key_id(key_id)
-
-
-def _base_result(
+def _result(
     *,
     action: str,
     status: str,
     dry_run: bool,
     channel: str,
     version: str,
+    state: ChannelState | None,
+    release: QualifiedRelease | None,
     sequence: int | None,
-    release: QualifiedRelease | None = None,
-    writes: list[dict[str, str]] | None = None,
-    pointer_revision: str | None = None,
-    release_metadata_sha256: str | None = None,
-    channel_metadata_sha256: str | None = None,
+    pointer_sha256: str | None = None,
+    writes: list[dict[str, Any]] | None = None,
+    planned_operations: list[str] | None = None,
+    source_channel: str | None = None,
+    repository_initialized: bool = True,
 ) -> dict[str, Any]:
     result: dict[str, Any] = {
         "action": action,
@@ -439,11 +491,18 @@ def _base_result(
         "channel": channel,
         "version": version,
         "sequence": sequence,
-        "pointer_revision": pointer_revision,
-        "release_metadata_sha256": release_metadata_sha256,
-        "channel_metadata_sha256": channel_metadata_sha256,
+        "repository_initialized": repository_initialized,
+        "targets_version": state.versions["targets"] if state is not None else None,
+        "snapshot_version": state.versions["snapshot"] if state is not None else None,
+        "timestamp_version": state.versions["timestamp"] if state is not None else None,
+        "root_version": state.versions["root"] if state is not None else None,
+        "pointer_sha256": pointer_sha256,
         "writes": writes or [],
     }
+    if source_channel is not None:
+        result["source_channel"] = source_channel
+    if planned_operations is not None:
+        result["planned_operations"] = planned_operations
     if release is not None:
         result.update(
             {
@@ -454,372 +513,486 @@ def _base_result(
                 "compatibility": release.compatibility(),
             }
         )
+    if state is not None and state.pointer is not None and state.pointer.get("action") != "withdraw":
+        result["release_metadata_sha256"] = state.pointer.get("release_metadata_sha256")
+    elif release is not None:
+        result["release_metadata_sha256"] = hashlib.sha256(ch.encode_json(release.release_metadata())).hexdigest()
     return result
+
+
+def _historical_immutability_check(store: StaticRepositoryStore, channel: str, release: QualifiedRelease, release_path: str, release_sha: str) -> None:
+    release_hashes = store.existing_target_hashes(channel, release_path)
+    if release_hashes - {release_sha}:
+        raise PublicationError("Release version already exists on channel with a different immutable target")
+    artifact_path = ch.artifact_target_path(release.version, release.platform, release.artifact_name)
+    artifact_hashes = store.existing_target_hashes(channel, artifact_path)
+    if artifact_hashes - {release.sha256}:
+        raise PublicationError("Release version already exists on channel with a different immutable target")
+
+
+def _plan_publish_operation(
+    store: StaticRepositoryStore,
+    release: QualifiedRelease,
+    channel: str,
+    action: str,
+    *,
+    source_channel: str | None = None,
+) -> dict[str, Any]:
+    state = _verify_state_chain(store, channel, require_root=False)
+    release_path = ch.release_target_path(release.version, release.platform)
+    artifact_path = ch.artifact_target_path(release.version, release.platform, release.artifact_name)
+    release_bytes = ch.encode_json(release.release_metadata())
+    release_sha = hashlib.sha256(release_bytes).hexdigest()
+    pointer_path = ch.pointer_target_path(channel)
+    if state is None:
+        return _result(
+            action=action,
+            status="planned",
+            dry_run=True,
+            channel=channel,
+            version=release.version,
+            state=None,
+            release=release,
+            sequence=1,
+            planned_operations=[
+                "initialize-repository",
+                f"put_target_stream:{artifact_path}",
+                f"put_target_bytes:{release_path}",
+                f"put_target_bytes:{pointer_path}",
+                "write_targets:1",
+                "write_snapshot:1",
+                "write_timestamp:1",
+            ],
+            source_channel=source_channel,
+            repository_initialized=False,
+        )
+    if state.pointer is not None and state.pointer["action"] != "withdraw" and _release_matches_pointer(state.pointer, release):
+        return _result(
+            action=action,
+            status="unchanged",
+            dry_run=True,
+            channel=channel,
+            version=release.version,
+            state=state,
+            release=release,
+            sequence=state.pointer["sequence"],
+            pointer_sha256=hashlib.sha256(ch.encode_json(state.pointer)).hexdigest(),
+            source_channel=source_channel,
+        )
+    if (
+        state.pointer is not None
+        and state.pointer["action"] != "withdraw"
+        and state.pointer.get("version") == release.version
+        and state.pointer.get("platform") == release.platform
+    ):
+        raise PublicationError("Release version already exists on channel with a different immutable target")
+    _historical_immutability_check(store, channel, release, release_path, release_sha)
+    next_sequence = 1 if state.pointer is None else state.pointer["sequence"] + 1
+    if next_sequence > ch.MAX_SEQUENCE:
+        raise PublicationError("Channel sequence exceeded its maximum bound")
+    return _result(
+        action=action,
+        status="planned",
+        dry_run=True,
+        channel=channel,
+        version=release.version,
+        state=state,
+        release=release,
+        sequence=next_sequence,
+        planned_operations=[
+            f"put_target_stream:{artifact_path}",
+            f"put_target_bytes:{release_path}",
+            f"put_target_bytes:{pointer_path}",
+            f"write_targets:{state.versions['targets'] + 1}",
+            f"write_snapshot:{state.versions['snapshot'] + 1}",
+            f"write_timestamp:{state.versions['timestamp'] + 1}",
+        ],
+        source_channel=source_channel,
+    )
+
+
+def _apply_publish_operation(
+    store: StaticRepositoryStore,
+    output_root: Path,
+    release: QualifiedRelease,
+    channel: str,
+    action: str,
+    *,
+    signers: Mapping[str, Sequence[Any]],
+    now_dt: datetime,
+    source_channel: str | None = None,
+) -> dict[str, Any]:
+    if not store.channel_exists(channel):
+        raise PublicationError(f"TUF repository is not initialized for channel {channel!r}; run `channel init --apply` first")
+    with store.lock_channel(channel):
+        state = _verify_state_chain(store, channel, require_root=True)
+        assert state is not None
+        if state.pointer is not None and state.pointer["action"] != "withdraw" and _release_matches_pointer(state.pointer, release):
+            _record_channel_state(output_root, release.version, channel, action, state.pointer["sequence"])
+            return _result(
+                action=action,
+                status="unchanged",
+                dry_run=False,
+                channel=channel,
+                version=release.version,
+                state=state,
+                release=release,
+                sequence=state.pointer["sequence"],
+                pointer_sha256=hashlib.sha256(ch.encode_json(state.pointer)).hexdigest(),
+                source_channel=source_channel,
+            )
+        if (
+            state.pointer is not None
+            and state.pointer["action"] != "withdraw"
+            and state.pointer.get("version") == release.version
+            and state.pointer.get("platform") == release.platform
+        ):
+            raise PublicationError("Release version already exists on channel with a different immutable target")
+        release_path = ch.release_target_path(release.version, release.platform)
+        artifact_path = ch.artifact_target_path(release.version, release.platform, release.artifact_name)
+        release_doc = release.release_metadata()
+        release_bytes = ch.encode_json(release_doc)
+        release_sha = hashlib.sha256(release_bytes).hexdigest()
+        _historical_immutability_check(store, channel, release, release_path, release_sha)
+        next_sequence = 1 if state.pointer is None else state.pointer["sequence"] + 1
+        if next_sequence > ch.MAX_SEQUENCE:
+            raise PublicationError("Channel sequence exceeded its maximum bound")
+        pointer_path = ch.pointer_target_path(channel)
+        pointer_doc = ch.make_pointer(
+            action=action,
+            channel=channel,
+            sequence=next_sequence,
+            version=release.version,
+            platform=release.platform,
+            source_commit=release.source_commit,
+            artifact=release.artifact(),
+            oci=release.oci(),
+            compatibility=release.compatibility(),
+            release_target=release_path,
+            release_metadata_sha256=release_sha,
+        )
+        pointer_bytes = ch.encode_json(pointer_doc)
+        pointer_sha = hashlib.sha256(pointer_bytes).hexdigest()
+        artifact_target = ch.TargetFile(length=release.length, hashes={"sha256": release.sha256}, path=artifact_path)
+        release_target = ch.TargetFile.from_data(release_path, release_bytes)
+        pointer_target = ch.TargetFile.from_data(pointer_path, pointer_bytes)
+        expected_latest = {
+            "root": state.latest_sha.get("root"),
+            "timestamp": state.latest_sha.get("timestamp"),
+        }
+        try:
+            repo = ch.StaticTUFRepository(
+                store,
+                channel,
+                signers,
+                now=now_dt,
+                expected_latest_sha=expected_latest,
+            )
+        except (PolicyError, RepositoryStateError):
+            raise
+        except Exception as exc:
+            raise PublicationError(f"Invalid TUF repository state: {exc}") from exc
+        writes: list[dict[str, Any]] = []
+        try:
+            result = store.put_target_stream(
+                channel,
+                artifact_path,
+                release.zip_path,
+                expected_length=release.length,
+                expected_sha256=release.sha256,
+                max_bytes=ch.MAX_ARTIFACT_BYTES,
+            )
+            writes.append({"kind": "target", "target": artifact_path, "result": result})
+            result = store.put_target_bytes(channel, release_path, release_bytes)
+            writes.append({"kind": "target", "target": release_path, "result": result})
+            result = store.put_target_bytes(channel, pointer_path, pointer_bytes)
+            writes.append({"kind": "target", "target": pointer_path, "result": result})
+        except ImmutableConflict as exc:
+            raise PublicationError(f"Immutable target conflict: {exc}") from exc
+        except CasConflict:
+            raise
+        except StoreError as exc:
+            raise PublicationError(f"Repository target storage failed: {exc}") from exc
+
+        try:
+            with repo.edit_targets() as targets:
+                targets.targets.clear()
+                targets.targets[pointer_path] = pointer_target
+                targets.targets[release_path] = release_target
+                targets.targets[artifact_path] = artifact_target
+            snapshot_changed, _ = repo.do_snapshot()
+            if not snapshot_changed:
+                raise PublicationError("TUF snapshot metadata did not advance")
+            timestamp_changed, _ = repo.do_timestamp()
+            if not timestamp_changed:
+                raise PublicationError("TUF timestamp metadata did not advance")
+        except (CasConflict, PublicationError, PolicyError):
+            raise
+        except Exception as exc:
+            raise PublicationError(f"TUF metadata publication failed: {exc}") from exc
+
+        versions = repo.metadata_versions
+        for role in ("targets", "snapshot", "timestamp"):
+            writes.append({"kind": "metadata", "role": role, "version": versions[role]})
+        _record_channel_state(output_root, release.version, channel, action, next_sequence)
+        result = _result(
+            action=action,
+            status="promoted" if action == "promote" else "published",
+            dry_run=False,
+            channel=channel,
+            version=release.version,
+            state=state,
+            release=release,
+            sequence=next_sequence,
+            pointer_sha256=pointer_sha,
+            writes=writes,
+            source_channel=source_channel,
+        )
+        result["targets_version"] = versions["targets"]
+        result["snapshot_version"] = versions["snapshot"]
+        result["timestamp_version"] = versions["timestamp"]
+        result["root_version"] = versions["root"]
+        result["release_metadata_sha256"] = release_sha
+        return result
 
 
 def publish_release(
     output_root: Path,
     version: str,
     *,
-    transport: ChannelTransport,
-    keyring: cm.Keyring,
-    signing_key: Any = None,
-    key_id: str | None = None,
+    repository: Path | StaticRepositoryStore,
     channel: str = DEFAULT_CHANNEL,
     platform: str = DEFAULT_PLATFORM,
+    signers: Mapping[str, Sequence[Any]] | None = None,
     apply: bool = False,
-    allow_stable: bool = False,
     now: datetime | None = None,
-    revoked_key_ids: Iterable[str] = (),
 ) -> dict[str, Any]:
-    _require_channel(channel, allow_stable=allow_stable)
+    ch.require_tuf()
+    channel = ch.require_writable_channel(channel)
     now_dt = _resolve_now(now)
     release = load_qualified_release(output_root, version, platform=platform)
-    state, current = _read_pointer(transport, channel, keyring, now_dt)
-
-    if current is not None:
-        payload = current.payload
-        if payload["action"] != "withdraw" and _payload_matches_release(payload, release):
-            assert state is not None
-            _verify_repository_pair(transport, keyring, now_dt, state, current)
-            if apply:
-                _record_channel_state(output_root, release.version, channel, "publish", payload["sequence"])
-            return _base_result(
-                action="publish",
-                status="unchanged",
-                dry_run=not apply,
-                channel=channel,
-                version=release.version,
-                sequence=payload["sequence"],
-                release=release,
-                pointer_revision=state.revision,
-                release_metadata_sha256=payload["release_metadata_sha256"],
-                channel_metadata_sha256=current.sha256,
-            )
-        if payload["action"] != "withdraw" and payload["version"] == release.version and payload["platform"] == release.platform:
-            raise PublicationError("Release version already exists on channel with a different immutable target")
-
-    next_sequence = 1 if current is None else current.payload["sequence"] + 1
-    if next_sequence > cm.MAX_SEQUENCE:
-        raise PublicationError("Channel sequence exceeded its maximum bound")
-    revoked = _merged_revoked(current, revoked_key_ids)
+    store = _as_store(repository)
     if apply:
-        validated_key_id = _require_signing_inputs(signing_key, key_id)
-        policy = _policy(current, validated_key_id, revoked)
-        release_payload = cm.make_release_payload(
-            version=release.version,
-            channel=channel,
-            sequence=next_sequence,
-            source_commit=release.source_commit,
-            platform=release.platform,
-            artifact_name=release.artifact_name,
-            artifact_length=release.length,
-            artifact_sha256=release.sha256,
-            oci_reference=release.oci_reference,
-            oci_digest=release.oci_digest,
-            minimum_agent=release.minimum_agent,
-            minimum_config_schema=release.minimum_config_schema,
-            issued_at=now_dt,
-            expires_at=now_dt + RELEASE_METADATA_TTL,
-            key_policy=policy,
+        ch._require_role_signers(signers, ("targets", "snapshot", "timestamp"))
+        return _apply_publish_operation(
+            store,
+            output_root,
+            release,
+            channel,
+            "publish",
+            signers=signers or {},
+            now_dt=now_dt,
         )
-        release_bytes = cm.sign_payload(release_payload, signing_key, validated_key_id, keyring=keyring)
-        channel_payload = cm.make_channel_payload(
-            action="publish",
-            channel=channel,
-            sequence=next_sequence,
-            issued_at=now_dt,
-            expires_at=now_dt + CHANNEL_METADATA_TTL,
-            release_target=cm.target_from_release(release_payload),
-            release_metadata_sha256=hashlib.sha256(release_bytes).hexdigest(),
-            key_policy=policy,
-        )
-        channel_bytes = cm.sign_payload(channel_payload, signing_key, validated_key_id, keyring=keyring)
-        _, checked_release = cm.verify_release_pair(
-            channel_bytes,
-            release_bytes,
-            keyring=keyring,
-            now=now_dt,
-            expected_channel=channel,
-            expected_version=release.version,
-            expected_platform=release.platform,
-            expected_artifact_sha256=release.sha256,
-            expected_oci_digest=release.oci_digest,
-            previous_channel=state.data if state is not None else None,
-        )
-        assert checked_release is not None
-        cm.verify_artifact_bytes(release.data, checked_release.payload)
-        writes = _put_bundle(transport, release, channel, release_bytes, channel_bytes)
-        expected_revision = state.revision if state is not None else None
-        new_revision = transport.cas_pointer(channel, expected_revision, channel_bytes)
-        _record_channel_state(output_root, release.version, channel, "publish", next_sequence)
-        return _base_result(
-            action="publish",
-            status="published",
-            dry_run=False,
-            channel=channel,
-            version=release.version,
-            sequence=next_sequence,
-            release=release,
-            writes=writes,
-            pointer_revision=new_revision,
-            release_metadata_sha256=hashlib.sha256(release_bytes).hexdigest(),
-            channel_metadata_sha256=hashlib.sha256(channel_bytes).hexdigest(),
-        )
-
-    policy = _policy(current, key_id, revoked)
-    _ = policy  # planned policy is recomputed with the validated key on apply
-    return {
-        **_base_result(
-            action="publish",
-            status="planned",
-            dry_run=True,
-            channel=channel,
-            version=release.version,
-            sequence=next_sequence,
-            release=release,
-        ),
-        "planned_operations": _immutable_bundle_plan(release, channel),
-    }
+    return _plan_publish_operation(store, release, channel, "publish")
 
 
 def promote_release(
     output_root: Path,
     version: str,
     *,
-    transport: ChannelTransport,
-    keyring: cm.Keyring,
-    signing_key: Any = None,
-    key_id: str | None = None,
+    repository: Path | StaticRepositoryStore,
     from_channel: str = DEFAULT_CHANNEL,
     to_channel: str,
     platform: str = DEFAULT_PLATFORM,
+    signers: Mapping[str, Sequence[Any]] | None = None,
     apply: bool = False,
-    allow_stable: bool = False,
     now: datetime | None = None,
-    revoked_key_ids: Iterable[str] = (),
 ) -> dict[str, Any]:
-    if from_channel not in cm.CHANNELS or to_channel not in cm.CHANNELS:
-        raise PolicyError("Source and target channels must be known channels")
+    ch.require_tuf()
+    from_channel = ch.require_writable_channel(from_channel)
+    to_channel = ch.require_writable_channel(to_channel)
     if from_channel == to_channel:
         raise PolicyError("Promotion requires distinct source and target channels")
-    _require_channel(to_channel, allow_stable=allow_stable)
     now_dt = _resolve_now(now)
     release = load_qualified_release(output_root, version, platform=platform)
-
-    source_state, source_doc = _read_pointer(transport, from_channel, keyring, now_dt)
-    if source_state is None or source_doc is None:
+    store = _as_store(repository)
+    source_state = _verify_state_chain(store, from_channel, require_root=True)
+    assert source_state is not None
+    if source_state.pointer is None:
         raise PublicationError(f"Source channel {from_channel} has no active immutable pointer")
-    if source_doc.payload["action"] == "withdraw":
+    if source_state.pointer["action"] == "withdraw":
         raise PublicationError(f"Source channel {from_channel} is withdrawn")
-    if not _payload_matches_release(source_doc.payload, release):
+    if not _release_matches_pointer(source_state.pointer, release):
         raise PublicationError("Source channel active release does not match the requested qualified release")
-    _verify_repository_pair(transport, keyring, now_dt, source_state, source_doc)
-
-    target_state, target_doc = _read_pointer(transport, to_channel, keyring, now_dt)
-    if target_doc is not None:
-        payload = target_doc.payload
-        if payload["action"] != "withdraw" and _payload_matches_release(payload, release):
-            assert target_state is not None
-            _verify_repository_pair(transport, keyring, now_dt, target_state, target_doc)
-            if apply:
-                _record_channel_state(output_root, release.version, to_channel, "promote", payload["sequence"])
-            return _base_result(
-                action="promote",
-                status="unchanged",
-                dry_run=not apply,
-                channel=to_channel,
-                version=release.version,
-                sequence=payload["sequence"],
-                release=release,
-                pointer_revision=target_state.revision,
-                release_metadata_sha256=payload["release_metadata_sha256"],
-                channel_metadata_sha256=target_doc.sha256,
-            )
-        if payload["action"] != "withdraw" and payload["version"] == release.version and payload["platform"] == release.platform:
-            raise PublicationError("Target channel already has this version with a different immutable target")
-
-    next_sequence = 1 if target_doc is None else target_doc.payload["sequence"] + 1
-    if next_sequence > cm.MAX_SEQUENCE:
-        raise PublicationError("Target channel sequence exceeded its maximum bound")
-    revoked = _merged_revoked(target_doc, revoked_key_ids)
+    artifact_path = ch.artifact_target_path(release.version, release.platform, release.artifact_name)
+    if not store.target_file_exists(from_channel, artifact_path, release.sha256, release.length):
+        raise PublicationError("Source channel artifact target is missing or does not match the qualified artifact")
     if apply:
-        validated_key_id = _require_signing_inputs(signing_key, key_id)
-        policy = _policy(target_doc, validated_key_id, revoked)
-        release_payload = cm.make_release_payload(
-            version=release.version,
-            channel=to_channel,
-            sequence=next_sequence,
-            source_commit=release.source_commit,
-            platform=release.platform,
-            artifact_name=release.artifact_name,
-            artifact_length=release.length,
-            artifact_sha256=release.sha256,
-            oci_reference=release.oci_reference,
-            oci_digest=release.oci_digest,
-            minimum_agent=release.minimum_agent,
-            minimum_config_schema=release.minimum_config_schema,
-            issued_at=now_dt,
-            expires_at=now_dt + RELEASE_METADATA_TTL,
-            key_policy=policy,
+        ch._require_role_signers(signers, ("targets", "snapshot", "timestamp"))
+        return _apply_publish_operation(
+            store,
+            output_root,
+            release,
+            to_channel,
+            "promote",
+            signers=signers or {},
+            now_dt=now_dt,
+            source_channel=from_channel,
         )
-        release_bytes = cm.sign_payload(release_payload, signing_key, validated_key_id, keyring=keyring)
-        channel_payload = cm.make_channel_payload(
-            action="promote",
-            channel=to_channel,
-            sequence=next_sequence,
-            issued_at=now_dt,
-            expires_at=now_dt + CHANNEL_METADATA_TTL,
-            release_target=cm.target_from_release(release_payload),
-            release_metadata_sha256=hashlib.sha256(release_bytes).hexdigest(),
-            key_policy=policy,
-        )
-        channel_bytes = cm.sign_payload(channel_payload, signing_key, validated_key_id, keyring=keyring)
-        _, checked_release = cm.verify_release_pair(
-            channel_bytes,
-            release_bytes,
-            keyring=keyring,
-            now=now_dt,
-            expected_channel=to_channel,
-            expected_version=release.version,
-            expected_platform=release.platform,
-            expected_artifact_sha256=release.sha256,
-            expected_oci_digest=release.oci_digest,
-            previous_channel=target_state.data if target_state is not None else None,
-        )
-        assert checked_release is not None
-        cm.verify_artifact_bytes(release.data, checked_release.payload)
-        writes = _put_bundle(transport, release, to_channel, release_bytes, channel_bytes)
-        expected_revision = target_state.revision if target_state is not None else None
-        new_revision = transport.cas_pointer(to_channel, expected_revision, channel_bytes)
-        _record_channel_state(output_root, release.version, to_channel, "promote", next_sequence)
-        return _base_result(
-            action="promote",
-            status="promoted",
-            dry_run=False,
-            channel=to_channel,
-            version=release.version,
-            sequence=next_sequence,
-            release=release,
-            writes=writes,
-            pointer_revision=new_revision,
-            release_metadata_sha256=hashlib.sha256(release_bytes).hexdigest(),
-            channel_metadata_sha256=hashlib.sha256(channel_bytes).hexdigest(),
-        )
+    return _plan_publish_operation(store, release, to_channel, "promote", source_channel=from_channel)
 
-    _ = _policy(target_doc, key_id, revoked)
-    return {
-        **_base_result(
-            action="promote",
-            status="planned",
+
+def _plan_withdraw(store: StaticRepositoryStore, version: str, channel: str) -> dict[str, Any]:
+    state = _verify_state_chain(store, channel, require_root=True)
+    assert state is not None
+    if state.pointer is None:
+        raise PublicationError(f"Channel {channel} has no active release to withdraw")
+    pointer = state.pointer
+    if pointer["action"] == "withdraw":
+        if pointer["withdrawn_version"] != version:
+            raise PublicationError("Channel is already withdrawn for a different version")
+        return _result(
+            action="withdraw",
+            status="unchanged",
             dry_run=True,
-            channel=to_channel,
-            version=release.version,
-            sequence=next_sequence,
-            release=release,
-        ),
-        "source_channel": from_channel,
-        "planned_operations": _immutable_bundle_plan(release, to_channel),
-    }
+            channel=channel,
+            version=version,
+            state=state,
+            release=None,
+            sequence=pointer["sequence"],
+            pointer_sha256=hashlib.sha256(ch.encode_json(pointer)).hexdigest(),
+        )
+    if pointer["version"] != version:
+        raise PublicationError("Requested withdrawal version does not match the active channel release")
+    next_sequence = pointer["sequence"] + 1
+    if next_sequence > ch.MAX_SEQUENCE:
+        raise PublicationError("Channel sequence exceeded its maximum bound")
+    pointer_path = ch.pointer_target_path(channel)
+    return _result(
+        action="withdraw",
+        status="planned",
+        dry_run=True,
+        channel=channel,
+        version=version,
+        state=state,
+        release=None,
+        sequence=next_sequence,
+        planned_operations=[
+            f"put_target_bytes:{pointer_path}",
+            f"write_targets:{state.versions['targets'] + 1}",
+            f"write_snapshot:{state.versions['snapshot'] + 1}",
+            f"write_timestamp:{state.versions['timestamp'] + 1}",
+        ],
+    )
 
 
 def withdraw_release(
     output_root: Path,
     version: str,
     *,
-    transport: ChannelTransport,
-    keyring: cm.Keyring,
-    signing_key: Any = None,
-    key_id: str | None = None,
+    repository: Path | StaticRepositoryStore,
     channel: str = DEFAULT_CHANNEL,
+    signers: Mapping[str, Sequence[Any]] | None = None,
     apply: bool = False,
-    allow_stable: bool = False,
     now: datetime | None = None,
-    revoked_key_ids: Iterable[str] = (),
 ) -> dict[str, Any]:
-    _require_channel(channel, allow_stable=allow_stable)
-    version = inventory.version_key(version)
+    ch.require_tuf()
+    channel = ch.require_writable_channel(channel)
+    try:
+        version = inventory.version_key(version)
+    except ValueError as exc:
+        raise PublicationError(str(exc)) from exc
     now_dt = _resolve_now(now)
     index = inventory.read_index(output_root)
     if version not in index["releases"]:
         raise PublicationError(f"Release {version} is not present in the local release index")
-    state, current = _read_pointer(transport, channel, keyring, now_dt)
-    if state is None or current is None:
-        raise PublicationError(f"Channel {channel} has no active release to withdraw")
-    payload = current.payload
-    if payload["action"] == "withdraw":
-        if payload["withdrawn_version"] != version:
-            raise PublicationError("Channel is already withdrawn for a different version")
-        if apply:
-            _record_channel_state(output_root, version, channel, "withdraw", payload["sequence"])
-        return _base_result(
-            action="withdraw",
-            status="unchanged",
-            dry_run=not apply,
-            channel=channel,
-            version=version,
-            sequence=payload["sequence"],
-            pointer_revision=state.revision,
-            channel_metadata_sha256=current.sha256,
-        )
-    if payload["version"] != version:
-        raise PublicationError("Requested withdrawal version does not match the active channel release")
-    next_sequence = payload["sequence"] + 1
-    if next_sequence > cm.MAX_SEQUENCE:
-        raise PublicationError("Channel sequence exceeded its maximum bound")
-    revoked = _merged_revoked(current, revoked_key_ids)
-    if apply:
-        validated_key_id = _require_signing_inputs(signing_key, key_id)
-        policy = _policy(current, validated_key_id, revoked)
-        channel_payload = cm.make_channel_payload(
+    store = _as_store(repository)
+    if not apply:
+        return _plan_withdraw(store, version, channel)
+    if not store.channel_exists(channel):
+        raise PublicationError(f"TUF repository is not initialized for channel {channel!r}; run `channel init --apply` first")
+    ch._require_role_signers(signers, ("targets", "snapshot", "timestamp"))
+    with store.lock_channel(channel):
+        state = _verify_state_chain(store, channel, require_root=True)
+        assert state is not None
+        if state.pointer is None:
+            raise PublicationError(f"Channel {channel} has no active release to withdraw")
+        pointer = state.pointer
+        if pointer["action"] == "withdraw":
+            if pointer["withdrawn_version"] != version:
+                raise PublicationError("Channel is already withdrawn for a different version")
+            _record_channel_state(output_root, version, channel, "withdraw", pointer["sequence"])
+            return _result(
+                action="withdraw",
+                status="unchanged",
+                dry_run=False,
+                channel=channel,
+                version=version,
+                state=state,
+                release=None,
+                sequence=pointer["sequence"],
+                pointer_sha256=hashlib.sha256(ch.encode_json(pointer)).hexdigest(),
+            )
+        if pointer["version"] != version:
+            raise PublicationError("Requested withdrawal version does not match the active channel release")
+        next_sequence = pointer["sequence"] + 1
+        if next_sequence > ch.MAX_SEQUENCE:
+            raise PublicationError("Channel sequence exceeded its maximum bound")
+        pointer_path = ch.pointer_target_path(channel)
+        pointer_doc = ch.make_pointer(
             action="withdraw",
             channel=channel,
             sequence=next_sequence,
-            issued_at=now_dt,
-            expires_at=now_dt + CHANNEL_METADATA_TTL,
-            release_target=None,
             withdrawn_version=version,
-            release_metadata_sha256=None,
-            key_policy=policy,
         )
-        channel_bytes = cm.sign_payload(channel_payload, signing_key, validated_key_id, keyring=keyring)
-        cm.verify_signed_document(
-            channel_bytes,
-            keyring=keyring,
-            now=now_dt,
-            expected_kind="channel",
-            expected_channel=channel,
-            expected_version=version,
-            previous=state.data,
-        )
-        snapshot_key = _channel_metadata_key(channel, hashlib.sha256(channel_bytes).hexdigest())
-        write_result = transport.put_immutable(snapshot_key, channel_bytes)
-        new_revision = transport.cas_pointer(channel, state.revision, channel_bytes)
+        pointer_bytes = ch.encode_json(pointer_doc)
+        pointer_sha = hashlib.sha256(pointer_bytes).hexdigest()
+        pointer_target = ch.TargetFile.from_data(pointer_path, pointer_bytes)
+        expected_latest = {
+            "root": state.latest_sha.get("root"),
+            "timestamp": state.latest_sha.get("timestamp"),
+        }
+        try:
+            repo = ch.StaticTUFRepository(
+                store,
+                channel,
+                signers or {},
+                now=now_dt,
+                expected_latest_sha=expected_latest,
+            )
+        except (PolicyError, RepositoryStateError):
+            raise
+        except Exception as exc:
+            raise PublicationError(f"Invalid TUF repository state: {exc}") from exc
+        try:
+            result = store.put_target_bytes(channel, pointer_path, pointer_bytes)
+        except ImmutableConflict as exc:
+            raise PublicationError(f"Immutable target conflict: {exc}") from exc
+        except StoreError as exc:
+            raise PublicationError(f"Repository target storage failed: {exc}") from exc
+        writes = [{"kind": "target", "target": pointer_path, "result": result}]
+        try:
+            with repo.edit_targets() as targets:
+                targets.targets.clear()
+                targets.targets[pointer_path] = pointer_target
+            snapshot_changed, _ = repo.do_snapshot()
+            if not snapshot_changed:
+                raise PublicationError("TUF snapshot metadata did not advance")
+            timestamp_changed, _ = repo.do_timestamp()
+            if not timestamp_changed:
+                raise PublicationError("TUF timestamp metadata did not advance")
+        except (CasConflict, PublicationError, PolicyError):
+            raise
+        except Exception as exc:
+            raise PublicationError(f"TUF metadata withdrawal failed: {exc}") from exc
+        versions = repo.metadata_versions
+        for role in ("targets", "snapshot", "timestamp"):
+            writes.append({"kind": "metadata", "role": role, "version": versions[role]})
         _record_channel_state(output_root, version, channel, "withdraw", next_sequence)
-        return _base_result(
+        result = _result(
             action="withdraw",
             status="withdrawn",
             dry_run=False,
             channel=channel,
             version=version,
+            state=state,
+            release=None,
             sequence=next_sequence,
-            writes=[{"key": snapshot_key, "result": write_result}],
-            pointer_revision=new_revision,
-            channel_metadata_sha256=hashlib.sha256(channel_bytes).hexdigest(),
+            pointer_sha256=pointer_sha,
+            writes=writes,
         )
-
-    _ = _policy(current, key_id, revoked)
-    return {
-        **_base_result(
-            action="withdraw",
-            status="planned",
-            dry_run=True,
-            channel=channel,
-            version=version,
-            sequence=next_sequence,
-        ),
-        "planned_operations": [
-            "signed-channel-metadata",
-            f"pointer:channels/{channel}/pointer.json",
-        ],
-    }
+        result["targets_version"] = versions["targets"]
+        result["snapshot_version"] = versions["snapshot"]
+        result["timestamp_version"] = versions["timestamp"]
+        result["root_version"] = versions["root"]
+        return result
