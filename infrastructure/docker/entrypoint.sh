@@ -219,24 +219,51 @@ case "$SCHEMA_ACTION" in
     ;;
 esac
 
+terminate_and_wait() {
+  local first_rc=0
+  local rc=0
+  local pid=""
+  for pid in "$@"; do
+    [ -n "$pid" ] || continue
+    kill -TERM "$pid" 2>/dev/null || true
+  done
+  for pid in "$@"; do
+    [ -n "$pid" ] || continue
+    rc=0
+    wait "$pid" 2>/dev/null || rc=$?
+    if [ "$rc" -ne 0 ] && [ "$first_rc" -eq 0 ]; then
+      first_rc="$rc"
+    fi
+  done
+  return "$first_rc"
+}
+
 supervise_process() {
   local module_name="$1"
   set +e
-  local child=0
+  local child=""
+  local child_started=0
+  local last_child_rc=0
   local backoff=1
-  trap 'kill -TERM "$child" 2>/dev/null; wait "$child" 2>/dev/null; exit 0' TERM INT
+  local sleep_pid=""
+  trap 'trap "" TERM INT; if [ -n "${child:-}" ]; then kill -TERM "$child" 2>/dev/null || true; wait "$child" 2>/dev/null; exit $?; fi; if [ -n "${sleep_pid:-}" ]; then terminate_and_wait "$sleep_pid" >/dev/null 2>&1 || true; sleep_pid=""; fi; if [ "$child_started" -eq 0 ]; then exit 0; fi; if [ "$last_child_rc" -ne 0 ]; then exit "$last_child_rc"; fi; exit 1' TERM INT
   while true; do
     local started=$SECONDS
     python -m "$module_name" &
     child=$!
-    wait "$child"
-    local code=$?
+    child_started=1
+    local code=0
+    wait "$child" || code=$?
+    child=""
+    last_child_rc="$code"
     if [ $((SECONDS - started)) -ge 60 ]; then
       backoff=1
     fi
     echo "$module_name exited with code $code; restarting in ${backoff}s" >&2
     sleep "$backoff" &
-    wait $!
+    sleep_pid=$!
+    wait "$sleep_pid" || true
+    sleep_pid=""
     if [ "$backoff" -lt 30 ]; then
       backoff=$((backoff * 2))
     fi
@@ -286,7 +313,8 @@ watch_role_and_supervise() {
   set +e
   local child_pids=()
   local running=1
-  trap 'running=0; kill -TERM "${child_pids[@]}" 2>/dev/null || true; wait "${child_pids[@]}" 2>/dev/null || true; exit 0' TERM INT
+  local sleep_pid=""
+  trap 'running=0; trap "" TERM INT; if [ "${#child_pids[@]}" -gt 0 ]; then terminate_and_wait "${child_pids[@]}"; exit $?; fi; if [ -n "${sleep_pid:-}" ]; then terminate_and_wait "$sleep_pid" >/dev/null 2>&1 || true; sleep_pid=""; fi; exit 0' TERM INT
   while [ "$running" -eq 1 ]; do
     local role
     role="$(read_installation_role)"
@@ -306,7 +334,12 @@ PY
       then
         echo "EDGE local acquisition requires RabbitMQ URL and TDengine DSN (direct or _FILE); refusing unsafe startup." >&2
         sleep 5 &
-        wait $!
+        sleep_pid=$!
+        wait "$sleep_pid"
+        sleep_pid=""
+        if [ "$running" -eq 0 ]; then
+          exit 0
+        fi
         continue
       fi
       echo "Installation role is EDGE; starting acquisition + ingestion workers." >&2
@@ -315,18 +348,25 @@ PY
       supervise_process "factorix.ingestion" &
       child_pids+=($!)
       wait "${child_pids[@]}"
-      break
+      local workers_rc=$?
+      child_pids=()
+      exit "$workers_rc"
     elif [ "$role" = "CENTER" ]; then
       echo "Installation role is CENTER; local OT acquisition/ingestion workers stay disabled." >&2
       while [ "$running" -eq 1 ]; do
         sleep 5 &
-        wait $!
+        sleep_pid=$!
+        wait "$sleep_pid"
+        sleep_pid=""
       done
-      break
+      exit 0
     fi
     sleep 2 &
-    wait $!
+    sleep_pid=$!
+    wait "$sleep_pid"
+    sleep_pid=""
   done
+  exit 0
 }
 
 WORKERS=()
@@ -341,13 +381,40 @@ FACTORIX_RUN_BACKGROUND_WORKERS=false python -m uvicorn factorix.transport.app:a
   --ssl-keyfile "${DATA_DIR}/tls/server.key" &
 HTTPS_PID=$!
 
+STOPPED=0
 stop() {
-  kill "$APP_PID" "$HTTPS_PID" "${WORKERS[@]}" 2>/dev/null || true
-  wait "$APP_PID" "$HTTPS_PID" "${WORKERS[@]}" 2>/dev/null || true
-  if [ "$USE_EXTERNAL_PG" = false ]; then
-    su postgres -c "$PG_BIN/pg_ctl -D $PGDATA -m fast -w stop" || true
+  trap '' TERM INT
+  if [ "$STOPPED" -eq 1 ]; then
+    return 0
   fi
+  STOPPED=1
+  local rc=0
+  local child_rc=0
+  if [ "$#" -gt 0 ]; then
+    terminate_and_wait "$@" || rc=$?
+  fi
+  if [ "$USE_EXTERNAL_PG" = false ]; then
+    su postgres -c "$PG_BIN/pg_ctl -D $PGDATA -m fast -w stop" || {
+      child_rc=$?
+      if [ "$rc" -eq 0 ]; then
+        rc="$child_rc"
+      fi
+    }
+  fi
+  return "$rc"
 }
-trap stop TERM INT
-wait "$APP_PID"
-stop
+on_signal() {
+  local rc=0
+  stop "$APP_PID" "$HTTPS_PID" "${WORKERS[@]}" || rc=$?
+  exit "$rc"
+}
+trap on_signal TERM INT
+app_rc=0
+wait "$APP_PID" || app_rc=$?
+trap '' TERM INT
+cleanup_rc=0
+stop "$HTTPS_PID" "${WORKERS[@]}" || cleanup_rc=$?
+if [ "$app_rc" -ne 0 ]; then
+  exit "$app_rc"
+fi
+exit "$cleanup_rc"

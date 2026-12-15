@@ -60,6 +60,42 @@ def resolve_runtime_secrets() -> tuple[str, str, str]:
     return dsn, data_key, amqp_url
 
 
+async def _run_until_stopped(runtime: AcquisitionRuntime) -> None:
+    """Run runtime until a single requested SIGTERM/SIGINT cancellation or normal completion."""
+    loop = asyncio.get_running_loop()
+    main_task = asyncio.current_task()
+    stop_requested = False
+    installed: list[int] = []
+
+    def request_stop() -> None:
+        nonlocal stop_requested
+        if stop_requested:
+            return
+        stop_requested = True
+        if main_task is not None and not main_task.done():
+            main_task.cancel()
+
+    for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)):
+        if sig is not None:
+            try:
+                loop.add_signal_handler(sig, request_stop)
+                installed.append(sig)
+            except NotImplementedError:
+                pass
+    try:
+        try:
+            await runtime.run()
+        except asyncio.CancelledError:
+            if not stop_requested:
+                raise
+    finally:
+        for sig in installed:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError):
+                pass
+
+
 async def build_and_run() -> None:
     dsn, data_key, amqp_url = resolve_runtime_secrets()
 
@@ -112,17 +148,8 @@ async def build_and_run() -> None:
         health_path=health_path,
     )
 
-    loop = asyncio.get_running_loop()
-    main_task = asyncio.current_task()
-    for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)):
-        if sig is not None:
-            try:
-                loop.add_signal_handler(sig, lambda: main_task.cancel() if main_task else None)
-            except NotImplementedError:
-                pass
-
     try:
-        await runtime.run()
+        await _run_until_stopped(runtime)
     finally:
         await broker.close()
         await pool.close()
