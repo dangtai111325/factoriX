@@ -222,7 +222,7 @@ const ArchivedNotice: React.FC<{ detail: DashboardDetail; onUnarchived: () => vo
         </>
       }
     >
-      Archived dashboards cannot be edited. Unarchive it to continue.
+      Unarchive this dashboard to edit it. Archived dashboards are permanently deleted after 30 days by default if not restored.
       {error && <span className="block text-red-700 mt-1">{error}</span>}
     </EmptyState>
   );

@@ -12,7 +12,7 @@ from uuid import uuid4
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.modules import telemetry
+from factorix.modules import archive_retention, telemetry
 from factorix.application.health import broker_depth
 from factorix.application.health.health_service import report_continuity, sweep_no_data
 from factorix.application.live.freshness_service import FreshnessService
@@ -288,6 +288,11 @@ async def _prune(session: AsyncSession) -> None:
     expired_exports = await historian_service.purge_expired_export_payloads(
         session, now=now, batch=PRUNE_BATCH, max_batches=PRUNE_MAX_BATCHES
     )
+    archived_purged = await archive_retention.purge_expired_archives(
+        session, now=now, retention_days=_settings().archive_retention_days
+    )
+    if any(archived_purged.values()):
+        logger.info("Purged expired archive items: %s", archived_purged)
     if dedup or quarantine or noise or observations or expired_exports:
         logger.info(
             "Pruned %d dedup keys, %d quarantined samples, %d health audit events, %d observations, %d expired export payloads",

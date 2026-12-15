@@ -717,7 +717,7 @@ async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model
 async def _archive(session: AsyncSession, tenant_id: UUID, actor: UUID | None, row: dict[str, Any], correlation_id: str, *, reason: str | None = None) -> None:
     await execute(
         session,
-        "UPDATE output_groups SET status = 'ARCHIVED', version = version + 1, updated_at = :now WHERE id = :id AND tenant_id = :tenant_id",
+        "UPDATE output_groups SET status = 'ARCHIVED', archived_at = COALESCE(archived_at, :now), version = version + 1, updated_at = :now WHERE id = :id AND tenant_id = :tenant_id",
         {"now": utcnow(), "id": row["id"], "tenant_id": tenant_id},
     )
     await execute(session, "DELETE FROM model_snapshots WHERE group_id = :id", {"id": row["id"]})

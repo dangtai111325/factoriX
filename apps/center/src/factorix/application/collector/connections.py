@@ -582,7 +582,7 @@ async def archive_connection(session: AsyncSession, tenant_id: UUID, actor: UUID
         )
     await execute(
         session,
-        "UPDATE connections SET status = 'ARCHIVED', version = version + 1, updated_at = :now WHERE id = :id",
+        "UPDATE connections SET status = 'ARCHIVED', archived_at = COALESCE(archived_at, :now), version = version + 1, updated_at = :now WHERE id = :id",
         {"now": utcnow(), "id": connection_id},
     )
     await set_operator_state(session, connection_id, "ARCHIVED")

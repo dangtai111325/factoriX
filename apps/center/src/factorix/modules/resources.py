@@ -906,7 +906,7 @@ async def archive_resource(
     if active_sig_ids:
         await execute(
             session,
-            "UPDATE signal_definitions SET status = 'ARCHIVED', updated_at = :now WHERE id = ANY(:ids)",
+            "UPDATE signal_definitions SET status = 'ARCHIVED', archived_at = :now, updated_at = :now WHERE id = ANY(:ids)",
             {"now": now, "ids": active_sig_ids},
         )
         if enabled_binding_sig_ids:
@@ -1073,7 +1073,7 @@ async def _restore_signals(
     if restore:
         await execute(
             session,
-            "UPDATE signal_definitions SET status = 'ACTIVE', version = version + 1, updated_at = :now WHERE id = ANY(:ids)",
+            "UPDATE signal_definitions SET status = 'ACTIVE', archived_at = NULL, version = version + 1, updated_at = :now WHERE id = ANY(:ids)",
             {"now": now, "ids": restore},
         )
     return restore, skipped

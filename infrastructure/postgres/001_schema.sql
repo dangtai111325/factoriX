@@ -231,6 +231,7 @@ CREATE TABLE connections (
     endpoint_redacted TEXT NOT NULL,
     secret_ref UUID REFERENCES secret_store (id),
     config_json JSONB NOT NULL,
+    archived_at TIMESTAMPTZ,
     status TEXT NOT NULL,
     health TEXT NOT NULL DEFAULT 'UNKNOWN',
     last_error TEXT,
@@ -282,6 +283,7 @@ CREATE TABLE signal_definitions (
     unit TEXT,
     category TEXT NOT NULL,
     expected_interval_ms INTEGER,
+    archived_at TIMESTAMPTZ,
     status TEXT NOT NULL DEFAULT 'ACTIVE',
     version INTEGER NOT NULL DEFAULT 1,
     created_at TIMESTAMPTZ NOT NULL,
@@ -344,6 +346,7 @@ CREATE TABLE output_groups (
     topic_template TEXT NOT NULL,
     projection_policy_json JSONB NOT NULL,
     version INTEGER NOT NULL DEFAULT 1,
+    archived_at TIMESTAMPTZ,
     status TEXT NOT NULL,
     UNIQUE (resource_id, key),
     CONSTRAINT output_status CHECK (status IN ('DRAFT', 'PUBLISHED', 'ARCHIVED'))
@@ -498,6 +501,11 @@ CREATE TABLE dashboard_revisions (
     created_at TIMESTAMPTZ NOT NULL,
     published_at TIMESTAMPTZ,
     UNIQUE (dashboard_id, revision)
+);
+
+CREATE TABLE archive_retention_state (
+    id SMALLINT PRIMARY KEY CHECK (id = 1),
+    enabled_at TIMESTAMPTZ NOT NULL
 );
 
 CREATE TABLE retention_policies (

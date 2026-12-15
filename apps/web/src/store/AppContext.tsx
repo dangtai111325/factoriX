@@ -199,7 +199,7 @@ function descendants(all: ResourceNode[], rootId: string): Set<string> {
   return keep
 }
 
-function scopeToPlant(all: ResourceNode[], plantId: string): ResourceNode[] {
+export function scopeToPlant(all: ResourceNode[], plantId: string): ResourceNode[] {
   if (!plantId) return all
   const byId = new Map(all.map((item) => [item.id, item]))
   const keep = descendants(all, plantId)
@@ -208,13 +208,16 @@ function scopeToPlant(all: ResourceNode[], plantId: string): ResourceNode[] {
     keep.add(cursor.parentId)
     cursor = byId.get(cursor.parentId)
   }
-  return all.filter((item) => keep.has(item.id))
+  return all.filter((item) => {
+    if (keep.has(item.id)) return true
+    const site = nearestSiteOf(all, item.id, byId)
+    return !site || site.id === plantId
+  })
 }
 
 /** Nearest ancestor (or the resource itself) that scopes a site: no ``plant`` type is required. */
-function nearestSiteOf(all: ResourceNode[], id: string): ResourceNode | undefined {
+function nearestSiteOf(all: ResourceNode[], id: string, byId = new Map(all.map((item) => [item.id, item]))): ResourceNode | undefined {
   if (!id) return undefined
-  const byId = new Map(all.map((item) => [item.id, item]))
   let cursor = byId.get(id)
   const seen = new Set<string>()
   while (cursor && !seen.has(cursor.id)) {
