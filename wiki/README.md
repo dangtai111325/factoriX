@@ -15,6 +15,7 @@ Tài liệu dành cho người bắt đầu với **một hệ thống chưa có
 - [8. Vận hành và xử lý sự cố](#8-vận-hành-và-xử-lý-sự-cố)
 - [9. Cài đặt bằng bộ cài offline](#9-cài-đặt-bằng-bộ-cài-offline)
 - [10. Manager: vận hành, dung lượng và gỡ cài đặt](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt)
+- [11. Build lại bộ cài offline sau khi sửa ứng dụng](#11-build-lại-bộ-cài-offline-sau-khi-sửa-ứng-dụng)
 
 ## 0. Quickstart từ hệ thống trống
 
@@ -480,13 +481,13 @@ Xem Phần VII của [tài liệu kỹ thuật](../docs/README.md) để phân b
 
 Phần này dành cho máy đích không có Internet. Bạn cần gói `FactoriX-<version>-linux-amd64-offline.zip` và tệp `.zip.sha256` đi kèm, cùng Docker Engine/Desktop ở chế độ container Linux.
 
-> Bộ cài `0.1.0-demo.1` là bản demo nội bộ: chưa có nâng cấp/OTA, chưa mã hóa database, và xóa dữ liệu chỉ là xóa volume — không phải secure erase. Đừng dùng cho dữ liệu nhà máy thật khi chưa có quyết định riêng.
+> Bản demo nội bộ đã nghiệm thu gần nhất là `0.1.0-demo.8`: chưa có nâng cấp/OTA, chưa mã hóa database, và xóa dữ liệu chỉ là xóa volume — không phải secure erase. Đừng dùng cho dữ liệu nhà máy thật khi chưa có quyết định riêng.
 
 ### 9.1 Kiểm tra gói trước khi chạy
 
-**Mục đích:** chắc chắn gói không bị hỏng trên đường copy. **Thao tác:** trên Windows, `Get-FileHash -Algorithm SHA256 .\FactoriX-0.1.0-demo.1-linux-amd64-offline.zip`; trên Linux, `sha256sum -c FactoriX-0.1.0-demo.1-linux-amd64-offline.zip.sha256`. So sánh với giá trị trong tệp `.zip.sha256`. **Kết quả:** hai giá trị trùng nhau; nếu khác, tải lại gói, không giải nén tiếp.
+**Mục đích:** chắc chắn gói không bị hỏng trên đường copy. **Thao tác:** trên Windows, `Get-FileHash -Algorithm SHA256 .\FactoriX-0.1.0-demo.8-linux-amd64-offline.zip`; trên Linux, `sha256sum -c FactoriX-0.1.0-demo.8-linux-amd64-offline.zip.sha256`. So sánh với giá trị trong tệp `.zip.sha256`. **Kết quả:** hai giá trị trùng nhau; nếu khác, tải lại gói, không giải nén tiếp.
 
-Giải nén vào thư mục ghi được. Trong thư mục đó có `Setup-Windows.exe`, `setup-windows.cmd`, `setup-linux.sh`, `bin/factorixctl-linux-amd64`, `deployment/`, `release/`, `images/` và `licenses/`. Không sửa `release/SHA256SUMS.txt`: bộ cài từ chối package có checksum sai.
+Ví dụ trên dùng bản `.demo.8`; khi dùng bản khác, thay đúng version. Giải nén vào thư mục ghi được. Trong thư mục đó có `Setup-Windows.exe`, `setup-windows.cmd`, `setup-linux.sh`, `bin/factorixctl-linux-amd64`, `deployment/`, `release/`, `images/` và `licenses/`. Không sửa `release/SHA256SUMS.txt`: bộ cài từ chối package có checksum sai.
 
 ### 9.2 Windows
 
@@ -500,6 +501,8 @@ Nếu muốn chạy không giao diện:
 ```
 
 **Kết quả:** instance mới ở trạng thái `AWAITING_FIRST_RUN`; mở URL mà wizard in ra, tạo administrator, chọn vai **Edge** hoặc **Center** (cần `Setup code` nếu được yêu cầu). Nếu preflight còn mục `STOP`, sửa đúng mục đó rồi chạy lại; mã thoát `2` nghĩa là đang bị chặn, `4` nghĩa là chưa chứng minh được tình trạng cài đặt.
+
+EXE chưa ký, nên Windows có thể hiển thị cảnh báo SmartScreen; làm theo chính sách IT. Nếu mạng doanh nghiệp dùng proxy, cấu hình `NO_PROXY` cho loopback và địa chỉ LAN liên quan theo chính sách IT, không tắt xác minh TLS.
 
 ### 9.3 Linux, kể cả máy không có màn hình
 
@@ -529,26 +532,27 @@ Cổng mặc định: HTTP `8080–8179`, HTTPS `8443–8542`. Bộ cài chọn 
 
 ## 10. Manager: vận hành, dung lượng và gỡ cài đặt
 
-Sau khi cài, mọi thao tác đi qua Manager (`Setup-Windows.exe` hoặc `bin/factorixctl-linux-amd64`), không sửa tay Compose.
+Dùng Manager đã cài: `%LOCALAPPDATA%\FactoriX\bin\factorixctl.exe` trên Windows và `${XDG_DATA_HOME:-$HOME/.local/share}/factorix/bin/factorixctl` trên Linux. Manager vẫn chạy sau khi xóa thư mục giải nén; giữ ZIP gốc để repair hoặc resume khi được yêu cầu. Không sửa tay Compose. Ví dụ Linux dưới đây dùng Manager đã cài.
 
 ```sh
-./bin/factorixctl-linux-amd64 status                       # liệt kê instance và tài nguyên chưa quản lý
-./bin/factorixctl-linux-amd64 status --instance <uuid>
-./bin/factorixctl-linux-amd64 doctor --instance <uuid>     # kiểm tra và verify
-./bin/factorixctl-linux-amd64 repair --instance <uuid> --package "$PWD"
-./bin/factorixctl-linux-amd64 resume --instance <uuid> --package "$PWD"
-./bin/factorixctl-linux-amd64 storage --instance <uuid>
-./bin/factorixctl-linux-amd64 cleanup --instance <uuid> --dry-run
-./bin/factorixctl-linux-amd64 uninstall --instance <uuid> --keep-data
+manager="${XDG_DATA_HOME:-$HOME/.local/share}/factorix/bin/factorixctl"
+"$manager" status                       # liệt kê instance và tài nguyên chưa quản lý
+"$manager" status --instance <uuid>
+"$manager" doctor --instance <uuid>     # kiểm tra và verify
+"$manager" repair --instance <uuid> --package "$PWD"
+"$manager" resume --instance <uuid> --package "$PWD"
+"$manager" storage --instance <uuid>
+"$manager" cleanup --instance <uuid> --dry-run
+"$manager" uninstall --instance <uuid> --keep-data --yes
 ```
 
 - **Dung lượng:** `storage` hiển thị mức dùng của Docker daemon, nhưng các trường `estimated_reclaimable`, `docker_logical_reclaimed`, `host_free_space_delta` đang là `null` kèm ghi chú. Đó là chủ ý: chưa có ứng viên dọn dẹp an toàn nên không có con số ước lượng nào được đưa ra. Đừng đọc dung lượng image là dung lượng sẽ được giải phóng.
 - **Cleanup:** hiện trả `NO_ELIGIBLE_RESOURCES` và không xóa gì, kể cả khi không dùng `--dry-run`. Không có `docker system prune`, `docker volume prune` hay xóa image trong công cụ này.
-- **Giữ dữ liệu (mặc định):** `--keep-data` hoặc không truyền cờ nào; container và network bị gỡ, năm volume còn nguyên, trạng thái `REMOVED_RUNTIME_DATA_PRESERVED`. Cài lại/repair trên cùng dữ liệu là con đường đúng.
+- **Giữ dữ liệu (mặc định):** dùng `--keep-data --yes` để thực thi không tương tác; nếu thiếu `--yes`, CLI chỉ xem trước. Khi thực thi, container và network bị gỡ, năm volume còn nguyên, trạng thái `REMOVED_RUNTIME_DATA_PRESERVED`. Cài lại/repair trên cùng dữ liệu là con đường đúng.
 - **Xóa dữ liệu:** cần cả ba, nếu thiếu một cái thì lệnh chỉ in kế hoạch:
 
 ```sh
-./bin/factorixctl-linux-amd64 uninstall --instance <uuid> \
+"$manager" uninstall --instance <uuid> \
   --delete-data --confirm-delete "DELETE FACTORIX" --yes
 ```
 
@@ -557,3 +561,25 @@ Sau khi cài, mọi thao tác đi qua Manager (`Setup-Windows.exe` hoặc `bin/f
 - **Chưa có trong bản này:** nâng cấp tại chỗ, OTA, rollback phiên bản, mã hóa database. Manifest khai `ota: false`; đừng tìm các nút đó trong UI.
 
 Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc hợp đồng gói phân phối, manifest và quy trình phát hành.
+
+## 11. Build lại bộ cài offline sau khi sửa ứng dụng
+
+Commit thay đổi trên VPS trong `/srv/dangtai/iiot-platform/repo` (`main`), kiểm tra worktree sạch, và chọn phiên bản chưa dùng (ví dụ `0.1.0-demo.9`). Builder lấy Git `HEAD`, không lấy phần sửa chưa commit.
+
+**VS Code Remote-SSH vào `vps`:** mở checkout trên VPS → `Ctrl+Shift+P` → `Tasks: Run Task` → **`FactoriX: Build Installer`** → nhập version mới. Docker Buildx (`factorix-release-builder`) build app và hai launcher, đóng gói app cùng ba image phụ thuộc, rồi chạy nghiệm thu Linux. Bản `.demo.8` đạt 46/46 bước bắt buộc trong lượt này.
+
+**Hoặc chạy từ Windows:**
+
+```powershell
+ssh vps "cd /srv/dangtai/iiot-platform/repo && python3 -B -m tools.release build --ref HEAD --version 0.1.0-demo.9 --platform linux/amd64 --package offline"
+```
+
+Trên VPS, chạy trực tiếp phần `python3` trong checkout. Nếu Linux PASS, builder ghi ZIP, checksum và báo cáo vào `/srv/dangtai/iiot-platform/releases/qualified/<version>/`. Nếu chỉ build nhanh để thử, thêm `--skip-acceptance`: ZIP ở `candidates/<version>/` và **chưa nghiệm thu**.
+
+**Chép về Windows** (ví dụ với thư mục `releases` đã có):
+
+```powershell
+scp -r vps:/srv/dangtai/iiot-platform/releases/qualified/0.1.0-demo.9 "C:/Users/Ave-T14-001/Desktop/FactoriX/releases"
+```
+
+Task chưa tự chép về Windows và không tự nghiệm thu Windows. Trước khi phát hành, kiểm tra checksum rồi nghiệm thu đúng ZIP trên hệ điều hành đích. Xem [runbook kỹ thuật](../docs/README.md#developer-runbook--build-verify-list-cleanup).

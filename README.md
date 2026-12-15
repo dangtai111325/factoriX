@@ -830,6 +830,8 @@ Mỗi máy trong 6 máy sở hữu **6 Data Models** độc lập chạy ở chu
 
 ## 14. Nghiệm thu & phát hành
 
+**Build bộ cài offline:** trên checkout VPS sạch, dùng VS Code Remote-SSH → `Tasks: Run Task` → `FactoriX: Build Installer` ([cấu hình task](.vscode/tasks.json)), hoặc chạy `python3 -B -m tools.release build --ref HEAD --version <version> --platform linux/amd64 --package offline` với version chưa dùng. Xem [runbook phát hành](docs/README.md#developer-runbook--build-verify-list-cleanup) và [wiki cài đặt, Manager và build lại](wiki/README.md#9-cài-đặt-bằng-bộ-cài-offline).
+
 Luồng mặc định FactoriX: xác định source → sửa ngay trên worktree `main` tại VPS → commit local → chạy test liên quan → nếu đổi ứng dụng, đưa đúng commit local lên bản thử `localhost:8080` → kiểm thử UI như người dùng thật → sửa và kiểm lại nếu fail → dọn đúng đồ thử và bàn giao. Không mặc định push, CI/CD, tạo nhánh/worktree, backup hay lab. Nếu chỉ Harness/docs, kiểm checkout, không restart ứng dụng. Chỉ đạo mới nhất của chủ dự án thay mặc định.
 
 Xem [workflow](harness/rules/workflow.md), [kiểm thử](harness/runbooks/verification.md) và [đưa bản local lên 8080](harness/runbooks/feature-delivery.md). Bàn giao SHA, bản chạy đã kiểm, kết quả thật và những gì được giữ lại hoặc chưa kiểm. CI GitHub vẫn tồn tại cho những tác vụ được yêu cầu tích hợp từ xa; CI xanh không thay cho trải nghiệm UI.

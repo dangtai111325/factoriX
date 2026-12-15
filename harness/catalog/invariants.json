@@ -378,7 +378,7 @@
     ],
     "tests": [],
     "rule": "A first run may create only the documented system rows. The packaged allowlist names the baseline head `0024_catalog_revision_allocator`, allows exactly one `alembic_version` row before first run, and after first-run-before-login exactly one row each in `alembic_version`, `tenants`, `admin_accounts` and `installation_profile`, with non-empty system tables limited to `resource_types`, `relation_types`, `type_adjacency`, `audit_events` and `collector_runtime_status`, and requires `resource_types.is_system IS TRUE`. Every other public table, TDengine samples and snapshots, the RabbitMQ backlog and pending spool rows must be empty, so a new installation never carries factory or demo data. `installation/setup_installation` is the only path that creates the first profile and admin.",
-    "verification_gap": "The allowlist is a packaged document that no code reads at this revision, so nothing enforces it automatically. The Phase 4 suites for distribution and installation exist in the working tree but are untracked and were not run for this entry; the first-run counts were documented during Phase 0 and have not been re-asserted by a test in this tree."
+    "verification_gap": "The release acceptance runner reads the packaged allowlist and verifies clean-state counts. This is a qualification gate, not a runtime policy monitor."
   },
   {
     "id": "installation-instance-isolation",
@@ -394,7 +394,7 @@
     ],
     "tests": [],
     "rule": "Each installation records its own project name, subnet, package fingerprint and owned object identities in its registry entry, and every Docker object is named `<project>-<suffix>` with `com.factorix.instance-id` set to that instance. Mutating actions take the per-daemon lock plus a per-instance lock, so two plans cannot provision the same names concurrently. Discovery lists unknown containers, networks and volumes as `UNMANAGED_OR_UNKNOWN` with `protected: true` and never adopts them, and an operation on one instance cannot see or rename another instance's objects.",
-    "verification_gap": "No automated test asserts isolation between two concurrent instances, and the implementation is uncommitted; the guarantee currently rests on the naming scheme, the lock keys in `installation::manage` and the discovery path."
+    "verification_gap": "Release acceptance exercises coexisting EDGE and CENTER instances. This does not establish behavior for all concurrent installation schedules."
   },
   {
     "id": "no-reuse-of-unowned-volumes",
@@ -410,7 +410,7 @@
     ],
     "tests": [],
     "rule": "A volume, network or container belongs to the installation only when its `com.factorix.managed` and `com.factorix.instance-id` labels match and its object identity equals the identity recorded in the journal. Anything else is preserved with `Preserving unowned Docker <kind> <name>` and the operation stops. If a data volume the journal already owns is missing, provisioning refuses with `An existing data volume is absent; refusing to create an empty replacement`, so a repair cannot resurrect an empty database under the old name. The tracked `docker-compose.yml` uses named volumes only, which is what keeps this possible.",
-    "verification_gap": "The refusal paths are implemented but not exercised by an automated test here, and they live in the uncommitted Rust crate; the installer contract suite exists in the working tree but is untracked and unrun."
+    "verification_gap": "Source and installer contract coverage do not exercise every possible foreign attachment or ownership mismatch against a live daemon."
   },
   {
     "id": "no-implicit-upgrade",
@@ -445,7 +445,7 @@
     ],
     "tests": [],
     "rule": "Ports are chosen once within the configured range (default HTTP 8080-8179, HTTPS 8443-8542), skipping anything already published to the Docker daemon and never returning an excluded port; exhaustion is reported instead of stepping outside the range. On reuse the recorded subnet must still be allocatable, and provision compares the actual network subnet with the recorded plan and refuses rather than renumbering. Changing a port or subnet therefore requires a new reviewed plan, not a side effect of restarting; the tracked compose file keeps its two app publishings fixed at 8080 and 8443.",
-    "verification_gap": "The allocators carry inline unit tests, but no test compares a recorded plan with a changed host environment; the installer contract suite exists in the working tree but is untracked and unrun."
+    "verification_gap": "Rust unit tests cover allocation; they do not exhaustively replay every host change between review and install."
   },
   {
     "id": "no-public-database-ports",
@@ -461,7 +461,7 @@
     ],
     "tests": [],
     "rule": "In the distribution template only the app service publishes ports (`${FX_HTTP_BIND}:${FX_HTTP_PORT}:8080` and `${FX_HTTPS_BIND}:${FX_HTTPS_PORT}:8443`); PostgreSQL 5432, RabbitMQ 5672/15672 and TDengine 6041 appear only as internal service ports in `service-catalog.yaml`. The tracked development compose still publishes those three services, but bound to `127.0.0.1` only, so the reachable-by-loopback behaviour is unchanged and the installer path removes even that.",
-    "verification_gap": "No automated test parses either compose file for database port mappings in this tree; the distribution contract suite exists in the working tree but is untracked and unrun."
+    "verification_gap": "The distribution contract checks rendered Compose. Demo.8 also verified that database ports were unreachable across the tested Windows LAN."
   },
   {
     "id": "stable-persistent-identity",
@@ -494,7 +494,7 @@
     ],
     "tests": [],
     "rule": "`image-lock.json` pins the three dependency images by digest and maps each to a FactoriX-owned alias, and `images.locked_images` refuses to continue when a local image ID differs from the lock or when an alias already holds different bytes. The exported archive is re-inspected so every alias must map to the recorded content ID, and the manifest records alias plus image ID for all four services. At install time `lifecycle::assert_images` re-checks the four images against the manifest before starting containers.",
-    "verification_gap": "No test builds a hostile archive and asserts rejection here; the release suite in the working tree covers manifest and checksum validation but is untracked and unrun."
+    "verification_gap": "Release tests cover ZIP integrity and OCI image identity; this does not establish rejection of every malformed image archive."
   },
   {
     "id": "no-secret-in-distribution",
@@ -510,7 +510,7 @@
     ],
     "tests": [],
     "rule": "Release input is scanned three times: the archived source tree, every image config and layer of the exported archive, and each file copied into the package. The scanner rejects private-key blocks, SQLite headers, assignment-style `FACTORIX_DATA_KEY`, `FACTORIX_BOOTSTRAP_TOKEN`, `POSTGRES_PASSWORD` and `TAOS_ROOT_PASSWORD` values, `FACTORIX_RELEASE_SECRET_CANARY_*` markers, and sensitive file names (`.env*` except the two examples, `.pem`, `.key`, `.pfx`, `.dump`, `.sqlite*`, `id_rsa`, `id_ed25519`, `installation.env`, `server.key`). Base-image CA certificates are exempt; private keys are not.",
-    "verification_gap": "The scanner has no recorded run at this revision; the release suite in the working tree names the canary case (`X-004`) and the traversal case (`X-001`) but is untracked and unrun."
+    "verification_gap": "The tracked release suite covers secret and canary rejection, and build scans packaged inputs. Pattern-based scanning cannot prove the absence of all possible secrets."
   },
   {
     "id": "truthful-installation-verification",
@@ -529,7 +529,7 @@
     ],
     "tests": [],
     "rule": "The installer's `lifecycle::verify` requires four owned service containers and checks each one rather than inferring health from a single probe; a first run is reported as `AWAITING_FIRST_RUN`, and an install that cannot prove its post-conditions ends in `VERIFICATION_INCOMPLETE`, which the CLI maps to exit code 4. Preflight keeps UNVERIFIED and DEFERRED results visible instead of promoting them to PASS, and only STOP blocks. On the running appliance `probes.py` remains the truth for liveness and readiness rather than an installer claim.",
-    "verification_gap": "No automated test asserts the VERIFICATION_INCOMPLETE path or the exit-code mapping here; the installer contract suite exists in the working tree but is untracked and unrun."
+    "verification_gap": "Release acceptance records observed checks; not every degraded-state and exit-code combination has an end-to-end test."
   },
   {
     "id": "scoped-uninstallation",
@@ -545,7 +545,7 @@
     ],
     "tests": [],
     "rule": "`uninstall_plan` lists the project containers, the project network and the five volumes, and refuses to continue when the network or a data volume carries an attachment outside the instance's own containers (`Network has an unrelated attachment`, `Data volume has an unrelated attachment`). Removal repeats the ownership and identity check before each object. Manager files are unlinked one at a time through `no_links`, the instance directory is removed only when it is empty, and anything unexpected is preserved for the owner.",
-    "verification_gap": "No test drives uninstall against an unrelated attachment; the boundary is implemented in uncommitted code and unverified automatically."
+    "verification_gap": "Demo.8 qualified scoped teardown and unchanged Docker baselines; not all unrelated-attachment scenarios are exercised at runtime."
   },
   {
     "id": "resource-ownership-required",
@@ -642,7 +642,7 @@
     ],
     "tests": [],
     "rule": "In the distribution project all four services inherit one logging anchor: driver `local`, `max-size: 20m`, `max-file: 5`, so Docker rotates and caps runtime logs per container, and no service uses an unbounded json-file driver. `retention-policy.json` additionally bounds installer logs to 30 days and 100 MiB and failed staging to 24 hours. The tracked development compose sets no logging options at all, so this rule is carried by the distribution template only.",
-    "verification_gap": "The 30-day and 100 MiB installer bounds are policy values that no code enforces, and the development compose has no rotation; only the distribution template applies a cap, and it is uncommitted."
+    "verification_gap": "The distribution template configures Docker log rotation. The 30-day and 100 MiB installer bounds are policy values not enforced by runtime code; the development Compose path is separate."
   },
   {
     "id": "bounded-release-retention",
@@ -659,7 +659,7 @@
     ],
     "tests": [],
     "rule": "`retention-policy.json` keeps three unpinned qualified releases, protects pinned releases and active operations, and expires failed staging after 24 hours. The release index in the output root records state (`candidate`, `qualified`, `failed`), and `pin`/`unpin` are the only ways an operator changes what retention may remove. Cleanup without `--yes` only previews.",
-    "verification_gap": "The ten-builds-keep-three and pinned-preservation behaviour (`BG-001`, `BG-004`, `X-038`) has no recorded run; the release suite in the working tree covers it but is untracked and unrun."
+    "verification_gap": "Tracked release tests cover retention and pinned releases using fixtures; release qualification does not exercise every long-running cleanup scenario."
   },
   {
     "id": "recoverable-lifecycle-operations",
@@ -675,7 +675,7 @@
     ],
     "tests": [],
     "rule": "The journal records the operation kind, its state, the current stage and every completed stage, and each transition appends to `completed_steps` before advancing. `resume` continues only the same install operation that was left incomplete, a cancelled install stops at a `cancel_boundary` between stages, and an incomplete uninstall blocks every other action with `An uninstall is incomplete; resume the same uninstall mode`. Mutating actions take the daemon lock and the instance lock before re-reading state.",
-    "verification_gap": "No automated test interrupts and resumes an operation; recovery is implemented in uncommitted code and unproven in this tree."
+    "verification_gap": "Installer contract tests cover recovery bookkeeping; there is no dedicated end-to-end crash-interruption and resume test."
   },
   {
     "id": "uninstall-explicit-data-policy",
@@ -691,7 +691,7 @@
     ],
     "tests": [],
     "rule": "`--keep-data` and `--delete-data` are mutually exclusive, and omitting both means keep: without `--delete-data` no volume is removed and the state becomes `REMOVED_RUNTIME_DATA_PRESERVED`. Permanent deletion needs `--delete-data --confirm-delete \"DELETE FACTORIX\" --yes`, and the wizard enforces the same typed confirmation (`Permanent uninstall requires typed confirmation`). Without `--yes` the command prints the plan and its fingerprint and stops, and the confirmed fingerprint must match the plan actually executed.",
-    "verification_gap": "Exit codes, the fingerprint confirmation and the mutual exclusion have no recorded run; the installer contract suite exists in the working tree but is untracked and unrun."
+    "verification_gap": "Contract tests cover explicit policy and confirmed plans; demo.8 exercised both data modes. Volume deletion is not secure erase."
   },
   {
     "id": "no-implicit-secure-erase-claim",

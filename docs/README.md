@@ -4983,9 +4983,9 @@ Outcome of the live run (2026-12-03 09:06Z):
 
 ## Phần IX — Phân phối, cài đặt và phát hành
 
-Phần này mô tả bộ cài offline `0.1.0-demo.1`: gói ZIP, compose template, release tooling và vòng đời cài đặt trên máy đích. Nguồn đọc được của phần này nằm ở `infrastructure/distribution/`, `apps/bootstrap/` và `tools/release/`; catalog Harness tương ứng là `distribution`, `installer-bootstrap`, `installation-lifecycle`, `release-tooling` và `deployment-configuration`.
+Phần này mô tả bộ cài offline: gói ZIP, compose template, release tooling và vòng đời cài đặt trên máy đích. Nguồn đọc được của phần này nằm ở `infrastructure/distribution/`, `apps/bootstrap/` và `tools/release/`; catalog Harness tương ứng là `distribution`, `installer-bootstrap`, `installation-lifecycle`, `release-tooling` và `deployment-configuration`.
 
-**Trạng thái tại thời điểm viết:** các tệp được mô tả dưới đây mới nằm trong cây làm việc cục bộ trên VPS và **chưa được commit**; chưa có bản release nào được build, verify hay qualified, nên chưa có số đo dung lượng ZIP thật để ghi vào tài liệu. Không mục nào dưới đây là bằng chứng nghiệm thu.
+**Mốc nghiệm thu:** `0.1.0-demo.8`, source `9909a9433fb49c1d7d7af4e528106e0e161528e7`, ZIP 721.647.208 byte, SHA-256 `b7d12824e5bcf2391a6a77e0765931192befd1c0945782664cd40d953c8091a6`. Bằng chứng nằm trong hai báo cáo cạnh ZIP trên VPS, ngoài Git worktree.
 
 ### Contract: gói phân phối và compose template
 
@@ -4996,7 +4996,8 @@ Producer là `tools/release/packaging.py`; consumer là thư mục giải nén c
 - Project công bố đúng hai cổng của app (`${FX_HTTP_BIND}:${FX_HTTP_PORT}:8080`, `${FX_HTTPS_BIND}:${FX_HTTPS_PORT}:8443`). PostgreSQL, RabbitMQ và TDengine chỉ nằm trong network nội bộ, không có mapping `ports:`.
 - Năm volume là external và có tên tường minh (`FX_PG_VOLUME`, `FX_RMQ_VOLUME`, `FX_TD_VOLUME`, `FX_TD_LOG_VOLUME`, `FX_APP_VOLUME`); thiếu biến thì Compose dừng thay vì tạo volume ẩn danh. TDengine giữ cả `/var/lib/taos` và `/var/log/taos` trên volume có tên.
 - Cả bốn service dùng chung anchor logging `driver: local`, `max-size: 20m`, `max-file: 5`.
-- `resource-policy.json`, `retention-policy.json` và `clean-state-allowlist.json` được đóng gói như tài liệu chính sách. Ở revision này **không có mã runtime nào đọc chúng**; chỉ `packaging.py` sao chép vào `deployment/`.
+- `resource-policy.json`, `retention-policy.json` và `clean-state-allowlist.json` được đóng gói như tài liệu chính sách. `packaging.py` sao chép chúng vào `deployment/`; runner nghiệm thu đọc `clean-state-allowlist.json`. Installer không áp các ngưỡng `resource-policy.json` như chính sách runtime.
+- PostgreSQL dùng `scram-sha-256` cho kết nối TCP nội bộ (kể cả loopback). RabbitMQ dùng `nc -z 127.0.0.1 5672 && wget -q --spider http://127.0.0.1:15672/`, tránh khởi chạy Erlang VM cho mỗi healthcheck trên máy hạn chế CPU. Compose chờ `StartingDatabases` tối đa 360 giây.
 
 ### Contract: release manifest và danh tính image
 
@@ -5012,15 +5013,16 @@ Producer là `manifest.make_manifest` và `packaging.make_zip`; consumer là `pa
 Producer là `installation.install` và mọi action vòng đời; consumer là `installation.manage`, `lifecycle.provision`, `lifecycle.uninstall` và `status`.
 
 - `installation.json` giữ plan, state và fingerprint của package; `journal.json` giữ loại thao tác, state, stage hiện tại và các stage đã xong; `resource-inventory.json` giữ deployment ID, daemon ID và danh tính từng tài nguyên thuộc sở hữu.
+- Trên Windows, ACL thư mục quản lý cấp cho SID người dùng hiện tại (`whoami /user /fo csv /nh`), áp lên thư mục với quyền kế thừa, không áp đệ quy vào tệp hiện hữu.
 - Cả ba được ghi qua `registry.write_json` (ghi tệp tạm rồi đổi tên) sau khi `registry.no_links` từ chối symlink. Mọi thao tác thay đổi trạng thái lấy khóa theo daemon và khóa theo instance.
 - `lifecycle.VOLUMES` cố định năm hậu tố volume; `provision` tạo network và volume với nhãn `com.factorix.managed`, `com.factorix.instance-id`, `com.factorix.intent` rồi ghi danh tính từng đối tượng vào journal.
 - Chỉ đối tượng có nhãn khớp **và** danh tính khớp bản ghi mới được thao tác; còn lại in `Preserving unowned Docker <kind> <name>`. Nếu một data volume đã thuộc journal mà biến mất, quá trình dừng với `An existing data volume is absent; refusing to create an empty replacement`.
-- `uninstall` mặc định giữ dữ liệu (state `REMOVED_RUNTIME_DATA_PRESERVED`); xóa dữ liệu cần `--delete-data` cùng xác nhận gõ đúng `DELETE FACTORIX`, và mọi phản hồi đều ghi `secure_erase: false`.
+- `uninstall` mặc định giữ dữ liệu (state `REMOVED_RUNTIME_DATA_PRESERVED`); xóa dữ liệu cần `--delete-data --confirm-delete "DELETE FACTORIX" --yes`, và mọi phản hồi đều ghi `secure_erase: false`.
 - `cleanup` hiện trả `NO_ELIGIBLE_RESOURCES` và không xóa gì; `storage` báo dung lượng daemon nhưng để `estimated_reclaimable`, `docker_logical_reclaimed`, `host_free_space_delta` là `null` kèm ghi chú.
 
 ### Contract: setup handoff và preflight
 
-Producer là `setup-windows.cmd`/`setup-linux.sh`; consumer là `factorixctl preflight`, `plan`, `setup` và wizard.
+Producer là `setup-windows.cmd`/`setup-linux.sh`; consumer là `factorixctl preflight`, `setup` và wizard.
 
 - Hai launcher chỉ chuyển tiếp tham số: bản Windows gọi `"%~dp0Setup-Windows.exe" %*`; bản Linux khôi phục quyền thực thi cho `bin/factorixctl-linux-amd64` rồi gọi lại với đúng tham số người dùng.
 - `cli.package` yêu cầu thư mục package đã giải nén có `release/SHA256SUMS.txt` hợp lệ; `default_package` tìm package cạnh binary.
@@ -5031,29 +5033,29 @@ Producer là `setup-windows.cmd`/`setup-linux.sh`; consumer là `factorixctl pre
 
 ### Contract: clean-state allowlist
 
-`infrastructure/distribution/clean-state-allowlist.json` khai báo baseline `0024_catalog_revision_allocator`, số dòng chính xác trước first run và sau first run trước khi đăng nhập, danh sách bảng hệ thống được phép có dữ liệu, điều kiện `resource_types.is_system IS TRUE`, và yêu cầu 0 mẫu/snapshot TDengine, 0 backlog RabbitMQ, 0 dòng spool. Producer là chuỗi migration và service cài đặt; **consumer chưa tồn tại**: tài liệu được đóng gói nhưng không có mã nào đọc, nên đây là hợp đồng đã khai báo mà chưa được thi hành.
+`infrastructure/distribution/clean-state-allowlist.json` khai báo baseline `0024_catalog_revision_allocator`, số dòng chính xác trước first run và sau first run trước khi đăng nhập, danh sách bảng hệ thống được phép có dữ liệu, điều kiện `resource_types.is_system IS TRUE`, và yêu cầu 0 mẫu/snapshot TDengine, 0 backlog RabbitMQ, 0 dòng spool. Producer là chuỗi migration và service cài đặt; consumer là runner nghiệm thu trong `tools/release/validation.py`, không phải một bộ giám sát tại runtime.
 
 ### Developer Runbook — build, verify, list, cleanup
 
-Chỉ dùng đúng một quy trình phát hành: `python3 -m tools.release`, chạy trên checkout VPS đã commit sạch.
+Chỉ dùng đúng một quy trình phát hành: `python3 -B -m tools.release`, chạy trên checkout VPS đã commit sạch.
 
 ```sh
-# 1. Build candidate từ commit hiện tại (bắt buộc worktree sạch, cần >= 20 GiB trống)
-python3 -m tools.release build --ref HEAD --version 0.1.0-demo.1 --platform linux/amd64 --package offline
+# 1. Build và nghiệm thu Linux từ commit hiện tại (bắt buộc worktree sạch, cần >= 20 GiB trống)
+python3 -B -m tools.release build --ref HEAD --version 0.1.0-demo.9 --platform linux/amd64 --package offline
 
 # 2. Kiểm tra một gói đã có (không build lại)
-python3 -m tools.release verify --package /srv/dangtai/iiot-platform/releases/candidates/0.1.0-demo.1/FactoriX-0.1.0-demo.1-linux-amd64-offline.zip
+python3 -B -m tools.release verify --package /srv/dangtai/iiot-platform/releases/qualified/0.1.0-demo.9/FactoriX-0.1.0-demo.9-linux-amd64-offline.zip
 
 # 3. Xem release index và trạng thái từng bản
-python3 -m tools.release list
+python3 -B -m tools.release list
 
 # 4. Ghim/bỏ ghim một bản đã qualified (retention không được xóa bản ghim)
-python3 -m tools.release pin --version 0.1.0-demo.1
-python3 -m tools.release unpin --version 0.1.0-demo.1
+python3 -B -m tools.release pin --version 0.1.0-demo.9
+python3 -B -m tools.release unpin --version 0.1.0-demo.9
 
 # 5. Dọn dẹp: mặc định chỉ preview, phải có --yes mới thực thi
-python3 -m tools.release cleanup --dry-run
-python3 -m tools.release cleanup --yes
+python3 -B -m tools.release cleanup --dry-run
+python3 -B -m tools.release cleanup --yes
 ```
 
 Quy tắc của quy trình:
@@ -5062,17 +5064,16 @@ Quy tắc của quy trình:
 - Chỉ builder `factorix-release-builder` (`docker-container`) được dùng; builder khác driver bị từ chối. Trạng thái release nằm ngoài Git worktree và ngoài mọi installation đang chạy.
 - Version đã tồn tại trong `candidates/`, `qualified/` hay index bị từ chối, nên không có chuyện ghi đè một bản đã qualified bằng byte khác.
 - `retention-policy.json` giữ ba bản qualified không ghim, bảo vệ bản ghim và operation đang chạy, và hết hạn staging lỗi sau 24 giờ.
-- `tools/release/cli.py`, `validation.py` và `report.py` đã có trong cây làm việc nhưng chưa được commit, và chưa có lần chạy `build` nào, nên chưa có package, acceptance report hay bản qualified để dẫn chứng.
 - Tác vụ VS Code (`FactoriX: Build Installer`, `Verify Installer`, `View Release Output`, `Clean Build Resources`) chỉ gọi lại đúng các lệnh trên; riêng `Clean Build Resources` chạy `cleanup --dry-run`, tức là chỉ xem trước.
+
+- Build mặc định chỉ đưa bản đạt nghiệm thu Linux vào `qualified/`; `--skip-acceptance` chỉ xuất ZIP chưa nghiệm thu vào `candidates/`. Trong VS Code Remote-SSH vào VPS, chạy **`FactoriX: Build Installer`** và nhập version chưa dùng. Sau đó chép bằng `scp`, theo [wiki mục 11](../wiki/README.md#11-build-lại-bộ-cài-offline-sau-khi-sửa-ứng-dụng). Task không tự tải xuống hoặc tự nghiệm thu Windows.
 
 ### Trạng thái và phần chưa kiểm
 
-| Hạng mục | Trạng thái tại revision này | Ghi chú |
-|---|---|---|
-| Catalog Harness cho 5 domain, 23 invariant, 5 contract, 3 flow | Đã cập nhật | Đường dẫn trỏ tới tệp có thật trong cây; test tự động chưa tồn tại nên `tests` để trống kèm `verification_gap` |
-| `tests/distribution/test_distribution_contracts.py`, `tests/release/test_release_builder.py`, `tests/installation/test_installer_contracts.py` | Có trong cây làm việc, chưa commit | Đường dẫn thật nhưng chưa phải bằng chứng cho tới khi được commit và có kết quả chạy |
-| Build `0.1.0-demo.1` | Chưa chạy | `tools/release` đã đủ module trong cây làm việc; chưa có lần chạy nào |
-| Dung lượng ZIP thật | Chưa đo | Không ghi số ước lượng vào tài liệu |
-| Nghiệm thu Linux trên VPS, nghiệm thu Windows | Chưa chạy | Không có bản qualified nào |
-| `harness verify`, `graph-check`, `docs-check` | Xem kết quả bàn giao | Chỉ chứng minh tài liệu và catalog khớp cây hiện tại, không chứng minh hành vi runtime |
-| Nâng cấp/OTA, mã hóa database, secure erase | Không có trong bản này | Manifest khai `ota: false`; uninstall ghi `secure_erase: false` |
+| Hạng mục | Kết quả hoặc giới hạn |
+|---|---|
+| Nghiệm thu tự động trên đúng ZIP `.demo.8` | **92/92 bắt buộc**: Linux x86-64 46/46, Windows 11 x64 46/46. Không suy ra kết quả cho bản mới. |
+| Windows 10 Pro (`pc03`) | Wizard Install → Handover, thiết lập EDGE qua TLS, restart, Manager không cần thư mục giải nén, gỡ giữ dữ liệu → repair, gỡ vĩnh viễn: PASS. |
+| LAN HTTPS từ Windows 11 tới Windows 10 | HTTPS xác minh chứng chỉ PASS; cổng dữ liệu 5432/5672/6041 không truy cập được qua LAN. |
+| Kiểm thử source | Các suite `tests/distribution`, `tests/release`, `tests/installation` đã được commit; Rust 59 PASS, Python 82 PASS/5 SKIP trong lượt container; kiểm tra cấu hình Compose mới chạy riêng trên VPS và PASS. Harness 6/6 kiểm tra bắt buộc tại mốc bàn giao. |
+| Giới hạn | EXE chưa ký; TDengine có `LicenseRef-TAOSData-Commercial`, xem thông báo trong gói. Không có OTA, mã hóa database do installer quản lý hay secure erase. Chỉ nghiệm thu dữ liệu demo. |
