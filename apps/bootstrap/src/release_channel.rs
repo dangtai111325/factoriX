@@ -12,9 +12,11 @@ use crate::host;
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use futures_util::StreamExt;
 use regex::Regex;
+use semver::Version;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
+use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt;
 use std::fs;
@@ -151,7 +153,7 @@ pub fn run_update_check(options: UpdateCheckOptions) -> Result<Value> {
 
 async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
     if let Some(installed) = options.installed_version.as_deref() {
-        validate_version_str(installed, "installed_version")?;
+        parse_strict_version(installed, "installed_version")?;
     }
     let root_bytes = read_bounded_regular(&options.root, MAX_METADATA_BYTES, "pinned root metadata")?;
     let state_dir = ensure_private_dir(&options.state_dir)?;
@@ -225,6 +227,8 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 "snapshot_version": snapshot_version,
                 "timestamp_version": timestamp_version,
                 "update_available": false,
+                "version_relation": Value::Null,
+                "apply_authorized": false,
                 "installed_version": options.installed_version,
                 "current_channel": options.current_channel.map(Channel::as_str),
                 "platform": Value::Null,
@@ -306,12 +310,19 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
             // signed release bindings have been validated.
             commit_datastore(&state_dir, &work.path, &previous_state_files)?;
 
-            let same_version = options.installed_version.as_deref() == Some(version.as_str());
-            let same_channel = options
-                .current_channel
-                .map(|current| current == options.channel)
-                .unwrap_or(true);
-            let update_available = !(same_version && same_channel);
+            let version_relation = match options.installed_version.as_deref() {
+                None => "unknown",
+                Some(installed) => {
+                    let installed = parse_strict_version(installed, "installed_version")?;
+                    let target = parse_strict_version(&version, "version")?;
+                    match target.cmp(&installed) {
+                        Ordering::Greater => "newer",
+                        Ordering::Equal => "same",
+                        Ordering::Less => "older",
+                    }
+                }
+            };
+            let update_available = version_relation == "newer";
             let release_json = serde_json::to_value(&release)?;
 
             json!({
@@ -331,6 +342,8 @@ async fn check_update_async(options: UpdateCheckOptions) -> Result<Value> {
                 "snapshot_version": snapshot_version,
                 "timestamp_version": timestamp_version,
                 "update_available": update_available,
+                "version_relation": version_relation,
+                "apply_authorized": false,
                 "installed_version": options.installed_version,
                 "current_channel": options.current_channel.map(Channel::as_str),
                 "platform": release.platform.clone(),
@@ -653,7 +666,16 @@ fn expect_int(value: &Value, name: &str, minimum: u64, maximum: u64) -> Result<u
 }
 
 fn expect_version(value: &Value, name: &str) -> Result<String> {
-    expect_str(value, name, 80, Some(version_regex()))
+    let text = expect_str(value, name, 80, Some(version_regex()))?;
+    parse_strict_version(&text, name)?;
+    Ok(text)
+}
+
+fn parse_strict_version(value: &str, name: &str) -> Result<Version> {
+    validate_version_str(value, name)?;
+    let parsed = Version::parse(value).map_err(|_| anyhow!("Invalid {name}"))?;
+    ensure!(parsed.build.is_empty(), "Invalid {name}");
+    Ok(parsed)
 }
 
 fn validate_version_str(value: &str, name: &str) -> Result<()> {
@@ -1809,6 +1831,8 @@ mod tests {
         assert_eq!(output["artifact"]["name"], format!("FactoriX-{VERSION}-linux-amd64-offline.zip"));
         assert_eq!(output["artifact_verified"], false);
         assert_eq!(output["update_available"], true);
+        assert_eq!(output["version_relation"], "newer");
+        assert_eq!(output["apply_authorized"], false);
         assert_eq!(output["metadata_versions"]["root"], 1);
         assert_eq!(output["metadata_versions"]["targets"], 2);
         assert_eq!(output["metadata_versions"]["snapshot"], 2);
@@ -1855,7 +1879,56 @@ mod tests {
         opts2.installed_version = Some(VERSION.into());
         opts2.current_channel = Some(Channel::Internal);
         let output2 = check_update_async(opts2).await.unwrap();
-        assert_eq!(output2["update_available"], true);
+        assert_eq!(output2["update_available"], false);
+        assert_eq!(output2["version_relation"], "same");
+        assert_eq!(output2["apply_authorized"], false);
+
+        let state3 = tempfile::tempdir().unwrap();
+        let mut newer_opts = options(
+            Channel::Staging,
+            fixtures_root().join("staging_v1"),
+            trusted_root("staging"),
+            state3.path().join("state"),
+        );
+        newer_opts.installed_version = Some("2.0.0".into());
+        let newer = check_update_async(newer_opts).await.unwrap();
+        assert_eq!(newer["update_available"], false);
+        assert_eq!(newer["version_relation"], "older");
+        assert_eq!(newer["apply_authorized"], false);
+
+        let state4 = tempfile::tempdir().unwrap();
+        let unknown_opts = options(
+            Channel::Staging,
+            fixtures_root().join("staging_v1"),
+            trusted_root("staging"),
+            state4.path().join("state"),
+        );
+        let unknown = check_update_async(unknown_opts).await.unwrap();
+        assert_eq!(unknown["update_available"], false);
+        assert_eq!(unknown["version_relation"], "unknown");
+        assert_eq!(unknown["apply_authorized"], false);
+        assert_eq!(unknown["artifact_verified"], false);
+    }
+
+    #[test]
+    fn strict_semver_precedence_and_rejections() {
+        let beta1 = parse_strict_version("1.0.0-beta.1", "version").unwrap();
+        let beta2 = parse_strict_version("1.0.0-beta.2", "version").unwrap();
+        let beta10 = parse_strict_version("1.0.0-beta.10", "version").unwrap();
+        let release = parse_strict_version("1.0.0", "version").unwrap();
+        assert!(beta10 > beta2 && beta2 > beta1 && release > beta10);
+        for bad in [
+            "01.0.0",
+            "1.00.0",
+            "1.0.01",
+            "1.0.0-beta.01",
+            "18446744073709551616.0.0",
+            "1.0.0+build",
+            "v1.0.0",
+            "1.0.0-beta..1",
+        ] {
+            assert!(parse_strict_version(bad, "version").is_err(), "{bad}");
+        }
     }
 
     #[tokio::test]
@@ -2049,6 +2122,8 @@ mod tests {
         assert_eq!(output["action"], "withdraw");
         assert_eq!(output["withdrawn_version"], VERSION2);
         assert_eq!(output["update_available"], false);
+        assert_eq!(output["version_relation"], Value::Null);
+        assert_eq!(output["apply_authorized"], false);
         assert_eq!(output["artifact_verified"], false);
         assert!(output["release"].is_null());
 

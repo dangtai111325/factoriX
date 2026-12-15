@@ -105,10 +105,13 @@ struct UpdateCheck {
     root: PathBuf,
     #[arg(long)]
     state_dir: PathBuf,
+    /// Explicit isolated directory to verify and stage signed content for offline inspection
     #[arg(long)]
     artifact_out: Option<PathBuf>,
+    /// Local installed version hint used only for forward SemVer comparison (never apply authority)
     #[arg(long)]
     installed_version: Option<String>,
+    /// Reported diagnostic channel only; it does not grant update or apply authority
     #[arg(long, value_enum)]
     current_channel: Option<UpdateChannelArg>,
 }

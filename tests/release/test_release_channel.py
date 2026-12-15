@@ -1395,3 +1395,29 @@ def test_cli_publish_promote_withdraw_and_stable_denial(tmp_path: Path, capsys) 
     verify_parsed = parser.parse_args(["channel", "verify", "--repository", str(repo), "--root", str(staging_pinned)])
     assert verify_parsed.channel == "staging"
     assert not hasattr(verify_parsed, "apply")
+
+
+@pytest.mark.parametrize("version", ["1.0.0-beta.1", "1.0.0-beta.10", "1.0.0", "2.0.0", "0.1.0-demo.1"])
+def test_version_validation_accepts_beta_and_production_shapes(version: str) -> None:
+    assert inventory.version_key(version) == version
+    assert ch._expect_version(version, "version") == version
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "01.0.0",
+        "1.00.0",
+        "1.0.01",
+        "1.0.0-beta.01",
+        "18446744073709551616.0.0",
+        "1.0.0+build",
+        "v1.0.0",
+        "1.0.0-beta..1",
+    ],
+)
+def test_version_validation_rejects_non_strict_or_unbounded_forms(bad: str) -> None:
+    with pytest.raises(ValueError):
+        inventory.version_key(bad)
+    with pytest.raises(ch.MetadataError):
+        ch._expect_version(bad, "version")

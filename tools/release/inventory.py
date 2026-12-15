@@ -7,11 +7,20 @@ import re
 import tempfile
 
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?")
+_MAX_SEMVER_U64 = 2**64 - 1
 
 
 def version_key(value: str) -> str:
-    if not VERSION.fullmatch(value) or len(value) > 80:
+    if not isinstance(value, str) or not VERSION.fullmatch(value) or len(value) > 80:
         raise ValueError("Use a bounded version such as 0.1.0-demo.1")
+    core, sep, prerelease = value.partition("-")
+    for part in core.split("."):
+        if (len(part) > 1 and part.startswith("0")) or int(part) > _MAX_SEMVER_U64:
+            raise ValueError("Version must use strict SemVer numeric core")
+    if sep:
+        for identifier in prerelease.split("."):
+            if identifier.isdigit() and len(identifier) > 1 and identifier.startswith("0"):
+                raise ValueError("Numeric prerelease identifiers must not have leading zeroes")
     return value
 
 

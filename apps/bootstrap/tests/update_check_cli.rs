@@ -43,6 +43,9 @@ fn update_check_help_lists_command_and_preserves_existing_cli() {
     ] {
         assert!(help_text.contains(flag), "missing flag {flag} in:\n{help_text}");
     }
+    assert help_text.contains("never apply authority");
+    assert help_text.contains("does not grant update or apply authority");
+    assert help_text.contains("offline inspection");
 }
 
 #[test]
@@ -84,6 +87,8 @@ fn cli_update_check_plans_and_stages_artifact() {
     assert_eq!(plan["action"], "publish");
     assert_eq!(plan["version"], VERSION);
     assert_eq!(plan["update_available"], true);
+    assert_eq!(plan["version_relation"], "newer");
+    assert_eq!(plan["apply_authorized"], false);
     assert_eq!(plan["installed_version"], "0.9.0");
     assert_eq!(plan["current_channel"], "staging");
     assert_eq!(plan["artifact_verified"], false);
@@ -115,6 +120,8 @@ fn cli_update_check_plans_and_stages_artifact() {
     let staged: Value = serde_json::from_slice(&planned.stdout).unwrap();
     assert_eq!(staged["artifact_verified"], true);
     assert_eq!(staged["update_available"], false);
+    assert_eq!(staged["version_relation"], "same");
+    assert_eq!(staged["apply_authorized"], false);
     let staged_path = PathBuf::from(staged["staged_artifact"].as_str().unwrap());
     assert!(staged_path.starts_with(&artifact_dir));
     assert!(staged_path.is_file());
