@@ -33,11 +33,15 @@ SCHEMA = 1
 REQUIRED = ('ci', 'merge', 'sync', 'deploy', 'postdeploy', 'cleanup')
 TARGETS = {'checkout': ('ci', 'merge', 'sync', 'postdeploy', 'cleanup'),
            'local': ('local', 'cleanup'),
+           'local-deploy': ('local', 'build', 'deploy', 'postdeploy', 'cleanup'),
            'deploy': ('ci', 'merge', 'sync', 'deploy', 'postdeploy', 'cleanup')}
-ORDER = ('local', 'ci', 'merge', 'ci-postmerge', 'sync', 'deploy', 'postdeploy', 'cleanup')
+ORDER = ('local', 'build', 'ci', 'merge', 'ci-postmerge', 'sync', 'deploy', 'postdeploy', 'cleanup')
 WORKTREES = ('new', 'existing')
 BACKUPS = ('none', 'pg', 'td', 'both')
-STATUSES = ('PASS', 'FAIL', 'NOT_RUN', 'BLOCKED', 'SKIP')
+STATUSES = tasks.EVIDENCE_STATUSES
+ORIGINS = tasks.ORIGINS
+IMAGE_ID = re.compile(r'sha256:[0-9a-f]{64}\Z')
+HEX64 = re.compile(r'[0-9a-f]{64}\Z')
 SHA = re.compile(r'[0-9a-f]{40}\Z')
 FORBIDDEN = re.compile(r'(secret|passwd|password|token|api[-_]?key|credential|private[-_]?key)', re.I)
 MAX_FILES = 500
@@ -46,6 +50,9 @@ _RANK = {stage: index for index, stage in enumerate(ORDER)}
 #: Required values per stage; ``sha`` fields are full commit IDs and ``choices``
 #: are closed vocabularies.
 STAGES = {
+    'build': {'requires': ('revision', 'image_id', 'image_revision'),
+              'sha': ('revision', 'image_revision'), 'image_id': ('image_id',),
+              'optional': ('package_sha256', 'observed_at'), 'hex64': ('package_sha256',)},
     'local': {'requires': ('revision', 'check', 'observed'), 'sha': ('revision',)},
     'ci': {'requires': ('commit', 'provider', 'run', 'conclusion'),
            'sha': ('commit',), 'choices': {'conclusion': ('success', 'failure', 'cancelled')}},
@@ -58,11 +65,40 @@ STAGES = {
     'cleanup': {'requires': ('scope', 'residual')},
 }
 
+LOCAL_SPECS = {
+    'local': {**STAGES['local'], 'optional': ('test_receipt_ref', 'observed_at')},
+    'build': STAGES['build'],
+    'deploy': {
+        'requires': ('revision', 'environment', 'service', 'image_id', 'image_revision',
+                     'running_image_id', 'running_revision', 'previous_accepted_ref', 'release_override_ref'),
+        'optional': ('migration_head', 'config_revision', 'served_revision', 'rollback_ref',
+                     'rollback_status', 'observed_at'),
+        'sha': ('revision', 'image_revision', 'running_revision', 'served_revision'),
+        'image_id': ('image_id', 'running_image_id'),
+    },
+    'postdeploy': {
+        'requires': ('revision', 'image_id', 'environment', 'check', 'observed', 'health', 'browser'),
+        'optional': ('test_receipt_ref', 'served_revision', 'observed_at'),
+        'sha': ('revision', 'served_revision'), 'image_id': ('image_id',),
+        'choices': {'health': ('PASS', 'FAIL', 'BLOCKED', 'NOT_RUN'),
+                    'browser': ('PASS', 'FAIL', 'PARTIAL', 'BLOCKED', 'NOT_RUN', 'NOT_APPLICABLE')},
+    },
+    'cleanup': {**STAGES['cleanup'], 'optional': ('retained_ref', 'observed_at')},
+}
+
+
+def _spec(target, stage):
+    if target == 'local-deploy':
+        return LOCAL_SPECS[stage]
+    return {**STAGES[stage], 'optional': ('retained_ref', 'rollback_ref', 'rollback_status', 'observed_at')}
+
+
 LIMITS = {
     'verification': 'Records what the caller states about CI, VCS, the VPS and the deployment. '
                     'It checks shape, order and revision consistency, not the truth of a claim.',
     'approval': 'Owner approval is an attestation only. The harness cannot authenticate the signer, '
                 'so it is never reported as verified and is not a delegated grant of rights.',
+    'acceptance': 'Evidence completeness is neither technical nor business acceptance.',
     'actions': 'No push, merge, deploy, restart, product test or deletion is performed here.',
     'closure': 'Administrative closure is human-only. Delivery evidence never changes the task phase.',
 }
@@ -90,6 +126,7 @@ def _room(data):
     room = data.setdefault('delivery', {'schema': SCHEMA, 'plan': None, 'records': []})
     room.setdefault('records', [])
     room.setdefault('plan', None)
+    room.setdefault('history', [])
     return room
 
 
@@ -119,10 +156,9 @@ def _read(root, state, key):
 def _write(state, key, data, task_path):
     """Persist the ledger; mirror the delivery section into the reachable task record."""
     path = _ledger(state, key)
-    with tasks.locked(path):
-        tasks.save(path, {'schema': SCHEMA, 'id': data['id'], 'worktree': data['worktree'],
-                          'phase': data['phase'], 'baseline': data['baseline'],
-                          'delivery': data['delivery']})
+    tasks.save(path, {'schema': SCHEMA, 'id': data['id'], 'worktree': data['worktree'],
+                      'phase': data['phase'], 'baseline': data['baseline'],
+                      'delivery': data['delivery']})
     if task_path is not None and task_path.is_file():
         with tasks.locked(task_path):
             task = tasks.load(task_path)
@@ -152,30 +188,33 @@ def _changed(root, baseline_head):
     return sorted({os.fsdecode(name) for name in raw if name})
 
 
-def _values(stage, pairs):
-    spec = STAGES[stage]
+def _values(stage, spec, pairs):
+    allowed = spec['requires'] + spec.get('optional', ())
     values = {}
     for raw in pairs or ():
         name, separator, value = str(raw).partition('=')
         if not separator:
             raise ValueError('--set expects KEY=VALUE: ' + str(raw))
         name = name.strip()
-        if name not in spec['requires']:
-            raise ValueError(f'unknown field {name!r} for {stage}; allowed: ' + ', '.join(spec['requires']))
+        if name not in allowed:
+            raise ValueError(f'unknown field {name!r} for {stage}; allowed: ' + ', '.join(allowed))
         if name in values:
             raise ValueError('duplicate field: ' + name)
         values[name] = _text(value, name)
     return values
 
 
-def _validated(stage, status, values):
-    spec = STAGES[stage]
+def _validated(stage, spec, status, values):
     missing = [field for field in spec['requires'] if field not in values]
     if status == 'PASS' and missing:
         raise ValueError(f'{stage} PASS needs fields: ' + ', '.join(missing))
     for field in spec.get('sha', ()):
         if field in values and not SHA.fullmatch(values[field]):
             raise ValueError(f'{field} must be a full 40-character lowercase commit SHA')
+    for kind, pattern in (('image_id', IMAGE_ID), ('hex64', HEX64)):
+        for field in spec.get(kind, ()):
+            if field in values and not pattern.fullmatch(values[field]):
+                raise ValueError(f'invalid {field}')
     for field, choices in spec.get('choices', {}).items():
         if field in values and values[field] not in choices:
             raise ValueError(f'{field} must be one of: ' + ', '.join(choices))
@@ -190,7 +229,7 @@ def _conflicts(baseline_head, plan, by_stage):
         conflicts.append('plan was recorded against a different task baseline')
     ci, merge = by_stage.get('ci'), by_stage.get('merge')
     post = by_stage.get('ci-postmerge')
-    if ci and merge and ci['values'].get('commit') != merge['values'].get('source_head'):
+    if ci and merge and ci['values'].get('commit') and merge['values'].get('source_head') and ci['values']['commit'] != merge['values']['source_head']:
         conflicts.append(f'ci.commit {ci["values"]["commit"][:12]} must equal merge.source_head '
                          f'{merge["values"]["source_head"][:12]} (record a post-merge run as ci-postmerge)')
     if post and merge and post['values'].get('commit') != merge['values'].get('commit'):
@@ -206,6 +245,34 @@ def _conflicts(baseline_head, plan, by_stage):
     cleanup = by_stage.get('cleanup')
     if cleanup and cleanup['status'] == 'PASS' and cleanup['values'].get('residual', '').lower() != 'none':
         conflicts.append('cleanup PASS with residual work recorded')
+    if plan['target'] == 'local-deploy':
+        fields = {stage: row['values'] for stage, row in by_stage.items()}
+
+        def equal(left, right):
+            a, x = left.split('.')
+            b, y = right.split('.')
+            lhs, rhs = fields.get(a, {}).get(x), fields.get(b, {}).get(y)
+            if lhs is not None and rhs is not None and lhs != rhs:
+                conflicts.append(f'{left} must equal {right}')
+
+        local = by_stage.get('local')
+        if local and local['status'] == 'PASS' and local['values'].get('revision') != local['revision']['head']:
+            conflicts.append('local.revision must equal recorded candidate')
+        for left, right in (
+            ('build.revision', 'local.revision'), ('build.image_revision', 'build.revision'),
+            ('deploy.revision', 'build.revision'), ('deploy.image_revision', 'build.revision'),
+            ('deploy.image_id', 'build.image_id'), ('deploy.running_image_id', 'build.image_id'),
+            ('deploy.running_revision', 'deploy.revision'), ('postdeploy.revision', 'deploy.revision'),
+            ('postdeploy.image_id', 'deploy.image_id'), ('postdeploy.environment', 'deploy.environment'),
+            ('deploy.served_revision', 'deploy.revision'), ('postdeploy.served_revision', 'postdeploy.revision'),
+        ):
+            equal(left, right)
+        post = by_stage.get('postdeploy')
+        if post and post['status'] == 'PASS':
+            values = post['values']
+            if (values.get('health') != 'PASS' or values.get('browser') not in ('PASS', 'NOT_APPLICABLE')
+                    or (values.get('browser') == 'NOT_APPLICABLE' and not post.get('note'))):
+                conflicts.append('postdeploy PASS requires health and browser evidence')
     return conflicts
 
 
@@ -224,6 +291,16 @@ def status(root, state, key):
     not_passed = [f'{stage}={record["status"]}' for stage, record in by_stage.items()
                   if record['status'] != 'PASS']
     conflicts = _conflicts(saved['baseline']['head'], plan, by_stage) if plan else []
+    history = room['history']
+    tested = next((r for r in reversed(history + records)
+                   if r['stage'] in ('local', 'deploy') and r['status'] == 'PASS'
+                   and r['values'].get('revision') == r['revision']['head']
+                   and (r['stage'] != 'deploy' or (
+                       r['values'].get('running_image_id') == r['values'].get('image_id')
+                       and r['values'].get('running_revision') == r['values'].get('revision')
+                       and (not r['values'].get('served_revision')
+                            or r['values'].get('served_revision') == r['values'].get('revision'))
+                   ))), None) if plan and plan['target'] == 'local-deploy' else None
     changed = _changed(root, saved['baseline']['head']) if live and plan else []
     unapproved = [name for name in changed if name not in set(plan['files'])] if plan else []
     note = ('Delivery evidence is evaluated in its recording worktree; unapproved paths are '
@@ -243,6 +320,10 @@ def status(root, state, key):
         'target': plan['target'] if plan else None,
         'plan': plan,
         'records': sorted(by_stage.values(), key=lambda record: _RANK[record['stage']]),
+        'history': history, 'history_count': len(history),
+        'last_tested_candidate': ({'head': tested['revision']['head'],
+                                   'image_id': tested['values'].get('image_id'),
+                                   'stage': tested['stage']} if tested else None),
         'stale': [{'stage': record['stage'], 'recorded_at': record['at']} for record in stale],
         'missing': missing,
         'not_passed': not_passed,
@@ -268,12 +349,12 @@ def plan(root, state, key, scope, approved_by, reference, worktree, target, back
         raise ValueError('worktree must be one of: ' + ', '.join(WORKTREES))
     if target not in TARGETS:
         raise ValueError('target must be one of: ' + ', '.join(TARGETS))
-    if target == 'local' and worktree != 'existing':
+    if target in ('local', 'local-deploy') and worktree != 'existing':
         raise ValueError('local target uses the existing task worktree; do not create a branch or worktree')
     backup = _backup(backup)
     acceptance = _text(acceptance, 'acceptance', 300) if str(acceptance).strip() else ''
     branch = repo.git(root, 'rev-parse', '--abbrev-ref', 'HEAD').decode().strip()
-    if branch == 'HEAD' or (target != 'local' and branch in {'main', 'master'}):
+    if branch == 'HEAD' or (target not in ('local', 'local-deploy') and branch in {'main', 'master'}):
         raise ValueError('use a named branch; remote delivery evidence must be recorded on a task branch, not on main')
     names = sorted({_planned_file(root, name) for name in files or ()})
     if len(names) > MAX_FILES:
@@ -286,50 +367,83 @@ def plan(root, state, key, scope, approved_by, reference, worktree, target, back
         'note': 'Owner attestation supplied by the caller; the harness cannot authenticate it and it '
                 'grants no push, merge, deploy, close or deletion right.',
     }
-    data, task, task_path = _read(root, state, key)
-    if task is None:
-        raise ValueError('start the task in its worktree before approving a plan')
-    if task['phase'] == 'closed':
-        raise ValueError('closed task')
-    if data['delivery']['records']:
-        raise ValueError('evidence already recorded; a changed plan needs a new task record')
-    data['delivery']['plan'] = {
-        'schema': SCHEMA, 'id': _plan_id(scope, names), 'created': tasks.now(),
-        'worktree': str(root), 'worktree_mode': worktree, 'scope': scope, 'target': target,
-        'backup': backup, 'acceptance': acceptance, 'files': names,
-        'stages': list(TARGETS[target]), 'baseline': dict(task['baseline']), 'approval': approval,
-    }
-    _write(state, key, data, task_path)
+    with tasks.locked(_ledger(state, key)):
+        data, task, task_path = _read(root, state, key)
+        if data['worktree'] != str(root):
+            raise ValueError('delivery ledger already belongs to a different worktree; use a unique task ID')
+        if task is None:
+            raise ValueError('start the task in its worktree before approving a plan')
+        if task['phase'] == 'closed':
+            raise ValueError('closed task')
+        if data['delivery']['records']:
+            raise ValueError('evidence already recorded; a changed plan needs a new task record')
+        data['delivery']['plan'] = {
+            'schema': SCHEMA, 'id': _plan_id(scope, names), 'created': tasks.now(),
+            'worktree': str(root), 'worktree_mode': worktree, 'scope': scope, 'target': target,
+            'backup': backup, 'acceptance': acceptance, 'files': names,
+            'stages': list(TARGETS[target]), 'baseline': dict(task['baseline']), 'approval': approval,
+        }
+        _write(state, key, data, task_path)
     return status(root, state, key)
 
 
-def record(root, state, key, stage, result, source, pairs=None):
-    """Bind one factual stage result to the current revision; works after the task worktree is gone."""
+def record(root, state, key, stage, result, source, pairs=None, note='', origin='',
+           verified_scope='', remaining_scope=''):
+    """Record caller-supplied evidence; do not execute any delivery action."""
     if stage not in ORDER:
         raise ValueError('unknown delivery stage: ' + str(stage))
     if result not in STATUSES:
         raise ValueError('status must be one of: ' + ', '.join(STATUSES))
     source = _text(source, 'source')
-    values = _validated(stage, result, _values(stage, pairs))
-    data, task, task_path = _read(root, state, key)
-    if task is not None and task['phase'] == 'closed':
-        raise ValueError('closed task')
-    room = data['delivery']
-    approved = room['plan']
-    if not approved:
-        raise ValueError('no approved plan; record one with delivery plan and the owner attestation')
-    if approved['target'] == 'local' and stage in ('ci', 'merge', 'sync'):
-        raise ValueError('local target records local verification only; no remote CI, merge or VPS sync is claimed')
-    if stage == 'deploy' and approved['target'] != 'deploy':
-        raise ValueError(f'delivery target is {approved["target"]}; no Docker deployment is recorded')
-    if stage == 'ci-postmerge' and 'merge' not in approved['stages']:
-        raise ValueError(f'merge is not part of the {approved["target"]} target; no post-merge CI is recorded')
-    recorded = {record['stage'] for record in room['records']}
-    earlier = [name for name in approved['stages'] if _RANK[name] < _RANK[stage] and name not in recorded]
-    if earlier:
-        raise ValueError('record earlier stage evidence first: ' + ', '.join(earlier))
-    room['records'] = [record for record in room['records'] if record['stage'] != stage]
-    room['records'].append({'stage': stage, 'status': result, 'source': source, 'values': values,
-                            'at': tasks.now(), 'revision': tasks.revision(root), 'worktree': str(root)})
-    _write(state, key, data, task_path)
+    metadata = {k: _text(v, k) for k, v in dict(note=note, origin=origin,
+                verified_scope=verified_scope, remaining_scope=remaining_scope).items() if v}
+    tasks.validate_evidence(result, metadata, reason='note')
+    with tasks.locked(_ledger(state, key)):
+        data, task, task_path = _read(root, state, key)
+        if data['worktree'] != str(root) and (stage != 'cleanup' or task is not None):
+            raise ValueError('delivery ledger belongs to a different worktree; refusing foreign mutation')
+        if task is not None and task['phase'] == 'closed':
+            raise ValueError('closed task')
+        room = data['delivery']
+        approved = room['plan']
+        if not approved:
+            raise ValueError('no approved plan; record one with delivery plan and the owner attestation')
+        target = approved['target']
+        local_deploy = target == 'local-deploy'
+        if target == 'local' and stage in ('ci', 'merge', 'sync'):
+            raise ValueError('local target records local verification only; no remote CI, merge or VPS sync is claimed')
+        if stage == 'deploy' and target not in ('deploy', 'local-deploy'):
+            raise ValueError(f'delivery target is {target}; no Docker deployment is recorded')
+        if stage == 'ci-postmerge' and 'merge' not in approved['stages']:
+            raise ValueError(f'merge is not part of the {target} target; no post-merge CI is recorded')
+        if (local_deploy and stage not in approved['stages']) or (stage == 'build' and not local_deploy):
+            raise ValueError(f'{stage} is not part of the {target} target')
+        spec = _spec(target, stage)
+        values = _validated(stage, spec, result, _values(stage, spec, pairs))
+        if local_deploy and result != 'PASS' and not (note or (result == 'PARTIAL' and remaining_scope)):
+            raise ValueError('non-PASS local-deploy record requires a note')
+        if local_deploy and stage == 'postdeploy' and result == 'PASS':
+            if values['health'] != 'PASS' or values['browser'] not in ('PASS', 'NOT_APPLICABLE'):
+                raise ValueError('postdeploy PASS requires health PASS and applicable browser evidence')
+            if values['browser'] == 'NOT_APPLICABLE' and not note:
+                raise ValueError('browser NOT_APPLICABLE requires a reason in note')
+        records = room['records']
+        recorded = {row['stage'] for row in records}
+        earlier = [name for name in approved['stages'] if _RANK[name] < _RANK[stage] and name not in recorded]
+        recovery = local_deploy and stage == 'cleanup' and any(row['status'] != 'PASS' for row in records)
+        if earlier and not recovery:
+            raise ValueError('record earlier stage evidence first: ' + ', '.join(earlier))
+        current = tasks.revision(root)
+        kept = []
+        for row in records:
+            same = row['stage'] == stage
+            downstream = local_deploy and _RANK[row['stage']] > _RANK[stage]
+            if same or downstream:
+                room['history'].append({**row, 'superseded_by': stage})
+            else:
+                kept.append(row)
+        kept.append({'stage': stage, 'status': result, 'source': source, 'values': values,
+                     'at': tasks.now(), 'revision': current, 'worktree': str(root), **metadata})
+        room['records'] = kept
+        _write(state, key, data, task_path)
     return status(root, state, key)

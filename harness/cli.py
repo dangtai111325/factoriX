@@ -45,7 +45,7 @@ def parser():
         c.add_argument('--to')
         c.add_argument('--depth',type=int,default=2,choices=range(1,7),metavar='1..6')
         c.add_argument('--limit',type=int,default=40,choices=range(1,201),metavar='1..200')
-    c=s.add_parser('audit')
+    c=s.add_parser('audit', help='Optional bootstrap scope audit, not semantic review')
     c.add_argument('--baseline',default=repo.BASE)
     c=s.add_parser('verify')
     c.add_argument('--profile', choices=('harness-only',),default='harness-only')
@@ -53,8 +53,16 @@ def parser():
     c.add_argument('--baseline',help='also enforce the harness implementation scope against this baseline')
     c=s.add_parser('handoff'); c.add_argument('--task',required=True)
     c=s.add_parser('task'); sub=c.add_subparsers(dest='action',required=True)
-    for action in ('start','resume','checkpoint','review','close'):
+    for action in ('start','resume','checkpoint','review','close','disposition'):
         t=sub.add_parser(action); t.add_argument('id')
+        if action=='disposition':
+            t.add_argument('kind', choices=('technical','business'))
+            t.add_argument('--status', required=True)
+            for field in ('by','reference','scope','note'):
+                t.add_argument('--'+field, default='')
+            t.add_argument('--review-mode', default='self_review', choices=tasks.REVIEW_MODES)
+            t.add_argument('--evidence-ref', action='append')
+            t.add_argument('--residual', action='append')
         if action=='start':
             t.add_argument('--title',required=True)
             t.add_argument('--risk',choices=('low','standard','high'),default='standard')
@@ -70,7 +78,7 @@ def parser():
     t=sub.add_parser('plan'); t.add_argument('id')
     t.add_argument('--scope',required=True,help='approved behavior and delivery target, one line')
     t.add_argument('--worktree',required=True,choices=delivery.WORKTREES,help='new or existing task worktree')
-    t.add_argument('--target',required=True,choices=tuple(delivery.TARGETS),help='checkout (docs/harness-only), local (no CI/push) or deploy')
+    t.add_argument('--target',required=True,choices=tuple(delivery.TARGETS),help='optional evidence only: local, local-deploy (VPS to 8080), checkout or deploy')
     t.add_argument('--backup',required=True,help='none, pg, td, both or scoped:<what>')
     t.add_argument('--acceptance',default='',help='how completion is judged; optional')
     t.add_argument('--approved-by',required=True,help='owner who approved the plan; recorded as an unverified attestation')
@@ -80,6 +88,8 @@ def parser():
     t.add_argument('--status',required=True,choices=delivery.STATUSES)
     t.add_argument('--source',required=True,help='command, run URL or observation the values come from')
     t.add_argument('--set',action='append',default=[],metavar='KEY=VALUE')
+    for field in ('note','origin','verified-scope','remaining-scope'):
+        t.add_argument('--'+field, default='')
     t=sub.add_parser('status'); t.add_argument('id')
     return p
 
@@ -132,7 +142,7 @@ def verify(root,state,index,args):
                                 'Use approved verification plan and product CI; harness-only never runs product tests.']})
     tasks.receipt(root,state,args.task,args.profile,start,results)
     show(results)
-    return int(any(r['status']=='FAIL' for r in results))
+    return int(any(r.get('required', True) and r['status'] != 'PASS' for r in results))
 
 
 def operate(root,state,index,a):
@@ -198,7 +208,8 @@ def operate(root,state,index,a):
             result=delivery.plan(root,state,a.id,a.scope,a.approved_by,a.approval_ref,
                                  a.worktree,a.target,a.backup,a.file,a.acceptance)
         elif a.action=='record':
-            result=delivery.record(root,state,a.id,a.stage,a.status,a.source,a.set)
+            result=delivery.record(root,state,a.id,a.stage,a.status,a.source,a.set,
+                                   a.note,a.origin,a.verified_scope,a.remaining_scope)
         else:
             result=delivery.status(root,state,a.id)
         show(result); return 0
@@ -208,6 +219,9 @@ def operate(root,state,index,a):
         elif a.action=='resume': result=tasks.resume(*base)
         elif a.action=='checkpoint': result=tasks.checkpoint(*base,a.phase,a.summary,a.next)
         elif a.action=='review': result=tasks.review(*base,a.kind,a.decision,a.note)
+        elif a.action=='disposition':
+            result=tasks.disposition(*base,a.kind,a.status,a.by,a.reference,a.scope,a.note,
+                                     a.review_mode,a.evidence_ref,a.residual)
         else: result=tasks.close(*base)
         show(result); return 0
     status=graph.freshness(root,index)

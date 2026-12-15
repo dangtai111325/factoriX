@@ -1,9 +1,41 @@
 # FactoriX — engineering instructions
 
-Start with [Harness](harness/START_HERE.md) for any FactoriX change. Work in the authoritative VPS checkout, not a Windows mirror.
+Start with [Harness](harness/START_HERE.md). The authoritative checkout is
+`/srv/dangtai/iiot-platform/repo` on the VPS; do not use a Windows mirror.
+A read-only question or a request for a plan does not authorize code changes.
 
-For an actionable request, follow the [local workflow](harness/rules/workflow.md): identify source and impact → edit the existing VPS `main` worktree → commit locally → verify → for product changes deploy the exact commit to the designated test instance at `localhost:8080` and test the changed journeys → fix and repeat if needed → clean up and hand off. For Harness/docs-only changes, verify the checkout; do not restart the application. A read-only question does not start a change task.
+## Default workflow (VPS main, local-first)
 
-A clear request is enough to start; do not require a separate approval ritual. The owner's latest explicit scope wins over workflow defaults. Backup, a lab, a new branch/worktree, push, PR, CI/CD and remote integration are opt-in, only when the plan requests them. If the owner says commit only or no deploy, stop at verified local delivery.
+For an implementation task, the default path is:
+identify source, contracts and impact → edit the existing VPS `main` worktree →
+commit locally → run relevant local tests → for product changes, build that
+exact local commit, deploy only the app to the designated test instance at
+`localhost:8080` and exercise the changed UI journeys → fix and repeat if
+needed → clean up task-created test items and hand off.
 
-Protect existing work and data, use real permissions, and follow [safety](harness/rules/safety.md). Review wiki, engineering knowledge and graph for affected behavior before handoff. Report exactly what ran, on which revision, and what is still blocked.
+Harness/docs-only changes and commit-only/no-deploy requests do not build or
+restart the application.
+
+## Confirm before changing the default
+
+For an implementation request that does not already specify how to deliver,
+inspect read-only as needed and ask **once** before editing:
+
+> Dùng quy trình mặc định (sửa và commit local trên `main` VPS, deploy & test
+> bản thử `localhost:8080` nếu đổi ứng dụng), hay anh có thay đổi nào ngoài mặc
+> định không (nhánh/worktree riêng, không deploy hoặc dùng lab, backup,
+> push/PR/CI/merge GitHub, hay giữ lại đồ thử)?
+
+- If the owner already stated the route, proceed without asking again.
+- If the owner wants changes outside the default, discuss and confirm only those
+  items before side effects; keep unchanged items at their defaults.
+- Once confirmed, execute autonomously within scope without routine step-by-step
+  approvals. Do not infer a later step (such as PR, merge, sync or redeploy)
+  from an earlier one. The owner's latest explicit scope wins over defaults.
+
+Follow [workflow](harness/rules/workflow.md), [governance](harness/rules/governance.md),
+[verification](harness/runbooks/verification.md), [deployment](harness/runbooks/feature-delivery.md)
+and [safety](harness/rules/safety.md). Protect existing work and data, respect
+real permissions, review affected wiki/knowledge/graph, distinguish verification,
+technical readiness and owner business acceptance, and report exact revision,
+observed results, cleanup and remaining blockers.

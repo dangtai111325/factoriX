@@ -5,3 +5,15 @@ Use `harness test-plan` plus the actual tests and callers to select targeted che
 For product changes, use [the deployed UI workflow](feature-delivery.md#7-post-deploy-smoke-and-owner-selected-browser-acceptance) on the exact local commit running at `localhost:8080`. No new tenant, data copy, stack or port is a prerequisite. Reproduce the bug, look for unexpected cases, and record exact build and outcomes. HTTP 200 and build/typecheck are not E2E.
 
 For Harness changes use `python3 -B -m harness refresh`, `python3 -B -m harness verify --profile harness-only` and run relevant routing cases (`python3 -B -m harness.bench.smoke`). The profile verifies Harness, not product behavior. A fresh graph and linked docs are part of a Harness check, not runtime evidence. Use the optional baseline scope audit only for a plan that requests that audit (e.g. the original additive bootstrap).
+
+## Evidence and acceptance
+
+Identify the relevant layer: unit tests cover bounded logic, contract tests cross-boundary behavior, integration tests collaborating components, E2E full user journeys, performance measured workload, security the relevant controls and UAT the business outcome. Report scope and exact revision per check; a screenshot or health result does not establish unrelated behavior.
+
+- `PASS`: observed criterion met; `FAIL`: observed criterion not met.
+- `PARTIAL`: name both verified and remaining scope; `NOT_RUN`: never executed.
+- `BLOCKED`: exact dependency/access failure and a safe next step if known.
+- `NOT_APPLICABLE`: genuine scope exclusion with reason, not unavailable tooling.
+- `SKIP`: legacy compatibility, not a passing required check. Preserve the docs-only product-test exception and explain actual skipped coverage.
+
+Use `firsthand`, `independently_reviewed`, `reported` or `unknown` for provenance, with sanitized evidence and observed revision/time where known. Do not upgrade reported evidence to firsthand. Required checks must pass; exceptions to scope must be explicit, not manufactured after failure. Verification, authorized technical disposition and owner business acceptance are separate; see [governance](../rules/governance.md).

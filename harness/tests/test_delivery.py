@@ -325,7 +325,7 @@ class DeliveryFixture(unittest.TestCase):
     def test_schema_definitions_and_refs_resolve(self):
         schema = json.loads((Path(__file__).resolve().parents[2] / 'harness/schemas/task.schema.json')
                             .read_text(encoding='utf-8'))
-        self.assertEqual(sorted(schema['$defs']), ['delivery', 'deliveryPlan', 'deliveryRecord', 'revision'])
+        self.assertEqual(sorted(schema['$defs']), ['delivery', 'deliveryPlan', 'deliveryRecord', 'disposition', 'revision'])
         refs, stack = [], [schema]
         while stack:
             node = stack.pop()
@@ -349,7 +349,7 @@ class DeliveryFixture(unittest.TestCase):
         self.assertEqual(plan['properties']['approval']['properties']['verified'], {'const': False})
         for field in ('scope', 'worktree_mode', 'target', 'backup'):
             self.assertIn(field, plan['required'])
-        self.assertEqual(sorted(plan['properties']['target']['enum']), ['checkout', 'deploy', 'local'])
+        self.assertEqual(sorted(plan['properties']['target']['enum']), sorted(delivery.TARGETS))
         self.assertIn('ci-postmerge', schema['$defs']['deliveryRecord']['properties']['stage']['enum'])
 
     def test_cli_wiring(self):
@@ -375,3 +375,154 @@ class DeliveryFixture(unittest.TestCase):
         status = run('delivery', 'status', 'd')
         self.assertEqual(status.returncode, 0, status.stderr)
         self.assertIn('evidence_complete', json.loads(status.stdout))
+
+
+class LocalDeliveryFixture(unittest.TestCase):
+    setUp = DeliveryFixture.setUp
+    git = DeliveryFixture.git
+    write = DeliveryFixture.write
+    approve = DeliveryFixture.approve
+
+    def stage(self, name, result='PASS', fields=None, **metadata):
+        sha = tasks.revision(self.root)['head']
+        image = 'sha256:' + 'a' * 64
+        values = {
+            'local': dict(revision=sha, check='suite', observed='result'),
+            'build': dict(revision=sha, image_id=image, image_revision=sha),
+            'deploy': dict(revision=sha, environment='8080', service='app', image_id=image,
+                           image_revision=sha, running_image_id=image, running_revision=sha,
+                           previous_accepted_ref='previous', release_override_ref='current'),
+            'postdeploy': dict(revision=sha, image_id=image, environment='8080', check='UI',
+                               observed='result', health='PASS', browser='PASS'),
+            'cleanup': dict(scope='fixture', residual='none'),
+        }[name]
+        for key, value in (fields or {}).items():
+            if value is None:
+                values.pop(key)
+            else:
+                values[key] = value
+        return delivery.record(self.root, self.state, 'd', name, result, 'fixture',
+                               [f'{k}={v}' for k, v in values.items()], **metadata)
+
+    def finish(self):
+        for stage in delivery.TARGETS['local-deploy']:
+            result = self.stage(stage)
+        return result
+
+    def test_local_plan_guards(self):
+        with self.assertRaises(ValueError):
+            self.approve(target='local-deploy', worktree='new')
+        self.approve(target='local-deploy')
+        self.git('branch', '-m', 'main')
+        self.assertFalse(self.approve(target='local-deploy')['plan']['approval']['verified'])
+        self.git('checkout', '--detach')
+        with self.assertRaisesRegex(ValueError, 'named branch'):
+            self.approve(target='local-deploy')
+        for stage in ('ci', 'ci-postmerge', 'merge', 'sync'):
+            with self.subTest(stage=stage), self.assertRaises(ValueError):
+                delivery.record(self.root, self.state, 'd', stage, 'FAIL', 'fixture')
+
+    def test_legacy_does_not_record_build_or_deploy(self):
+        for target in ('local', 'checkout'):
+            self.approve(target=target)
+            for stage in ('build', 'deploy'):
+                with self.subTest(target=target, stage=stage), self.assertRaises(ValueError):
+                    self.stage(stage)
+
+    def test_exact_identity_and_retry(self):
+        self.approve(target='local-deploy')
+        with self.assertRaisesRegex(ValueError, 'earlier stage'):
+            self.stage('deploy')
+        self.assertTrue(self.finish()['evidence_complete'])
+        self.write('README.md', '# follow-up\n')
+        self.git('add', 'README.md')
+        self.git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'docs')
+        out = delivery.status(self.root, self.state, 'd')
+        self.assertFalse(out['evidence_complete'])
+        self.assertEqual(len(out['stale']), 5)
+        self.assertNotEqual(out['last_tested_candidate']['head'], out['revision']['head'])
+        out = self.stage('local')
+        self.assertEqual(out['history_count'], 5)
+        self.assertTrue(all(x['superseded_by'] == 'local' for x in out['history']))
+        for stage in ('build', 'deploy', 'postdeploy', 'cleanup'):
+            out = self.stage(stage)
+        self.assertTrue(out['evidence_complete'])
+        self.assertFalse(out['stale'])
+        self.assertEqual(out['phase'], 'active')
+        self.assertFalse(out['administrative_close']['performed'])
+
+    def test_mismatched_candidate_image_and_environment(self):
+        self.approve(target='local-deploy')
+        bad = 'sha256:' + 'b' * 64
+        for stage, key, value in (
+            ('local', 'revision', HEAD), ('build', 'revision', HEAD),
+            ('build', 'image_revision', HEAD), ('deploy', 'revision', HEAD),
+            ('deploy', 'image_revision', HEAD), ('deploy', 'image_id', bad),
+            ('deploy', 'running_image_id', bad), ('deploy', 'running_revision', HEAD),
+            ('postdeploy', 'revision', HEAD), ('postdeploy', 'image_id', bad),
+            ('postdeploy', 'environment', 'wrong target'),
+        ):
+            with self.subTest(stage=stage, field=key):
+                stages = delivery.TARGETS['local-deploy']
+                for prior in stages[:stages.index(stage)]:
+                    self.stage(prior)
+                out = self.stage(stage, fields={key: value})
+                self.assertFalse(out['evidence_complete'])
+                self.assertTrue(out['conflicts'], out)
+                if stage == 'deploy' and key in ('running_image_id', 'running_revision'):
+                    self.assertEqual(out['last_tested_candidate']['stage'], 'local')
+        self.assertTrue(self.finish()['evidence_complete'])
+
+    def test_failure_and_cleanup_are_separate(self):
+        self.approve(target='local-deploy')
+        self.stage('local')
+        for field, value in (('revision', 'bad'), ('image_id', 'bad'),
+                             ('image_id', None), ('package_sha256', 'bad'),
+                             ('unknown', 'bad'), ('observed_at', 'token=example')):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                self.stage('build', fields={field: value})
+        out = self.stage('build', 'FAIL', fields={'image_id': None}, note='not produced', origin='firsthand')
+        self.assertIn('build=FAIL', out['not_passed'])
+        self.assertNotIn('image_id', out['records'][1]['values'])
+        out = self.stage('cleanup', fields={'retained_ref': 'owner keep item'})
+        self.assertFalse(out['evidence_complete'])
+        with self.assertRaisesRegex(ValueError, 'residual=none'):
+            self.stage('cleanup', fields={'residual': 'remaining'})
+        self.stage('build')
+        self.stage('deploy', 'FAIL', fields={'rollback_status': 'PASS'}, note='restored prior app')
+        self.assertFalse(self.stage('cleanup')['evidence_complete'])
+        self.stage('deploy')
+        for value in ('BLOCKED', 'NOT_APPLICABLE'):
+            with self.assertRaises(ValueError):
+                self.stage('postdeploy', fields={'browser': value})
+        out = self.stage('postdeploy', 'BLOCKED', fields={'browser': 'BLOCKED'}, note='UI unavailable')
+        self.assertFalse(out['evidence_complete'])
+        self.stage('postdeploy', fields={'browser': 'NOT_APPLICABLE'}, note='No UI scope; alternate check recorded')
+        self.assertTrue(self.stage('cleanup')['evidence_complete'])
+
+    def test_foreign_id_collision_and_read_only(self):
+        self.approve(target='local-deploy')
+        self.finish()
+        ledger = delivery._ledger(self.state, 'd')
+        original = ledger.read_bytes()
+        delivery.status(self.root, self.state, 'd')
+        self.assertEqual(ledger.read_bytes(), original)
+        foreign = Path(self.tmp.name) / 'foreign'
+        foreign.mkdir()
+        subprocess.run(['git', 'init', '-q', '-b', 'main', str(foreign)], check=True)
+        (foreign / 'demo.py').write_text('pass\n')
+        subprocess.run(['git', '-C', str(foreign), 'add', 'demo.py'], check=True)
+        subprocess.run(['git', '-C', str(foreign), '-c', 'user.name=Fixture', '-c',
+                        'user.email=fixture@example.invalid', 'commit', '-qm', 'baseline'], check=True)
+        with self.assertRaisesRegex(ValueError, 'different worktree'):
+            delivery.plan(foreign, self.state.parent / 'foreign-state', 'd', 'scope', 'owner', 'ref',
+                          'existing', 'local-deploy', 'none')
+        with self.assertRaisesRegex(ValueError, 'foreign mutation'):
+            delivery.record(foreign, self.state.parent / 'foreign-state', 'd', 'build', 'FAIL', 'fixture')
+        self.assertEqual(ledger.read_bytes(), original)
+        other_state = self.state.parent / 'foreign-state'
+        tasks.start(foreign, other_state, 'd', 'Collision fixture', 'standard')
+        with self.assertRaisesRegex(ValueError, 'foreign mutation'):
+            delivery.record(foreign, other_state, 'd', 'cleanup', 'PASS', 'fixture',
+                            ['scope=fixture', 'residual=none'])
+        self.assertEqual(ledger.read_bytes(), original)

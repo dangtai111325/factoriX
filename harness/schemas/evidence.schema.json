@@ -2,9 +2,75 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "FactoriX check result (one item in a revision-bound receipt)",
   "type": "object",
-  "required": ["id", "status", "findings"],
+  "required": [
+    "id",
+    "status",
+    "findings"
+  ],
   "properties": {
-    "id": {"type": "string", "minLength": 1}, "status": {"enum": ["PASS", "FAIL", "NOT_RUN", "BLOCKED", "SKIP"]},
-    "required": {"type": "boolean"}, "findings": {"type": "array", "items": {"type": "string"}}
+    "id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "status": {
+      "enum": [
+        "PASS",
+        "FAIL",
+        "PARTIAL",
+        "NOT_RUN",
+        "BLOCKED",
+        "NOT_APPLICABLE",
+        "SKIP"
+      ]
+    },
+    "required": {
+      "type": "boolean"
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "reason": {
+      "type": "string"
+    },
+    "verified_scope": {
+      "type": "string"
+    },
+    "remaining_scope": {
+      "type": "string"
+    },
+    "evidence_ref": {
+      "type": "string"
+    },
+    "observed_at": {
+      "type": "string"
+    },
+    "origin": {
+      "enum": [
+        "firsthand",
+        "independently_reviewed",
+        "reported",
+        "unknown"
+      ]
+    },
+    "revision": {
+      "type": "object",
+      "required": [
+        "head",
+        "diff"
+      ],
+      "properties": {
+        "head": {
+          "pattern": "^[0-9a-f]{40}$",
+          "type": "string"
+        },
+        "diff": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      }
+    }
   }
 }

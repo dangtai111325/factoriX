@@ -658,6 +658,7 @@
     "title": "Center process runtime: settings, database, broker, TDengine, app and background loops",
     "paths": [
       "apps/center/src/factorix/platform/*.py",
+      "apps/center/src/factorix/modules/archive_retention.py",
       "apps/center/src/factorix/transport/app.py",
       "apps/center/src/factorix/transport/background/*.py",
       "apps/center/src/factorix/main.py",

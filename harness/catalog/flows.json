@@ -853,7 +853,11 @@
     "steps": [
       {
         "path": "harness/rules/workflow.md",
-        "note": "Use existing VPS main; a clear owner request is enough to start."
+        "note": "Confirm delivery once if unspecified; use existing VPS main by default."
+      },
+      {
+        "path": "harness/rules/governance.md",
+        "note": "Separate authority, verification and acceptance; no extra routine gates."
       },
       {
         "path": "harness/runbooks/plan-and-improve.md",
@@ -874,7 +878,8 @@
     ],
     "tests": [
       "harness/tests/test_open_feature.py",
-      "harness/tests/test_delivery.py"
+      "harness/tests/test_delivery.py",
+      "harness/tests/test_governance.py"
     ],
     "failure": "A local commit does not update 8080 by itself. Reconcile the running image SHA, browser checks and cleanup before claiming product delivery."
   },

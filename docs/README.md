@@ -5,7 +5,7 @@
 Hướng dẫn sử dụng theo từng màn hình nằm ở [`wiki/README.md`](../wiki/README.md); tổng quan sản phẩm và quickstart nằm ở
 [`README.md`](../README.md).
 
-**Trạng thái:** đối chiếu với mã nguồn tại `5bb8200` (nhánh `main`, 2026-12-10). Lần rà soát ngày 2026-12-10
+**Mốc rà soát tổng thể lịch sử:** `5bb8200` (2026-12-10), không phải xác nhận toàn bộ `main` hiện tại. Các phần bổ sung sau, như bộ cài và protocol drivers, có phạm vi và bằng chứng riêng. Lần rà soát ngày 2026-12-10
 đã kiểm tra lại từng mục với mã nguồn và sửa tại chỗ các tuyên bố sai đã có bằng chứng; sổ đối chiếu theo mục
 (nguồn + số dòng, kèm danh sách tuyên bố chưa kiểm chứng được) ở
 [`harness/knowledge/review-contracts.md`](../harness/knowledge/review-contracts.md). Bản trước mô tả `main` tại
@@ -139,6 +139,34 @@ flowchart TD
 ---
 
 ## Phần II — Architecture Decision Records
+
+### Quy tắc vòng đời quyết định và baseline (ADR Lifecycle)
+
+| Trạng thái | Ý nghĩa |
+|---|---|
+| `PROPOSED` | Đề xuất chưa ràng buộc |
+| `APPROVED` | Hướng đã được người có thẩm quyền duyệt |
+| `IMPLEMENTED` | Candidate có thật, chưa mặc nhiên đạt |
+| `ACCEPTED` | Đạt tiêu chí kỹ thuật hoặc thiết kế trong phạm vi ghi nhận |
+| `ACTIVE` | Được áp dụng cho baseline và môi trường được nêu rõ |
+| `DEFERRED` | Hoãn, chưa được thực hiện trong phạm vi hiện tại |
+| `HOLD` | Tạm giữ, không tiếp tục cho đến khi có quyết định |
+| `SUPERSEDED` | Được thay bằng quyết định khác |
+| `REJECTED` | Không được chấp nhận |
+
+Chỉ dùng ADR cho quyết định có ảnh hưởng đáng kể đến kiến trúc, dữ liệu, bảo mật, runtime hoặc hợp đồng. Không gán lại trạng thái hàng loạt cho ADR lịch sử. Code tồn tại không chứng minh được phê duyệt; đạt kỹ thuật không đồng nghĩa Owner đã nghiệm thu nghiệp vụ.
+
+ADR mới ghi `id`, `status`, `owner`, `authority_ref`, `decided_at`, `problem`, `options`, `decision`, `rationale`, `scope`, `constraints`, `contracts`, `supersedes`, `effective_baseline`, `verification`. Ghi chưa biết khi chưa có bằng chứng; `ACTIVE` phải có phạm vi và baseline cụ thể.
+
+| Chiều baseline | Bằng chứng |
+|---|---|
+| Kiến trúc/hợp đồng | ADR và contract đang áp dụng |
+| Thiết kế | Tham chiếu thiết kế đã duyệt hoặc chưa xác định |
+| Source | Full SHA, nhánh, worktree và diff |
+| Build | Image ID/digest hoặc checksum gói, nhãn revision |
+| Deploy | Đích, service, image và revision thực tế đang phục vụ |
+| Dữ liệu/cấu hình | Migration head và cấu hình được phép quan sát; không đọc secret để điền |
+
 
 
 ---

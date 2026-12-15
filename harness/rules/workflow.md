@@ -1,15 +1,15 @@
 # FactoriX local workflow
 
-Use this single default for implementation requests. Questions and read-only reviews stop at evidence. An actionable owner request with clear scope is enough; a plan, when useful or requested, records the work and test criteria rather than adding a second approval gate.
+Use this single default for implementation requests. Questions and read-only reviews stop at evidence. For implementation, use the ask-once intake in [AGENTS.md](../../AGENTS.md) only when delivery is unspecified. Once stated or confirmed, execute autonomously; the plan records scope and criteria, not per-step approvals. Apply [governance](governance.md) to roles and escalation; roles can be combined.
 
 | Step | Action |
 |---|---|
 | Identify | Verify the authoritative VPS repo, branch, HEAD and status. Default to its existing `main` worktree. Preserve unrelated edits; stop only the conflicting action if work overlaps. Resume a known task rather than repeating it. |
-| Locate and bound | Use `context` and read actual source, tests, contracts and consumers; fall back to scoped search. Record desired behavior, acceptance, baseline and data impact. Reproduce the issue when feasible. |
+| Locate and bound | Use `context` and read actual source, tests, contracts and consumers; fall back to scoped search. Record desired behavior, acceptance, baseline and data impact. Reproduce the issue when feasible. Prefer reuse → configure → extend, based on verified gaps. |
 | Edit and commit | Make the smallest complete fix and add relevant regression coverage. Review/stage only task files and commit locally. Keep generated evidence and secrets outside Git. Do not reset other work. |
 | Verify | Run applicable existing backend and frontend checks against the committed revision. For product changes use the local [8080 runbook](../runbooks/feature-delivery.md): build exactly that commit, replace only the application on the designated test deployment, verify identity/health, then exercise applicable user journeys. Harness/docs-only changes need no app build or restart. |
 | Fix and repeat | A failed required check is not delivery. Fix in scope, commit locally again, rerun affected checks and, when relevant, redeploy/retest the new commit on the same target. Keep the results and explain any `BLOCKED` or `NOT_RUN` check. |
-| Review and hand off | Review wiki, knowledge and graph, updating canonical material when affected. Finish scoped cleanup, keep anything the owner names, and hand over commit, deployed identity or N/A, actual test results and any remaining gap. |
+| Review and hand off | Review wiki, knowledge and graph, updating canonical material when affected. Finish scoped cleanup, keep anything the owner names, and hand over commit, deployed identity or N/A, actual test results, technical and business disposition, and any remaining gap. |
 
 Backup, lab, branch/worktree creation, push/PR/merge, CI/CD and remote reconciliation are outside the default. Do them only where the owner requests them; when doing remote integration respect the repo's real checks. Local `main` being ahead of GitHub after a local commit is expected, not a reason to push or reset it.
 

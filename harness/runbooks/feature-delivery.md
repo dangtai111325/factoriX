@@ -28,3 +28,32 @@ If permissions, a tool, or environment identity prevents a step, state the exact
 Report the local SHA, build/image ID on `8080` or why it was not changed, relevant automated and browser outcomes, cleanup/retention and any blocker. Preserve the checkout and commit for review. Remove only identified task-owned disposable output, never other work or rollback material.
 
 When the owner explicitly adds backup, a lab/worktree, push, PR or remote CI/release, record that in the task and use the applicable authorized process and required repository checks. Those steps are not prerequisites for this local flow and cannot be inferred from it. A local `main` ahead of GitHub is normal; review exactly what would be published before any later approved push. For an interruption see [recovery](recovery.md).
+
+## Evidence and disposition
+
+| Stage | Record the observed facts |
+|---|---|
+| Preflight | Checkout, branch, base and candidate SHA; test target; running image and SHA; full running-to-candidate difference, data/config and migration risks; last accepted override |
+| Build | Committed source, image ID/digest and revision label; build inputs and package checksum only if applicable |
+| Deploy | Intended and actual target/service, actual image ID and served SHA, release override; permitted migration/config observations or unknown with reason |
+| Health | Liveness, readiness and correct image identity, separately from UI acceptance |
+| Browser | Case ID, steps, expected/observed outcome, revision, evidence reference; normal app permissions |
+| Recovery | Reason, compatible known-good override, restored image and health, residual effects; rollback is not candidate PASS |
+| Cleanup | Created/deleted/retained object IDs, verified removals and unexpected residuals |
+| Handoff | Distinguish `tested_product_sha` and `final_source_sha` if a follow-up docs commit changed HEAD; evidence scope, technical/business disposition and next action |
+
+A single sanitized receipt is enough for small changes. Store private evidence outside Git; reference operating deployment documentation rather than copying it. Do not query secrets or a database just to fill an optional field, or restart a tested app just to align a report with a docs-only commit.
+
+The optional ledger records only evidence the caller actually observed or attributed. It does not run this procedure or grant authority. These examples use placeholders and are not deployment commands:
+
+```sh
+python3 -B -m harness delivery plan "$TASK" --worktree existing --target local-deploy --backup none   --scope "$SCOPE" --approved-by "$OWNER" --approval-ref "$AUTHORITY_REF"
+python3 -B -m harness delivery record "$TASK" local --status PASS --source "$CHECK_REF"   --set revision="$SHA" --set check="$CHECK" --set observed="$OBSERVED"
+python3 -B -m harness delivery record "$TASK" build --status PASS --source "$BUILD_REF"   --set revision="$SHA" --set image_id="$IMAGE" --set image_revision="$IMAGE_SHA"
+python3 -B -m harness delivery record "$TASK" deploy --status PASS --source "$DEPLOY_REF"   --set revision="$SHA" --set environment="$TARGET" --set service="$SERVICE"   --set image_id="$IMAGE" --set image_revision="$IMAGE_SHA" --set running_image_id="$RUNNING_IMAGE"   --set running_revision="$RUNNING_SHA" --set previous_accepted_ref="$PREVIOUS" --set release_override_ref="$OVERRIDE"
+python3 -B -m harness delivery record "$TASK" postdeploy --status PASS --source "$BROWSER_REF"   --set revision="$SHA" --set image_id="$IMAGE" --set environment="$TARGET"   --set check="$CHECK" --set observed="$OBSERVED" --set health=PASS --set browser=PASS
+python3 -B -m harness delivery record "$TASK" cleanup --status PASS --source "$CLEANUP_REF"   --set scope="$CLEANUP_SCOPE" --set residual=none
+python3 -B -m harness delivery status "$TASK"
+```
+
+Use non-passing statuses with a note when checks fail or are blocked. `browser=NOT_APPLICABLE` needs explicit scope rationale and evidence of the applicable alternative verification; unavailable browser access is `BLOCKED`, not N/A. An approved keep item can be reported separately from unfulfilled cleanup. Complete evidence is not technical acceptance, owner approval or task closure.

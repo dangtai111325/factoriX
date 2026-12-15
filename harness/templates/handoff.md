@@ -1,3 +1,11 @@
 # Handoff record
 
-Report VPS worktree, branch and local commit; behavior changed; actual commands, test results and exact revision; wiki/knowledge/graph decisions; cleanup performed, retained items and verification gaps. For app releases record target, image ID/SHA, health and browser test results, and rollback if used. For Harness/docs report no app restart. Include PR/CI evidence only if requested and actually run. Do not expose credentials, raw logs or private data. Report incomplete required checks plainly.
+- Task, role/domain, objective and non-goals; repo/worktree/branch, base and final candidate SHA/diff.
+- Binding decisions (and superseded refs), scope and authority; changed source/contracts and protected baselines.
+- Actual verification by revision, expected/observed outcome, provenance and sanitized evidence links; separate open gaps from completed milestones.
+- Build/artifact identity, actual target and served revision, health/E2E or `NOT_APPLICABLE`; recovery attempted, result and residuals.
+- Technical disposition and separately any explicit business disposition; `READY_FOR_OWNER` is not acceptance and does not block handoff.
+- Created/deleted/retained test objects and unfinished cleanup; wiki/knowledge/graph review.
+- Blocker or next authorized action, its limits and first concrete command/read for the next session.
+
+Do not assume chat history, environment or credentials are shared. Include PR/CI only when selected and observed. No secrets or raw logs. Harness/docs-only: no application restart/deploy.

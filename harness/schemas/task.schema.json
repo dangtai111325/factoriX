@@ -2,71 +2,439 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "FactoriX task record v1",
   "type": "object",
-  "required": ["schema", "id", "title", "branch", "worktree", "baseline", "revision", "phase", "risk", "next_action", "history", "reviews", "receipts"],
-  "$defs": {"revision": {"type": "object", "required": ["head", "diff"], "properties": {
-    "head": {"type": "string", "pattern": "^[0-9a-f]{40}$"}, "diff": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
-  }},
+  "required": [
+    "schema",
+    "id",
+    "title",
+    "branch",
+    "worktree",
+    "baseline",
+    "revision",
+    "phase",
+    "risk",
+    "next_action",
+    "history",
+    "reviews",
+    "receipts"
+  ],
+  "$defs": {
+    "revision": {
+      "type": "object",
+      "required": [
+        "head",
+        "diff"
+      ],
+      "properties": {
+        "head": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "diff": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
     "delivery": {
       "type": "object",
       "description": "Factual delivery evidence bound to the task revision; never an authorization or a closure.",
-      "required": ["schema", "plan", "records"],
+      "required": [
+        "schema",
+        "plan",
+        "records"
+      ],
       "properties": {
-        "schema": {"const": 1},
-        "plan": {"oneOf": [{"type": "null"}, {"$ref": "#/$defs/deliveryPlan"}]},
-        "records": {"type": "array", "items": {"$ref": "#/$defs/deliveryRecord"}}
+        "schema": {
+          "const": 1
+        },
+        "plan": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/deliveryPlan"
+            }
+          ]
+        },
+        "records": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/deliveryRecord"
+          }
+        },
+        "history": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/deliveryRecord"
+          }
+        }
       }
     },
     "deliveryPlan": {
       "type": "object",
-      "required": ["id", "created", "worktree", "worktree_mode", "scope", "target", "backup",
-                   "acceptance", "files", "stages", "baseline", "approval"],
+      "required": [
+        "id",
+        "created",
+        "worktree",
+        "worktree_mode",
+        "scope",
+        "target",
+        "backup",
+        "acceptance",
+        "files",
+        "stages",
+        "baseline",
+        "approval"
+      ],
       "properties": {
-        "id": {"type": "string", "pattern": "^[0-9a-f]{12}$"},
-        "created": {"type": "string", "minLength": 1},
-        "worktree": {"type": "string", "minLength": 1},
-        "worktree_mode": {"enum": ["new", "existing"]},
-        "scope": {"type": "string", "minLength": 1},
-        "target": {"enum": ["checkout", "local", "deploy"]},
-        "backup": {"type": "string", "minLength": 1},
-        "acceptance": {"type": "string"},
-        "files": {"type": "array", "items": {"type": "string", "minLength": 1}},
-        "stages": {"type": "array", "minItems": 1, "uniqueItems": true,
-                   "items": {"enum": ["ci", "merge", "sync", "deploy", "postdeploy", "cleanup"]}},
-        "baseline": {"$ref": "#/$defs/revision"},
+        "id": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{12}$"
+        },
+        "created": {
+          "type": "string",
+          "minLength": 1
+        },
+        "worktree": {
+          "type": "string",
+          "minLength": 1
+        },
+        "worktree_mode": {
+          "enum": [
+            "new",
+            "existing"
+          ]
+        },
+        "scope": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target": {
+          "enum": [
+            "checkout",
+            "local",
+            "deploy",
+            "local-deploy"
+          ]
+        },
+        "backup": {
+          "type": "string",
+          "minLength": 1
+        },
+        "acceptance": {
+          "type": "string"
+        },
+        "files": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "stages": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "local",
+              "build",
+              "ci",
+              "merge",
+              "sync",
+              "deploy",
+              "postdeploy",
+              "cleanup"
+            ]
+          }
+        },
+        "baseline": {
+          "$ref": "#/$defs/revision"
+        },
         "approval": {
           "type": "object",
-          "required": ["by", "reference", "at", "verified"],
+          "required": [
+            "by",
+            "reference",
+            "at",
+            "verified"
+          ],
           "properties": {
-            "by": {"type": "string", "minLength": 1},
-            "reference": {"type": "string", "minLength": 1},
-            "at": {"type": "string", "minLength": 1},
-            "verified": {"const": false},
-            "note": {"type": "string"}
+            "by": {
+              "type": "string",
+              "minLength": 1
+            },
+            "reference": {
+              "type": "string",
+              "minLength": 1
+            },
+            "at": {
+              "type": "string",
+              "minLength": 1
+            },
+            "verified": {
+              "const": false
+            },
+            "note": {
+              "type": "string"
+            }
           }
         }
       }
     },
     "deliveryRecord": {
       "type": "object",
-      "required": ["stage", "status", "source", "values", "at", "revision", "worktree"],
+      "required": [
+        "stage",
+        "status",
+        "source",
+        "values",
+        "at",
+        "revision",
+        "worktree"
+      ],
       "properties": {
-        "stage": {"enum": ["local", "ci", "merge", "ci-postmerge", "sync", "deploy", "postdeploy", "cleanup"]},
-        "status": {"enum": ["PASS", "FAIL", "NOT_RUN", "BLOCKED", "SKIP"]},
-        "source": {"type": "string", "minLength": 1},
-        "values": {"type": "object"},
-        "at": {"type": "string", "minLength": 1},
-        "revision": {"$ref": "#/$defs/revision"},
-        "worktree": {"type": "string", "minLength": 1}
+        "stage": {
+          "enum": [
+            "local",
+            "build",
+            "ci",
+            "merge",
+            "ci-postmerge",
+            "sync",
+            "deploy",
+            "postdeploy",
+            "cleanup"
+          ]
+        },
+        "status": {
+          "enum": [
+            "PASS",
+            "FAIL",
+            "PARTIAL",
+            "NOT_RUN",
+            "BLOCKED",
+            "NOT_APPLICABLE",
+            "SKIP"
+          ]
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "values": {
+          "type": "object"
+        },
+        "at": {
+          "type": "string",
+          "minLength": 1
+        },
+        "revision": {
+          "$ref": "#/$defs/revision"
+        },
+        "worktree": {
+          "type": "string",
+          "minLength": 1
+        },
+        "note": {
+          "type": "string"
+        },
+        "verified_scope": {
+          "type": "string"
+        },
+        "remaining_scope": {
+          "type": "string"
+        },
+        "superseded_by": {
+          "type": "string"
+        },
+        "origin": {
+          "enum": [
+            "firsthand",
+            "independently_reviewed",
+            "reported",
+            "unknown"
+          ]
+        }
+      }
+    },
+    "disposition": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "scope": {
+          "type": "string"
+        },
+        "reviewer": {
+          "type": "string"
+        },
+        "authority_ref": {
+          "type": "string"
+        },
+        "note": {
+          "type": "string"
+        },
+        "recorded_at": {
+          "type": "string"
+        },
+        "status": {
+          "enum": [
+            "NOT_REVIEWED",
+            "READY_FOR_REVIEW",
+            "CORRECTION_REQUIRED",
+            "ACCEPTED",
+            "BOUNDED_ACCEPTANCE",
+            "HOLD",
+            "NOT_RECORDED",
+            "READY_FOR_OWNER",
+            "REJECTED",
+            "NOT_APPLICABLE"
+          ]
+        },
+        "candidate": {
+          "$ref": "#/$defs/revision"
+        },
+        "review_mode": {
+          "enum": [
+            "self_review",
+            "independent_review"
+          ]
+        },
+        "authority_verified": {
+          "const": false
+        },
+        "evidence_refs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "residuals": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
       }
     }
-
   },
   "properties": {
-    "schema": {"const": 1}, "id": {"type": "string", "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"},
-    "baseline": {"$ref": "#/$defs/revision"}, "revision": {"$ref": "#/$defs/revision"},
-    "phase": {"enum": ["active", "paused", "blocked", "verifying", "reviewed", "closed"]},
-    "risk": {"enum": ["low", "standard", "high"]}, "reviews": {"type": "object"},
-    "delivery": {"$ref": "#/$defs/delivery"},
-    "history": {"type": "array"}, "receipts": {"type": "array"}, "next_action": {"type": "string", "minLength": 1}
+    "schema": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$"
+    },
+    "baseline": {
+      "$ref": "#/$defs/revision"
+    },
+    "revision": {
+      "$ref": "#/$defs/revision"
+    },
+    "phase": {
+      "enum": [
+        "active",
+        "paused",
+        "blocked",
+        "verifying",
+        "reviewed",
+        "closed"
+      ]
+    },
+    "risk": {
+      "enum": [
+        "low",
+        "standard",
+        "high"
+      ]
+    },
+    "reviews": {
+      "type": "object"
+    },
+    "delivery": {
+      "$ref": "#/$defs/delivery"
+    },
+    "history": {
+      "type": "array"
+    },
+    "receipts": {
+      "type": "array"
+    },
+    "next_action": {
+      "type": "string",
+      "minLength": 1
+    },
+    "dispositions": {
+      "type": "object",
+      "properties": {
+        "technical": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/disposition"
+            },
+            {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "NOT_REVIEWED",
+                    "READY_FOR_REVIEW",
+                    "CORRECTION_REQUIRED",
+                    "ACCEPTED",
+                    "BOUNDED_ACCEPTANCE",
+                    "HOLD"
+                  ]
+                }
+              }
+            }
+          ]
+        },
+        "business": {
+          "allOf": [
+            {
+              "$ref": "#/$defs/disposition"
+            },
+            {
+              "properties": {
+                "status": {
+                  "enum": [
+                    "NOT_RECORDED",
+                    "READY_FOR_OWNER",
+                    "ACCEPTED",
+                    "REJECTED",
+                    "HOLD",
+                    "NOT_APPLICABLE"
+                  ]
+                }
+              }
+            }
+          ]
+        }
+      }
+    },
+    "disposition_history": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "kind",
+          "record"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "technical",
+              "business"
+            ]
+          },
+          "record": {
+            "$ref": "#/$defs/disposition"
+          }
+        }
+      }
+    }
   }
 }

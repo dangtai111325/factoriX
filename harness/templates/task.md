@@ -1,5 +1,35 @@
-# Task record
+# Work package
 
-Record the intended behavior, authoritative VPS path/branch and starting SHA, known existing work, source/contracts/tests, acceptance and data impact. Record the final local commit, exact checks and results, deployed image/SHA for 8080 or why deployment did not apply, wiki/knowledge/graph review, created/removed/retained items and remaining gaps.
+## Fast path
 
-Default: existing `main`, local commits, local checks and the existing 8080 deployment for product changes. Record explicit departures, including no deploy, backup, lab, new branch, push or CI/CD, only if requested. Latest owner instructions replace earlier defaults. No secrets or raw logs.
+In a few lines state the objective, scope/non-goals, actual VPS path/branch/base SHA and existing work, source/contracts/tests, observable acceptance, agreed/default delivery and authority, and expected evidence. No task CLI or ledger is required. Use [intake](../runbooks/plan-and-improve.md); do not ask again once the route is known.
+
+## Full package
+
+```yaml
+id: <task>
+objective: <observable outcome>
+role: <assigned responsibilities>
+risk: <low, standard or high>
+baseline:
+  source: <actual SHA and workspace>
+  architecture: <decision/contract refs>
+  design: <approved ref or N/A>
+  environment: <target and limits>
+authority: <actual grant and exceptions>
+scope: [<bounded change>]
+exclusions: [<protected behavior, files and data>]
+reuse: [<existing components/contracts>]
+impact: [<affected consumers and migration/data impact>]
+acceptance:
+  - id: AC-01
+    expected: <result>
+    verification: <check>
+    required: true
+escalation: [<material triggers>]
+recovery: <rollback and cleanup limits>
+evidence: <sanitized references>
+next_action: <first concrete step>
+```
+
+At handoff record the actual revision, results, wiki/knowledge/graph review and open gaps. No secrets or raw logs.

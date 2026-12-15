@@ -757,5 +757,65 @@
       "apps/acquisition/tests/integration/test_acq_7_protocols_e2e.py"
     ],
     "rule": "Structured connection edits increment linked Jobs config_revision but not Job versions, intervals, timeouts or source settings. Job mutations operate on the selected Job ID; Field binding remains explicit. Legacy connection PATCH behavior is preserved."
+  },
+  {
+    "id": "governance-ask-once-local-default",
+    "title": "Confirm only unspecified implementation delivery",
+    "domains": [
+      "docs-wiki"
+    ],
+    "paths": [
+      "AGENTS.md",
+      "harness/rules/governance.md"
+    ],
+    "tests": [
+      "harness/tests/test_governance.py"
+    ],
+    "rule": "Ask once if delivery is unspecified; VPS main and 8080 remain defaults, remote work opt-in."
+  },
+  {
+    "id": "evidence-not-authority",
+    "title": "Evidence does not grant rights",
+    "domains": [
+      "docs-wiki"
+    ],
+    "paths": [
+      "harness/rules/governance.md",
+      "harness/delivery.py"
+    ],
+    "tests": [
+      "harness/tests/test_delivery.py"
+    ],
+    "rule": "Ledger attestations are not verified authority and never execute deployment."
+  },
+  {
+    "id": "exact-build-identity",
+    "title": "Local delivery pins the actual image",
+    "domains": [
+      "docs-wiki"
+    ],
+    "paths": [
+      "harness/delivery.py",
+      "harness/runbooks/feature-delivery.md"
+    ],
+    "tests": [
+      "harness/tests/test_delivery.py"
+    ],
+    "rule": "Local deploy evidence needs matching candidate, built image and observed running identity."
+  },
+  {
+    "id": "acceptance-axes-distinct",
+    "title": "Verification and acceptance are distinct",
+    "domains": [
+      "docs-wiki"
+    ],
+    "paths": [
+      "harness/tasks.py",
+      "harness/rules/governance.md"
+    ],
+    "tests": [
+      "harness/tests/test_governance.py"
+    ],
+    "rule": "Verification, technical disposition and business disposition cannot imply one another."
   }
 ]
