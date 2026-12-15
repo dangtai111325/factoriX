@@ -146,6 +146,29 @@ def _address_summary(spec: JobSpec, field_id: str) -> str:
         detail = f"{addr.get('topic', '')} {addr.get('jsonpath', '')}".strip()
     elif spec.protocol in {"http", "websocket"}:
         detail = f"{addr.get('path', '')} {addr.get('jsonpath', '')}".strip()
+    elif spec.protocol == "siemens_s7":
+        area = addr.get("area")
+        memory = f"DB{addr.get('db_number')}" if area == "DB" else str(area or "")
+        detail = f"{memory}@{addr.get('byte_offset', 0)}"
+        if addr.get("bit_offset") is not None:
+            detail += f".{addr['bit_offset']}"
+    elif spec.protocol == "mitsubishi_mc":
+        number = int(addr.get("device_number") or 0)
+        detail = f"{addr.get('device_code', '')}{format(number, 'X') if addr.get('device_radix') == 'hex' else number}"
+    elif spec.protocol == "ethernet_ip":
+        detail = str(addr.get("tag_path") or "")
+        if addr.get("array_index") is not None:
+            detail += f"[{addr['array_index']}]"
+    elif spec.protocol == "omron_fins":
+        detail = f"{addr.get('memory_area', '')}{addr.get('word_address', 0)}"
+        if addr.get("bit_offset") is not None:
+            detail += f".{addr['bit_offset']:02}"
+    elif spec.protocol == "beckhoff_ads":
+        detail = str(addr.get("symbol") or f"{addr.get('index_group', 0):#x}:{addr.get('index_offset', 0):#x}")
+    elif spec.protocol == "bacnet_ip":
+        detail = f"{addr.get('object_type', '')},{addr.get('object_instance', 0)}/{addr.get('property', '')}"
+    elif spec.protocol == "sql_database":
+        detail = str(addr.get("column") or "")
     joined = f"{endpoint} [{detail}]".strip() if detail else endpoint
     return _redact_url_userinfo(joined)[:256]
 

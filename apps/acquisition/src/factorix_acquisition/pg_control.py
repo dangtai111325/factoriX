@@ -19,9 +19,23 @@ logger = logging.getLogger(__name__)
 def _command_result(body: dict[str, Any]) -> dict[str, Any]:
     samples = body.get("samples")
     result: dict[str, Any] = dict(samples) if isinstance(samples, dict) else {"samples": samples or []}
-    if body.get("browse") is not None:
-        result["browse"] = body.get("browse")
+    result.pop("meta", None)
+    for key, rows_key, limit in (("browse", "items", 500), ("preview", "rows", 25)):
+        value = body.get(key)
+        if isinstance(value, dict) and isinstance(value.get(rows_key), (list, tuple)):
+            rows = value[rows_key]
+            result[key] = {**value, rows_key: list(rows[:limit]), "truncated": bool(value.get("truncated") or len(rows) > limit)}
+        elif value is not None:
+            result[key] = value
     return result
+
+
+def _bounded_result(body: dict[str, Any]) -> str:
+    result = _command_result(body)
+    encoded = json.dumps(result, default=str, ensure_ascii=True)
+    if len(encoded) <= 256 * 1024:
+        return encoded
+    return json.dumps({"truncated": True})
 
 
 class PgControlPlane:
@@ -89,6 +103,7 @@ class PgControlPlane:
                     "seconds": meta.get("seconds"),
                     "max_messages": meta.get("max_messages"),
                     "browse_node": meta.get("browse_node"),
+                    **{key: meta[key] for key in ("source_config", "preview_limit", "browse_filter", "browse_limit") if key in meta},
                 }
             )
         return jobs
@@ -100,7 +115,7 @@ class PgControlPlane:
         if status not in {"PASSED", "FAILED", "CANCELLED"}:
             status = "FAILED"
         stages_json = json.dumps(body.get("stages") or [], default=str)
-        samples_json = json.dumps(_command_result(body), default=str)
+        samples_json = _bounded_result(body)
         error_code = body.get("error_code")
         diagnostic = str(body.get("diagnostic") or "")[:1000]
         uid = UUID(str(job_id))

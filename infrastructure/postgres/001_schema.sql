@@ -239,13 +239,15 @@ CREATE TABLE connections (
     created_at TIMESTAMPTZ NOT NULL,
     updated_at TIMESTAMPTZ NOT NULL,
     UNIQUE (tenant_id, site_id, name),
-    CONSTRAINT connections_protocol CHECK (protocol IN ('modbus_tcp', 'opcua', 'mqtt', 'http')),
+    CONSTRAINT connections_protocol CHECK (protocol IN ('modbus_tcp', 'opcua', 'mqtt', 'http', 'websocket', 'siemens_s7', 'mitsubishi_mc', 'ethernet_ip', 'omron_fins', 'beckhoff_ads', 'bacnet_ip', 'sql_database')),
     CONSTRAINT connections_status CHECK (status IN ('DRAFT', 'ACTIVE', 'PAUSED', 'ARCHIVED'))
 );
 
 CREATE TABLE acquisition_jobs (
     id UUID PRIMARY KEY,
     connection_id UUID NOT NULL REFERENCES connections (id),
+    name TEXT NOT NULL DEFAULT 'Default Job',
+    source_config_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     mode TEXT NOT NULL,
     interval_ms INTEGER,
     schedule_json JSONB NOT NULL DEFAULT '{}'::jsonb,
@@ -256,6 +258,8 @@ CREATE TABLE acquisition_jobs (
     version INTEGER NOT NULL DEFAULT 1,
     CONSTRAINT jobs_mode CHECK (mode IN ('POLL', 'SUBSCRIBE', 'EVENT'))
 );
+
+CREATE UNIQUE INDEX ux_acquisition_jobs_connection_name ON acquisition_jobs (connection_id, name);
 
 CREATE TABLE source_fields (
     id UUID PRIMARY KEY,

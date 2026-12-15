@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urlparse
 
 BLOCKED_NETWORKS = (
@@ -38,6 +39,7 @@ class AllowedEndpoint:
     host: str
     port: int
     scheme: str | None = None
+    transport: Literal["tcp", "udp"] = "tcp"
 
 
 def parse_allowlist(entries: list[str]) -> list[AllowedEndpoint]:
@@ -61,33 +63,38 @@ def parse_allowlist(entries: list[str]) -> list[AllowedEndpoint]:
     return parsed
 
 
-def assert_allowed(host: str, port: int, allowlist: list[AllowedEndpoint], *, scheme: str | None = None) -> None:
+def assert_allowed(
+    host: str,
+    port: int,
+    allowlist: list[AllowedEndpoint],
+    *,
+    scheme: str | None = None,
+    transport: Literal["tcp", "udp"] = "tcp",
+) -> None:
     if port < 1 or port > 65535:
         raise NetworkPolicyError("PORT", "Invalid port.")
-    if not allowlist:
-        raise NetworkPolicyError("ALLOWLIST", "OT network allowlist is not configured.")
     normalized = host.strip().lower().rstrip(".")
-    if normalized in {"localhost", "metadata.google.internal"} or normalized.endswith(".local"):
-        matched = any(item.host.lower() == normalized and item.port == port for item in allowlist)
-        if not matched:
-            raise NetworkPolicyError("BLOCKED", "Host is blocked by network policy.")
     addresses = _resolve(normalized)
     for address in addresses:
         ip = ipaddress.ip_address(address)
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
         if any(ip in network for network in BLOCKED_NETWORKS):
             raise NetworkPolicyError("BLOCKED", "Address is in blocked range.")
-    permitted = [
-        item
+    if not allowlist:
+        raise NetworkPolicyError("ALLOWLIST", "OT network allowlist is not configured.")
+    permitted = any(
+        item.host.lower().rstrip(".") == normalized
+        and item.port == port
+        and item.transport == transport
+        and (scheme is None or item.scheme in {None, scheme} or item.scheme == transport
+             or (scheme == "bacnet" and item.scheme == "udp"))
         for item in allowlist
-        if item.host.lower() == normalized and item.port == port and (scheme is None or item.scheme in {None, scheme})
-    ]
+    )
     if not permitted:
+        if normalized in {"localhost", "metadata.google.internal"} or normalized.endswith(".local"):
+            raise NetworkPolicyError("BLOCKED", "Host is blocked by network policy.")
         raise NetworkPolicyError("NOT_ALLOWLISTED", "Endpoint is not in edge allowlist.")
-    for address in addresses:
-        ip = ipaddress.ip_address(address)
-        private = any(ip in network for network in PRIVATE_NETWORKS)
-        if private and not permitted:
-            raise NetworkPolicyError("NOT_ALLOWLISTED", "Private network is not permitted.")
 
 
 DEFAULT_PORTS: dict[str, int | None] = {
@@ -100,6 +107,19 @@ DEFAULT_PORTS: dict[str, int | None] = {
     "mqtts": 8883,
     "modbus": 502,
     "tcp": None,
+    "udp": None,
+    "bacnet": 47808,
+    "s7": 102,
+    "mc": None,
+    "eip": 44818,
+    "fins": 9600,
+    "ads": 48898,
+    "postgres": 5432,
+    "postgresql": 5432,
+    "mysql": 3306,
+    "mariadb": 3306,
+    "mssql": 1433,
+    "sqlserver": 1433,
 }
 
 
@@ -115,15 +135,17 @@ def endpoint_from_url(url: str) -> AllowedEndpoint:
         raise NetworkPolicyError("SCHEME", "URL scheme is not permitted.")
     if parsed.username or parsed.password:
         raise NetworkPolicyError("URL_SECRET", "Do not put secrets in the URL.")
-    port = port or DEFAULT_PORTS[scheme]
+    port = DEFAULT_PORTS[scheme] if port is None else port
     if not parsed.hostname or port is None:
         raise NetworkPolicyError("URL", "URL is missing host or port.")
-    return AllowedEndpoint(parsed.hostname, port, scheme)
+    if port < 1 or port > 65535:
+        raise NetworkPolicyError("PORT", "Invalid port.")
+    return AllowedEndpoint(parsed.hostname, port, scheme, "udp" if scheme in {"udp", "bacnet"} else "tcp")
 
 
 def assert_url(url: str, allowlist: list[AllowedEndpoint]) -> tuple[str, int]:
     endpoint = endpoint_from_url(url)
-    assert_allowed(endpoint.host, endpoint.port, allowlist, scheme=endpoint.scheme)
+    assert_allowed(endpoint.host, endpoint.port, allowlist, scheme=endpoint.scheme, transport=endpoint.transport)
     return endpoint.host, endpoint.port
 
 

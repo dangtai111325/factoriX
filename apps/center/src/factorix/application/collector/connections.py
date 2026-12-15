@@ -70,7 +70,7 @@ async def _resolve_site_id(session: AsyncSession, tenant_id: UUID, raw_site_id: 
 
 
 def _require_secret(protocol: str, config: dict[str, Any], has_secret: bool) -> None:
-    if protocol == "http" and config.get("auth") in _SECRET_AUTH and not has_secret:
+    if not has_secret and (protocol == "sql_database" or protocol == "http" and config.get("auth") in _SECRET_AUTH):
         raise AppError(
             422,
             "SECRET_REQUIRED",
@@ -87,6 +87,8 @@ def _job_defaults(protocol: str, interval_override: int | None) -> tuple[str, in
             interval = None
         elif protocol == "websocket":
             interval = WEBSOCKET_DEFAULT_INTERVAL_MS
+        elif protocol == "sql_database":
+            interval = 5000
         else:
             interval = 1000
     return mode, interval
@@ -162,7 +164,7 @@ async def create_connection(
         """
         INSERT INTO acquisition_jobs (
             id, connection_id, mode, interval_ms, timeout_ms, enabled, concurrency_limit, config_revision, version
-        ) VALUES (:id, :connection_id, :mode, :interval_ms, :timeout_ms, TRUE, 1, 1, 1)
+        ) VALUES (:id, :connection_id, :mode, :interval_ms, :timeout_ms, :enabled, 1, 1, 1)
         """,
         {
             "id": uuid4(),
@@ -170,6 +172,7 @@ async def create_connection(
             "mode": mode,
             "interval_ms": interval,
             "timeout_ms": int(config.get("timeout_ms") or 3000),
+            "enabled": protocol != "sql_database",
         },
     )
     await _notify_config_changed(session, tenant_id)
@@ -268,7 +271,10 @@ async def get_connection(session: AsyncSession, tenant_id: UUID, connection_id: 
         raise AppError(404, "NOT_FOUND", "Connection not found.")
     row["jobs"] = await fetch_all(
         session,
-        "SELECT id, mode, interval_ms, timeout_ms, enabled, version FROM acquisition_jobs WHERE connection_id = :id",
+        """SELECT j.id, j.name, j.mode, j.interval_ms, j.timeout_ms, j.enabled,
+                  j.source_config_json, j.config_revision, j.version,
+                  (SELECT count(*) FROM source_fields f WHERE f.acquisition_job_id = j.id) AS field_count
+           FROM acquisition_jobs j WHERE j.connection_id = :id ORDER BY (j.name = 'Default Job') DESC, j.name, j.id""",
         {"id": connection_id},
     )
     counts = await _active_binding_counts(session, [connection_id])

@@ -14,6 +14,7 @@ import logging
 import time
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlparse
+from dataclasses import asdict
 from uuid import uuid4
 
 from factorix.domain.network import AllowedEndpoint, NetworkPolicyError, assert_allowed
@@ -26,6 +27,7 @@ from factorix_acquisition.connectors.modbus import ModbusConnector
 from factorix_acquisition.connectors.mqtt import MqttConnector
 from factorix_acquisition.connectors.opcua import OpcUaConnector
 from factorix_acquisition.connectors.ws import WebSocketConnector
+from factorix_acquisition.driver_registry import read_only_factory
 from factorix_acquisition.jobs import (
     DEFAULT_MODBUS_MERGE_GAP,
     as_connector_error,
@@ -153,8 +155,49 @@ class Commissioner:
         command = str(job.get("command_type") or job.get("command") or "COMMISSION").upper()
         if command == "CAPTURE":
             await self._capture(job)
+        elif command in {"QUERY_PREVIEW", "BROWSE"}:
+            await self._driver_operation(job, command)
         else:
             await self._test(job)
+
+    async def _driver_for(self, job: dict[str, Any]):
+        protocol = str(job["protocol"])
+        config = job.get("config_json") or {}
+        ref = job.get("secret_ref")
+        credential = await self.secret(str(ref)) if ref else None
+        return read_only_factory(protocol).construct(config, self.allowlist_for(protocol, config), credential)
+
+    async def _driver_operation(self, job: dict[str, Any], command: str) -> None:
+        stage = "PREVIEW" if command == "QUERY_PREVIEW" else "BROWSE"
+        stages = Stages([stage])
+
+        async def execute():
+            driver = await self._driver_for(job)
+            try:
+                if command == "QUERY_PREVIEW":
+                    action = getattr(driver, "preview_query", None)
+                    if action is not None:
+                        return "preview", await action(job.get("source_config") or {}, limit=int(job.get("preview_limit") or 10))
+                else:
+                    action = getattr(driver, "browse", None)
+                    if action is not None:
+                        return "browse", await action(prefix=job.get("browse_filter"), limit=int(job.get("browse_limit") or 100))
+                raise ConnectorError("UNSUPPORTED", "This connector does not support the requested operation.")
+            finally:
+                await driver.close()
+
+        try:
+            key, result = await bounded(execute(), timeout=COMMAND_TIMEOUT_S)
+            stages.set(stage, "PASSED")
+            body = {"status": "PASSED", "stages": stages.items, key: asdict(result)}
+        except (ConnectorError, NetworkPolicyError, asyncio.TimeoutError) as exc:
+            error = as_connector_error(exc)
+            stages.set(stage, "FAILED", str(error))
+            body = {"status": "FAILED", "stages": stages.items, "error_code": error.code, "diagnostic": str(error)}
+        except Exception:
+            stages.set(stage, "FAILED", "The connector could not complete the operation.")
+            body = {"status": "FAILED", "stages": stages.items, "error_code": "INTERNAL", "diagnostic": "The connector could not complete the operation."}
+        await self._report(str(job["id"]), body)
 
     async def _report(self, job_id: str, body: dict[str, Any]) -> None:
         await self.report(job_id, body)
@@ -215,7 +258,29 @@ class Commissioner:
             return await self._probe_http(job, config, fields, stages, mode, allow)
         if protocol == "websocket":
             return await self._probe_ws(job, config, fields, stages, mode, allow)
-        raise ConnectorError("PROTOCOL", "Protocol is not supported.")
+        driver = await self._driver_for(job)
+        try:
+            test = await driver.test_connection()
+            for item in test.stages:
+                if item.stage not in stages.by_name:
+                    entry = {"stage": item.stage, "status": "NOT_TESTED", "duration_ms": 0, "detail": ""}
+                    stages.items.append(entry)
+                    stages.by_name[item.stage] = entry
+                stages.set(item.stage, item.status, item.detail)
+                stages.by_name[item.stage]["duration_ms"] = item.duration_ms
+            if test.error_code:
+                raise ConnectorError(test.error_code, "The device did not pass the protocol test.")
+            if mode == "CONNECTIVITY":
+                return stages.failed is None, {}
+            if not fields:
+                raise ConnectorError("FIELD_REQUIRED", "Configure a field before running a full test.")
+            result = await driver.read_batch(fields, timeout_ms=int(config.get("timeout_ms") or 3000), job_source_config=job.get("source_config") or {})
+            samples = [Sample(row.field_id, row.value, row.quality, row.source_time, row.error_code, row.acquired_at) for row in result]
+            stages.set("READ", "PASSED" if any(sample.quality != "BAD" for sample in samples) else "FAILED")
+            stages.set("SAMPLE", "PASSED" if samples else "FAILED")
+            return _map_stage(stages, fields, samples)
+        finally:
+            await driver.close()
 
     async def _probe_modbus(self, config: dict[str, Any], fields: list[dict[str, Any]], stages: Stages, mode: str, allow: list[AllowedEndpoint]) -> tuple[bool, dict[str, Any]]:
         host = str(config["host"])

@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from typing import Any, Literal
 from urllib.parse import parse_qsl, urlparse, urlunparse
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+
+from factorix_core.protocol_catalog import PROTOCOL_CATALOG, normalize_protocol
 
 from factorix.platform.errors import AppError
 
@@ -90,30 +93,167 @@ class WebSocketConfig(BaseModel):
     timeout_ms: int = Field(default=5000, ge=200, le=30000)
 
 
+class _HostConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    host: str = Field(min_length=1, max_length=253)
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, value: str) -> str:
+        value = value.strip()
+        try:
+            return str(ipaddress.ip_address(value))
+        except ValueError:
+            if not re.fullmatch(r"[A-Za-z0-9](?:[A-Za-z0-9.-]{0,251}[A-Za-z0-9.])?", value):
+                raise ValueError("Enter a host name or IP address, not a URL.") from None
+            return value.lower().rstrip(".")
+
+
+class _PlcConfig(_HostConfig):
+    timeout_ms: int = Field(default=3000, ge=200, le=30000)
+    retries: int = Field(default=1, ge=0, le=5)
+
+
+class SiemensS7Config(_PlcConfig):
+    port: int = Field(default=102, ge=1, le=65535)
+    plc_family: Literal["S7-1200", "S7-1500", "S7-300", "S7-400"]
+    rack: int = Field(default=0, ge=0, le=7)
+    slot: int = Field(default=1, ge=0, le=31)
+    connection_type: Literal["PG", "OP", "S7_BASIC"] = "PG"
+    pdu_size: int | None = Field(default=None, ge=240, le=960)
+    local_tsap: int | None = Field(default=None, ge=0, le=65535)
+    remote_tsap: int | None = Field(default=None, ge=0, le=65535)
+
+    @model_validator(mode="after")
+    def _classic_remote(self):
+        code = {"PG": 1, "OP": 2, "S7_BASIC": 3}[self.connection_type]
+        expected = code << 8 | self.rack << 5 | self.slot
+        if self.remote_tsap is not None and self.remote_tsap != expected:
+            raise ValueError("Classic S7 does not support nonstandard remote TSAP overrides; use connection type, rack and slot.")
+        return self
+
+
+class MitsubishiMcConfig(_PlcConfig):
+    port: int = Field(default=5007, ge=1, le=65535)
+    transport: Literal["tcp"] = "tcp"
+    frame: Literal["3E"] = "3E"
+    encoding: Literal["binary"] = "binary"
+    plc_series: Literal["Q", "L", "iQ-F", "iQ-L", "iQ-R"]
+    network_no: int = Field(default=0, ge=0, le=239)
+    pc_no: int = Field(default=255, ge=0, le=255)
+    module_io: int = Field(default=1023, ge=0, le=65535)
+    station_no: int = Field(default=0, ge=0, le=31)
+
+
+class EthernetIpConfig(_PlcConfig):
+    port: int = Field(default=44818, ge=1, le=65535)
+    target_profile: Literal["logix"] = "logix"
+    mode: Literal["explicit"] = "explicit"
+    route_path: str | None = Field(default=None, max_length=5, pattern=r"^1,[0-9]{1,2}$")
+    cpu_slot: int | None = Field(default=None, ge=0, le=16)
+    max_packet_bytes: int = Field(default=500, ge=64, le=4000)
+
+    @model_validator(mode="after")
+    def _route(self):
+        if self.route_path is not None:
+            slot = int(self.route_path.split(",")[1])
+            if slot > 16 or self.cpu_slot is not None and self.cpu_slot != slot:
+                raise ValueError("The route and CPU slot must agree and identify slot 0 through 16.")
+        return self
+
+
+class OmronFinsConfig(_PlcConfig):
+    port: int = Field(default=9600, ge=1, le=65535)
+    transport: Literal["tcp"] = "tcp"
+    equipment_type: Literal["CP", "CJ", "CS", "NJ", "NX"]
+    local_node: int | None = Field(default=None, ge=0, le=254)
+    target_node: int | None = Field(default=None, ge=0, le=254)
+    network_no: int = Field(default=0, ge=0, le=127)
+    unit_no: int = Field(default=0, ge=0, le=255)
+    max_packet_bytes: int = Field(default=64, ge=16, le=998)
+
+
+class BeckhoffAdsConfig(_PlcConfig):
+    port: int = Field(default=48898, ge=1, le=65535)
+    source_ams_net_id: str = Field(pattern=r"^[0-9]{1,3}(\.[0-9]{1,3}){5}$")
+    target_ams_net_id: str = Field(pattern=r"^[0-9]{1,3}(\.[0-9]{1,3}){5}$")
+    source_ads_port: int | None = Field(default=None, ge=1, le=65535)
+    target_ads_port: int = Field(default=851, ge=1, le=65535)
+
+    @field_validator("source_ams_net_id", "target_ams_net_id")
+    @classmethod
+    def _ams(cls, value: str) -> str:
+        octets = [int(part) for part in value.split(".")]
+        if not any(octets) or any(part > 255 for part in octets):
+            raise ValueError("Enter a nonzero AMS Net ID of six octets (0–255).")
+        return ".".join(str(part) for part in octets)
+
+    @model_validator(mode="after")
+    def _distinct_ids(self):
+        if self.source_ams_net_id == self.target_ams_net_id:
+            raise ValueError("Source and target AMS Net IDs must differ.")
+        return self
+
+
+class BacnetIpConfig(_PlcConfig):
+    port: int = Field(default=47808, ge=1, le=65535)
+    local_bind_ip: str | None = Field(default=None, max_length=15)
+    local_device_instance: int = Field(ge=0, le=4194302)
+    target_device_instance: int | None = Field(default=None, ge=0, le=4194302)
+    dnet: int = Field(default=0, ge=0, le=65534)
+    dadr: str | None = Field(default=None, pattern=r"^(?:[0-9A-Fa-f]{2}){1,6}$")
+    max_apdu: Literal[50, 128, 206, 480, 1024, 1476] = 480
+
+    @field_validator("local_bind_ip")
+    @classmethod
+    def _bind(cls, value: str | None) -> str | None:
+        return None if value is None else str(ipaddress.IPv4Address(value))
+
+    @model_validator(mode="after")
+    def _route(self):
+        if bool(self.dnet) != bool(self.dadr):
+            raise ValueError("A downstream BACnet device requires both DNET and DADR.")
+        return self
+
+
+SQL_PORTS = {"postgresql": 5432, "mysql": 3306, "mariadb": 3306, "sqlserver": 1433}
+
+
+class SqlDatabaseConfig(_HostConfig):
+    engine: Literal["postgresql", "mysql", "mariadb", "sqlserver"]
+    port: int | None = Field(default=None, ge=1, le=65535)
+    database: str = Field(min_length=1, max_length=128)
+    schema_name: str | None = Field(default=None, min_length=1, max_length=128)
+    username: str = Field(min_length=1, max_length=128)
+    tls_mode: Literal["disable", "verify_full"] = "verify_full"
+    ca_secret_ref: str | None = Field(default=None, max_length=64)
+    connect_timeout_ms: int = Field(default=5000, ge=200, le=30000)
+    query_timeout_ms: int = Field(default=5000, ge=200, le=30000)
+    pool_size: int = Field(default=2, ge=1, le=4)
+
+    @model_validator(mode="after")
+    def _default_port(self):
+        if self.port is None:
+            self.port = SQL_PORTS[self.engine]
+        return self
+
+
 _MODELS = {
     "modbus_tcp": ModbusConfig,
     "opcua": OpcUaConfig,
     "mqtt": MqttConfig,
     "http": HttpConfig,
     "websocket": WebSocketConfig,
+    "siemens_s7": SiemensS7Config,
+    "mitsubishi_mc": MitsubishiMcConfig,
+    "ethernet_ip": EthernetIpConfig,
+    "omron_fins": OmronFinsConfig,
+    "beckhoff_ads": BeckhoffAdsConfig,
+    "bacnet_ip": BacnetIpConfig,
+    "sql_database": SqlDatabaseConfig,
 }
 
-_FROM_PUBLIC = {
-    "modbus_tcp": "modbus_tcp",
-    "opcua": "opcua",
-    "opc_ua": "opcua",
-    "mqtt": "mqtt",
-    "mqtt_client": "mqtt",
-    "http": "http",
-    "http_pull": "http",
-    "websocket": "websocket",
-    "ws": "websocket",
-}
-
-
-def stored_protocol(protocol: str) -> str:
-    """Stored protocol key for a public or stored protocol name."""
-    return _FROM_PUBLIC.get(protocol, protocol)
+stored_protocol = normalize_protocol
 
 
 def http_rate_warnings(*, interval_ms: int | None, path_count: int, rate_limit_per_min: int | None) -> list[str]:
@@ -149,11 +289,9 @@ def validate_interval(protocol: str, interval_ms: int | None) -> int | None:
         raise AppError(422, "INTERVAL", "Interval must be at most one day.", field_errors=[{"path": "interval_ms", "code": "MAX"}])
     return interval
 
-_TO_PUBLIC = {"opcua": "opc_ua", "mqtt": "mqtt_client", "http": "http_pull"}
-
-
 def public_protocol(protocol: str) -> str:
-    return _TO_PUBLIC.get(protocol, protocol)
+    spec = PROTOCOL_CATALOG.get(protocol)
+    return (spec.public_key if spec else None) or protocol
 
 
 def validate_mqtt_topic(topic: str) -> str | None:
@@ -184,7 +322,7 @@ def assert_valid_topic(topic: str) -> None:
 
 def accept_connection(protocol: str, payload: dict[str, Any]) -> tuple[str, dict[str, Any], int | None]:
     """Translate the console's protocol names and field names into the stored contract."""
-    stored = _FROM_PUBLIC.get(protocol, protocol)
+    stored = normalize_protocol(protocol)
     data = dict(payload)
     interval: int | None = None
     if data.get("interval_ms") is not None:
@@ -223,6 +361,10 @@ def accept_connection(protocol: str, payload: dict[str, Any]) -> tuple[str, dict
         else:
             data.pop("endpoint", None)
     return stored, data, interval
+
+
+def connection_config_schema(protocol: str) -> dict[str, Any]:
+    return _MODELS[protocol].model_json_schema()
 
 
 def parse_config(protocol: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -327,4 +469,10 @@ def redacted_endpoint(protocol: str, config: dict[str, Any]) -> str:
         if parsed.port:
             netloc = f"{netloc}:{parsed.port}"
         return urlunparse((parsed.scheme, netloc, parsed.path, "", "", ""))
-    return f"{config['base_url']}{config['path']}"
+    if protocol == "http":
+        return f"{config['base_url']}{config['path']}"
+    host = config["host"]
+    authority = f"[{host}]" if ":" in host else host
+    scheme = {"siemens_s7": "s7", "mitsubishi_mc": "mc", "ethernet_ip": "eip", "omron_fins": "fins",
+              "beckhoff_ads": "ads", "bacnet_ip": "bacnet", "sql_database": "sql"}[protocol]
+    return f"{scheme}://{authority}:{config['port']}"

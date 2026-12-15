@@ -24,8 +24,11 @@ POST /api/v1/connections
 DELETE /api/v1/connections/{connection_id}
 GET /api/v1/connections/{connection_id}
 PATCH /api/v1/connections/{connection_id}
+POST /api/v1/connections/{connection_id}/browse
 POST /api/v1/connections/{connection_id}/capture
+GET /api/v1/connections/{connection_id}/jobs
 POST /api/v1/connections/{connection_id}/pause
+POST /api/v1/connections/{connection_id}/query-preview
 POST /api/v1/connections/{connection_id}/resume
 POST /api/v1/connections/{connection_id}/tests
 GET /api/v1/connector-types
@@ -141,6 +144,8 @@ GET /api/v1/installation
 PATCH /api/v1/installation/settings
 POST /api/v1/installation/setup
 POST /api/v1/jobs
+DELETE /api/v1/jobs/{job_id}
+PATCH /api/v1/jobs/{job_id}
 POST /api/v1/mappings/preview
 POST /api/v1/mappings/validate
 GET /api/v1/observations/aggregate

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from pydantic import BaseModel, Field
@@ -12,6 +12,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from factorix.modules.common import as_uuid, audit, execute, jsonb, utcnow
 from factorix.modules.protocols import accept_connection, parse_config, public_protocol, unmask_config
 from factorix.platform.errors import AppError
+from factorix_core.protocol_catalog import PROTOCOL_CATALOG
+from factorix_core.sql_validator import SqlSourceConfig, SqlValidationError, validate_sql_source
 
 from factorix.application.collector.schemas import CaptureIn, SUBSCRIBE_PROTOCOLS
 from factorix.application.collector.config_notify import assert_local_acquisition_can_run as _assert_local_acquisition_can_run
@@ -79,6 +81,16 @@ class TestIn(BaseModel):
     config: dict[str, Any] | None = None
 
 
+class QueryPreviewIn(BaseModel):
+    source_config: SqlSourceConfig
+    preview_limit: int = Field(default=10, ge=1, le=25)
+
+
+class BrowseIn(BaseModel):
+    browse_filter: str | None = Field(default=None, max_length=128)
+    browse_limit: int = Field(default=100, ge=1, le=500)
+
+
 async def request_commission(
     session: AsyncSession,
     tenant_id: UUID,
@@ -90,6 +102,9 @@ async def request_commission(
     fields: list[dict[str, Any]] | None = None,
     config: dict[str, Any] | None = None,
     test_path: str | None = None,
+    command: Literal["COMMISSION", "QUERY_PREVIEW", "BROWSE"] = "COMMISSION",
+    preview: QueryPreviewIn | None = None,
+    browse: BrowseIn | None = None,
 ) -> dict[str, Any]:
     """Dispatch a real commissioning test to the edge; results come back via GET /commissioning/{id}."""
     connection = await _connection_row(session, tenant_id, connection_id)
@@ -108,12 +123,27 @@ async def request_commission(
     else:
         read_stage = "SUBSCRIBE" if protocol in SUBSCRIBE_PROTOCOLS else "READ"
         stage_names = ["REACH", "AUTH", read_stage, "SAMPLE", "MAP"]
+    operation: dict[str, Any] = {}
+    if command == "QUERY_PREVIEW":
+        if protocol != "sql_database" or preview is None or not PROTOCOL_CATALOG[protocol].capabilities.can_query_preview:
+            raise AppError(422, "UNSUPPORTED", "This connector does not provide SQL Query Preview.")
+        try:
+            source, _ = validate_sql_source(connection["config_json"]["engine"], preview.source_config.model_dump())
+        except SqlValidationError as exc:
+            raise AppError(422, exc.code, str(exc)) from None
+        operation = {"command_type": command, "source_config": source.model_dump(), "preview_limit": preview.preview_limit}
+        stage_names = ["REACH", "AUTH", "QUERY", "PREVIEW"]
+    elif command == "BROWSE":
+        if browse is None or not PROTOCOL_CATALOG[protocol].capabilities.can_browse:
+            raise AppError(422, "UNSUPPORTED", "This connector does not provide browsing.")
+        operation = {"command_type": command, **browse.model_dump()}
+        stage_names = ["REACH", "PROTOCOL", "BROWSE"]
     stages = [
         {"stage": name, "status": "PENDING", "duration_ms": None, "detail": ""}
         for name in stage_names
     ]
     job_id = uuid4()
-    meta: dict[str, Any] = {"mode": mode_upper, "fields": fields or []}
+    meta: dict[str, Any] = {"mode": mode_upper, "fields": fields or [], **operation}
     if probe_path is not None:
         meta["test_path"] = probe_path
     if config:

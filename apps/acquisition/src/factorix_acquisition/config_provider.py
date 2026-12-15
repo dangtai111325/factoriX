@@ -177,7 +177,7 @@ async def load_pg_snapshot(
 
         job_rows = await conn.fetch(
             """
-            SELECT j.id, j.connection_id, j.mode, j.interval_ms, j.timeout_ms, j.enabled,
+            SELECT j.id, j.connection_id, j.name, j.source_config_json, j.mode, j.interval_ms, j.timeout_ms, j.enabled,
                    j.schedule_json, j.concurrency_limit, j.config_revision, j.version
             FROM acquisition_jobs j
             JOIN connections c ON c.id = j.connection_id
@@ -194,6 +194,8 @@ async def load_pg_snapshot(
                 "timeout_ms": int(r["timeout_ms"] or 3000),
                 "enabled": bool(r["enabled"]),
                 "schedule_json": json_val(r["schedule_json"]),
+                "name": str(r.get("name") or "Default Job"),
+                "source_config_json": json_val(r.get("source_config_json")) or {},
                 "concurrency_limit": int(r["concurrency_limit"] or 1),
                 "config_revision": int(r["config_revision"] or 1),
                 "version": int(r["version"] or 1),
