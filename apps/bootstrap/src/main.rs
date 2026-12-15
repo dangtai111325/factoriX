@@ -11,6 +11,8 @@ mod preflight;
 mod provisioning;
 mod registry;
 mod release_channel;
+#[cfg(test)]
+mod update_transaction;
 mod verification;
 mod web;
 
