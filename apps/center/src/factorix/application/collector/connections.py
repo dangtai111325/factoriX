@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.health.health_service import set_operator_state
 from factorix.domain.health import effective_connection_health, effective_edge_health
+from factorix.domain.source_address import STRUCTURED_ADDRESSES
 from factorix.modules.common import (
     as_uuid,
     audit,
@@ -518,16 +519,24 @@ async def patch_connection(
     )
     if updated != 1:
         raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This connection was modified elsewhere. Reload it and try again.")
-    await execute(
-        session,
-        f"""
-        UPDATE acquisition_jobs
-        SET config_revision = config_revision + 1, version = version + 1,
-            timeout_ms = :timeout_ms{', interval_ms = :interval_ms' if interval is not None else ''}
-        WHERE connection_id = :connection_id
-        """,
-        {"connection_id": connection_id, "timeout_ms": int(config.get("timeout_ms") or 3000), **({"interval_ms": interval} if interval is not None else {})},
-    )
+    if protocol in STRUCTURED_ADDRESSES:
+        # Reconcile the shared session without changing Job-owned settings or their edit versions.
+        await execute(
+            session,
+            "UPDATE acquisition_jobs SET config_revision = config_revision + 1 WHERE connection_id = :connection_id",
+            {"connection_id": connection_id},
+        )
+    else:
+        await execute(
+            session,
+            f"""
+            UPDATE acquisition_jobs
+            SET config_revision = config_revision + 1, version = version + 1,
+                timeout_ms = :timeout_ms{', interval_ms = :interval_ms' if interval is not None else ''}
+            WHERE connection_id = :connection_id
+            """,
+            {"connection_id": connection_id, "timeout_ms": int(config.get("timeout_ms") or 3000), **({"interval_ms": interval} if interval is not None else {})},
+        )
     await _notify_config_changed(session, tenant_id)
     await audit(session, tenant_id=tenant_id, event_type="CONNECTION_UPDATE", actor_id=actor, entity_type="connection", entity_id=connection_id, before={"version": current["version"]}, after={"version": int(current["version"]) + 1, "name": name}, correlation_id=correlation_id)
     result = await get_connection(session, tenant_id, connection_id)
