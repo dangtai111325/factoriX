@@ -36,6 +36,8 @@ apps/bootstrap/target/
 apps/bootstrap/dist/
 releases/
 *.zip
+!apps/bootstrap/tests/fixtures/tuf/**/targets/releases/
+!apps/bootstrap/tests/fixtures/tuf/**/targets/artifacts/**/*.zip
 *.tar.gz
 *.sha256
 *.pem
