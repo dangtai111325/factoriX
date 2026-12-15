@@ -20,7 +20,7 @@ if str(ROOT) not in sys.path:
 
 from tools.release import channel as ch  # noqa: E402
 from tools.release import channel_keys, cli, windows_channel_init, windows_key_acl  # noqa: E402
-from tools.release.channel_store import StaticRepositoryStore, StoreError  # noqa: E402
+from tools.release.channel_store import MAX_METADATA_FILE_BYTES, StaticRepositoryStore, StoreError  # noqa: E402
 
 tuf_exceptions = pytest.importorskip("tuf.api.exceptions")
 fetcher_module = pytest.importorskip("tuf.ngclient.fetcher")
@@ -96,14 +96,14 @@ def assert_protected_tree(root: Path, channel: str) -> None:
     assert sorted(p.name for p in metadata.iterdir()) == sorted(INITIAL_FILES)
     for name in INITIAL_FILES:
         path = metadata / name
-        assert windows_key_acl.read_owner_only_key(path, ch.MAX_METADATA_FILE_BYTES)
+        assert windows_key_acl.read_owner_only_key(path, MAX_METADATA_FILE_BYTES)
 
 
 class _ProtectedMetadataFetcher(fetcher_module.FetcherInterface):
     def __init__(self, metadata_dir: Path):
         self.metadata_dir = metadata_dir
 
-    def fetch(self, url: str):
+    def _fetch(self, url: str):
         if not isinstance(url, str) or not url.startswith("https://unused.invalid/metadata/"):
             raise tuf_exceptions.DownloadHTTPError(str(url), 404)
         name = url.rsplit("/", 1)[-1]
@@ -111,7 +111,7 @@ class _ProtectedMetadataFetcher(fetcher_module.FetcherInterface):
             raise tuf_exceptions.DownloadHTTPError(name, 404)
         try:
             data = windows_key_acl.read_owner_only_key(
-                self.metadata_dir / name, ch.MAX_METADATA_FILE_BYTES
+                self.metadata_dir / name, MAX_METADATA_FILE_BYTES
             )
         except windows_key_acl.WindowsKeyPolicyError as exc:
             raise tuf_exceptions.DownloadError(str(exc)) from None
@@ -157,17 +157,28 @@ def test_windows_init_cli_produces_verified_protected_initial_tuf(tmp_path: Path
     assert result["written"] == list(INITIAL_FILES)
     assert result["metadata_versions"] == {role: 1 for role in ch.ROLES}
     assert result["root_keyids"] == [ch.load_signer(keys["root"]).public_key.keyid]
+    expected_ids = {
+        role: [ch.load_signer(keys[role]).public_key.keyid] for role in ch.ROLES
+    }
+    assert result["role_keyids"] == expected_ids
+    assert result["thresholds"] == {role: 1 for role in ch.ROLES}
     assert [p.name for p in repository.iterdir()] == ["staging"]
     assert_protected_tree(repository, "staging")
 
     metadata = repository / "staging" / "metadata"
     root_bytes = (metadata / "root.json").read_bytes()
     assert root_bytes == (metadata / "1.root.json").read_bytes()
+    root_signed = ch.Metadata.from_bytes(root_bytes).signed
+    for role in ch.ROLES:
+        assert root_signed.roles[role].keyids == expected_ids[role]
+        assert root_signed.roles[role].threshold == 1
     verify_initial_tuf(metadata, tmp_path / "verify-cache", root_bytes)
 
     targets_path = metadata / "1.targets.json"
     original = targets_path.read_bytes()
-    tampered = original.replace(b'"version":1', b'"version":2', 1)
+    document = json.loads(original)
+    document["signed"]["version"] = 2
+    tampered = json.dumps(document, separators=(",", ":")).encode()
     assert tampered != original
     targets_path.write_bytes(tampered)
     with pytest.raises(tuf_exceptions.RepositoryError):
@@ -214,7 +225,7 @@ def test_windows_init_refuses_existing_acl_issues_stable_and_bad_inputs(tmp_path
         {name: valid_files[name] for name in INITIAL_FILES[1:]},
         {**valid_files, "extra.json": b"x"},
         {**valid_files, "root.json": b""},
-        {**valid_files, "root.json": b"x" * (ch.MAX_METADATA_FILE_BYTES + 1)},
+        {**valid_files, "root.json": b"x" * (MAX_METADATA_FILE_BYTES + 1)},
     ]
     for bad in bad_sets:
         with pytest.raises(StoreError, match="metadata"):
@@ -310,17 +321,37 @@ def test_windows_init_requests_cleanup_failure_instead_of_claiming_cleanup(tmp_p
     signers = make_signers()
     repository = private_dir(tmp_path / "repo")
     now = datetime.now(timezone.utc).replace(microsecond=0)
+    original_write = windows_key_acl.write_owner_only_key
+    original_matches = windows_channel_init._matches_identity
+    calls: list[str] = []
+    write_calls = 0
 
-    def fail_write(*_args, **_kwargs):
-        raise windows_key_acl.WindowsKeyPolicyError("synthetic write failure")
+    def fail_third_write(path: Path, data: bytes, maximum: int):
+        nonlocal write_calls
+        write_calls += 1
+        if write_calls == 3:
+            raise windows_key_acl.WindowsKeyPolicyError("synthetic write failure")
+        return original_write(path, data, maximum)
 
-    monkeypatch.setattr(windows_key_acl, "write_owner_only_key", fail_write)
-    monkeypatch.setattr(windows_channel_init, "_matches_identity", lambda *_args, **_kwargs: False)
+    def reject_stage_identity(path: str, expected: os.stat_result, *, directory: bool) -> bool:
+        calls.append(path)
+        if directory and Path(path).parent == repository:
+            return False
+        return original_matches(path, expected, directory=directory)
+
+    monkeypatch.setattr(windows_key_acl, "write_owner_only_key", fail_third_write)
+    monkeypatch.setattr(windows_channel_init, "_matches_identity", reject_stage_identity)
     with pytest.raises(StoreError, match="cleanup could not be completed safely"):
         ch.initialize_repository(repository, "staging", role_signers=signers, apply=True, now=now)
     assert not (repository / "staging").exists()
     leftovers = [p for p in repository.iterdir() if p.name.startswith("fx-tuf-init-")]
     assert len(leftovers) == 1
+    assert calls == [str(leftovers[0])]
+    metadata_files = sorted(p.name for p in (leftovers[0] / "metadata").iterdir())
+    assert metadata_files == ["1.root.json", "root.json"]
+    for name in metadata_files:
+        assert (leftovers[0] / "metadata" / name).stat().st_size > 0
+    monkeypatch.undo()
     shutil.rmtree(leftovers[0])
 
 

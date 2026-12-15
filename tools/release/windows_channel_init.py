@@ -87,6 +87,32 @@ def _matches_identity(path: str, expected: os.stat_result, *, directory: bool) -
     )
 
 
+def _stage_intact(
+    stage_path: str,
+    stage_info: os.stat_result,
+    metadata_path: str,
+    metadata_info: os.stat_result,
+    created_paths: list[str],
+    created_files: dict[str, os.stat_result],
+) -> bool:
+    if not _matches_identity(stage_path, stage_info, directory=True):
+        return False
+    if not _matches_identity(metadata_path, metadata_info, directory=True):
+        return False
+    try:
+        if frozenset(os.listdir(metadata_path)) != _INITIAL_FILE_SET:
+            return False
+    except OSError:
+        return False
+    if len(created_paths) != len(_INITIAL_FILES):
+        return False
+    for file_path in created_paths:
+        identity = created_files.get(file_path)
+        if identity is None or not _matches_identity(file_path, identity, directory=False):
+            return False
+    return True
+
+
 def _move_exclusive(api: dict[str, object], source: str, destination: str) -> bool:
     return bool(api["kernel32"].MoveFileExW(source, destination, 8))  # MOVEFILE_WRITE_THROUGH only
 
@@ -171,6 +197,12 @@ def _initialize_channel(repository: Path, channel: str, payloads: dict[str, byte
                 )
             stage_handle = None
 
+            if not _stage_intact(
+                stage_path, stage_info, metadata_path, metadata_info, created_paths, created_files
+            ):
+                raise windows_key_acl.WindowsKeyPolicyError(
+                    "Windows TUF staging directory changed before publication"
+                )
             if not _move_exclusive(api, stage_path, final_path):
                 if not _path_absent(final_path):
                     raise FileExistsError(
@@ -183,15 +215,21 @@ def _initialize_channel(repository: Path, channel: str, payloads: dict[str, byte
             return list(_INITIAL_FILES)
         except BaseException as exc:
             cleanup_failed = False
-            if metadata_handle is not None:
-                if not kernel32.CloseHandle(metadata_handle):
-                    cleanup_failed = True
-                metadata_handle = None
-            if stage_handle is not None:
-                if not kernel32.CloseHandle(stage_handle):
-                    cleanup_failed = True
-                stage_handle = None
-            if not moved:
+            stage_safe = (
+                not moved
+                and stage_created
+                and stage_info is not None
+                and _matches_identity(stage_path, stage_info, directory=True)
+            )
+            metadata_safe = (
+                stage_safe
+                and metadata_created
+                and metadata_info is not None
+                and _matches_identity(metadata_path, metadata_info, directory=True)
+            )
+            if stage_safe and metadata_created and not metadata_safe:
+                cleanup_failed = True
+            if stage_safe and metadata_created and metadata_safe:
                 for file_path in reversed(created_paths):
                     identity = created_files.get(file_path)
                     if (
@@ -200,18 +238,28 @@ def _initialize_channel(repository: Path, channel: str, payloads: dict[str, byte
                         or not kernel32.DeleteFileW(file_path)
                     ):
                         cleanup_failed = True
-                for path, identity, created, directory in (
-                    (metadata_path, metadata_info, metadata_created, True),
-                    (stage_path, stage_info, stage_created, True),
+            if metadata_handle is not None:
+                if not kernel32.CloseHandle(metadata_handle):
+                    cleanup_failed = True
+                metadata_handle = None
+            if stage_handle is not None:
+                if not kernel32.CloseHandle(stage_handle):
+                    cleanup_failed = True
+                stage_handle = None
+            if stage_safe and metadata_created and metadata_safe:
+                if not (
+                    _matches_identity(metadata_path, metadata_info, directory=True)
+                    and kernel32.RemoveDirectoryW(metadata_path)
                 ):
-                    if not created:
-                        continue
-                    if (
-                        identity is None
-                        or not _matches_identity(path, identity, directory=directory)
-                        or not kernel32.RemoveDirectoryW(path)
-                    ):
-                        cleanup_failed = True
+                    cleanup_failed = True
+            if stage_safe:
+                if not (
+                    _matches_identity(stage_path, stage_info, directory=True)
+                    and kernel32.RemoveDirectoryW(stage_path)
+                ):
+                    cleanup_failed = True
+            elif not moved and stage_created:
+                cleanup_failed = True
             if cleanup_failed:
                 raise StoreError(
                     "Windows TUF repository initialization cleanup could not be completed safely"
