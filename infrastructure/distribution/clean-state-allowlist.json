@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
-  "baseline_alembic_head": "0024_catalog_revision_allocator",
+  "baseline_alembic_head": "0026_archive_retention",
   "postgres": {
-    "before_first_run": {"exact": {"alembic_version": 1}, "nonempty_system_tables": []},
+    "before_first_run": {"exact": {"alembic_version": 1, "archive_retention_state": 1}, "nonempty_system_tables": [], "required_predicates": ["archive_retention_state.enabled_at IS NOT NULL"]},
     "after_first_run_before_login": {
-      "exact": {"alembic_version": 1, "tenants": 1, "admin_accounts": 1, "installation_profile": 1},
+      "exact": {"alembic_version": 1, "tenants": 1, "admin_accounts": 1, "installation_profile": 1, "archive_retention_state": 1},
       "nonempty_system_tables": ["resource_types", "relation_types", "type_adjacency", "audit_events", "collector_runtime_status"],
-      "required_predicates": ["resource_types.is_system IS TRUE"]
+      "required_predicates": ["resource_types.is_system IS TRUE", "archive_retention_state.enabled_at IS NOT NULL"]
     },
     "other_public_tables": "empty"
   },

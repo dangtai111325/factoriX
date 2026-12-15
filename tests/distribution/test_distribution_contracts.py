@@ -129,7 +129,7 @@ def test_clean_state_baseline_matches_the_shipped_migration_head() -> None:
 def test_clean_state_expects_no_customer_data() -> None:
     allowlist = artifact("clean-state-allowlist.json")
     assert allowlist["postgres"]["other_public_tables"] == "empty"
-    assert allowlist["postgres"]["before_first_run"]["exact"] == {"alembic_version": 1}
+    assert allowlist["postgres"]["before_first_run"]["exact"] == {"alembic_version": 1, "archive_retention_state": 1}
     assert allowlist["tdengine"] == {"customer_samples": 0, "customer_snapshots": 0}
     assert allowlist["rabbitmq"]["message_backlog"] == 0
     assert allowlist["spool"]["pending_rows"] == 0
