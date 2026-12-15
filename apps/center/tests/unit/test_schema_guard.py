@@ -216,10 +216,20 @@ def test_legacy_verify_accepts_explicit_approved_0026_only(monkeypatch: pytest.M
     monkeypatch.setattr(SG, "database_schema_heads", lambda _dsn: ("0026_archive_retention",))
     assert SG.verify_schema(dsn=dsn, environ=compat) == "0026_archive_retention"
     monkeypatch.setattr(SG, "database_schema_heads", lambda _dsn: ("0027_rbac_roles",))
-    assert SG.verify_schema(dsn=dsn, environ=compat) == "0027_rbac_roles"
-    monkeypatch.setattr(SG, "database_schema_heads", lambda _dsn: ("0025_protocol_driver_framework",))
     with pytest.raises(SG.SchemaIncompatibleError, match="incompatible"):
         SG.verify_schema(dsn=dsn, environ=compat)
+    for head in (
+        ("0025_protocol_driver_framework",),
+        ("0026_archive_retention", "0027_rbac_roles"),
+        (),
+    ):
+        monkeypatch.setattr(SG, "database_schema_heads", lambda _dsn, h=head: h)
+        with pytest.raises(SG.SchemaIncompatibleError, match="incompatible"):
+            SG.verify_schema(dsn=dsn, environ=compat)
+    # Explicit compatibility does not widen ordinary verify, including the explicit legacy mode.
+    plain = {"FACTORIX_SECURITY_PROFILE": "legacy", "FACTORIX_SCHEMA_MODE": "verify"}
+    with pytest.raises(SG.SchemaIncompatibleError, match="incompatible"):
+        SG.verify_schema(dsn=dsn, environ=plain)
 
 
 def test_legacy_verify_rejects_unknown_compat_or_missing_compat(
@@ -242,6 +252,12 @@ def test_legacy_verify_rejects_unknown_compat_or_missing_compat(
                 dsn=dsn,
                 environ={**legacy_verify, "FACTORIX_LEGACY_SCHEMA_HEAD": bad},
             )
+    # The compatibility pin accepts only its declared revision, never the shipped head.
+    assert SG.accepted_schema_heads(("0027_rbac_roles",), {
+        "FACTORIX_SECURITY_PROFILE": "legacy",
+        "FACTORIX_SCHEMA_MODE": "verify",
+        "FACTORIX_LEGACY_SCHEMA_HEAD": "0026_archive_retention",
+    }) == ("0026_archive_retention",)
     # Compatibility is valid only on an explicit legacy verify, never on mutating legacy startup.
     for mode in ("", "migrate", "migrate-only"):
         with pytest.raises(SG.SchemaGuardError, match="legacy"):

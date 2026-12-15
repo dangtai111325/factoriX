@@ -114,7 +114,9 @@ def accepted_schema_heads(
     compat = _legacy_schema_head(profile, mode, env)
     if compat is None:
         return expected
-    return tuple(sorted(set(expected) | {compat}))
+    # Explicit ops-only compatibility is an exact pin: a DB at the shipped head must be
+    # explicitly verified without the flag, while an unknown or multi-head graph is refused.
+    return (compat,)
 
 
 def _asyncpg_dsn(url: str) -> str:
