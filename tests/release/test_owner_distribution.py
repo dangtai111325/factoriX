@@ -1359,9 +1359,9 @@ def test_launcher_and_tasks_preserve_existing_entries_and_reject_arbitrary_comma
         "FactoriX: Verify Installer",
         "FactoriX: View Release Output",
         "FactoriX: Clean Build Resources",
-        "FactoriX: Initialize Release Signing (Windows local)",
-        "FactoriX: Publish Release (Windows local)",
-        "FactoriX: Refresh OTA Metadata (Windows local)",
+        "FactoriX: Initialize Release Signing (OTA deferred; Windows local)",
+        "FactoriX: Publish Release (OTA deferred; Windows local)",
+        "FactoriX: Refresh OTA Metadata (OTA deferred; Windows local)",
     }.issubset(labels)
     by_label = {task["label"]: task for task in tasks_doc["tasks"]}
     assert all(task["type"] == "process" for task in tasks_doc["tasks"])
@@ -1372,9 +1372,9 @@ def test_launcher_and_tasks_preserve_existing_entries_and_reject_arbitrary_comma
         "FactoriX: Build Installer": ["build", "--version", "${input:factoriXVersion}", "--ref", "${input:factoriXRef}"],
         "FactoriX: Verify Installer": ["verify", "--package", "${input:factoriXZip}"],
         "FactoriX: View Release Output": ["view"],
-        "FactoriX: Initialize Release Signing (Windows local)": ["init", "--profile", "${input:factoriXProfile}"],
-        "FactoriX: Publish Release (Windows local)": ["publish", "--profile", "${input:factoriXProfile}", "--version", "${input:factoriXVersion}", "--approval", "${input:factoriXApproval}"],
-        "FactoriX: Refresh OTA Metadata (Windows local)": ["refresh", "--profile", "${input:factoriXProfile}"],
+        "FactoriX: Initialize Release Signing (OTA deferred; Windows local)": ["init", "--profile", "${input:factoriXProfile}"],
+        "FactoriX: Publish Release (OTA deferred; Windows local)": ["publish", "--profile", "${input:factoriXProfile}", "--version", "${input:factoriXVersion}", "--approval", "${input:factoriXApproval}"],
+        "FactoriX: Refresh OTA Metadata (OTA deferred; Windows local)": ["refresh", "--profile", "${input:factoriXProfile}"],
     }.items():
         task = by_label[label]
         windows = task["windows"]
@@ -1382,7 +1382,7 @@ def test_launcher_and_tasks_preserve_existing_entries_and_reject_arbitrary_comma
         assert windows["args"] == ["-B", "-E", "-s", "-m", "tools.release.owner", *expected]
         assert windows["options"]["env"]["PATH"].endswith(";${env:PATH}")
         assert task["command"] == "python3"
-        if label.endswith("(Windows local)"):
+        if label.endswith("(OTA deferred; Windows local)"):
             assert "Windows-only task" in task["args"][-1]
     script = (ROOT / "tools" / "release" / "release-owner.ps1").read_text(encoding="utf-8")
     lowered = script.lower()
