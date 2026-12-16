@@ -434,8 +434,7 @@ pub fn manage(
                 lifecycle::stop(d, &i, &j)?;
             }
             let fresh = action == "resume" && j.kind == "install" && j.state != "COMPLETE";
-            j.state = "IN_PROGRESS".into();
-            j.save(&root)?;
+            j.begin_attempt(&root)?;
             run_setup(d, &root, &mut i, &mut j, package, fresh)
         }
         "uninstall" => {
