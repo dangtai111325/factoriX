@@ -241,7 +241,7 @@ def test_init_ttls_and_refresh_roles_bump_only_requested_roles(tmp_path: Path) -
     assert (repo / "staging" / "metadata" / "1.targets.json").read_bytes() == before["1.targets.json"]
     assert (repo / "staging" / "metadata" / "1.snapshot.json").read_bytes() == before["1.snapshot.json"]
 
-    # requesting snapshot requires snapshot+timestamp signers and re-signs both
+    # the store validates all authorized non-root signers, then re-signs only snapshot+timestamp
     now2 = now1 + timedelta(minutes=1)
     with pytest.raises(ch.PolicyError):
         channel_publish.refresh_channel_metadata(
@@ -255,7 +255,7 @@ def test_init_ttls_and_refresh_roles_bump_only_requested_roles(tmp_path: Path) -
     snapshot_result = channel_publish.refresh_channel_metadata(
         repo,
         "staging",
-        signers=_signers(keys, ("snapshot", "timestamp")),
+        signers=_signers(keys),
         apply=True,
         now=now2,
         roles=["snapshot"],
