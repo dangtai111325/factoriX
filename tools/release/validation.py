@@ -1178,7 +1178,7 @@ class Acceptance:
             "setup", "--json", "--non-interactive", "--no-browser",
             "--label", label, "--access-mode", "local_only",
             "--http-port", str(http_port), "--https-port", str(https_port),
-            timeout=1800,
+            timeout=3600 if RUNNER == "windows" else 1800,
         )
         if result["returncode"] != 0:
             raise RuntimeError("installation failed: " + _detail(result) + self._install_failure_diagnostics())
@@ -2000,7 +2000,7 @@ class Acceptance:
 
             def restart() -> dict[str, Any]:
                 volumes_before = self._volume_identities(instance)
-                payload = self._manager_json(instance, "restart", "--instance", instance["instance_id"], "--json", timeout=900)
+                payload = self._manager_json(instance, "restart", "--instance", instance["instance_id"], "--json", timeout=2400 if RUNNER == "windows" else 900)
                 self._wait_ready(instance, timeout=240)
                 profile = self._login(instance, instance["admin"]["login"], instance["admin"]["password"])
                 if profile.get("installation_id") != instance.get("installation_id"):
@@ -2108,7 +2108,7 @@ class Acceptance:
                 self.extracted.append(root)
                 self.package_root = root
                 result = self._manager_json(
-                    edge, "repair", "--package", root, "--instance", edge["instance_id"], "--json", timeout=1800
+                    edge, "repair", "--package", root, "--instance", edge["instance_id"], "--json", timeout=3600 if RUNNER == "windows" else 1800
                 )
                 self._wait_ready(edge, timeout=300)
                 if set(self._compose_containers(edge["project"])) != set(SERVICES):

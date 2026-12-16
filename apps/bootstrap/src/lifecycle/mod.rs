@@ -40,6 +40,8 @@ fn managed_database_bootstrap_allowed(bootstrap: DatabaseBootstrap, j: &Journal)
     bootstrap == DatabaseBootstrap::FreshInstall
         && j.kind == "install"
         && j.state == "IN_PROGRESS"
+        // A failed app start can be retried without replaying successful database maintenance.
+        && !j.completed_steps.iter().any(|step| step == "VerifyingDatabaseRuntime")
         && !POST_DATABASE_BOOTSTRAP_STAGES.iter().any(|stage| {
             j.stage == *stage || j.completed_steps.iter().any(|step| step == stage)
         })
@@ -674,6 +676,32 @@ fn migrate_managed_database(
     )
 }
 
+// Bound the Docker Desktop bind/creation phase independently of the service readiness checks.
+const WINDOWS_COLD_START_ALLOWANCE_SECS: u64 = 600;
+
+const fn runtime_command_budget(base: u64, windows: bool) -> u64 {
+    if windows { base + WINDOWS_COLD_START_ALLOWANCE_SECS } else { base }
+}
+
+fn timed_runtime_step<T>(root: &Path, j: &Journal, action: impl FnOnce() -> Result<T>) -> Result<T> {
+    let started = chrono::Utc::now();
+    let result = action();
+    let outcome = match &result {
+        Ok(_) => "completed",
+        Err(error) if error.to_string().starts_with("Command timed out;") => "docker_timeout",
+        Err(_) => "failed",
+    };
+    // Store only safe phase metadata, never command arguments, stderr, credentials or payloads.
+    let timing = json!({"stage": j.stage, "started_at": started, "finished_at": chrono::Utc::now(), "outcome": outcome});
+    let file = if j.stage == "VerifyingDatabaseRuntime" { "runtime-verify.json" } else { "runtime-start.json" };
+    if let Err(error) = registry::write_json(&root.join(file), &timing) {
+        if result.is_ok() {
+            return Err(error.context("Cannot save runtime timing evidence"));
+        }
+    }
+    result
+}
+
 fn verify_managed_runtime(d: &Docker, root: &Path, project: &str) -> Result<()> {
     // Runtime verification deliberately does NOT receive installation.env: admin/migrator
     // credentials stay out of the app runtime and this one-shot verify container.
@@ -697,8 +725,7 @@ fn verify_managed_runtime(d: &Docker, root: &Path, project: &str) -> Result<()> 
         ],
         // A closed pipe gives Compose EOF; Windows NUL stdin may keep it waiting.
         Some(b""),
-        // Docker Desktop can spend more than 120 seconds attaching the runtime files.
-        if cfg!(windows) { 300 } else { 120 },
+        runtime_command_budget(120, cfg!(windows)),
     )?;
     Ok(())
 }
@@ -757,10 +784,10 @@ fn start_core(
     }
     crate::installation::cancel_boundary(root, j)?;
     j.stage(root, "VerifyingDatabaseRuntime")?;
-    verify_managed_runtime(d, root, &i.plan.project).map_err(|error| {
+    timed_runtime_step(root, j, || verify_managed_runtime(d, root, &i.plan.project)).map_err(|error| {
         if cfg!(windows) && error.to_string().starts_with("Command timed out;") {
             return anyhow!(
-                "Windows Docker Compose did not finish runtime schema verification within 300 seconds. \
+                "Windows Docker Compose did not finish runtime schema verification within 720 seconds. \
                 The database schema is not yet verified; the application was not started. \
                 Check Docker Desktop and access to this installation's runtime file mounts. \
                 Review the installation journal and reconcile the pending operation before using Retry in Manager."
@@ -777,7 +804,7 @@ fn start_core(
     })?;
     crate::installation::cancel_boundary(root, j)?;
     j.stage(root, "StartingApplication")?;
-    d.compose(
+    timed_runtime_step(root, j, || d.compose(
         root,
         &i.plan.project,
         &[
@@ -791,8 +818,14 @@ fn start_core(
             "--wait-timeout",
             "360",
         ],
-        390,
-    )?;
+        runtime_command_budget(390, cfg!(windows)),
+    )).map_err(|error| {
+        if cfg!(windows) && error.to_string().starts_with("Command timed out;") {
+            anyhow!("Windows Docker Compose did not finish application startup within 990 seconds. Check Docker Desktop file access and reconcile the installation journal before retrying.")
+        } else {
+            error
+        }
+    })?;
     for (svc, id) in project_containers_for_root(root, d, i, j)? {
         j.owned_resources.insert(format!("container:{svc}"), id);
     }
@@ -1066,6 +1099,8 @@ pub fn uninstall(
             "compose.yaml",
             "release-manifest.json",
             "resource-inventory.json",
+            "runtime-verify.json",
+            "runtime-start.json",
             "installation.json",
             "journal.json",
             crate::registry::UPDATE_JOURNAL_FILE,
@@ -1754,6 +1789,28 @@ mod tests {
     }
 
     #[test]
+    fn runtime_timing_records_only_the_sanitized_failure_category() -> Result<()> {
+        let (_dir, root, _i, mut j, _d, _recorder) = fixture("install", "IN_PROGRESS")?;
+        j.stage = "VerifyingDatabaseRuntime".into();
+        let result: Result<()> = timed_runtime_step(&root, &j, || Err(anyhow!("Command timed out; synthetic-private-output")));
+        assert!(result.is_err());
+        let value: Value = registry::read_json(&root.join("runtime-verify.json"))?;
+        assert_eq!(value["outcome"], "docker_timeout");
+        assert_eq!(value["stage"], "VerifyingDatabaseRuntime");
+        assert!(!value.to_string().contains("synthetic-private-output"));
+        assert!(value["started_at"].is_string() && value["finished_at"].is_string());
+        Ok(())
+    }
+
+    #[test]
+    fn only_windows_runtime_commands_get_the_cold_start_allowance() {
+        assert_eq!(runtime_command_budget(120, true), 720);
+        assert_eq!(runtime_command_budget(390, true), 990);
+        assert_eq!(runtime_command_budget(120, false), 120);
+        assert_eq!(runtime_command_budget(390, false), 390);
+    }
+
+    #[test]
     fn fresh_install_provisions_and_migrates_before_schema_verify() -> Result<()> {
         let (_dir, root, i, mut j, d, recorder) = fixture("install", "IN_PROGRESS")?;
         let error = start_core(&d, &root, &i, &mut j, DatabaseBootstrap::FreshInstall)
@@ -1824,6 +1881,18 @@ mod tests {
         let stages2: Vec<&str> = recorder2.calls().iter().map(|call| classify(call)).collect();
         assert!(!stages2.contains(&"provision"), "{stages2:?}");
         assert!(!stages2.contains(&"migrate"), "{stages2:?}");
+        Ok(())
+    }
+
+    #[test]
+    fn failed_app_start_does_not_reopen_database_bootstrap_on_retry() -> Result<()> {
+        let (_dir, root, _i, mut j, _d, _recorder) = fixture("install", "IN_PROGRESS")?;
+        j.stage(&root, "VerifyingDatabaseRuntime")?;
+        j.stage(&root, "StartingApplication")?;
+        j.state = "FAILED".into();
+        j.begin_attempt(&root)?;
+        assert!(!managed_database_bootstrap_allowed(DatabaseBootstrap::FreshInstall, &j));
+        assert!(!j.completed_steps.iter().any(|stage| stage == "StartingApplication"));
         Ok(())
     }
 
