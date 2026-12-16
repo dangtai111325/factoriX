@@ -1007,6 +1007,26 @@ fn prior_image_available(
         .is_some_and(|id| approved.matches_engine_id(&id)))
 }
 
+fn check_previous_exit(state: &Value) -> Result<()> {
+    ensure!(state["Running"] == false && state["Status"] == "exited"
+        && state["OOMKilled"] == false && state["ExitCode"].as_i64() == Some(0),
+        "Previous application did not exit cleanly; update refused");
+    Ok(())
+}
+
+#[test]
+fn previous_application_must_exit_cleanly_before_replacement() {
+    let mut state = json!({"Running":false, "Status":"exited", "OOMKilled":false, "ExitCode":0});
+    check_previous_exit(&state).unwrap();
+    for value in [json!(137), json!(143), json!(23), Value::Null] {
+        state["ExitCode"] = value;
+        assert!(check_previous_exit(&state).is_err());
+    }
+    state["ExitCode"] = json!(0);
+    state["OOMKilled"] = json!(true);
+    assert!(check_previous_exit(&state).is_err());
+}
+
 fn stop_app_gracefully(d: &Docker, app_id: &str) -> Result<()> {
     let before = d.json(&["container", "inspect", "--format", "{{json .}}", app_id])?;
     ensure!(
@@ -1746,6 +1766,13 @@ fn apply_with(
         }
     }
 
+    let exited = d.json(&["container", "inspect", "--format", "{{json .}}", &app_id])?;
+    if exited["Id"].as_str() != Some(&app_id) || check_previous_exit(&exited["State"]).is_err() {
+        // Leave Staged for reconciliation: no candidate file has been applied yet.
+        reconcile_locked(d, r, id, verify, promote)
+            .context("MANUAL_RECOVERY_REQUIRED: could not restart the previous app after a failed stop")?;
+        bail!("Previous application exited abnormally; replacement cancelled");
+    }
     let observation = observe_decision(Placement::Previous, CandidateHealth::Unknown, true);
     let stopped = match observe_placement(
         d,
@@ -2432,6 +2459,8 @@ mod tests {
                                 "State": {
                                     "Running": container.running,
                                     "Status": container.status,
+                                    "ExitCode": 0,
+                                    "OOMKilled": false,
                                     "Health": {"Status": container.health},
                                 },
                                 "Mounts": container.mounts,

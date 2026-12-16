@@ -153,11 +153,13 @@ fn execute(client:&Client,i:&Installation,r:&Registry,key:&hmac::Key,op:Operatio
         Operation::Apply{release_id,plan_id,confirm_downtime,..}=>{
             ensure!(authorized(&previous,&release_id,&plan_id,confirm_downtime),"Update request does not match the displayed release");
             status["target_version"]=previous["target_version"].clone();
+            ensure!(fs2::available_space(&root)? >= 512 * 1024 * 1024, "Insufficient free space for update state");
             progress(status,"downloading")?;
             let d=Docker::local()?;
             let target=release_channel::stage_verified_update_app(&d,r,id,channel,base,&plan_id,&release_id)?;
             progress(status,"verifying")?;
             ensure!(target["release_version"]==status["target_version"],"Target changed during download");
+            ensure!(fs2::available_space(&root)? >= 128 * 1024 * 1024, "Insufficient free space to journal the update");
             progress(status,"applying")?;
             let outcome=apply_update::apply(&d,r,id,&target)?;
             let active=identity(r,id)?;
@@ -218,7 +220,7 @@ pub fn run(id:Uuid) -> Result<()> {
         }
         if let Ok(Some(op))=response {
             if let Err(err)=execute(&client,&i,&r,&key,op,&mut status) {
-                let manual=err.to_string().contains("MANUAL_RECOVERY_REQUIRED");
+                let manual=err.chain().any(|cause| cause.to_string().contains("MANUAL_RECOVERY_REQUIRED"));
                 let rollback=err.to_string().contains("ROLLED_BACK");
                 status["error"]=json!(if manual {"Unsafe to continue. Open Manager for recovery."} else if rollback {"Update failed. The previous version has been restored."} else {match status["phase"].as_str(){Some("checking")=>"Could not verify the release. Check connectivity, channel and expiry, then retry.",Some("downloading"|"verifying")=>"Download or verification failed. Check network and disk space. Retry Check.",_=>"Could not complete the update. Check Manager and retry Check."}});
                 save(&root,&mut status,if manual {"manual_recovery_required"}else if rollback {"rolled_back"}else{"failed"})?;

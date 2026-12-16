@@ -265,6 +265,13 @@ fn execute(c: Cli) -> Result<Option<Value>> {
             return Ok(None);
         }
         Some(Commands::Manager { no_browser }) => {
+            let registry = Registry::open()?;
+            for i in registry.list()? {
+                let root = registry.instance(i.plan.id);
+                if root.join("update-agent.json").is_file() {
+                    crate::update_agent::register(&root, &i)?;
+                }
+            }
             web::serve(path, !no_browser)?;
             return Ok(None);
         }
