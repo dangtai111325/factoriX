@@ -5787,7 +5787,7 @@ mod tests {
         let bytes = fs::read(trusted_root("signed-oci-v2")).unwrap();
         assert_eq!(embedded_public_root(&bytes).unwrap().unwrap(), bytes.as_slice());
 
-        let private_marker = b"-----BEGIN PRIVATE KEY-----\nPRIVATE-KEY-SENTINEL";
+        let private_marker = concat!("-----BEGIN ", "PRIVATE KEY-----\nPRIVATE-KEY-SENTINEL").as_bytes();
         let error = format!("{:#}", embedded_public_root(private_marker).unwrap_err());
         assert!(error.contains(EMBEDDED_ROOT_INVALID));
         assert!(!error.contains("PRIVATE"));

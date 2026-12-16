@@ -251,8 +251,8 @@ def test_fixed_distribution_coordinates_and_input_guards(monkeypatch, tmp_path):
         "staging": ch.REMOTE_REPOSITORY_STAGING,
         "internal": ch.REMOTE_REPOSITORY_INTERNAL,
     }
-    assert dist.scrub_text("token ghp_" + "a" * 30 + " -----BEGIN PRIVATE KEY-----x-----END PRIVATE KEY-----").find("ghp_") == -1
-    assert "PRIVATE KEY" not in dist.scrub_text(b"-----BEGIN PRIVATE KEY-----abc-----END PRIVATE KEY-----")
+    assert dist.scrub_text("token ghp_" + "a" * 30 + " -----BEGIN " "PRIVATE KEY-----x-----END PRIVATE KEY-----").find("ghp_") == -1
+    assert "PRIVATE KEY" not in dist.scrub_text(b"-----BEGIN " b"PRIVATE KEY-----abc-----END PRIVATE KEY-----")
     with pytest.raises(dist.DistributionError):
         dist._run(["git", "status\0bad"])
     with pytest.raises(dist.DistributionError):
@@ -618,7 +618,7 @@ def test_pages_publish_orders_immutable_before_timestamp_and_refuses_conflicts(m
         dist.collect_safe_public_export(secret_export, "internal")
     leak_export = tmp_path / "export-leak"
     shutil.copytree(export, leak_export)
-    (leak_export / "ota/internal/metadata/root.json").write_text("-----BEGIN PRIVATE KEY-----", encoding="utf-8")
+    (leak_export / "ota/internal/metadata/root.json").write_text("-----BEGIN " "PRIVATE KEY-----", encoding="utf-8")
     with pytest.raises(dist.DistributionBlocked):
         dist.scan_export_for_transfer(leak_export, "internal")
 
