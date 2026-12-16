@@ -207,6 +207,7 @@ async def test_admin_guard_requires_session_csrf_and_administrator(monkeypatch: 
         assert (bad_cookie.status_code, bad_cookie.json()["error"]["code"]) == (401, "UNAUTHENTICATED")
         missing_csrf = await client.post("/api/software-updates/check", json={}, headers=headers)
         assert (missing_csrf.status_code, missing_csrf.json()["error"]["code"]) == (403, "CSRF")
+        _poll_direct("idle")
         ok = await client.post(
             "/api/software-updates/check",
             json={},
@@ -513,7 +514,7 @@ def test_timeout_and_disconnect_allow_retry_check_after_fresh_idle_poll(
     state = json.loads(state_path.read_text(encoding="utf-8"))
     state["pending_operation"]["created_at"] = time.time() - U.PENDING_TTL_S - 5
     state["last_poll_at"] = time.time() - U.AGENT_ONLINE_WINDOW_S - 5
-    state_path.write_text(json.dumps(state), encoding="utf-8", separators=(",", ":"))
+    state_path.write_text(json.dumps(state, separators=(",", ":")), encoding="utf-8")
 
     with pytest.raises(AppError) as disconnected:
         U.queue_check()
