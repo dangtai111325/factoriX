@@ -1,6 +1,6 @@
-# Demo V1 — phạm vi hoãn, 16/12/2026
+# Demo V1 — lịch sử thu hẹp phạm vi
 
-`DEFERRED_DEMO_SCOPE` không phải PASS, cũng không xóa kết quả cũ. Quy trình hiện tại: [runbook](harness/runbooks/ota-release.md). Giữ bằng chứng và giới hạn phục hồi ở [recovery](tools/recovery/README.md). Các gate thương mại G0–G8 trong kế hoạch trước giữ giá trị lịch sử, không thay chính sách CI hay quyền truy cập.
+**Hiện hành:** Demo V1.0.0 là installer-only, OTA tạm dừng. Xem [runbook bộ cài](harness/runbooks/installer-release.md) và [COMMERCIALIZATION_BACKLOG.md](COMMERCIALIZATION_BACKLOG.md) để tra hạng mục, SHA/module, phụ thuộc, kiểm thử và tiêu chí. Các hàng dưới giữ bối cảnh lịch sử, không phải gate demo.
 
 | Hoãn theo kế hoạch cũ | Rủi ro còn lại | Khi nào mở lại |
 |---|---|---|
@@ -11,4 +11,4 @@
 | G4/G8: threshold/rotation/refresh tự động, HSM, Authenticode, ACL enterprise, BitLocker/TPM/KMS, xóa an toàn | Cần tự giữ khóa, làm mới đúng hạn; không có bảo đảm chống mất máy | Trước phân phối thương mại hoặc yêu cầu kiểm toán |
 | G8: SBOM nâng cao, entitlement, kiểm định licensing thương mại, retention/benchmark | Không tuyên bố chứng nhận hoặc quyền thương mại | Trước khi bán, mở rộng khách hàng hoặc thay chính sách lưu trữ |
 
-Không hoãn xác minh chữ ký, quyền admin, bảo vệ khóa cục bộ, không lộ bí mật, notices và quyền sử dụng thực tế, bảo toàn dữ liệu đã lưu, rollback app tương thích, hai hệ điều hành và CI bắt buộc.
+Bảo toàn dữ liệu, quyền, kiểm SHA, notices và CI vẫn bắt buộc. Các điều kiện chữ ký, apply và rollback OTA chỉ có hiệu lực khi chủ dự án mở lại OTA.

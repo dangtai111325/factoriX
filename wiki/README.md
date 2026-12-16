@@ -498,13 +498,13 @@ Xem Phần VII của [tài liệu kỹ thuật](../docs/README.md) để phân b
 
 ## 9. Cài đặt lần đầu bằng bộ cài online
 
-Phần này dành cho lần cài đầu trên máy đích có Internet. Tải gói `FactoriX-<version>-linux-amd64-online.zip` và tệp `.zip.sha256` đi kèm, cùng Docker Engine/Desktop ở chế độ container Linux. Gói chỉ chứa image ứng dụng FactoriX; sau khi bạn xác nhận kế hoạch, Setup tự tải PostgreSQL 17.11 Alpine, RabbitMQ 4.4.0 management Alpine và TDengine 3.4.3.9 Linux/amd64 từ nguồn chính thức bằng digest cố định. Không image phụ thuộc nào được đóng gói lại; cần mạng lần đầu và quyền sử dụng theo điều khoản từng nhà cung cấp (TDengine vẫn mang thông báo riêng).
+Phần này dành cho lần cài đầu trên máy đích x64 có Internet. Chọn `FactoriX-IIoT-Platform-<version>-windows-x64.zip` hoặc `FactoriX-IIoT-Platform-<version>-linux-x64.zip` và `.zip.sha256` đúng tên. Hai tên có cùng payload và SHA-256, gồm launcher native cho cả hai hệ. Cần Docker Engine + Compose v2 (Linux) hoặc Docker Desktop ở chế độ Linux containers (Windows).
 
-> **Hiện trạng:** bản thử nội bộ `.demo.11` đã qua 46/46 kiểm tra bắt buộc trên Linux có sẵn cache Docker, còn 3 mục bỏ qua; chưa xác nhận cache trống, Windows, mở `localhost:8080` và trình duyệt. Bản này chưa công khai. `.demo.8` trong lịch sử là bộ cài offline cũ, không phải gói online hiện tại. Chưa có nút cập nhật/rollback OTA hay mã hóa database; xóa dữ liệu chỉ là xóa volume, không phải secure erase. Chưa dùng cho dữ liệu nhà máy thật khi chưa có quyết định riêng.
+> Demo V1.0.0 dùng bộ cài online app-only và tạm dừng OTA. Nghiệm thu ghi theo phiên bản, commit, SHA gói và từng hệ điều hành; không suy từ báo cáo lịch sử của `.demo.8`, `.demo.11`, `rc.2` hay `rc.4`. Xem [runbook bộ cài](../harness/runbooks/installer-release.md).
 
 ### 9.1 Kiểm tra gói trước khi chạy
 
-**Mục đích:** chắc chắn gói không bị hỏng trên đường copy. **Thao tác:** trên Windows, `Get-FileHash -Algorithm SHA256 .\FactoriX-<version>-linux-amd64-online.zip`; trên Linux, `sha256sum -c FactoriX-<version>-linux-amd64-online.zip.sha256`. So sánh với giá trị trong tệp `.zip.sha256`. **Kết quả:** hai giá trị trùng nhau; nếu khác, tải lại gói, không giải nén tiếp.
+**Mục đích:** chắc chắn gói không bị hỏng trên đường copy. **Thao tác:** trên Windows, `Get-FileHash -Algorithm SHA256 .\FactoriX-IIoT-Platform-<version>-windows-x64.zip`; trên Linux, `sha256sum -c FactoriX-IIoT-Platform-<version>-linux-x64.zip.sha256`. So sánh với giá trị trong tệp `.zip.sha256`. **Kết quả:** hai giá trị trùng nhau; nếu khác, tải lại gói, không giải nén tiếp.
 
 Dùng đúng tên file/checksum của bản bạn tải, không lấy ví dụ cũ. Giải nén vào thư mục ghi được. Trong thư mục đó có `Setup-Windows.exe`, `setup-windows.cmd`, `setup-linux.sh`, `bin/factorixctl-linux-amd64`, `deployment/`, `release/`, `images/` và `licenses/`. Không sửa `release/SHA256SUMS.txt`: bộ cài từ chối package có checksum sai. Khi xác nhận cài, ba image chính thức được tải và kiểm manifest/config/platform trước khi dùng; lỗi tải trước khi tạo dữ liệu sẽ dừng sạch, còn gián đoạn sau khi đã tạo tài nguyên phải chạy lại/resume đúng ZIP cũ và đúng instance.
 
@@ -577,9 +577,7 @@ manager="${XDG_DATA_HOME:-$HOME/.local/share}/factorix/bin/factorixctl"
 
   Kế hoạch bị chặn khi network hoặc volume còn attachment lạ. Phản hồi luôn ghi `secure_erase: false`: xóa volume không ghi đè ổ đĩa, nên không được coi là xóa an toàn.
 - **Gián đoạn:** nếu mất kết nối giữa chừng, chạy lại đúng thao tác (`resume` cho install, cùng chế độ cho uninstall). Một uninstall dở dang sẽ chặn các thao tác khác cho tới khi hoàn tất đúng chế độ đã xác nhận.
-- **Nâng cấp trong Demo V1:** bản có bật OTA cung cấp **Administration → Software Updates**. Quản trị viên kiểm tra bản mới và xác nhận trước khi Agent thay riêng ứng dụng; lệnh `factorixctl update check --stage-image` chỉ tải vào cache để chẩn đoán. Chưa nghiệm thu A → B trên cả Windows và Linux; mã hóa database do installer quản lý vẫn ngoài phạm vi. Xem [runbook OTA, bộ cài online và khóa ký](../harness/runbooks/ota-release.md).
-
-  Kiểm tra riêng tệp ZIP cài đặt bằng root công khai nhúng trong bản build (`factorixctl update verify-installation-media`) chỉ đối chiếu tên, dung lượng và SHA-256 với metadata ký cục bộ, không giải nén hay cài đặt; lệnh này không cấp quyền nâng cấp và chưa phải kiểm chứng bản cài.
+- **Software Updates:** báo không hỗ trợ tự động trong Demo V1. Không có Agent hoặc secret update trong bản cài này. Mã OTA vẫn được giữ; xem [hồ sơ thương mại hóa](../COMMERCIALIZATION_BACKLOG.md) và [runbook OTA tạm dừng](../harness/runbooks/ota-release.md). Không dùng các lệnh cập nhật cũ để nâng demo.
 
 Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc hợp đồng gói phân phối, manifest và quy trình phát hành.
 
@@ -588,22 +586,6 @@ Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc h
 
 ## 11. Build lại bộ cài online sau khi sửa ứng dụng
 
-Commit thay đổi trên nhánh làm việc đã duyệt trong `/srv/dangtai/iiot-platform/repo` tại VPS, kiểm tra worktree sạch, và chọn phiên bản chưa dùng (ví dụ `<version>`). Builder lấy Git `HEAD`, không lấy phần sửa chưa commit.
+Trên VPS, commit và kiểm thử thay đổi theo workflow mặc định. Từ laptop, mở workspace launcher đã xác minh bằng **VS Code local** → **Tasks: Run Task → FactoriX: Build Installer** → chọn `HEAD` hoặc SHA đầy đủ và version mới. Lệnh gọi VPS qua SSH, build từ đúng SHA rồi tải và đối chiếu SHA-256 của ZIP đã qua kiểm tra Linux. Hai tên ZIP, checksum, thông tin build và hướng dẫn ngắn được xuất tự động vào `Desktop\FactoriX\releases`.
 
-**VS Code Remote-SSH vào `vps`:** mở checkout trên VPS → `Ctrl+Shift+P` → `Tasks: Run Task` → **`FactoriX: Build Installer`** → nhập version mới. Docker Buildx (`factorix-release-builder`) build app và hai launcher, đóng gói **chỉ image ứng dụng** theo schema v2 online-dependency, rồi chạy nghiệm thu Linux. PostgreSQL 17.11, RabbitMQ 4.4.0 và TDengine 3.4.3.9 được Docker kéo theo digest chính thức đã ghim sau khi người dùng xác nhận kế hoạch; không image phụ thuộc nào nằm trong ZIP hay bị đóng gói lại, cần mạng lần đầu và quyền sử dụng theo điều khoản nhà cung cấp. Riêng TDengine vẫn mang thông báo quyền sử dụng của nhà cung cấp; lỗi tải dừng trước tạo dữ liệu, lỗi bước sau tiếp tục bằng đúng ZIP cũ. Bản `.demo.8` cũ là bằng chứng lịch sử, không phải nghiệm thu gói online.
-
-**Hoặc chạy từ Windows:**
-
-```powershell
-ssh vps "cd /srv/dangtai/iiot-platform/repo && python3 -B -m tools.release build --ref HEAD --version <version> --platform linux/amd64 --package online"
-```
-
-Trên VPS, chạy trực tiếp phần `python3` trong checkout. Nếu Linux PASS, builder ghi ZIP, checksum và báo cáo vào `qualified/<version>/` ngoài Git worktree. Nếu chỉ build nhanh để thử, thêm `--skip-acceptance`: ZIP ở `candidates/<version>/` và **chưa nghiệm thu**; không dùng ZIP đó để phát hành.
-
-**Chép về máy kiểm thử Windows** (với `<release-root>` là thư mục release ngoài checkout trên VPS):
-
-```powershell
-scp -r vps:<release-root>/qualified/<version> "<thư-mục-đích>"
-```
-
-Trên máy ký Windows, task **FactoriX: Build Installer** có thể tải và đối chiếu SHA-256 của ZIP đã đạt Linux từ VPS. Nghiệm thu cài đặt Windows là bước riêng, không được suy ra từ kết quả Build hoặc Verify. Demo V1 yêu cầu đúng ZIP cuối trên Windows và Linux thật; ghi rõ trạng thái cache, không xóa cache dùng chung. Cài A rồi bấm cập nhật lên B trên hai hệ điều hành ở kênh thử riêng. Sau xác nhận công khai chỉ phát hành một bản cuối. Khi ZIP tải lại khớp SHA-256 đã nghiệm thu, chỉ kiểm đường phân phối và phát hiện cập nhật. Xem [runbook OTA, khóa ký và phát hành](../harness/runbooks/ota-release.md) và [tài liệu kỹ thuật](../docs/README.md#developer-runbook--build-verify-list-cleanup).
+Task không cần khóa, staging GHCR, TUF hay metadata. VS Code Remote-SSH chỉ build gói chuẩn ở VPS; dùng launcher Windows để chuyển về laptop. **Verify Installer** kiểm ZIP; nghiệm thu runtime, first-run, login và dữ liệu mẫu sau restart trên hai OS là bước riêng. Không dùng `--skip-acceptance` để phát hành. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra), [phát hành installer-only](../harness/runbooks/installer-release.md#4-source-và-phát-hành) và [backlog](../COMMERCIALIZATION_BACKLOG.md).

@@ -1,6 +1,7 @@
-# Runbook OTA, bộ cài online và khóa ký FactoriX
+# Runbook OTA, bộ cài online và khóa ký FactoriX (OTA tạm dừng)
 
-**Phạm vi Demo V1 đã duyệt ngày 16/12/2026.** D01–D12 thay các điều kiện nghiệm thu thương mại trong plan trước, không thay CI bắt buộc hoặc quyền hệ thống. [Backlog và điều kiện quay lại](../../DEMO_BACKLOG.md). Tài liệu mô tả mục tiêu; chỉ hồ sơ đúng SHA, digest và máy thử mới xác nhận đã đạt.
+> [!IMPORTANT]
+> Demo V1.0.0 hiện là installer-only. Dùng [quy trình bộ cài](installer-release.md) cho build/verify/cài/phát hành và [backlog thương mại hóa](../../COMMERCIALIZATION_BACKLOG.md) để nối tiếp. Không làm staging, ký TUF, GHCR, Pages hoặc A → B. Phần dưới giữ lại **lịch sử thiết kế và quy trình OTA trước khi tạm dừng**; các điều kiện OTA không áp dụng cho Demo V1.0.0. `rc.4` đã đạt runner Linux và native laptop Windows ở lượt cuối; GUI first-run chưa hoàn tất và hai lab đã gỡ runtime giữ dữ liệu. Không lấy `rc.4` làm kết quả nghiệm thu release cuối.
 
 ## 1. Hiện trạng đã kiểm chứng
 
