@@ -237,6 +237,67 @@ fn binary(root:&Path) -> std::path::PathBuf {
     root.join(if cfg!(windows) {"update-agent.exe"} else {"update-agent"})
 }
 
+#[cfg(windows)]
+mod agent_handles {
+    use std::{ffi::c_void, io};
+
+    type Handle = *mut c_void;
+    const INHERIT: u32 = 1;
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetStdHandle(kind: u32) -> Handle;
+        fn GetHandleInformation(handle: Handle, flags: *mut u32) -> i32;
+        fn SetHandleInformation(handle: Handle, mask: u32, flags: u32) -> i32;
+    }
+
+    fn flags(handle: Handle) -> io::Result<u32> {
+        let mut flags = 0;
+        if unsafe { GetHandleInformation(handle, &mut flags) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(flags)
+    }
+
+    fn set_inherit(handle: Handle, value: u32) -> io::Result<()> {
+        if unsafe { SetHandleInformation(handle, INHERIT, value) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    fn prevent_inherit(handle: Handle) -> io::Result<()> {
+        if !handle.is_null() && handle as isize != -1 && flags(handle)? & INHERIT != 0 {
+            set_inherit(handle, 0)?;
+        }
+        Ok(())
+    }
+
+    pub fn detach_launcher_streams() -> io::Result<()> {
+        // stdio redirection alone does not prevent the child from retaining the
+        // launcher's original inheritable handles, e.g. a parent's capture pipes.
+        for kind in [-10_i32, -11, -12] {
+            prevent_inherit(unsafe { GetStdHandle(kind as u32) })?;
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_clears_inherit_flag_and_leaves_handle_open() {
+        use std::os::windows::io::AsRawHandle;
+
+        let file = tempfile::tempfile().unwrap();
+        let handle = file.as_raw_handle();
+        set_inherit(handle, INHERIT).unwrap();
+        let before = flags(handle).unwrap();
+        assert_ne!(before & INHERIT, 0);
+        prevent_inherit(handle).unwrap();
+        prevent_inherit(handle).unwrap();
+        assert_eq!(flags(handle).unwrap(), before & !INHERIT);
+        file.metadata().unwrap();
+    }
+}
+
 pub fn register(root:&Path,i:&Installation) -> Result<()> {
     if !root.join(IPC_KEY).is_file() {return Ok(())}
     let path=binary(root);
@@ -264,7 +325,12 @@ pub fn register(root:&Path,i:&Installation) -> Result<()> {
     command.arg("agent").arg("--instance").arg(id.to_string())
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(unix)] {use std::os::unix::process::CommandExt; command.process_group(0);}
-    #[cfg(windows)] {use std::os::windows::process::CommandExt; command.creation_flags(0x08000000);}
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        agent_handles::detach_launcher_streams().context("Could not isolate launcher handles from Agent")?;
+        command.creation_flags(0x08000000);
+    }
     let mut child=command.spawn().context("Could not launch the update Agent")?;
     let start=Instant::now();
     loop {
