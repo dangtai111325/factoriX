@@ -17,6 +17,7 @@ import sys
 import types
 import zipfile
 from pathlib import Path
+import os
 
 import pytest
 
@@ -469,7 +470,29 @@ def test_committed_source_archives_a_clean_revision(git_repo: Path, tmp_path: Pa
     assert (work / "source").stat().st_mode & 0o777 == 0o700
 
 
-def test_committed_source_refuses_a_dirty_worktree(git_repo: Path, tmp_path: Path) -> None:
+@pytest.mark.skipif(os.name == "nt", reason="POSIX archive input modes")
+def test_committed_source_preserves_runtime_readability_under_private_umask(
+    git_repo: Path, tmp_path: Path,
+) -> None:
+    scripts = git_repo / "scripts"
+    scripts.mkdir()
+    entry = scripts / "entry.sh"
+    entry.write_text("#!/bin/sh\n", encoding="utf-8")
+    entry.chmod(0o755)
+    git("add", "-A", cwd=git_repo)
+    git("commit", "-q", "-m", "tracked launcher", cwd=git_repo)
+    dest = tmp_path / "source"
+    previous = os.umask(0o077)
+    try:
+        source.committed_source(git_repo, "HEAD", dest)
+    finally:
+        os.umask(previous)
+    assert dest.stat().st_mode & 0o777 == 0o700
+    assert (dest / "app.py").stat().st_mode & 0o777 == 0o644
+    assert (dest / "scripts").stat().st_mode & 0o777 == 0o755
+    assert (dest / "scripts" / "entry.sh").stat().st_mode & 0o777 == 0o755
+
+
     (git_repo / "app.py").write_text("print('changed')\n", encoding="utf-8")
     work = tmp_path / "work"
     work.mkdir()
