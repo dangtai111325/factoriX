@@ -677,11 +677,13 @@ fn migrate_managed_database(
 fn verify_managed_runtime(d: &Docker, root: &Path, project: &str) -> Result<()> {
     // Runtime verification deliberately does NOT receive installation.env: admin/migrator
     // credentials stay out of the app runtime and this one-shot verify container.
-    d.compose(
+    d.compose_with_input(
         root,
         project,
         &[
             "run",
+            "--no-tty",
+            "--interactive=false",
             "--rm",
             "--no-deps",
             "--pull",
@@ -693,6 +695,8 @@ fn verify_managed_runtime(d: &Docker, root: &Path, project: &str) -> Result<()> 
             "factorix.platform.schema_guard",
             "verify",
         ],
+        // A closed pipe gives Compose EOF; Windows NUL stdin may keep it waiting.
+        Some(b""),
         120,
     )?;
     Ok(())
@@ -1283,6 +1287,10 @@ mod tests {
                     if args.iter().any(|arg| arg.ends_with("schema_guard"))
                         && args.iter().any(|arg| arg == "verify")
                     {
+                        let app = args.iter().position(|arg| arg == "app").unwrap();
+                        assert!(args[..app].iter().any(|arg| arg == "--no-tty"));
+                        assert!(args[..app].iter().any(|arg| arg == "--interactive=false"));
+                        assert!(!args.iter().any(|arg| arg == "--env-from-file"));
                         success = self.verify_success;
                     }
                 }

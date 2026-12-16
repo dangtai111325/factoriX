@@ -241,6 +241,16 @@ impl Docker {
         args: &[&str],
         seconds: u64,
     ) -> Result<String> {
+        self.compose_with_input(root, project, args, None, seconds)
+    }
+    pub fn compose_with_input(
+        &self,
+        root: &Path,
+        project: &str,
+        args: &[&str],
+        input: Option<&[u8]>,
+        seconds: u64,
+    ) -> Result<String> {
         let mut a = vec![
             "compose".into(),
             "--project-directory".into(),
@@ -253,7 +263,7 @@ impl Docker {
             root.join("compose.yaml").into_os_string(),
         ];
         a.extend(args.iter().map(OsString::from));
-        self.run_os(&a, None, seconds)
+        self.run_os(&a, input, seconds)
     }
     pub fn image_id(&self, alias: &str) -> Result<Option<String>> {
         let listing = self.text(&[
