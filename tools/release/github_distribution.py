@@ -174,7 +174,9 @@ def _failure(label: str, proc: subprocess.CompletedProcess[bytes]) -> Distributi
 
 
 def _gh_path(endpoint: str) -> str:
-    if not isinstance(endpoint, str) or not endpoint or not endpoint.startswith(("repos/", "user/", "users/", "graphql")):
+    if endpoint == "user":
+        return endpoint
+    if not isinstance(endpoint, str) or not endpoint.startswith(("repos/", "user/packages/container/")) or ".." in endpoint:
         raise DistributionError("Unsupported GitHub API endpoint")
     return endpoint
 

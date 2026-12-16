@@ -1367,3 +1367,10 @@ def test_launcher_and_tasks_preserve_existing_entries_and_reject_arbitrary_comma
     assert "FACTORIX_RELEASE_PYTHON" in script
     assert "SSH_CONNECTION" in script
     assert "ValidateSet('init', 'build', 'publish', 'refresh', 'view', 'verify', 'accept-windows', 'import-windows-evidence')" in script
+
+
+def test_preflight_uses_current_user_and_rejects_arbitrary_endpoints():
+    assert dist._gh_path("user") == "user"
+    for endpoint in ("users", "repos/../user", "https://invalid.example", "graphql", "user/keys"):
+        with pytest.raises(dist.DistributionError):
+            dist._gh_path(endpoint)
