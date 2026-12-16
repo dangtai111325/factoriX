@@ -444,11 +444,20 @@ impl Package {
             let reference = format!("{repository}@{digest}");
             let mut id = Self::inspect_online_reference(docker, &reference, expected)?;
             if id.is_none() {
-                docker.check_identity()?;
-                docker
-                    .run(&["image", "pull", "--platform", "linux/amd64", &reference], None, 1800)
-                    .with_context(|| format!("Could not download pinned official image for {service}"))?;
-                id = Self::inspect_online_reference(docker, &reference, expected)?;
+                // A failed pull can still have finished in Docker. Re-inspect before one retry.
+                // Never retry a digest/platform/alias mismatch or a changed daemon.
+                for attempt in 0..2 {
+                    docker.check_identity()?;
+                    let result = docker.run(&["image", "pull", "--platform", "linux/amd64", &reference], None, 1800);
+                    docker.check_identity()?;
+                    id = Self::inspect_online_reference(docker, &reference, expected)?;
+                    if id.is_some() { break; }
+                    if attempt == 1 || result.is_ok() {
+                        result.with_context(|| format!("Could not download pinned official image for {service}; retry Setup after checking access"))?;
+                        break;
+                    }
+                    if !cfg!(test) { std::thread::sleep(std::time::Duration::from_secs(2)); }
+                }
                 ensure!(id.is_some(), "Pinned dependency image for {service} is unavailable after pull");
             }
             ensure!(id.is_some(), "Pinned dependency image for {service} is unavailable");
@@ -3140,7 +3149,7 @@ mod online_installer_tests {
     }
 
     #[test]
-    fn online_load_stops_on_first_tdengine_pull_without_later_actions() {
+    fn online_load_retries_tdengine_once_then_stops_before_provisioning() {
         let (dir, package, manifest) = make_online_package();
         let app = OnlineDocker::image(&manifest, "app");
         let app_id = app.manifest_digest.clone().unwrap();
@@ -3153,7 +3162,7 @@ mod online_installer_tests {
         let td_ref = format!("docker.io/tdengine/tsdb@{}", manifest.images["tdengine"].manifest_digest.clone().unwrap());
         assert_eq!(fake.mutating_calls(), vec![vec![
             "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(), td_ref,
-        ]]);
+        ]; 2]);
         assert!(!fake.calls().iter().any(|a| a.iter().any(|x| x.starts_with("docker.io/library/postgres@") || x.starts_with("docker.io/library/rabbitmq@"))));
         let _ = fs::remove_file(&package.archive);
         let _ = fs::remove_dir_all(&dir);

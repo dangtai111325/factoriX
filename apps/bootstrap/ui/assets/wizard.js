@@ -770,6 +770,12 @@ export function createWizard({ rail, stage, onManager, onRestart }) {
         );
       }
       body.append(renderPlan(state.plan.plan));
+      if (state.preflight?.package_profile === 'online') {
+        body.append(banner('info', [
+          el('strong', { text: 'Internal Demo · Third-party software. ' }),
+          'Install this plan confirms that you have reviewed licenses/THIRD-PARTY-NOTICES.txt and accept the applicable terms for PostgreSQL, RabbitMQ and TDengine 3.4.3.9. Setup uses their official images.',
+        ]));
+      }
       body.append(
         banner(
           'info',

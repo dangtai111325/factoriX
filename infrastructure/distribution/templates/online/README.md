@@ -14,3 +14,8 @@ This package contains the FactoriX application image only. It does not bundle Po
 Local-only is the default. For authorized LAN use HTTPS, independently verify the certificate fingerprint against the host, then follow organization trust procedures. Never bypass certificate validation. Advanced HTTP LAN sends passwords, sessions and traffic unencrypted and is for isolated demo networks with disposable identities only. Do not expose this deployment to the Internet. This package does not automatically apply OTA updates and provides no managed encryption at rest or secure erase.
 
 Docker Desktop use depends on your organization's license. This package does not include Docker Desktop. See `licenses/THIRD-PARTY-NOTICES.txt` for dependency terms and distribution restrictions.
+
+
+### Software Updates
+
+On a managed installation with a trusted update channel, sign in as an administrator, open **Administration → Software Updates**, then choose **Check for Updates**. Confirm the version and expected downtime before selecting **Update**. No installer ZIP is required for this operation. Only the FactoriX app is replaced; collection can pause while it restarts. Do not uninstall or delete volumes in response to a failed update. Check the Manager and retry the check when the connection returns. An unmanaged instance needs its operator, not a new database.
