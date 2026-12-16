@@ -7,8 +7,9 @@
       "command": "python3",
       "args": ["-B", "-m", "tools.release", "build", "--ref", "${input:factoriXRef}", "--version", "${input:factoriXVersion}", "--platform", "linux/amd64", "--package", "online"],
       "windows": {
-        "command": "powershell.exe",
-        "args": ["-NoProfile", "-File", "${workspaceFolder}/tools/release/release-owner.ps1", "-Action", "build", "-Version", "${input:factoriXVersion}", "-Ref", "${input:factoriXRef}"]
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "build", "--version", "${input:factoriXVersion}", "--ref", "${input:factoriXRef}"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
       },
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
@@ -19,8 +20,9 @@
       "command": "python3",
       "args": ["-B", "-m", "tools.release", "verify", "--package", "${input:factoriXZip}"],
       "windows": {
-        "command": "powershell.exe",
-        "args": ["-NoProfile", "-File", "${workspaceFolder}/tools/release/release-owner.ps1", "-Action", "verify", "-Package", "${input:factoriXZip}"]
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "verify", "--package", "${input:factoriXZip}"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
       },
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
@@ -31,8 +33,9 @@
       "command": "python3",
       "args": ["-B", "-m", "tools.release", "list"],
       "windows": {
-        "command": "powershell.exe",
-        "args": ["-NoProfile", "-File", "${workspaceFolder}/tools/release/release-owner.ps1", "-Action", "view"]
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "view"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
       },
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
@@ -51,8 +54,9 @@
       "command": "python3",
       "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
       "windows": {
-        "command": "powershell.exe",
-        "args": ["-NoProfile", "-File", "${workspaceFolder}/tools/release/release-owner.ps1", "-Action", "init", "-Profile", "${input:factoriXProfile}"]
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "init", "--profile", "${input:factoriXProfile}"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
       },
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []
@@ -63,8 +67,9 @@
       "command": "python3",
       "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
       "windows": {
-        "command": "powershell.exe",
-        "args": ["-NoProfile", "-File", "${workspaceFolder}/tools/release/release-owner.ps1", "-Action", "publish", "-Profile", "${input:factoriXProfile}", "-Version", "${input:factoriXVersion}", "-Approval", "${input:factoriXApproval}"]
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "publish", "--profile", "${input:factoriXProfile}", "--version", "${input:factoriXVersion}", "--approval", "${input:factoriXApproval}"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
       },
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": [],
@@ -76,8 +81,9 @@
       "command": "python3",
       "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
       "windows": {
-        "command": "powershell.exe",
-        "args": ["-NoProfile", "-File", "${workspaceFolder}/tools/release/release-owner.ps1", "-Action", "refresh", "-Profile", "${input:factoriXProfile}"]
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "refresh", "--profile", "${input:factoriXProfile}"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
       },
       "options": {"cwd": "${workspaceFolder}"},
       "problemMatcher": []

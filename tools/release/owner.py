@@ -2180,6 +2180,11 @@ def parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
+        if args.command != "record-windows-evidence" and (
+            (sys.platform == "win32" and any(_env_or_none(name) for name in ("SSH_CONNECTION", "SSH_CLIENT")))
+            or any(_env_or_none(name) for name in ("WSL_DISTRO_NAME", "WSL_INTEROP"))
+        ):
+            raise OwnerError("Run this action on the Windows release machine, not through Windows SSH or WSL")
         exit_code = 0
         if args.command == "init":
             value = init_signing(

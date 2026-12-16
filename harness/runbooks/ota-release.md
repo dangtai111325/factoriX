@@ -12,6 +12,8 @@
 
 ## 2. Nơi lưu và kênh phát hành
 
+- Task VS Code trên Windows gọi trực tiếp Python của môi trường phát hành đã xác minh (`python -B -E -s -m tools.release.owner`) từ snapshot công cụ trên máy ký. Không cần thay chính sách chạy PowerShell. Các thao tác owner bị từ chối qua Windows SSH/WSL; nhập bằng chứng từ máy ký vào VPS vẫn qua lệnh chuyên biệt. Việc kiểm được launcher không thay cho kiểm bộ cài hoặc OTA thực tế.
+
 - Source `dangtai111325/factoriX` giữ private (PR về `iiot-platform`). Phân phối `dangtai111325/iiot-platform-releasse-demo` nhánh `latest-release`: Releases chỉ cho ZIP app-only + `.sha256` + notices, không phải nguồn OTA online. Không ghi đè tag/asset đã ký, không phát sinh phí ngoài phạm vi được duyệt.
 - GitHub Pages: metadata/chứng thực nhỏ theo snapshot bất biến; chỉ nhận export đã xác minh, không chứa ZIP/khóa/file cũ. Publish phải là bước nguyên tử và giữ metadata cũ cho client đang nâng cấp.
 - GHCR chỉ image FactoriX app: `ghcr.io/dangtai111325/factorix-appliance-staging` cho `staging` và `ghcr.io/dangtai111325/factorix-appliance` cho `internal`. `stable` bị từ chối. Không đưa image PostgreSQL/RabbitMQ/TDengine lên GHCR.

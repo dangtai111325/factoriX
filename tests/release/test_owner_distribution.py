@@ -1351,24 +1351,22 @@ def test_launcher_and_tasks_preserve_existing_entries_and_reject_arbitrary_comma
     assert by_label["FactoriX: Clean Build Resources"]["command"] == "python3"
     assert "cleanup" in by_label["FactoriX: Clean Build Resources"]["args"]
     assert "--dry-run" in by_label["FactoriX: Clean Build Resources"]["args"]
-    for label in (
-        "FactoriX: Initialize Release Signing (Windows local)",
-        "FactoriX: Publish Release (Windows local)",
-        "FactoriX: Refresh OTA Metadata (Windows local)",
-    ):
-        windows = by_label[label]["windows"]
-        assert windows["command"] == "powershell.exe"
-        args = windows["args"]
-        assert "-ExecutionPolicy" not in args and "Bypass" not in args
-        assert any(arg.endswith("tools/release/release-owner.ps1") for arg in args)
-        assert "-NoProfile" in args and "-File" in args
-        assert by_label[label]["command"] == "python3"  # explicit non-Windows refusal path
-    build_windows = by_label["FactoriX: Build Installer"]["windows"]["args"]
-    assert "-ExecutionPolicy" not in build_windows and "Bypass" not in build_windows
-    assert by_label["FactoriX: Build Installer"]["command"] == "python3"
-    assert any(arg.endswith("tools/release/release-owner.ps1") for arg in build_windows)
-    assert by_label["FactoriX: View Release Output"]["windows"]["command"] == "powershell.exe"
-    assert by_label["FactoriX: Verify Installer"]["windows"]["command"] == "powershell.exe"
+    for label, expected in {
+        "FactoriX: Build Installer": ["build", "--version", "${input:factoriXVersion}", "--ref", "${input:factoriXRef}"],
+        "FactoriX: Verify Installer": ["verify", "--package", "${input:factoriXZip}"],
+        "FactoriX: View Release Output": ["view"],
+        "FactoriX: Initialize Release Signing (Windows local)": ["init", "--profile", "${input:factoriXProfile}"],
+        "FactoriX: Publish Release (Windows local)": ["publish", "--profile", "${input:factoriXProfile}", "--version", "${input:factoriXVersion}", "--approval", "${input:factoriXApproval}"],
+        "FactoriX: Refresh OTA Metadata (Windows local)": ["refresh", "--profile", "${input:factoriXProfile}"],
+    }.items():
+        task = by_label[label]
+        windows = task["windows"]
+        assert windows["command"] == "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe"
+        assert windows["args"] == ["-B", "-E", "-s", "-m", "tools.release.owner", *expected]
+        assert windows["options"]["env"]["PATH"].endswith(";${env:PATH}")
+        assert task["command"] == "python3"
+        if label.endswith("(Windows local)"):
+            assert "Windows-only task" in task["args"][-1]
     script = (ROOT / "tools" / "release" / "release-owner.ps1").read_text(encoding="utf-8")
     lowered = script.lower()
     assert "executionpolicy" not in lowered and "bypass" not in lowered
@@ -1377,6 +1375,15 @@ def test_launcher_and_tasks_preserve_existing_entries_and_reject_arbitrary_comma
     assert "FACTORIX_RELEASE_PYTHON" in script
     assert "SSH_CONNECTION" in script
     assert "ValidateSet('init', 'build', 'publish', 'refresh', 'view', 'verify', 'accept-windows', 'import-windows-evidence')" in script
+
+
+@pytest.mark.parametrize("platform, variable", [("win32", "SSH_CONNECTION"), ("win32", "SSH_CLIENT"), ("linux", "WSL_INTEROP")])
+def test_owner_cli_refuses_nonlocal_publish_before_registry_login(monkeypatch, capsys, platform, variable):
+    monkeypatch.setattr(owner.sys, "platform", platform)
+    monkeypatch.setenv(variable, "synthetic")
+    monkeypatch.setattr(owner.dist, "temporary_registry_login", lambda: pytest.fail("registry login is a side effect"))
+    assert owner.main(["publish", "--profile", "staging", "--version", VERSION]) == 1
+    assert "Windows SSH or WSL" in capsys.readouterr().err
 
 
 def test_preflight_uses_current_user_and_rejects_arbitrary_endpoints():
