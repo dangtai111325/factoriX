@@ -213,7 +213,9 @@ def _zip_stat_signature(info: os.stat_result) -> tuple:
         getattr(info, "st_ino", 0),
         getattr(info, "st_size", 0),
         getattr(info, "st_mtime_ns", None),
-        getattr(info, "st_ctime_ns", None),
+        # NTFS path and handle queries can give different meanings to ctime on
+        # Python 3.12+. Compare creation times across APIs and ctime within each API.
+        getattr(info, "st_birthtime_ns", None) if os.name == "nt" else info.st_ctime_ns,
     )
 
 
@@ -267,6 +269,8 @@ def verify_qualified_zip(path: Path, *, max_bytes: int) -> VerifiedZipIdentity:
         if (
             _zip_stat_signature(opened) != _zip_stat_signature(after)
             or _zip_stat_signature(opened) != _zip_stat_signature(path_after)
+            or opened.st_ctime_ns != after.st_ctime_ns
+            or before.st_ctime_ns != path_after.st_ctime_ns
         ):
             raise ValueError("Offline ZIP changed while it was being verified")
         if zip_length != opened.st_size:
