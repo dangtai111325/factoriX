@@ -384,7 +384,7 @@ def _ssh_argv(remote_argv: Sequence[str]) -> list[str]:
             raise OwnerError("Remote command argument is invalid")
         parts.append(shlex.quote(item))
     remote_command = f"cd {shlex.quote(VPS_REPO)} && " + " ".join(parts)
-    return [ssh, "-o", "BatchMode=yes", VPS_HOST, remote_command]
+    return [ssh, "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", VPS_HOST, remote_command]
 
 
 def _ssh_exec(remote_argv: Sequence[str], *, timeout: int | None = None, stdout_path: Path | None = None, stderr_path: Path | None = None) -> dict[str, Any]:
@@ -414,7 +414,7 @@ def _scp_from_vps(remote_path: str, local_path: Path, *, timeout: int | None = N
     _ensure_local_dir(local_path.parent, "Download directory")
     if _is_reparse(local_path):
         raise OwnerError("Download destination must not be a link or reparse point")
-    argv = [scp, "-q", "-o", "BatchMode=yes", f"{VPS_HOST}:{remote_path}", str(local_path)]
+    argv = [scp, "-q", "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=yes", f"{VPS_HOST}:{remote_path}", str(local_path)]
     result = _exec(argv, timeout=timeout)
     if result["returncode"] != 0:
         err = dist.scrub_text(result["stderr"] or result["stdout"] or b"")
@@ -1118,9 +1118,14 @@ def build_installer(
             raise OwnerError("Qualified installer/report does not match the requested revision and ZIP identity")
         exported = _export_installer_aliases(mirror["zip_path"], verified, export)
     except (ValueError, RuntimeError, OSError) as exc:
-        if log_stdout is not None:
-            raise OwnerError(f"Installer transfer/export failed: {_safe_error(exc)}. Build logs: {log_stdout}, {log_stderr}") from None
-        raise
+        error = _safe_error(exc)
+        failure = paths.logs / f"build-{version}-{secrets.token_hex(6)}.transfer-error.json"
+        _write_json_atomic(failure, {
+            "version": version, "source_commit": commit, "at": utc_now_iso(), "error": error,
+            "remote_build_stdout": str(log_stdout) if log_stdout else None,
+            "remote_build_stderr": str(log_stderr) if log_stderr else None,
+        })
+        raise OwnerError(f"Installer transfer/export failed: {error}. Log: {failure}") from None
     remote_zip = _validate_remote_path(output_root, ["qualified", version, name])
     receipt = {
         "action": "build-installer",

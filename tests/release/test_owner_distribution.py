@@ -873,6 +873,10 @@ def test_build_installer_via_ssh_transfers_verified_evidence_and_is_retry_safe(m
         owner.build_installer(VERSION, ref=COMMIT, state_root=state, work_root=work,
                               remote_root=remote_root, export_dir=export)
     assert linux.read_bytes() == b"existing different payload"
+    failure, = (work / "logs").glob("*.transfer-error.json")
+    detail = json.loads(failure.read_text(encoding="utf-8"))
+    assert detail["source_commit"] == COMMIT and detail["version"] == VERSION
+    assert "conflicts with an existing file" in detail["error"]
     # Existing version from a different SHA is refused.
     with pytest.raises(owner.OwnerError):
         owner.build_installer(VERSION, ref="f" * 40, state_root=state, work_root=work, remote_root=remote_root, export_dir=export)
