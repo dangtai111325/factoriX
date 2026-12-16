@@ -389,7 +389,7 @@ def test_pending_operation_expires_with_failure_status(monkeypatch: pytest.Monke
     state_path = tmp_path / "software-updates" / "state.json"
     state = json.loads(state_path.read_text(encoding="utf-8"))
     state["pending_operation"]["created_at"] = time.time() - U.PENDING_TTL_S - 5
-    state_path.write_text(json.dumps(state), encoding="utf-8", separators=(",", ":"))
+    state_path.write_text(json.dumps(state, separators=(",", ":")), encoding="utf-8")
 
     expired_status = U.admin_status()
     assert expired_status["phase"] == "failed"
