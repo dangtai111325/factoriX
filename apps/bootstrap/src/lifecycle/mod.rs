@@ -697,7 +697,8 @@ fn verify_managed_runtime(d: &Docker, root: &Path, project: &str) -> Result<()> 
         ],
         // A closed pipe gives Compose EOF; Windows NUL stdin may keep it waiting.
         Some(b""),
-        120,
+        // Docker Desktop can spend more than 120 seconds attaching the runtime files.
+        if cfg!(windows) { 300 } else { 120 },
     )?;
     Ok(())
 }
@@ -757,6 +758,14 @@ fn start_core(
     crate::installation::cancel_boundary(root, j)?;
     j.stage(root, "VerifyingDatabaseRuntime")?;
     verify_managed_runtime(d, root, &i.plan.project).map_err(|error| {
+        if cfg!(windows) && error.to_string().starts_with("Command timed out;") {
+            return anyhow!(
+                "Windows Docker Compose did not finish runtime schema verification within 300 seconds. \
+                The database schema is not yet verified; the application was not started. \
+                Check Docker Desktop and access to this installation's runtime file mounts. \
+                Review the installation journal and reconcile the pending operation before using Retry in Manager."
+            );
+        }
         anyhow!(
             "Database schema verification failed for release {} (manifest Alembic head {}); refusing to start the application. \
              Start/restart/repair never mutate the schema implicitly; if a migration is required, run the explicit authorized \
