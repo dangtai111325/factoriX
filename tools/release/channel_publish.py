@@ -1347,13 +1347,13 @@ def refresh_channel_metadata(
                 targets_md = repo.open(ch.Targets.type)
                 repo.close(ch.Targets.type, targets_md)
             if "snapshot" in refresh_roles:
-                snapshot_changed, _ = repo.do_snapshot()
-                if not snapshot_changed:
-                    raise PublicationError("TUF snapshot metadata did not advance")
+                snapshot_md = repo.open(ch.Snapshot.type)
+                snapshot_md.signed.meta["targets.json"] = repo.targets_infos["targets.json"]
+                repo.close(ch.Snapshot.type, snapshot_md)
             if "timestamp" in refresh_roles:
-                timestamp_changed, _ = repo.do_timestamp()
-                if not timestamp_changed:
-                    raise PublicationError("TUF timestamp metadata did not advance")
+                timestamp_md = repo.open(ch.Timestamp.type)
+                timestamp_md.signed.snapshot_meta = repo.snapshot_info
+                repo.close(ch.Timestamp.type, timestamp_md)
         except (CasConflict, PublicationError, PolicyError):
             raise
         except Exception as exc:
