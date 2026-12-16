@@ -237,6 +237,15 @@ async def test_admin_queue_poll_redelivery_ack_and_apply(monkeypatch: pytest.Mon
             "current_commit": "unknown",
             "phase": "idle",
         }
+        offline_check = await client.post("/api/software-updates/check", json={})
+        assert offline_check.status_code == 409
+        assert offline_check.json()["error"]["code"] == "UPDATE_AGENT_OFFLINE"
+
+        body_ready = _status_body("idle")
+        headers_ready, nonce_ready = _signed_request_headers(body_ready)
+        poll_ready = await client.post("/api/software-updates/agent/poll", content=body_ready, headers=headers_ready)
+        assert poll_ready.status_code == 200 and poll_ready.json()["operation"] is None
+        _assert_signed_response(poll_ready, nonce_ready)
 
         checked = await client.post("/api/software-updates/check", json={})
         assert checked.status_code == 200
@@ -321,6 +330,16 @@ async def test_admin_queue_poll_redelivery_ack_and_apply(monkeypatch: pytest.Mon
         assert poll_done.status_code == 200 and poll_done.json()["operation"] is None
         _assert_signed_response(poll_done, nonce_done)
 
+        busy_check = await client.post("/api/software-updates/check", json={})
+        assert busy_check.status_code == 409
+        assert busy_check.json()["error"]["code"] == "UPDATE_AGENT_BUSY"
+        busy_apply = await client.post(
+            "/api/software-updates/apply",
+            json={"release_id": "rel-1", "plan_id": "plan-1", "confirm_downtime": True},
+        )
+        assert busy_apply.status_code == 409
+        assert busy_apply.json()["error"]["code"] == "UPDATE_AGENT_BUSY"
+
 
 async def test_poll_auth_expiry_replay_instance_and_body_validation(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     from factorix.transport import app as app_mod
@@ -384,6 +403,9 @@ async def test_poll_auth_expiry_replay_instance_and_body_validation(monkeypatch:
 
 def test_pending_operation_expires_with_failure_status(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _configure(monkeypatch, tmp_path)
+    ready = _status_body("idle")
+    ready_headers, _ = _signed_request_headers(ready)
+    U.handle_agent_poll(headers=ready_headers, raw_body=ready)
     queued = U.queue_check()
     operation_id = queued["operation_id"]
     state_path = tmp_path / "software-updates" / "state.json"
@@ -421,3 +443,134 @@ def test_secret_never_logged_or_returned(monkeypatch: pytest.MonkeyPatch, tmp_pa
     assert SECRET not in str(exc.value)
     assert SECRET not in json.dumps(status)
     assert hashlib.sha256(KEY).hexdigest() not in json.dumps(status)
+
+
+def _poll_direct(phase: str, **extra: Any) -> dict[str, Any]:
+    body = _status_body(phase, **extra)
+    headers, nonce = _signed_request_headers(body)
+    response_bytes, response_headers = U.handle_agent_poll(headers=headers, raw_body=body)
+    assert response_headers[U.HEADER_NONCE] == nonce
+    return json.loads(response_bytes)
+
+
+def test_queue_eligibility_online_available_busy_and_exact_plan(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _configure(monkeypatch, tmp_path)
+    with pytest.raises(AppError) as offline:
+        U.queue_check()
+    assert (offline.value.status, offline.value.code) == (409, "UPDATE_AGENT_OFFLINE")
+    with pytest.raises(AppError) as offline_apply:
+        U.queue_apply("rel-1", "plan-1")
+    assert (offline_apply.value.status, offline_apply.value.code) == (409, "UPDATE_AGENT_OFFLINE")
+
+    _poll_direct("available", target_version="1.1.0", release_id="rel-1", plan_id="plan-1")
+    with pytest.raises(AppError) as wrong_release:
+        U.queue_apply("rel-2", "plan-1")
+    assert (wrong_release.value.status, wrong_release.value.code) == (409, "UPDATE_PLAN_MISMATCH")
+    with pytest.raises(AppError) as wrong_plan:
+        U.queue_apply("rel-1", "plan-2")
+    assert (wrong_plan.value.status, wrong_plan.value.code) == (409, "UPDATE_PLAN_MISMATCH")
+
+    applied = U.queue_apply("rel-1", "plan-1")
+    apply_op = applied["operation_id"]
+    assert applied["phase"] == "preparing"
+
+    # The agent acknowledges the operation while still busy; pending is gone but duplicates stay blocked.
+    acked = _poll_direct("checking", release_id="rel-1", plan_id="plan-1", operation_id=apply_op)
+    assert acked["operation"] is None
+    with pytest.raises(AppError) as busy_check:
+        U.queue_check()
+    assert (busy_check.value.status, busy_check.value.code) == (409, "UPDATE_AGENT_BUSY")
+    with pytest.raises(AppError) as busy_apply:
+        U.queue_apply("rel-1", "plan-1")
+    assert (busy_apply.value.status, busy_apply.value.code) == (409, "UPDATE_AGENT_BUSY")
+
+    for phase in sorted(U.BUSY_PHASES):
+        _poll_direct(phase, release_id="rel-1", plan_id="plan-1")
+        with pytest.raises(AppError) as busy:
+            U.queue_check()
+        assert (busy.value.status, busy.value.code) == (409, "UPDATE_AGENT_BUSY")
+
+    _poll_direct("idle")
+    with pytest.raises(AppError) as not_available:
+        U.queue_apply("rel-1", "plan-1")
+    assert (not_available.value.status, not_available.value.code) == (409, "UPDATE_NOT_AVAILABLE")
+
+    _poll_direct("available", release_id="rel-1", plan_id="plan-1")
+    retried = U.queue_check()
+    assert retried["phase"] == "checking"
+
+
+def test_timeout_and_disconnect_allow_retry_check_after_fresh_idle_poll(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    _configure(monkeypatch, tmp_path)
+    _poll_direct("idle")
+    queued = U.queue_check()
+    old_op = queued["operation_id"]
+
+    state_path = tmp_path / "software-updates" / "state.json"
+    state = json.loads(state_path.read_text(encoding="utf-8"))
+    state["pending_operation"]["created_at"] = time.time() - U.PENDING_TTL_S - 5
+    state["last_poll_at"] = time.time() - U.AGENT_ONLINE_WINDOW_S - 5
+    state_path.write_text(json.dumps(state), encoding="utf-8", separators=(",", ":"))
+
+    with pytest.raises(AppError) as disconnected:
+        U.queue_check()
+    assert (disconnected.value.status, disconnected.value.code) == (409, "UPDATE_AGENT_OFFLINE")
+
+    fresh = _poll_direct("idle")
+    assert fresh["operation"] is None
+    retried = U.queue_check()
+    assert retried["operation_id"] != old_op
+    assert retried["phase"] == "checking"
+
+
+class _FakePollRequest:
+    def __init__(self, headers: dict[str, str], chunks: list[bytes]) -> None:
+        self.headers = headers
+        self._chunks = chunks
+        self.consumed = False
+
+    async def stream(self):
+        self.consumed = True
+        for chunk in self._chunks:
+            yield chunk
+
+
+async def test_poll_body_is_bounded_before_buffering(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from factorix.transport import app as app_mod
+    from factorix.transport.http.routers import software_updates as router_mod
+
+    limit = U.MAX_POLL_BODY_BYTES
+    declared = _FakePollRequest({"content-length": str(limit + 1)}, [b"x" * (limit + 1)])
+    with pytest.raises(AppError) as too_large:
+        await router_mod._read_bounded_poll_body(declared)
+    assert (too_large.value.status, too_large.value.code) == (413, "UPDATE_PAYLOAD_TOO_LARGE")
+    assert declared.consumed is False
+
+    streamed = _FakePollRequest({}, [b"a" * (limit // 2), b"b" * (limit // 2 + 1)])
+    with pytest.raises(AppError) as streamed_large:
+        await router_mod._read_bounded_poll_body(streamed)
+    assert (streamed_large.value.status, streamed_large.value.code) == (413, "UPDATE_PAYLOAD_TOO_LARGE")
+
+    exact = _FakePollRequest({}, [b"ok" * (limit // 2)])
+    assert await router_mod._read_bounded_poll_body(exact) == b"ok" * (limit // 2)
+
+    negative = _FakePollRequest({"content-length": "-1"}, [])
+    with pytest.raises(AppError) as bad_length:
+        await router_mod._read_bounded_poll_body(negative)
+    assert bad_length.value.status == 400
+
+    _configure(monkeypatch, tmp_path)
+    async with AsyncClient(transport=ASGITransport(app=app_mod.app), base_url="http://test") as client:
+        oversized = await client.post(
+            "/api/software-updates/agent/poll",
+            content=b"x" * (limit + 1),
+            headers={"content-type": "application/json"},
+        )
+        assert oversized.status_code == 413
+        assert oversized.json()["error"]["code"] == "UPDATE_PAYLOAD_TOO_LARGE"
+    with pytest.raises(AppError) as direct:
+        U.handle_agent_poll(headers={}, raw_body=b"x" * (limit + 1))
+    assert direct.value.status == 413

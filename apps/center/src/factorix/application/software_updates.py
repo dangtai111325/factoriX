@@ -49,6 +49,9 @@ POLL_WINDOW_S = 300
 NONCE_RETENTION_S = 600
 AGENT_ONLINE_WINDOW_S = 30.0
 PENDING_TTL_S = 120.0
+MAX_POLL_BODY_BYTES = 64 * 1024
+
+BUSY_PHASES = frozenset({"checking", "downloading", "verifying", "preparing", "applying", "restarting"})
 
 PHASES = frozenset(
     {
@@ -305,6 +308,11 @@ def _base_status() -> dict[str, Any]:
     }
 
 
+def _agent_online(state: Mapping[str, Any], now: float) -> bool:
+    last_poll = state.get("last_poll_at")
+    return isinstance(last_poll, (int, float)) and now - float(last_poll) <= AGENT_ONLINE_WINDOW_S
+
+
 def _admin_response(state: Mapping[str, Any], *, managed: bool, now: float) -> dict[str, Any]:
     if not managed:
         return {
@@ -316,10 +324,9 @@ def _admin_response(state: Mapping[str, Any], *, managed: bool, now: float) -> d
         }
     raw_status = state.get("status")
     status = dict(raw_status) if isinstance(raw_status, dict) else _base_status()
-    last_poll = state.get("last_poll_at")
     response: dict[str, Any] = {
         "managed": True,
-        "agent_online": isinstance(last_poll, (int, float)) and now - float(last_poll) <= AGENT_ONLINE_WINDOW_S,
+        "agent_online": _agent_online(state, now),
         "current_version": str(status.get("current_version") or _env_release_version()),
         "current_commit": str(status.get("current_commit") or _env_release_commit()),
         "phase": str(status.get("phase") or "idle"),
@@ -370,6 +377,22 @@ def _queue_operation(
         _prune_nonces(state, now)
         if isinstance(state.get("pending_operation"), dict):
             raise AppError(409, "UPDATE_OPERATION_PENDING", "An update operation is already pending.")
+        if not _agent_online(state, now):
+            raise AppError(409, "UPDATE_AGENT_OFFLINE", "The update agent is not online.")
+        raw_status = state.get("status")
+        status = dict(raw_status) if isinstance(raw_status, dict) else _base_status()
+        phase = str(status.get("phase") or "idle")
+        if phase in BUSY_PHASES:
+            raise AppError(409, "UPDATE_AGENT_BUSY", "The update agent is busy with an update operation.")
+        if kind == "apply":
+            if phase != "available":
+                raise AppError(409, "UPDATE_NOT_AVAILABLE", "No checked update is available to apply.")
+            if status.get("release_id") != release_id or status.get("plan_id") != plan_id:
+                raise AppError(
+                    409,
+                    "UPDATE_PLAN_MISMATCH",
+                    "The update release or plan does not match the checked update.",
+                )
         operation_id = str(uuid.uuid4())
         pending: dict[str, Any] = {
             "operation_id": operation_id,
@@ -385,8 +408,6 @@ def _queue_operation(
                 }
             )
         state["pending_operation"] = pending
-        raw_status = state.get("status")
-        status = dict(raw_status) if isinstance(raw_status, dict) else _base_status()
         status["phase"] = "checking" if kind == "check" else "preparing"
         status["operation_id"] = operation_id
         status["updated_at"] = _iso_now(now)
@@ -506,6 +527,8 @@ def handle_agent_poll(
     raw_body: bytes,
     environ: Mapping[str, str] | None = None,
 ) -> tuple[bytes, dict[str, str]]:
+    if len(raw_body) > MAX_POLL_BODY_BYTES:
+        raise AppError(413, "UPDATE_PAYLOAD_TOO_LARGE", "Update poll payload is too large.")
     identity = resolve_identity(environ)
     if identity is None:
         raise AppError(409, "UPDATE_UNMANAGED", "Software updates are not managed on this installation.")
