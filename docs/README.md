@@ -5106,7 +5106,7 @@ Quy tắc của quy trình:
 - `retention-policy.json` giữ ba bản qualified không ghim, bảo vệ bản ghim và operation đang chạy, và hết hạn staging lỗi sau 24 giờ.
 - Tác vụ VS Code (`FactoriX: Build Installer`, `Verify Installer`, `View Release Output`, `Clean Build Resources`) chỉ gọi lại đúng các lệnh trên; riêng `Clean Build Resources` chạy `cleanup --dry-run`, tức là chỉ xem trước.
 
-- Build mặc định chỉ promote bản đạt Linux vào `qualified/`; `--skip-acceptance` chỉ tạo candidate chưa nghiệm thu. Trên VS Code local Windows mở snapshot launcher xác minh và chạy **FactoriX: Build Installer** để build từ VPS, verify và nhận hai tệp có cùng bytes. Native Windows và GUI là bước nghiệm thu riêng. Xem [runbook bộ cài](../harness/runbooks/installer-release.md).
+- Build mặc định chỉ promote bản đạt Linux vào `qualified/`; `--skip-acceptance` chỉ tạo candidate chưa nghiệm thu. Trên VS Code local Windows mở snapshot launcher xác minh và chạy **FactoriX: Build Installer** để build từ VPS, verify và nhận hai tệp có cùng bytes. Demo v1.0.0 kiểm Linux native trên đúng ZIP; Windows chỉ đóng gói và chưa nghiệm thu đầy đủ. Native Windows và GUI là bằng chứng riêng, không suy từ kiểm checksum. Xem [runbook bộ cài](../harness/runbooks/installer-release.md).
 
 ### Trạng thái và phần chưa kiểm
 

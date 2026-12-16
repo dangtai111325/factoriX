@@ -1,6 +1,6 @@
 # Demo V1 — lịch sử thu hẹp phạm vi
 
-**Hiện hành:** Demo V1.0.0 là installer-only, OTA tạm dừng. Xem [runbook bộ cài](harness/runbooks/installer-release.md) và [COMMERCIALIZATION_BACKLOG.md](COMMERCIALIZATION_BACKLOG.md) để tra hạng mục, SHA/module, phụ thuộc, kiểm thử và tiêu chí. Các hàng dưới giữ bối cảnh lịch sử, không phải gate demo.
+**Hiện hành:** Demo V1.0.0 là installer-only, OTA tạm dừng; Linux nghiệm thu tối thiểu, Windows chỉ đóng gói, không ghi Windows PASS. Xem [runbook bộ cài](harness/runbooks/installer-release.md) và [COMMERCIALIZATION_BACKLOG.md](COMMERCIALIZATION_BACKLOG.md) để tra hạng mục, SHA/module, phụ thuộc, kiểm thử và tiêu chí. Các hàng dưới giữ bối cảnh lịch sử, không phải gate demo.
 
 | Hoãn theo kế hoạch cũ | Rủi ro còn lại | Khi nào mở lại |
 |---|---|---|

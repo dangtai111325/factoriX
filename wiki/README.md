@@ -500,7 +500,7 @@ Xem Phần VII của [tài liệu kỹ thuật](../docs/README.md) để phân b
 
 Phần này dành cho lần cài đầu trên máy đích x64 có Internet. Chọn `FactoriX-IIoT-Platform-<version>-windows-x64.zip` hoặc `FactoriX-IIoT-Platform-<version>-linux-x64.zip` và `.zip.sha256` đúng tên. Hai tên có cùng payload và SHA-256, gồm launcher native cho cả hai hệ. Cần Docker Engine + Compose v2 (Linux) hoặc Docker Desktop ở chế độ Linux containers (Windows).
 
-> Demo V1.0.0 dùng bộ cài online app-only và tạm dừng OTA. Nghiệm thu ghi theo phiên bản, commit, SHA gói và từng hệ điều hành; không suy từ báo cáo lịch sử của `.demo.8`, `.demo.11`, `rc.2` hay `rc.4`. Xem [runbook bộ cài](../harness/runbooks/installer-release.md).
+> Demo V1.0.0 dùng bộ cài online app-only và tạm dừng OTA. Linux được nghiệm thu bằng runner trên đúng gói; Windows v1.0.0 chỉ đóng gói, chưa nghiệm thu đầy đủ. Kết quả ghi theo phiên bản, commit, SHA gói và hệ điều hành; không suy từ báo cáo lịch sử của `.demo.8`, `.demo.11`, `rc.2` hay `rc.4`. Xem [runbook bộ cài](../harness/runbooks/installer-release.md).
 
 Trong Setup hoặc FactoriX Manager, chọn đúng bản cài và bấm **Continue setup** để tạo quản trị viên. Không cần chép mã thiết lập. Dùng kết nối local-only hoặc HTTPS đã xác minh và lưu mật khẩu an toàn.
 
@@ -590,4 +590,4 @@ Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc h
 
 Trên VPS, commit và kiểm thử thay đổi theo workflow mặc định. Từ laptop, mở workspace launcher đã xác minh bằng **VS Code local** → **Tasks: Run Task → FactoriX: Build Installer** → chọn `HEAD` hoặc SHA đầy đủ và version mới. Lệnh gọi VPS qua SSH, build từ đúng SHA rồi tải và đối chiếu SHA-256 của ZIP đã qua kiểm tra Linux. Hai tên ZIP, checksum, thông tin build và hướng dẫn ngắn được xuất tự động vào `Desktop\FactoriX\releases`.
 
-Task không cần khóa, staging GHCR, TUF hay metadata. VS Code Remote-SSH chỉ build gói chuẩn ở VPS; dùng launcher Windows để chuyển về laptop. **Verify Installer** kiểm ZIP; nghiệm thu runtime, first-run, login và dữ liệu mẫu sau restart trên hai OS là bước riêng. Không dùng `--skip-acceptance` để phát hành. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra), [phát hành installer-only](../harness/runbooks/installer-release.md#4-source-và-phát-hành) và [backlog](../COMMERCIALIZATION_BACKLOG.md).
+Task không cần khóa, staging GHCR, TUF hay metadata. VS Code Remote-SSH chỉ build gói chuẩn ở VPS; dùng launcher Windows để chuyển về laptop. **Verify Installer** kiểm ZIP; không thay thế nghiệm thu runtime. Demo v1.0.0 không chạy lại Windows; Linux runner kiểm first-run, đăng nhập và dữ liệu mẫu. WebView chưa xác minh đăng nhập qua GUI. Không dùng `--skip-acceptance` để phát hành. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra), [phát hành installer-only](../harness/runbooks/installer-release.md#4-source-và-phát-hành) và [backlog](../COMMERCIALIZATION_BACKLOG.md).
