@@ -1,4 +1,8 @@
 GET /api/openapi.json
+POST /api/software-updates/agent/poll
+POST /api/software-updates/apply
+POST /api/software-updates/check
+GET /api/software-updates/status
 POST /api/v1/admin/revert-to-zero
 POST /api/v1/admin/telemetry-reset/execute
 GET /api/v1/admin/telemetry-reset/preview

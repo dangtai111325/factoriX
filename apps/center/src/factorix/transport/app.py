@@ -34,6 +34,7 @@ from factorix.transport.http.routers import (
     overview as _overview_routes,
     search as _search_routes,
     edge_legacy as _edge_legacy_routes,
+    software_updates as _software_updates_routes,
 )
 from factorix.transport.ws import stream as _stream_routes
 
@@ -234,6 +235,7 @@ _audit_routes.router.register(app)
 _overview_routes.router.register(app)
 _search_routes.router.register(app)
 _edge_legacy_routes.router.register(app)
+_software_updates_routes.router.register(app)
 _stream_routes.router.register(app)
 app.include_router(data_models_api.build_router(admin, db_session))
 app.include_router(storage_api.build_router(admin, db_session))

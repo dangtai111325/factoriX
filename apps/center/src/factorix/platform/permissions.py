@@ -302,6 +302,9 @@ _add(
     "GET /api/v1/admin/telemetry-reset/status",
     "GET /api/v1/admin/telemetry-reset/{operation_id}",
     "PATCH /api/v1/installation/settings",
+    "GET /api/software-updates/status",
+    "POST /api/software-updates/check",
+    "POST /api/software-updates/apply",
 )
 _add(
     AUDIT_READ,
