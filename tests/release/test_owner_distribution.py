@@ -136,7 +136,8 @@ def seed_release_online(
     index["releases"][version] = entry
     inventory.write_index(output_root, index)
     if add_reports:
-        (release_dir / "acceptance-report.json").write_text(json.dumps({"status": "PASS", "gates": []}) + "\n", encoding="utf-8")
+        (release_dir / "acceptance-report.json").write_text(json.dumps({"status": "PASS", "gates": [], "version": version, "source_commit": source_commit,
+                                                                    "sha256": sha, "zip_bytes": zip_path.stat().st_size}) + "\n", encoding="utf-8")
         (release_dir / "acceptance-report.md").write_text("# synthetic report\n", encoding="utf-8")
     return zip_path
 
@@ -809,6 +810,7 @@ def test_build_installer_via_ssh_transfers_verified_evidence_and_is_retry_safe(m
     state = tmp_path / "state"
     work = tmp_path / "work"
     build_calls = []
+    export = tmp_path / "desktop-releases"
     remote_root = "/srv/dangtai/iiot-platform/releases"
     index_state = {"index": {"schema_version": 1, "releases": {}}}
 
@@ -840,25 +842,40 @@ def test_build_installer_via_ssh_transfers_verified_evidence_and_is_retry_safe(m
     monkeypatch.setattr(owner, "_remote_release_index", fake_channel_index)
     monkeypatch.setattr(owner, "_scp_from_vps", fake_scp)
     monkeypatch.setattr(owner, "_remote_python_cli", fake_remote_python_cli)
-    result = owner.build_installer(VERSION, ref=COMMIT, state_root=state, work_root=work, remote_root=remote_root)
+    result = owner.build_installer(VERSION, ref=COMMIT, state_root=state, work_root=work, remote_root=remote_root, export_dir=export)
     assert result["status"] == "built"
     assert result["source_commit"] == COMMIT and result["zip_sha256"] == sha
     assert result["qualification"] == {"linux": "PASS", "windows": "NOT_RUN"}
     assert Path(result["local_zip"]).is_file()
     assert hashlib.sha256(Path(result["local_zip"]).read_bytes()).hexdigest() == sha
     assert Path(result["receipt"]).is_file()
+    assert not state.exists()  # No signing state is required for Build Installer.
+    assert result["resolved_ref"] == COMMIT
+    for platform in ("linux", "windows"):
+        alias = Path(result["exports"][platform])
+        assert alias.parent == export and alias.name.endswith(f"-{platform}-x64.zip")
+        assert packaging.verify(alias)["source_commit"] == COMMIT
+        assert packaging.digest(alias) == sha
+    assert len(list(export.iterdir())) == 6
     assert build_calls and build_calls[0][:3] == ["build", "--ref", COMMIT]
     assert "--output-root" in build_calls[0] and remote_root in build_calls[0]
     assert "PRIVATE KEY" not in json.dumps(result)
 
     # Retry with existing version at same remote HEAD does not rebuild and reuses evidence.
     monkeypatch.setattr(owner, "_remote_head_sha", lambda: COMMIT)
-    retry = owner.build_installer(VERSION, ref="HEAD", state_root=state, work_root=work, remote_root=remote_root)
+    retry = owner.build_installer(VERSION, ref="HEAD", state_root=state, work_root=work, remote_root=remote_root, export_dir=export)
     assert retry["status"] == "transferred_existing"
     assert len(build_calls) == 1
+    assert retry["exports"] == result["exports"]
+    linux = Path(result["exports"]["linux"])
+    linux.write_bytes(b"existing different payload")
+    with pytest.raises(owner.OwnerError, match="conflicts with an existing file"):
+        owner.build_installer(VERSION, ref=COMMIT, state_root=state, work_root=work,
+                              remote_root=remote_root, export_dir=export)
+    assert linux.read_bytes() == b"existing different payload"
     # Existing version from a different SHA is refused.
     with pytest.raises(owner.OwnerError):
-        owner.build_installer(VERSION, ref="f" * 40, state_root=state, work_root=work, remote_root=remote_root)
+        owner.build_installer(VERSION, ref="f" * 40, state_root=state, work_root=work, remote_root=remote_root, export_dir=export)
 
     # A mismatched remote ZIP hash is not accepted/overwritten locally.
     bad_tree = tmp_path / "bad-remote"
@@ -873,7 +890,7 @@ def test_build_installer_via_ssh_transfers_verified_evidence_and_is_retry_safe(m
         shutil.copyfile(src, local_path)
     monkeypatch.setattr(owner, "_scp_from_vps", fake_scp_bad)
     with pytest.raises(owner.OwnerError):
-        owner.build_installer(VERSION, ref=COMMIT, state_root=bad_state, work_root=tmp_path / "bad-work", remote_root=remote_root)
+        owner.build_installer(VERSION, ref=COMMIT, state_root=bad_state, work_root=tmp_path / "bad-work", remote_root=remote_root, export_dir=export)
 
 
 # --------------------------------------------------------------------------- Windows receipt verification/import

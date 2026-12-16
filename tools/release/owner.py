@@ -961,6 +961,82 @@ def _sync_release_mirror(remote_root: str, version: str, paths: ReleasePaths) ->
     }
 
 
+def _export_installer_aliases(source: Path, verified: Any, destination: Path) -> dict[str, str]:
+    """Publish two independently copyable names for the same verified universal media."""
+    for parent in (destination, *destination.parents):
+        if _is_reparse(parent):
+            raise OwnerError("Installer export path contains a link or reparse point")
+    _ensure_local_dir(destination, "Installer export directory")
+    version = verified.manifest["version"]
+    commit = verified.manifest["source_commit"]
+    sha = verified.zip_sha256
+    stem = f"FactoriX-IIoT-Platform-{version}"
+    names = {target: f"{stem}-{target}-x64.zip" for target in ("windows", "linux")}
+    launchers = {"windows": "Setup-Windows.exe", "linux": "bash setup-linux.sh"}
+    metadata = {
+        "version": version, "source_commit": commit,
+        "ota": verified.manifest.get("capabilities", {}).get("ota") is True,
+        "artifacts": {target: {"file": name, "sha256": sha, "bytes": verified.zip_length,
+                               "launcher": launchers[target]} for target, name in names.items()},
+    }
+    readme = f"""# FactoriX IIoT Platform {version} — internal demo
+
+Source commit: `{commit}`. Both ZIP names contain the same verified cross-platform payload.
+Compare SHA-256 with the adjacent `.zip.sha256` before extracting. This demo is not commercial-qualified.
+
+1. Prepare x64 Linux with Docker Engine and Compose v2, or x64 Windows with Docker Desktop
+   running Linux containers. Allow file sharing for the exact managed folder only if Docker Desktop asks.
+2. Extract the entire ZIP. Run `Setup-Windows.exe` on Windows or `bash setup-linux.sh` on Linux.
+   Review prerequisites and third-party notices, choose the settings and click Install.
+   The installer pulls pinned dependencies from official registries and provisions all four services.
+3. Open the URL shown by Setup. In FactoriX Manager, select that installation and use
+   **Show setup code** to finish first-run and create your own administrator. Keep the code private.
+4. On failure, open the log location shown in Setup or Manager and use Retry after fixing the reported issue.
+
+Automatic updates are not part of Demo V1 acceptance. Do not install this ZIP over an existing development stack.
+"""
+    files: dict[str, bytes | None] = {name: None for name in names.values()}
+    files.update({name + ".sha256": f"{sha}  {name}\n".encode("ascii") for name in names.values()})
+    files[stem + "-install.md"] = readme.encode("utf-8")
+    files[stem + "-build.json"] = (json.dumps(metadata, indent=2, sort_keys=True) + "\n").encode("utf-8")
+    pending = {}
+    linked = []
+    with tempfile.TemporaryDirectory(prefix=".factorix-export-", dir=destination) as staging:
+        try:
+            for name, data in files.items():
+                final = destination / name
+                if os.path.lexists(final):
+                    expected_size = verified.zip_length if data is None else len(data)
+                    if (_is_reparse(final) or not final.is_file() or final.stat().st_size != expected_size
+                            or (_sha256_file(final) != sha if data is None else final.read_bytes() != data)):
+                        raise OwnerError(f"Installer export conflicts with an existing file: {name}")
+                    continue
+                temp = Path(staging) / name
+                with temp.open("xb") as stream:
+                    if data is None:
+                        with source.open("rb") as original:
+                            shutil.copyfileobj(original, stream, 4 * 1024 * 1024)
+                    else:
+                        stream.write(data)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                if data is None and (temp.stat().st_size != verified.zip_length or _sha256_file(temp) != sha):
+                    raise OwnerError(f"Copied installer SHA-256 does not match: {name}")
+                pending[final] = temp
+            for final, temp in pending.items():
+                # Same filesystem, atomic and never clobbers an existing path.
+                os.link(temp, final)
+                linked.append((final, temp))
+        except Exception:
+            for final, temp in reversed(linked):
+                if not _is_reparse(final) and final.is_file() and final.samefile(temp):
+                    final.unlink()
+            raise
+    return {"windows": str(destination / names["windows"]), "linux": str(destination / names["linux"]),
+            "readme": str(destination / (stem + "-install.md")),
+            "build_info": str(destination / (stem + "-build.json"))}
+
+
 def build_installer(
     version: str,
     *,
@@ -968,10 +1044,17 @@ def build_installer(
     state_root: str | os.PathLike[str] | None = None,
     work_root: str | os.PathLike[str] | None = None,
     remote_root: str | None = None,
+    export_dir: str | os.PathLike[str] | None = None,
 ) -> dict[str, Any]:
+    from . import packaging
+
     version = inventory.version_key(version)
     if not isinstance(ref, str) or (ref != "HEAD" and not re.fullmatch(r"[0-9a-f]{40}", ref)):
         raise OwnerError("Build reference must be HEAD or a full 40-character lowercase commit SHA")
+    commit = _remote_head_sha() if ref == "HEAD" else ref
+    export = _require_abs_path(
+        export_dir or Path.home() / "Desktop" / "FactoriX" / "releases", "Installer export directory"
+    )
     paths = resolve_paths("staging", state_root=state_root, work_root=work_root)
     output_root = _validate_remote_output_root(remote_root)
     _ensure_local_dir(paths.receipts, "Receipt directory")
@@ -985,14 +1068,7 @@ def build_installer(
     if isinstance(existing, dict):
         if existing.get("state") != "qualified":
             raise OwnerError(f"Release {version} already exists on VPS with state {existing.get('state')!r}; refusing to overwrite")
-        entry_commit = existing.get("source_commit")
-        if ref == "HEAD":
-            head = _remote_head_sha()
-            if entry_commit != head:
-                raise OwnerError(
-                    f"Release {version} already exists from a different commit; choose a new version or pass its exact SHA"
-                )
-        elif entry_commit != ref:
+        if existing.get("source_commit") != commit:
             raise OwnerError(f"Release {version} already exists from a different commit SHA")
         status = "transferred_existing"
     else:
@@ -1002,7 +1078,7 @@ def build_installer(
         remote_args = [
             "build",
             "--ref",
-            ref,
+            commit,
             "--version",
             version,
             "--platform",
@@ -1028,14 +1104,31 @@ def build_installer(
         if parsed.get("zip") != expected_remote_zip:
             raise OwnerError("VPS build result did not point at the expected qualified ZIP path")
 
-    mirror = _sync_release_mirror(output_root, version, paths)
-    entry = mirror["entry"]
+    try:
+        mirror = _sync_release_mirror(output_root, version, paths)
+        entry = mirror["entry"]
+        verified = packaging.verify_qualified_zip(mirror["zip_path"], max_bytes=32 * 1024**3)
+        report = mirror["report"]
+        if (mirror["source_commit"] != commit or verified.manifest.get("source_commit") != commit
+                or verified.manifest.get("version") != version or verified.zip_sha256 != mirror["sha256"]
+                or report.get("status") != "PASS" or report.get("source_commit") != commit
+                or report.get("version") != version or report.get("sha256") != verified.zip_sha256
+                or report.get("zip_bytes") != verified.zip_length
+                or entry.get("platform_qualification", {}).get("linux") != "PASS"):
+            raise OwnerError("Qualified installer/report does not match the requested revision and ZIP identity")
+        exported = _export_installer_aliases(mirror["zip_path"], verified, export)
+    except (ValueError, RuntimeError, OSError) as exc:
+        if log_stdout is not None:
+            raise OwnerError(f"Installer transfer/export failed: {_safe_error(exc)}. Build logs: {log_stdout}, {log_stderr}") from None
+        raise
     remote_zip = _validate_remote_path(output_root, ["qualified", version, name])
     receipt = {
         "action": "build-installer",
         "status": status,
         "version": version,
         "requested_ref": ref,
+        "resolved_ref": commit,
+        "exports": exported,
         "source_commit": entry.get("source_commit"),
         "zip_sha256": entry.get("sha256"),
         "qualification": entry.get("platform_qualification"),
@@ -1978,7 +2071,6 @@ def accept_windows_installer(
     remote_root: str | None = None,
 ) -> dict[str, Any]:
     """Run the real native Windows validation.accept() and import only a verified PASS."""
-    from . import channel as ch
     from . import packaging
     from . import report as release_report
     from . import validation
@@ -1996,7 +2088,8 @@ def accept_windows_installer(
         verified = _verify_qualified_zip_for_owner(zip_path)
     except Exception as exc:
         raise OwnerError(f"Local qualified ZIP verification failed: {_safe_error(exc)}") from None
-    if verified.zip_sha256 != mirror["sha256"]:
+    if (verified.zip_sha256 != mirror["sha256"] or verified.manifest.get("source_commit") != mirror["source_commit"]
+            or verified.manifest.get("version") != version):
         raise OwnerError("Local qualified ZIP differs from VPS evidence")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
     scratch = paths.work_root / "acceptance" / f"{version}-{stamp}-{secrets.token_hex(4)}"
@@ -2014,6 +2107,21 @@ def accept_windows_installer(
         )
     if _is_reparse(report_json) or not report_json.is_file():
         raise OwnerError("Acceptance report JSON was not written safely")
+    if verified.manifest.get("capabilities", {}).get("ota") is False:
+        summary = validate_windows_acceptance_report(
+            report, version=version, zip_sha256=verified.zip_sha256, source_commit=mirror["source_commit"],
+            manifest=verified.manifest, zip_name=zip_path.name, zip_size=verified.zip_length,
+        )
+        receipt = {
+            "action": "accept-windows", "status": "PASS", "mode": "installer-only", "version": version,
+            "zip_sha256": verified.zip_sha256, "source_commit": mirror["source_commit"],
+            "report_sha256": _sha256_bytes(json.dumps(report, ensure_ascii=False, sort_keys=True,
+                                                          separators=(",", ":")).encode("utf-8")),
+            "report_json": str(report_json), "report_md": str(report_md), "validation": summary,
+        }
+        # Installer-only receipts never participate in the legacy OTA publisher's inventory or import.
+        receipt_path = _write_receipt(paths, f"windows-installer-only-{version}.json", receipt)
+        return {**receipt, "receipt": str(receipt_path), "scratch": str(scratch)}
     imported = import_windows_evidence(
         profile,
         version,
@@ -2129,6 +2237,7 @@ def parser() -> argparse.ArgumentParser:
     p_build.add_argument("--state-root")
     p_build.add_argument("--work-root")
     p_build.add_argument("--remote-root")
+    p_build.add_argument("--export-dir")
 
     p_publish = sub.add_parser("publish")
     p_publish.add_argument("--profile", choices=sorted(PROFILES), required=True)
@@ -2202,6 +2311,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 state_root=args.state_root,
                 work_root=args.work_root,
                 remote_root=args.remote_root,
+                export_dir=args.export_dir,
             )
         elif args.command == "publish":
             with dist.temporary_registry_login():

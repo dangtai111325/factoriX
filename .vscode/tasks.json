@@ -49,7 +49,7 @@
       "problemMatcher": []
     },
     {
-      "label": "FactoriX: Initialize Release Signing (Windows local)",
+      "label": "FactoriX: Initialize Release Signing (OTA deferred; Windows local)",
       "type": "process",
       "command": "python3",
       "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
@@ -62,7 +62,7 @@
       "problemMatcher": []
     },
     {
-      "label": "FactoriX: Publish Release (Windows local)",
+      "label": "FactoriX: Publish Release (OTA deferred; Windows local)",
       "type": "process",
       "command": "python3",
       "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
@@ -76,7 +76,7 @@
       "presentation": {"panel": "dedicated", "reveal": "always", "focus": true, "clear": false}
     },
     {
-      "label": "FactoriX: Refresh OTA Metadata (Windows local)",
+      "label": "FactoriX: Refresh OTA Metadata (OTA deferred; Windows local)",
       "type": "process",
       "command": "python3",
       "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
