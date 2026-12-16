@@ -606,4 +606,4 @@ Trên VPS, chạy trực tiếp phần `python3` trong checkout. Nếu Linux PAS
 scp -r vps:<release-root>/qualified/<version> "<thư-mục-đích>"
 ```
 
-Task chưa tự chép về Windows và không tự nghiệm thu Windows. Trước khi phát hành, kiểm checksum, chạy nghiệm thu đúng ZIP trên Windows và Linux cache trống; chỉ bản đúng SHA đã qua gate mới được ký/phát hành. Xem [runbook OTA, khóa ký và phát hành](../harness/runbooks/ota-release.md) và [tài liệu kỹ thuật](../docs/README.md#developer-runbook--build-verify-list-cleanup).
+Task chưa tự chép về Windows và không tự nghiệm thu Windows. Demo V1 yêu cầu đúng ZIP cuối trên Windows và Linux thật; ghi rõ trạng thái cache, không xóa cache dùng chung. Cài A rồi bấm cập nhật lên B trên hai hệ điều hành ở kênh thử riêng. Sau xác nhận công khai chỉ phát hành một bản cuối. Khi ZIP tải lại khớp SHA-256 đã nghiệm thu, chỉ kiểm đường phân phối và phát hiện cập nhật. Xem [runbook OTA, khóa ký và phát hành](../harness/runbooks/ota-release.md) và [tài liệu kỹ thuật](../docs/README.md#developer-runbook--build-verify-list-cleanup).

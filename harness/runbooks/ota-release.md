@@ -1,10 +1,10 @@
 # Runbook OTA, bộ cài online và khóa ký FactoriX
 
-Tài liệu vận hành/engineering chuẩn cho nhánh beta `v1.0.0-beta.1` trên checkout VPS `/srv/dangtai/iiot-platform/repo`. Quyết định đã duyệt gần nhất thay thế bộ cài offline cũ bằng gói online app-only và OTA image app qua GHCR; các gate G0–G8, bảo mật, phục hồi và 530 ca vẫn giữ nguyên. Tài liệu này không cấp quyền phát hành, không thay thế git/CI hay chấp thuận điều khoản nhà cung cấp.
+**Phạm vi Demo V1 đã duyệt ngày 16/12/2026.** D01–D12 thay các điều kiện nghiệm thu thương mại trong plan trước, không thay CI bắt buộc hoặc quyền hệ thống. [Backlog và điều kiện quay lại](../../DEMO_BACKLOG.md). Tài liệu mô tả mục tiêu; chỉ hồ sơ đúng SHA, digest và máy thử mới xác nhận đã đạt.
 
 ## 1. Hiện trạng đã kiểm chứng
 
-- Checkout thật: `/srv/dangtai/iiot-platform/repo`, nhánh `release/1.0.0-ota-security`; không dùng mirror Windows. `main`/live `8080` không được đổi trong các tranche này.
+- Checkout thật: `/srv/dangtai/iiot-platform/repo`, nhánh `release/1.0.0-ota-security`; không dùng mirror Windows. Chỉ chuyển `main` và deploy `8080` từ SHA merge sau rehearsal và kiểm điều kiện dữ liệu.
 - **Installer:** gói online chỉ chứa image ứng dụng FactoriX; sau khi người dùng xác nhận kế hoạch mới tải ba image chính thức PostgreSQL 17.11 Alpine, RabbitMQ 4.4.0 management Alpine, TDengine 3.4.3.9 Linux/amd64 bằng digest ghim. Không đóng gói lại image phụ thuộc. `.demo.11` (ZIP private 242226742 bytes, SHA-256 `397cc2d317754c2093eee75d3e267cbf8f6dd9a7d5547c02bad15e74e8af0be7`) đạt **46/46 kiểm tra bắt buộc Linux trên cache ấm, 3 SKIP** (`WIN-01`, `WIN-02`, `SEN-02`). Chưa đạt cache lạnh, Windows hay mở `8080`/browser; chưa phải bản phát hành.
 - **OTA hiện có:** kiểm TUF ký cục bộ, schema 2 `remote_oci`, provenance gói, export metadata-only local, và `--stage-image` chỉ điền Docker cache. Bằng chứng kỹ thuật: commit `890a39436e7914f95728ca9880b6496402c40190` với 115 test bin Rust + 5 CLI trên fixture ký schema 2 và Docker giả lập; bản trước `7d825fa` Python 181 passed/8 skipped/19 subtests. Chưa gọi `regctl`/GHCR/Pages thật, chưa ký thật, chưa thay container hay rollback.
 - **Cấu trúc đích:** 4 container riêng (`postgres`, `rabbitmq`, `tdengine`, `app`) trong một Compose project UUID; ba service dữ liệu không mở cổng host; Compose giữ `pull_policy: never`.
@@ -12,7 +12,7 @@ Tài liệu vận hành/engineering chuẩn cho nhánh beta `v1.0.0-beta.1` trê
 
 ## 2. Nơi lưu và kênh phát hành
 
-- GitHub repo hiện tại `dangtai111325/factoriX`: Releases chỉ cho ZIP app-only + `.sha256` + notices, không phải nguồn OTA online. Không ghi đè tag/asset đã ký, không phát sinh phí ngoài phạm vi được duyệt.
+- Source `dangtai111325/factoriX` giữ private (PR về `iiot-platform`). Phân phối `dangtai111325/iiot-platform-releasse-demo` nhánh `latest-release`: Releases chỉ cho ZIP app-only + `.sha256` + notices, không phải nguồn OTA online. Không ghi đè tag/asset đã ký, không phát sinh phí ngoài phạm vi được duyệt.
 - GitHub Pages: metadata/chứng thực nhỏ theo snapshot bất biến; chỉ nhận export đã xác minh, không chứa ZIP/khóa/file cũ. Publish phải là bước nguyên tử và giữ metadata cũ cho client đang nâng cấp.
 - GHCR chỉ image FactoriX app: `ghcr.io/dangtai111325/factorix-appliance-staging` cho `staging` và `ghcr.io/dangtai111325/factorix-appliance` cho `internal`. `stable` bị từ chối. Không đưa image PostgreSQL/RabbitMQ/TDengine lên GHCR.
 - Quyền ghi GitHub/GHCR là kênh riêng, không được đồng nhất với khóa ký TUF. Không đưa PAT/token vào ZIP, Agent hay log.
@@ -31,15 +31,24 @@ Tài liệu vận hành/engineering chuẩn cho nhánh beta `v1.0.0-beta.1` trê
 - Các thời hạn mặc định trong `tools/release/channel.py`: root 365 ngày, targets 30 ngày, snapshot 14 ngày, timestamp 24 giờ. Không kéo dài TTL để né sự cố.
 - Ký TUF không thay chữ ký Authenticode/SmartScreen của EXE; không làm mất cảnh báo hệ điều hành.
 
-## 4. Trình tự phát hành beta/G8
+## 4. Quy trình Demo V1
 
-1. Xác nhận chính sách `internal`/`staging`; `stable` giữ nguyên. Chuẩn bị thẩm định quyền/pháp lý TDengine và ba phụ thuộc, đặc biệt thông báo `LicenseRef-TAOSData-Commercial` trong start-up script.
-2. Thay sentinel trong `apps/bootstrap/src/ota-trust-root.json` bằng public root đã chốt (chỉ metadata công khai, xác nhận SHA-256/commit duyệt), rồi build đúng commit sạch sau merge bằng builder chuyên dụng; không sửa ZIP/binary sau ký.
-3. Nghiệm thu đúng ZIP trên Linux và Windows sạch cache, cổng `8080` trống, đủ RAM/disk; lưu kết quả/cleanup. Chỉ sau đó mới cho phép proof registry.
-4. Đẩy đúng image app đã dựng vào `staging`, kiểm `regctl` manifest/config exact, ký schema 2 kèm provenance. Quét toàn bộ layer/config/SBOM/notices trước khi chuyển công khai.
-5. Chủ dự án chạy ký local; verify độc lập bằng `tools.release channel verify`/`factorixctl update check`. Xuất Pages local và kiểm intake/deploy snapshot + timestamp cuối; giữ lịch sử cần cho client nâng cấp.
-6. Phát hành Releases công khai đúng ZIP/SHA/notices sau khi đủ gates; kiểm tải ẩn danh. `internal` chỉ bật cuối cùng cho bản beta đã nghiệm thu; `stable` không bật.
-7. Bàn giao commit/SHA/ZIP/image digest, kết quả thật từng gate/ca, việc chưa kiểm và người duyệt.
+- Build trên VPS từ commit sạch; ký trên Windows của owner. Không gửi khóa riêng ra khỏi máy ký. 4 role, root tách offline, root thử khác root demo. Chỉ ghim metadata công khai vào đúng binary trước khi build.
+- A/B chỉ ở staging private, metadata ký tách biệt. Cài A trên Linux và Windows thật. Kiểm UI Update → B trên cả hai, cùng DB, cấu hình và Agent; không yêu cầu cài B riêng nếu không cần. Không gán PASS cài mới cho B. Không đưa patch giả vào source cuối.
+- Sau smoke, PR/CI/merge nguồn. F `1.0.0` là bản demo duy nhất công khai, từ SHA merge, đúng ZIP đã thử Windows + Linux. Nếu `0027_rbac_roles` cần áp dụng trên VPS, diễn tập trên dữ liệu giả, kiểm quyền và đường quay lại, giữ recovery point riêng tại VPS rồi mới đổi. Không tự chạy migration khác. Deploy riêng app `factorix` trên VPS (khác service `app` trong ZIP), giữ endpoint và dữ liệu.
+- Trước khi công khai, yêu cầu owner xác nhận một lần version, SHA, hash ZIP, digest image, đích, quyền hiển thị, kết quả. Không đưa A/B lên Pages. Sau duyệt: GHCR và Release, kiểm tải ẩn danh, rồi metadata ký, timestamp sau cùng. Hash ZIP tải về khớp ZIP đã nghiệm thu thì không lặp cài; kiểm OTA discovery F qua Pages thật. Không nhận đây là hai bản public.
+
+| Nhóm | Tiêu chí Demo V1 |
+|---|---|
+| D01 | Build, kiểm manifest, digest, notices, không lẫn bí mật/dữ liệu |
+| D02/D03 | Cài F cùng ZIP trên Linux/Windows, 4 services khỏe, đăng nhập |
+| D04 | Port bận, prerequisite và Retry không ảnh hưởng instance khác |
+| D05 | Dữ liệu giả: factory, simulator, signal, model, historian, dashboard giữ qua restart |
+| D06 | Kênh thử riêng, F công khai: Releases, GHCR anonymous, TUF Pages và Check |
+| D07/D08 | A → B qua UI trên Linux/Windows, giữ URL, tài khoản, ID, volume và dữ liệu đã lưu |
+| D09/D10 | Một môi trường riêng: sai chữ ký, lỗi tải giữ A; B lỗi khởi động quay lại A |
+| D11 | Stop/start và gỡ đúng instance thử, giữ tài nguyên khác |
+| D12 | VPS 8080 đúng SHA F, kiểm trước/sau dữ liệu, cấu hình, login |
 
 ## 5. Kiểm tra, staging và giới hạn hiện tại
 
@@ -62,5 +71,4 @@ Tài liệu vận hành/engineering chuẩn cho nhánh beta `v1.0.0-beta.1` trê
 
 ## 7. Quan hệ với các kế hoạch trước
 
-- Kế hoạch một-lần-bấm/TUF/GHCR/Pages đã duyệt thay thế lựa chọn repo phân phối riêng, package private và kế hoạch ZIP offline cũ. Quyết định owner gần nhất cho phép công khai nguồn sau giai đoạn beta/gates, nhưng không tự động cấp quyền phát hành bây giờ.
-- Kế hoạch G0–G8 vẫn quản trị security/recovery, migration có kiểm soát, QA 530 ca, J1–J5/soak và bằng chứng trước merge/deploy. Xem [quy trình kiểm thử](verification.md), [quy trình bàn giao](feature-delivery.md), [wiki người dùng](../../wiki/README.md).
+Giữ lịch sử, không tính các ca chưa chạy là PASS. Không yêu cầu full G3 cho thay đổi app-only tương thích. Cho phép gián đoạn thu thập, không cho phép reset dữ liệu đã lưu. Xem [kiểm thử](verification.md), [bàn giao](feature-delivery.md), [wiki](../../wiki/README.md).
