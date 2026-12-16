@@ -36,8 +36,10 @@ def make_manifest(source: Path, version: str, commit: str, images: dict, packagi
     entries = {service: {key: image[key] for key in ("alias", "image_id", "manifest_digest") if key in image} for service, image in images.items()}
     if schema == 2 and (set(entries) != {"app", "postgres", "rabbitmq", "tdengine"} or any("manifest_digest" not in entry for entry in entries.values())):
         raise ValueError("Online package requires four pinned image identities")
+    pin = source / "apps/bootstrap/src/ota-trust-root.json"
+    ota = schema == 2 and pin.is_file() and json.loads(pin.read_text(encoding="utf-8")) is not None
     return {"schema_version": schema, "version": version, "source_commit": commit, "alembic_head": alembic_head(source),
-            "capabilities": {"ota": False, "managed_database_encryption": False}, "images": entries}
+            "capabilities": {"ota": ota, "managed_database_encryption": False}, "images": entries}
 
 
 def dump(path: Path, data: dict) -> None:

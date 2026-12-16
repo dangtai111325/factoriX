@@ -1,12 +1,12 @@
-//! Test-only decision model for a future app-only OTA transaction.
+//! Pure decision model for app-only OTA.
 //!
 //! This module performs no I/O and authorizes nothing by itself. Observations
-//! represent facts that a future Agent must establish independently (enrolled
+//! represent facts that the Agent must establish independently (enrolled
 //! instance/daemon/data-service identity, current maintenance fencing, health,
 //! and immutable prior image presence). When `next_phase` differs from the
-//! current phase, the future executor must durably persist the new phase
+//! current phase, the executor must durably persist the new phase
 //! before performing `action`; `Action::RecordOnly` has no host-side effect.
-//! This is not an implemented production API.
+//! Never expose these decisions as browser-controlled actions.
 
 use serde::{Deserialize, Serialize};
 
@@ -129,7 +129,15 @@ pub fn decide(phase: Phase, observed: Observation) -> Decision {
             }
             match observed.placement {
                 Placement::Previous | Placement::Absent => {
-                    act(Phase::ReplacementIntent, Action::ReplaceOnlyApp)
+                    if observed.candidate_health == CandidateHealth::Failed
+                        && observed.prior_image_available
+                    {
+                        record(Phase::RollbackIntent)
+                    } else if observed.candidate_health == CandidateHealth::Failed {
+                        manual()
+                    } else {
+                        act(Phase::ReplacementIntent, Action::ReplaceOnlyApp)
+                    }
                 }
                 Placement::Candidate => match observed.candidate_health {
                     CandidateHealth::Healthy => record(Phase::CandidateVerified),
@@ -295,6 +303,28 @@ mod tests {
         assert_eq!(d, Decision { next_phase: Phase::RolledBack, action: Action::RecordOnly });
         let d = decide(Phase::RolledBack, base());
         assert_eq!(d, Decision { next_phase: Phase::RolledBack, action: Action::Done });
+    }
+
+    #[test]
+    fn replacement_failure_before_candidate_exists_records_rollback_or_manual() {
+        let mut failed = base();
+        failed.candidate_health = CandidateHealth::Failed;
+        assert_eq!(
+            decide(Phase::ReplacementIntent, failed),
+            Decision { next_phase: Phase::RollbackIntent, action: Action::RecordOnly }
+        );
+        let mut absent_failed = failed;
+        absent_failed.placement = Placement::Absent;
+        assert_eq!(
+            decide(Phase::ReplacementIntent, absent_failed),
+            Decision { next_phase: Phase::RollbackIntent, action: Action::RecordOnly }
+        );
+        let mut no_prior = failed;
+        no_prior.prior_image_available = false;
+        assert_eq!(
+            decide(Phase::ReplacementIntent, no_prior).action,
+            Action::RequireManualRecovery
+        );
     }
 
     #[test]

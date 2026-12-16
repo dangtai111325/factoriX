@@ -83,6 +83,7 @@ pub fn install(d: &Docker, r: &Registry, p: &Package, plan: Plan) -> Result<Valu
     registry::write(&root.join("installation.env"), env.as_bytes())?;
     let recorded_env = verification::deployment_env(&root)?;
     provisioning::write_runtime_secret_files(&root, &recorded_env)?;
+    crate::update_agent::provision(&root)?;
     let mut i = Installation {
         schema_version: 1,
         plan,
@@ -130,7 +131,11 @@ fn run_setup(
         };
         lifecycle::start(d, root, i, j, bootstrap)
     })();
-    finish(root, i, j, result)
+    let output = finish(root, i, j, result)?;
+    if root.join("update-secret").is_file() && matches!(i.state.as_str(), "READY" | "AWAITING_FIRST_RUN") {
+        crate::update_agent::register(root, i)?;
+    }
+    Ok(output)
 }
 
 fn finish(

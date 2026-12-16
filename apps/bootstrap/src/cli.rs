@@ -70,6 +70,8 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Run the registered background updater for an existing installation.
+    Agent(Target),
     Update(Update),
 }
 #[derive(Args)]
@@ -219,7 +221,15 @@ fn package(path: Option<&Path>) -> Result<Package> {
 fn instances(r: &Registry) -> Result<Value> {
     let known = r.list()?;
     let discovery = Docker::local().and_then(|docker| crate::lifecycle::discover(&docker, &known));
-    let installed = known.iter().map(installation::instance_view).collect::<Vec<_>>();
+    let installed = known.iter().map(|i| {
+        let mut view = installation::instance_view(i);
+        let status = r.instance(i.plan.id).join("update-status.json");
+        if let Ok(value) = crate::registry::read_json::<Value>(&status) {
+            view["update_phase"] = value["phase"].clone();
+            view["update_time"] = value["updated_at"].clone();
+        }
+        view
+    }).collect::<Vec<_>>();
     Ok(match discovery {
         Ok(items) => json!({"instances":installed,"unmanaged":items,"discovery_status":"OBSERVED"}),
         Err(e) => json!({"instances":installed,"unmanaged":[],"discovery_status":"NOT_VERIFIED","diagnostic":e.to_string()}),
@@ -248,6 +258,10 @@ fn execute(c: Cli) -> Result<Option<Value>> {
     let command = match c.command {
         None => {
             web::serve(path, true)?;
+            return Ok(None);
+        }
+        Some(Commands::Agent(t)) => {
+            crate::update_agent::run(t.instance)?;
             return Ok(None);
         }
         Some(Commands::Manager { no_browser }) => {

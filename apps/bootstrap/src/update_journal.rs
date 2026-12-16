@@ -1,3 +1,4 @@
+#![cfg(unix)]
 //! Test-only Linux filesystem journal for a future app-only OTA executor.
 //!
 //! The journal is a single fixed slot bound to an expected transaction context.

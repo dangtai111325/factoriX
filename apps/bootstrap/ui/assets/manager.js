@@ -409,6 +409,8 @@ export function createManager({ rail, stage, initialInstance = null, onNewInstal
         ['State', STATE_COPY[name] || name],
         ['Address', url || '—', { mono: true }],
         text(instance.version, '') ? ['Release', text(instance.version), { mono: true }] : null,
+        instance.update_phase ? ['Software update', text(instance.update_phase).replaceAll('_', ' ')] : null,
+        instance.update_time ? ['Last update activity', timestamp(instance.update_time)] : null,
         text(instance.project, '') ? ['Project', text(instance.project), { mono: true }] : null,
         text(instance.http_port, '') ? ['HTTP port', instance.http_port, { mono: true }] : null,
         text(instance.https_port, '') ? ['HTTPS port', instance.https_port, { mono: true }] : null,

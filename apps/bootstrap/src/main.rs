@@ -11,10 +11,11 @@ mod preflight;
 mod provisioning;
 mod registry;
 mod release_channel;
-#[cfg(test)]
 mod update_transaction;
 #[cfg(all(test, target_os = "linux"))]
 mod update_journal;
+mod apply_update;
+mod update_agent;
 mod verification;
 mod web;
 

@@ -41,6 +41,13 @@ pub const ENV_FILE: &str = "installation.env";
 pub const SERVICES: &[&str] = &["postgres", "rabbitmq", "tdengine", "app"];
 /// Image keys a release manifest must contain, and only these.
 pub const REQUIRED_IMAGES: &[&str] = &["app", "postgres", "rabbitmq", "tdengine"];
+/// Permanent record of release versions whose data-service labels are still accepted.
+pub const RELEASE_VERSIONS_FILE: &str = "release-versions.json";
+/// Optional update-agent secret file mounted into new app containers.
+pub const UPDATE_SECRET_FILE: &str = "update-secret";
+/// Container destination for the update-agent secret.
+pub const UPDATE_SECRET_DESTINATION: &str = "/run/secrets/update-secret";
+const MAX_RELEASE_VERSIONS: usize = 128;
 
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const CHECKSUMS_LIMIT: u64 = 8 * 1024 * 1024;
@@ -179,7 +186,12 @@ impl Manifest {
             }
         }
         ensure!(
-            !self.capabilities.ota,
+            !self.capabilities.ota
+                || (self.is_online()
+                    && crate::release_channel::trust_anchor_status()
+                        .ok()
+                        .and_then(|status| status["configured"].as_bool())
+                        .unwrap_or(false)),
             "Release requires over-the-air updates, which this installer does not provide"
         );
         ensure!(
@@ -1330,12 +1342,96 @@ pub fn deployment_env(root: &Path) -> Result<BTreeMap<String, String>> {
     Ok(values)
 }
 
-/// Verify the packaged app has exactly the five read-only secret bind mounts.
-pub fn verify_app_secret_mounts(mounts: &[Value]) -> Result<()> {
-    let expected: BTreeSet<String> = crate::provisioning::RUNTIME_SECRET_FILES
+/// Validate the same version-string shape used by release manifests.
+pub fn valid_release_version_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".+-".contains(&byte))
+}
+
+/// Release versions whose containers may legitimately carry a data-service label.
+///
+/// The history file is written only by the app-only update transaction. When it is
+/// absent (legacy installations before the first update) only the current manifest
+/// version is accepted.
+pub fn allowed_data_release_versions(root: &Path, current_version: &str) -> Result<BTreeSet<String>> {
+    ensure!(
+        valid_release_version_label(current_version),
+        "Current release version is invalid"
+    );
+    let path = root.join(RELEASE_VERSIONS_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(BTreeSet::from([current_version.to_string()]))
+        }
+        Err(error) => Err(error.into()),
+        Ok(_) => {
+            crate::registry::no_links(&path)?;
+            let values: Vec<String> = crate::registry::read_json(&path)?;
+            ensure!(
+                !values.is_empty() && values.len() <= MAX_RELEASE_VERSIONS,
+                "Release version history has an unexpected entry count"
+            );
+            let mut allowed = BTreeSet::new();
+            for value in values {
+                ensure!(
+                    valid_release_version_label(&value),
+                    "Release version history contains an invalid version"
+                );
+                ensure!(allowed.insert(value), "Release version history repeats a version");
+            }
+            ensure!(
+                allowed.contains(current_version),
+                "Release version history does not contain the current version"
+            );
+            Ok(allowed)
+        }
+    }
+}
+
+/// Whether the protected update-secret file exists in this installation root.
+pub fn update_secret_enabled(root: &Path) -> Result<bool> {
+    let path = root.join(UPDATE_SECRET_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+        Ok(metadata) => {
+            crate::registry::no_links(&path)?;
+            ensure!(
+                metadata.file_type().is_file() && !metadata.file_type().is_symlink(),
+                "Update secret path must be a regular file"
+            );
+            ensure!(
+                metadata.len() > 0 && metadata.len() <= 64 * 1024,
+                "Update secret file has an unexpected size"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(
+                    metadata.permissions().mode() & 0o077 == 0,
+                    "Update secret file is accessible to group or other users"
+                );
+            }
+            Ok(true)
+        }
+    }
+}
+
+pub fn expected_app_secret_mount_count(root: &Path) -> Result<usize> {
+    Ok(crate::provisioning::RUNTIME_SECRET_FILES.len() + usize::from(update_secret_enabled(root)?))
+}
+
+fn verify_app_secret_mounts_with(mounts: &[Value], update_secret: bool) -> Result<()> {
+    let mut expected: BTreeSet<String> = crate::provisioning::RUNTIME_SECRET_FILES
         .iter()
         .map(|(_, name)| crate::provisioning::secret_file_destination(name))
         .collect();
+    if update_secret {
+        expected.insert(UPDATE_SECRET_DESTINATION.to_string());
+    }
     let mut seen = BTreeSet::new();
     for mount in mounts {
         if mount["Type"].as_str() == Some("bind") {
@@ -1346,19 +1442,26 @@ pub fn verify_app_secret_mounts(mounts: &[Value]) -> Result<()> {
                 expected.contains(destination),
                 "Unexpected bind mount in app container"
             );
-            let name = crate::provisioning::RUNTIME_SECRET_FILES
-                .iter()
-                .find(|(_, name)| crate::provisioning::secret_file_destination(name) == destination)
-                .map(|(_, name)| *name)
-                .ok_or_else(|| anyhow!("Unexpected secret bind mount destination"))?;
             let source = mount["Source"]
                 .as_str()
                 .ok_or_else(|| anyhow!("Secret file mount has no host source"))?;
             let normalized = source.replace('\\', "/");
-            ensure!(
-                normalized.ends_with(&format!("/runtime-secrets/{name}")),
-                "Secret file mount source does not end with the fixed runtime-secrets path"
-            );
+            if destination == UPDATE_SECRET_DESTINATION {
+                ensure!(
+                    normalized.ends_with(&format!("/{UPDATE_SECRET_FILE}")),
+                    "Update secret mount source does not end with the fixed update-secret path"
+                );
+            } else {
+                let name = crate::provisioning::RUNTIME_SECRET_FILES
+                    .iter()
+                    .find(|(_, name)| crate::provisioning::secret_file_destination(name) == destination)
+                    .map(|(_, name)| *name)
+                    .ok_or_else(|| anyhow!("Unexpected secret bind mount destination"))?;
+                ensure!(
+                    normalized.ends_with(&format!("/runtime-secrets/{name}")),
+                    "Secret file mount source does not end with the fixed runtime-secrets path"
+                );
+            }
             ensure!(
                 mount["RW"].as_bool() == Some(false),
                 "Secret file mount must be read-only"
@@ -1371,13 +1474,22 @@ pub fn verify_app_secret_mounts(mounts: &[Value]) -> Result<()> {
     }
     ensure!(
         seen == expected,
-        "App container does not mount exactly the five runtime secret files"
+        "App container does not mount exactly the expected runtime secret files"
     );
     Ok(())
 }
 
-/// Verify app container environment and bind mounts for a secret-file-enabled installation.
-pub fn verify_app_secret_container(info: &Value) -> Result<()> {
+/// Verify the packaged app has exactly the five read-only secret bind mounts.
+pub fn verify_app_secret_mounts(mounts: &[Value]) -> Result<()> {
+    verify_app_secret_mounts_with(mounts, false)
+}
+
+/// Verify app mounts, additionally requiring update-secret when its file exists.
+pub fn verify_app_secret_mounts_for(root: &Path, mounts: &[Value]) -> Result<()> {
+    verify_app_secret_mounts_with(mounts, update_secret_enabled(root)?)
+}
+
+fn verify_app_secret_env(info: &Value, update_secret: bool, instance_id: &str) -> Result<BTreeMap<String, String>> {
     let entries = info["Config"]["Env"]
         .as_array()
         .ok_or_else(|| anyhow!("App container environment is unavailable"))?;
@@ -1404,11 +1516,14 @@ pub fn verify_app_secret_container(info: &Value) -> Result<()> {
             "App container environment repeats {key}"
         );
     }
-    let allowed_file_keys: BTreeSet<String> = crate::provisioning::RUNTIME_SECRET_FILES
+    let mut allowed_file_keys: BTreeSet<String> = crate::provisioning::RUNTIME_SECRET_FILES
         .iter()
         .map(|(key, _)| format!("{key}_FILE"))
         .collect();
-    for key in env.keys() {
+    if update_secret {
+        allowed_file_keys.insert("FACTORIX_UPDATE_SECRET_FILE".to_string());
+    }
+    for (key, value) in &env {
         let direct_forbidden = matches!(
             key.as_str(),
             "FACTORIX_DATABASE_URL"
@@ -1432,6 +1547,23 @@ pub fn verify_app_secret_container(info: &Value) -> Result<()> {
                 "App container receives an unexpected *_FILE credential variable"
             );
         }
+        if key.starts_with("FACTORIX_UPDATE_") {
+            ensure!(
+                update_secret,
+                "App container receives an update variable without an update secret"
+            );
+            match key.as_str() {
+                "FACTORIX_UPDATE_SECRET_FILE" => ensure!(
+                    value == UPDATE_SECRET_DESTINATION,
+                    "App container update secret reference differs from the fixed destination"
+                ),
+                "FACTORIX_UPDATE_INSTANCE_ID" => ensure!(
+                    value == instance_id,
+                    "App container update instance identity differs from the installation"
+                ),
+                _ => bail!("App container receives an unexpected update variable"),
+            }
+        }
     }
     for (key, name) in crate::provisioning::RUNTIME_SECRET_FILES {
         let file_key = format!("{key}_FILE");
@@ -1441,10 +1573,37 @@ pub fn verify_app_secret_container(info: &Value) -> Result<()> {
             "App container is missing the expected {file_key} mount reference"
         );
     }
+    if update_secret {
+        ensure!(
+            env.get("FACTORIX_UPDATE_SECRET_FILE").map(String::as_str)
+                == Some(UPDATE_SECRET_DESTINATION),
+            "App container is missing the expected FACTORIX_UPDATE_SECRET_FILE reference"
+        );
+        ensure!(
+            env.get("FACTORIX_UPDATE_INSTANCE_ID").map(String::as_str) == Some(instance_id),
+            "App container is missing the expected FACTORIX_UPDATE_INSTANCE_ID value"
+        );
+    }
+    Ok(env)
+}
+
+/// Verify app container environment and bind mounts for a secret-file-enabled installation.
+pub fn verify_app_secret_container(info: &Value) -> Result<()> {
+    verify_app_secret_env(info, false, "")?;
     let mounts = info["Mounts"]
         .as_array()
         .ok_or_else(|| anyhow!("App container mount metadata is unavailable"))?;
     verify_app_secret_mounts(mounts)
+}
+
+/// Verify app container environment and bind mounts, allowing update-secret when its file exists.
+pub fn verify_app_secret_container_for(root: &Path, info: &Value, instance_id: &str) -> Result<()> {
+    let update_secret = update_secret_enabled(root)?;
+    verify_app_secret_env(info, update_secret, instance_id)?;
+    let mounts = info["Mounts"]
+        .as_array()
+        .ok_or_else(|| anyhow!("App container mount metadata is unavailable"))?;
+    verify_app_secret_mounts_with(mounts, update_secret)
 }
 
 /// Verify the running project's identity, data services, app role and readiness.
@@ -1520,6 +1679,7 @@ pub fn verify_runtime(
     let mut containers: BTreeMap<&str, String> = BTreeMap::new();
     let mut healthy: BTreeMap<&str, bool> = BTreeMap::new();
     let mut images_ok = true;
+    let allowed_release_versions = allowed_data_release_versions(root, &manifest.version)?;
 
     for service in SERVICES {
         let image = manifest
@@ -1567,10 +1727,20 @@ pub fn verify_runtime(
             labels["com.factorix.provisioning-id"].as_str() == Some(provisioning_id),
             "Container {service} belongs to another provisioning operation"
         );
-        ensure!(
-            labels["com.factorix.release-version"].as_str() == Some(manifest.version.as_str()),
-            "Container {service} runs another release"
-        );
+        let release_label = labels["com.factorix.release-version"]
+            .as_str()
+            .unwrap_or("");
+        if *service == "app" {
+            ensure!(
+                release_label == manifest.version.as_str(),
+                "Container {service} runs another release"
+            );
+        } else {
+            ensure!(
+                allowed_release_versions.contains(release_label),
+                "Container {service} runs another release"
+            );
+        }
         if !running {
             pending = true;
         }
@@ -1595,7 +1765,7 @@ pub fn verify_runtime(
 
         if *service == "app" {
             if app_secret_files {
-                verify_app_secret_container(info)?;
+                verify_app_secret_container_for(root, info, instance_id)?;
                 checks.insert(
                     "app_secret_files".to_string(),
                     json!({"ok": true, "mounts": crate::provisioning::RUNTIME_SECRET_FILES.len()}),
@@ -2122,6 +2292,8 @@ fn pem_der(pem: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+    use std::path::Path;
 
     #[test]
     fn relative_paths_stay_contained() {
@@ -2552,6 +2724,120 @@ mod tests {
         let mut legacy_shape = manifest_value(None);
         legacy_shape["ota"] = serde_json::json!(false);
         assert!(serde_json::from_value::<Manifest>(legacy_shape).is_err());
+    }
+
+    #[test]
+    fn release_version_history_is_strict_and_absent_means_current_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(
+            allowed_data_release_versions(root, "1.0.0-beta.1").unwrap(),
+            BTreeSet::from(["1.0.0-beta.1".to_string()])
+        );
+        crate::registry::write_json(
+            &root.join(RELEASE_VERSIONS_FILE),
+            &vec!["1.0.0-beta.1".to_string(), "1.0.0-beta.2".to_string()],
+        )
+        .unwrap();
+        let allowed = allowed_data_release_versions(root, "1.0.0-beta.2").unwrap();
+        assert!(allowed.contains("1.0.0-beta.1"));
+        assert!(allowed.contains("1.0.0-beta.2"));
+        assert!(allowed_data_release_versions(root, "1.0.0-beta.3").is_err());
+        crate::registry::write_json(
+            &root.join(RELEASE_VERSIONS_FILE),
+            &vec!["1.0.0-beta.1 arbitrary".to_string()],
+        )
+        .unwrap();
+        assert!(allowed_data_release_versions(root, "1.0.0-beta.1").is_err());
+    }
+
+    fn secret_mounts(root: &Path, include_update: bool) -> Vec<Value> {
+        let mut mounts = Vec::new();
+        for (_, name) in crate::provisioning::RUNTIME_SECRET_FILES {
+            mounts.push(json!({
+                "Type": "bind",
+                "Source": root.join("runtime-secrets").join(name).to_string_lossy(),
+                "Destination": crate::provisioning::secret_file_destination(name),
+                "RW": false,
+            }));
+        }
+        if include_update {
+            mounts.push(json!({
+                "Type": "bind",
+                "Source": root.join(UPDATE_SECRET_FILE).to_string_lossy(),
+                "Destination": UPDATE_SECRET_DESTINATION,
+                "RW": false,
+            }));
+        }
+        mounts
+    }
+
+    fn app_secret_env(root: &Path, instance_id: &str, include_update: bool) -> Value {
+        let mut env: Vec<String> = crate::provisioning::RUNTIME_SECRET_FILES
+            .iter()
+            .map(|(key, name)| {
+                format!("{key}_FILE={}", crate::provisioning::secret_file_destination(name))
+            })
+            .collect();
+        if include_update {
+            env.push(format!("FACTORIX_UPDATE_SECRET_FILE={UPDATE_SECRET_DESTINATION}"));
+            env.push(format!("FACTORIX_UPDATE_INSTANCE_ID={instance_id}"));
+        }
+        env.push("FACTORIX_ENVIRONMENT=production".into());
+        json!({
+            "Config": {"Env": env},
+            "Mounts": secret_mounts(root, include_update),
+        })
+    }
+
+    #[test]
+    fn update_secret_mount_and_env_require_marker_and_exact_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut mounts = secret_mounts(root, false);
+        let info = app_secret_env(root, "instance-1", false);
+        verify_app_secret_mounts(&mounts).unwrap();
+        verify_app_secret_container(&info).unwrap();
+        assert!(!update_secret_enabled(root).unwrap());
+        assert_eq!(expected_app_secret_mount_count(root).unwrap(), 5);
+        assert!(verify_app_secret_mounts_for(root, &mounts).is_ok());
+
+        let marker = root.join(UPDATE_SECRET_FILE);
+        fs::write(&marker, b"synthetic-update-secret").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(update_secret_enabled(root).unwrap());
+        assert_eq!(expected_app_secret_mount_count(root).unwrap(), 6);
+        mounts = secret_mounts(root, true);
+        let info = app_secret_env(root, "instance-1", true);
+        verify_app_secret_mounts_for(root, &mounts).unwrap();
+        verify_app_secret_container_for(root, &info, "instance-1").unwrap();
+        assert!(verify_app_secret_mounts(&mounts).is_err());
+        assert!(verify_app_secret_mounts_for(root, &secret_mounts(root, false)).is_err());
+        let mut writeable = mounts.clone();
+        let last = writeable.last_mut().unwrap();
+        last["RW"] = json!(true);
+        assert!(verify_app_secret_mounts_for(root, &writeable).is_err());
+        let mut wrong_source = mounts.clone();
+        wrong_source.last_mut().unwrap()["Source"] = json!("/tmp/other-secret");
+        assert!(verify_app_secret_mounts_for(root, &wrong_source).is_err());
+
+        let mut wrong_id = app_secret_env(root, "instance-2", true);
+        assert!(verify_app_secret_container_for(root, &wrong_id, "instance-1").is_err());
+        wrong_id["Config"]["Env"].as_array_mut().unwrap().push(json!("FACTORIX_UPDATE_SECRET=leak"));
+        assert!(verify_app_secret_container_for(root, &wrong_id, "instance-1").is_err());
+        let mut extra = app_secret_env(root, "instance-1", true);
+        extra["Config"]["Env"].as_array_mut().unwrap().push(json!("FACTORIX_UPDATE_OTHER=unexpected"));
+        assert!(verify_app_secret_container_for(root, &extra, "instance-1").is_err());
+        let mut missing = app_secret_env(root, "instance-1", false);
+        assert!(verify_app_secret_container_for(root, &missing, "instance-1").is_err());
+        missing["Config"]["Env"].as_array_mut().unwrap().push(json!(format!("FACTORIX_UPDATE_SECRET_FILE={UPDATE_SECRET_DESTINATION}")));
+        missing["Config"]["Env"].as_array_mut().unwrap().push(json!("FACTORIX_UPDATE_INSTANCE_ID=instance-1"));
+        missing["Mounts"] = Value::Array(secret_mounts(root, true));
+        assert!(verify_app_secret_container_for(root, &missing, "instance-1").is_ok());
     }
 }
 

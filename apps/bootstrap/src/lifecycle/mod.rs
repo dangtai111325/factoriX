@@ -194,10 +194,11 @@ pub fn provision(
     write_inventory(root, j)
 }
 
-pub fn project_containers(
+fn project_containers_inner(
     d: &Docker,
     i: &Installation,
     j: &Journal,
+    allowed_data_versions: Option<&BTreeSet<String>>,
 ) -> Result<BTreeMap<String, String>> {
     let p = &i.plan.project;
     let all = d.text(&[
@@ -218,11 +219,21 @@ pub fn project_containers(
         ])?;
         let svc = v["com.docker.compose.service"].as_str().unwrap_or("");
         let known = j.owned_resources.get(&format!("container:{svc}"));
+        let label_version = v["com.factorix.release-version"]
+            .as_str()
+            .unwrap_or("");
+        let version_ok = if svc == "app" {
+            label_version == i.release_version
+        } else if let Some(allowed) = allowed_data_versions {
+            allowed.contains(label_version)
+        } else {
+            crate::verification::valid_release_version_label(label_version)
+        };
         ensure!(
             v["com.factorix.managed"] == "true"
                 && v["com.factorix.instance-id"] == i.plan.id.to_string()
                 && v["com.factorix.provisioning-id"] == j.operation_id.to_string()
-                && v["com.factorix.release-version"] == i.release_version
+                && version_ok
                 && SERVICES.contains(&svc)
                 && ids.insert(svc.to_string(), id.to_string()).is_none(),
             "Unrecognized container in project; no destructive action taken"
@@ -233,6 +244,24 @@ pub fn project_containers(
         );
     }
     Ok(ids)
+}
+
+pub fn project_containers(
+    d: &Docker,
+    i: &Installation,
+    j: &Journal,
+) -> Result<BTreeMap<String, String>> {
+    project_containers_inner(d, i, j, None)
+}
+
+pub(crate) fn project_containers_for_root(
+    root: &Path,
+    d: &Docker,
+    i: &Installation,
+    j: &Journal,
+) -> Result<BTreeMap<String, String>> {
+    let allowed = crate::verification::allowed_data_release_versions(root, &i.release_version)?;
+    project_containers_inner(d, i, j, Some(&allowed))
 }
 
 pub fn assert_images(d: &Docker, m: &Manifest) -> Result<()> {
@@ -496,6 +525,7 @@ fn validate_project_postgres_target(
 
 fn verify_project_postgres_target(
     d: &Docker,
+    root: &Path,
     i: &Installation,
     j: &Journal,
     m: &Manifest,
@@ -503,7 +533,7 @@ fn verify_project_postgres_target(
     network_name: &str,
     network_info: &Value,
 ) -> Result<()> {
-    let ids = project_containers(d, i, j)?;
+    let ids = project_containers_for_root(root, d, i, j)?;
     let pg_id = ids
         .get("postgres")
         .ok_or_else(|| anyhow!("Managed PostgreSQL container identity is missing; refusing maintenance container"))?;
@@ -557,7 +587,7 @@ fn run_packaged_maintenance_job(
     let name = maintenance_job_name(i, kind);
     reconcile_maintenance_jobs(d, i, j, &image_id, &network_id, &network_name)?;
     let (_, network_info) = owned_network(d, i, j)?;
-    verify_project_postgres_target(d, i, j, &m, &network_id, &network_name, &network_info)?;
+    verify_project_postgres_target(d, root, i, j, &m, &network_id, &network_name, &network_info)?;
     let projected = write_maintenance_env(root, &projected_maintenance_env(&deployment_env, env_keys)?)?;
     let env_path = projected
         .to_str()
@@ -677,7 +707,7 @@ fn start_core(
 ) -> Result<Value> {
     let m = manifest(root, i)?;
     assert_images(d, &m)?;
-    let existing = project_containers(d, i, j)?;
+    let existing = project_containers_for_root(root, d, i, j)?;
     for svc in SERVICES {
         if !existing.contains_key(svc) {
             j.owned_resources.remove(&format!("container:{svc}"));
@@ -750,7 +780,7 @@ fn start_core(
         ],
         390,
     )?;
-    for (svc, id) in project_containers(d, i, j)? {
+    for (svc, id) in project_containers_for_root(root, d, i, j)? {
         j.owned_resources.insert(format!("container:{svc}"), id);
     }
     j.intended_resources.remove("compose-up");
@@ -776,6 +806,10 @@ pub fn start(
     j: &mut Journal,
     bootstrap: DatabaseBootstrap,
 ) -> Result<Value> {
+    ensure!(
+        !root.join(crate::registry::UPDATE_JOURNAL_FILE).exists(),
+        "An update transaction is pending; reconcile it before starting the installation"
+    );
     start_core(d, root, i, j, bootstrap)
 }
 
@@ -787,7 +821,7 @@ pub(crate) fn inspect_installed_containers(
     m: &Manifest,
 ) -> Result<BTreeMap<String, (String, String)>> {
     d.check_identity()?;
-    let ids = project_containers(d, i, j)?;
+    let ids = project_containers_for_root(root, d, i, j)?;
     ensure!(ids.len() == 4, "Expected four owned service containers");
     let mut observed = BTreeMap::new();
     for (svc, id) in &ids {
@@ -814,8 +848,8 @@ pub(crate) fn inspect_installed_containers(
         let secret_mounts = if svc == "app" {
             let env = verification::deployment_env(root)?;
             if crate::provisioning::app_secret_files_enabled(&env)? {
-                verification::verify_app_secret_mounts(mounts)?;
-                crate::provisioning::RUNTIME_SECRET_FILES.len()
+                verification::verify_app_secret_mounts_for(root, mounts)?;
+                verification::expected_app_secret_mount_count(root)?
             } else {
                 0
             }
@@ -939,6 +973,7 @@ pub fn uninstall(
         !j.kind.starts_with("uninstall-") || j.state == "COMPLETE" || j.kind == mode,
         "Resume the originally confirmed uninstall mode first"
     );
+    crate::update_agent::unregister(i.plan.id, root, delete_data)?;
     let env_file = root.join(verification::ENV_FILE);
     let app_secret_files = if delete_data && env_file.exists() {
         registry::no_links(&env_file)?;
@@ -955,7 +990,7 @@ pub fn uninstall(
     j.state = "IN_PROGRESS".into();
     j.stage(root, "Stopping")?;
     stop(d, i, j)?;
-    for (svc, id) in project_containers(d, i, j)? {
+    for (svc, id) in project_containers_for_root(root, d, i, j)? {
         j.stage(root, &format!("Removing:{svc}"))?;
         d.check_identity()?;
         d.run(&["container", "rm", &id], None, 30)?;
@@ -1020,10 +1055,18 @@ pub fn uninstall(
             "resource-inventory.json",
             "installation.json",
             "journal.json",
+            crate::registry::UPDATE_JOURNAL_FILE,
+            crate::verification::RELEASE_VERSIONS_FILE,
+            crate::verification::UPDATE_SECRET_FILE,
         ] {
             let path = root.join(name);
             if path.exists() {
                 registry::no_links(&path)?;
+                let metadata = fs::symlink_metadata(&path)?;
+                ensure!(
+                    metadata.file_type().is_file(),
+                    "Preserving unexpected non-file installation path"
+                );
                 fs::remove_file(path)?;
             }
         }

@@ -467,7 +467,7 @@ dependencies = [
 
 [[package]]
 name = "factorixctl"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -482,6 +482,7 @@ dependencies = [
  "rand 0.8.8",
  "regex",
  "reqwest",
+ "ring",
  "rust-embed",
  "semver",
  "serde",

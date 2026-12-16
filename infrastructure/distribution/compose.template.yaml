@@ -84,6 +84,8 @@ services:
         target: tdengine-dsn
       - source: data-key
         target: data-key
+      - source: update-secret
+        target: update-secret
       - source: bootstrap-token
         target: bootstrap-token
     environment:
@@ -95,6 +97,8 @@ services:
       FACTORIX_RABBITMQ_MGMT_URL: http://rabbitmq:15672
       FACTORIX_TDENGINE_DSN_FILE: /run/secrets/tdengine-dsn
       FACTORIX_DATA_KEY_FILE: /run/secrets/data-key
+      FACTORIX_UPDATE_SECRET_FILE: /run/secrets/update-secret
+      FACTORIX_UPDATE_INSTANCE_ID: ${FX_INSTANCE_ID:?required}
       FACTORIX_BOOTSTRAP_TOKEN_FILE: /run/secrets/bootstrap-token
       FACTORIX_WEB_ORIGIN: ${FACTORIX_WEB_ORIGIN:?required}
       FACTORIX_COOKIE_SECURE: ${FACTORIX_COOKIE_SECURE:?required}
@@ -123,5 +127,6 @@ secrets:
   tdengine-dsn: {file: ./runtime-secrets/tdengine-dsn}
   data-key: {file: ./runtime-secrets/data-key}
   bootstrap-token: {file: ./runtime-secrets/bootstrap-token}
+  update-secret: {file: ./update-secret}
 networks:
   factorix-net: {external: true, name: '${FX_NETWORK_NAME:?required}'}
