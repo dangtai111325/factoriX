@@ -1,3 +1,4 @@
+import { clearFirstRunHandoff, firstRunHeader } from '../../features/installation/firstRun';
 import React, { useEffect, useRef, useState } from 'react';
 import { Navigate, useNavigate } from 'react-router-dom';
 import {
@@ -83,7 +84,7 @@ function makeUuid(): string {
 
 export const SetupPage: React.FC = () => {
   const navigate = useNavigate();
-  const { isAuthenticated, setupCodeRequired, refreshSession } = useAuth();
+  const { isAuthenticated, setupCodeRequired, refreshSession, signIn, state } = useAuth();
   const { loading: installLoading, setupRequired, refresh: refreshInstallation } = useInstallation();
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
@@ -96,7 +97,8 @@ export const SetupPage: React.FC = () => {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
-  const [setupCode, setSetupCode] = useState('');
+  const [generatedPassword, setGeneratedPassword] = useState(false);
+  const [signInFailed, setSignInFailed] = useState(false);
   const [showHints, setShowHints] = useState(false);
 
   const [errors, setErrors] = useState<FieldErrors>({});
@@ -112,6 +114,20 @@ export const SetupPage: React.FC = () => {
   }
 
   const checks = passwordChecks(password, username);
+
+  const generatePassword = () => {
+    if (!globalThis.crypto?.getRandomValues) return;
+    const bytes = globalThis.crypto.getRandomValues(new Uint8Array(24));
+    const generated = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('') + 'aA7!';
+    if (validateNewPassword(generated, username)) {
+      setFormError('Choose a different username or enter a password manually.');
+      return;
+    }
+    setFormError(null);
+    setPassword(generated);
+    setConfirmPassword(generated);
+    setGeneratedPassword(true);
+  };
 
   const selectRole = (next: InstallationRole) => {
     setRole(next);
@@ -181,9 +197,6 @@ export const SetupPage: React.FC = () => {
     if (passErr) next.password = passErr;
     const confErr = validateConfirmPassword(password, confirmPassword);
     if (confErr) next.confirmPassword = confErr;
-    if (setupCodeRequired && !setupCode.trim()) {
-      next.setupCode = 'Enter the installation setup code.';
-    }
 
     setErrors(next);
     const firstKey = Object.keys(next)[0];
@@ -197,7 +210,6 @@ export const SetupPage: React.FC = () => {
         username: 'setup-username',
         password: 'setup-password',
         confirmPassword: 'setup-confirm-password',
-        setupCode: 'setup-code',
       };
       const el = document.getElementById(idMap[firstKey] || '');
       if (el instanceof HTMLElement) el.focus();
@@ -211,8 +223,10 @@ export const SetupPage: React.FC = () => {
     setFormError(null);
     if (!validateStep2()) return;
 
-    const submittedSetupCode = setupCode.trim() || undefined;
-    setSetupCode('');
+    if (state.status === 'checking' || (setupCodeRequired && !firstRunHeader())) {
+      setFormError('Open FactoriX Manager, select this installation and choose Continue setup.');
+      return;
+    }
     setSubmitting(true);
     try {
       await setupInstallation({
@@ -221,7 +235,6 @@ export const SetupPage: React.FC = () => {
         timezone: timezone.trim(),
         advertised_endpoint: role === 'CENTER' && advertisedEndpoint.trim() ? advertisedEndpoint.trim() : null,
         idempotency_key: idempotencyKeyRef.current,
-        setup_code: submittedSetupCode,
         admin: {
           login: username.trim(),
           email: email.trim().toLowerCase(),
@@ -235,7 +248,16 @@ export const SetupPage: React.FC = () => {
       } catch {
         // Ignore
       }
+      clearFirstRunHandoff();
+      setPassword('');
+      setConfirmPassword('');
       setStep(3);
+      try {
+        await signIn(username.trim(), password);
+        await refreshInstallation();
+      } catch {
+        setSignInFailed(true);
+      }
     } catch (err) {
       const apiErr = err as AuthApiError;
       const mapped: FieldErrors = {};
@@ -254,6 +276,18 @@ export const SetupPage: React.FC = () => {
       setSubmitting(false);
     }
   };
+
+  if (step === 3 && isAuthenticated && !installLoading && !setupRequired) {
+    return <Navigate to="/overview" replace />;
+  }
+  if (step !== 3 && state.status !== 'checking' && setupCodeRequired && !firstRunHeader()) {
+    return (
+      <AuthShell variant="register">
+        <h1 className="text-xl font-semibold text-[#111B37]">Continue from FactoriX Manager</h1>
+        <p className="mt-2 text-[#657794]">Open FactoriX Manager, select this installation and choose Continue setup.</p>
+      </AuthShell>
+    );
+  }
 
   return (
     <AuthShell variant="register">
@@ -493,18 +527,13 @@ export const SetupPage: React.FC = () => {
                 </div>
               )}
 
-              {setupCodeRequired && (
-                <AuthField
-                  id="setup-code"
-                  label="Setup code"
-                  value={setupCode}
-                  onChange={setSetupCode}
-                  type="password"
-                  autoComplete="one-time-code"
-                  placeholder="Get the code from FactoriX Manager"
-                  error={errors.setupCode}
-                  icon={UserRound}
-                />
+              {globalThis.crypto?.getRandomValues && (
+                <button type="button" onClick={generatePassword} className="text-sm font-semibold text-[#334568]">
+                  Generate strong password
+                </button>
+              )}
+              {generatedPassword && (
+                <p className="text-sm text-[#657794]">Save this password in your password manager before continuing.</p>
               )}
             </div>
           </div>
@@ -529,7 +558,7 @@ export const SetupPage: React.FC = () => {
                   Creating installation…
                 </>
               ) : (
-                'Create installation'
+                'Create account and sign in'
               )}
             </button>
           </div>
@@ -553,6 +582,7 @@ export const SetupPage: React.FC = () => {
             {readyState === 'starting' ? 'Starting services…' : readyState === 'ready' ? 'Installation ready' : 'Waiting for services'}
           </div>
           <p className="text-[13px] text-[#657794]">{readyDetail}</p>
+          {signInFailed && <p role="alert">Your account was created. Sign in with your saved password.</p>}
           <div className="flex items-center justify-center gap-3 pt-2">
             {readyState === 'error' && (
               <button

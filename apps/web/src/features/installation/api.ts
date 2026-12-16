@@ -1,3 +1,4 @@
+import { firstRunHeader } from './firstRun';
 import { readCookie } from '../auth/services/csrf';
 import type { AuthApiError } from '../auth/services/authClient';
 import type {
@@ -66,15 +67,13 @@ export function getInstallationStatusOrProfile(): Promise<InstallationPublicStat
 }
 
 export function setupInstallation(payload: InstallationSetupPayload): Promise<InstallationProfile> {
-  const { setup_code, ...body } = payload;
+  const proof = firstRunHeader();
   const headers: Record<string, string> = {};
-  if (setup_code?.trim()) {
-    headers['X-Bootstrap-Token'] = setup_code.trim();
-  }
+  if (proof) headers['X-Factorix-Setup-Handoff'] = proof;
   return installFetch<InstallationProfile>('/api/v1/installation/setup', {
     method: 'POST',
     headers,
-    body: JSON.stringify(body),
+    body: JSON.stringify(payload),
   });
 }
 

@@ -5,6 +5,9 @@ import { AuthProvider } from './features/auth';
 import { InstallationProvider } from './features/installation';
 import { App } from './App';
 import './index.css';
+import { loadFirstRunHandoff } from './features/installation/firstRun';
+
+loadFirstRunHandoff();
 
 ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
   <React.StrictMode>

@@ -63,7 +63,7 @@ const ACTIONS: &[&str] = &[
     "uninstall-preview",
     "uninstall",
     "verify",
-    "setup-code",
+    "start-first-run",
     "resume",
     "cancel",
 ];

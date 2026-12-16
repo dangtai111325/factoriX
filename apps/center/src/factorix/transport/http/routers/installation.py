@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import hmac
+import re
+import time
 from typing import Any
+from urllib.parse import urlsplit
 
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -41,6 +45,28 @@ async def get_installation(
     return await get_authenticated_profile(session, data_dir=_settings().data_dir)
 
 
+_FIRST_RUN_PROOF = re.compile(r"v1\.([1-9][0-9]{0,10})\.([0-9a-f]{32})\.([0-9a-f]{64})", re.ASCII)
+
+
+def _valid_first_run_proof(proof: str, key: str, origin: str, now: int) -> bool:
+    match = _FIRST_RUN_PROOF.fullmatch(proof) if len(proof) <= 112 else None
+    if match is None or not key:
+        return False
+    issued, nonce, tag = match.groups()
+    if not -30 <= now - int(issued) <= 900:
+        return False
+    try:
+        url = urlsplit(origin)
+        valid_transport = url.scheme == "https" or (url.scheme == "http" and url.hostname == "127.0.0.1")
+    except ValueError:
+        return False
+    if not (valid_transport and url.hostname and url.username is None and url.password is None
+            and not url.path and not url.query and not url.fragment):
+        return False
+    message = f"factorix-first-run-v1\n{issued}\n{nonce}\n{origin}".encode("utf-8")
+    return hmac.compare_digest(hmac.digest(key.encode("utf-8"), message, "sha256").hex(), tag)
+
+
 @router.post("/api/v1/installation/setup", status_code=201)
 async def setup(
     request: Request,
@@ -49,7 +75,14 @@ async def setup(
 ) -> dict[str, Any]:
     """Atomically initialize singleton role (EDGE/CENTER) + initial admin + TLS identity."""
     cfg = _settings()
-    require_bootstrap_token(cfg, request.headers.get("x-bootstrap-token"))
+    proofs = request.headers.getlist("x-factorix-setup-handoff")
+    bootstrap = request.headers.getlist("x-bootstrap-token")
+    if proofs:
+        if (bootstrap or len(proofs) != 1
+                or not _valid_first_run_proof(proofs[0], cfg.bootstrap_token, cfg.web_origin.rstrip("/"), int(time.time()))):
+            raise AppError(403, "SETUP_HANDOFF_DENIED", "Reopen FactoriX Manager and choose Continue setup.")
+    else:
+        require_bootstrap_token(cfg, request.headers.get("x-bootstrap-token"))
     result = await setup_installation(session, body, data_dir=cfg.data_dir)
     await _commit_now(session)
     return result

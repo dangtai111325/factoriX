@@ -516,8 +516,8 @@ pub fn web_action(path: Option<&Path>, name: &str, body: Value) -> Result<Value>
         _ => {
             let id: Uuid =
                 serde_json::from_value(body.get("instance").cloned().unwrap_or(Value::Null))?;
-            if name == "setup-code" {
-                return Ok(json!({"code":installation::setup_code(&d,&r,id)?}));
+            if name == "start-first-run" {
+                return installation::start_first_run(&d, &r, id);
             }
             let delete = body["delete_data"].as_bool().unwrap_or(false);
             ensure!(

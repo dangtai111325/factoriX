@@ -17,7 +17,6 @@ import {
   mount,
   normalizeChecks,
   pilot,
-  revealDialog,
   text,
   toast,
 } from './ui.js';
@@ -979,30 +978,30 @@ export function createWizard({ rail, stage, onManager, onRestart }) {
   // Station 05 — handover
   // -------------------------------------------------------------------------------------------
 
-  async function showSetupCode() {
-    const id = instanceId(state.installed && state.installed.instance);
-    if (!id) {
-      toast('The installer did not report an instance id, so the setup code cannot be requested.', 'bad');
-      return;
-    }
+  async function continueSetup(id, expectedUrl) {
     try {
       const result = await execute({
         host: document.getElementById('handover-host') || document.getElementById('main'),
-        name: 'setup-code',
+        name: 'start-first-run',
         body: { instance: id },
-        title: 'Requesting the setup code',
+        title: 'Authorizing first-run setup',
       });
-      const code = text(result.code, '');
-      if (!code) {
-        toast('The installer returned no setup code.', 'bad');
+      if (result.url !== expectedUrl) throw new Error('The installation address changed. Reopen Manager and retry.');
+      const target = new URL(expectedUrl);
+      if (target.username || target.password || target.pathname !== '/' || target.search || target.hash
+        || !(target.protocol === 'https:' || (target.protocol === 'http:' && target.hostname === '127.0.0.1'))) {
+        throw new Error('First-run setup requires local-only HTTP or verified HTTPS.');
+      }
+      if (result.already_initialized === true) {
+        window.location.replace(target.href);
         return;
       }
-      await revealDialog({
-        title: 'First-run setup code',
-        label: 'Enter this code once in FactoriX to claim the administrator account.',
-        value: code,
-        note: 'Treat it as a credential: it is shown only when requested, and it stops working after the first administrator is created.',
-      });
+      if (typeof result.proof !== 'string' || !/^v1\.[1-9][0-9]{0,10}\.[0-9a-f]{32}\.[0-9a-f]{64}$/.test(result.proof)) {
+        throw new Error('First-run setup authorization was unavailable. Retry in Manager.');
+      }
+      target.pathname = '/setup';
+      target.hash = 'first-run=' + result.proof;
+      window.location.replace(target.href);
     } catch (error) {
       toast(error.message, 'bad');
     }
@@ -1048,7 +1047,7 @@ export function createWizard({ rail, stage, onManager, onRestart }) {
       card({
         title: 'Next',
         children: el('ol', { class: 'dialog-list' }, [
-          el('li', {}, [el('span', { 'aria-hidden': 'true', text: '1' }), el('span', { text: 'Open the appliance and create the administrator with the first-run setup code.' })]),
+          el('li', {}, [el('span', { 'aria-hidden': 'true', text: '1' }), el('span', { text: 'Choose Continue setup to create the first administrator.' })]),
           el('li', {}, [el('span', { 'aria-hidden': 'true', text: '2' }), el('span', { text: 'Confirm the appliance reports healthy, then point collectors at the plant network.' })]),
           el('li', {}, [el('span', { 'aria-hidden': 'true', text: '3' }), el('span', { text: 'Keep this console for start, stop, repair and removal; it can be closed at any time.' })]),
         ]),
@@ -1058,21 +1057,10 @@ export function createWizard({ rail, stage, onManager, onRestart }) {
     body.append(el('div', { class: 'stack--tight', id: 'handover-host' }));
 
     const footer = [
-      url
-        ? el('a', {
-            class: 'btn',
-            href: url,
-            target: '_blank',
-            rel: 'noopener noreferrer',
-            text: 'Open FactoriX',
-          })
-        : null,
-      el('button', {
-        class: 'btn',
-        type: 'button',
-        text: 'Show setup code',
-        on: { click: () => showSetupCode() },
-      }),
+      url && id && runtime === 'AWAITING_FIRST_RUN'
+        ? el('button', { class: 'btn', type: 'button', text: 'Continue setup',
+            on: { click: () => continueSetup(id, url) } })
+        : url ? el('a', { class: 'btn', href: url, target: '_blank', rel: 'noopener noreferrer', text: 'Open FactoriX' }) : null,
       el('div', { class: 'spacer' }),
       el('button', {
         class: 'btn btn--quiet',
@@ -1091,7 +1079,7 @@ export function createWizard({ rail, stage, onManager, onRestart }) {
     return sheet({
       index: 4,
       title: 'Handover',
-      lead: 'The appliance is installed and the console reported the state below. The first-run setup code is the only credential this window can hand over.',
+      lead: 'The appliance is installed. Continue setup here to create the first administrator.',
       body,
       footer,
     });

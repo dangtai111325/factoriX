@@ -338,3 +338,21 @@ async def test_http_installation_routes_and_center_ot_denial(monkeypatch: pytest
         assert r_auth.json()["role"] == "CENTER"
         assert r_auth.json()["capabilities"]["can_manage_fleet"] is True
         assert "private" not in r_auth.text.lower()
+
+
+def test_manager_first_run_proof_interop_and_bounds():
+    from factorix.transport.http.routers.installation import _valid_first_run_proof
+
+    key = "synthetic-setup-test-key"
+    origin = "http://127.0.0.1:18980"
+    proof = "v1.1770000000.0123456789abcdef0123456789abcdef.6f44a93a4c5a300043ec52685bde47dff68980edc673d2ed856ae30397d88e40"
+    assert _valid_first_run_proof(proof, key, origin, 1770000000)
+    assert _valid_first_run_proof(proof, key, origin, 1770000900)
+    assert not _valid_first_run_proof(proof, key, origin, 1770000901)
+    assert not _valid_first_run_proof(proof, key, origin, 1769999969)
+    assert not _valid_first_run_proof(proof, key, "http://127.0.0.1:18982", 1770000000)
+    assert not _valid_first_run_proof(proof, key, "http://192.0.2.10:18980", 1770000000)
+    assert not _valid_first_run_proof(proof, "wrong", origin, 1770000000)
+    assert not _valid_first_run_proof(proof, "", origin, 1770000000)
+    assert not _valid_first_run_proof(proof + "\n", key, origin, 1770000000)
+    assert not _valid_first_run_proof("", key, origin, 1770000000)

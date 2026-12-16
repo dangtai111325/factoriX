@@ -36,7 +36,6 @@ export interface InstallationSetupPayload {
   timezone: string;
   advertised_endpoint?: string | null;
   idempotency_key: string;
-  setup_code?: string;
   admin: {
     login: string;
     email: string;

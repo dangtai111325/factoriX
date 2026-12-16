@@ -354,20 +354,32 @@ pub fn instance_view(i: &Installation) -> Value {
     json!({"instance":i.plan.id,"id":i.plan.id,"label":i.plan.settings.label,"state":i.state,"version":i.release_version,"url":i.plan.url,"project":i.plan.project,"http_port":i.plan.http_port,"https_port":i.plan.https_port})
 }
 
-pub fn setup_code(d: &Docker, r: &Registry, id: Uuid) -> Result<String> {
+fn first_run_proof(key: &str, origin: &str, issued: i64, nonce: &str) -> String {
+    let message = format!("factorix-first-run-v1\n{issued}\n{nonce}\n{origin}");
+    let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, key.as_bytes());
+    let tag = ring::hmac::sign(&key, message.as_bytes());
+    format!("v1.{issued}.{nonce}.{}", hex::encode(tag.as_ref()))
+}
+
+pub fn start_first_run(d: &Docker, r: &Registry, id: Uuid) -> Result<Value> {
     let (i, j) = current(d, r, id)?;
     let root = r.instance(id);
-    ensure!(
-        lifecycle::verify(d, &root, &i, &j)?["state"] == "AWAITING_FIRST_RUN",
-        "Setup code is available only during first-run handoff"
-    );
-    let env = fs::read_to_string(root.join("installation.env"))?;
-    Ok(env
-        .lines()
-        .find_map(|l| l.strip_prefix("FACTORIX_BOOTSTRAP_TOKEN="))
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Setup code is missing"))?
-        .to_string())
+    let state = lifecycle::verify(d, &root, &i, &j)?;
+    if state["state"] == "READY" {
+        return Ok(json!({"already_initialized": true, "url": i.plan.url}));
+    }
+    ensure!(state["state"] == "AWAITING_FIRST_RUN", "First-run setup is not available in this state");
+    let origin = i.plan.url.trim_end_matches('/');
+    let url = reqwest::Url::parse(origin).context("Invalid installation origin")?;
+    ensure!(url.path() == "/" && url.username().is_empty() && url.password().is_none()
+        && url.query().is_none() && url.fragment().is_none(), "Invalid installation origin");
+    ensure!(url.scheme() == "https" || (url.scheme() == "http" && url.host_str() == Some("127.0.0.1")),
+        "First-run setup requires local-only HTTP or verified HTTPS");
+    let env = verification::deployment_env(&root)?;
+    ensure!(env.get("FACTORIX_WEB_ORIGIN").map(String::as_str) == Some(origin), "Installation origin mismatch");
+    let secret = env.get("FACTORIX_BOOTSTRAP_TOKEN").filter(|s| !s.is_empty()).context("Installation authorization is unavailable")?;
+    let proof = first_run_proof(secret, origin, chrono::Utc::now().timestamp(), &Uuid::new_v4().simple().to_string());
+    Ok(json!({"url": origin, "proof": proof}))
 }
 
 pub fn manage(
@@ -448,6 +460,12 @@ pub fn value_fingerprint(v: &Value) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn first_run_proof_matches_backend_contract() {
+        assert_eq!(super::first_run_proof("synthetic-setup-test-key", "http://127.0.0.1:18980", 1770000000, "0123456789abcdef0123456789abcdef"),
+            "v1.1770000000.0123456789abcdef0123456789abcdef.6f44a93a4c5a300043ec52685bde47dff68980edc673d2ed856ae30397d88e40");
+    }
+
     use super::*;
     use crate::configuration::{Plan, Settings};
     use crate::docker::{DockerRunner, Output};
