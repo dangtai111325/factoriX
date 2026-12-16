@@ -9,6 +9,7 @@ securesystemslib.
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+import copy
 import hashlib
 import json
 import os
@@ -105,6 +106,9 @@ MAX_ARTIFACT_BYTES = 32 * 1024**3
 MAX_SEQUENCE = 2**31 - 1
 MAX_CONFIG_SCHEMA = 1_000_000
 MAX_REMOTE_MANIFEST_BYTES = 4 * 1024 * 1024
+ALEMBIC_HEAD_RE = re.compile(r"[A-Za-z0-9_]{1,120}")
+APP_CONTRACT_DEPENDENCIES = ("postgres", "rabbitmq", "tdengine")
+MAX_APP_CONTRACT_RELEASE_NOTES_BYTES = 8000
 REMOTE_REPOSITORY_STAGING = "ghcr.io/dangtai111325/factorix-appliance-staging"
 REMOTE_REPOSITORY_INTERNAL = "ghcr.io/dangtai111325/factorix-appliance"
 REMOTE_REPOSITORIES = (REMOTE_REPOSITORY_STAGING, REMOTE_REPOSITORY_INTERNAL)
@@ -300,6 +304,63 @@ def validate_remote_oci(value: Any) -> dict[str, Any]:
     return remote
 
 
+def _valid_image_alias(value: Any) -> bool:
+    if not isinstance(value, str) or not (1 <= len(value) <= 255) or "@" in value:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        return False
+    repository, separator, tag = value.rpartition(":")
+    if not separator or not (1 <= len(repository) <= 200) or repository.startswith("/") or repository.endswith("/") or "//" in repository:
+        return False
+    if not re.fullmatch(r"[a-z0-9._/-]+", repository):
+        return False
+    return bool(1 <= len(tag) <= 128 and not tag.startswith("-") and re.fullmatch(r"[A-Za-z0-9._-]+", tag))
+
+
+def validate_app_contract(value: Any, *, expected_alembic_head: str | None = None) -> dict[str, Any]:
+    document = _expect_dict(value, {"alembic_head", "dependencies", "release_notes"}, label="app_contract")
+    alembic_head = document["alembic_head"]
+    if not isinstance(alembic_head, str) or not ALEMBIC_HEAD_RE.fullmatch(alembic_head):
+        raise MetadataError("Invalid app_contract alembic_head")
+    if expected_alembic_head is not None and alembic_head != expected_alembic_head:
+        raise MetadataError("app_contract alembic_head mismatch")
+    dependencies = _expect_dict(
+        document["dependencies"],
+        set(APP_CONTRACT_DEPENDENCIES),
+        label="app_contract.dependencies",
+    )
+    for name in APP_CONTRACT_DEPENDENCIES:
+        entry = _expect_dict(
+            dependencies[name],
+            {"alias", "image_id", "manifest_digest"},
+            label=f"app_contract.dependencies.{name}",
+        )
+        if not _valid_image_alias(entry["alias"]):
+            raise MetadataError(f"Invalid app_contract dependency alias for {name}")
+        _expect_str(
+            entry["image_id"],
+            f"app_contract.dependencies.{name}.image_id",
+            max_len=71,
+            pattern=OCI_DIGEST_RE,
+        )
+        _expect_str(
+            entry["manifest_digest"],
+            f"app_contract.dependencies.{name}.manifest_digest",
+            max_len=71,
+            pattern=OCI_DIGEST_RE,
+        )
+    notes = document["release_notes"]
+    if not isinstance(notes, str):
+        raise MetadataError("Invalid app_contract release_notes")
+    try:
+        encoded = notes.encode("utf-8")
+    except UnicodeEncodeError:
+        raise MetadataError("Invalid app_contract release_notes") from None
+    if len(encoded) > MAX_APP_CONTRACT_RELEASE_NOTES_BYTES:
+        raise MetadataError("app_contract release_notes exceeds its size bound")
+    return document
+
+
 def validate_compatibility(value: Any) -> dict[str, Any]:
     compatibility = _expect_dict(value, {"minimum_agent", "minimum_config_schema"}, label="compatibility")
     _expect_version(compatibility["minimum_agent"], "compatibility.minimum_agent")
@@ -321,7 +382,10 @@ def make_release_metadata(
     minimum_agent: str,
     minimum_config_schema: int,
     remote_oci: Mapping[str, Any] | None = None,
+    app_contract: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    if app_contract is not None and remote_oci is None:
+        raise MetadataError("app_contract requires schema 2 remote OCI metadata")
     document: dict[str, Any] = {
         "schema_version": 1 if remote_oci is None else 2,
         "product": PRODUCT,
@@ -342,7 +406,11 @@ def make_release_metadata(
     if remote_oci is not None:
         if not isinstance(remote_oci, Mapping):
             raise MetadataError("remote_oci must be an object")
-        document["remote_oci"] = dict(remote_oci)
+        document["remote_oci"] = copy.deepcopy(dict(remote_oci))
+    if app_contract is not None:
+        if not isinstance(app_contract, Mapping):
+            raise MetadataError("app_contract must be an object")
+        document["app_contract"] = copy.deepcopy(dict(app_contract))
     validate_release_metadata(document)
     return document
 
@@ -361,9 +429,11 @@ def validate_release_metadata(
         raise MetadataError("release metadata must be an object")
     schema_version = _expect_int(value.get("schema_version"), "schema_version", minimum=1, maximum=2)
     required = {"schema_version", "product", "version", "source_commit", "platform", "artifact", "oci", "compatibility"}
+    optional: set[str] = set()
     if schema_version == 2:
         required.add("remote_oci")
-    document = _expect_dict(value, required, label="release metadata")
+        optional.add("app_contract")
+    document = _expect_dict(value, required, optional=optional, label="release metadata")
     if document["product"] != PRODUCT:
         raise MetadataError("Unsupported product")
     version = _expect_version(document["version"], "version")
@@ -375,6 +445,10 @@ def validate_release_metadata(
     oci = validate_oci(document["oci"])
     validate_compatibility(document["compatibility"])
     remote_oci = validate_remote_oci(document["remote_oci"]) if schema_version == 2 else None
+    if "app_contract" in document:
+        if schema_version != 2:
+            raise MetadataError("app_contract requires schema 2 release metadata")
+        validate_app_contract(document["app_contract"])
     if remote_oci is not None:
         if platform != "linux/amd64" or remote_oci["platform"] != platform:
             raise MetadataError("Remote OCI platform mismatch")
@@ -912,7 +986,9 @@ def initialize_repository(
     if apply:
         if os.name == "nt" and sys.platform == "win32":
             if isinstance(repository, StaticRepositoryStore):
-                if type(repository) is not StaticRepositoryStore:
+                from .windows_channel_store import WindowsStaticRepositoryStore
+
+                if type(repository) not in (StaticRepositoryStore, WindowsStaticRepositoryStore):
                     raise PolicyError(
                         "Custom StaticRepositoryStore subclasses are not supported for native Windows initialization"
                     )

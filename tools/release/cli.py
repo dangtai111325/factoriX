@@ -1,6 +1,6 @@
 """FactoriX developer entry point for release builds."""
 from argparse import ArgumentParser
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -115,6 +115,23 @@ def build(args, root: Path) -> dict:
                 raise
 
 
+def _add_ttl_arguments(target, roles=("targets", "snapshot", "timestamp")):
+    for role in roles:
+        target.add_argument(f"--{role}-ttl-seconds", dest=f"{role}_ttl_seconds", type=int, default=None)
+
+
+def _ttl_overrides(args):
+    ttls = {}
+    for role in ("root", "targets", "snapshot", "timestamp"):
+        value = getattr(args, f"{role}_ttl_seconds", None)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, int) or value < 1 or value > 10 * 365 * 24 * 60 * 60:
+            raise ValueError(f"--{role}-ttl-seconds must be a positive bounded integer")
+        ttls[role] = timedelta(seconds=value)
+    return ttls or None
+
+
 def parser() -> ArgumentParser:
     p = ArgumentParser(prog="python3 -m tools.release")
     p.add_argument("--output-root", type=Path, default=DEFAULT_ROOT)
@@ -158,6 +175,7 @@ def parser() -> ArgumentParser:
     ci.add_argument("--apply", action="store_true")
     ci.add_argument("--dry-run", action="store_true")
     ci.add_argument("--now", default=None)
+    _add_ttl_arguments(ci, ("root", "targets", "snapshot", "timestamp"))
 
     cv = ch_sub.add_parser("verify")
     cv.add_argument("--repository", type=Path, required=True)
@@ -182,6 +200,18 @@ def parser() -> ArgumentParser:
     ce.add_argument("--channel", choices=channel_metadata.ALL_CHANNELS, default=channel_metadata.DEFAULT_CHANNEL)
     ce.add_argument("--output", type=Path, required=True)
 
+    rf = ch_sub.add_parser("refresh")
+    rf.add_argument("--repository", type=Path, required=True)
+    rf.add_argument("--channel", choices=channel_metadata.ALL_CHANNELS, default=channel_metadata.DEFAULT_CHANNEL)
+    rf.add_argument("--targets-key", action="append", default=[])
+    rf.add_argument("--snapshot-key", action="append", default=[])
+    rf.add_argument("--timestamp-key", action="append", default=[])
+    rf.add_argument("--role", action="append", choices=channel_publish.REFRESH_ROLES, default=[])
+    rf.add_argument("--apply", action="store_true")
+    rf.add_argument("--dry-run", action="store_true")
+    rf.add_argument("--now", default=None)
+    _add_ttl_arguments(rf, ("targets", "snapshot", "timestamp"))
+
     cr = ch_sub.add_parser("rotate-root")
     cr.add_argument("--repository", type=Path, required=True)
     cr.add_argument("--channel", choices=channel_metadata.ALL_CHANNELS, default=channel_metadata.DEFAULT_CHANNEL)
@@ -191,6 +221,7 @@ def parser() -> ArgumentParser:
     cr.add_argument("--apply", action="store_true")
     cr.add_argument("--dry-run", action="store_true")
     cr.add_argument("--now", default=None)
+    _add_ttl_arguments(cr, ("root",))
 
     for name in ("publish", "withdraw"):
         action = subs.add_parser(name)
@@ -199,6 +230,11 @@ def parser() -> ArgumentParser:
         if name == "publish":
             action.add_argument("--platform", choices=channel_metadata.PLATFORMS, default=channel_publish.DEFAULT_PLATFORM)
             action.add_argument("--oci-manifest-digest", default=None)
+            action.add_argument(
+                "--staging-upgrade-only",
+                action="store_true",
+                help="Explicit private staging-only schema-2 publish for a qualified Linux artifact without Windows PASS; never modifies qualification receipts",
+            )
         action.add_argument("--repository", type=Path, default=None)
         action.add_argument("--targets-key", action="append", default=[])
         action.add_argument("--snapshot-key", action="append", default=[])
@@ -206,6 +242,7 @@ def parser() -> ArgumentParser:
         action.add_argument("--apply", action="store_true")
         action.add_argument("--dry-run", action="store_true")
         action.add_argument("--now", default=None)
+        _add_ttl_arguments(action, ("targets", "snapshot", "timestamp"))
 
     pr = subs.add_parser("promote")
     pr.add_argument("--version", required=True)
@@ -219,6 +256,7 @@ def parser() -> ArgumentParser:
     pr.add_argument("--apply", action="store_true")
     pr.add_argument("--dry-run", action="store_true")
     pr.add_argument("--now", default=None)
+    _add_ttl_arguments(pr, ("targets", "snapshot", "timestamp"))
     return p
 
 
@@ -261,6 +299,40 @@ def _channel_command(args) -> dict:
         _ensure_outside_repo(args.repository)
         _ensure_outside_repo(args.output)
         return channel_export.export_pages(args.repository, args.channel, args.root, args.output)
+    if args.channel_command == "refresh":
+        if args.apply and args.dry_run:
+            raise ValueError("--apply and --dry-run are mutually exclusive")
+        repository = _ensure_outside_repo(args.repository)
+        apply = bool(args.apply)
+        has_keys = bool(args.targets_key or args.snapshot_key or args.timestamp_key)
+        signers = None
+        if apply or has_keys:
+            signers = channel_metadata.load_role_signers(
+                {
+                    "targets": args.targets_key,
+                    "snapshot": args.snapshot_key,
+                    "timestamp": args.timestamp_key,
+                }
+            )
+        roles = list(args.role or [])
+        if not roles:
+            if args.targets_key:
+                roles.append("targets")
+            if args.snapshot_key:
+                roles.append("snapshot")
+            if args.timestamp_key:
+                roles.append("timestamp")
+        if not roles:
+            roles = ["timestamp"]
+        return channel_publish.refresh_channel_metadata(
+            repository,
+            args.channel,
+            signers=signers,
+            apply=apply,
+            now=now,
+            roles=roles,
+            ttls=_ttl_overrides(args),
+        )
     if args.channel_command == "keygen":
         if not args.apply:
             raise ValueError("Key generation requires --apply; no key was written")
@@ -303,6 +375,7 @@ def _channel_command(args) -> dict:
             thresholds=thresholds,
             apply=apply,
             now=now,
+            ttls=_ttl_overrides(args),
         )
     if args.channel_command == "rotate-root":
         repository = _ensure_outside_repo(args.repository)
@@ -316,6 +389,7 @@ def _channel_command(args) -> dict:
             new_threshold=args.new_root_threshold,
             apply=apply,
             now=now,
+            ttls=_ttl_overrides(args),
         )
     raise ValueError(f"Unknown channel command: {args.channel_command}")
 
@@ -327,6 +401,7 @@ def _publication_command(args, root: Path) -> dict:
     repository = args.repository if args.repository is not None else root / channel_publish.DEFAULT_REPOSITORY_NAME
     repository = _ensure_outside_repo(repository)
     now = _parse_now(args.now)
+    ttls = _ttl_overrides(args)
     signers = None
     if apply:
         signers = channel_metadata.load_role_signers(
@@ -348,6 +423,8 @@ def _publication_command(args, root: Path) -> dict:
             apply=apply,
             now=now,
             oci_manifest_digest=args.oci_manifest_digest,
+            ttls=ttls,
+            staging_upgrade_only=bool(getattr(args, "staging_upgrade_only", False)),
         )
     if args.command == "promote":
         return channel_publish.promote_release(
@@ -360,6 +437,7 @@ def _publication_command(args, root: Path) -> dict:
             signers=signers,
             apply=apply,
             now=now,
+            ttls=ttls,
         )
     return channel_publish.withdraw_release(
         root,
@@ -369,6 +447,7 @@ def _publication_command(args, root: Path) -> dict:
         signers=signers,
         apply=apply,
         now=now,
+        ttls=ttls,
     )
 
 

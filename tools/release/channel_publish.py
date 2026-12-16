@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import json
 import os
@@ -10,6 +10,7 @@ from pathlib import Path
 import re
 import stat
 from typing import Any, Mapping, Sequence
+import zipfile
 
 from . import channel as ch
 from . import inventory, packaging, registry_oci
@@ -58,6 +59,7 @@ class QualifiedRelease:
     package_fingerprint: str
     compose_sha256: str
     remote_oci: dict[str, Any] | None = None
+    app_contract: dict[str, Any] | None = None
 
     def artifact(self) -> dict[str, Any]:
         return {"name": self.artifact_name, "length": self.length, "sha256": self.sha256}
@@ -102,6 +104,8 @@ class QualifiedRelease:
         )
         if self.remote_oci is not None:
             values["remote_oci"] = self.remote_oci
+            if self.app_contract is not None:
+                values["app_contract"] = self.app_contract
         return ch.make_release_metadata(**values)
 
 
@@ -175,19 +179,94 @@ def _qualification_status(entry: Mapping[str, Any], platform: str) -> str | None
     return values.pop()
 
 
-def require_qualified(entry: Mapping[str, Any], version: str) -> None:
+def require_qualified(
+    entry: Mapping[str, Any], version: str, *, staging_upgrade_only: bool = False
+) -> dict[str, str]:
     state = entry.get("state")
     if state != "qualified":
         raise QualificationError(f"Release {version} is not qualified (state={state!r}); candidate releases cannot be published")
-    for platform in REQUIRED_QUALIFICATIONS:
-        status = _qualification_status(entry, platform)
-        if status != "PASS":
+    linux_status = _qualification_status(entry, "linux/amd64")
+    if linux_status != "PASS":
+        raise QualificationError(
+            f"Release {version} is not qualified for required platform linux/amd64: {linux_status or 'MISSING'}"
+        )
+    windows_status = _qualification_status(entry, "windows/amd64")
+    if staging_upgrade_only:
+        if windows_status not in {None, "NOT_RUN", "PASS"}:
             raise QualificationError(
-                f"Release {version} is not qualified for required platform {platform}: {status or 'MISSING'}"
+                f"Release {version} Windows qualification is {windows_status}; staging-upgrade-only accepts only "
+                "NOT_RUN/MISSING/PASS and never fabricates Windows PASS"
             )
+    elif windows_status != "PASS":
+        raise QualificationError(
+            f"Release {version} is not qualified for required platform windows/amd64: {windows_status or 'MISSING'}"
+        )
+    return {"linux/amd64": "PASS", "windows/amd64": windows_status or "MISSING"}
 
 
-def load_qualified_release(output_root: Path, version: str, *, platform: str = DEFAULT_PLATFORM) -> QualifiedRelease:
+def _read_release_notes(zip_path: Path, version: str) -> str:
+    entry = f"FactoriX-{version}/RELEASE-NOTES.md"
+    try:
+        with zipfile.ZipFile(zip_path) as archive:
+            info = archive.getinfo(entry)
+            if info.file_size > ch.MAX_APP_CONTRACT_RELEASE_NOTES_BYTES:
+                raise PublicationError("Qualified ZIP release notes exceed the app_contract size bound")
+            with archive.open(info) as stream:
+                raw = stream.read(ch.MAX_APP_CONTRACT_RELEASE_NOTES_BYTES + 1)
+    except PublicationError:
+        raise
+    except KeyError:
+        raise PublicationError("Qualified ZIP is missing RELEASE-NOTES.md") from None
+    except (OSError, zipfile.BadZipFile) as exc:
+        raise PublicationError(f"Unable to read qualified ZIP release notes: {exc}") from None
+    if len(raw) != info.file_size or len(raw) > ch.MAX_APP_CONTRACT_RELEASE_NOTES_BYTES:
+        raise PublicationError("Qualified ZIP release notes are inconsistent or exceed the app_contract size bound")
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise PublicationError("Qualified ZIP release notes are not UTF-8") from None
+    if len(text.encode("utf-8")) > ch.MAX_APP_CONTRACT_RELEASE_NOTES_BYTES:
+        raise PublicationError("Qualified ZIP release notes exceed the app_contract size bound")
+    return text
+
+
+def _build_app_contract(manifest: Mapping[str, Any], release_notes: str) -> dict[str, Any]:
+    alembic_head = manifest.get("alembic_head")
+    if not isinstance(alembic_head, str) or not ch.ALEMBIC_HEAD_RE.fullmatch(alembic_head):
+        raise PublicationError("Qualified release manifest has an invalid alembic_head")
+    images = manifest.get("images")
+    if not isinstance(images, Mapping):
+        raise PublicationError("Release manifest is missing dependency image identities")
+    dependencies: dict[str, dict[str, str]] = {}
+    for name in ch.APP_CONTRACT_DEPENDENCIES:
+        entry = images.get(name)
+        if not isinstance(entry, Mapping):
+            raise PublicationError(f"Release manifest is missing dependency image identity: {name}")
+        dependency = {}
+        for key in ("alias", "image_id", "manifest_digest"):
+            value = entry.get(key)
+            if not isinstance(value, str):
+                raise PublicationError(f"Release manifest dependency {name} has an invalid {key}")
+            dependency[key] = value
+        dependencies[name] = dependency
+    contract = {
+        "alembic_head": alembic_head,
+        "dependencies": dependencies,
+        "release_notes": release_notes,
+    }
+    try:
+        return ch.validate_app_contract(contract, expected_alembic_head=alembic_head)
+    except ch.MetadataError as exc:
+        raise PublicationError(f"Qualified release app_contract is invalid: {exc}") from exc
+
+
+def load_qualified_release(
+    output_root: Path,
+    version: str,
+    *,
+    platform: str = DEFAULT_PLATFORM,
+    staging_upgrade_only: bool = False,
+) -> QualifiedRelease:
     ch.require_tuf()
     try:
         version = inventory.version_key(version)
@@ -199,7 +278,7 @@ def load_qualified_release(output_root: Path, version: str, *, platform: str = D
     entry = index["releases"].get(version)
     if entry is None:
         raise PublicationError(f"Release {version} is not present in the local release index")
-    require_qualified(entry, version)
+    require_qualified(entry, version, staging_upgrade_only=staging_upgrade_only)
     qualified = output_root / "qualified"
     if qualified.is_symlink():
         raise PublicationError("Qualified release directory must not be a symlink")
@@ -283,6 +362,9 @@ def load_qualified_release(output_root: Path, version: str, *, platform: str = D
             compatibility = ch.validate_compatibility(raw_compat)
         except ch.MetadataError as exc:
             raise PublicationError(f"Release index compatibility metadata is invalid: {exc}") from exc
+    app_contract = None
+    if expected_schema == 2:
+        app_contract = _build_app_contract(manifest, _read_release_notes(zip_path, version))
     return QualifiedRelease(
         version=version,
         platform=platform,
@@ -299,6 +381,7 @@ def load_qualified_release(output_root: Path, version: str, *, platform: str = D
         manifest_sha256=verified.manifest_sha256,
         package_fingerprint=verified.package_fingerprint,
         compose_sha256=verified.compose_sha256,
+        app_contract=app_contract,
     )
 
 
@@ -561,6 +644,8 @@ def _result(
                 "compatibility": release.compatibility(),
             }
         )
+        if release.remote_oci is not None and release.app_contract is not None:
+            result["app_contract"] = release.app_contract
     if state is not None and state.pointer is not None and state.pointer.get("action") != "withdraw":
         result["release_metadata_sha256"] = state.pointer.get("release_metadata_sha256")
     elif release is not None:
@@ -700,6 +785,7 @@ def _apply_publish_operation(
     signers: Mapping[str, Sequence[Any]],
     now_dt: datetime,
     source_channel: str | None = None,
+    ttls: Mapping[str, timedelta] | None = None,
 ) -> dict[str, Any]:
     if not store.channel_exists(channel):
         raise PublicationError(f"TUF repository is not initialized for channel {channel!r}; run `channel init --apply` first")
@@ -784,6 +870,7 @@ def _apply_publish_operation(
                 signers,
                 now=now_dt,
                 expected_latest_sha=expected_latest,
+                ttls=ttls,
             )
         except (PolicyError, RepositoryStateError):
             raise
@@ -867,11 +954,23 @@ def publish_release(
     apply: bool = False,
     now: datetime | None = None,
     oci_manifest_digest: str | None = None,
+    ttls: Mapping[str, timedelta] | None = None,
+    staging_upgrade_only: bool = False,
 ) -> dict[str, Any]:
     ch.require_tuf()
     channel = ch.require_writable_channel(channel)
+    if staging_upgrade_only:
+        if channel != "staging":
+            raise PolicyError("--staging-upgrade-only is allowed only for the private staging channel")
+        if oci_manifest_digest is None:
+            raise PublicationError("--staging-upgrade-only requires schema 2 remote OCI publication (--oci-manifest-digest)")
     now_dt = _resolve_now(now)
-    release = load_qualified_release(output_root, version, platform=platform)
+    if staging_upgrade_only:
+        release = load_qualified_release(
+            output_root, version, platform=platform, staging_upgrade_only=True
+        )
+    else:
+        release = load_qualified_release(output_root, version, platform=platform)
     if apply:
         ch._require_role_signers(signers, ("targets", "snapshot", "timestamp"))
     if oci_manifest_digest is not None:
@@ -892,9 +991,11 @@ def publish_release(
         ch.validate_release_metadata(release.release_metadata(), expected_channel=channel)
     except ch.MetadataError as exc:
         raise PublicationError(f"Invalid release metadata: {exc}") from exc
+    if staging_upgrade_only and release.release_metadata()["schema_version"] != 2:
+        raise PublicationError("--staging-upgrade-only requires schema 2 release metadata")
     store = _as_store(repository)
     if apply:
-        return _apply_publish_operation(
+        result = _apply_publish_operation(
             store,
             output_root,
             release,
@@ -902,8 +1003,19 @@ def publish_release(
             "publish",
             signers=signers or {},
             now_dt=now_dt,
+            ttls=ttls,
         )
-    return _plan_publish_operation(store, release, channel, "publish")
+    else:
+        result = _plan_publish_operation(store, release, channel, "publish")
+    if staging_upgrade_only:
+        entry = inventory.read_index(output_root)["releases"].get(release.version)
+        assert entry is not None
+        qualifications = require_qualified(entry, release.version, staging_upgrade_only=True)
+        result["staging_upgrade_only"] = True
+        result["qualification_gate"] = "staging_upgrade_only"
+        result["qualification"] = qualifications
+        result["windows_qualification"] = qualifications["windows/amd64"]
+    return result
 
 
 def promote_release(
@@ -917,6 +1029,7 @@ def promote_release(
     signers: Mapping[str, Sequence[Any]] | None = None,
     apply: bool = False,
     now: datetime | None = None,
+    ttls: Mapping[str, timedelta] | None = None,
 ) -> dict[str, Any]:
     ch.require_tuf()
     from_channel = ch.require_writable_channel(from_channel)
@@ -957,6 +1070,7 @@ def promote_release(
             signers=signers or {},
             now_dt=now_dt,
             source_channel=from_channel,
+            ttls=ttls,
         )
     return _plan_publish_operation(store, release, to_channel, "promote", source_channel=from_channel)
 
@@ -1014,6 +1128,7 @@ def withdraw_release(
     signers: Mapping[str, Sequence[Any]] | None = None,
     apply: bool = False,
     now: datetime | None = None,
+    ttls: Mapping[str, timedelta] | None = None,
 ) -> dict[str, Any]:
     ch.require_tuf()
     channel = ch.require_writable_channel(channel)
@@ -1078,6 +1193,7 @@ def withdraw_release(
                 signers or {},
                 now=now_dt,
                 expected_latest_sha=expected_latest,
+                ttls=ttls,
             )
         except (PolicyError, RepositoryStateError):
             raise
@@ -1125,3 +1241,148 @@ def withdraw_release(
         result["timestamp_version"] = versions["timestamp"]
         result["root_version"] = versions["root"]
         return result
+
+
+REFRESH_ROLES = ("targets", "snapshot", "timestamp")
+
+
+def _normalize_refresh_roles(roles: Sequence[str] | None) -> list[str]:
+    requested = set(roles if roles else ("timestamp",))
+    unknown = requested - set(REFRESH_ROLES)
+    if unknown:
+        raise PolicyError(f"Unsupported refresh role: {sorted(unknown)[0]!r}")
+    if "targets" in requested:
+        requested.update({"snapshot", "timestamp"})
+    elif "snapshot" in requested:
+        requested.add("timestamp")
+    if not requested:
+        raise PolicyError("At least one metadata role must be refreshed")
+    return [role for role in REFRESH_ROLES if role in requested]
+
+
+def _state_expiries(state: ChannelState) -> dict[str, str]:
+    return {
+        "root": ch.format_utc(state.root_md.signed.expires),
+        "targets": ch.format_utc(state.targets_md.signed.expires),
+        "snapshot": ch.format_utc(state.snapshot_md.signed.expires),
+        "timestamp": ch.format_utc(state.timestamp_md.signed.expires),
+    }
+
+
+def refresh_channel_metadata(
+    repository: Path | StaticRepositoryStore,
+    channel: str = DEFAULT_CHANNEL,
+    *,
+    signers: Mapping[str, Sequence[Any]] | None = None,
+    apply: bool = False,
+    now: datetime | None = None,
+    roles: Sequence[str] | None = None,
+    ttls: Mapping[str, timedelta] | None = None,
+) -> dict[str, Any]:
+    """Re-sign the requested metadata roles (and their dependents) at the current target set."""
+    ch.require_tuf()
+    channel = ch.require_writable_channel(channel)
+    now_dt = _resolve_now(now)
+    ttl_values = ch._validate_ttls(ttls)
+    refresh_roles = _normalize_refresh_roles(roles)
+    store = _as_store(repository)
+    if not store.channel_exists(channel):
+        raise PublicationError(f"TUF repository is not initialized for channel {channel!r}; run `channel init --apply` first")
+    if apply:
+        ch._require_role_signers(signers, REFRESH_ROLES)
+    planned_state = _verify_state_chain(store, channel, require_root=True)
+    if planned_state is None:
+        raise PublicationError(f"TUF repository is not initialized for channel {channel!r}; run `channel init --apply` first")
+    planned_versions = dict(planned_state.versions)
+    for role in refresh_roles:
+        planned_versions[role] = planned_state.versions[role] + 1
+    planned_expiries = _state_expiries(planned_state)
+    for role in refresh_roles:
+        planned_expiries[role] = ch.format_utc(now_dt + ttl_values[role])
+    planned_operations = [f"write_{role}:{planned_versions[role]}" for role in refresh_roles]
+    if not apply:
+        return {
+            "action": "refresh",
+            "status": "planned",
+            "dry_run": True,
+            "channel": channel,
+            "repository": str(store.root),
+            "roles": refresh_roles,
+            "version": None,
+            "metadata_versions": {role: planned_versions[role] for role in ("root", "targets", "snapshot", "timestamp")},
+            "root_version": planned_versions["root"],
+            "targets_version": planned_versions["targets"],
+            "snapshot_version": planned_versions["snapshot"],
+            "timestamp_version": planned_versions["timestamp"],
+            "expiries": planned_expiries,
+            "planned_operations": planned_operations,
+            "writes": [],
+        }
+    with store.lock_channel(channel):
+        state = _verify_state_chain(store, channel, require_root=True)
+        if state is None:
+            raise PublicationError(f"TUF repository is not initialized for channel {channel!r}; run `channel init --apply` first")
+        if state.versions != planned_state.versions or state.latest_sha.get("timestamp") != planned_state.latest_sha.get("timestamp"):
+            raise CasConflict("TUF repository metadata changed before refresh")
+        expected_latest = {
+            "root": state.latest_sha.get("root"),
+            "timestamp": state.latest_sha.get("timestamp"),
+        }
+        try:
+            repo = ch.StaticTUFRepository(
+                store,
+                channel,
+                signers or {},
+                now=now_dt,
+                expected_latest_sha=expected_latest,
+                ttls=ttls,
+            )
+        except (PolicyError, RepositoryStateError, CasConflict):
+            raise
+        except Exception as exc:
+            raise PublicationError(f"Invalid TUF repository state: {exc}") from exc
+        writes: list[dict[str, Any]] = []
+        try:
+            if "targets" in refresh_roles:
+                targets_md = repo.open(ch.Targets.type)
+                repo.close(ch.Targets.type, targets_md)
+            if "snapshot" in refresh_roles:
+                snapshot_changed, _ = repo.do_snapshot()
+                if not snapshot_changed:
+                    raise PublicationError("TUF snapshot metadata did not advance")
+            if "timestamp" in refresh_roles:
+                timestamp_changed, _ = repo.do_timestamp()
+                if not timestamp_changed:
+                    raise PublicationError("TUF timestamp metadata did not advance")
+        except (CasConflict, PublicationError, PolicyError):
+            raise
+        except Exception as exc:
+            raise PublicationError(f"TUF metadata refresh failed: {exc}") from exc
+        versions = repo.metadata_versions
+        for role in refresh_roles:
+            writes.append({"kind": "metadata", "role": role, "version": versions[role]})
+        verified = _verify_state_chain(store, channel, require_root=True)
+        if verified is None or verified.versions != {
+            "root": state.versions["root"],
+            "targets": versions["targets"],
+            "snapshot": versions["snapshot"],
+            "timestamp": versions["timestamp"],
+        }:
+            raise PublicationError("Refreshed TUF metadata did not verify coherently")
+        expiries = _state_expiries(verified)
+        return {
+            "action": "refresh",
+            "status": "refreshed",
+            "dry_run": False,
+            "channel": channel,
+            "repository": str(store.root),
+            "roles": refresh_roles,
+            "version": None,
+            "metadata_versions": {role: versions[role] for role in ("root", "targets", "snapshot", "timestamp")},
+            "root_version": versions["root"],
+            "targets_version": versions["targets"],
+            "snapshot_version": versions["snapshot"],
+            "timestamp_version": versions["timestamp"],
+            "expiries": expiries,
+            "writes": writes,
+        }

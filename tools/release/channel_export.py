@@ -10,6 +10,7 @@ import hashlib
 import os
 from pathlib import Path
 import shutil
+import sys
 from typing import Any
 
 from . import channel as ch
@@ -21,11 +22,23 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _link_or_reparse(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        if os.name == "nt" and sys.platform == "win32":
+            info = path.lstat()
+            return bool(getattr(info, "st_file_attributes", 0) & 0x400)
+    except OSError:
+        return False
+    return False
+
+
 def _reject_symlinks(path: Path, description: str) -> None:
     candidate = path.absolute()
     for item in (candidate, *candidate.parents):
-        if item.is_symlink():
-            raise channel_publish.PublicationError(f"{description} must not contain symlinks")
+        if _link_or_reparse(item):
+            raise channel_publish.PublicationError(f"{description} must not contain symlinks or reparse points")
 
 
 def _root_signature(root: Any, signed_bytes: bytes, signatures: Any, message: str) -> None:
@@ -175,7 +188,19 @@ def export_pages(repository: Path, channel: str, pinned_root: Path, output: Path
         raise channel_publish.PublicationError("Source signed metadata changed while reading targets")
 
     try:
-        os.mkdir(output_abs, 0o700)
+        if os.name == "nt" and sys.platform == "win32":
+            from . import windows_channel_store
+
+            try:
+                windows_channel_store.create_owner_only_directory(output_abs)
+            except FileExistsError as exc:
+                raise channel_publish.PublicationError("Export output could not be created exclusively") from exc
+            except windows_channel_store.windows_key_acl.WindowsKeyPolicyError as exc:
+                raise channel_publish.PublicationError(f"Export output could not be created safely: {exc}") from exc
+        else:
+            os.mkdir(output_abs, 0o700)
+    except channel_publish.PublicationError:
+        raise
     except OSError as exc:
         raise channel_publish.PublicationError("Export output could not be created exclusively") from exc
     exported: list[dict[str, Any]] = []

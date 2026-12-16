@@ -24,6 +24,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import sys
 import tempfile
 from typing import Iterable, Mapping
 
@@ -87,6 +88,13 @@ def target_storage_relpath(logical_target_path: str, sha256: str) -> str:
 
 class StaticRepositoryStore:
     """Local owner-only static TUF repository store rooted at <repository>."""
+
+    def __new__(cls, *args, **kwargs):
+        if cls is StaticRepositoryStore and os.name == "nt" and sys.platform == "win32":
+            from .windows_channel_store import WindowsStaticRepositoryStore
+
+            return object.__new__(WindowsStaticRepositoryStore)
+        return object.__new__(cls)
 
     def __init__(self, root: Path):
         self.root = Path(root)
