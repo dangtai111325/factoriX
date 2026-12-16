@@ -44,6 +44,7 @@ const CenterConnectionPage = lazyNamed(() => import('./pages/16_Edge/CenterConne
 const EdgeInstancesPage = lazyNamed(() => import('./pages/16_Edge/EdgeInstancesPage'), 'EdgeInstancesPage');
 const EdgeDetailPage = lazyNamed(() => import('./pages/16_Edge/EdgeDetailPage'), 'EdgeDetailPage');
 const SynchronizationPage = lazyNamed(() => import('./pages/16_Edge/SynchronizationPage'), 'SynchronizationPage');
+const SoftwareUpdatesPage = lazyNamed(() => import('./pages/Administration/SoftwareUpdatesPage'), 'SoftwareUpdatesPage');
 
 const PageLoading: React.FC = () => (
   <div role="status" aria-live="polite" className="flex items-center justify-center py-16 text-[13px] text-[#657794]">
@@ -92,6 +93,8 @@ const ROUTE_TITLES: Record<string, string> = {
   '/alarms': 'Alarms & Events',
   '/analytics': 'Analytics',
   '/reports': 'Reports',
+  '/administration/software-updates': 'Software Updates',
+  '/administration': 'Administration',
   '/admin': 'Administration',
   '/edge/connection': 'Center Connection',
   '/edge/instances': 'Edge Instances',
@@ -170,6 +173,9 @@ const ProtectedAppShell: React.FC = () => (
               <Route path="/historian/explorer" element={<RedirectWithQuery to="/historian/historian" />} />
               <Route path="/historian/policies" element={<RedirectWithQuery to="/historian/storage" extraParams={{ tab: 'objects' }} />} />
               <Route path="/historian/retention" element={<RedirectWithQuery to="/historian/storage" extraParams={{ tab: 'objects' }} />} />
+
+              {/* Administration */}
+              <Route path="/administration/software-updates" element={<SoftwareUpdatesPage />} />
 
               {/* Coming soon routes */}
               <Route path="/alarms/*" element={<ComingSoonPage />} />
