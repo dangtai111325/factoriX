@@ -984,6 +984,10 @@
     "id": "installation-lifecycle",
     "title": "Instance registry, journal, provisioning, repair, storage accounting and uninstall",
     "paths": [
+      "apps/center/src/factorix/application/software_updates.py",
+      "apps/center/src/factorix/transport/http/routers/software_updates.py",
+      "apps/web/src/features/softwareUpdates/*",
+      "apps/web/src/pages/Administration/SoftwareUpdatesPage.tsx",
       "apps/bootstrap/*",
       "apps/bootstrap/src/installation.rs",
       "apps/bootstrap/src/journal.rs",
@@ -993,15 +997,19 @@
       "apps/bootstrap/src/lifecycle/mod.rs"
     ],
     "entrypoints": [
+      "apps/center/src/factorix/transport/http/routers/software_updates.py",
+      "apps/web/src/pages/Administration/SoftwareUpdatesPage.tsx",
       "apps/bootstrap/src/installation.rs",
       "apps/bootstrap/src/lifecycle/mod.rs",
       "apps/bootstrap/src/journal.rs",
       "apps/bootstrap/src/registry.rs"
     ],
     "tests": [
+      "apps/center/tests/unit/test_software_updates.py",
+      "apps/web/tests/softwareUpdates.test.ts",
       "tests/installation/test_installer_contracts.py"
     ],
-    "summary": "Per-instance state lives under the manager root as `installation.json`, `journal.json` and `resource-inventory.json`, written through `registry::write_json` (temporary file, then rename) after `registry::no_links` rejects symlinks, under a per-daemon lock and a per-instance lock. `lifecycle::VOLUMES` fixes the five volume suffixes and `SERVICES` the four containers; `provision` creates the project network and the named volumes with `com.factorix.managed`, `com.factorix.instance-id` and `com.factorix.intent` labels and records each object identity in the journal. Journal stages run Confirmed, Provisioning, then per-service stages, and states include AWAITING_FIRST_RUN, VERIFICATION_INCOMPLETE, STOPPED, REMOVED_RUNTIME_DATA_PRESERVED and REMOVED. `cleanup` answers `NO_ELIGIBLE_RESOURCES` and removes nothing, and `storage` reports daemon usage while leaving `estimated_reclaimable`, `docker_logical_reclaimed` and `host_free_space_delta` null. The database Compose wait is 360 seconds. Demo.8 qualified restart, keep-data uninstall, repair and permanent uninstall; interruption and resume still need a dedicated end-to-end fault-injection test."
+    "summary": "Software Updates uses admin session/CSRF guards and signed agent polling, not browser access to Docker. Per-instance state lives under the manager root as `installation.json`, `journal.json` and `resource-inventory.json`, written through `registry::write_json` (temporary file, then rename) after `registry::no_links` rejects symlinks, under a per-daemon lock and a per-instance lock. `lifecycle::VOLUMES` fixes the five volume suffixes and `SERVICES` the four containers; `provision` creates the project network and the named volumes with `com.factorix.managed`, `com.factorix.instance-id` and `com.factorix.intent` labels and records each object identity in the journal. Journal stages run Confirmed, Provisioning, then per-service stages, and states include AWAITING_FIRST_RUN, VERIFICATION_INCOMPLETE, STOPPED, REMOVED_RUNTIME_DATA_PRESERVED and REMOVED. `cleanup` answers `NO_ELIGIBLE_RESOURCES` and removes nothing, and `storage` reports daemon usage while leaving `estimated_reclaimable`, `docker_logical_reclaimed` and `host_free_space_delta` null. The database Compose wait is 360 seconds. Demo.8 qualified restart, keep-data uninstall, repair and permanent uninstall; interruption and resume still need a dedicated end-to-end fault-injection test."
   },
   {
     "id": "release-tooling",
