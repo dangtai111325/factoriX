@@ -8,6 +8,8 @@ package visibility and never publishes an installer ZIP to GitHub Pages.
 """
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -377,6 +379,35 @@ def validate_version(version: str) -> str:
 
 
 # --------------------------------------------------------------------------- OCI / GHCR
+@contextmanager
+def temporary_registry_login():
+    """Use the authenticated owner's keyring only for this publish process."""
+    gh, regctl = _require_tool("gh"), _require_tool("regctl")
+    if _gh_api_json("user").get("login") != OWNER:
+        raise DistributionBlocked("Sign in as the distribution owner before publishing")
+    from . import windows_key_acl
+    base = Path(os.environ["LOCALAPPDATA"]) / "FactoriXRelease"
+    windows_key_acl._check_acl(base, "directory")
+    old = os.environ.get("REGCTL_CONFIG")
+    with tempfile.TemporaryDirectory(prefix="registry-", dir=base) as directory:
+        os.environ["REGCTL_CONFIG"] = str(Path(directory) / "registry.json")
+        try:
+            # Pass directly over an anonymous pipe. No token in argv, logs or environment.
+            with subprocess.Popen([gh, "auth", "token", "--hostname", "github.com", "--user", OWNER],
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as source:
+                login = subprocess.run([regctl, "registry", "login", "ghcr.io", "-u", OWNER, "--pass-stdin"],
+                                       stdin=source.stdout, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60)
+                source.stdout.close()
+                if source.wait(timeout=10) or login.returncode:
+                    raise DistributionUnavailable("GHCR login failed. Check the owner session and write:packages permission.")
+            yield
+        finally:
+            if old is None:
+                os.environ.pop("REGCTL_CONFIG", None)
+            else:
+                os.environ["REGCTL_CONFIG"] = old
+
+
 def _regctl_run(args: Sequence[str], *, max_bytes: int = MAX_MANIFEST_BYTES, timeout: int = 120) -> subprocess.CompletedProcess[bytes]:
     regctl = _require_tool("regctl")
     proc = _run([regctl, *args], timeout=timeout)

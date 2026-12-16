@@ -552,7 +552,7 @@ def _metadata_state(paths: ReleasePaths) -> dict[str, Any]:
         raise OwnerError("Channel timestamp.json is missing")
     timestamp_doc = _load_json_metadata(timestamp_raw, "Timestamp")
     snapshot_version = None
-    snapshot_meta = timestamp_doc["signed"].get("snapshot_meta")
+    snapshot_meta = timestamp_doc["signed"].get("meta", {}).get("snapshot.json")
     if isinstance(snapshot_meta, dict):
         snapshot_version = snapshot_meta.get("version")
     snapshot_doc = None
@@ -1319,6 +1319,9 @@ def publish_release(
     ]
     if channel == dist.PRIVATE_CHANNEL and entry_qualification.get("windows") == "NOT_RUN":
         publish_args.append("--staging-upgrade-only")
+    if paths.profile == "demo":
+        for role in PUBLISH_ROLES:
+            publish_args.extend([f"--{role}-ttl-seconds", str(DEMO_TTL_SECONDS[role])])
     publish_args.append("--apply")
     publish_result = _run_local_cli(publish_args, timeout=1800)
     if not isinstance(publish_result, dict) or publish_result.get("status") not in {"published", "unchanged"}:
@@ -2196,15 +2199,16 @@ def main(argv: Sequence[str] | None = None) -> int:
                 remote_root=args.remote_root,
             )
         elif args.command == "publish":
-            value = publish_release(
-                args.profile,
-                args.version,
-                approval=args.approval,
-                key_dir=args.key_dir,
-                state_root=args.state_root,
-                work_root=args.work_root,
-                remote_root=args.remote_root,
-            )
+            with dist.temporary_registry_login():
+                value = publish_release(
+                    args.profile,
+                    args.version,
+                    approval=args.approval,
+                    key_dir=args.key_dir,
+                    state_root=args.state_root,
+                    work_root=args.work_root,
+                    remote_root=args.remote_root,
+                )
         elif args.command == "refresh":
             value = refresh_metadata(
                 args.profile,

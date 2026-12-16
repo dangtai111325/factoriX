@@ -526,7 +526,7 @@ def make_export(root: Path, channel: str = "internal") -> Path:
     (base / "metadata" / "1.targets.json").write_text('{"signed":{"version":1,"targets":{}}}', encoding="utf-8")
     (base / "metadata" / "1.snapshot.json").write_text('{"signed":{"version":1,"meta":{}}}', encoding="utf-8")
     (base / "metadata" / "root.json").write_text('{"signed":{"version":1,"roles":{}}}', encoding="utf-8")
-    (base / "metadata" / "timestamp.json").write_text('{"signed":{"version":2,"snapshot_meta":{"version":1}}}', encoding="utf-8")
+    (base / "metadata" / "timestamp.json").write_text('{"signed":{"version":2,"meta":{"snapshot.json":{"version":1}}}}', encoding="utf-8")
     return export
 
 
