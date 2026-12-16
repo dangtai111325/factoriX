@@ -115,8 +115,9 @@ export const SetupPage: React.FC = () => {
 
   const checks = passwordChecks(password, username);
 
+  const canGeneratePassword = typeof globalThis.crypto?.getRandomValues === 'function';
   const generatePassword = () => {
-    if (!globalThis.crypto?.getRandomValues) return;
+    if (!canGeneratePassword) return;
     const bytes = globalThis.crypto.getRandomValues(new Uint8Array(24));
     const generated = Array.from(bytes, (value) => value.toString(16).padStart(2, '0')).join('') + 'aA7!';
     if (validateNewPassword(generated, username)) {
@@ -527,7 +528,7 @@ export const SetupPage: React.FC = () => {
                 </div>
               )}
 
-              {globalThis.crypto?.getRandomValues && (
+              {canGeneratePassword && (
                 <button type="button" onClick={generatePassword} className="text-sm font-semibold text-[#334568]">
                   Generate strong password
                 </button>
