@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import stat
 import subprocess
@@ -17,7 +18,6 @@ import sys
 import types
 import zipfile
 from pathlib import Path
-import os
 
 import pytest
 
@@ -493,6 +493,7 @@ def test_committed_source_preserves_runtime_readability_under_private_umask(
     assert (dest / "scripts" / "entry.sh").stat().st_mode & 0o777 == 0o755
 
 
+def test_committed_source_refuses_a_dirty_worktree(git_repo: Path, tmp_path: Path) -> None:
     (git_repo / "app.py").write_text("print('changed')\n", encoding="utf-8")
     work = tmp_path / "work"
     work.mkdir()
