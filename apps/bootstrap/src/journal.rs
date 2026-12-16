@@ -53,6 +53,14 @@ impl Journal {
         self.updated_at = Utc::now();
         registry::write_json(&dir.join("journal.json"), self)
     }
+    pub fn begin_attempt(&mut self, dir: &Path) -> Result<()> {
+        if self.state == "FAILED" {
+            // Enter the new attempt without treating the interrupted stage as completed.
+            self.stage = "Confirmed".into();
+        }
+        self.state = "IN_PROGRESS".into();
+        self.save(dir)
+    }
     pub fn stage(&mut self, dir: &Path, stage: &str) -> Result<()> {
         if !self.completed_steps.contains(&self.stage) {
             self.completed_steps.push(self.stage.clone());
@@ -89,6 +97,16 @@ mod tests {
             j.save(&dir)?;
             j.stage(&dir, "Provisioning")?;
             assert_eq!(Journal::read(&dir, &plan)?.completed_steps, ["Confirmed"]);
+            j.stage(&dir, "VerifyingDatabaseRuntime")?;
+            j.state = "FAILED".into();
+            j.save(&dir)?;
+            let mut j = Journal::read(&dir, &plan)?;
+            j.begin_attempt(&dir)?;
+            j.stage(&dir, "ImportingImages")?;
+            let resumed = Journal::read(&dir, &plan)?;
+            assert_eq!(resumed.state, "IN_PROGRESS");
+            assert_eq!(resumed.stage, "ImportingImages");
+            assert_eq!(resumed.completed_steps, ["Confirmed", "Provisioning"]);
             plan.http_port = 8081;
             assert!(Journal::read(&dir, &plan).is_err());
             Ok(())

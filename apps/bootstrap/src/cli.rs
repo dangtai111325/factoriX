@@ -17,7 +17,7 @@ use std::{
 use uuid::Uuid;
 
 #[derive(Parser)]
-#[command(version, about = "FactoriX offline Setup and Manager")]
+#[command(version, about = "FactoriX Setup and Manager")]
 struct Cli {
     #[arg(long, global = true)]
     package: Option<PathBuf>,
@@ -70,11 +70,92 @@ enum Commands {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Run the registered background updater for an existing installation.
+    Agent(Target),
+    Update(Update),
+}
+#[derive(Args)]
+struct Update {
+    #[command(subcommand)]
+    command: UpdateCommand,
+}
+#[derive(Subcommand)]
+enum UpdateCommand {
+    /// Verify signed release metadata and plan an update (writes private state; --stage-image may fill Docker cache, never an installation)
+    Check(UpdateCheck),
+    /// Read local installation structure without authorizing an update
+    InspectInstalled(Target),
+    /// Report the compile-time public root pin without granting update authority
+    TrustAnchor,
+    /// Compare local installation metadata and runtime identity with a supplied pinned signed source (read-only)
+    VerifyInstalledSource(VerifyInstalledSource),
+    /// Verify a local installer ZIP's exact bytes against the active signed source and embedded build root (read-only)
+    VerifyInstallationMedia(VerifyInstallationMedia),
+}
+#[derive(Clone, Copy, Debug, clap::ValueEnum)]
+enum UpdateChannelArg {
+    Staging,
+    Internal,
+}
+impl From<UpdateChannelArg> for crate::release_channel::Channel {
+    fn from(value: UpdateChannelArg) -> Self {
+        match value {
+            UpdateChannelArg::Staging => Self::Staging,
+            UpdateChannelArg::Internal => Self::Internal,
+        }
+    }
+}
+#[derive(Args)]
+struct UpdateCheck {
+    #[arg(long, value_enum)]
+    channel: UpdateChannelArg,
+    #[arg(long)]
+    repository: String,
+    #[arg(long)]
+    root: PathBuf,
+    #[arg(long)]
+    state_dir: PathBuf,
+    /// Explicit isolated directory to verify and stage signed content for offline inspection
+    #[arg(long)]
+    artifact_out: Option<PathBuf>,
+    /// Explicitly inspect/pull the signed application image into Docker cache only (normal Docker registry configuration applies; never applies an update)
+    #[arg(long, requires = "installed_version", conflicts_with = "artifact_out")]
+    stage_image: bool,
+    /// Local installed version hint used only for forward SemVer comparison (never apply authority)
+    #[arg(long)]
+    installed_version: Option<String>,
+    /// Reported diagnostic channel only; it does not grant update or apply authority
+    #[arg(long, value_enum)]
+    current_channel: Option<UpdateChannelArg>,
 }
 #[derive(Args)]
 struct Target {
     #[arg(long)]
     instance: Uuid,
+}
+#[derive(Args)]
+struct VerifyInstalledSource {
+    #[arg(long)]
+    instance: Uuid,
+    #[arg(long, value_enum)]
+    channel: UpdateChannelArg,
+    /// Local metadata-only directory containing the signed channel repository
+    #[arg(long)]
+    repository: PathBuf,
+    /// Optional diagnostic caller-supplied public root file; defaults to the embedded build pin
+    #[arg(long)]
+    root: Option<PathBuf>,
+}
+#[derive(Args)]
+struct VerifyInstallationMedia {
+    #[arg(long, value_enum)]
+    channel: UpdateChannelArg,
+    /// Local metadata-only directory containing the signed channel repository
+    #[arg(long)]
+    repository: PathBuf,
+    /// Local installer ZIP bytes to compare with the active signed artifact (never unpacked or modified)
+    #[arg(long)]
+    zip: PathBuf,
 }
 #[derive(Args)]
 struct Setup {
@@ -134,13 +215,21 @@ fn default_package() -> Option<PathBuf> {
 }
 fn package(path: Option<&Path>) -> Result<Package> {
     Package::open(
-        path.ok_or_else(|| anyhow!("Supply a verified extracted offline package using --package"))?,
+        path.ok_or_else(|| anyhow!("Supply a verified extracted release package using --package"))?,
     )
 }
 fn instances(r: &Registry) -> Result<Value> {
     let known = r.list()?;
     let discovery = Docker::local().and_then(|docker| crate::lifecycle::discover(&docker, &known));
-    let installed = known.iter().map(installation::instance_view).collect::<Vec<_>>();
+    let installed = known.iter().map(|i| {
+        let mut view = installation::instance_view(i);
+        let status = r.instance(i.plan.id).join("update-status.json");
+        if let Ok(value) = crate::registry::read_json::<Value>(&status) {
+            view["update_phase"] = value["phase"].clone();
+            view["update_time"] = value["updated_at"].clone();
+        }
+        view
+    }).collect::<Vec<_>>();
     Ok(match discovery {
         Ok(items) => json!({"instances":installed,"unmanaged":items,"discovery_status":"OBSERVED"}),
         Err(e) => json!({"instances":installed,"unmanaged":[],"discovery_status":"NOT_VERIFIED","diagnostic":e.to_string()}),
@@ -151,7 +240,7 @@ fn checks(d: &Docker, path: Option<&Path>) -> Result<Value> {
     let p = package(path)?;
     let checks = preflight::report(d, &p.root)?;
     Ok(
-        json!({"blocked":preflight::blocked(&checks),"checks":checks,"package_sha256":p.fingerprint()?,"version":p.manifest.version}),
+        json!({"blocked":preflight::blocked(&checks),"checks":checks,"package_sha256":p.fingerprint()?,"version":p.manifest.version,"package_profile":if p.manifest.is_online() {"online"} else {"offline"}}),
     )
 }
 fn target(d: &Docker, r: &Registry, p: Option<&Path>, t: Target, action: &str) -> Result<Value> {
@@ -171,9 +260,64 @@ fn execute(c: Cli) -> Result<Option<Value>> {
             web::serve(path, true)?;
             return Ok(None);
         }
+        Some(Commands::Agent(t)) => {
+            crate::update_agent::run(t.instance)?;
+            return Ok(None);
+        }
         Some(Commands::Manager { no_browser }) => {
+            let registry = Registry::open()?;
+            for i in registry.list()? {
+                let root = registry.instance(i.plan.id);
+                if root.join("update-agent.json").is_file() {
+                    crate::update_agent::register(&root, &i)?;
+                }
+            }
             web::serve(path, !no_browser)?;
             return Ok(None);
+        }
+        Some(Commands::Update(u)) => {
+            let output = match u.command {
+                UpdateCommand::Check(c) => crate::release_channel::run_update_check(
+                    crate::release_channel::UpdateCheckOptions {
+                        channel: c.channel.into(),
+                        repository: c.repository,
+                        root: crate::release_channel::RootSource::CallerFile(c.root),
+                        state_dir: c.state_dir,
+                        artifact_out: c.artifact_out,
+                        stage_image: c.stage_image,
+                        installed_version: c.installed_version,
+                        current_channel: c.current_channel.map(Into::into),
+                    },
+                )?,
+                UpdateCommand::InspectInstalled(t) => {
+                    let r = Registry::open()?;
+                    let d = Docker::local()?;
+                    installation::inspect_update_baseline(&d, &r, t.instance)?
+                }
+                UpdateCommand::TrustAnchor => crate::release_channel::trust_anchor_status()?,
+                UpdateCommand::VerifyInstallationMedia(m) => {
+                    crate::release_channel::verify_installation_media(
+                        m.channel.into(),
+                        &m.repository,
+                        &m.zip,
+                    )?
+                }
+                UpdateCommand::VerifyInstalledSource(s) => {
+                    let root = s
+                        .root
+                        .map(crate::release_channel::RootSource::CallerFile)
+                        .unwrap_or(crate::release_channel::RootSource::Embedded);
+                    let source = crate::release_channel::verify_installation_source(
+                        s.channel.into(),
+                        &s.repository,
+                        root,
+                    )?;
+                    let r = Registry::open()?;
+                    let d = Docker::local()?;
+                    installation::verify_installed_source(&d, &r, s.instance, &source)?
+                }
+            };
+            return Ok(Some(output));
         }
         Some(Commands::Setup(s)) if !s.non_interactive && !s.dry_run => {
             web::serve(path, !s.no_browser)?;
@@ -372,8 +516,8 @@ pub fn web_action(path: Option<&Path>, name: &str, body: Value) -> Result<Value>
         _ => {
             let id: Uuid =
                 serde_json::from_value(body.get("instance").cloned().unwrap_or(Value::Null))?;
-            if name == "setup-code" {
-                return Ok(json!({"code":installation::setup_code(&d,&r,id)?}));
+            if name == "start-first-run" {
+                return installation::start_first_run(&d, &r, id);
             }
             let delete = body["delete_data"].as_bool().unwrap_or(false);
             ensure!(
@@ -406,6 +550,18 @@ fn active_probe(d: &Docker, r: &Registry, p: &Package) -> Result<Value> {
     r.init()?;
     let _lock = r.lock("local-daemon")?;
     d.check_identity()?;
+    let online_image = if p.manifest.is_online() {
+        let local = p.local_online_probe_postgres(d)?;
+        if local.is_none() {
+            return Ok(json!({
+                "status": "SKIPPED",
+                "reason": "No verified local PostgreSQL image is available for this explicit probe; Setup downloads official dependencies only after plan confirmation"
+            }));
+        }
+        local
+    } else {
+        None
+    };
     let dir = r.root.join("installations");
     let id = Uuid::new_v4();
     let name = format!("factorix-probe-{}", id.simple());
@@ -416,17 +572,23 @@ fn active_probe(d: &Docker, r: &Registry, p: &Package) -> Result<Value> {
         &json!({"id":id,"daemon":d.id,"name":name,"state":"PROBE_INTENT"}),
     )?;
     let owner = format!("com.factorix.probe={id}");
-    let image = &p
-        .manifest
-        .images
-        .get("postgres")
-        .ok_or_else(|| anyhow!("Missing probe image"))?
-        .alias;
+    let image = match online_image {
+        Some(reference) => reference,
+        None => p
+            .manifest
+            .images
+            .get("postgres")
+            .ok_or_else(|| anyhow!("Missing probe image"))?
+            .alias
+            .clone(),
+    };
     let mut volume = false;
     let mut network = false;
     let mut container = false;
     let run = (|| -> Result<()> {
-        p.load(d)?;
+        if !p.manifest.is_online() {
+            p.load(d)?;
+        }
         ensure!(
             d.text(&["volume", "ls", "-q"])?.lines().all(|n| n != name),
             "Probe target volume already exists"
@@ -442,7 +604,7 @@ fn active_probe(d: &Docker, r: &Registry, p: &Package) -> Result<Value> {
         d.run(&["network", "create", "--label", &owner, &name], None, 20)?;
         network = true;
         let mount = format!("type=volume,src={name},dst=/var/lib/postgresql/data");
-        d.run(&["container","create","--pull","never","--name",&name,"--label",&owner,"--network",&name,"--network-alias","fxprobe","--mount",&mount,"--entrypoint","/bin/sh",image,"-ec","p=/var/lib/postgresql/data/factorix-test; printf ok > \"$p\"; test \"$(cat \"$p\")\" = ok; getent hosts fxprobe; ping -c 1 127.0.0.1 >/dev/null"],None,20)?;
+        d.run(&["container","create","--pull","never","--name",&name,"--label",&owner,"--network",&name,"--network-alias","fxprobe","--mount",&mount,"--entrypoint","/bin/sh",image.as_str(),"-ec","p=/var/lib/postgresql/data/factorix-test; printf ok > \"$p\"; test \"$(cat \"$p\")\" = ok; getent hosts fxprobe; ping -c 1 127.0.0.1 >/dev/null"],None,20)?;
         container = true;
         d.run(&["container", "start", "-a", &name], None, 30)?;
         ensure!(

@@ -1,13 +1,99 @@
 {
   "version": "2.0.0",
   "tasks": [
-    {"label":"FactoriX: Build Installer","type":"process","command":"python3","args":["-B","-m","tools.release","build","--ref","HEAD","--version","${input:factoriXVersion}","--platform","linux/amd64","--package","offline"],"options":{"cwd":"${workspaceFolder}"},"problemMatcher":[]},
-    {"label":"FactoriX: Verify Installer","type":"process","command":"python3","args":["-B","-m","tools.release","verify","--package","${input:factoriXZip}"],"options":{"cwd":"${workspaceFolder}"},"problemMatcher":[]},
-    {"label":"FactoriX: View Release Output","type":"process","command":"python3","args":["-B","-m","tools.release","list"],"options":{"cwd":"${workspaceFolder}"},"problemMatcher":[]},
-    {"label":"FactoriX: Clean Build Resources","type":"process","command":"python3","args":["-B","-m","tools.release","cleanup","--dry-run"],"options":{"cwd":"${workspaceFolder}"},"problemMatcher":[]}
+    {
+      "label": "FactoriX: Build Installer",
+      "type": "process",
+      "command": "python3",
+      "args": ["-B", "-m", "tools.release", "build", "--ref", "${input:factoriXRef}", "--version", "${input:factoriXVersion}", "--platform", "linux/amd64", "--package", "online"],
+      "windows": {
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "build", "--version", "${input:factoriXVersion}", "--ref", "${input:factoriXRef}"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
+      },
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "FactoriX: Verify Installer",
+      "type": "process",
+      "command": "python3",
+      "args": ["-B", "-m", "tools.release", "verify", "--package", "${input:factoriXZip}"],
+      "windows": {
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "verify", "--package", "${input:factoriXZip}"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
+      },
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "FactoriX: View Release Output",
+      "type": "process",
+      "command": "python3",
+      "args": ["-B", "-m", "tools.release", "list"],
+      "windows": {
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "view"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
+      },
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "FactoriX: Clean Build Resources",
+      "type": "process",
+      "command": "python3",
+      "args": ["-B", "-m", "tools.release", "cleanup", "--dry-run"],
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "FactoriX: Initialize Release Signing (OTA deferred; Windows local)",
+      "type": "process",
+      "command": "python3",
+      "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
+      "windows": {
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "init", "--profile", "${input:factoriXProfile}"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
+      },
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    },
+    {
+      "label": "FactoriX: Publish Release (OTA deferred; Windows local)",
+      "type": "process",
+      "command": "python3",
+      "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
+      "windows": {
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "publish", "--profile", "${input:factoriXProfile}", "--version", "${input:factoriXVersion}", "--approval", "${input:factoriXApproval}"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
+      },
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": [],
+      "presentation": {"panel": "dedicated", "reveal": "always", "focus": true, "clear": false}
+    },
+    {
+      "label": "FactoriX: Refresh OTA Metadata (OTA deferred; Windows local)",
+      "type": "process",
+      "command": "python3",
+      "args": ["-B", "-c", "import sys; sys.stderr.write('Windows-only task: run from the local Windows workspace, not Remote SSH.\\n'); raise SystemExit(1)"],
+      "windows": {
+        "command": "${env:LOCALAPPDATA}/FactoriXRelease/python/Scripts/python.exe",
+        "args": ["-B", "-E", "-s", "-m", "tools.release.owner", "refresh", "--profile", "${input:factoriXProfile}"],
+        "options": {"env": {"PATH": "${env:LOCALAPPDATA}/FactoriXRelease/tools;${env:LOCALAPPDATA}/FactoriXRelease/gh-cli/Program Files/GitHub CLI;${env:PATH}"}}
+      },
+      "options": {"cwd": "${workspaceFolder}"},
+      "problemMatcher": []
+    }
   ],
   "inputs": [
-    {"id":"factoriXVersion","type":"promptString","description":"New local release version","default":"0.1.0-demo.1"},
-    {"id":"factoriXZip","type":"promptString","description":"Path to an offline FactoriX ZIP on this VPS"}
+    {"id": "factoriXVersion", "type": "promptString", "description": "New local release version", "default": "0.1.0-demo.1"},
+    {"id": "factoriXZip", "type": "promptString", "description": "Path to a FactoriX installer ZIP (VPS path on Remote SSH, local Windows path on Windows)"},
+    {"id": "factoriXProfile", "type": "pickString", "description": "Signing profile (demo = internal/public root; staging = private test root)", "options": ["demo", "staging"], "default": "demo"},
+    {"id": "factoriXRef", "type": "promptString", "description": "Git commit to build (HEAD resolves the clean VPS checkout, or pass a full 40-character SHA)", "default": "HEAD"},
+    {"id": "factoriXApproval", "type": "promptString", "description": "Windows Publish Release: paste the exact approval phrase printed by a blank-approval preview run; leave blank to print the candidate and required phrase without publishing", "default": ""}
   ]
 }

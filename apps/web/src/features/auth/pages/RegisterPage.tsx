@@ -25,7 +25,6 @@ export const RegisterPage: React.FC = () => {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
-  const [setupCode, setSetupCode] = useState('')
   const [agreeTerms, setAgreeTerms] = useState(false)
   const [showHints, setShowHints] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -40,6 +39,8 @@ export const RegisterPage: React.FC = () => {
     return <Navigate to="/login?setup=done" replace />
   }
 
+  if (setupCodeRequired) return <Navigate to="/setup" replace />
+
   const onSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
     const next = {
@@ -48,7 +49,6 @@ export const RegisterPage: React.FC = () => {
       username: validateUsername(username) || '',
       password: validateNewPassword(password, username) || '',
       confirmPassword: validateConfirmPassword(password, confirmPassword) || '',
-      setupCode: setupCodeRequired && !setupCode.trim() ? 'Enter the setup code provided for this appliance.' : '',
       terms: !agreeTerms ? 'You must agree to the Terms of Use and Privacy Policy.' : '',
     }
     setErrors(Object.fromEntries(Object.entries(next).filter(([, value]) => value)))
@@ -61,7 +61,6 @@ export const RegisterPage: React.FC = () => {
         email: email.trim().toLowerCase(),
         username: username.trim(),
         password,
-        setupCode: setupCode.trim() || undefined,
       })
       navigate('/login?created=1', { replace: true })
     } catch (error) {
@@ -153,18 +152,7 @@ export const RegisterPage: React.FC = () => {
           </div>
         )}
 
-        {setupCodeRequired && (
-          <AuthField
-            id="register-setup"
-            label="Setup code"
-            value={setupCode}
-            onChange={setSetupCode}
-            autoComplete="one-time-code"
-            placeholder="Enter setup code"
-            error={errors.setupCode}
-            icon={UserRound}
-          />
-        )}
+
 
         <div className="pt-1">
           <label className="inline-flex items-center gap-2 cursor-pointer select-none text-[14px] text-[#334568]">

@@ -9,6 +9,8 @@ way ``packaging.assemble`` assembles it: same payload inventory, same checksum l
 from __future__ import annotations
 
 import hashlib
+import json
+import os
 import shutil
 import stat
 import subprocess
@@ -23,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from tools.release import builder, inventory, manifest, packaging, retention, source  # noqa: E402
+from tools.release import builder, cli, images, inventory, manifest, packaging, retention, source  # noqa: E402
 
 VERSION = "0.1.0-demo.1"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
@@ -35,13 +37,16 @@ CANARY = b"FACTORIX_RELEASE_SECRET_" + b"CANARY_RELEASE1"
 PRIVATE_KEY_HEADER = b"-----BEGIN " + b"RSA PRIVATE KEY-----"
 
 
-def fixture_manifest(version: str = VERSION, commit: str = COMMIT) -> dict:
-    images = {
+def fixture_manifest(version: str = VERSION, commit: str = COMMIT, *, profile: str = "offline") -> dict:
+    image_specs = {
         service: {"alias": f"factorix-deps/{service}:{version}", "image_id": "sha256:" + hashlib.sha256(service.encode()).hexdigest()}
         for service in SERVICES
     }
-    images["app"] = {"alias": f"factorix/appliance:{version}", "image_id": "sha256:" + hashlib.sha256(b"app").hexdigest()}
-    return manifest.make_manifest(ROOT, version, commit, images)
+    image_specs["app"] = {"alias": f"factorix/appliance:{version}", "image_id": "sha256:" + hashlib.sha256(b"app").hexdigest()}
+    if profile == "online":
+        for service in [*SERVICES, "app"]:
+            image_specs[service]["manifest_digest"] = "sha256:" + hashlib.sha256(f"manifest-{service}".encode()).hexdigest()
+    return manifest.make_manifest(ROOT, version, commit, image_specs, packaging=profile)
 
 
 def payload_files() -> dict[str, bytes]:
@@ -65,9 +70,9 @@ def payload_files() -> dict[str, bytes]:
     }
 
 
-def bundle(parent: Path, version: str = VERSION, commit: str = COMMIT) -> tuple[Path, dict]:
+def bundle(parent: Path, version: str = VERSION, commit: str = COMMIT, *, profile: str = "offline") -> tuple[Path, dict]:
     """Assemble a payload that matches the documented package inventory."""
-    meta = fixture_manifest(version, commit)
+    meta = fixture_manifest(version, commit, profile=profile)
     root = parent / f"FactoriX-{version}"
     root.mkdir(parents=True)
     files = payload_files()
@@ -83,9 +88,9 @@ def bundle(parent: Path, version: str = VERSION, commit: str = COMMIT) -> tuple[
     return root, meta
 
 
-def package(parent: Path, **kwargs) -> tuple[Path, dict]:
-    root, meta = bundle(parent, **kwargs)
-    archive = parent / f"FactoriX-{kwargs.get('version', VERSION)}-linux-amd64-offline.zip"
+def package(parent: Path, *, profile: str = "offline", **kwargs) -> tuple[Path, dict]:
+    root, meta = bundle(parent, profile=profile, **kwargs)
+    archive = parent / f"FactoriX-{kwargs.get('version', VERSION)}-linux-amd64-{profile}.zip"
     packaging.make_zip(root, archive)
     return archive, meta
 
@@ -465,6 +470,29 @@ def test_committed_source_archives_a_clean_revision(git_repo: Path, tmp_path: Pa
     assert (work / "source").stat().st_mode & 0o777 == 0o700
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX archive input modes")
+def test_committed_source_preserves_runtime_readability_under_private_umask(
+    git_repo: Path, tmp_path: Path,
+) -> None:
+    scripts = git_repo / "scripts"
+    scripts.mkdir()
+    entry = scripts / "entry.sh"
+    entry.write_text("#!/bin/sh\n", encoding="utf-8")
+    entry.chmod(0o755)
+    git("add", "-A", cwd=git_repo)
+    git("commit", "-q", "-m", "tracked launcher", cwd=git_repo)
+    dest = tmp_path / "source"
+    previous = os.umask(0o077)
+    try:
+        source.committed_source(git_repo, "HEAD", dest)
+    finally:
+        os.umask(previous)
+    assert dest.stat().st_mode & 0o777 == 0o700
+    assert (dest / "app.py").stat().st_mode & 0o777 == 0o644
+    assert (dest / "scripts").stat().st_mode & 0o777 == 0o755
+    assert (dest / "scripts" / "entry.sh").stat().st_mode & 0o777 == 0o755
+
+
 def test_committed_source_refuses_a_dirty_worktree(git_repo: Path, tmp_path: Path) -> None:
     (git_repo / "app.py").write_text("print('changed')\n", encoding="utf-8")
     work = tmp_path / "work"
@@ -569,3 +597,287 @@ def test_locked_dependencies_accept_only_known_existing_aliases(monkeypatch, for
             images.locked_images(lock)
     else:
         assert all(not entry["temporary_alias"] for entry in images.locked_images(lock).values())
+
+
+
+def _rewrite_manifest(root: Path, meta: dict) -> None:
+    manifest.dump(root / "release/manifest.json", meta)
+    lines = sorted(
+        f"{packaging.digest(path)}  {path.relative_to(root).as_posix()}\n"
+        for path in root.rglob("*") if path.is_file() and path.name != "SHA256SUMS.txt"
+    )
+    (root / packaging.CHECKSUMS).write_text("".join(lines), encoding="utf-8")
+
+
+def test_online_profile_pins_default_and_exact_zip_round_trip(tmp_path: Path) -> None:
+    lock_path = ROOT / "infrastructure/distribution/image-lock.json"
+    import json
+    lock = json.loads(lock_path.read_text())["images"]
+    pins = images.online_dependency_images(lock_path)
+    assert set(pins) == set(SERVICES)
+    for service in SERVICES:
+        assert pins[service]["image_id"] == lock[service]["config_digest"]
+        assert pins[service]["manifest_digest"] == lock[service]["manifest_digest"]
+        assert pins[service]["image_id"] != lock[service]["image_id"]
+        assert pins[service]["alias"] == lock[service]["alias"]
+    assert cli.parser().parse_args(["build", "--version", VERSION]).package == "online"
+    assert cli.parser().parse_args(["build", "--version", VERSION, "--package", "offline"]).package == "offline"
+    altered = tmp_path / "altered-lock.json"
+    bad = json.loads(lock_path.read_text())
+    bad["images"]["tdengine"]["source"] = "mirror.example/tdengine:3.4.3.9"
+    altered.write_text(json.dumps(bad))
+    with pytest.raises(ValueError, match="official repository"):
+        images.online_dependency_images(altered)
+    meta = fixture_manifest(profile="online")
+    binaries = tmp_path / "binaries"
+    binaries.mkdir()
+    (binaries / "Setup-Windows.exe").write_bytes(b"MZ fixture")
+    (binaries / "factorixctl-linux-amd64").write_bytes(b"\x7fELF fixture")
+    fixture_archive = tmp_path / "fixture.tar.gz"
+    fixture_archive.write_bytes(b"\x1f\x8b fixture")
+    root = tmp_path / f"FactoriX-{VERSION}"
+    packaging.assemble(ROOT, binaries, root, meta, {"packaging": "online"}, fixture_archive)
+    archive = tmp_path / f"FactoriX-{VERSION}-linux-amd64-online.zip"
+    packaging.make_zip(root, archive)
+    assert archive.name.endswith("-online.zip")
+    assert meta["schema_version"] == 2
+    assert packaging.verify(archive) == meta
+    readme = (root / "README.md").read_text(encoding="utf-8")
+    notices = (root / "licenses/THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
+    assert "does not bundle PostgreSQL" in readme
+    assert "requests the exact pinned `tdengine/tsdb:3.4.3.9`" in readme
+    assert "No dependency image is bundled or redistributed" in readme
+    assert "This ZIP does not bundle PostgreSQL, RabbitMQ, TDengine" in notices
+    assert lock["tdengine"]["config_digest"] in notices
+
+
+def test_v2_exact_zip_rejects_type_shape_identity_and_alias_drift(tmp_path: Path) -> None:
+    def changed(name, mutate):
+        case = tmp_path / name
+        case.mkdir()
+        root, meta = bundle(case, profile="online")
+        mutate(meta)
+        _rewrite_manifest(root, meta)
+        target = case / f"FactoriX-{VERSION}-linux-amd64-online.zip"
+        packaging.make_zip(root, target)
+        return target
+
+    base = fixture_manifest(profile="online")
+    cases = []
+    cases.append(("bool_schema", changed("bool", lambda m: m.__setitem__("schema_version", True))))
+    cases.append(("missing_pin", changed("missing", lambda m: m["images"]["postgres"].pop("manifest_digest"))))
+    cases.append(("extra_field", changed("extra", lambda m: m["images"]["app"].__setitem__("unexpected", "x"))))
+    cases.append(("bad_alias", changed("alias", lambda m: m["images"]["postgres"].__setitem__("alias", "Bad/Alias:latest"))))
+    cases.append(("duplicate_config", changed("dup", lambda m: m["images"]["postgres"].__setitem__("image_id", base["images"]["app"]["image_id"]))))
+    for name, target in cases:
+        with pytest.raises(ValueError):
+            packaging.verify(target)
+
+
+def test_online_build_exports_only_app_and_merges_dependency_pins(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "releases"
+    root.mkdir()
+    src_lock = ROOT / "infrastructure/distribution/image-lock.json"
+    app_config = "sha256:" + hashlib.sha256(b"online-app-config").hexdigest()
+    app_manifest = "sha256:" + hashlib.sha256(b"online-app-manifest").hexdigest()
+    app_alias = f"factorix/appliance:{VERSION}"
+    captured = {}
+    original_make_manifest = manifest.make_manifest
+    state = {"ids": [None, app_config]}
+
+    def committed_source(repo, ref, dst):
+        lock = dst / "infrastructure/distribution/image-lock.json"
+        lock.parent.mkdir(parents=True)
+        shutil.copyfile(src_lock, lock)
+        return COMMIT
+
+    monkeypatch.setattr(cli.source, "committed_source", committed_source)
+    for attribute in ("require_capacity", "assert_local_engine", "ensure_builder", "build_launchers", "build_app"):
+        monkeypatch.setattr(builder, attribute, lambda *a, **k: None)
+    monkeypatch.setattr(images, "image_id", lambda alias: state["ids"].pop(0))
+    monkeypatch.setattr(images, "inspect", lambda alias: {"Config": {"Labels": {"org.opencontainers.image.revision": COMMIT}}})
+    monkeypatch.setattr(images, "locked_images", lambda lock: (_ for _ in ()).throw(AssertionError("online build must not export dependency images")))
+
+    def export_images(created, media):
+        assert set(created) == {"app"}
+        assert created["app"]["alias"] == app_alias
+        media.write_bytes(b"app-archive-fixture")
+        return {"compressed_bytes": 19, "uncompressed_bytes": 19, "identities": {
+            "app": {"alias": app_alias, "image_id": app_config, "manifest_digest": app_manifest}
+        }}
+
+    def remove_aliases(created):
+        assert set(created) == {"app"}
+
+    monkeypatch.setattr(images, "export_images", export_images)
+    monkeypatch.setattr(images, "remove_export_aliases", remove_aliases)
+
+    def make_manifest(source, version, commit, identities, packaging="offline"):
+        captured["identities"] = dict(identities)
+        captured["packaging"] = packaging
+        return original_make_manifest(ROOT, version, commit, identities, packaging=packaging)
+
+    monkeypatch.setattr(cli.manifest, "make_manifest", make_manifest)
+
+    def assemble(source, binaries, bundle_root, meta, info, media):
+        captured["manifest"] = meta
+        captured["info"] = info
+
+    def make_zip(bundle_root, target):
+        target.write_bytes(b"online-zip-fixture")
+        sidecar = target.with_suffix(target.suffix + ".sha256")
+        sidecar.write_text(f"{hashlib.sha256(target.read_bytes()).hexdigest()}  {target.name}\n", encoding="ascii")
+        return sidecar
+
+    monkeypatch.setattr(packaging, "assemble", assemble)
+    monkeypatch.setattr(packaging, "make_zip", make_zip)
+    monkeypatch.setattr(packaging, "verify", lambda path: captured["manifest"])
+    args = types.SimpleNamespace(ref="HEAD", version=VERSION, platform="linux/amd64", package="online",
+                                 output_root=root, skip_acceptance=True)
+    result = cli.build(args, root)
+    assert captured["packaging"] == "online"
+    assert set(captured["identities"]) == {"app", "postgres", "rabbitmq", "tdengine"}
+    expected_pins = images.online_dependency_images(src_lock)
+    for service in SERVICES:
+        assert captured["identities"][service] == expected_pins[service]
+        assert captured["manifest"]["images"][service] == expected_pins[service]
+    assert captured["info"]["packaging"] == "online"
+    assert captured["info"]["dependency_pins"] == expected_pins
+    assert result["zip"].endswith("-online.zip")
+
+
+def _ws_frame(payload: bytes, opcode: int = 1) -> bytes:
+    if len(payload) < 126:
+        return bytes([0x80 | opcode, len(payload)]) + payload
+    return bytes([0x80 | opcode, 126]) + len(payload).to_bytes(2, "big") + payload
+
+
+class _FakeWSReader:
+    def __init__(self, data: bytes) -> None:
+        self.data = bytearray(data)
+        self.closed = False
+
+    def read(self, n: int) -> bytes:
+        if not self.data:
+            return b""
+        out = bytes(self.data[:n])
+        del self.data[:n]
+        return out
+
+    def close(self) -> None:
+        self.closed = True
+
+
+class _FakeWSSocket:
+    def __init__(self, headers: bytes, frames: bytes) -> None:
+        self.headers = bytearray(headers)
+        self.frames = frames
+        self.reader = None
+        self.sent = b""
+        self.closed = False
+
+    def recv(self, n: int) -> bytes:
+        if not self.headers:
+            return b""
+        out = bytes(self.headers[:n])
+        del self.headers[:n]
+        return out
+
+    def makefile(self, mode: str) -> _FakeWSReader:
+        assert mode == "rb"
+        self.reader = _FakeWSReader(self.frames)
+        return self.reader
+
+    def sendall(self, data: bytes) -> None:
+        self.sent += data
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_websocket_probe_accepts_direct_and_batched_pong_contract(tmp_path: Path, monkeypatch) -> None:
+    from tools.release import validation
+
+    def probe(frames: bytes, status: str = "101 Switching Protocols"):
+        fake = _FakeWSSocket(f"HTTP/1.1 {status}\r\n\r\n".encode("ascii"), frames)
+        monkeypatch.setattr(validation.socket, "create_connection", lambda *a, **k: fake)
+        result = validation._websocket_probe("http://127.0.0.1:18080", "session-token")
+        assert fake.closed and fake.reader is not None and fake.reader.closed
+        head, sep, tail = fake.sent.partition(b"\r\n\r\n")
+        assert sep and b"GET /stream HTTP/1.1" in head
+        assert b"Cookie: fx_session=session-token" in head
+        assert b"Origin: http://127.0.0.1:18080" in head
+        assert tail and tail[0] == 0x81 and tail[1] & 0x80
+        length = tail[1] & 0x7F
+        mask = tail[2:6]
+        payload = bytes(value ^ mask[index % 4] for index, value in enumerate(tail[6:6 + length]))
+        assert json.loads(payload) == {"op": "ping"}
+        return result
+
+    direct = probe(_ws_frame(b'{"type":"heartbeat"}') + _ws_frame(b'{"type":"pong","server_time":"t"}'))
+    assert direct["status"] == 101 and direct["reply"]["type"] == "pong"
+    batched = json.dumps({"type": "batch", "messages": [
+        {"type": "heartbeat"}, {"type": "pong", "seq": 2}, "ignored",
+    ]}).encode("utf-8")
+    result = probe(
+        _ws_frame(b"{broken") + _ws_frame(b"[1,2]") + _ws_frame(b"42")
+        + _ws_frame(b'{"type":"batch","messages":"not-a-list"}') + _ws_frame(b'{"type":"error"}')
+        + _ws_frame(batched)
+    )
+    assert result["reply"]["type"] == "pong" and result["reply"]["seq"] == 2
+    with pytest.raises(RuntimeError, match="did not answer the ping within six frames"):
+        probe(b"".join(_ws_frame(b'{"type":"heartbeat"}') for _ in range(6)))
+    with pytest.raises(RuntimeError, match="closed before replying"):
+        probe(_ws_frame(b"", opcode=8))
+    fake = _FakeWSSocket(b"HTTP/1.1 401 Unauthorized\r\n\r\n", b"")
+    monkeypatch.setattr(validation.socket, "create_connection", lambda *a, **k: fake)
+    with pytest.raises(RuntimeError, match="upgrade rejected"):
+        validation._websocket_probe("http://127.0.0.1:18080", "session-token")
+    assert fake.closed
+
+
+def test_deferred_online_probe_runs_before_package_deletion(tmp_path: Path, monkeypatch) -> None:
+    from tools.release import validation
+
+    def state_for(root: Path, profile: str):
+        root.mkdir()
+        (root / "setup-linux.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        state = validation.Acceptance.__new__(validation.Acceptance)
+        state.package_root = root
+        state.package_profile = profile
+        state.extracted = [root]
+        return state
+
+    monkeypatch.setattr(validation, "RUNNER", "linux")
+    root = tmp_path / "online"
+    state = state_for(root, "online")
+    events: list[str] = []
+    state._linux_active_probe_gate = lambda: events.append(
+        "present" if (state.package_root / "setup-linux.sh").is_file() else "missing"
+    )
+    assert state._finish_package_independence() == root
+    assert events == ["present"] and not root.exists()
+    assert state.package_root is None and state.extracted == []
+
+    for runner, profile in (("linux", "offline"), ("windows", "online")):
+        monkeypatch.setattr(validation, "RUNNER", runner)
+        case_root = tmp_path / f"{runner}-{profile}"
+        case = state_for(case_root, profile)
+        case._linux_active_probe_gate = lambda: (_ for _ in ()).throw(AssertionError("probe must not run"))
+        case._finish_package_independence()
+        assert not case_root.exists() and case.package_root is None and case.extracted == []
+
+
+def test_packaged_compose_disables_only_ota():
+    template = (ROOT / "infrastructure/distribution/compose.template.yaml").read_text()
+    enabled = packaging.render_compose(template, ota=True)
+    disabled = packaging.render_compose(template, ota=False)
+    assert enabled.count("FACTORIX_UPDATE_") == 2
+    assert "update-secret" in enabled
+    assert "FACTORIX_UPDATE_" not in disabled and "update-secret" not in disabled
+    for credential in ("database-url", "rabbitmq-url", "tdengine-dsn", "data-key", "bootstrap-token"):
+        assert f"./runtime-secrets/{credential}" in disabled
+    with pytest.raises(ValueError, match="delimiter|three OTA"):
+        packaging.render_compose(template.replace("# OTA-END", "# missing", 1), ota=False)
+    with pytest.raises(ValueError, match="Unexpected OTA declaration"):
+        packaging.render_compose(template + "# update-secret\n", ota=False)

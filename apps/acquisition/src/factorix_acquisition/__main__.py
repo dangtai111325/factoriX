@@ -17,6 +17,11 @@ import asyncpg
 
 from factorix.platform.broker import BrokerConfig, RabbitMQPublisher
 from factorix.platform.settings import BrokerSettings
+from factorix_core.secret_files import (
+    resolve_database_url,
+    resolve_secret,
+    validate_secret_inputs,
+)
 from factorix_acquisition.config_provider import (
     DEFAULT_LOCK_KEY,
     ConfigProvider,
@@ -41,16 +46,58 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
-async def build_and_run() -> None:
-    dsn = os.environ.get("FACTORIX_DATABASE_URL", "").strip()
+def resolve_runtime_secrets() -> tuple[str, str, str]:
+    """Resolve required secret inputs (direct env, *_FILE or assembled DSNs); values are never logged."""
+    dsn = (resolve_database_url() or "").strip()
     if not dsn:
         raise SystemExit("Missing FACTORIX_DATABASE_URL.")
-    data_key = os.environ.get("FACTORIX_DATA_KEY", "").strip()
+    data_key = (resolve_secret("FACTORIX_DATA_KEY") or "").strip()
     if not data_key:
         raise SystemExit("Missing FACTORIX_DATA_KEY.")
-    amqp_url = os.environ.get("FACTORIX_RABBITMQ_URL", "").strip()
+    amqp_url = (resolve_secret("FACTORIX_RABBITMQ_URL") or "").strip()
     if not amqp_url:
         raise SystemExit("Missing FACTORIX_RABBITMQ_URL.")
+    return dsn, data_key, amqp_url
+
+
+async def _run_until_stopped(runtime: AcquisitionRuntime) -> None:
+    """Run runtime until a single requested SIGTERM/SIGINT cancellation or normal completion."""
+    loop = asyncio.get_running_loop()
+    main_task = asyncio.current_task()
+    stop_requested = False
+    installed: list[int] = []
+
+    def request_stop() -> None:
+        nonlocal stop_requested
+        if stop_requested:
+            return
+        stop_requested = True
+        if main_task is not None and not main_task.done():
+            main_task.cancel()
+
+    for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)):
+        if sig is not None:
+            try:
+                loop.add_signal_handler(sig, request_stop)
+                installed.append(sig)
+            except NotImplementedError:
+                pass
+    try:
+        try:
+            await runtime.run()
+        except asyncio.CancelledError:
+            if not stop_requested:
+                raise
+    finally:
+        for sig in installed:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError):
+                pass
+
+
+async def build_and_run() -> None:
+    dsn, data_key, amqp_url = resolve_runtime_secrets()
 
     allow = [
         item.strip()
@@ -101,17 +148,8 @@ async def build_and_run() -> None:
         health_path=health_path,
     )
 
-    loop = asyncio.get_running_loop()
-    main_task = asyncio.current_task()
-    for sig in (getattr(signal, "SIGTERM", None), getattr(signal, "SIGINT", None)):
-        if sig is not None:
-            try:
-                loop.add_signal_handler(sig, lambda: main_task.cancel() if main_task else None)
-            except NotImplementedError:
-                pass
-
     try:
-        await runtime.run()
+        await _run_until_stopped(runtime)
     finally:
         await broker.close()
         await pool.close()
@@ -122,6 +160,10 @@ def main() -> None:
         level=os.environ.get("FACTORIX_ACQUISITION_LOG_LEVEL", "INFO"),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    try:
+        validate_secret_inputs()
+    except Exception as exc:  # noqa: BLE001 - fail closed without logging secret values
+        raise SystemExit(f"Invalid runtime secret configuration: {exc}") from None
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
     logging.getLogger("aio_pika").setLevel(logging.WARNING)

@@ -1,6 +1,6 @@
 [package]
 name = "factorixctl"
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 rust-version = "1.85"
 publish = false
@@ -13,17 +13,23 @@ chrono = { version = "0.4", features = ["serde"] }
 clap = { version = "4.5", features = ["derive"] }
 flate2 = "1"
 fs2 = "0.4"
+futures-util = "0.3"
 hex = "0.4"
 ipnet = { version = "2", features = ["serde"] }
 rand = "0.8"
 regex = "1"
+ring = "0.17.14"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json"] }
 rust-embed = "8"
+semver = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "0.10"
 tar = "0.4"
-tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time", "io-util", "signal"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "process", "time", "io-util", "signal", "fs"] }
+tough = { version = "0.24.1", default-features = false }
+url = "2"
+tempfile = "3"
 uuid = { version = "1", features = ["v4", "serde"] }
 
 [profile.release]

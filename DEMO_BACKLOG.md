@@ -1,0 +1,14 @@
+# Demo V1 — lịch sử thu hẹp phạm vi
+
+**Hiện hành:** Demo V1.0.0 là installer-only, OTA tạm dừng; Linux nghiệm thu tối thiểu, Windows chỉ đóng gói, không ghi Windows PASS. Xem [runbook bộ cài](harness/runbooks/installer-release.md) và [COMMERCIALIZATION_BACKLOG.md](COMMERCIALIZATION_BACKLOG.md) để tra hạng mục, SHA/module, phụ thuộc, kiểm thử và tiêu chí. Các hàng dưới giữ bối cảnh lịch sử, không phải gate demo.
+
+| Hoãn theo kế hoạch cũ | Rủi ro còn lại | Khi nào mở lại |
+|---|---|---|
+| G0/G6: 530 ca, 12 giao thức, soak, 10 bản liên tiếp, cold-cache toàn ma trận | Chưa biết độ ổn định dài hạn hoặc cấu hình hiếm | Trước pilot nhiều khách hàng hoặc thay connector, engine, kiến trúc |
+| G1/G2: RBAC đa tenant đầy đủ, audit và đánh giá bảo mật nâng cao | Chưa đủ bằng chứng phân tách tổ chức | Trước triển khai dữ liệu nhạy cảm hoặc nhiều khách hàng |
+| G3: backup mã hóa và phục hồi đồng bộ PG/TD/RMQ/outbox/spool, checkpoint, nâng major DB, rollback sau ghi không tương thích | Không được tự khôi phục dữ liệu cũ hay nâng schema qua OTA V1 | Trước thay đổi schema, lưu trữ, credential hoặc dependency qua OTA |
+| G4/G5: fleet, Agent tự cập nhật, OTA offline, HA, không gián đoạn | Gián đoạn lấy mẫu khi thay app, Agent cố định | Khi cần cập nhật hạ tầng hoặc yêu cầu SLA |
+| G4/G8: threshold/rotation/refresh tự động, HSM, Authenticode, ACL enterprise, BitLocker/TPM/KMS, xóa an toàn | Cần tự giữ khóa, làm mới đúng hạn; không có bảo đảm chống mất máy | Trước phân phối thương mại hoặc yêu cầu kiểm toán |
+| G8: SBOM nâng cao, entitlement, kiểm định licensing thương mại, retention/benchmark | Không tuyên bố chứng nhận hoặc quyền thương mại | Trước khi bán, mở rộng khách hàng hoặc thay chính sách lưu trữ |
+
+Bảo toàn dữ liệu, quyền, kiểm SHA, notices và CI vẫn bắt buộc. Các điều kiện chữ ký, apply và rollback OTA chỉ có hiệu lực khi chủ dự án mở lại OTA.

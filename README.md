@@ -524,7 +524,7 @@ flowchart TD
 │   │   │   ├── transport/         # FastAPI app, http routers, ws hub/stream, background workers, phục vụ SPA
 │   │   │   ├── adapters/          # legacy_pg_telemetry (đường ghi PostgreSQL cũ, chỉ còn để tương thích)
 │   │   │   └── ingestion/         # worker RabbitMQ -> epoch fence -> TDengine -> NOTIFY
-│   │   ├── migrations/versions/   # Alembic 0001 -> 0024 (head: 0024_catalog_revision_allocator)
+│   │   ├── migrations/versions/   # Alembic 0001 -> 0027 (head: 0027_rbac_roles)
 │   │   └── tests/                 # unit/, contracts/, integration/
 │   ├── acquisition/               # `factorix_acquisition`: connectors/, jobs, mapping, config_provider,
 │   │                              #   pg_control, publisher, spool, replay, runtime; tests unit/ + integration/
@@ -579,7 +579,7 @@ flowchart LR
 
 ### 11.4 Nhánh & migration
 - Nhánh tích hợp là **`main`**. Thay đổi đi qua nhánh tính năng và pull request, chỉ merge khi CI xanh và chủ sở hữu chấp nhận (mục 14).
-- **Một thay đổi schema = một migration Alembic**; repository luôn chỉ có **một Alembic head** (hiện tại `0024_catalog_revision_allocator`). Migration phải an toàn dữ liệu (chỉ thêm cột nullable/có default khi có thể), có `downgrade`, và được thử `downgrade` → `upgrade head` trước khi merge.
+- **Một thay đổi schema = một migration Alembic**; repository luôn chỉ có **một Alembic head** (hiện tại `0027_rbac_roles`). Migration phải an toàn dữ liệu (chỉ thêm cột nullable/có default khi có thể), có `downgrade`, và được thử `downgrade` → `upgrade head` trước khi merge.
 - Thay đổi hợp đồng giữa module (queue, NOTIFY, document dashboard, …) tuân theo ADR-018 (versioning) và cập nhật Phần III của `docs/README.md` trong cùng commit.
 
 ---
@@ -830,7 +830,7 @@ Mỗi máy trong 6 máy sở hữu **6 Data Models** độc lập chạy ở chu
 
 ## 14. Nghiệm thu & phát hành
 
-**Build bộ cài offline:** trên checkout VPS sạch, dùng VS Code Remote-SSH → `Tasks: Run Task` → `FactoriX: Build Installer` ([cấu hình task](.vscode/tasks.json)), hoặc chạy `python3 -B -m tools.release build --ref HEAD --version <version> --platform linux/amd64 --package offline` với version chưa dùng. Xem [runbook phát hành](docs/README.md#developer-runbook--build-verify-list-cleanup) và [wiki cài đặt, Manager và build lại](wiki/README.md#9-cài-đặt-bằng-bộ-cài-offline).
+**Build bộ cài online-dependency:** trên checkout VPS sạch, dùng VS Code Remote-SSH → `Tasks: Run Task` → `FactoriX: Build Installer` ([cấu hình task](.vscode/tasks.json)), hoặc chạy `python3 -B -m tools.release build --ref HEAD --version <version> --platform linux/amd64 --package online` với version chưa dùng. Bộ cài này chỉ chứa image ứng dụng; PostgreSQL 17.11, RabbitMQ 4.4.0 và TDengine 3.4.3.9 chính thức được kéo theo digest đã ghim sau khi xác nhận kế hoạch, cần mạng lần đầu và không đóng gói lại image phụ thuộc. TDengine vẫn có thông báo quyền sử dụng riêng, không phải cấp phép tự động; lỗi sau khi đã tạo tài nguyên phải tiếp tục bằng đúng ZIP cũ. Xem [runbook phát hành](docs/README.md#developer-runbook--build-verify-list-cleanup) và [wiki cài đặt, Manager và build lại](wiki/README.md#9-cài-đặt-lần-đầu-bằng-bộ-cài-online).
 
 Luồng mặc định FactoriX: xác định source → sửa ngay trên worktree `main` tại VPS → commit local → chạy test liên quan → nếu đổi ứng dụng, đưa đúng commit local lên bản thử `localhost:8080` → kiểm thử UI như người dùng thật → sửa và kiểm lại nếu fail → dọn đúng đồ thử và bàn giao. Không mặc định push, CI/CD, tạo nhánh/worktree, backup hay lab. Nếu chỉ Harness/docs, kiểm checkout, không restart ứng dụng. Chỉ đạo mới nhất của chủ dự án thay mặc định.
 

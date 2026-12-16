@@ -1178,3 +1178,56 @@ async def test_replay_lane_has_its_own_sli_and_smaller_batches() -> None:
     assert snap["sli_acq_to_commit_p50_ms"] < 60_000
     assert snap["sli_replay_acq_to_commit_p50_ms"] > 20 * 3600 * 1000
     assert worker.lane_metrics()["legacy"]["batches"] == 3  # 5 items in replay batches of 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("lane", "handler_name"), [("live", "handle_live_message"), ("legacy", "handle_legacy_message")])
+async def test_late_delivery_waiting_for_pending_lock_is_requeued_during_stop(lane: str, handler_name: str) -> None:
+    pg = MagicMock(start=AsyncMock(), close=AsyncMock())
+    worker = IngestionWorker(
+        pg_store=pg, tdengine=MagicMock(), batch_size=8, flush_ms=10,
+        broker_cfg=BrokerConfig(amqp_url="amqp://localhost/"),
+    )
+    message = MagicMock(body=b"{}", message_id="late-waiting-lock", headers={}, redelivered=False)
+    received_before = worker.metrics.received_total
+    expected = getattr(ConsumeOutcome, "REQUEUE_ON_STOP", None)
+    task: asyncio.Task[ConsumeOutcome] | None = None
+    try:
+        async with worker._pending_lock:
+            task = asyncio.create_task(getattr(worker, handler_name)(message))
+            await asyncio.sleep(0)
+            await worker.stop(drain_timeout_s=0.01)
+        outcome = await asyncio.wait_for(task, timeout=0.3)
+        assert expected is not None and outcome == expected
+        assert len(worker._pending_live) == 0 and len(worker._pending_legacy) == 0
+        assert worker._lane_waiting_msgs[lane] == 0
+        assert worker.metrics.received_total == received_before + 1
+        assert worker.metrics.acked_total == 0 and worker.metrics.dlq_total == 0
+        assert worker.metrics.batches_committed == 0
+    finally:
+        if task is not None and not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_late_oversize_delivery_during_stop_is_requeued_without_quarantine() -> None:
+    pg = MagicMock(start=AsyncMock(), close=AsyncMock())
+    worker = IngestionWorker(
+        pg_store=pg, tdengine=MagicMock(), batch_size=8, flush_ms=10,
+        broker_cfg=BrokerConfig(amqp_url="amqp://localhost/"),
+    )
+    worker._safe_quarantine = AsyncMock()
+    await worker.stop(drain_timeout_s=0)
+    message = MagicMock(
+        body=b"x" * (MAX_MESSAGE_BYTES + 1),
+        message_id="late-oversize",
+        headers={},
+        redelivered=False,
+    )
+    expected = getattr(ConsumeOutcome, "REQUEUE_ON_STOP", None)
+    outcome = await asyncio.wait_for(worker.handle_message(message), timeout=0.3)
+    assert expected is not None and outcome == expected
+    worker._safe_quarantine.assert_not_awaited()
+    assert worker.metrics.dlq_total == 0
+    assert len(worker._pending_live) == 0 and len(worker._pending_legacy) == 0

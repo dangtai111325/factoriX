@@ -122,20 +122,21 @@ const comingSoonNav: NavGroup[] = [
       { label: 'Schedules', path: '/reports/schedules' },
     ],
   },
-  {
-    id: 'administration',
-    label: 'Administration',
-    icon: Settings,
-    path: '/administration',
-    soon: true,
-    children: [
-      { label: 'General Settings', path: '/administration/general' },
-      { label: 'Users & Roles', path: '/administration/users' },
-      { label: 'Integrations', path: '/administration/integrations' },
-      { label: 'Audit Log', path: '/administration/audit' },
-    ],
-  },
 ];
+
+// Software Updates shows availability for this release; the remaining items stay marked Soon.
+const administrationGroup: NavGroup = {
+  id: 'administration',
+  label: 'Administration',
+  icon: Settings,
+  children: [
+    { label: 'Software Updates', path: '/administration/software-updates' },
+    { label: 'General Settings', path: '/administration/general', soon: true },
+    { label: 'Users & Roles', path: '/administration/users', soon: true },
+    { label: 'Integrations', path: '/administration/integrations', soon: true },
+    { label: 'Audit Log', path: '/administration/audit', soon: true },
+  ],
+};
 
 export const Sidebar: React.FC = () => {
   const location = useLocation();
@@ -161,7 +162,7 @@ export const Sidebar: React.FC = () => {
             { label: 'Synchronization', path: '/edge/sync' },
           ],
         };
-    return [...baseNav, edgeGroup];
+    return [...baseNav, edgeGroup, administrationGroup];
   }, [capabilities.can_manage_fleet]);
   // R3-UI-01: below 768 px the sidebar is an off-canvas drawer opened from the top bar.
   const drawerOpen = useSidebarOpen();
@@ -209,7 +210,7 @@ export const Sidebar: React.FC = () => {
   // Released groups are open by default. A remembered choice applies only to the groups it names:
   // a group added later (Historian & Storage) opens like the others instead of starting collapsed.
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>(() => {
-    const defaults: Record<string, boolean> = { factory: true, collector: true, models: true, historian: true, edge: true };
+    const defaults: Record<string, boolean> = { factory: true, collector: true, models: true, historian: true, edge: true, administration: true };
     try {
       const saved = localStorage.getItem('fx.sidebar.groups');
       if (saved) {

@@ -103,6 +103,42 @@ def parse_uuid(value: str, code: str = "INVALID_ID") -> UUID:
 _CATALOG_ENTITY_TYPES = frozenset({"resource", "resource_type", "signal"})
 
 
+_SENSITIVE_AUDIT_KEY_PARTS = (
+    "password",
+    "passwd",
+    "secret",
+    "token",
+    "apikey",
+    "api_key",
+    "private_key",
+    "credential",
+    "authorization",
+    "cookie",
+    "csrf",
+    "data_key",
+    "encryption_key",
+)
+
+
+def _audit_key_is_sensitive(key: Any) -> bool:
+    normalized = re.sub(r"[^a-z0-9]+", "_", str(key).lower()).strip("_")
+    if not normalized or normalized in {"id", "correlation_id", "key_version"} or normalized.endswith("_id"):
+        return False
+    return any(part in normalized for part in _SENSITIVE_AUDIT_KEY_PARTS)
+
+
+def redact_audit_value(value: Any) -> Any:
+    """Recursively replace secret-bearing keys before they are written to ``audit_events``."""
+    if isinstance(value, dict):
+        return {
+            key: ("[REDACTED]" if _audit_key_is_sensitive(key) else redact_audit_value(item))
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [redact_audit_value(item) for item in value]
+    return value
+
+
 async def audit(
     session: AsyncSession,
     *,
@@ -140,8 +176,8 @@ async def audit(
             "actor_id": actor_id,
             "entity_type": entity_type,
             "entity_id": entity_id,
-            "before_json": None if before is None else jsonb(before),
-            "after_json": None if after is None else jsonb(after),
+            "before_json": None if before is None else jsonb(redact_audit_value(before)),
+            "after_json": None if after is None else jsonb(redact_audit_value(after)),
             "correlation_id": correlation_id,
             "occurred_at": utcnow(),
             "severity": severity,
@@ -158,7 +194,9 @@ _KNOWN_PARTITIONS: set[str] = set()
 
 async def create_partitions_for(session: AsyncSession, moment: datetime) -> None:
     from factorix.platform.db import _month_start, _shift_month
+    from factorix.platform.settings import managed_profile_enabled
 
+    managed = managed_profile_enabled()
     months = [_shift_month(moment.date(), -1), _month_start(moment.date()), _shift_month(moment.date(), 1)]
     for start in months:
         name = f"observations_{start.year}_{start.month:02d}"
@@ -174,6 +212,11 @@ async def create_partitions_for(session: AsyncSession, moment: datetime) -> None
         if exists.scalar() is not None:
             _KNOWN_PARTITIONS.add(name)
             continue
+        if managed:
+            raise RuntimeError(
+                f"Observation partition {name} is missing; managed runtime does not create DDL partitions. "
+                "Run the managed maintenance job (provision_managed_db.py apply-grants)."
+            )
         await session.execute(
             text(
                 f"CREATE TABLE {name} PARTITION OF observations "

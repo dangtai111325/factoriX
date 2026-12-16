@@ -1,0 +1,2 @@
+#!/bin/bash
+exec "$FX_TEST_PYTHON" -B "$FX_TEST_PYTHON_STUB" "$@"

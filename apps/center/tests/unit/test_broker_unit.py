@@ -270,3 +270,80 @@ async def test_probe_broker_health_two_lanes(monkeypatch: pytest.MonkeyPatch) ->
     assert snapshot.live_ready_count == 5
     assert snapshot.ready_count == 47  # combined
     assert snapshot.dlq_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("delivery_count", [0, 5])
+async def test_shutdown_requeue_outcome_nacks_without_ack_reject_or_dlq_even_at_limit(
+    delivery_count: int,
+) -> None:
+    consumer = broker.RabbitMQConsumer(
+        BrokerConfig(amqp_url="amqp://localhost/", delivery_limit=5), AsyncMock()
+    )
+    message = SimpleNamespace(
+        message_id="late-message",
+        headers={"x-delivery-count": str(delivery_count)},
+        ack=AsyncMock(),
+        nack=AsyncMock(),
+        reject=AsyncMock(),
+    )
+    outcome = getattr(broker.ConsumeOutcome, "REQUEUE_ON_STOP", None)
+    assert outcome is not None
+    await consumer._settle(message, outcome)
+    message.nack.assert_awaited_once_with(requeue=True)
+    message.ack.assert_not_awaited()
+    message.reject.assert_not_awaited()
+    assert consumer.metrics.consumed_ack == 0
+    assert consumer.metrics.consumed_retry == 0
+    assert consumer.metrics.consumed_dlq == 0
+
+
+@pytest.mark.asyncio
+async def test_process_guarded_requeues_late_message_after_waiting_on_semaphore() -> None:
+    handler = AsyncMock(return_value=broker.ConsumeOutcome.ACK)
+    consumer = broker.RabbitMQConsumer(
+        BrokerConfig(amqp_url="amqp://localhost/", consumer_concurrency=1, delivery_limit=5),
+        handler,
+    )
+    message = SimpleNamespace(
+        message_id="late-waiter",
+        headers={"x-delivery-count": "5"},
+        ack=AsyncMock(),
+        nack=AsyncMock(),
+        reject=AsyncMock(),
+    )
+    await consumer._semaphore.acquire()
+    task = asyncio.create_task(consumer._process_guarded(message))
+    try:
+        await asyncio.sleep(0)
+        consumer._stopping = True
+        consumer._semaphore.release()
+        await asyncio.wait_for(task, timeout=1)
+        handler.assert_not_awaited()
+        message.nack.assert_awaited_once_with(requeue=True)
+        message.ack.assert_not_awaited()
+        message.reject.assert_not_awaited()
+        assert consumer.metrics.consumed_dlq == 0 and consumer.metrics.consumed_retry == 0
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_normal_retry_at_delivery_limit_still_dead_letters() -> None:
+    consumer = broker.RabbitMQConsumer(
+        BrokerConfig(amqp_url="amqp://localhost/", delivery_limit=5), AsyncMock()
+    )
+    message = SimpleNamespace(
+        message_id="retry-at-limit",
+        headers={"x-delivery-count": "5"},
+        ack=AsyncMock(),
+        nack=AsyncMock(),
+        reject=AsyncMock(),
+    )
+    await consumer._settle(message, broker.ConsumeOutcome.RETRY)
+    message.reject.assert_awaited_once_with(requeue=False)
+    message.nack.assert_not_awaited()
+    message.ack.assert_not_awaited()
+    assert consumer.metrics.consumed_dlq == 1 and consumer.metrics.consumed_retry == 0

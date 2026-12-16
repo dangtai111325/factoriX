@@ -26,10 +26,10 @@ from factorix.modules.identity import (
     request_password_reset,
     require_bootstrap_token,
 )
+from factorix.platform.http import correlation_id
 from factorix.platform.mail import SmtpMailer
 from factorix.platform.security import hash_token
 from factorix.platform.errors import AppError
-from factorix.platform.security import hash_password, verify_password
 
 from factorix.transport.http.routing import RouteTable
 
@@ -152,14 +152,69 @@ async def me(principal: dict[str, Any] = Depends(admin)) -> dict[str, Any]:
 
 
 @router.post("/api/v1/auth/password")
-async def change_password(body: PasswordIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, str]:
-    from factorix.domain.passwords import validate_password
+async def change_password(body: PasswordIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, str]:
+    return await identity.change_admin_password(
+        session,
+        tenant_id=as_uuid(principal["tenant_id"]),
+        admin_id=as_uuid(principal["admin_id"]),
+        session_id=as_uuid(principal["session_id"]),
+        body=body,
+        correlation_id=correlation_id(request),
+    )
 
-    account = await fetch_one(session, "SELECT password_hash, login FROM admin_accounts WHERE id = :id", {"id": as_uuid(principal["admin_id"])})
-    if account is None or not verify_password(account["password_hash"], body.current_password):
-        raise AppError(401, "INVALID_CREDENTIALS", "Current password is incorrect.")
-    validate_password(body.new_password, account["login"])
-    from factorix.modules.common import execute
 
-    await execute(session, "UPDATE admin_accounts SET password_hash = :password_hash WHERE id = :id", {"password_hash": hash_password(body.new_password), "id": as_uuid(principal["admin_id"])})
-    return {"status": "updated"}
+@router.get("/api/v1/admin/users")
+async def list_users(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    return await identity.list_admin_users(session, as_uuid(principal["tenant_id"]))
+
+
+@router.post("/api/v1/admin/users", status_code=201)
+async def create_user(
+    body: identity.UserCreateIn,
+    request: Request,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    return await identity.create_admin_user(
+        session,
+        tenant_id=as_uuid(principal["tenant_id"]),
+        actor_id=as_uuid(principal["admin_id"]),
+        body=body,
+        correlation_id=correlation_id(request),
+    )
+
+
+@router.patch("/api/v1/admin/users/{user_id}")
+async def update_user(
+    user_id: str,
+    body: identity.UserPatchIn,
+    request: Request,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, Any]:
+    return await identity.update_admin_user(
+        session,
+        tenant_id=as_uuid(principal["tenant_id"]),
+        actor_id=as_uuid(principal["admin_id"]),
+        user_id=as_uuid(user_id),
+        body=body,
+        correlation_id=correlation_id(request),
+    )
+
+
+@router.post("/api/v1/admin/users/{user_id}/password")
+async def reset_user_password(
+    user_id: str,
+    body: identity.UserPasswordResetIn,
+    request: Request,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+) -> dict[str, str]:
+    return await identity.admin_reset_user_password(
+        session,
+        tenant_id=as_uuid(principal["tenant_id"]),
+        actor_id=as_uuid(principal["admin_id"]),
+        user_id=as_uuid(user_id),
+        body=body,
+        correlation_id=correlation_id(request),
+    )

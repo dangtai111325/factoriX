@@ -181,6 +181,30 @@ impl Docker {
         );
         Ok(())
     }
+    pub fn inspect_image(&self, reference: &str) -> Result<Option<Value>> {
+        let args = [
+            "image",
+            "inspect",
+            "--platform",
+            "linux/amd64",
+            "--format",
+            "{{json .}}",
+            reference,
+        ];
+        let o = self.invoke(
+            &args.iter().map(OsString::from).collect::<Vec<_>>(),
+            None,
+            Duration::from_secs(30),
+        )?;
+        if !o.success {
+            return Ok(None);
+        }
+        let text = String::from_utf8(checked(o, "image inspect")?)?;
+        Ok(Some(
+            serde_json::from_str(text.trim())
+                .context("Docker image inspection output is malformed")?,
+        ))
+    }
     pub fn text(&self, args: &[&str]) -> Result<String> {
         let o = self.invoke(
             &args.iter().map(OsString::from).collect::<Vec<_>>(),
@@ -217,6 +241,16 @@ impl Docker {
         args: &[&str],
         seconds: u64,
     ) -> Result<String> {
+        self.compose_with_input(root, project, args, None, seconds)
+    }
+    pub fn compose_with_input(
+        &self,
+        root: &Path,
+        project: &str,
+        args: &[&str],
+        input: Option<&[u8]>,
+        seconds: u64,
+    ) -> Result<String> {
         let mut a = vec![
             "compose".into(),
             "--project-directory".into(),
@@ -229,7 +263,7 @@ impl Docker {
             root.join("compose.yaml").into_os_string(),
         ];
         a.extend(args.iter().map(OsString::from));
-        self.run_os(&a, None, seconds)
+        self.run_os(&a, input, seconds)
     }
     pub fn image_id(&self, alias: &str) -> Result<Option<String>> {
         let listing = self.text(&[
@@ -256,6 +290,20 @@ impl DockerRunner for Docker {
         let mut c = command(Some(&self.context))?;
         c.args(args);
         process(c, input, timeout)
+    }
+}
+
+#[cfg(test)]
+impl Docker {
+    pub(crate) fn with_mock(
+        id: &str,
+        runner: std::sync::Arc<dyn DockerRunner + Send + Sync>,
+    ) -> Self {
+        Self {
+            context: "fixture".into(),
+            id: id.into(),
+            mock: Some(runner),
+        }
     }
 }
 

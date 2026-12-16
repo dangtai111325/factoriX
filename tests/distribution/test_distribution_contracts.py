@@ -56,6 +56,15 @@ def catalog() -> dict:
 def required_variables() -> dict[str, str]:
     """Give every required variable a deterministic value so the render is hermetic."""
     names = set(REQUIRED_VARIABLE.findall(COMPOSE.read_text(encoding="utf-8")))
+    names.update(
+        {
+            "FACTORIX_DATABASE_URL",
+            "FACTORIX_RABBITMQ_URL",
+            "FACTORIX_TDENGINE_DSN",
+            "FACTORIX_DATA_KEY",
+            "FACTORIX_BOOTSTRAP_TOKEN",
+        }
+    )
     return {name: FIXTURE_VALUES.get(name, f"fixture-{name.lower()}") for name in sorted(names)}
 
 
@@ -129,7 +138,7 @@ def test_clean_state_baseline_matches_the_shipped_migration_head() -> None:
 def test_clean_state_expects_no_customer_data() -> None:
     allowlist = artifact("clean-state-allowlist.json")
     assert allowlist["postgres"]["other_public_tables"] == "empty"
-    assert allowlist["postgres"]["before_first_run"]["exact"] == {"alembic_version": 1}
+    assert allowlist["postgres"]["before_first_run"]["exact"] == {"alembic_version": 1, "archive_retention_state": 1}
     assert allowlist["tdengine"] == {"customer_samples": 0, "customer_snapshots": 0}
     assert allowlist["rabbitmq"]["message_backlog"] == 0
     assert allowlist["spool"]["pending_rows"] == 0
@@ -238,6 +247,12 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
     pg_environment = document["services"]["postgres"]["environment"]
     assert pg_environment["POSTGRES_INITDB_ARGS"] == "--auth-host=scram-sha-256"
     assert pg_environment["POSTGRES_HOST_AUTH_METHOD"] == "scram-sha-256"
+    assert pg_environment["POSTGRES_USER"] == "factorix"
+    assert pg_environment["POSTGRES_APP_PASSWORD"] == environment["POSTGRES_APP_PASSWORD"]
+    assert pg_environment["POSTGRES_MIGRATOR_PASSWORD"] == environment["POSTGRES_MIGRATOR_PASSWORD"]
+    assert pg_environment["POSTGRES_OWNER_ROLE"] == "factorix_owner"
+    assert pg_environment["POSTGRES_APP_USER"] == "factorix_app"
+    assert pg_environment["POSTGRES_MIGRATOR_USER"] == "factorix_migrator"
 
     rabbitmq_probe = " ".join(services["rabbitmq"]["healthcheck"]["test"])
     assert "nc -z 127.0.0.1 5672" in rabbitmq_probe
@@ -264,8 +279,44 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
 
     app = services["app"]
     assert app["environment"]["FACTORIX_ENVIRONMENT"] == "production"
+    assert app["environment"]["FACTORIX_SECURITY_PROFILE"] == "managed"
+    assert app["environment"]["FACTORIX_SCHEMA_MODE"] == "verify"
     assert app["environment"]["FACTORIX_COLLECTOR_MODE"] == "acquisition"
-    assert app["environment"]["FACTORIX_DATABASE_URL"] == environment["FACTORIX_DATABASE_URL"]
+    # Runtime app credentials are read-only file mounts, never direct container env values.
+    expected_secret_files = {
+        "database-url": ("FACTORIX_DATABASE_URL_FILE", environment["FACTORIX_DATABASE_URL"]),
+        "rabbitmq-url": ("FACTORIX_RABBITMQ_URL_FILE", environment["FACTORIX_RABBITMQ_URL"]),
+        "tdengine-dsn": ("FACTORIX_TDENGINE_DSN_FILE", environment["FACTORIX_TDENGINE_DSN"]),
+        "data-key": ("FACTORIX_DATA_KEY_FILE", environment["FACTORIX_DATA_KEY"]),
+        "bootstrap-token": ("FACTORIX_BOOTSTRAP_TOKEN_FILE", environment["FACTORIX_BOOTSTRAP_TOKEN"]),
+    }
+    for name, (file_key, _) in expected_secret_files.items():
+        assert app["environment"][file_key] == f"/run/secrets/{name}"
+        assert Path(document["secrets"][name]["file"]).parts[-2:] == ("runtime-secrets", name)
+    assert "file: ./runtime-secrets/database-url" in COMPOSE.read_text(encoding="utf-8")
+    expected_secret_names = set(expected_secret_files) | {"update-secret"}
+    assert app["environment"]["FACTORIX_UPDATE_INSTANCE_ID"] == environment["FX_INSTANCE_ID"]
+    assert app["environment"]["FACTORIX_UPDATE_SECRET_FILE"] == "/run/secrets/update-secret"
+    assert Path(document["secrets"]["update-secret"]["file"]).name == "update-secret"
+    assert {entry["source"] for entry in app["secrets"]} == expected_secret_names
+    assert {entry["target"] for entry in app["secrets"]} == expected_secret_names
+    assert set(document["secrets"]) == expected_secret_names
+    for secret_key in (
+        "POSTGRES_USER",
+        "POSTGRES_PASSWORD",
+        "POSTGRES_APP_PASSWORD",
+        "POSTGRES_MIGRATOR_PASSWORD",
+        "FACTORIX_MIGRATION_DATABASE_URL",
+        "FACTORIX_DATABASE_URL",
+        "FACTORIX_RABBITMQ_URL",
+        "FACTORIX_TDENGINE_DSN",
+        "FACTORIX_DATA_KEY",
+        "FACTORIX_UPDATE_SECRET",
+        "FACTORIX_BOOTSTRAP_TOKEN",
+    ):
+        assert secret_key not in app["environment"], secret_key
+    for _, (_, secret_value) in expected_secret_files.items():
+        assert secret_value not in json.dumps(app), "credential leaked into rendered app service"
     assert {port["published"] for port in app["ports"]} == {environment["FX_HTTP_PORT"], environment["FX_HTTPS_PORT"]}
 
     for name, volume in document["volumes"].items():
@@ -281,3 +332,41 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
     assert document["networks"]["factorix-net"]["external"] is True
     assert "docker.sock" not in result.stdout
     assert "privileged" not in result.stdout
+
+
+
+def test_dependency_lock_has_exact_platform_manifest_and_config_pins() -> None:
+    lock = artifact("image-lock.json")
+    assert lock["schema_version"] == 1
+    assert lock["platform"] == "linux/amd64"
+    for service in ("postgres", "rabbitmq", "tdengine"):
+        entry = lock["images"][service]
+        for key in ("image_id", "manifest_digest", "config_digest"):
+            assert re.fullmatch(r"sha256:[0-9a-f]{64}", entry[key]), (service, key)
+        assert entry["config_digest"] != entry["manifest_digest"], service
+        assert entry["source"].rpartition(":")[2] != "latest", service
+
+
+def test_online_dependency_templates_are_distinct_honest_and_versioned() -> None:
+    online = DIST / "templates" / "online"
+    for name in ("README.md", "README.html", "RELEASE-NOTES.md", "THIRD-PARTY-NOTICES.txt"):
+        assert (online / name).is_file(), name
+    for name in ("README.md", "RELEASE-NOTES.md"):
+        text = (online / name).read_text(encoding="utf-8")
+        assert "@VERSION@" in text and "@COMMIT@" in text, name
+    readme = (online / "README.md").read_text(encoding="utf-8")
+    notices = (online / "THIRD-PARTY-NOTICES.txt").read_text(encoding="utf-8")
+    notes = (online / "RELEASE-NOTES.md").read_text(encoding="utf-8")
+    assert "does not bundle PostgreSQL, RabbitMQ or TDengine" in readme
+    assert "requests the exact pinned `tdengine/tsdb:3.4.3.9`" in readme
+    assert "No dependency image is bundled or redistributed" in readme
+    assert "This ZIP does not bundle PostgreSQL, RabbitMQ, TDengine" in notices
+    assert "Setup requests this image directly from official Docker Hub" in notices
+    assert "not bundled or redistributed" in notices
+    assert "LicenseRef-TAOSData-Commercial" in notices
+    lock = artifact("image-lock.json")
+    tdengine = lock["images"]["tdengine"]
+    assert tdengine["source"] in notices and tdengine["manifest_digest"] in notices
+    assert tdengine["config_digest"] in notices
+    assert tdengine["config_digest"] in notes
+    assert "not bundled or redistributed" in notes

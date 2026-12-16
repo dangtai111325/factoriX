@@ -1,6 +1,7 @@
 """Lock local Docker identities and inspect all exported image layers."""
 import gzip
 import json
+import re
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
@@ -24,6 +25,26 @@ def inspect(alias: str) -> dict:
     if (item.get("Os"), item.get("Architecture")) != ("linux", "amd64"):
         raise ValueError(f"Unexpected image platform for {alias}")
     return item
+
+
+def online_dependency_images(lock: Path) -> dict:
+    """Return the schema-v2 metadata pins without inspecting or pulling any image."""
+    config = json.loads(lock.read_text(encoding="utf-8"))
+    if config.get("platform") != "linux/amd64" or set(config.get("images", {})) != {"postgres", "rabbitmq", "tdengine"} or config.get("schema_version") != 1:
+        raise ValueError("Unrecognized dependency image lock")
+    repositories = {"postgres": "postgres", "rabbitmq": "rabbitmq", "tdengine": "tdengine/tsdb"}
+    result = {}
+    for service, spec in config["images"].items():
+        source = spec.get("source")
+        if not isinstance(source, str) or ":" not in source or source.rpartition(":")[0] != repositories[service] or source.rpartition(":")[2] == "latest":
+            raise ValueError(f"Dependency source for {service} is not pinned to its official repository")
+        digest = re.compile(r"sha256:[0-9a-f]{64}")
+        if not all(isinstance(spec.get(key), str) and digest.fullmatch(spec[key]) for key in ("image_id", "manifest_digest", "config_digest")):
+            raise ValueError(f"Incomplete online digest pins for {service}")
+        if not isinstance(spec.get("alias"), str) or not spec["alias"]:
+            raise ValueError(f"Missing dependency alias for {service}")
+        result[service] = {"alias": spec["alias"], "image_id": spec["config_digest"], "manifest_digest": spec["manifest_digest"]}
+    return result
 
 
 def locked_images(lock: Path) -> dict:

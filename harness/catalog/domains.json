@@ -929,7 +929,7 @@
   },
   {
     "id": "distribution",
-    "title": "Offline distribution package, dependency image lock and installer templates",
+    "title": "Release package distribution, pinned dependency image lock and installer templates",
     "paths": [
       "infrastructure/distribution/*.yaml",
       "infrastructure/distribution/*.json",
@@ -951,7 +951,7 @@
     "tests": [
       "tests/distribution/test_distribution_contracts.py"
     ],
-    "summary": "Everything the offline package ships besides code and images: `compose.template.yaml` (one project, four services, five external volumes, no database port), `service-catalog.yaml` (mounts, internal ports, healthchecks, licences), `image-lock.json` (three dependency digests plus FactoriX-owned aliases), the two launchers and the four templates. `resource-policy.json`, `retention-policy.json` and `clean-state-allowlist.json` are packaged as policy documents and, at this revision, `tools/release/packaging.py` copies them into `deployment/`. The release acceptance runner consumes the clean-state allowlist. The tracked distribution suite compares the catalog, lock and rendered Compose, including internal-only database ports and the lightweight RabbitMQ TCP/HTTP healthcheck."
+    "summary": "Everything the release package ships besides code and images: `compose.template.yaml` (one project, four services, five external volumes, no database port), `service-catalog.yaml` (mounts, internal ports, healthchecks, licences), `image-lock.json` (official dependency version pins with manifest/config digests plus FactoriX-owned aliases), the two launchers and the four templates. Current online-dependency schema 2 packages include only the FactoriX app image; PostgreSQL 17.11 Alpine, RabbitMQ 4.4.0 management Alpine and TDengine 3.4.3.9 Linux/amd64 are fetched from official sources by digest after the user confirms installation, not archived. `resource-policy.json`, `retention-policy.json` and `clean-state-allowlist.json` are packaged as policy documents copied into `deployment/`. The tracked distribution suite compares the catalog, lock and rendered Compose, including internal-only database ports and the lightweight RabbitMQ TCP/HTTP healthcheck."
   },
   {
     "id": "installer-bootstrap",
@@ -984,6 +984,10 @@
     "id": "installation-lifecycle",
     "title": "Instance registry, journal, provisioning, repair, storage accounting and uninstall",
     "paths": [
+      "apps/center/src/factorix/application/software_updates.py",
+      "apps/center/src/factorix/transport/http/routers/software_updates.py",
+      "apps/web/src/features/softwareUpdates/*",
+      "apps/web/src/pages/Administration/SoftwareUpdatesPage.tsx",
       "apps/bootstrap/*",
       "apps/bootstrap/src/installation.rs",
       "apps/bootstrap/src/journal.rs",
@@ -993,19 +997,23 @@
       "apps/bootstrap/src/lifecycle/mod.rs"
     ],
     "entrypoints": [
+      "apps/center/src/factorix/transport/http/routers/software_updates.py",
+      "apps/web/src/pages/Administration/SoftwareUpdatesPage.tsx",
       "apps/bootstrap/src/installation.rs",
       "apps/bootstrap/src/lifecycle/mod.rs",
       "apps/bootstrap/src/journal.rs",
       "apps/bootstrap/src/registry.rs"
     ],
     "tests": [
+      "apps/center/tests/unit/test_software_updates.py",
+      "apps/web/tests/softwareUpdates.test.ts",
       "tests/installation/test_installer_contracts.py"
     ],
-    "summary": "Per-instance state lives under the manager root as `installation.json`, `journal.json` and `resource-inventory.json`, written through `registry::write_json` (temporary file, then rename) after `registry::no_links` rejects symlinks, under a per-daemon lock and a per-instance lock. `lifecycle::VOLUMES` fixes the five volume suffixes and `SERVICES` the four containers; `provision` creates the project network and the named volumes with `com.factorix.managed`, `com.factorix.instance-id` and `com.factorix.intent` labels and records each object identity in the journal. Journal stages run Confirmed, Provisioning, then per-service stages, and states include AWAITING_FIRST_RUN, VERIFICATION_INCOMPLETE, STOPPED, REMOVED_RUNTIME_DATA_PRESERVED and REMOVED. `cleanup` answers `NO_ELIGIBLE_RESOURCES` and removes nothing, and `storage` reports daemon usage while leaving `estimated_reclaimable`, `docker_logical_reclaimed` and `host_free_space_delta` null. The database Compose wait is 360 seconds. Demo.8 qualified restart, keep-data uninstall, repair and permanent uninstall; interruption and resume still need a dedicated end-to-end fault-injection test."
+    "summary": "Software Updates uses admin session/CSRF guards and signed agent polling, not browser access to Docker. Per-instance state lives under the manager root as `installation.json`, `journal.json` and `resource-inventory.json`, written through `registry::write_json` (temporary file, then rename) after `registry::no_links` rejects symlinks, under a per-daemon lock and a per-instance lock. `lifecycle::VOLUMES` fixes the five volume suffixes and `SERVICES` the four containers; `provision` creates the project network and the named volumes with `com.factorix.managed`, `com.factorix.instance-id` and `com.factorix.intent` labels and records each object identity in the journal. Journal stages run Confirmed, Provisioning, then per-service stages, and states include AWAITING_FIRST_RUN, VERIFICATION_INCOMPLETE, STOPPED, REMOVED_RUNTIME_DATA_PRESERVED and REMOVED. `cleanup` answers `NO_ELIGIBLE_RESOURCES` and removes nothing, and `storage` reports daemon usage while leaving `estimated_reclaimable`, `docker_logical_reclaimed` and `host_free_space_delta` null. The database Compose wait is 360 seconds. Demo.8 qualified restart, keep-data uninstall, repair and permanent uninstall; interruption and resume still need a dedicated end-to-end fault-injection test."
   },
   {
     "id": "release-tooling",
-    "title": "Reproducible offline build, image export, manifest and ZIP verification",
+    "title": "Reproducible release build, official dependency/OCI proofs, manifest and ZIP verification",
     "paths": [
       "tools/release/*",
       "tools/release/__main__.py",
@@ -1033,7 +1041,7 @@
     "tests": [
       "tests/release/test_release_builder.py"
     ],
-    "summary": "`python3 -m tools.release` is the only release process; its subcommands are build, verify, list, pin, unpin and cleanup, all printing JSON. `source.committed_source` requires a clean worktree, resolves the exact 40-hex commit, archives it with `git archive`, rejects unsafe members and scans the result for private keys, SQLite files, environment secrets, sensitive file names and the `FACTORIX_RELEASE_SECRET_CANARY` marker. `builder` creates or reuses only the dedicated `docker-container` builder `factorix-release-builder` and refuses a different driver or less than 20 GiB free. `images.locked_images` matches local image IDs against `image-lock.json` and refuses to retag an alias that already holds different bytes; `export_images` re-verifies every alias, config and layer of the saved archive. `manifest.make_manifest` records version, source commit, the single Alembic head and capability flags that stay false (`ota`, `managed_database_encryption`). `packaging` assembles the fixed inventory, writes `release/SHA256SUMS.txt`, and `verify` rejects traversal, absolute paths, backslashes, duplicate or case-folded duplicate entries, symlinks and any manifest or checksum mismatch. Validation and report generation are tracked. The VS Code Build Installer task calls the same CLI. Build promotes only after Linux acceptance unless --skip-acceptance leaves a candidate. Windows qualification is separate; demo.8 passed 46 required checks on each platform on the same ZIP."
+    "summary": "Demo V1 installer-only: harness/runbooks/installer-release.md and COMMERCIALIZATION_BACKLOG.md define current build, installation, verification and deferred work. tools.release builds from exact clean committed VPS source with dedicated Buildx, official pinned dependencies and strict ZIP inventory/manifest checks. Linux acceptance promotes the canonical app-only ZIP; tools.release.owner build from native Windows transfers and verifies it, exporting two byte-identical platform names with checksums and commit metadata. Native Windows acceptance and real browser flows are independent evidence. No updater IPC, Agent, signing, GHCR or metadata required for this demo; the OTA implementation and contracts remain under the historical OTA runbook."
   },
   {
     "id": "deployment-configuration",

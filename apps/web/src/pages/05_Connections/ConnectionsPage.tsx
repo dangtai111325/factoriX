@@ -34,7 +34,7 @@ import { useSubmit } from '../../lib/useSubmit';
 import { translateApiError } from '../../utils/apiErrors';
 import { PauseConnectionDialog } from './PauseConnectionDialog';
 import { collectorSiteLabel } from './collectorName';
-import { PROTOCOL_GROUPS } from './protocolCatalog';
+import { ALL_PROTOCOLS } from './protocolCatalog';
 import { getProtocolIcon } from './protocolVisuals';
 import { notifyModelChanged } from '../../components/shell/modelSync';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
@@ -449,12 +449,10 @@ export const ConnectionsPage: React.FC = () => {
           className="min-w-0 max-w-full rounded-xl border border-[#CBD5E1] bg-white px-2.5 py-1.5 text-xs font-semibold text-[#0B2545] shadow-sm focus-visible:ring-2 focus-visible:ring-blue-500"
         >
           <option value="all">All protocols ({connections.length})</option>
-          {PROTOCOL_GROUPS.map((group) => <optgroup key={group.category} label={group.title}>
-            {group.protocols.map((protocol) => {
-              const count = connections.filter((connection) => connection.protocol === protocol).length;
-              return <option key={protocol} value={protocol}>{PROTOCOL_LABEL[protocol]}{count ? ` (${count})` : ''}</option>;
-            })}
-          </optgroup>)}
+          {ALL_PROTOCOLS.map((protocol) => {
+            const count = connections.filter((connection) => connection.protocol === protocol).length;
+            return <option key={protocol} value={protocol}>{PROTOCOL_LABEL[protocol]}{count ? ` (${count})` : ''}</option>;
+          })}
         </select>
         {(protocolFilter !== 'all' || kpiFilter !== 'all' || searchTerm.trim()) && (
           <button type="button" className="self-start whitespace-nowrap rounded-lg px-2 py-1.5 text-xs font-semibold text-[#134074] hover:bg-slate-100 sm:self-auto" onClick={() => { setProtocolFilter('all'); setKpiFilter('all'); setSearchTerm(''); }}>

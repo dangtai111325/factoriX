@@ -11,7 +11,7 @@ import { TestResultPanel } from './TestResultPanel';
 import { httpPathsOfConnection, rateBudget } from './httpRate';
 import { pollIntervalMin, validatePollInterval } from './pollInterval';
 import { Button } from '../../components/common/Button';
-import { categoryOfProtocol, connectorMap, connectorModeLabel } from './protocolCatalog';
+import { connectorMap, connectorModeLabel } from './protocolCatalog';
 import { ProtocolIcon } from './protocolVisuals';
 import { ProtocolPicker } from './ProtocolPicker';
 import { NewProtocolFields } from './protocol-config/NewProtocolFields';
@@ -854,7 +854,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
               <ProtocolIcon protocol={protocol} className="h-5 w-5 shrink-0 text-[#134074]" />
               <div className="min-w-0">
                 <div className="text-sm font-semibold text-[#0B2545]">{PROTOCOL_LABEL[protocol]}</div>
-                <div className="text-xs text-slate-600">{[categoryOfProtocol(protocol)?.title, ((isNewProtocol(protocol) && newConfigs[protocol]?.transport) || connectors.get(protocol)?.transport)?.toUpperCase(), connectors.get(protocol)?.default_port != null ? `Default port ${connectors.get(protocol)?.default_port}` : '', connectors.get(protocol) && connectorModeLabel(connectors.get(protocol)!)].filter(Boolean).join(' · ')}</div>
+                <div className="text-xs text-slate-600">{[((isNewProtocol(protocol) && newConfigs[protocol]?.transport) || connectors.get(protocol)?.transport)?.toUpperCase(), connectors.get(protocol)?.default_port != null ? `Default port ${connectors.get(protocol)?.default_port}` : '', connectors.get(protocol) && connectorModeLabel(connectors.get(protocol)!)].filter(Boolean).join(' · ')}</div>
               </div>
             </div>
             {!isEdit && allowedProtocols?.length !== 1 && <Button type="button" size="sm" variant="outline" disabled={isSaving || isTesting} onClick={() => setPickingProtocol(true)}>Change protocol</Button>}

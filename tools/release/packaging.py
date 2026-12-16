@@ -1,6 +1,8 @@
 """Assemble and validate exact offline ZIP payloads without following links."""
+from dataclasses import dataclass
 import hashlib
 import json
+import os
 import re
 import shutil
 import stat
@@ -21,6 +23,39 @@ REQUIRED = {
 }
 
 
+def _valid_alias(alias) -> bool:
+    if not isinstance(alias, str) or not 1 <= len(alias) <= 255 or "@" in alias:
+        return False
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in alias):
+        return False
+    repository, separator, tag = alias.rpartition(":")
+    if not separator or not 1 <= len(repository) <= 200 or repository.startswith("/") or repository.endswith("/") or "//" in repository:
+        return False
+    if not re.fullmatch(r"[a-z0-9._/-]+", repository):
+        return False
+    return bool(1 <= len(tag) <= 128 and not tag.startswith("-") and re.fullmatch(r"[A-Za-z0-9._-]+", tag))
+
+
+def _validate_v2_images(images) -> None:
+    services = {"app", "postgres", "rabbitmq", "tdengine"}
+    if not isinstance(images, dict) or set(images) != services:
+        raise ValueError("Online manifest must describe exactly four scoped images")
+    aliases, configs, manifests = set(), set(), set()
+    digest = re.compile(r"sha256:[0-9a-f]{64}")
+    for service in sorted(services):
+        entry = images[service]
+        if not isinstance(entry, dict) or set(entry) != {"alias", "image_id", "manifest_digest"}:
+            raise ValueError(f"Online manifest has an unexpected image shape for {service}")
+        alias, config, manifest_digest = entry["alias"], entry["image_id"], entry["manifest_digest"]
+        if not _valid_alias(alias):
+            raise ValueError(f"Online manifest has an invalid alias for {service}")
+        if not isinstance(config, str) or not isinstance(manifest_digest, str) or not digest.fullmatch(config) or not digest.fullmatch(manifest_digest):
+            raise ValueError(f"Online manifest lacks valid dual digests for {service}")
+        if alias in aliases or config in configs or manifest_digest in manifests:
+            raise ValueError("Online manifest repeats an image identity")
+        aliases.add(alias); configs.add(config); manifests.add(manifest_digest)
+
+
 def digest_stream(stream) -> str:
     sha = hashlib.sha256()
     while data := stream.read(4 * 1024 * 1024):
@@ -33,6 +68,30 @@ def digest(path: Path) -> str:
         return digest_stream(src)
 
 
+def render_compose(template: str, *, ota: bool) -> str:
+    """Omit only the marked OTA mount, environment and secret blocks in installer-only media."""
+    output = []
+    inside = False
+    blocks = 0
+    for line in template.splitlines(keepends=True):
+        marker = line.strip()
+        if marker == "# OTA-BEGIN" and not inside:
+            inside = True
+        elif marker == "# OTA-END" and inside:
+            inside = False
+            blocks += 1
+        elif marker in {"# OTA-BEGIN", "# OTA-END"}:
+            raise ValueError("Unpaired OTA delimiter in the Compose template")
+        elif ota or not inside:
+            output.append(line)
+    if inside or blocks != 3:
+        raise ValueError("Expected three OTA blocks in the Compose template")
+    rendered = "".join(output)
+    if not ota and ("update-secret" in rendered or "FACTORIX_UPDATE_" in rendered):
+        raise ValueError("Unexpected OTA declaration outside the marked Compose blocks")
+    return rendered
+
+
 def assemble(source: Path, binaries: Path, root: Path, manifest: dict, info: dict, archive: Path) -> None:
     dist = source / "infrastructure/distribution"
     for folder in ("bin", "deployment", "release", "licenses", "images"):
@@ -41,12 +100,18 @@ def assemble(source: Path, binaries: Path, root: Path, manifest: dict, info: dic
         shutil.copyfile(dist / "launchers" / script, root / script)
     shutil.copyfile(binaries / "factorixctl-linux-amd64", root / "bin/factorixctl-linux-amd64")
     shutil.copyfile(binaries / "Setup-Windows.exe", root / "Setup-Windows.exe")
-    shutil.copyfile(dist / "compose.template.yaml", root / "deployment/compose.yaml")
+    compose = (dist / "compose.template.yaml").read_text(encoding="utf-8")
+    ota = manifest.get("capabilities", {}).get("ota") is True
+    (root / "deployment/compose.yaml").write_text(render_compose(compose, ota=ota), encoding="utf-8", newline="\n")
     for name in ("configuration.schema.json", "defaults.json", "clean-state-allowlist.json", "resource-policy.json", "retention-policy.json"):
         shutil.copyfile(dist / name, root / "deployment" / name)
-    shutil.copyfile(dist / "templates/THIRD-PARTY-NOTICES.txt", root / "licenses/THIRD-PARTY-NOTICES.txt")
+    schema = manifest.get("schema_version")
+    if type(schema) is not int or schema not in (1, 2):
+        raise ValueError("Unsupported release manifest schema")
+    templates = dist / "templates" / ("online" if schema == 2 else "")
+    shutil.copyfile(templates / "THIRD-PARTY-NOTICES.txt", root / "licenses/THIRD-PARTY-NOTICES.txt")
     for name in ("README.md", "README.html", "RELEASE-NOTES.md"):
-        text = (dist / "templates" / name).read_text(encoding="utf-8")
+        text = (templates / name).read_text(encoding="utf-8")
         (root / name).write_text(text.replace("@VERSION@", manifest["version"]).replace("@COMMIT@", manifest["source_commit"]), encoding="utf-8")
     dump(root / "release/manifest.json", manifest)
     dump(root / "release/build-info.json", info)
@@ -105,13 +170,29 @@ def _entries(archive: ZipFile) -> tuple[str, dict]:
     return roots.pop(), paths
 
 
-def verify(path: Path) -> dict:
-    with ZipFile(path) as archive:
+@dataclass(frozen=True)
+class VerifiedZipIdentity:
+    manifest: dict
+    manifest_sha256: str
+    package_fingerprint: str
+    compose_sha256: str
+    zip_sha256: str
+    zip_length: int
+
+
+def _verify_zip(stream) -> tuple[dict, str, str, str]:
+    with ZipFile(stream) as archive:
         root, paths = _entries(archive)
         if paths[CHECKSUMS].file_size > 65536:
             raise ValueError("Checksum manifest exceeds maximum size")
+        checksums_raw = archive.read(paths[CHECKSUMS])
+        try:
+            checksums_text = checksums_raw.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise ValueError("Checksum manifest is not UTF-8") from exc
+        package_fingerprint = hashlib.sha256(checksums_raw).hexdigest()
         sums = {}
-        for line in archive.read(paths[CHECKSUMS]).decode("utf-8").splitlines():
+        for line in checksums_text.splitlines():
             match = re.fullmatch(r"([0-9a-f]{64}) [ *](.+)", line)
             if not match or match[2] in sums:
                 raise ValueError("Malformed package checksum list")
@@ -124,16 +205,113 @@ def verify(path: Path) -> dict:
                     raise ValueError(f"Package checksum mismatch for {rel}")
         if paths["release/manifest.json"].file_size > 65536:
             raise ValueError("Release manifest exceeds maximum size")
-        manifest = json.loads(archive.read(paths["release/manifest.json"]))
-    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1 or set(manifest.get("images", {})) != {"app", "postgres", "rabbitmq", "tdengine"}:
+        manifest_raw = archive.read(paths["release/manifest.json"])
+        manifest_sha256 = hashlib.sha256(manifest_raw).hexdigest()
+        if manifest_sha256 != sums["release/manifest.json"]:
+            raise ValueError("Package checksum mismatch for release/manifest.json")
+        manifest = json.loads(manifest_raw)
+        compose_sha256 = sums["deployment/compose.yaml"]
+    if not isinstance(manifest, dict):
         raise ValueError("Unsupported release manifest")
+    schema = manifest.get("schema_version")
+    if type(schema) is not int or schema not in (1, 2) or not isinstance(manifest.get("images"), dict) or set(manifest["images"]) != {"app", "postgres", "rabbitmq", "tdengine"}:
+        raise ValueError("Unsupported release manifest")
+    if schema == 2:
+        _validate_v2_images(manifest["images"])
     version = version_key(manifest.get("version", ""))
     if root != f"FactoriX-{version}" or not re.fullmatch(r"[0-9a-f]{40}", manifest.get("source_commit", "")):
         raise ValueError("Release manifest identity does not match package")
+    return manifest, manifest_sha256, package_fingerprint, compose_sha256
+
+
+def verify(path: Path) -> dict:
+    with path.open("rb") as stream:
+        manifest, _, _, _ = _verify_zip(stream)
     adjacent = path.with_suffix(path.suffix + ".sha256")
     if adjacent.is_file() and adjacent.read_text(encoding="ascii").strip() != f"{digest(path)}  {path.name}":
         raise ValueError("External ZIP checksum mismatch")
     return manifest
+
+
+def _zip_stat_signature(info: os.stat_result) -> tuple:
+    return (
+        getattr(info, "st_dev", 0),
+        getattr(info, "st_ino", 0),
+        getattr(info, "st_size", 0),
+        getattr(info, "st_mtime_ns", None),
+        # NTFS path and handle queries can give different meanings to ctime on
+        # Python 3.12+. Compare creation times across APIs and ctime within each API.
+        getattr(info, "st_birthtime_ns", None) if os.name == "nt" else info.st_ctime_ns,
+    )
+
+
+def _digest_open_stream_bounded(stream, max_bytes: int) -> tuple[str, int]:
+    digest = hashlib.sha256()
+    total = 0
+    while chunk := stream.read(4 * 1024 * 1024):
+        total += len(chunk)
+        if total > max_bytes:
+            raise ValueError("Offline ZIP exceeds its size bound while reading")
+        digest.update(chunk)
+    return digest.hexdigest(), total
+
+
+def verify_qualified_zip(path: Path, *, max_bytes: int) -> VerifiedZipIdentity:
+    if not isinstance(max_bytes, int) or isinstance(max_bytes, bool) or max_bytes <= 0:
+        raise ValueError("Invalid offline ZIP size bound")
+    try:
+        before = os.lstat(path)
+    except OSError as exc:
+        raise ValueError("Unable to stat exact offline ZIP") from exc
+    if stat.S_ISLNK(before.st_mode):
+        raise ValueError("Offline ZIP must not be a symlink")
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError("Offline ZIP is not a regular file")
+    if before.st_size <= 0 or before.st_size > max_bytes:
+        raise ValueError("Offline ZIP is empty or exceeds its size bound")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ValueError("Unable to open exact offline ZIP safely") from exc
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            raise ValueError("Offline ZIP is not a regular file")
+        if opened.st_size <= 0 or opened.st_size > max_bytes:
+            raise ValueError("Offline ZIP is empty or exceeds its size bound")
+        if _zip_stat_signature(before) != _zip_stat_signature(opened):
+            raise ValueError("Offline ZIP changed before it was opened")
+        with os.fdopen(fd, "rb") as stream:
+            fd = -1
+            manifest, manifest_sha256, package_fingerprint, compose_sha256 = _verify_zip(stream)
+            try:
+                stream.seek(0)
+            except OSError as exc:
+                raise ValueError("Unable to rewind exact offline ZIP") from exc
+            zip_sha256, zip_length = _digest_open_stream_bounded(stream, max_bytes)
+            after = os.fstat(stream.fileno())
+        path_after = os.lstat(path)
+        if (
+            _zip_stat_signature(opened) != _zip_stat_signature(after)
+            or _zip_stat_signature(opened) != _zip_stat_signature(path_after)
+            or opened.st_ctime_ns != after.st_ctime_ns
+            or before.st_ctime_ns != path_after.st_ctime_ns
+        ):
+            raise ValueError("Offline ZIP changed while it was being verified")
+        if zip_length != opened.st_size:
+            raise ValueError("Offline ZIP length differs from verified file size")
+        return VerifiedZipIdentity(
+            manifest=manifest,
+            manifest_sha256=manifest_sha256,
+            package_fingerprint=package_fingerprint,
+            compose_sha256=compose_sha256,
+            zip_sha256=zip_sha256,
+            zip_length=zip_length,
+        )
+    finally:
+        if fd >= 0:
+            os.close(fd)
 
 
 def extract(path: Path, dest: Path) -> Path:

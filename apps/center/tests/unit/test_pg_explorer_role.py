@@ -90,7 +90,7 @@ def test_superuser_creates_the_role_grants_select_on_non_sensitive_tables_and_me
         f'GRANT USAGE ON SCHEMA "public" TO {role}',
         f'GRANT SELECT ON "public"."resources" TO {role}',
         f'GRANT SELECT ON "public"."tenants" TO {role}',
-        f"GRANT {role} TO CURRENT_USER",
+        f"GRANT {role} TO CURRENT_USER WITH INHERIT FALSE, SET TRUE",
     ]
     assert not any("DEFAULT PRIVILEGES" in q for q in conn.sql)  # later tables are not granted by accident
     assert not any(q.startswith(("GRANT INSERT", "GRANT UPDATE", "GRANT DELETE", "GRANT ALL")) for q in conn.sql)
@@ -174,7 +174,7 @@ def test_migration_0015_is_the_single_head_with_short_revision_ids() -> None:
     assert all(len(rev) <= 32 for rev in migrations)  # alembic_version.version_num is varchar(32)
     parents = {m["down_revision"] for m in migrations.values()}
     heads = [rev for rev in migrations if rev not in parents]
-    assert heads == ["0026_archive_retention"]
+    assert heads == ["0027_rbac_roles"]
     assert migrations["0019_replication_engine"]["down_revision"] == "0018_replica_catalog"
     assert migrations["0018_replica_catalog"]["down_revision"] == "0017_fleet_trust_and_pairing"
     assert migrations["0017_fleet_trust_and_pairing"]["down_revision"] == "0016_installation_profile"

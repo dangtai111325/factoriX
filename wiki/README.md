@@ -13,9 +13,9 @@ Tài liệu dành cho người bắt đầu với **một hệ thống chưa có
 - [6. Dashboard và Studio](#6-dashboard-và-studio)
 - [7. Edge và Center](#7-edge-và-center)
 - [8. Vận hành và xử lý sự cố](#8-vận-hành-và-xử-lý-sự-cố)
-- [9. Cài đặt bằng bộ cài offline](#9-cài-đặt-bằng-bộ-cài-offline)
+- [9. Cài đặt lần đầu bằng bộ cài online](#9-cài-đặt-lần-đầu-bằng-bộ-cài-online)
 - [10. Manager: vận hành, dung lượng và gỡ cài đặt](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt)
-- [11. Build lại bộ cài offline sau khi sửa ứng dụng](#11-build-lại-bộ-cài-offline-sau-khi-sửa-ứng-dụng)
+- [11. Build lại bộ cài online sau khi sửa ứng dụng](#11-build-lại-bộ-cài-online-sau-khi-sửa-ứng-dụng)
 
 ## 0. Quickstart từ hệ thống trống
 
@@ -118,6 +118,8 @@ Vào `Data Collector` → `Connections` → `New connection`. Chọn Site, tên,
 | `SQL / Database` | PostgreSQL, MySQL/MariaDB hoặc SQL Server; tài khoản chỉ `SELECT`, database và CA tin cậy | Ví dụ `SELECT temperature FROM samples WHERE machine_id = :machine_id`; map cột `temperature` |
 
 Để dùng UDP, chọn đúng `Transport` trong Advanced và cấp riêng `udp://host:port` trong allowlist Collector. Cổng TCP được phép không cấp quyền UDP. Không tự dò frame hay encoding. Mitsubishi hiện dùng định dạng thiết bị tương thích QnA; 1E (A-series), mã thiết bị iQ-R mở rộng và Rockwell PCCC (SLC/PLC-5) chưa hỗ trợ.
+
+Trong bộ chọn Connection (và các bộ lọc nguồn liên quan), **12 giao thức được hiển thị ngang hàng theo thứ tự chữ cái, không chia nhóm hay tab**; tìm kiếm theo tên giao thức, hãng hoặc alias, cũng như mã giao thức đã lưu, giữ nguyên cách hoạt động.
 
 Bảy connector mới chỉ đọc. Quản trị viên cấu hình allowlist cho **host, cổng và TCP/UDP** trước khi kết nối; lưu Connection không tự cấp quyền mạng. SQL mặc định xác thực TLS và hostname: dùng DNS và chuỗi chứng chỉ tin cậy trên Collector. Không tắt TLS để sửa lỗi CA. Phạm vi đã kiểm: 6 giao thức công nghiệp/BMS với simulator, SQL trên container của từng hệ quản trị; chưa chứng nhận trên PLC/BMS thật. Không có CIP implicit I/O, BACnet broadcast/COV hoặc SQL incremental.
 
@@ -474,7 +476,7 @@ sequenceDiagram
 
 ## 8. Vận hành và xử lý sự cố
 
-- Backup định kỳ PostgreSQL, TDengine và cấu hình theo [runbook](../README.md#10-vận-hành-runbook); kiểm tra restore trên bản cô lập. Bản backup gồm dump PostgreSQL (container ngoài **hoặc** PostgreSQL embedded trong appliance), TDengine, `spool.sqlite` nhất quán giao dịch, TLS identity (`server.crt`, `server.key`, `fingerprint.sha256`) và manifest SHA-256. Sau restore phải đối chiếu fingerprint TLS với `installation_profile` và kiểm tra backlog trong spool trước khi mở lại thu thập. Không dùng `down -v` cho môi trường có dữ liệu cần giữ. Kiểm tra log migration và một Alembic head sau nâng cấp; entrypoint chạy `alembic upgrade head` và giữ `synchronous_commit = on` cho PostgreSQL embedded.
+- Sao lưu và khôi phục đồng bộ **chưa hoàn tất nghiệm thu**: công cụ bảo mật hiện có định dạng archive mã hóa AES-256-GCM v2, maintenance barrier/fencing và restore PostgreSQL cùng spool/cấu hình đã thử trên PostgreSQL 17 cô lập. Adapter TDengine/RabbitMQ đầy đủ, backlog/outbox liên tục, khôi phục đồng bộ cả ba dịch vụ và tích hợp lifecycle vẫn đang mở; không coi kịch bản RabbitMQ đơn lẻ là phục hồi toàn bộ. Một drill cô lập tùy chọn trên TDengine 3.4.3.9 đã lấy dump `taosdump` thật của một DB tổng hợp, ghi thành archive mã hóa partial qua CLI, trích xuất đúng byte đã xác minh rồi khôi phục chỉ từ cây đã trích xuất sang container đích trắng riêng; 5 bản ghi có NULL, timestamp ms, tag, 2 bảng con và schema khớp, nguồn không đổi, sai khóa/mật khẩu bị từ chối và staging đích ghi được nên không báo checkpoint bị tắt. Đây vẫn là bằng chứng thành phần một DB, chưa phải phục hồi engine đồng bộ/đầy đủ, chưa thử ngắt giữa chừng hoặc tiếp tục từ checkpoint; công cụ chỉ tách staging owner-private kiểu drill và chưa thay thế adapter/khôi phục đầy đủ. Phía Acquisition publisher có sửa đơn vị offline: nếu lệnh flush bị hủy khi đang ghi spool SQLite, lệnh ghi được hoàn tất trước; lỗi hoặc spool đầy trả lại đúng lô cũ vào RAM theo thứ tự thay vì làm mất, còn ghi thành công không bị nhân đôi. `drain_and_close` báo `AcquisitionDrainIncomplete` kèm số bản ghi chỉ còn trong RAM/in-flight nếu không ghi bền được; đây chưa phải participant dừng ghi/ACK/fencing, chưa có receipt liên tiến trình hay bằng chứng container dừng sạch bằng Docker/tini. Entrypoint đã được sửa và kiểm bằng process fixture cô lập để truyền lỗi con, dọn HTTP/HTTPS/watcher và worker khi dừng; vẫn chưa chứng minh watcher restart/timeout, hard kill hay fence ghi, và lỗi SQLite không được coi là an toàn để chốt backup. Ở phía ingestion, consumer bỏ qua handler và trả outcome riêng `REQUEUE_ON_STOP` (nack requeue trực tiếp, không ACK/reject hay tăng DLQ kể cả chạm delivery limit) nếu worker đã bắt đầu dừng; decode kiểm lại trạng thái dừng trước decode/quarantine và trong khóa pending trước khi thêm envelope. Đây là guard đơn tiến trình/đơn vị offline, chưa chứng minh chính sách requeue của broker, trạng thái ready/unacked/DLQ, fence ghi PG/TD hay tiến trình container đã dừng sạch. Drill RabbitMQ thật tùy chọn trên mạng nội bộ riêng đã kiểm chứng consumer dừng: một message đã vào handler ACK, delivery thứ hai chờ semaphore được `REQUEUE_ON_STOP` nack requeue, client verify độc lập đọc đúng message thứ hai có redelivered=true và body/id khớp, retry/DLQ bằng 0, sau ACK hàng đợi trống và cleanup còn 0 tài nguyên thử; baseline thiếu guard bị fail. Đây chỉ là fixture broker/consumer cô lập, chưa chứng minh Docker/tini, ghi PG/TDengine, HA policy hay phục hồi lạnh. Các script legacy gồm dump PostgreSQL/TDengine, `spool.sqlite` nhất quán giao dịch, TLS identity và manifest SHA-256; không bật lại thu thập trước khi kiểm fingerprint TLS/backlog. Không dùng `down -v` cho môi trường có dữ liệu cần giữ. Ở profile managed, ứng dụng khởi động verify-only; chỉ một migration job giới hạn được DDL bằng quyền migrator, khác với đường legacy/embedded có thể chạy `alembic upgrade head`. Kiểm tra log migration và một Alembic head sau nâng cấp theo phạm vi được duyệt.
 - Web Console mặc định ở `:8080`; listener HTTPS peer (thường `:8443`) không chạy background worker. Tiến trình đủ điều kiện giữ PostgreSQL advisory lock `74200901` để chỉ một leader chạy công việc nền. Sau restart kiểm tra readiness và việc tiếp tục xử lý, không suy ra có hai leader chỉ vì có hai cổng.
 - Không commit `.env`, thư mục `/tls/`, khóa riêng, token bootstrap/peer hoặc log chứa thông tin xác thực. Giới hạn truy cập theo phân vùng mạng, dùng TLS cho peer, kiểm tra fingerprint và bảo vệ dữ liệu export.
 
@@ -491,17 +493,22 @@ sequenceDiagram
 
 Xem Phần VII của [tài liệu kỹ thuật](../docs/README.md) để phân biệt các kiểm tra cục bộ, bằng chứng từ database thật và các kịch bản hai node chưa xác minh.
 
-## 9. Cài đặt bằng bộ cài offline
+<a id="9-cài-đặt-bằng-bộ-cài-offline"></a>
+<a id="online-install"></a>
 
-Phần này dành cho máy đích không có Internet. Bạn cần gói `FactoriX-<version>-linux-amd64-offline.zip` và tệp `.zip.sha256` đi kèm, cùng Docker Engine/Desktop ở chế độ container Linux.
+## 9. Cài đặt lần đầu bằng bộ cài online
 
-> Bản demo nội bộ đã nghiệm thu gần nhất là `0.1.0-demo.8`: chưa có nâng cấp/OTA, chưa mã hóa database, và xóa dữ liệu chỉ là xóa volume — không phải secure erase. Đừng dùng cho dữ liệu nhà máy thật khi chưa có quyết định riêng.
+Phần này dành cho lần cài đầu trên máy đích x64 có Internet. Chọn `FactoriX-IIoT-Platform-<version>-windows-x64.zip` hoặc `FactoriX-IIoT-Platform-<version>-linux-x64.zip` và `.zip.sha256` đúng tên. Hai tên có cùng payload và SHA-256, gồm launcher native cho cả hai hệ. Cần Docker Engine + Compose v2 (Linux) hoặc Docker Desktop ở chế độ Linux containers (Windows).
+
+> Demo V1.0.0 dùng bộ cài online app-only và tạm dừng OTA. Linux được nghiệm thu bằng runner trên đúng gói; Windows v1.0.0 chỉ đóng gói, chưa nghiệm thu đầy đủ. Kết quả ghi theo phiên bản, commit, SHA gói và hệ điều hành; không suy từ báo cáo lịch sử của `.demo.8`, `.demo.11`, `rc.2` hay `rc.4`. Xem [runbook bộ cài](../harness/runbooks/installer-release.md).
+
+Trong Setup hoặc FactoriX Manager, chọn đúng bản cài và bấm **Continue setup** để tạo quản trị viên. Không cần chép mã thiết lập. Dùng kết nối local-only hoặc HTTPS đã xác minh và lưu mật khẩu an toàn.
 
 ### 9.1 Kiểm tra gói trước khi chạy
 
-**Mục đích:** chắc chắn gói không bị hỏng trên đường copy. **Thao tác:** trên Windows, `Get-FileHash -Algorithm SHA256 .\FactoriX-0.1.0-demo.8-linux-amd64-offline.zip`; trên Linux, `sha256sum -c FactoriX-0.1.0-demo.8-linux-amd64-offline.zip.sha256`. So sánh với giá trị trong tệp `.zip.sha256`. **Kết quả:** hai giá trị trùng nhau; nếu khác, tải lại gói, không giải nén tiếp.
+**Mục đích:** chắc chắn gói không bị hỏng trên đường copy. **Thao tác:** trên Windows, `Get-FileHash -Algorithm SHA256 .\FactoriX-IIoT-Platform-<version>-windows-x64.zip`; trên Linux, `sha256sum -c FactoriX-IIoT-Platform-<version>-linux-x64.zip.sha256`. So sánh với giá trị trong tệp `.zip.sha256`. **Kết quả:** hai giá trị trùng nhau; nếu khác, tải lại gói, không giải nén tiếp.
 
-Ví dụ trên dùng bản `.demo.8`; khi dùng bản khác, thay đúng version. Giải nén vào thư mục ghi được. Trong thư mục đó có `Setup-Windows.exe`, `setup-windows.cmd`, `setup-linux.sh`, `bin/factorixctl-linux-amd64`, `deployment/`, `release/`, `images/` và `licenses/`. Không sửa `release/SHA256SUMS.txt`: bộ cài từ chối package có checksum sai.
+Dùng đúng tên file/checksum của bản bạn tải, không lấy ví dụ cũ. Giải nén vào thư mục ghi được. Trong thư mục đó có `Setup-Windows.exe`, `setup-windows.cmd`, `setup-linux.sh`, `bin/factorixctl-linux-amd64`, `deployment/`, `release/`, `images/` và `licenses/`. Không sửa `release/SHA256SUMS.txt`: bộ cài từ chối package có checksum sai. Khi xác nhận cài, ba image chính thức được tải và kiểm manifest/config/platform trước khi dùng; lỗi tải trước khi tạo dữ liệu sẽ dừng sạch, còn gián đoạn sau khi đã tạo tài nguyên phải chạy lại/resume đúng ZIP cũ và đúng instance.
 
 ### 9.2 Windows
 
@@ -514,9 +521,9 @@ Nếu muốn chạy không giao diện:
 .\Setup-Windows.exe setup --package "$PWD" --non-interactive --access-mode local_only
 ```
 
-**Kết quả:** instance mới ở trạng thái `AWAITING_FIRST_RUN`; mở URL mà wizard in ra, tạo administrator, chọn vai **Edge** hoặc **Center** (cần `Setup code` nếu được yêu cầu). Nếu preflight còn mục `STOP`, sửa đúng mục đó rồi chạy lại; mã thoát `2` nghĩa là đang bị chặn, `4` nghĩa là chưa chứng minh được tình trạng cài đặt.
+**Kết quả:** khi các kiểm tra hợp lệ và bạn xác nhận kế hoạch, Setup tải ba image chính thức, tạo project riêng gồm bốn container, chờ dịch vụ khỏe, chạy migration bằng quyền riêng rồi mở bàn giao; preflight không tự kéo image hay tạo tài nguyên. Ứng dụng có thể phục vụ `http://localhost:8080` nếu cổng trống và cấu hình phù hợp, hoặc URL/cổng khác do wizard báo. Instance mới ở trạng thái `AWAITING_FIRST_RUN`; mở URL mà wizard in ra, tạo administrator, chọn vai **Edge** hoặc **Center** (cần `Setup code` nếu được yêu cầu). Nếu preflight còn mục `STOP`, sửa đúng mục đó rồi chạy lại; mã thoát `2` nghĩa là đang bị chặn, `4` nghĩa là chưa chứng minh được tình trạng cài đặt.
 
-EXE chưa ký, nên Windows có thể hiển thị cảnh báo SmartScreen; làm theo chính sách IT. Nếu mạng doanh nghiệp dùng proxy, cấu hình `NO_PROXY` cho loopback và địa chỉ LAN liên quan theo chính sách IT, không tắt xác minh TLS.
+EXE chưa ký, nên Windows có thể hiển thị cảnh báo SmartScreen; làm theo chính sách IT và không bỏ qua xác minh nguồn/file bằng cách tắt bảo vệ. Khóa ký OTA không thay chữ ký Authenticode. Nếu mạng doanh nghiệp dùng proxy, cấu hình `NO_PROXY` cho loopback và địa chỉ LAN liên quan theo chính sách IT, không tắt xác minh TLS.
 
 ### 9.3 Linux, kể cả máy không có màn hình
 
@@ -572,28 +579,15 @@ manager="${XDG_DATA_HOME:-$HOME/.local/share}/factorix/bin/factorixctl"
 
   Kế hoạch bị chặn khi network hoặc volume còn attachment lạ. Phản hồi luôn ghi `secure_erase: false`: xóa volume không ghi đè ổ đĩa, nên không được coi là xóa an toàn.
 - **Gián đoạn:** nếu mất kết nối giữa chừng, chạy lại đúng thao tác (`resume` cho install, cùng chế độ cho uninstall). Một uninstall dở dang sẽ chặn các thao tác khác cho tới khi hoàn tất đúng chế độ đã xác nhận.
-- **Chưa có trong bản này:** nâng cấp tại chỗ, OTA, rollback phiên bản, mã hóa database. Manifest khai `ota: false`; đừng tìm các nút đó trong UI.
+- **Software Updates:** báo không hỗ trợ tự động trong Demo V1. Không có Agent hoặc secret update trong bản cài này. Mã OTA vẫn được giữ; xem [hồ sơ thương mại hóa](../COMMERCIALIZATION_BACKLOG.md) và [runbook OTA tạm dừng](../harness/runbooks/ota-release.md). Không dùng các lệnh cập nhật cũ để nâng demo.
 
 Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc hợp đồng gói phân phối, manifest và quy trình phát hành.
 
-## 11. Build lại bộ cài offline sau khi sửa ứng dụng
+<a id="11-build-lại-bộ-cài-offline-sau-khi-sửa-ứng-dụng"></a>
+<a id="rebuild-installer"></a>
 
-Commit thay đổi trên VPS trong `/srv/dangtai/iiot-platform/repo` (`main`), kiểm tra worktree sạch, và chọn phiên bản chưa dùng (ví dụ `0.1.0-demo.9`). Builder lấy Git `HEAD`, không lấy phần sửa chưa commit.
+## 11. Build lại bộ cài online sau khi sửa ứng dụng
 
-**VS Code Remote-SSH vào `vps`:** mở checkout trên VPS → `Ctrl+Shift+P` → `Tasks: Run Task` → **`FactoriX: Build Installer`** → nhập version mới. Docker Buildx (`factorix-release-builder`) build app và hai launcher, đóng gói app cùng ba image phụ thuộc, rồi chạy nghiệm thu Linux. Bản `.demo.8` đạt 46/46 bước bắt buộc trong lượt này.
+Trên VPS, commit và kiểm thử thay đổi theo workflow mặc định. Từ laptop, mở workspace launcher đã xác minh bằng **VS Code local** → **Tasks: Run Task → FactoriX: Build Installer** → chọn `HEAD` hoặc SHA đầy đủ và version mới. Lệnh gọi VPS qua SSH, build từ đúng SHA rồi tải và đối chiếu SHA-256 của ZIP đã qua kiểm tra Linux. Hai tên ZIP, checksum, thông tin build và hướng dẫn ngắn được xuất tự động vào `Desktop\FactoriX\releases`.
 
-**Hoặc chạy từ Windows:**
-
-```powershell
-ssh vps "cd /srv/dangtai/iiot-platform/repo && python3 -B -m tools.release build --ref HEAD --version 0.1.0-demo.9 --platform linux/amd64 --package offline"
-```
-
-Trên VPS, chạy trực tiếp phần `python3` trong checkout. Nếu Linux PASS, builder ghi ZIP, checksum và báo cáo vào `/srv/dangtai/iiot-platform/releases/qualified/<version>/`. Nếu chỉ build nhanh để thử, thêm `--skip-acceptance`: ZIP ở `candidates/<version>/` và **chưa nghiệm thu**.
-
-**Chép về Windows** (ví dụ với thư mục `releases` đã có):
-
-```powershell
-scp -r vps:/srv/dangtai/iiot-platform/releases/qualified/0.1.0-demo.9 "C:/Users/Ave-T14-001/Desktop/FactoriX/releases"
-```
-
-Task chưa tự chép về Windows và không tự nghiệm thu Windows. Trước khi phát hành, kiểm tra checksum rồi nghiệm thu đúng ZIP trên hệ điều hành đích. Xem [runbook kỹ thuật](../docs/README.md#developer-runbook--build-verify-list-cleanup).
+Task không cần khóa, staging GHCR, TUF hay metadata. VS Code Remote-SSH chỉ build gói chuẩn ở VPS; dùng launcher Windows để chuyển về laptop. **Verify Installer** kiểm ZIP; không thay thế nghiệm thu runtime. Demo v1.0.0 không chạy lại Windows; Linux runner kiểm first-run, đăng nhập và dữ liệu mẫu. WebView chưa xác minh đăng nhập qua GUI. Không dùng `--skip-acceptance` để phát hành. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra), [phát hành installer-only](../harness/runbooks/installer-release.md#4-source-và-phát-hành) và [backlog](../COMMERCIALIZATION_BACKLOG.md).

@@ -28,7 +28,8 @@ export type AuthUser = {
   full_name?: string
   locale: string
   timezone: string
-  role: 'admin'
+  role: string
+  permissions?: string[]
 }
 
 export type AuthStatus = {

@@ -44,7 +44,8 @@ const ROUTE_BREADCRUMBS: Record<string, { group?: string; title: string }> = {
   '/alarms': { group: 'Coming soon', title: 'Alarms & Events' },
   '/analytics': { group: 'Coming soon', title: 'Analytics' },
   '/reports': { group: 'Coming soon', title: 'Reports' },
-  '/administration': { group: 'Coming soon', title: 'Administration' },
+  '/administration/software-updates': { group: 'Administration', title: 'Software Updates' },
+  '/administration': { group: 'Administration', title: 'Administration' },
 };
 
 /** How many activity rows the bell popover lists. */
@@ -139,6 +140,9 @@ export const Topbar: React.FC = () => {
     }
     if (location.pathname.startsWith('/historian')) {
       return { group: 'Historian & Storage', title: 'Historian' };
+    }
+    if (location.pathname.startsWith('/administration')) {
+      return { group: 'Administration', title: 'Administration' };
     }
     return { title: 'FactoriX' };
   }, [location.pathname]);

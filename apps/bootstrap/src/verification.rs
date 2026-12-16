@@ -41,6 +41,13 @@ pub const ENV_FILE: &str = "installation.env";
 pub const SERVICES: &[&str] = &["postgres", "rabbitmq", "tdengine", "app"];
 /// Image keys a release manifest must contain, and only these.
 pub const REQUIRED_IMAGES: &[&str] = &["app", "postgres", "rabbitmq", "tdengine"];
+/// Permanent record of release versions whose data-service labels are still accepted.
+pub const RELEASE_VERSIONS_FILE: &str = "release-versions.json";
+/// Optional update-agent secret file mounted into new app containers.
+pub const UPDATE_SECRET_FILE: &str = "update-secret";
+/// Container destination for the update-agent secret.
+pub const UPDATE_SECRET_DESTINATION: &str = "/run/secrets/update-secret";
+const MAX_RELEASE_VERSIONS: usize = 128;
 
 const MANIFEST_LIMIT: u64 = 1024 * 1024;
 const CHECKSUMS_LIMIT: u64 = 8 * 1024 * 1024;
@@ -111,6 +118,21 @@ impl Image {
 }
 
 impl Manifest {
+    pub fn is_online(&self) -> bool {
+        self.schema_version == 2
+    }
+
+    fn archive_images(&self) -> Result<BTreeMap<String, Image>> {
+        if self.is_online() {
+            let app = self
+                .images
+                .get("app")
+                .ok_or_else(|| anyhow!("Online release manifest has no application image"))?;
+            return Ok(BTreeMap::from([("app".to_string(), app.clone())]));
+        }
+        Ok(self.images.clone())
+    }
+
     fn image_by_alias(&self, alias: &str) -> Result<&Image> {
         self.images.values().find(|image| image.alias == alias)
             .ok_or_else(|| anyhow!("Release manifest has no image for tag {alias}"))
@@ -118,7 +140,7 @@ impl Manifest {
 
     /// Reject metadata this installer cannot honestly act on.
     pub fn validate(&self) -> Result<()> {
-        ensure!(self.schema_version == 1, "Unsupported release manifest schema version");
+        ensure!(matches!(self.schema_version, 1 | 2), "Unsupported release manifest schema version");
         ensure!(
             !self.version.is_empty()
                 && self.version.len() <= 64
@@ -156,9 +178,20 @@ impl Manifest {
                     "Release manifest repeats an OCI manifest digest"
                 );
             }
+            if self.is_online() {
+                ensure!(
+                    image.manifest_digest.is_some(),
+                    "Online release manifest requires manifest and config digests for every image"
+                );
+            }
         }
         ensure!(
-            !self.capabilities.ota,
+            !self.capabilities.ota
+                || (self.is_online()
+                    && crate::release_channel::trust_anchor_status()
+                        .ok()
+                        .and_then(|status| status["configured"].as_bool())
+                        .unwrap_or(false)),
             "Release requires over-the-air updates, which this installer does not provide"
         );
         ensure!(
@@ -242,9 +275,10 @@ impl Package {
         }
         verify_tree(&root, &files)?;
         let archive = root.join(ARCHIVE_PATH);
-        let report = verify_archive(&archive, &manifest.images)?;
+        let expected = manifest.archive_images()?;
+        let report = verify_archive(&archive, &expected)?;
         ensure!(
-            report.images.len() == manifest.images.len(),
+            report.images.len() == expected.len(),
             "Docker archive does not contain the release image set"
         );
         Ok(Package {
@@ -271,7 +305,7 @@ impl Package {
             .ok_or_else(|| anyhow!("Package checksums do not list {ARCHIVE_PATH}"))?;
         let actual = hash(&self.archive)?;
         ensure!(&actual == expected, "Image archive changed after package verification");
-        verify_archive(&self.archive, &self.manifest.images)
+        verify_archive(&self.archive, &self.manifest.archive_images()?)
     }
 
     /// Load exactly the release images into the local daemon, after a fresh archive inspection.
@@ -280,14 +314,31 @@ impl Package {
     /// cannot be silently overwritten (and a manifest/tag collision is surfaced instead).
     pub fn load(&self, docker: &Docker) -> Result<()> {
         docker.check_identity()?;
-        let report = self.inspect_archive()?;
-        for alias in report.images.keys() {
-            let image = self.manifest.image_by_alias(alias)?;
-            if let Some(existing) = docker.image_id(alias)? {
+        let mut report = self.inspect_archive()?;
+        if self.manifest.is_online() {
+            for image in self.manifest.images.values() {
+                Self::online_alias_is_ready(docker, image)?;
+            }
+            self.prepare_online_dependencies(docker)?;
+            report = self.inspect_archive()?;
+            docker.check_identity()?;
+            for (service, image) in &self.manifest.images {
+                let ready = Self::online_alias_is_ready(docker, image)?;
                 ensure!(
-                    image.matches_engine_id(&existing),
-                    "Refusing to replace existing tag {alias} that points at a different image"
+                    service == "app" || ready,
+                    "Pinned dependency alias {} is unavailable before archive load",
+                    image.alias
                 );
+            }
+        } else {
+            for alias in report.images.keys() {
+                let image = self.manifest.image_by_alias(alias)?;
+                if let Some(existing) = docker.image_id(alias)? {
+                    ensure!(
+                        image.matches_engine_id(&existing),
+                        "Refusing to replace existing tag {alias} that points at a different image"
+                    );
+                }
             }
         }
         let argv: Vec<OsString> = vec![
@@ -297,21 +348,147 @@ impl Package {
         ];
         docker
             .run_os(&argv, None, 1800)
-            .context("Could not load the release images")?;
+            .context("Could not load the release archive")?;
         for alias in report.images.keys() {
             let image = self.manifest.image_by_alias(alias)?;
-            let loaded = docker.image_id(alias)?;
-            let matches = loaded
-                .as_deref()
-                .map(|engine_id| image.matches_engine_id(engine_id))
-                .unwrap_or(false);
-            ensure!(
-                matches,
-                "Loaded image {alias} does not match the release manifest"
-            );
+            if self.manifest.is_online() {
+                let loaded = Self::inspect_online_reference(docker, alias, image)?;
+                ensure!(
+                    loaded.is_some(),
+                    "Loaded image {alias} does not match the release manifest"
+                );
+            } else {
+                let loaded = docker.image_id(alias)?;
+                let matches = loaded
+                    .as_deref()
+                    .map(|engine_id| image.matches_engine_id(engine_id))
+                    .unwrap_or(false);
+                ensure!(
+                    matches,
+                    "Loaded image {alias} does not match the release manifest"
+                );
+            }
         }
         Ok(())
     }
+
+    fn inspect_online_reference(docker: &Docker, reference: &str, expected: &Image) -> Result<Option<String>> {
+        let Some(inspected) = docker.inspect_image(reference)? else {
+            return Ok(None);
+        };
+        ensure!(
+            inspected["Os"] == "linux" && inspected["Architecture"] == "amd64",
+            "Image {reference} is not linux/amd64"
+        );
+        let id = inspected["Id"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .ok_or_else(|| anyhow!("Docker reported no identity for {reference}"))?;
+        ensure!(
+            expected.matches_engine_id(id),
+            "Image {reference} does not match the pinned release identity"
+        );
+        Ok(Some(id.to_string()))
+    }
+
+    fn online_alias_is_ready(docker: &Docker, image: &Image) -> Result<bool> {
+        let Some(existing) = docker.image_id(&image.alias)? else {
+            return Ok(false);
+        };
+        ensure!(
+            image.matches_engine_id(&existing),
+            "Refusing to replace existing tag {} that points at a different image",
+            image.alias
+        );
+        let inspected = Self::inspect_online_reference(docker, &image.alias, image)?;
+        ensure!(
+            inspected.is_some(),
+            "Existing tag {} is not an inspectable linux/amd64 release image",
+            image.alias
+        );
+        Ok(true)
+    }
+
+    fn tag_online_alias(docker: &Docker, image: &Image, source_ref: &str) -> Result<()> {
+        docker.check_identity()?;
+        if Self::online_alias_is_ready(docker, image)? {
+            return Ok(());
+        }
+        docker.run(&["image", "tag", source_ref, &image.alias], None, 30)?;
+        ensure!(
+            Self::online_alias_is_ready(docker, image)?,
+            "Tagged image {} does not match the release manifest",
+            image.alias
+        );
+        Ok(())
+    }
+
+    fn prepare_online_dependencies(&self, docker: &Docker) -> Result<()> {
+        for (service, repository) in [
+            ("tdengine", "docker.io/tdengine/tsdb"),
+            ("postgres", "docker.io/library/postgres"),
+            ("rabbitmq", "docker.io/library/rabbitmq"),
+        ] {
+            let expected = self
+                .manifest
+                .images
+                .get(service)
+                .ok_or_else(|| anyhow!("Online release manifest has no {service} identity"))?;
+            if Self::online_alias_is_ready(docker, expected)? {
+                continue;
+            }
+            let digest = expected
+                .manifest_digest
+                .as_deref()
+                .ok_or_else(|| anyhow!("Online dependency {service} has no pinned manifest digest"))?;
+            let reference = format!("{repository}@{digest}");
+            let mut id = Self::inspect_online_reference(docker, &reference, expected)?;
+            if id.is_none() {
+                // A failed pull can still have finished in Docker. Re-inspect before one retry.
+                // Never retry a digest/platform/alias mismatch or a changed daemon.
+                for attempt in 0..2 {
+                    docker.check_identity()?;
+                    let result = docker.run(&["image", "pull", "--platform", "linux/amd64", &reference], None, 1800);
+                    docker.check_identity()?;
+                    id = Self::inspect_online_reference(docker, &reference, expected)?;
+                    if id.is_some() { break; }
+                    if attempt == 1 || result.is_ok() {
+                        result.with_context(|| format!("Could not download pinned official image for {service}; retry Setup after checking access"))?;
+                        break;
+                    }
+                    if !cfg!(test) { std::thread::sleep(std::time::Duration::from_secs(2)); }
+                }
+                ensure!(id.is_some(), "Pinned dependency image for {service} is unavailable after pull");
+            }
+            ensure!(id.is_some(), "Pinned dependency image for {service} is unavailable");
+            Self::tag_online_alias(docker, expected, &reference)?;
+        }
+        Ok(())
+    }
+
+    /// Return a verified already-local PostgreSQL reference for the explicit preflight probe.
+    /// Never pulls, tags, or checks TDengine. `None` means the probe must be skipped.
+    pub fn local_online_probe_postgres(&self, docker: &Docker) -> Result<Option<String>> {
+        ensure!(self.manifest.is_online(), "Only online packages use local dependency probing");
+        let expected = self
+            .manifest
+            .images
+            .get("postgres")
+            .ok_or_else(|| anyhow!("Online release manifest has no postgres identity"))?;
+        if Self::online_alias_is_ready(docker, expected)? {
+            return Ok(Some(expected.alias.clone()));
+        }
+        let digest = expected
+            .manifest_digest
+            .as_deref()
+            .ok_or_else(|| anyhow!("Online postgres has no pinned manifest digest"))?;
+        let reference = format!("docker.io/library/postgres@{digest}");
+        if Self::inspect_online_reference(docker, &reference, expected)?.is_some() {
+            return Ok(Some(reference));
+        }
+        Ok(None)
+    }
+
 }
 
 /// Streaming lowercase SHA-256 of a regular file.
@@ -1174,6 +1351,270 @@ pub fn deployment_env(root: &Path) -> Result<BTreeMap<String, String>> {
     Ok(values)
 }
 
+/// Validate the same version-string shape used by release manifests.
+pub fn valid_release_version_label(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || b".+-".contains(&byte))
+}
+
+/// Release versions whose containers may legitimately carry a data-service label.
+///
+/// The history file is written only by the app-only update transaction. When it is
+/// absent (legacy installations before the first update) only the current manifest
+/// version is accepted.
+pub fn allowed_data_release_versions(root: &Path, current_version: &str) -> Result<BTreeSet<String>> {
+    ensure!(
+        valid_release_version_label(current_version),
+        "Current release version is invalid"
+    );
+    let path = root.join(RELEASE_VERSIONS_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Ok(BTreeSet::from([current_version.to_string()]))
+        }
+        Err(error) => Err(error.into()),
+        Ok(_) => {
+            crate::registry::no_links(&path)?;
+            let values: Vec<String> = crate::registry::read_json(&path)?;
+            ensure!(
+                !values.is_empty() && values.len() <= MAX_RELEASE_VERSIONS,
+                "Release version history has an unexpected entry count"
+            );
+            let mut allowed = BTreeSet::new();
+            for value in values {
+                ensure!(
+                    valid_release_version_label(&value),
+                    "Release version history contains an invalid version"
+                );
+                ensure!(allowed.insert(value), "Release version history repeats a version");
+            }
+            ensure!(
+                allowed.contains(current_version),
+                "Release version history does not contain the current version"
+            );
+            Ok(allowed)
+        }
+    }
+}
+
+/// Whether the protected update-secret file exists in this installation root.
+pub fn update_secret_enabled(root: &Path) -> Result<bool> {
+    let path = root.join(UPDATE_SECRET_FILE);
+    match fs::symlink_metadata(&path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error.into()),
+        Ok(metadata) => {
+            crate::registry::no_links(&path)?;
+            ensure!(
+                metadata.file_type().is_file() && !metadata.file_type().is_symlink(),
+                "Update secret path must be a regular file"
+            );
+            ensure!(
+                metadata.len() > 0 && metadata.len() <= 64 * 1024,
+                "Update secret file has an unexpected size"
+            );
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                ensure!(
+                    metadata.permissions().mode() & 0o077 == 0,
+                    "Update secret file is accessible to group or other users"
+                );
+            }
+            Ok(true)
+        }
+    }
+}
+
+pub fn expected_app_secret_mount_count(root: &Path) -> Result<usize> {
+    Ok(crate::provisioning::RUNTIME_SECRET_FILES.len() + usize::from(update_secret_enabled(root)?))
+}
+
+fn verify_app_secret_mounts_with(mounts: &[Value], update_secret: bool) -> Result<()> {
+    let mut expected: BTreeSet<String> = crate::provisioning::RUNTIME_SECRET_FILES
+        .iter()
+        .map(|(_, name)| crate::provisioning::secret_file_destination(name))
+        .collect();
+    if update_secret {
+        expected.insert(UPDATE_SECRET_DESTINATION.to_string());
+    }
+    let mut seen = BTreeSet::new();
+    for mount in mounts {
+        if mount["Type"].as_str() == Some("bind") {
+            let destination = mount["Destination"]
+                .as_str()
+                .ok_or_else(|| anyhow!("Secret bind mount has no destination"))?;
+            ensure!(
+                expected.contains(destination),
+                "Unexpected bind mount in app container"
+            );
+            let source = mount["Source"]
+                .as_str()
+                .ok_or_else(|| anyhow!("Secret file mount has no host source"))?;
+            let normalized = source.replace('\\', "/");
+            if destination == UPDATE_SECRET_DESTINATION {
+                ensure!(
+                    normalized.ends_with(&format!("/{UPDATE_SECRET_FILE}")),
+                    "Update secret mount source does not end with the fixed update-secret path"
+                );
+            } else {
+                let name = crate::provisioning::RUNTIME_SECRET_FILES
+                    .iter()
+                    .find(|(_, name)| crate::provisioning::secret_file_destination(name) == destination)
+                    .map(|(_, name)| *name)
+                    .ok_or_else(|| anyhow!("Unexpected secret bind mount destination"))?;
+                ensure!(
+                    normalized.ends_with(&format!("/runtime-secrets/{name}")),
+                    "Secret file mount source does not end with the fixed runtime-secrets path"
+                );
+            }
+            ensure!(
+                mount["RW"].as_bool() == Some(false),
+                "Secret file mount must be read-only"
+            );
+            ensure!(
+                seen.insert(destination.to_string()),
+                "Duplicate app secret mount destination"
+            );
+        }
+    }
+    ensure!(
+        seen == expected,
+        "App container does not mount exactly the expected runtime secret files"
+    );
+    Ok(())
+}
+
+/// Verify the packaged app has exactly the five read-only secret bind mounts.
+pub fn verify_app_secret_mounts(mounts: &[Value]) -> Result<()> {
+    verify_app_secret_mounts_with(mounts, false)
+}
+
+/// Verify app mounts, additionally requiring update-secret when its file exists.
+pub fn verify_app_secret_mounts_for(root: &Path, mounts: &[Value]) -> Result<()> {
+    verify_app_secret_mounts_with(mounts, update_secret_enabled(root)?)
+}
+
+fn verify_app_secret_env(info: &Value, update_secret: bool, instance_id: &str) -> Result<BTreeMap<String, String>> {
+    let entries = info["Config"]["Env"]
+        .as_array()
+        .ok_or_else(|| anyhow!("App container environment is unavailable"))?;
+    let forbidden_exact = [
+        "FACTORIX_RABBITMQ_PASSWORD",
+        "TAOS_ROOT_PASSWORD",
+    ];
+    let forbidden_prefixes = [
+        "POSTGRES_",
+        "FACTORIX_ADMIN_DATABASE_",
+        "FACTORIX_MIGRATION_DATABASE_",
+        "FACTORIX_DB_",
+    ];
+    let mut env = BTreeMap::new();
+    for raw in entries {
+        let line = raw
+            .as_str()
+            .ok_or_else(|| anyhow!("App container environment has a non-string entry"))?;
+        let (key, value) = line
+            .split_once('=')
+            .ok_or_else(|| anyhow!("App container environment entry is malformed"))?;
+        ensure!(
+            env.insert(key.to_string(), value.to_string()).is_none(),
+            "App container environment repeats {key}"
+        );
+    }
+    let mut allowed_file_keys: BTreeSet<String> = crate::provisioning::RUNTIME_SECRET_FILES
+        .iter()
+        .map(|(key, _)| format!("{key}_FILE"))
+        .collect();
+    if update_secret {
+        allowed_file_keys.insert("FACTORIX_UPDATE_SECRET_FILE".to_string());
+    }
+    for (key, value) in &env {
+        let direct_forbidden = matches!(
+            key.as_str(),
+            "FACTORIX_DATABASE_URL"
+                | "FACTORIX_RABBITMQ_URL"
+                | "FACTORIX_TDENGINE_DSN"
+                | "FACTORIX_DATA_KEY"
+                | "FACTORIX_BOOTSTRAP_TOKEN"
+        ) || forbidden_exact.contains(&key.as_str())
+            || forbidden_prefixes
+                .iter()
+                .any(|prefix| key.starts_with(prefix));
+        let runtime_database_direct = key.starts_with("FACTORIX_DATABASE_")
+            && key != "FACTORIX_DATABASE_URL_FILE";
+        ensure!(
+            !direct_forbidden && !runtime_database_direct,
+            "App container must not receive direct credential variable"
+        );
+        if key.ends_with("_FILE") {
+            ensure!(
+                allowed_file_keys.contains(key),
+                "App container receives an unexpected *_FILE credential variable"
+            );
+        }
+        if key.starts_with("FACTORIX_UPDATE_") {
+            ensure!(
+                update_secret,
+                "App container receives an update variable without an update secret"
+            );
+            match key.as_str() {
+                "FACTORIX_UPDATE_SECRET_FILE" => ensure!(
+                    value == UPDATE_SECRET_DESTINATION,
+                    "App container update secret reference differs from the fixed destination"
+                ),
+                "FACTORIX_UPDATE_INSTANCE_ID" => ensure!(
+                    value == instance_id,
+                    "App container update instance identity differs from the installation"
+                ),
+                _ => bail!("App container receives an unexpected update variable"),
+            }
+        }
+    }
+    for (key, name) in crate::provisioning::RUNTIME_SECRET_FILES {
+        let file_key = format!("{key}_FILE");
+        let expected = crate::provisioning::secret_file_destination(name);
+        ensure!(
+            env.get(&file_key).map(String::as_str) == Some(expected.as_str()),
+            "App container is missing the expected {file_key} mount reference"
+        );
+    }
+    if update_secret {
+        ensure!(
+            env.get("FACTORIX_UPDATE_SECRET_FILE").map(String::as_str)
+                == Some(UPDATE_SECRET_DESTINATION),
+            "App container is missing the expected FACTORIX_UPDATE_SECRET_FILE reference"
+        );
+        ensure!(
+            env.get("FACTORIX_UPDATE_INSTANCE_ID").map(String::as_str) == Some(instance_id),
+            "App container is missing the expected FACTORIX_UPDATE_INSTANCE_ID value"
+        );
+    }
+    Ok(env)
+}
+
+/// Verify app container environment and bind mounts for a secret-file-enabled installation.
+pub fn verify_app_secret_container(info: &Value) -> Result<()> {
+    verify_app_secret_env(info, false, "")?;
+    let mounts = info["Mounts"]
+        .as_array()
+        .ok_or_else(|| anyhow!("App container mount metadata is unavailable"))?;
+    verify_app_secret_mounts(mounts)
+}
+
+/// Verify app container environment and bind mounts, allowing update-secret when its file exists.
+pub fn verify_app_secret_container_for(root: &Path, info: &Value, instance_id: &str) -> Result<()> {
+    let update_secret = update_secret_enabled(root)?;
+    verify_app_secret_env(info, update_secret, instance_id)?;
+    let mounts = info["Mounts"]
+        .as_array()
+        .ok_or_else(|| anyhow!("App container mount metadata is unavailable"))?;
+    verify_app_secret_mounts_with(mounts, update_secret)
+}
+
 /// Verify the running project's identity, data services, app role and readiness.
 ///
 /// `root` is the persisted deployment directory: `compose.yaml` and `installation.env` are read
@@ -1203,6 +1644,10 @@ pub fn verify_runtime(
         .ok_or_else(|| anyhow!("Deployment URL has no port"))?;
 
     let env = deployment_env(root)?;
+    let app_secret_files = crate::provisioning::app_secret_files_enabled(&env)?;
+    if app_secret_files {
+        crate::provisioning::verify_runtime_secret_files(root, &env)?;
+    }
     let recorded_project = required(&env, "FX_PROJECT_NAME")?;
     ensure!(
         recorded_project == project,
@@ -1243,6 +1688,7 @@ pub fn verify_runtime(
     let mut containers: BTreeMap<&str, String> = BTreeMap::new();
     let mut healthy: BTreeMap<&str, bool> = BTreeMap::new();
     let mut images_ok = true;
+    let allowed_release_versions = allowed_data_release_versions(root, &manifest.version)?;
 
     for service in SERVICES {
         let image = manifest
@@ -1290,10 +1736,20 @@ pub fn verify_runtime(
             labels["com.factorix.provisioning-id"].as_str() == Some(provisioning_id),
             "Container {service} belongs to another provisioning operation"
         );
-        ensure!(
-            labels["com.factorix.release-version"].as_str() == Some(manifest.version.as_str()),
-            "Container {service} runs another release"
-        );
+        let release_label = labels["com.factorix.release-version"]
+            .as_str()
+            .unwrap_or("");
+        if *service == "app" {
+            ensure!(
+                release_label == manifest.version.as_str(),
+                "Container {service} runs another release"
+            );
+        } else {
+            ensure!(
+                allowed_release_versions.contains(release_label),
+                "Container {service} runs another release"
+            );
+        }
         if !running {
             pending = true;
         }
@@ -1317,6 +1773,13 @@ pub fn verify_runtime(
         healthy.insert(*service, healthy_now);
 
         if *service == "app" {
+            if app_secret_files {
+                verify_app_secret_container_for(root, info, instance_id)?;
+                checks.insert(
+                    "app_secret_files".to_string(),
+                    json!({"ok": true, "mounts": crate::provisioning::RUNTIME_SECRET_FILES.len()}),
+                );
+            }
             let key = if secure { "8443/tcp" } else { "8080/tcp" };
             let published_port = expected_port.to_string();
             let published = info["HostConfig"]["PortBindings"][key]
@@ -1838,6 +2301,8 @@ fn pem_der(pem: &str) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
+    use std::path::Path;
 
     #[test]
     fn relative_paths_stay_contained() {
@@ -1888,11 +2353,11 @@ mod tests {
         assert!(validate_project("a--b").is_err());
     }
 
-    fn hex_sha(bytes: &[u8]) -> String {
+    pub(super) fn hex_sha(bytes: &[u8]) -> String {
         hex::encode(Sha256::digest(bytes))
     }
 
-    fn write_archive(files: &[(String, Vec<u8>)]) -> PathBuf {
+    pub(super) fn write_archive(files: &[(String, Vec<u8>)]) -> PathBuf {
         let path = std::env::temp_dir().join(format!(
             "fx-verify-{}.tar.gz",
             uuid::Uuid::new_v4()
@@ -1922,7 +2387,7 @@ mod tests {
 
     /// Docker 25+ archive: legacy `manifest.json` plus a full OCI layout, including the
     /// attestation descriptor that must not be mistaken for a second tag.
-    fn hybrid_fixture(alias: &str) -> (Vec<(String, Vec<u8>)>, Image) {
+    pub(super) fn hybrid_fixture(alias: &str) -> (Vec<(String, Vec<u8>)>, Image) {
         let config = br#"{"architecture":"amd64","os":"linux"}"#.to_vec();
         let config_digest = hex_sha(&config);
         let manifest = serde_json::to_vec(&serde_json::json!({
@@ -2268,5 +2733,683 @@ mod tests {
         let mut legacy_shape = manifest_value(None);
         legacy_shape["ota"] = serde_json::json!(false);
         assert!(serde_json::from_value::<Manifest>(legacy_shape).is_err());
+    }
+
+    #[test]
+    fn release_version_history_is_strict_and_absent_means_current_only() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        assert_eq!(
+            allowed_data_release_versions(root, "1.0.0-beta.1").unwrap(),
+            BTreeSet::from(["1.0.0-beta.1".to_string()])
+        );
+        crate::registry::write_json(
+            &root.join(RELEASE_VERSIONS_FILE),
+            &vec!["1.0.0-beta.1".to_string(), "1.0.0-beta.2".to_string()],
+        )
+        .unwrap();
+        let allowed = allowed_data_release_versions(root, "1.0.0-beta.2").unwrap();
+        assert!(allowed.contains("1.0.0-beta.1"));
+        assert!(allowed.contains("1.0.0-beta.2"));
+        assert!(allowed_data_release_versions(root, "1.0.0-beta.3").is_err());
+        crate::registry::write_json(
+            &root.join(RELEASE_VERSIONS_FILE),
+            &vec!["1.0.0-beta.1 arbitrary".to_string()],
+        )
+        .unwrap();
+        assert!(allowed_data_release_versions(root, "1.0.0-beta.1").is_err());
+    }
+
+    fn secret_mounts(root: &Path, include_update: bool) -> Vec<Value> {
+        let mut mounts = Vec::new();
+        for (_, name) in crate::provisioning::RUNTIME_SECRET_FILES {
+            mounts.push(json!({
+                "Type": "bind",
+                "Source": root.join("runtime-secrets").join(name).to_string_lossy(),
+                "Destination": crate::provisioning::secret_file_destination(name),
+                "RW": false,
+            }));
+        }
+        if include_update {
+            mounts.push(json!({
+                "Type": "bind",
+                "Source": root.join(UPDATE_SECRET_FILE).to_string_lossy(),
+                "Destination": UPDATE_SECRET_DESTINATION,
+                "RW": false,
+            }));
+        }
+        mounts
+    }
+
+    fn app_secret_env(root: &Path, instance_id: &str, include_update: bool) -> Value {
+        let mut env: Vec<String> = crate::provisioning::RUNTIME_SECRET_FILES
+            .iter()
+            .map(|(key, name)| {
+                format!("{key}_FILE={}", crate::provisioning::secret_file_destination(name))
+            })
+            .collect();
+        if include_update {
+            env.push(format!("FACTORIX_UPDATE_SECRET_FILE={UPDATE_SECRET_DESTINATION}"));
+            env.push(format!("FACTORIX_UPDATE_INSTANCE_ID={instance_id}"));
+        }
+        env.push("FACTORIX_ENVIRONMENT=production".into());
+        json!({
+            "Config": {"Env": env},
+            "Mounts": secret_mounts(root, include_update),
+        })
+    }
+
+    #[test]
+    fn update_secret_mount_and_env_require_marker_and_exact_binding() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut mounts = secret_mounts(root, false);
+        let info = app_secret_env(root, "instance-1", false);
+        verify_app_secret_mounts(&mounts).unwrap();
+        verify_app_secret_container(&info).unwrap();
+        assert!(!update_secret_enabled(root).unwrap());
+        assert_eq!(expected_app_secret_mount_count(root).unwrap(), 5);
+        assert!(verify_app_secret_mounts_for(root, &mounts).is_ok());
+
+        let marker = root.join(UPDATE_SECRET_FILE);
+        fs::write(&marker, b"synthetic-update-secret").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        assert!(update_secret_enabled(root).unwrap());
+        assert_eq!(expected_app_secret_mount_count(root).unwrap(), 6);
+        mounts = secret_mounts(root, true);
+        let info = app_secret_env(root, "instance-1", true);
+        verify_app_secret_mounts_for(root, &mounts).unwrap();
+        verify_app_secret_container_for(root, &info, "instance-1").unwrap();
+        assert!(verify_app_secret_mounts(&mounts).is_err());
+        assert!(verify_app_secret_mounts_for(root, &secret_mounts(root, false)).is_err());
+        let mut writeable = mounts.clone();
+        let last = writeable.last_mut().unwrap();
+        last["RW"] = json!(true);
+        assert!(verify_app_secret_mounts_for(root, &writeable).is_err());
+        let mut wrong_source = mounts.clone();
+        wrong_source.last_mut().unwrap()["Source"] = json!("/tmp/other-secret");
+        assert!(verify_app_secret_mounts_for(root, &wrong_source).is_err());
+
+        let mut wrong_id = app_secret_env(root, "instance-2", true);
+        assert!(verify_app_secret_container_for(root, &wrong_id, "instance-1").is_err());
+        wrong_id["Config"]["Env"].as_array_mut().unwrap().push(json!("FACTORIX_UPDATE_SECRET=leak"));
+        assert!(verify_app_secret_container_for(root, &wrong_id, "instance-1").is_err());
+        let mut extra = app_secret_env(root, "instance-1", true);
+        extra["Config"]["Env"].as_array_mut().unwrap().push(json!("FACTORIX_UPDATE_OTHER=unexpected"));
+        assert!(verify_app_secret_container_for(root, &extra, "instance-1").is_err());
+        let mut missing = app_secret_env(root, "instance-1", false);
+        assert!(verify_app_secret_container_for(root, &missing, "instance-1").is_err());
+        missing["Config"]["Env"].as_array_mut().unwrap().push(json!(format!("FACTORIX_UPDATE_SECRET_FILE={UPDATE_SECRET_DESTINATION}")));
+        missing["Config"]["Env"].as_array_mut().unwrap().push(json!("FACTORIX_UPDATE_INSTANCE_ID=instance-1"));
+        missing["Mounts"] = Value::Array(secret_mounts(root, true));
+        assert!(verify_app_secret_container_for(root, &missing, "instance-1").is_ok());
+    }
+}
+
+#[cfg(test)]
+mod online_installer_tests {
+    use super::*;
+    use super::tests::{hex_sha, hybrid_fixture, write_archive};
+
+    fn online_manifest_for(app_alias: &str) -> (Manifest, Image) {
+        let (_, app) = hybrid_fixture(app_alias);
+        let dep = |name: &str, c: char, m: char| Image {
+            alias: format!("factorix-deps/{name}:1.0.0"),
+            image_id: format!("sha256:{}", c.to_string().repeat(64)),
+            manifest_digest: Some(format!("sha256:{}", m.to_string().repeat(64))),
+        };
+        let images = BTreeMap::from([
+            ("app".to_string(), app.clone()),
+            ("postgres".to_string(), dep("postgres", 'b', 'e')),
+            ("rabbitmq".to_string(), dep("rabbitmq", 'c', 'f')),
+            ("tdengine".to_string(), dep("tdengine", 'd', 'a')),
+        ]);
+        let manifest = Manifest {
+            schema_version: 2,
+            version: "1.0.0-demo.1".into(),
+            source_commit: "0123456789abcdef0123456789abcdef01234567".into(),
+            alembic_head: "0027_rbac_roles".into(),
+            images,
+            capabilities: Default::default(),
+        };
+        manifest.validate().expect("valid online manifest");
+        (manifest, app)
+    }
+
+    fn temp_test_dir(label: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("fx-online-{label}-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(&path).unwrap();
+        path
+    }
+
+    fn legacy_alias_archive(entries: &[(&str, &[u8])]) -> PathBuf {
+        let mut files = vec![];
+        let mut items = vec![];
+        for (alias, config) in entries {
+            let digest = hex_sha(config);
+            files.push((format!("{digest}.json"), config.to_vec()));
+            items.push(json!({
+                "Config": format!("{digest}.json"),
+                "RepoTags": [alias],
+                "Layers": [],
+            }));
+        }
+        files.push((
+            "manifest.json".to_string(),
+            serde_json::to_vec(&serde_json::Value::Array(items)).unwrap(),
+        ));
+        write_archive(&files)
+    }
+
+    fn write_online_root(manifest: &Manifest, archive: &Path) -> PathBuf {
+        let root = temp_test_dir("pkg");
+        fs::create_dir_all(root.join("deployment")).unwrap();
+        fs::create_dir_all(root.join("release")).unwrap();
+        fs::create_dir_all(root.join("images")).unwrap();
+        fs::write(root.join("deployment/compose.yaml"), b"services: {}\n").unwrap();
+        fs::write(
+            root.join(MANIFEST_PATH),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        fs::copy(archive, root.join(ARCHIVE_PATH)).unwrap();
+        let mut lines = String::new();
+        for rel in [
+            "deployment/compose.yaml",
+            MANIFEST_PATH,
+            ARCHIVE_PATH,
+        ] {
+            lines.push_str(&format!("{}  {rel}\n", hash(&root.join(rel)).unwrap()));
+        }
+        fs::write(root.join(CHECKSUMS_PATH), lines).unwrap();
+        root
+    }
+
+    #[test]
+    fn online_manifest_schema_and_archive_shape_are_strict() {
+        let alias = "factorix/appliance:1.0.0-demo.1";
+        let (manifest, _) = online_manifest_for(alias);
+        let (files, _) = hybrid_fixture(alias);
+        let archive = write_archive(&files);
+        let root = write_online_root(&manifest, &archive);
+        let package = Package::open(&root).expect("online app-only package opens");
+        assert!(package.manifest.is_online());
+        assert_eq!(package.inspect_archive().unwrap().images.len(), 1);
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_file(&archive);
+
+        let (files, _) = hybrid_fixture(alias);
+        let archive = write_archive(&files);
+        let extra = legacy_alias_archive(&[
+            (alias, br#"{"app":1}"#),
+            ("factorix-deps/postgres:1.0.0", br#"{"pg":1}"#),
+        ]);
+        let root = write_online_root(&manifest, &extra);
+        assert!(Package::open(&root).is_err(), "online package rejects extra archive roles");
+        let _ = fs::remove_dir_all(&root);
+        let _ = fs::remove_file(&archive);
+        let _ = fs::remove_file(&extra);
+
+        let only_dep = legacy_alias_archive(&[("factorix-deps/postgres:1.0.0", br#"{"pg":1}"#)]);
+        assert!(verify_archive(&only_dep, &manifest.archive_images().unwrap()).is_err());
+        let _ = fs::remove_file(&only_dep);
+
+        let mut value = serde_json::to_value(&manifest).unwrap();
+        value["schema_version"] = json!(3);
+        let invalid: Manifest = serde_json::from_value(value.clone()).unwrap();
+        assert!(invalid.validate().is_err());
+        value["schema_version"] = json!(2);
+        value["images"]["postgres"].as_object_mut().unwrap().remove("manifest_digest");
+        let missing: Manifest = serde_json::from_value(value).unwrap();
+        assert!(missing.validate().is_err());
+    }
+
+    struct OnlineDocker {
+        daemon_id: String,
+        aliases: std::sync::Mutex<BTreeMap<String, String>>,
+        available: std::sync::Mutex<BTreeMap<String, Value>>,
+        pull_populates: std::sync::Mutex<BTreeMap<String, Value>>,
+        pull_fail: std::sync::atomic::AtomicBool,
+        calls: std::sync::Mutex<Vec<Vec<String>>>,
+        app_alias: String,
+        app_id: String,
+    }
+
+    impl OnlineDocker {
+        fn new(app_alias: &str, app_id: &str) -> Self {
+            Self {
+                daemon_id: "daemon-fixture".into(),
+                aliases: std::sync::Mutex::new(BTreeMap::new()),
+                available: std::sync::Mutex::new(BTreeMap::new()),
+                pull_populates: std::sync::Mutex::new(BTreeMap::new()),
+                pull_fail: std::sync::atomic::AtomicBool::new(false),
+                calls: std::sync::Mutex::new(vec![]),
+                app_alias: app_alias.into(),
+                app_id: app_id.into(),
+            }
+        }
+        fn calls(&self) -> Vec<Vec<String>> {
+            self.calls.lock().unwrap().clone()
+        }
+        fn mutating_calls(&self) -> Vec<Vec<String>> {
+            self.calls()
+                .into_iter()
+                .filter(|a| {
+                    a.first().map(String::as_str) == Some("load")
+                        || (a.first().map(String::as_str) == Some("image")
+                            && matches!(a.get(1).map(String::as_str), Some("tag" | "pull")))
+                })
+                .collect()
+        }
+        fn image(service: &Manifest, name: &str) -> Image {
+            service.images[name].clone()
+        }
+    }
+
+    impl crate::docker::DockerRunner for OnlineDocker {
+        fn invoke(
+            &self,
+            args: &[OsString],
+            input: Option<&[u8]>,
+            _: Duration,
+        ) -> Result<crate::docker::Output> {
+            assert!(input.is_none());
+            use crate::docker::Output;
+            let args: Vec<String> = args.iter().map(|a| a.to_string_lossy().into_owned()).collect();
+            self.calls.lock().unwrap().push(args.clone());
+            let ok = |stdout: Vec<u8>| Ok(Output { success: true, stdout });
+            let fail = || Ok(Output { success: false, stdout: vec![] });
+            match args.first().map(String::as_str) {
+                Some("info") => {
+                    if args == ["info", "--format", "{{.ID}}"] {
+                        ok(format!("{}\n", self.daemon_id).into_bytes())
+                    } else {
+                        fail()
+                    }
+                }
+                Some("image") => match args.get(1).map(String::as_str) {
+                    Some("ls") => {
+                        let filter = args
+                            .iter()
+                            .filter_map(|a| a.strip_prefix("reference="))
+                            .next()
+                            .unwrap_or("");
+                        let out = self
+                            .aliases
+                            .lock()
+                            .unwrap()
+                            .get(filter)
+                            .map(|id| format!("{filter} {id}\n"))
+                            .unwrap_or_default();
+                        ok(out.into_bytes())
+                    }
+                    Some("inspect") => {
+                        let reference = args.last().unwrap();
+                        let mut found = self.available.lock().unwrap().get(reference).cloned();
+                        if found.is_none() {
+                            if let Some(id) = self.aliases.lock().unwrap().get(reference) {
+                                found = Some(json!({"Id": id, "Os": "linux", "Architecture": "amd64"}));
+                            }
+                        }
+                        match found {
+                            Some(value) => ok(serde_json::to_vec(&value).unwrap()),
+                            None => fail(),
+                        }
+                    }
+                    Some("pull") => {
+                        assert_eq!(args.get(2).map(String::as_str), Some("--platform"));
+                        assert_eq!(args.get(3).map(String::as_str), Some("linux/amd64"));
+                        if self.pull_fail.load(std::sync::atomic::Ordering::SeqCst) {
+                            return fail();
+                        }
+                        let reference = args.last().unwrap();
+                        if let Some(value) = self.pull_populates.lock().unwrap().get(reference).cloned() {
+                            self.available
+                                .lock()
+                                .unwrap()
+                                .insert(reference.clone(), value);
+                            ok(vec![])
+                        } else {
+                            fail()
+                        }
+                    }
+                    Some("tag") => {
+                        assert_eq!(args.len(), 4);
+                        let source = &args[2];
+                        let alias = &args[3];
+                        let id = {
+                            let available = self.available.lock().unwrap();
+                            if let Some(value) = available.get(source) {
+                                value["Id"].as_str().map(str::to_string)
+                            } else {
+                                available
+                                    .values()
+                                    .find(|value| value["Id"] == json!(source))
+                                    .and_then(|value| value["Id"].as_str().map(str::to_string))
+                            }
+                        };
+                        if let Some(id) = id {
+                            self.aliases.lock().unwrap().insert(alias.clone(), id);
+                            ok(vec![])
+                        } else {
+                            fail()
+                        }
+                    }
+                    _ => fail(),
+                },
+                Some("load") => {
+                    assert!(args.iter().any(|a| a == "--input"));
+                    self.aliases
+                        .lock()
+                        .unwrap()
+                        .insert(self.app_alias.clone(), self.app_id.clone());
+                    ok(vec![])
+                }
+                _ => fail(),
+            }
+        }
+    }
+
+    fn make_online_package() -> (PathBuf, Package, Manifest) {
+        let dir = temp_test_dir("load");
+        let alias = "factorix/appliance:1.0.0-demo.1";
+        let (manifest, _) = online_manifest_for(alias);
+        let (files, _) = hybrid_fixture(alias);
+        let archive = write_archive(&files);
+        let archive_checksum = hash(&archive).unwrap();
+        let package = Package {
+            root: dir.clone(),
+            manifest: manifest.clone(),
+            archive,
+            files: BTreeMap::from([(ARCHIVE_PATH.to_string(), archive_checksum)]),
+        };
+        (dir, package, manifest)
+    }
+
+    fn linux_image(id: &str) -> Value {
+        json!({"Id": id, "Os": "linux", "Architecture": "amd64"})
+    }
+
+    fn populate_official_pulls(fake: &OnlineDocker, manifest: &Manifest) {
+        for (service, repo) in [
+            ("tdengine", "docker.io/tdengine/tsdb"),
+            ("postgres", "docker.io/library/postgres"),
+            ("rabbitmq", "docker.io/library/rabbitmq"),
+        ] {
+            let image = OnlineDocker::image(manifest, service);
+            fake.pull_populates.lock().unwrap().insert(
+                format!("{repo}@{}", image.manifest_digest.clone().unwrap()),
+                linux_image(&image.manifest_digest.clone().unwrap()),
+            );
+        }
+    }
+
+    #[test]
+    fn online_load_retries_tdengine_once_then_stops_before_provisioning() {
+        let (dir, package, manifest) = make_online_package();
+        let app = OnlineDocker::image(&manifest, "app");
+        let app_id = app.manifest_digest.clone().unwrap();
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        populate_official_pulls(&fake, &manifest);
+        fake.pull_fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let docker = Docker::with_mock("daemon-fixture", fake.clone());
+        let err = package.load(&docker).unwrap_err().to_string();
+        assert!(err.contains("Could not download pinned official image for tdengine"), "{err}");
+        let td_ref = format!("docker.io/tdengine/tsdb@{}", manifest.images["tdengine"].manifest_digest.clone().unwrap());
+        assert_eq!(fake.mutating_calls(), vec![vec![
+            "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(), td_ref,
+        ]; 2]);
+        assert!(!fake.calls().iter().any(|a| a.iter().any(|x| x.starts_with("docker.io/library/postgres@") || x.starts_with("docker.io/library/rabbitmq@"))));
+        let _ = fs::remove_file(&package.archive);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn online_load_rejects_wrong_tdengine_pull_identity_without_later_actions() {
+        let (dir, package, manifest) = make_online_package();
+        let app = OnlineDocker::image(&manifest, "app");
+        let app_id = app.manifest_digest.clone().unwrap();
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        populate_official_pulls(&fake, &manifest);
+        let td_ref = format!("docker.io/tdengine/tsdb@{}", manifest.images["tdengine"].manifest_digest.clone().unwrap());
+        let wrong = format!("sha256:{}", "8".repeat(64));
+        fake.pull_populates.lock().unwrap().insert(td_ref.clone(), linux_image(&wrong));
+        let docker = Docker::with_mock("daemon-fixture", fake.clone());
+        let err = package.load(&docker).unwrap_err().to_string();
+        assert!(err.contains("does not match the pinned release identity"), "{err}");
+        assert_eq!(fake.mutating_calls(), vec![vec![
+            "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(), td_ref,
+        ]]);
+        assert!(!fake.calls().iter().any(|a| a.iter().any(|x| x.starts_with("docker.io/library/postgres@") || x.starts_with("docker.io/library/rabbitmq@"))));
+        let _ = fs::remove_file(&package.archive);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn online_load_pulls_exact_official_dependencies_before_app_only_load() {
+        let (dir, package, manifest) = make_online_package();
+        let app = OnlineDocker::image(&manifest, "app");
+        let app_id = app.manifest_digest.clone().unwrap();
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        populate_official_pulls(&fake, &manifest);
+        let docker = Docker::with_mock("daemon-fixture", fake.clone());
+        package.load(&docker).expect("online load");
+        let mut expected = Vec::new();
+        for (service, repo) in [
+            ("tdengine", "docker.io/tdengine/tsdb"),
+            ("postgres", "docker.io/library/postgres"),
+            ("rabbitmq", "docker.io/library/rabbitmq"),
+        ] {
+            let image = OnlineDocker::image(&manifest, service);
+            let reference = format!("{repo}@{}", image.manifest_digest.clone().unwrap());
+            expected.push(vec![
+                "image".into(), "pull".into(), "--platform".into(), "linux/amd64".into(), reference.clone(),
+            ]);
+            expected.push(vec!["image".into(), "tag".into(), reference, image.alias.clone()]);
+        }
+        expected.push(vec!["load".into(), "--input".into(), package.archive.to_string_lossy().into_owned()]);
+        assert_eq!(fake.mutating_calls(), expected);
+        for image in manifest.images.values() {
+            assert!(fake.aliases.lock().unwrap().contains_key(&image.alias));
+        }
+        let _ = fs::remove_file(&package.archive);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn online_load_reuses_verified_cache_without_pull_or_tag() {
+        let (dir, package, manifest) = make_online_package();
+        let app = OnlineDocker::image(&manifest, "app");
+        let app_id = app.manifest_digest.clone().unwrap();
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        for image in manifest.images.values() {
+            let id = image.manifest_digest.clone().unwrap();
+            if image.alias != app.alias {
+                fake.aliases.lock().unwrap().insert(image.alias.clone(), id.clone());
+                fake.available.lock().unwrap().insert(image.alias.clone(), linux_image(&id));
+            }
+        }
+        let docker = Docker::with_mock("daemon-fixture", fake.clone());
+        package.load(&docker).unwrap();
+        assert_eq!(fake.mutating_calls().len(), 1);
+        assert_eq!(fake.mutating_calls()[0][0], "load");
+        let probe = package.local_online_probe_postgres(&docker).unwrap();
+        assert_eq!(probe.as_deref(), Some(manifest.images["postgres"].alias.as_str()));
+        assert_eq!(fake.mutating_calls().len(), 1, "probe never pulls, tags or loads");
+        let _ = fs::remove_file(&package.archive);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn online_load_rejects_conflicts_wrong_platform_daemon_and_retries_after_pull_failure() {
+        let (dir, package, manifest) = make_online_package();
+        let app = OnlineDocker::image(&manifest, "app");
+        let app_id = app.manifest_digest.clone().unwrap();
+        let pg = OnlineDocker::image(&manifest, "postgres");
+        let rmq = OnlineDocker::image(&manifest, "rabbitmq");
+
+        // A conflicting existing alias fails before any pull.
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        let other = format!("sha256:{}", "9".repeat(64));
+        fake.aliases.lock().unwrap().insert(pg.alias.clone(), other.clone());
+        fake.available.lock().unwrap().insert(pg.alias.clone(), linux_image(&other));
+        let docker = Docker::with_mock("daemon-fixture", fake.clone());
+        assert!(package.load(&docker).unwrap_err().to_string().contains("Refusing to replace"));
+        assert!(fake.mutating_calls().is_empty());
+
+        // Correct ID but wrong platform on an existing alias is rejected before pull.
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        let pg_id = pg.manifest_digest.clone().unwrap();
+        fake.aliases.lock().unwrap().insert(pg.alias.clone(), pg_id.clone());
+        fake.available.lock().unwrap().insert(
+            pg.alias.clone(),
+            json!({"Id": pg_id, "Os": "windows", "Architecture": "amd64"}),
+        );
+        let docker = Docker::with_mock("daemon-fixture", fake.clone());
+        assert!(package.load(&docker).unwrap_err().to_string().contains("not linux/amd64"));
+        assert!(fake.mutating_calls().is_empty());
+
+        // Daemon rebound fails before mutation.
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        let moved = fake.clone_state_with_daemon("other-daemon");
+        moved.available.lock().unwrap().insert(rmq.alias.clone(), linux_image(&rmq.manifest_digest.clone().unwrap()));
+        let docker = Docker::with_mock("daemon-fixture", moved.clone());
+        assert!(package.load(&docker).unwrap_err().to_string().contains("daemon identity changed"));
+        assert!(moved.mutating_calls().is_empty());
+
+        // First official pull fails before any tag/load; retry succeeds with the same package.
+        let fake = std::sync::Arc::new(OnlineDocker::new(&app.alias, &app_id));
+        populate_official_pulls(&fake, &manifest);
+        fake.pull_fail.store(true, std::sync::atomic::Ordering::SeqCst);
+        let docker = Docker::with_mock("daemon-fixture", fake.clone());
+        assert!(package.load(&docker).is_err());
+        assert!(!fake.calls().iter().any(|a| a.first() == Some(&"load".to_string())));
+        fake.pull_fail.store(false, std::sync::atomic::Ordering::SeqCst);
+        package.load(&docker).expect("retry succeeds after network restored");
+        assert_eq!(fake.calls().iter().filter(|a| a.first() == Some(&"load".to_string())).count(), 1);
+        let _ = fs::remove_file(&package.archive);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    impl OnlineDocker {
+        fn clone_state_with_daemon(self: &std::sync::Arc<Self>, daemon: &str) -> std::sync::Arc<Self> {
+            std::sync::Arc::new(Self {
+                daemon_id: daemon.into(),
+                aliases: std::sync::Mutex::new(self.aliases.lock().unwrap().clone()),
+                available: std::sync::Mutex::new(self.available.lock().unwrap().clone()),
+                pull_populates: std::sync::Mutex::new(self.pull_populates.lock().unwrap().clone()),
+                pull_fail: std::sync::atomic::AtomicBool::new(false),
+                calls: std::sync::Mutex::new(vec![]),
+                app_alias: self.app_alias.clone(),
+                app_id: self.app_id.clone(),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+mod runtime_secret_contract_tests {
+    use super::*;
+    use crate::provisioning::{secret_file_destination, RUNTIME_SECRET_FILES};
+
+    fn synthetic_container() -> Value {
+        let mut env = vec![
+            json!("FACTORIX_SECURITY_PROFILE=managed"),
+            json!("FACTORIX_SCHEMA_MODE=verify"),
+        ];
+        for (key, name) in RUNTIME_SECRET_FILES {
+            env.push(json!(format!("{key}_FILE={}", secret_file_destination(name))));
+        }
+        let mounts: Vec<Value> = RUNTIME_SECRET_FILES
+            .iter()
+            .map(|(_, name)| {
+                json!({
+                    "Type": "bind",
+                    "Source": format!("/synthetic/runtime-secrets/{name}"),
+                    "Destination": secret_file_destination(name),
+                    "RW": false
+                })
+            })
+            .chain(std::iter::once(json!({
+                "Type": "volume",
+                "Name": "synthetic-app-data",
+                "Destination": "/data",
+                "RW": true
+            })))
+            .collect();
+        json!({"Config": {"Env": env}, "Mounts": mounts})
+    }
+
+    #[test]
+    fn app_secret_files_accept_exact_read_only_mounts_and_file_env() {
+        verify_app_secret_container(&synthetic_container()).unwrap();
+    }
+
+    #[test]
+    fn app_secret_files_reject_direct_credentials_writable_or_missing_mounts() {
+        let mut direct = synthetic_container();
+        direct["Config"]["Env"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("POSTGRES_APP_PASSWORD=leak"));
+        assert!(verify_app_secret_container(&direct).is_err());
+
+        let mut wrong_path = synthetic_container();
+        wrong_path["Config"]["Env"][3] = json!("FACTORIX_DATABASE_URL_FILE=/tmp/wrong");
+        assert!(verify_app_secret_container(&wrong_path).is_err());
+
+        let mut writable = synthetic_container();
+        writable["Mounts"][0]["RW"] = json!(true);
+        assert!(verify_app_secret_container(&writable).is_err());
+
+        let mut duplicated = synthetic_container();
+        let dup = duplicated["Mounts"][0].clone();
+        duplicated["Mounts"].as_array_mut().unwrap().push(dup);
+        assert!(verify_app_secret_container(&duplicated).is_err());
+
+        let mut missing = synthetic_container();
+        missing["Mounts"].as_array_mut().unwrap().remove(4);
+        assert!(verify_app_secret_container(&missing).is_err());
+
+        let mut extra_bind = synthetic_container();
+        extra_bind["Mounts"].as_array_mut().unwrap().push(json!({
+            "Type": "bind", "Source": "/tmp/x", "Destination": "/tmp/other", "RW": false
+        }));
+        assert!(verify_app_secret_container(&extra_bind).is_err());
+
+        for forbidden_key in [
+            "POSTGRES_APP_PASSWORD_FILE",
+            "FACTORIX_MIGRATION_DATABASE_URL_FILE",
+            "FACTORIX_DB_APP_PASSWORD",
+            "FACTORIX_ADMIN_DATABASE_URL_FILE",
+            "FACTORIX_DATABASE_PASSWORD",
+            "FACTORIX_RABBITMQ_PASSWORD",
+        ] {
+            let mut bad = synthetic_container();
+            bad["Config"]["Env"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(format!("{forbidden_key}=fixture")));
+            assert!(verify_app_secret_container(&bad).is_err(), "{forbidden_key}");
+        }
+
+        let mut unexpected_file = synthetic_container();
+        unexpected_file["Config"]["Env"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("FACTORIX_SMTP_PASSWORD_FILE=/run/secrets/smtp"));
+        assert!(verify_app_secret_container(&unexpected_file).is_err());
+
+        let mut wrong_source = synthetic_container();
+        wrong_source["Mounts"][0]["Source"] = json!("/tmp/not-the-managed-dir/database-url");
+        assert!(verify_app_secret_container(&wrong_source).is_err());
+        let mut windows_source = synthetic_container();
+        windows_source["Mounts"][0]["Source"] =
+            json!("C:\\ProgramData\\FactoriX\\instances\\id\\runtime-secrets\\database-url");
+        verify_app_secret_container(&windows_source).unwrap();
     }
 }

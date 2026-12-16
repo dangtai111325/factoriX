@@ -512,6 +512,19 @@ def _ws_read(sock: socket.socket, reader) -> tuple[int, bytes]:
     return opcode, payload
 
 
+def _websocket_pong(body: Any) -> dict[str, Any] | None:
+    """Return the pong event from a direct frame or one-level server batch."""
+    if not isinstance(body, dict):
+        return None
+    if body.get("type") == "pong":
+        return body
+    if body.get("type") == "batch" and isinstance(body.get("messages"), list):
+        for item in body["messages"]:
+            if isinstance(item, dict) and item.get("type") == "pong":
+                return item
+    return None
+
+
 def _websocket_probe(base: str, session: str, timeout: float = 15) -> dict[str, Any]:
     """Open ``/stream`` with the real session cookie, ping, and observe the reply."""
     parsed = urlsplit(base)
@@ -547,6 +560,7 @@ def _websocket_probe(base: str, session: str, timeout: float = 15) -> dict[str, 
     parts = status_line.split(" ")
     status = int(parts[1]) if len(parts) > 1 and parts[1].isdigit() else 0
     if status != 101:
+        sock.close()
         raise RuntimeError(f"WebSocket upgrade rejected: {status_line}")
     reader = sock.makefile("rb")
     try:
@@ -564,8 +578,9 @@ def _websocket_probe(base: str, session: str, timeout: float = 15) -> dict[str, 
                     body = json.loads(text)
                 except ValueError:
                     body = {"raw": text}
-                if body.get("type") == "pong":
-                    return {"status": 101, "reply": body, "origin": origin}
+                reply = _websocket_pong(body)
+                if reply is not None:
+                    return {"status": 101, "reply": reply, "origin": origin}
                 continue
         raise RuntimeError("WebSocket did not answer the ping within six frames")
     finally:
@@ -587,6 +602,7 @@ class Acceptance:
         self.zip_path = Path(zip_path)
         self.scratch = Path(scratch)
         self.manifest = manifest
+        self.package_profile = {1: "offline", 2: "online"}.get(manifest.get("schema_version"), "unknown")
         self.work = self.scratch / f"acceptance-{uuid.uuid4().hex}"
         self.state_home = self.work / "state"
         self.unicode_parent = self.work / UNICODE_DIR
@@ -690,6 +706,7 @@ class Acceptance:
                     "source_commit": packaged.get("source_commit"),
                     "alembic_head": packaged.get("alembic_head"),
                     "schema_version": packaged.get("schema_version"),
+                    "package_profile": self.package_profile,
                     "capabilities": packaged.get("capabilities"),
                     "images": sorted((packaged.get("images") or {}).keys()),
                     "build_info": json.loads((self.package_root / "release/build-info.json").read_text(encoding="utf-8")),
@@ -789,7 +806,7 @@ class Acceptance:
                     digests[service] = {"image_id": identity, "manifest_digest": manifest_digest}
                 if missing:
                     raise ValueError("Manifest lacks dual digests for: " + ", ".join(missing))
-                return {"summary": "All four images carry image_id and manifest_digest", "digests": digests}
+                return {"summary": "All four release image identities carry image_id and manifest_digest", "digests": digests}
 
             runner.check("PKG-08", dual_digests, "Dual image digests are present for all four images")
             runner.require("PKG-08")
@@ -1017,26 +1034,10 @@ class Acceptance:
 
                 runner.check("LCH-01", read_only, "Launcher preflight is PASS with no blockers")
                 runner.require("LCH-01")
-
-                def active_probe() -> dict[str, Any]:
-                    before = self._snapshot()
-                    result = self.launcher(
-                        "--package", self.package_root, "preflight", "--json", "--probe", timeout=600
-                    )
-                    if result["returncode"] != 0:
-                        raise RuntimeError("active probe failed: " + _detail(result))
-                    payload = _json_from(result["stdout"])
-                    after = self._snapshot()
-                    for kind in ("containers", "volumes", "networks"):
-                        if len(before[kind]) != len(after[kind]):
-                            raise RuntimeError(f"Active probe left a new Docker {kind} behind")
-                    return {
-                        "summary": "Active probe completed without new Docker resources",
-                        "active_probe": payload.get("active_probe"),
-                    }
-
-                runner.check("LCH-02", active_probe, "Active probe left no Docker resources")
-                runner.require("LCH-02")
+                if self.package_profile == "online":
+                    runner.note("LCH-02 is deferred until after successful EDGE preparation for an online-dependency package; preflight never downloads dependencies")
+                else:
+                    self._linux_active_probe_gate()
             else:
                 for gate, command in (("WIN-01", self.launcher), ("WIN-02", self.launcher_cmd)):
                     def read_only(command=command, gate=gate) -> dict[str, Any]:
@@ -1053,6 +1054,45 @@ class Acceptance:
 
                     runner.check(gate, read_only, "Windows launcher preflight is PASS")
                     runner.require(gate)
+
+    def _finish_package_independence(self) -> Path:
+        """Run the deferred online probe while the extracted package exists, then delete it."""
+        assert self.package_root is not None
+        if RUNNER == "linux" and self.package_profile == "online":
+            self._linux_active_probe_gate()
+        removed = self.package_root
+        shutil.rmtree(removed)
+        self.extracted = [path for path in self.extracted if path != removed]
+        if self.package_root == removed:
+            self.package_root = None
+        return removed
+
+    def _linux_active_probe_gate(self) -> None:
+        runner = self.runner
+
+        def active_probe() -> dict[str, Any]:
+            assert self.package_root is not None
+            before = self._snapshot()
+            result = self.launcher(
+                "--package", self.package_root, "preflight", "--json", "--probe", timeout=600
+            )
+            if result["returncode"] != 0:
+                raise RuntimeError("active probe failed: " + _detail(result))
+            payload = _json_from(result["stdout"])
+            probe = payload.get("active_probe") or {}
+            if probe.get("status") != "PASS":
+                raise RuntimeError("Active probe did not PASS: " + _tail(str(probe), 400))
+            after = self._snapshot()
+            for kind in ("containers", "volumes", "networks"):
+                if len(before[kind]) != len(after[kind]):
+                    raise RuntimeError(f"Active probe left a new Docker {kind} behind")
+            return {
+                "summary": "Active probe completed without new Docker resources",
+                "active_probe": probe,
+            }
+
+        runner.check("LCH-02", active_probe, "Active probe left no Docker resources")
+        runner.require("LCH-02")
 
     @staticmethod
     def _port_free(port: int) -> bool:
@@ -1138,7 +1178,7 @@ class Acceptance:
             "setup", "--json", "--non-interactive", "--no-browser",
             "--label", label, "--access-mode", "local_only",
             "--http-port", str(http_port), "--https-port", str(https_port),
-            timeout=1800,
+            timeout=3600 if RUNNER == "windows" else 1800,
         )
         if result["returncode"] != 0:
             raise RuntimeError("installation failed: " + _detail(result) + self._install_failure_diagnostics())
@@ -1898,7 +1938,7 @@ class Acceptance:
                 if labels.get("com.factorix.release-version") != self.manifest.get("version"):
                     raise RuntimeError("Running app label does not match the packaged version")
                 return {
-                    "summary": f"All four package images and app label match version {self.manifest.get('version')}",
+                    "summary": f"All four runtime image identities and app label match version {self.manifest.get('version')}",
                     "images": observed,
                     "image_sizes": sizes,
                     "dual_digests": {
@@ -1960,7 +2000,7 @@ class Acceptance:
 
             def restart() -> dict[str, Any]:
                 volumes_before = self._volume_identities(instance)
-                payload = self._manager_json(instance, "restart", "--instance", instance["instance_id"], "--json", timeout=900)
+                payload = self._manager_json(instance, "restart", "--instance", instance["instance_id"], "--json", timeout=2400 if RUNNER == "windows" else 900)
                 self._wait_ready(instance, timeout=240)
                 profile = self._login(instance, instance["admin"]["login"], instance["admin"]["password"])
                 if profile.get("installation_id") != instance.get("installation_id"):
@@ -1981,15 +2021,17 @@ class Acceptance:
             if not runner.check("EDG-20", restart, "Restart persistence verified"):
                 raise AcceptanceAbort("Restart persistence gate failed")
             runner.require("EDG-20")
+            if RUNNER == "linux" and self.package_profile == "online":
+                self._linux_active_probe_gate()
 
             def manager_after_delete() -> dict[str, Any]:
-                assert self.package_root is not None
-                removed = self.package_root
-                shutil.rmtree(removed)
-                self.extracted = [path for path in self.extracted if path != removed]
+                removed = self._finish_package_independence()
                 evidence = {}
                 for command in ("status", "doctor", "storage"):
-                    payload = self._manager_json(instance, command, "--instance", instance["instance_id"], "--json", timeout=300)
+                    try:
+                        payload = self._manager_json(instance, command, "--instance", instance["instance_id"], "--json", timeout=300)
+                    except Exception as exc:
+                        raise RuntimeError(f"Manager {command} failed: {exc}") from exc
                     evidence[command] = payload
                 return {
                     "summary": "Manager status, doctor and storage work without the extracted package",
@@ -2066,7 +2108,7 @@ class Acceptance:
                 self.extracted.append(root)
                 self.package_root = root
                 result = self._manager_json(
-                    edge, "repair", "--package", root, "--instance", edge["instance_id"], "--json", timeout=1800
+                    edge, "repair", "--package", root, "--instance", edge["instance_id"], "--json", timeout=3600 if RUNNER == "windows" else 1800
                 )
                 self._wait_ready(edge, timeout=300)
                 if set(self._compose_containers(edge["project"])) != set(SERVICES):
@@ -2646,6 +2688,7 @@ class Acceptance:
                 "sha256": pkg.get("sha256"),
                 "size_bytes": pkg.get("size_bytes"),
                 "version": identity.get("version") or self.manifest.get("version"),
+                "profile": self.package_profile,
                 "source_commit": identity.get("source_commit") or self.manifest.get("source_commit"),
                 "alembic_head": identity.get("alembic_head") or self.manifest.get("alembic_head"),
                 "manifest": self.manifest,

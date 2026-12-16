@@ -338,3 +338,53 @@ async def test_http_installation_routes_and_center_ot_denial(monkeypatch: pytest
         assert r_auth.json()["role"] == "CENTER"
         assert r_auth.json()["capabilities"]["can_manage_fleet"] is True
         assert "private" not in r_auth.text.lower()
+
+
+def test_manager_first_run_proof_interop_and_bounds():
+    from factorix.transport.http.routers.installation import _valid_first_run_proof
+
+    key = "synthetic-setup-test-key"
+    origin = "http://127.0.0.1:18980"
+    proof = "v1.1770000000.0123456789abcdef0123456789abcdef.6f44a93a4c5a300043ec52685bde47dff68980edc673d2ed856ae30397d88e40"
+    assert _valid_first_run_proof(proof, key, origin, 1770000000)
+    assert _valid_first_run_proof(proof, key, origin, 1770000900)
+    assert not _valid_first_run_proof(proof, key, origin, 1770000901)
+    assert not _valid_first_run_proof(proof, key, origin, 1769999969)
+    assert not _valid_first_run_proof(proof, key, "http://127.0.0.1:18982", 1770000000)
+    assert not _valid_first_run_proof(proof, key, "http://192.0.2.10:18980", 1770000000)
+    assert not _valid_first_run_proof(proof, "wrong", origin, 1770000000)
+    assert not _valid_first_run_proof(proof, "", origin, 1770000000)
+    assert not _valid_first_run_proof(proof + "\n", key, origin, 1770000000)
+    assert not _valid_first_run_proof("", key, origin, 1770000000)
+
+
+async def test_installation_route_accepts_only_authorized_first_run_handoff(monkeypatch):
+    from starlette.requests import Request
+    from factorix.transport.http.routers import installation as route
+
+    origin = "http://127.0.0.1:18980"
+    proof = "v1.1770000000.0123456789abcdef0123456789abcdef."
+    import hmac
+    nonce = "0123456789abcdef0123456789abcdef"
+    key = "synthetic-setup-test-key"
+    proof += hmac.digest(key.encode(), f"factorix-first-run-v1\n1770000000\n{nonce}\n{origin}".encode(), "sha256").hex()
+    monkeypatch.setattr(route, "time", SimpleNamespace(time=lambda: 1770000000))
+    monkeypatch.setattr(route, "_settings", lambda: SimpleNamespace(
+        environment="production", web_origin=origin, bootstrap_token=key, data_dir=None,
+    ))
+    init = AsyncMock(return_value={"initialized": True})
+    commit = AsyncMock()
+    monkeypatch.setattr(route, "setup_installation", init)
+    monkeypatch.setattr(route, "_commit_now", commit)
+    payload = object()
+    session = object()
+    name = b"x-factorix-setup-handoff"
+    valid = (name, proof.encode())
+    for headers in ([], [(name, b"invalid")], [valid, valid], [valid, (b"x-bootstrap-token", key.encode())]):
+        with pytest.raises(AppError):
+            await route.setup(Request({"type": "http", "headers": headers}), payload, session)
+    init.assert_not_awaited()
+    commit.assert_not_awaited()
+    assert await route.setup(Request({"type": "http", "headers": [valid]}), payload, session) == {"initialized": True}
+    init.assert_awaited_once_with(session, payload, data_dir=None)
+    commit.assert_awaited_once_with(session)

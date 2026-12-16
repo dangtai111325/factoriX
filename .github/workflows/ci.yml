@@ -49,6 +49,42 @@ jobs:
           npm ci
           npm run check
           npm run build
+          npm test
+
+  release-and-harness:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Install Python test and release dependencies
+        run: |
+          python -m pip install -r infrastructure/docker/requirements.txt
+          python -m pip install -r tools/release/requirements-release.txt
+          python -m pip install pytest pytest-asyncio
+      - name: Run release, distribution and installation contracts
+        env:
+          FACTORIX_ENVIRONMENT: test
+          FACTORIX_DATABASE_URL: postgresql+asyncpg://test:test@localhost:5432/factorix_test
+          FACTORIX_DATA_KEY: MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=
+          PYTHONPATH: ".:apps/center/src:apps/acquisition/src:apps/shared/src"
+        run: |
+          python -m pytest tests/release tests/distribution tests/installation -q -p no:cacheprovider
+      - name: Run Harness tests
+        run: python -B -m unittest discover -s harness/tests -p 'test_*.py' -v
+
+  bootstrap-rust:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Rust 1.85 toolchain
+        run: |
+          rustup toolchain install 1.85.0 --profile minimal
+          rustup default 1.85.0
+      - name: Run locked Bootstrap tests
+        working-directory: apps/bootstrap
+        run: cargo test --locked
 
   storage-integration:
     runs-on: ubuntu-latest

@@ -39,10 +39,10 @@
 
   --radius-sm: 6px;
   --radius-md: 10px;
-  --radius-card: 12px;
+  --radius-card: 14px;
   --radius-lg: 16px;
 
-  --shadow-card: 0 3px 16px rgba(24, 44, 75, 0.04);
+  --shadow-card: 0 1px 2px rgba(24, 44, 75, 0.04), 0 8px 24px -12px rgba(24, 44, 75, 0.14);
   --shadow-plate: 0 1px 0 rgba(24, 44, 75, 0.05), 0 14px 30px -18px rgba(24, 44, 75, 0.35);
   --focus-ring: 0 0 0 2px #ffffff, 0 0 0 4px rgba(239, 27, 36, 0.45);
 
@@ -77,11 +77,14 @@ html {
 body {
   margin: 0;
   min-height: 100vh;
+  min-height: 100dvh;
   font-family: var(--font-ui);
   font-size: var(--t-body);
   line-height: 1.5;
   color: var(--fx-body);
-  background: var(--fx-canvas);
+  background:
+    radial-gradient(1200px 420px at 78% -10%, rgba(239, 27, 36, 0.045), transparent 70%),
+    var(--fx-canvas);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   text-rendering: optimizeLegibility;
@@ -171,6 +174,15 @@ textarea {
   width: 26px;
   height: 26px;
   flex: none;
+}
+
+.brand-logo {
+  display: block;
+  width: auto;
+  height: 28px;
+  max-width: 124px;
+  flex: none;
+  object-fit: contain;
 }
 
 .brand-name {
@@ -343,9 +355,14 @@ textarea {
   grid-template-columns: 30px minmax(0, 1fr);
   align-items: center;
   gap: 10px;
-  min-height: 44px;
-  padding: 4px 6px 4px 0;
+  min-height: 48px;
+  padding: 5px 8px 5px 5px;
   border-radius: var(--radius-md);
+  transition: background-color 160ms var(--ease);
+}
+
+.station[data-state='active'] {
+  background: linear-gradient(90deg, var(--fx-primary-tint), rgba(255, 240, 241, 0) 92%);
 }
 
 .station-node {
@@ -448,7 +465,7 @@ textarea {
   color: var(--fx-ink);
   background: var(--fx-surface);
   border: 1px solid var(--fx-border-strong);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   cursor: pointer;
   text-decoration: none;
   transition: background-color 140ms var(--ease), border-color 140ms var(--ease),
@@ -916,8 +933,8 @@ textarea {
   color: var(--fx-ink);
   background: var(--fx-soft);
   border: 1px solid var(--fx-border-strong);
-  border-radius: var(--radius-sm);
-  transition: border-color 140ms var(--ease), background-color 140ms var(--ease);
+  border-radius: var(--radius-md);
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), box-shadow 140ms var(--ease);
 }
 
 .input:hover:not(:disabled) {
@@ -927,8 +944,8 @@ textarea {
 .input:focus {
   outline: none;
   background: var(--fx-surface);
-  border-color: var(--fx-ink);
-  box-shadow: 0 0 0 3px rgba(17, 27, 55, 0.08);
+  border-color: var(--fx-primary);
+  box-shadow: 0 0 0 3px rgba(239, 27, 36, 0.12);
 }
 
 .input:disabled {

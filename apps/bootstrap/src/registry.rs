@@ -12,6 +12,8 @@ use uuid::Uuid;
 pub struct Registry {
     pub root: PathBuf,
 }
+/// Durable single-slot journal used by the app-only update transaction.
+pub const UPDATE_JOURNAL_FILE: &str = "update-state.json";
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Installation {

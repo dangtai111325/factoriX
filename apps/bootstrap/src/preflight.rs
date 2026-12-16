@@ -386,7 +386,7 @@ fn clock_check() -> CheckResult {
             "The system clock is set before 2024; TLS validity and timestamps would be wrong",
         )
         .observed(observed)
-        .remediation("Set the host clock before installing; internet time sync is not required offline")
+        .remediation("Set the host clock before installing; Setup does not require internet time sync")
     } else {
         pass("OS-07", "System clock is plausible for local TLS and timestamps").observed(observed)
     }
@@ -1026,7 +1026,7 @@ fn network_checks(docker: &Docker) -> Vec<CheckResult> {
     checks.push(deferred(
         "NET-14",
         PACKAGE,
-        "The offline package needs no registry access, so registry reachability is not required",
+        "Preflight does not contact a registry; an online-dependency package prepares its official pinned images only after plan confirmation",
     ));
     checks.push(owned(
         "NET-15",
@@ -1122,7 +1122,7 @@ fn package_checks(package: &Path) -> Vec<CheckResult> {
     checks.push(owned(
         "PKG-12",
         PACKAGE,
-        "Offline completeness is validated by package verification",
+        "Package completeness and pinned identities are validated by package verification",
     ));
 
     checks

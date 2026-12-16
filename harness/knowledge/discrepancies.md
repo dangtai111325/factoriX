@@ -107,7 +107,7 @@ Owner column: `docs` = the markdown owner (README.md / docs/README.md / apps/REA
 
 These were suspected while reading and are recorded here so they are not re-investigated:
 
-- Migration head: `apps/README.md:45` says head is `0024_catalog_revision_allocator`; `apps/center/migrations/versions/0024_catalog_revision_allocator.py` exists and no later revision is tracked.
+- Migration head: current shipped head is `0027_rbac_roles` (down revision `0026_archive_retention`); README, apps/README, infrastructure/README and clean-state allowlist were synchronized. Historical `0024` references in old review records are historical only.
 - `apps/README.md:25` says `modules/` holds "31 mô-đun"; the directory holds 31 modules plus `__init__.py`.
 - `apps/README.md:58` "5 protocol" count matches `apps/web/src/lib/protocols.ts` (mqtt, modbus, opcua, http, websocket).
 - Route table: `/api/v1/edge-sync/*` is documented as permanently retired and is pinned as such by two tests (`test_route_table.py:68`, `test_removed_features.py:26`).

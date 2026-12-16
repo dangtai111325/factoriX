@@ -90,6 +90,8 @@ def committed_source(repo: Path, ref: str, dest: Path) -> str:
                     raise ValueError(f"Unsafe input in Git archive: {member.name}")
                 options = {"filter": "data"} if hasattr(tarfile, "data_filter") else {}
                 tar.extract(member, dest, set_attrs=False, **options)
+                # Build inputs must stay readable by the unprivileged runtime under a private umask.
+                (dest / parts).chmod(0o755 if member.isdir() or member.mode & 0o111 else 0o644)
         scan_source(dest)
     finally:
         archive.unlink(missing_ok=True)
