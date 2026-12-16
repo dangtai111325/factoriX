@@ -32,6 +32,16 @@ COMMIT = "0123456789abcdef0123456789abcdef01234567"
 SERVICES = ("postgres", "rabbitmq", "tdengine")
 
 
+def test_owner_module_dispatches_build_cli() -> None:
+    command = [sys.executable, "-B", "-m", "tools.release.owner", "build"]
+    help_result = subprocess.run([*command, "--help"], cwd=ROOT, text=True, capture_output=True, timeout=30)
+    assert help_result.returncode == 0, help_result.stderr
+    assert "--version" in help_result.stdout and "--ref" in help_result.stdout
+    invalid = subprocess.run(command, cwd=ROOT, text=True, capture_output=True, timeout=30)
+    assert invalid.returncode == 2
+    assert "--version" in invalid.stderr
+
+
 def make_private_dir(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     if os.name == "nt":

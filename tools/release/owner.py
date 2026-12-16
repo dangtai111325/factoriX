@@ -2258,3 +2258,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     except (OwnerError, ValueError, RuntimeError, OSError, KeyError, subprocess.SubprocessError) as exc:
         print(f"FactoriX release-owner: {_safe_error(exc)}", file=sys.stderr)
         return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
