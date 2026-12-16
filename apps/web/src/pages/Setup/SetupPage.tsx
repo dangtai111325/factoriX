@@ -109,10 +109,6 @@ export const SetupPage: React.FC = () => {
   const [readyDetail, setReadyDetail] = useState('Starting services and verifying runtime readiness…');
   const idempotencyKeyRef = useRef<string>(makeUuid());
 
-  if (!installLoading && !setupRequired && step !== 3) {
-    return <Navigate to={isAuthenticated ? '/overview' : '/login'} replace />;
-  }
-
   const checks = passwordChecks(password, username);
 
   const canGeneratePassword = typeof globalThis.crypto?.getRandomValues === 'function';
@@ -162,11 +158,11 @@ export const SetupPage: React.FC = () => {
   };
 
   useEffect(() => {
-    if (step === 3) {
+    if (step === 3 && !submitting) {
       void pollReadiness();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [step]);
+  }, [step, submitting]);
 
   const validateStep2 = (): boolean => {
     const next: FieldErrors = {};
@@ -277,6 +273,10 @@ export const SetupPage: React.FC = () => {
       setSubmitting(false);
     }
   };
+
+  if (!installLoading && !setupRequired && step !== 3) {
+    return <Navigate to={isAuthenticated ? '/overview' : '/login'} replace />;
+  }
 
   if (step === 3 && isAuthenticated && !installLoading && !setupRequired) {
     return <Navigate to="/overview" replace />;
@@ -597,6 +597,7 @@ export const SetupPage: React.FC = () => {
             <button
               type="button"
               onClick={() => navigate('/login', { replace: true })}
+              disabled={submitting}
               className="fx-auth-submit inline-flex items-center justify-center gap-2 !w-auto px-6"
             >
               Continue to sign in
