@@ -68,6 +68,30 @@ def digest(path: Path) -> str:
         return digest_stream(src)
 
 
+def render_compose(template: str, *, ota: bool) -> str:
+    """Omit only the marked OTA mount, environment and secret blocks in installer-only media."""
+    output = []
+    inside = False
+    blocks = 0
+    for line in template.splitlines(keepends=True):
+        marker = line.strip()
+        if marker == "# OTA-BEGIN" and not inside:
+            inside = True
+        elif marker == "# OTA-END" and inside:
+            inside = False
+            blocks += 1
+        elif marker in {"# OTA-BEGIN", "# OTA-END"}:
+            raise ValueError("Unpaired OTA delimiter in the Compose template")
+        elif ota or not inside:
+            output.append(line)
+    if inside or blocks != 3:
+        raise ValueError("Expected three OTA blocks in the Compose template")
+    rendered = "".join(output)
+    if not ota and ("update-secret" in rendered or "FACTORIX_UPDATE_" in rendered):
+        raise ValueError("Unexpected OTA declaration outside the marked Compose blocks")
+    return rendered
+
+
 def assemble(source: Path, binaries: Path, root: Path, manifest: dict, info: dict, archive: Path) -> None:
     dist = source / "infrastructure/distribution"
     for folder in ("bin", "deployment", "release", "licenses", "images"):
@@ -76,7 +100,9 @@ def assemble(source: Path, binaries: Path, root: Path, manifest: dict, info: dic
         shutil.copyfile(dist / "launchers" / script, root / script)
     shutil.copyfile(binaries / "factorixctl-linux-amd64", root / "bin/factorixctl-linux-amd64")
     shutil.copyfile(binaries / "Setup-Windows.exe", root / "Setup-Windows.exe")
-    shutil.copyfile(dist / "compose.template.yaml", root / "deployment/compose.yaml")
+    compose = (dist / "compose.template.yaml").read_text(encoding="utf-8")
+    ota = manifest.get("capabilities", {}).get("ota") is True
+    (root / "deployment/compose.yaml").write_text(render_compose(compose, ota=ota), encoding="utf-8", newline="\n")
     for name in ("configuration.schema.json", "defaults.json", "clean-state-allowlist.json", "resource-policy.json", "retention-policy.json"):
         shutil.copyfile(dist / name, root / "deployment" / name)
     schema = manifest.get("schema_version")

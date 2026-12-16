@@ -177,7 +177,12 @@ fn execute(client:&Client,i:&Installation,r:&Registry,key:&hmac::Key,op:Operatio
 
 fn agent_lock(id:Uuid) -> String {format!("agent-{id}")}
 
+fn configured() -> Result<bool> {
+    Ok(release_channel::trust_anchor_status()?["configured"] == true)
+}
+
 pub fn run(id:Uuid) -> Result<()> {
+    ensure!(configured()?, "Software updates are disabled in this build");
     let r=Registry::open()?;
     let root=r.instance(id);
     let registration:Value=registry::read_json(&root.join("update-registration.json"))?;
@@ -185,6 +190,7 @@ pub fn run(id:Uuid) -> Result<()> {
     ensure!(registration["instance"]==id.to_string() && exe.canonicalize()?==binary(&root).canonicalize()? && registration["sha256"]==crate::verification::hash(&exe)?, "Wrong instance Agent");
     let _agent=r.lock(&agent_lock(id))?;
     let i=r.read(id)?;
+    ensure!(lifecycle::manifest(&root, &i)?.capabilities.ota, "Software updates are disabled for this installation");
     let key=key(&root)?;
     let client=Client::builder().no_proxy().redirect(Policy::none()).timeout(Duration::from_secs(4)).build()?;
     let mut status=json!({"current_version":i.release_version,"current_commit":"unknown","phase":"idle"});
@@ -299,7 +305,9 @@ mod agent_handles {
 }
 
 pub fn register(root:&Path,i:&Installation) -> Result<()> {
-    if !root.join(IPC_KEY).is_file() {return Ok(())}
+    if !configured()? || !root.join(IPC_KEY).is_file() || !lifecycle::manifest(root, i)?.capabilities.ota {
+        return Ok(());
+    }
     let path=binary(root);
     let marker=root.join(ENABLED);
     let id=i.plan.id;
@@ -310,7 +318,6 @@ pub fn register(root:&Path,i:&Installation) -> Result<()> {
     } else {
         let current=std::env::current_exe()?;
         registry::no_links(&current)?;
-        if !release_channel::trust_anchor_status()?["configured"].as_bool().unwrap_or(false) {return Ok(())}
         ensure!(fs::metadata(&current)?.len()<=64*1024*1024,"Oversized Agent executable");
         let hash=crate::verification::hash(&current)?;
         registry::write_json(&root.join("update-registration.json"),&json!({"instance":id,"sha256":hash}))?;

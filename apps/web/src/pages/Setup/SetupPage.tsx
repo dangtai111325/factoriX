@@ -211,6 +211,8 @@ export const SetupPage: React.FC = () => {
     setFormError(null);
     if (!validateStep2()) return;
 
+    const submittedSetupCode = setupCode.trim() || undefined;
+    setSetupCode('');
     setSubmitting(true);
     try {
       await setupInstallation({
@@ -219,7 +221,7 @@ export const SetupPage: React.FC = () => {
         timezone: timezone.trim(),
         advertised_endpoint: role === 'CENTER' && advertisedEndpoint.trim() ? advertisedEndpoint.trim() : null,
         idempotency_key: idempotencyKeyRef.current,
-        setup_code: setupCode.trim() || undefined,
+        setup_code: submittedSetupCode,
         admin: {
           login: username.trim(),
           email: email.trim().toLowerCase(),
@@ -497,8 +499,9 @@ export const SetupPage: React.FC = () => {
                   label="Setup code"
                   value={setupCode}
                   onChange={setSetupCode}
+                  type="password"
                   autoComplete="one-time-code"
-                  placeholder="Enter setup code"
+                  placeholder="Get the code from FactoriX Manager"
                   error={errors.setupCode}
                   icon={UserRound}
                 />

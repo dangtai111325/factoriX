@@ -124,7 +124,7 @@ const comingSoonNav: NavGroup[] = [
   },
 ];
 
-// Administration is released navigation now that Software Updates is live; the remaining items stay marked Soon.
+// Software Updates shows availability for this release; the remaining items stay marked Soon.
 const administrationGroup: NavGroup = {
   id: 'administration',
   label: 'Administration',

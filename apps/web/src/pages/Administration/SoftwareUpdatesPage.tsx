@@ -263,13 +263,22 @@ const UpdateControls: React.FC = () => {
   );
 };
 
+// Installer-only Demo V1; retain the update UI for the future signed release channel.
+const SOFTWARE_UPDATES_ENABLED = false;
+
 export const SoftwareUpdatesPage: React.FC = () => {
   const { state } = useAuth();
-  if (state.status === 'authenticated' && isAdministratorRole(state.user.role)) return <UpdateControls />;
+  if (SOFTWARE_UPDATES_ENABLED && state.status === 'authenticated' && isAdministratorRole(state.user.role)) {
+    return <UpdateControls />;
+  }
   return (
     <Card className="max-w-2xl">
       <h1 className="fx-page-title">Software Updates</h1>
-      <p className="fx-page-subtitle">Only Administrators can view or install software updates.</p>
+      <p className="fx-page-subtitle">
+        {SOFTWARE_UPDATES_ENABLED
+          ? 'Only Administrators can view or install software updates.'
+          : 'Automatic updates are not available in this demo release.'}
+      </p>
     </Card>
   );
 };

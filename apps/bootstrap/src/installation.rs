@@ -83,7 +83,9 @@ pub fn install(d: &Docker, r: &Registry, p: &Package, plan: Plan) -> Result<Valu
     registry::write(&root.join("installation.env"), env.as_bytes())?;
     let recorded_env = verification::deployment_env(&root)?;
     provisioning::write_runtime_secret_files(&root, &recorded_env)?;
-    crate::update_agent::provision(&root)?;
+    if p.manifest.capabilities.ota {
+        crate::update_agent::provision(&root)?;
+    }
     let mut i = Installation {
         schema_version: 1,
         plan,
@@ -108,8 +110,10 @@ fn run_setup(
     package: Option<&Package>,
     fresh: bool,
 ) -> Result<Value> {
+    let mut ota_enabled = false;
     let result = (|| {
         let m = lifecycle::manifest(root, i)?;
+        ota_enabled = m.capabilities.ota;
         d.check_identity()?;
         if let Some(package) = package {
             ensure!(
@@ -132,7 +136,7 @@ fn run_setup(
         lifecycle::start(d, root, i, j, bootstrap)
     })();
     let output = finish(root, i, j, result)?;
-    if root.join("update-secret").is_file() && matches!(i.state.as_str(), "READY" | "AWAITING_FIRST_RUN") {
+    if ota_enabled && matches!(i.state.as_str(), "READY" | "AWAITING_FIRST_RUN") {
         crate::update_agent::register(root, i)?;
     }
     Ok(output)
