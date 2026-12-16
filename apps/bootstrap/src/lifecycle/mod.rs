@@ -1149,7 +1149,14 @@ mod tests {
             input: Option<&[u8]>,
             _timeout: Duration,
         ) -> Result<Output> {
-            assert!(input.is_none());
+            if args.first().is_some_and(|arg| arg == "compose")
+                && args.iter().any(|arg| arg == "factorix.platform.schema_guard")
+                && args.iter().any(|arg| arg == "verify")
+            {
+                assert_eq!(input, Some(&b""[..]));
+            } else {
+                assert!(input.is_none());
+            }
             let args: Vec<String> = args
                 .iter()
                 .map(|arg| arg.to_string_lossy().into_owned())
