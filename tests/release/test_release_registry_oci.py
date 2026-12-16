@@ -23,7 +23,8 @@ VERSION = "1.0.0-beta.1"
 VERSION2 = "1.0.0-beta.2"
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 SERVICES = ("postgres", "rabbitmq", "tdengine")
-NOW = datetime(2026, 12, 15, 17, 0, tzinfo=timezone.utc)
+# The metadata verifier compares expiry against the current wall clock.
+NOW = datetime.now(timezone.utc).replace(microsecond=0)
 
 
 def _config_bytes(version: str = VERSION, commit: str = COMMIT, **overrides) -> bytes:

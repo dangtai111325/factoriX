@@ -294,13 +294,13 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
         assert app["environment"][file_key] == f"/run/secrets/{name}"
         assert Path(document["secrets"][name]["file"]).parts[-2:] == ("runtime-secrets", name)
     assert "file: ./runtime-secrets/database-url" in COMPOSE.read_text(encoding="utf-8")
-    expected_secret_files["update-secret"] = ("FACTORIX_UPDATE_SECRET_FILE", None)
+    expected_secret_names = set(expected_secret_files) | {"update-secret"}
     assert app["environment"]["FACTORIX_UPDATE_INSTANCE_ID"] == environment["FX_INSTANCE_ID"]
     assert app["environment"]["FACTORIX_UPDATE_SECRET_FILE"] == "/run/secrets/update-secret"
     assert Path(document["secrets"]["update-secret"]["file"]).name == "update-secret"
-    assert {entry["source"] for entry in app["secrets"]} == set(expected_secret_files)
-    assert {entry["target"] for entry in app["secrets"]} == set(expected_secret_files)
-    assert set(document["secrets"]) == set(expected_secret_files)
+    assert {entry["source"] for entry in app["secrets"]} == expected_secret_names
+    assert {entry["target"] for entry in app["secrets"]} == expected_secret_names
+    assert set(document["secrets"]) == expected_secret_names
     for secret_key in (
         "POSTGRES_USER",
         "POSTGRES_PASSWORD",
@@ -311,6 +311,7 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
         "FACTORIX_RABBITMQ_URL",
         "FACTORIX_TDENGINE_DSN",
         "FACTORIX_DATA_KEY",
+        "FACTORIX_UPDATE_SECRET",
         "FACTORIX_BOOTSTRAP_TOKEN",
     ):
         assert secret_key not in app["environment"], secret_key
