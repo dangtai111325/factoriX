@@ -502,6 +502,8 @@ Phần này dành cho lần cài đầu trên máy đích x64 có Internet. Ch�
 
 > Demo V1.0.0 dùng bộ cài online app-only và tạm dừng OTA. Nghiệm thu ghi theo phiên bản, commit, SHA gói và từng hệ điều hành; không suy từ báo cáo lịch sử của `.demo.8`, `.demo.11`, `rc.2` hay `rc.4`. Xem [runbook bộ cài](../harness/runbooks/installer-release.md).
 
+Trong Setup hoặc FactoriX Manager, chọn đúng bản cài và bấm **Continue setup** để tạo quản trị viên. Không cần chép mã thiết lập. Dùng kết nối local-only hoặc HTTPS đã xác minh và lưu mật khẩu an toàn.
+
 ### 9.1 Kiểm tra gói trước khi chạy
 
 **Mục đích:** chắc chắn gói không bị hỏng trên đường copy. **Thao tác:** trên Windows, `Get-FileHash -Algorithm SHA256 .\FactoriX-IIoT-Platform-<version>-windows-x64.zip`; trên Linux, `sha256sum -c FactoriX-IIoT-Platform-<version>-linux-x64.zip.sha256`. So sánh với giá trị trong tệp `.zip.sha256`. **Kết quả:** hai giá trị trùng nhau; nếu khác, tải lại gói, không giải nén tiếp.

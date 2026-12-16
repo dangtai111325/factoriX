@@ -989,8 +989,8 @@ Compare SHA-256 with the adjacent `.zip.sha256` before extracting. This demo is 
 2. Extract the entire ZIP. Run `Setup-Windows.exe` on Windows or `bash setup-linux.sh` on Linux.
    Review prerequisites and third-party notices, choose the settings and click Install.
    The installer pulls pinned dependencies from official registries and provisions all four services.
-3. Open the URL shown by Setup. In FactoriX Manager, select that installation and use
-   **Show setup code** to finish first-run and create your own administrator. Keep the code private.
+3. In Setup or FactoriX Manager, select that installation and choose **Continue setup**.
+   Create your administrator over local-only HTTP or verified HTTPS. Save the password privately.
 4. On failure, open the log location shown in Setup or Manager and use Retry after fixing the reported issue.
 
 Automatic updates are not part of Demo V1 acceptance. Do not install this ZIP over an existing development stack.
