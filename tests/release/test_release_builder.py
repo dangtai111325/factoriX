@@ -946,3 +946,11 @@ def test_rebuild_promotion_preserves_previous_identity(tmp_path, monkeypatch, ac
     assert packaging.digest(old / zip_name) == old_sha
     assert packaging.digest(candidate / zip_name) == sha
     assert not archived.exists()
+
+
+def test_interrupted_rebuild_fails_closed(tmp_path):
+    root = tmp_path / "releases"
+    root.mkdir()
+    (root / ".rebuild-pending.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(ValueError, match="interrupted"):
+        inventory.read_index(root)

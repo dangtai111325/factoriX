@@ -9,6 +9,7 @@ import tempfile
 
 VERSION = re.compile(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?")
 _MAX_SEMVER_U64 = 2**64 - 1
+_REBUILD_PENDING = ".rebuild-pending.json"
 
 
 def version_key(value: str) -> str:
@@ -26,6 +27,9 @@ def version_key(value: str) -> str:
 
 
 def read_index(root: Path) -> dict:
+    pending = root / _REBUILD_PENDING
+    if pending.exists() or pending.is_symlink():
+        raise ValueError("Release rebuild promotion in progress or interrupted; reconcile its verified ZIPs and index before proceeding")
     p = root / "release-index.json"
     if p.is_symlink():
         raise ValueError("Release index must not be a symlink")
@@ -163,17 +167,26 @@ def promote_rebuild(root: Path, candidate: Path, version: str, index: dict, entr
     if old.exists() or old.is_symlink():
         raise FileExistsError("Superseded release location already exists")
     previous = index["releases"][version]
-    original.rename(old)
-    moved = False
+    pending = root / _REBUILD_PENDING
+    with pending.open("x", encoding="utf-8") as stream:
+        json.dump({"version": version, "build_id": build_id, "old_sha256": expected, "new_sha256": new_sha}, stream)
+        stream.flush()
+        os.fsync(stream.fileno())
+    moved_old = moved_new = False
     try:
+        original.rename(old)
+        moved_old = True
         candidate.rename(original)
-        moved = True
+        moved_new = True
         index["releases"][version] = entry
         write_index(root, index)
-    except BaseException:
+    except Exception:
         index["releases"][version] = previous
-        if moved:
+        if moved_new:
             original.rename(candidate)
-        old.rename(original)
+        if moved_old:
+            old.rename(original)
+        pending.unlink()
         raise
+    pending.unlink()
     return original
