@@ -4,7 +4,7 @@ Whether the platform is actually working: readiness and liveness probes, pipelin
 
 ## Storage measurements
 
-The Overview separates the tenant raw-history snapshot and the PostgreSQL database footprint. TDengine disk counters are scoped by database, include WAL, and remain physical engine estimates after a logical delete; PostgreSQL uses its whole-database size. Missing component measurements are not zero. Snapshot age and the page refresh time are distinct; use the cached snapshot boundary instead of querying all raw history per page refresh. The retained raw points/day metric is not disk growth. Recording outbox and Edge replication queues are distinct.
+The Overview separates the tenant raw-history snapshot and the PostgreSQL database footprint. TDengine disk counters are scoped by database, include WAL, and remain physical engine estimates after a logical delete; PostgreSQL uses its whole-database size. Missing component measurements are not zero. Snapshot age and the page refresh time are distinct; use the cached snapshot boundary instead of querying all raw history per page refresh. The retained raw points/day metric is not disk growth. Recording outbox and Edge replication queues are distinct, as are ingestion and replication quarantine. Overview explicitly marks history snapshots older than five minutes as stale. The combined bytes are added before display rounding; resource type detail covers all reported categories.
 
 ## What it owns
 

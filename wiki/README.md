@@ -585,4 +585,4 @@ Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc h
 
 ## 11. Build lại bộ cài online sau khi sửa ứng dụng
 
-Đây là công việc của kỹ sư phát triển, không phải bước cài đặt của người dùng. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra) để chọn SHA, build, xác minh và xuất bộ cài. Nếu chỉ cài hoặc vận hành, quay về [cài online](#online-install) và [Manager](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt).
+Đây là công việc của kỹ sư phát triển, không phải bước cài đặt của người dùng. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra) để chọn SHA, build, xác minh và xuất bộ cài. Rebuild cùng số phiên bản tạo bộ cài khác fingerprint; dùng đúng gói ban đầu để sửa hoặc tiếp tục một cài đặt đã bắt đầu. Nếu chỉ cài hoặc vận hành, quay về [cài online](#online-install) và [Manager](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt).

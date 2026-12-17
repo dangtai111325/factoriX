@@ -1016,7 +1016,7 @@
       {
         "path": "tools/release/cli.py",
         "symbol": "build",
-        "note": "Refuses a version already present in the index, `candidates/` or `qualified/`, and refuses a root inside the Git worktree."
+        "note": "Normal build refuses an occupied version. An explicit current-SHA rebuild stages a separate immutable app alias and promotes only after Linux acceptance; no release state lives in the Git worktree."
       },
       {
         "path": "tools/release/builder.py",

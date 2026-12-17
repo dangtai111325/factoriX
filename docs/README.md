@@ -5104,7 +5104,7 @@ Quy tắc của quy trình:
 
 - Build yêu cầu worktree sạch, resolve commit đầy đủ, lưu trữ bằng `git archive` và quét bí mật trên source, trên từng layer image và trên từng tệp của gói; gặp khóa riêng, SQLite, `.env` thật, tên tệp nhạy cảm hoặc dấu `FACTORIX_RELEASE_SECRET_CANARY_*` thì dừng.
 - Chỉ builder `factorix-release-builder` (`docker-container`) được dùng; builder khác driver bị từ chối. Trạng thái release nằm ngoài Git worktree và ngoài mọi installation đang chạy.
-- Version đã tồn tại trong `candidates/`, `qualified/` hay index bị từ chối, nên không có chuyện ghi đè một bản đã qualified bằng byte khác.
+- Luồng build thường từ chối version đã có. `--rebuild-from-sha256` mở luồng riêng cho gói online đã qualified không OTA, không ghim và không có kênh phân phối: build ID/alias riêng, nghiệm thu Linux bắt buộc, không chuyển bản qualified nếu FAIL. Xem [runbook bộ cài](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra).
 - `retention-policy.json` giữ ba bản qualified không ghim, bảo vệ bản ghim và operation đang chạy, và hết hạn staging lỗi sau 24 giờ.
 - Tác vụ VS Code (`FactoriX: Build Installer`, `Verify Installer`, `View Release Output`, `Clean Build Resources`) chỉ gọi lại đúng các lệnh trên; riêng `Clean Build Resources` chạy `cleanup --dry-run`, tức là chỉ xem trước.
 
