@@ -55,15 +55,14 @@ interface InfrastructureHealth {
 
 interface StorageGrowth {
   total_observations: number;
-  /** Historian (time-series) + control-plane database: one true footprint for the card. */
-  disk_bytes: number;
-  historian_bytes?: number;
-  metadata_bytes?: number;
+  disk_bytes: number | null;
+  historian_bytes?: number | null;
+  metadata_bytes?: number | null;
+  measured_at?: string | null;
+  approximate?: boolean;
   oldest_at: string | null;
   newest_at: string | null;
   growth_per_day: number;
-  /** Average bytes written per day over the recorded span (the tile shows MB/day). */
-  growth_bytes_per_day?: number;
   recording_active: number;
   recording_paused: number;
   recording_error: number;
@@ -284,7 +283,7 @@ const StatusLine: React.FC<{ value: string | null | undefined; label: string }> 
 
 export const OverviewPage: React.FC = () => {
   const navigate = useNavigate();
-  const { resources, connections, signals, dataModels, currentPlant, refresh, loadState } = useApp();
+  const { resources, connections, signals, dataModels, refresh, loadState } = useApp();
   const { state: authState } = useAuth();
   const collector = useCollectorHealth();
   const { capabilities } = useInstallation();
@@ -310,16 +309,22 @@ export const OverviewPage: React.FC = () => {
   const [extraNames, setExtraNames] = useState<Record<string, string>>({});
   const requestedNames = useRef(new Set<string>());
 
+  const overviewRequest = useRef(0);
+  const [overviewLoadFailed, setOverviewLoadFailed] = useState(false);
   const loadOverview = useCallback(async () => {
+    const request = ++overviewRequest.current;
     const [overview, audit] = await Promise.allSettled([
       api<OverviewStats>('/api/v1/overview'),
       api<{ items?: AuditRow[] }>('/api/v1/audit-events?limit=30'),
     ]);
-    if (overview.status === 'fulfilled') setStats(overview.value);
-    else console.warn('Overview statistics could not be loaded', overview.reason);
+    if (request !== overviewRequest.current) return;
+    setOverviewLoadFailed(overview.status === 'rejected');
+    if (overview.status === 'fulfilled') {
+      setStats(overview.value);
+      setLastUpdatedAt(new Date().toISOString());
+    } else console.warn('Overview statistics could not be loaded', overview.reason);
     if (audit.status === 'fulfilled') setAuditRows(audit.value.items || []);
     else console.warn('Recent activity could not be loaded', audit.reason);
-    setLastUpdatedAt(new Date().toISOString());
   }, []);
 
   // Every 30 s; backs off while the appliance is unreachable and reloads at once when it is back.
@@ -580,12 +585,12 @@ export const OverviewPage: React.FC = () => {
         <div>
           <h1 className="text-[20px] font-bold text-[#111B37]">Overview</h1>
           <p className="text-[13px] text-[#657794]">
-            {currentPlant?.name && currentPlant.id ? `Showing ${currentPlant.name}` : 'Showing all sites'}
+            Installation summary
           </p>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
           <span className="text-[11px] text-[#657794] mr-1">
-            {lastUpdatedAt ? `Updated ${timeAgo(lastUpdatedAt)}` : 'Not updated yet'}
+            {overviewLoadFailed ? 'Refresh failed' : lastUpdatedAt ? `Updated ${timeAgo(lastUpdatedAt)}` : 'Not updated yet'}
           </span>
           <Button
             variant="outline"
@@ -913,16 +918,21 @@ export const OverviewPage: React.FC = () => {
               <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
                 <div>
                   <h3 className={sectionTitle}>Data growth &amp; storage</h3>
-                  <p className={sectionHint}>Historian volume and recording state</p>
+                  <p className={sectionHint}>Raw history for this tenant · on-disk storage and recording state</p>
                 </div>
                 <span
                   className="text-[12px] text-[#657794] flex items-center gap-1.5"
                   title={`Historian ${formatBytes(growth?.historian_bytes)} · Metadata ${formatBytes(growth?.metadata_bytes)}`}
                 >
                   <HardDrive className="w-3.5 h-3.5" aria-hidden="true" />
-                  {formatBytes(growth?.disk_bytes)} total
+                  {growth?.disk_bytes == null ? 'Combined size unavailable' : `${formatBytes(growth.disk_bytes)} combined`}
                 </span>
               </div>
+
+              <p className="mt-2 text-[11px] text-[#657794]">
+                {growth?.measured_at ? `History snapshot ${timeAgo(growth.measured_at)} · refreshed about every 5 min` : 'History measurement unavailable'}
+                {overviewLoadFailed && stats ? ' · Showing last successful data' : ''}
+              </p>
 
               {showChart && (
                 <div className="mt-4">
@@ -956,18 +966,18 @@ export const OverviewPage: React.FC = () => {
               )}
 
               <div className="mt-4 grid grid-cols-2 gap-3">
-                <Metric label="Stored data points" value={formatCount(growth?.total_observations)} hint="Time-series records" />
+                <Metric label="Retained raw points" value={growth?.approximate ? '—' : formatCount(growth?.total_observations)} hint="Operational signals only" />
                 <Metric
-                  label="Growth per day"
-                  value={(growth?.growth_bytes_per_day ?? 0) > 0 ? `${formatBytes(growth?.growth_bytes_per_day)}/day` : '—'}
-                  hint={(growth?.growth_per_day ?? 0) > 0 ? `~${formatCount(growth?.growth_per_day)} pts/day` : 'Avg. on disk'}
+                  label="Average raw points / day"
+                  value={!growth?.approximate && (growth?.growth_per_day ?? 0) > 0 ? formatCount(growth?.growth_per_day) : '—'}
+                  hint="Over retained time span; not disk growth"
                 />
                 <Metric
-                  label="Historian DB"
-                  value={formatBytes(growth?.historian_bytes ?? growth?.disk_bytes)}
-                  hint="Time-series on disk"
+                  label="Tenant historian DB"
+                  value={formatBytes(growth?.historian_bytes)}
+                  hint="On disk, including WAL; deletions may not free space immediately"
                 />
-                <Metric label="Metadata DB" value={formatBytes(growth?.metadata_bytes)} hint="Config & state" />
+                <Metric label="Metadata DB" value={formatBytes(growth?.metadata_bytes)} hint="Whole PostgreSQL database" />
               </div>
 
               <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
@@ -988,7 +998,7 @@ export const OverviewPage: React.FC = () => {
                 </div>
                 <div className="flex items-center gap-2" title="Records written but not yet confirmed by the historian">
                   <span className="w-2 h-2 rounded-full bg-[#94A3B8]" aria-hidden="true" />
-                  <span className="text-[#657794]">Outbox</span>
+                  <span className="text-[#657794]">Recording outbox</span>
                   <span className="font-semibold text-[#111B37] tabular-nums">{formatCount(growth?.outbox_pending)}</span>
                   <span className="text-[#94A3B8]">/ {formatCount(growth?.outbox_failed)} failed</span>
                 </div>

@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import { X, Info, ShieldCheck } from 'lucide-react';
 import { useDialogA11y } from './useDialogA11y';
 import { ModalPortal } from './ModalPortal';
+import { useInstallation } from '../../features/installation';
 
 interface AboutFactorixModalProps {
   isOpen: boolean;
@@ -9,6 +10,7 @@ interface AboutFactorixModalProps {
 }
 
 export const AboutFactorixModal: React.FC<AboutFactorixModalProps> = ({ isOpen, onClose }) => {
+  const { profile } = useInstallation();
   const dialogRef = useRef<HTMLDivElement>(null);
   useDialogA11y(isOpen, dialogRef, onClose);
   if (!isOpen) return null;
@@ -56,7 +58,7 @@ export const AboutFactorixModal: React.FC<AboutFactorixModalProps> = ({ isOpen, 
               <div className="p-3 bg-[#F8FAFC] rounded-lg border border-[#E2E8F0] inline-block w-full text-left space-y-2 text-[12px]">
                 <div className="flex justify-between">
                   <span className="text-[#64748B]">Version</span>
-                  <span className="font-mono font-semibold text-[#0F172A]">1.0.0</span>
+                  <span className="font-mono font-semibold text-[#0F172A]">{profile?.release_version || "Unavailable"}</span>
                 </div>
                 <div className="flex justify-between">
                   <span className="text-[#64748B]">Platform</span>

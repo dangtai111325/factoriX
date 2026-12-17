@@ -1175,6 +1175,33 @@ class TDEngineClient:
         except Exception:  # noqa: BLE001 - unreachable is a False, never an exception
             return False
 
+    async def measured_disk_bytes(self, database: str | None = None) -> int | None:
+        """TDengine's on-disk counters are KiB; absence is not a measured zero."""
+        sql = "SELECT * FROM information_schema.ins_disk_usage"
+        if database is not None:
+            validate_identifier(database, kind="database")
+            sql += f" WHERE db_name = {quote_str(database)}"
+        try:
+            rows = await self.query_rows(sql, use_probe_pool=True)
+            total = 0
+            measured = False
+            for row in rows:
+                if database is not None and row.get("db_name") != database:
+                    return None
+                wal = row.get("wal_size")
+                values = [wal if wal is not None else row.get("wal")]
+                values.extend(row.get(key) for key in ("data1", "data2", "data3", "table_meta", "ss"))
+                for value in values:
+                    if value is not None:
+                        count = int(value)
+                        if count < 0:
+                            return None
+                        measured = True
+                        total += count
+            return total * 1024 if measured else None
+        except Exception:  # noqa: BLE001 - optional measurement
+            return None
+
     async def health_probe(self) -> TDEngineHealth:
         try:
             ver_rows = await self.query_rows("SELECT SERVER_VERSION() AS ver, NOW() AS now_ts", use_probe_pool=True)
@@ -1189,23 +1216,7 @@ class TDEngineClient:
                 use_probe_pool=True,
             )
             tenant_db_count = int(db_rows[0]["cnt"]) if db_rows else 0
-            disk_used: int | None = None
-            try:
-                disk_rows = await self.query_rows(
-                    "SELECT * FROM information_schema.ins_disk_usage",
-                    use_probe_pool=True,
-                )
-                # Only real on-disk columns: ``raw_data`` is the uncompressed logical size of the
-                # rows (≈100× the stored bytes) and ``cache_rdb`` is an in-memory buffer, so counting
-                # either of them reported a database many times larger than the disk it occupies.
-                used_kb = sum(
-                    int(row.get(col) or 0)
-                    for row in disk_rows
-                    for col in ("wal", "wal_size", "data1", "data2", "data3", "table_meta", "ss")
-                )
-                disk_used = used_kb * 1024
-            except Exception:
-                disk_used = 0
+            disk_used = await self.measured_disk_bytes()
             return TDEngineHealth(
                 reachable=True,
                 server_version=server_version,

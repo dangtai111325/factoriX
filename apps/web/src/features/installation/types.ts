@@ -24,6 +24,7 @@ export interface InstallationProfile extends InstallationPublicStatus {
   advertised_endpoint: string | null;
   tls_fingerprint: string | null;
   schema_version: number;
+  release_version?: string | null;
   version: number;
   initialized_at: string;
   updated_at: string;

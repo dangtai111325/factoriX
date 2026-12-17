@@ -157,6 +157,7 @@ async def _compute_observation_totals(
     totals["quarantine"] = int(quarantine["count"]) if quarantine else 0
     totals["dedup_keys"] = int(dedup["count"]) if dedup else 0
     totals["approximate"] = False
+    totals["measured_at"] = utcnow()
     return totals
 
 
@@ -294,8 +295,6 @@ async def storage_overview(session: AsyncSession, tenant_id: UUID) -> dict[str, 
         except Exception:  # noqa: BLE001 - optional when running against mocked or pre-0008 test DBs
             pass
     disk_bytes = totals.get("disk_bytes")
-    if disk_bytes is None:
-        disk_bytes = 0
     return {
         "observations": int(totals["observations"]) if totals else 0,
         "oldest": totals["oldest"] if totals else None,
@@ -306,6 +305,7 @@ async def storage_overview(session: AsyncSession, tenant_id: UUID) -> dict[str, 
         "dedup_keys": int(dedup["count"]) if dedup else 0,
         "backlog": backlog,
         "disk_bytes": disk_bytes,
+        "measured_at": totals.get("measured_at"),
         # Forwarded so the Overview can draw the real 24 h ingestion profile.
         "hourly_ingestion_24h": list(totals.get("hourly_ingestion_24h") or []),
         "approximate": bool(totals.get("approximate")),

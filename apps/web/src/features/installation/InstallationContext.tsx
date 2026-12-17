@@ -67,7 +67,7 @@ export const InstallationProvider: React.FC<{ children: React.ReactNode }> = ({ 
 
   const saveSettings = useCallback(async (patch: InstallationSettingsPatch) => {
     const updated = await updateInstallationSettings(patch);
-    setProfile(updated);
+    setProfile((previous) => ({ ...updated, release_version: updated.release_version ?? previous?.release_version }));
     setInitialized(true);
     setSetupRequired(false);
     return updated;

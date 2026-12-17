@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hmac
+import os
 import re
 import time
 from typing import Any
@@ -42,7 +43,8 @@ async def get_installation(
             token = None
     if not token:
         return await get_public_status(session)
-    return await get_authenticated_profile(session, data_dir=_settings().data_dir)
+    profile = await get_authenticated_profile(session, data_dir=_settings().data_dir)
+    return {**profile, "release_version": os.environ.get("FACTORIX_RELEASE_VERSION", "").strip() or None}
 
 
 _FIRST_RUN_PROOF = re.compile(r"v1\.([1-9][0-9]{0,10})\.([0-9a-f]{32})\.([0-9a-f]{64})", re.ASCII)

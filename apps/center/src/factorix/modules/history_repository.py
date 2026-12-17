@@ -1513,8 +1513,7 @@ class TDengineHistoryRepository:
         disk_bytes: int | None = None
         if include_disk:
             try:
-                health = await self._client.health_probe()
-                disk_bytes = health.disk_used_bytes
+                disk_bytes = await self._client.measured_disk_bytes(db)
             except Exception:  # noqa: BLE001
                 disk_bytes = None
 

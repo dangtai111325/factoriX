@@ -162,7 +162,7 @@ export function formatBytes(value: number | null | undefined): string {
   const bytes = Number(value)
   if (value === null || value === undefined || !Number.isFinite(bytes) || bytes < 0) return '—'
   if (bytes === 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB']
+  const units = ['B', 'KiB', 'MiB', 'GiB', 'TiB', 'PiB']
   let size = bytes
   let unit = 0
   while (size >= 1024 && unit < units.length - 1) {

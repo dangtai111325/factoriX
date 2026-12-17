@@ -321,3 +321,28 @@ async def test_ping_is_one_cheap_query_and_never_raises(monkeypatch: pytest.Monk
         assert await client.ping() is False
     finally:
         await client.close()
+
+
+@pytest.mark.asyncio
+async def test_measured_disk_bytes_scopes_tenant_and_distinguishes_unknown(monkeypatch):
+    client = TDEngineClient(TDEngineConfig(dsn="ws://localhost:6041"))
+    rows = [{"db_name": "fx_t_test", "wal": 99, "wal_size": 3, "data1": 4, "raw_data": 999, "cache_rdb": 50}]
+
+    async def query(sql, **kwargs):
+        assert sql.endswith(" WHERE db_name = 'fx_t_test'")
+        assert kwargs == {"use_probe_pool": True}
+        return rows
+
+    monkeypatch.setattr(client, "query_rows", query)
+    try:
+        assert await client.measured_disk_bytes("fx_t_test") == 7 * 1024
+        rows[:] = [{"db_name": "fx_t_other", "data1": 200}]
+        assert await client.measured_disk_bytes("fx_t_test") is None
+        rows[:] = [{"db_name": "fx_t_test", "data1": 0}]
+        assert await client.measured_disk_bytes("fx_t_test") == 0
+        rows[:] = [{"db_name": "fx_t_test", "raw_data": 100}]
+        assert await client.measured_disk_bytes("fx_t_test") is None
+        rows.clear()
+        assert await client.measured_disk_bytes("fx_t_test") is None
+    finally:
+        await client.close()

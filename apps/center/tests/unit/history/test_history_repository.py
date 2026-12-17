@@ -22,6 +22,7 @@ from factorix.platform.tdengine import (
     TDEngineConfig,
     TDEngineError,
     TDEngineHealth,
+    tenant_database_name,
 )
 
 T0 = datetime(2026, 11, 10, 10, 0, 0, tzinfo=timezone.utc)
@@ -297,6 +298,7 @@ async def test_aggregate_excludes_non_numeric_and_uses_good_filter() -> None:
 
 async def test_storage_overview_metrics_uses_first_last_and_probes_disk() -> None:
     client = _fake_client()
+    client.measured_disk_bytes = AsyncMock(return_value=2_048_576)
     per_stable = {
         "op_float64": {"cnt": 100, "oldest": T0, "newest": T0 + timedelta(minutes=10)},
         "op_int64": {"cnt": 25, "oldest": T0 - timedelta(minutes=5), "newest": T0 + timedelta(minutes=2)},
@@ -318,6 +320,7 @@ async def test_storage_overview_metrics_uses_first_last_and_probes_disk() -> Non
     assert metrics["oldest"] == T0 - timedelta(minutes=5)
     assert metrics["newest"] == T0 + timedelta(minutes=10)
     assert metrics["disk_bytes"] == 2_048_576
+    client.measured_disk_bytes.assert_awaited_once_with(tenant_database_name(TENANT, prefix=client.config.db_prefix))
     assert metrics["approximate"] is False
     queried_sql = [call.args[0] for call in client.query_rows.call_args_list]
     for st in ("op_float64", "op_int64", "op_bool", "op_string", "op_json"):

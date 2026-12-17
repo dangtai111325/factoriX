@@ -401,18 +401,21 @@ async def overview(principal: dict[str, Any] = Depends(admin), session: AsyncSes
     resources_summary = await _resources_summary(session, tenant_id)
     recording = await _recording_counts(session, tenant_id)
     observations = int(storage.get("observations") or 0)
-    historian_bytes = int(storage.get("disk_bytes") or 0)
-    metadata_bytes = int(metadata_db_bytes or 0)
+    historian_bytes = storage.get("disk_bytes")
+    metadata_bytes = metadata_db_bytes
+    total_bytes = historian_bytes + metadata_bytes if historian_bytes is not None and metadata_bytes is not None else None
     storage_growth = {
         "total_observations": observations,
         # Total on-disk footprint of the installation: time-series store + control-plane database.
-        "disk_bytes": historian_bytes + metadata_bytes,
+        "disk_bytes": total_bytes,
+        "measured_at": iso_ms(storage.get("measured_at")),
+        "approximate": bool(storage.get("approximate")),
         "historian_bytes": historian_bytes,
         "metadata_bytes": metadata_bytes,
         "oldest_at": iso_ms(storage.get("oldest")),
         "newest_at": iso_ms(storage.get("newest")),
         "growth_per_day": _growth_per_day(observations, storage.get("oldest"), storage.get("newest")),
-        "growth_bytes_per_day": _growth_bytes_per_day(historian_bytes, storage.get("oldest"), storage.get("newest")),
+        "growth_bytes_per_day": _growth_bytes_per_day(historian_bytes or 0, storage.get("oldest"), storage.get("newest")),
         "recording_active": recording["recording_active"],
         "recording_paused": recording["recording_paused"],
         "recording_error": recording["recording_error"],

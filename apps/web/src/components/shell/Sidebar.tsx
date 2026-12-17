@@ -141,7 +141,7 @@ const administrationGroup: NavGroup = {
 export const Sidebar: React.FC = () => {
   const location = useLocation();
   const { signOut } = useAuth();
-  const { capabilities } = useInstallation();
+  const { capabilities, profile } = useInstallation();
   const mainNav = React.useMemo<NavGroup[]>(() => {
     const edgeGroup: NavGroup = capabilities.can_manage_fleet
       ? {
@@ -606,7 +606,7 @@ export const Sidebar: React.FC = () => {
         {/* Footer Actions */}
         <div className="p-3 border-t border-[#E3EAF3] bg-[#F9FAFD] shrink-0">
           <div className="flex items-center justify-between px-1 pt-1 text-[11px] text-[#657794]">
-            <span className="font-medium text-[#94A3B8]">FactoriX 1.0.0</span>
+            <span className="font-medium text-[#94A3B8]">FactoriX {profile?.release_version || "—"}</span>
             <button
               type="button"
               onClick={() => {
