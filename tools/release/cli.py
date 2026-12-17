@@ -3,6 +3,7 @@ from argparse import ArgumentParser
 from datetime import datetime, timedelta, timezone
 import json
 import os
+import secrets
 from pathlib import Path
 import shutil
 import subprocess
@@ -12,7 +13,7 @@ import tempfile
 from . import builder, channel as channel_metadata, channel_client, channel_export, channel_keys, channel_publish, images, manifest, packaging, source
 from . import windows_key_acl
 from .cleanup import cleanup
-from .inventory import locked, promote, read_index, version_key, write_index
+from .inventory import locked, promote, promote_rebuild, read_index, rebuild_original, version_key, write_index
 
 REPO = Path(__file__).resolve().parents[2]
 DEFAULT_ROOT = REPO.parent / "releases"
@@ -36,6 +37,9 @@ def build(args, root: Path) -> dict:
 
     version = version_key(args.version)
     profile = args.package
+    rebuild_from = getattr(args, "rebuild_from_sha256", None)
+    if rebuild_from is not None and (profile != "online" or args.skip_acceptance):
+        raise ValueError("A rebuild requires online packaging and Linux acceptance")
     if profile not in {"online", "offline"}:
         raise ValueError("Unsupported package profile")
     if root == REPO or REPO in root.parents:
@@ -45,9 +49,17 @@ def build(args, root: Path) -> dict:
         builder.require_capacity(root)
         builder.assert_local_engine()
         index = read_index(root)
-        if version in index["releases"] or (root / "qualified" / version).exists() or (root / "candidates" / version).exists():
+        build_id = None
+        if rebuild_from is not None:
+            rebuild_original(root, index, version, rebuild_from)
+            other = root / "candidates" / version
+            if other.exists() or other.is_symlink():
+                raise FileExistsError(f"Candidate for {version} already exists")
+            build_id = secrets.token_hex(16)
+        elif version in index["releases"] or (root / "qualified" / version).exists() or (root / "candidates" / version).exists():
             raise FileExistsError(f"Release version {version} already exists; choose a new version")
-        app_alias = f"factorix/appliance:{version}"
+        build_key = f"{version}-r{build_id}" if build_id else version
+        app_alias = f"factorix/appliance:{build_key}"
         if images.image_id(app_alias) is not None:
             raise FileExistsError(f"Docker alias {app_alias} already exists; refusing to overwrite it")
         started = utc()
@@ -75,13 +87,17 @@ def build(args, root: Path) -> dict:
             if profile == "online":
                 exported_identities.update(dependency_pins)
             meta = manifest.make_manifest(src, version, commit, exported_identities, packaging=profile)
+            if build_id and meta.get("capabilities", {}).get("ota") is not False:
+                raise ValueError("Rebuilds cannot enable OTA")
             bundle = work / f"FactoriX-{version}"
             info = {"created_at": started, "channel": "internal-demo", "source_commit": commit, "platform": args.platform,
                     "packaging": profile, "images": instances, "image_archive": sizes}
             if profile == "online":
                 info["dependency_pins"] = dependency_pins
+            if build_id:
+                info.update(build_id=build_id, supersedes_sha256=rebuild_from)
             packaging.assemble(src, work / "bin", bundle, meta, info, media)
-            candidate = root / "candidates" / version
+            candidate = root / "candidates" / build_key
             candidate.mkdir(mode=0o700)
             zip_name = f"FactoriX-{version}-linux-amd64-{profile}.zip"
             zip_path = candidate / zip_name
@@ -90,8 +106,11 @@ def build(args, root: Path) -> dict:
                 raise ValueError("Verified ZIP manifest differs from the created manifest")
             sha = zip_path.with_suffix(".zip.sha256").read_text(encoding="ascii").split()[0]
             entry = {"state": "candidate", "source_commit": commit, "sha256": sha, "pinned": False, "started_at": started}
-            index["releases"][version] = entry
-            write_index(root, index)
+            if build_id:
+                entry.update(build_id=build_id, supersedes_sha256=rebuild_from)
+            else:
+                index["releases"][version] = entry
+                write_index(root, index)
             if args.skip_acceptance:
                 return {"state": "candidate", "zip": str(zip_path), "sha256": sha, "qualification": "NOT_RUN"}
             try:
@@ -99,19 +118,25 @@ def build(args, root: Path) -> dict:
                     report = accept(zip_path, Path(test_work), meta)
                 report.update({"source_commit": commit, "version": version, "sha256": sha,
                                "zip_name": zip_name, "zip_bytes": zip_path.stat().st_size, "started_at": started})
+                if build_id:
+                    report["build_id"] = build_id
                 write_reports(candidate, report)
                 if str(report.get("status", "")).upper() != "PASS":
                     raise RuntimeError("Linux acceptance did not pass; see candidate report")
                 if packaging.digest(zip_path) != sha:
                     raise RuntimeError("ZIP bytes changed during qualification")
-                promoted = promote(root, candidate, version)
                 entry.update(state="qualified", qualified_at=utc(), platform_qualification={"linux": "PASS", "windows": "NOT_RUN"})
-                write_index(root, index)
+                if build_id:
+                    promoted = promote_rebuild(root, candidate, version, index, entry)
+                else:
+                    promoted = promote(root, candidate, version)
+                    write_index(root, index)
                 return {"state": "qualified", "zip": str(promoted / zip_name), "sha256": sha,
-                        "qualification": entry["platform_qualification"]}
+                        "qualification": entry["platform_qualification"], **({"build_id": build_id} if build_id else {})}
             except Exception:
-                entry["state"] = "failed"
-                write_index(root, index)
+                if not build_id:
+                    entry["state"] = "failed"
+                    write_index(root, index)
                 raise
 
 
@@ -143,6 +168,7 @@ def parser() -> ArgumentParser:
     b.add_argument("--package", choices=["online", "offline"], default="online")
     b.add_argument("--output-root", type=Path, default=DEFAULT_ROOT)
     b.add_argument("--skip-acceptance", action="store_true")
+    b.add_argument("--rebuild-from-sha256", help="Rebuild an online installer-only version from its current qualified ZIP SHA-256")
     v = subs.add_parser("verify")
     v.add_argument("--package", type=Path, required=True)
     subs.add_parser("list")

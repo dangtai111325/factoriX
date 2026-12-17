@@ -896,7 +896,15 @@ def _sync_release_mirror(remote_root: str, version: str, paths: ReleasePaths) ->
         raise OwnerError("VPS release index SHA-256 is invalid")
     if not isinstance(source_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", source_commit):
         raise OwnerError("VPS release index source commit is invalid")
-    qualified = paths.release_root / "qualified" / version
+    build_id = entry.get("build_id")
+    mirror_root = paths.release_root
+    if build_id is not None:
+        build_id = inventory.build_id_key(build_id)
+        for directory in (mirror_root, mirror_root / "rebuilds", mirror_root / "rebuilds" / build_id,
+                          mirror_root / "rebuilds" / build_id / "qualified"):
+            _ensure_local_dir(directory, "Local rebuild directory")
+        mirror_root = mirror_root / "rebuilds" / build_id
+    qualified = mirror_root / "qualified" / version
     _ensure_local_dir(qualified, "Local qualified release directory")
     zip_name = f"FactoriX-{version}-linux-amd64-online.zip"
     relative_base = ["qualified", version]
@@ -928,15 +936,19 @@ def _sync_release_mirror(remote_root: str, version: str, paths: ReleasePaths) ->
     if report_md.stat().st_size <= 0:
         raise OwnerError("Qualified acceptance report Markdown is empty")
 
-    local_index_path = paths.release_root / "release-index.json"
+    if build_id is not None and report.get("build_id") != build_id:
+        raise OwnerError("Acceptance report build identity does not match the VPS index")
+    local_index_path = mirror_root / "release-index.json"
     if local_index_path.exists():
-        local_index = inventory.read_index(paths.release_root)
+        local_index = inventory.read_index(mirror_root)
     else:
         local_index = {"schema_version": 1, "releases": {}}
     for remote_version, remote_entry in remote_index["releases"].items():
         inventory.version_key(remote_version)
         if not isinstance(remote_entry, dict):
             raise OwnerError("VPS release index contains a malformed entry")
+        if (build_id is not None and remote_version != version) or (build_id is None and remote_entry.get("build_id") is not None):
+            continue  # rebuilt media lives in a separate, build-specific mirror
         merged = dict(remote_entry)
         previous = local_index["releases"].get(remote_version)
         if isinstance(previous, dict):
@@ -1045,6 +1057,7 @@ def build_installer(
     work_root: str | os.PathLike[str] | None = None,
     remote_root: str | None = None,
     export_dir: str | os.PathLike[str] | None = None,
+    rebuild_from_sha256: str | None = None,
 ) -> dict[str, Any]:
     from . import packaging
 
@@ -1065,7 +1078,14 @@ def build_installer(
     existing = remote_index["releases"].get(version)
     status = "built"
     log_stdout = log_stderr = None
-    if isinstance(existing, dict):
+    expected_new = None
+    if rebuild_from_sha256 is not None:
+        inventory.sha256_key(rebuild_from_sha256)
+        if export_dir is None:
+            raise OwnerError("Specify a separate --export-dir for rebuilt media")
+        if not isinstance(existing, dict) or existing.get("state") != "qualified" or existing.get("sha256") != rebuild_from_sha256:
+            raise OwnerError("Rebuild requires the current qualified VPS ZIP SHA-256")
+    if isinstance(existing, dict) and rebuild_from_sha256 is None:
         if existing.get("state") != "qualified":
             raise OwnerError(f"Release {version} already exists on VPS with state {existing.get('state')!r}; refusing to overwrite")
         if existing.get("source_commit") != commit:
@@ -1088,6 +1108,8 @@ def build_installer(
             "--output-root",
             output_root,
         ]
+        if rebuild_from_sha256 is not None:
+            remote_args.extend(("--rebuild-from-sha256", rebuild_from_sha256))
         result = _remote_python_cli(remote_args, timeout=None, stdout_path=log_stdout, stderr_path=log_stderr)
         if result["returncode"] != 0:
             tail = dist.scrub_text(_read_tail(log_stderr, 4000) or _read_tail(log_stdout, 4000))
@@ -1103,10 +1125,16 @@ def build_installer(
         expected_remote_zip = _validate_remote_path(output_root, ["qualified", version, name])
         if parsed.get("zip") != expected_remote_zip:
             raise OwnerError("VPS build result did not point at the expected qualified ZIP path")
+        if rebuild_from_sha256 is not None:
+            expected_new = (inventory.build_id_key(parsed.get("build_id")), sha)
+            if sha == rebuild_from_sha256:
+                raise OwnerError("Rebuilt ZIP unexpectedly matches the prior release")
 
     try:
         mirror = _sync_release_mirror(output_root, version, paths)
         entry = mirror["entry"]
+        if expected_new is not None and (entry.get("build_id"), entry.get("sha256")) != expected_new:
+            raise OwnerError("Qualified rebuild changed before retrieval")
         verified = packaging.verify_qualified_zip(mirror["zip_path"], max_bytes=32 * 1024**3)
         report = mirror["report"]
         if (mirror["source_commit"] != commit or verified.manifest.get("source_commit") != commit
@@ -1149,7 +1177,10 @@ def build_installer(
         "log_stderr": str(log_stderr) if log_stderr else None,
         "transferred_at": utc_now_iso(),
     }
-    receipt_path = _write_receipt(paths, f"build-{version}.json", receipt)
+    build_id = entry.get("build_id")
+    if build_id is not None:
+        receipt.update(build_id=inventory.build_id_key(build_id), supersedes_sha256=inventory.sha256_key(entry.get("supersedes_sha256")))
+    receipt_path = _write_receipt(paths, f"build-reissue-{build_id}.json" if build_id else f"build-{version}.json", receipt)
     return {**receipt, "receipt": str(receipt_path)}
 
 
@@ -2243,6 +2274,7 @@ def parser() -> argparse.ArgumentParser:
     p_build.add_argument("--work-root")
     p_build.add_argument("--remote-root")
     p_build.add_argument("--export-dir")
+    p_build.add_argument("--rebuild-from-sha256")
 
     p_publish = sub.add_parser("publish")
     p_publish.add_argument("--profile", choices=sorted(PROFILES), required=True)
@@ -2317,6 +2349,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 work_root=args.work_root,
                 remote_root=args.remote_root,
                 export_dir=args.export_dir,
+                rebuild_from_sha256=args.rebuild_from_sha256,
             )
         elif args.command == "publish":
             with dist.temporary_registry_login():

@@ -90,3 +90,90 @@ def promote(root: Path, candidate: Path, version: str) -> Path:
         raise FileExistsError(f"Qualified version {version} already exists; do not replace it")
     candidate.rename(target)
     return target
+
+
+
+def sha256_key(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value):
+        raise ValueError("Expected 64 lowercase hexadecimal SHA-256 characters")
+    return value
+
+
+def build_id_key(value: str) -> str:
+    if not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{32}", value):
+        raise ValueError("Invalid installer build identity")
+    return value
+
+
+def rebuild_original(root: Path, index: dict, version: str, expected: str):
+    from .packaging import verify_qualified_zip
+
+    version_key(version)
+    sha256_key(expected)
+    entry = index["releases"].get(version)
+    if not isinstance(entry, dict) or entry.get("state") != "qualified" or entry.get("sha256") != expected:
+        raise ValueError("Rebuild requires the current qualified ZIP SHA-256")
+    if any(entry.get(key) for key in ("pinned", "distributed", "active_channels", "channel_sequences")):
+        raise ValueError("Cannot rebuild a pinned or channel-distributed version")
+    if entry.get("platform_qualification", {}).get("linux") != "PASS":
+        raise ValueError("Rebuild requires a Linux-qualified original")
+    location = root / "qualified" / version
+    if location.parent.is_symlink() or location.is_symlink() or not location.is_dir():
+        raise ValueError("Unsafe original release directory")
+    package = verify_qualified_zip(location / f"FactoriX-{version}-linux-amd64-online.zip", max_bytes=32 * 1024**3)
+    meta = package.manifest
+    if (package.zip_sha256 != expected or meta.get("version") != version or
+            meta.get("source_commit") != entry.get("source_commit") or meta.get("schema_version") != 2 or
+            meta.get("capabilities", {}).get("ota") is not False):
+        raise ValueError("Original is not the exact online installer-only release")
+    return location
+
+
+def promote_rebuild(root: Path, candidate: Path, version: str, index: dict, entry: dict) -> Path:
+    """Caller holds the release lock. Keep the original until the new index write succeeds."""
+    from .packaging import digest
+
+    version_key(version)
+    build_id = build_id_key(entry["build_id"])
+    expected = sha256_key(entry["supersedes_sha256"])
+    new_sha = sha256_key(entry["sha256"])
+    if new_sha == expected or entry.get("state") != "qualified" or entry.get("platform_qualification", {}).get("linux") != "PASS":
+        raise ValueError("Replacement must be a distinct Linux-qualified package")
+    original = rebuild_original(root, index, version, expected)
+    reports = root / "reports"
+    candidates = root / "candidates"
+    if (candidate != candidates / f"{version}-r{build_id}" or candidates.is_symlink() or
+            candidate.is_symlink() or not candidate.is_dir()):
+        raise ValueError("Unsafe rebuild candidate directory")
+    zip_path = candidate / f"FactoriX-{version}-linux-amd64-online.zip"
+    report_path = candidate / "acceptance-report.json"
+    if any(p.is_symlink() or not p.is_file() for p in (zip_path, report_path)):
+        raise ValueError("Rebuild qualification evidence missing or unsafe")
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    if (report.get("status") != "PASS" or report.get("version") != version or
+            report.get("source_commit") != entry["source_commit"] or report.get("build_id") != build_id or
+            report.get("sha256") != new_sha or report.get("zip_bytes") != zip_path.stat().st_size or digest(zip_path) != new_sha):
+        raise ValueError("Rebuild qualification evidence does not match ZIP")
+    archive = reports / "superseded"
+    for directory in (reports, archive, archive / version):
+        if directory.is_symlink():
+            raise ValueError("Unsafe superseded release directory")
+        directory.mkdir(mode=0o700, exist_ok=True)
+    old = archive / version / expected
+    if old.exists() or old.is_symlink():
+        raise FileExistsError("Superseded release location already exists")
+    previous = index["releases"][version]
+    original.rename(old)
+    moved = False
+    try:
+        candidate.rename(original)
+        moved = True
+        index["releases"][version] = entry
+        write_index(root, index)
+    except BaseException:
+        index["releases"][version] = previous
+        if moved:
+            original.rename(candidate)
+        old.rename(original)
+        raise
+    return original

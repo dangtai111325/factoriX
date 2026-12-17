@@ -881,3 +881,68 @@ def test_packaged_compose_disables_only_ota():
         packaging.render_compose(template.replace("# OTA-END", "# missing", 1), ota=False)
     with pytest.raises(ValueError, match="Unexpected OTA declaration"):
         packaging.render_compose(template + "# update-secret\n", ota=False)
+
+
+@pytest.mark.parametrize("action", ["success", "rollback", "protected", "wrong_hash", "duplicate", "offline", "skip", "failed_report"])
+def test_rebuild_promotion_preserves_previous_identity(tmp_path, monkeypatch, action):
+    root = tmp_path / "releases"
+    version = "1.0.0"
+    zip_name = f"FactoriX-{version}-linux-amd64-online.zip"
+    old = root / "qualified" / version
+    old.mkdir(parents=True)
+    old_tree, _ = bundle(tmp_path / "old", version, profile="online")
+    packaging.make_zip(old_tree, old / zip_name)
+    previous = packaging.verify_qualified_zip(old / zip_name, max_bytes=10**7)
+    old_sha = previous.zip_sha256
+    entry = {"sha256": old_sha, "source_commit": COMMIT, "state": "qualified",
+             "platform_qualification": {"linux": "PASS", "windows": "NOT_RUN"}}
+    index = {"schema_version": 1, "releases": {version: entry}}
+    if action == "protected":
+        entry["distributed"] = True
+    inventory.write_index(root, index)
+    build_id = "f" * 32
+    new_commit = "e" * 40
+    candidate = root / "candidates" / f"{version}-r{build_id}"
+    candidate.mkdir(parents=True)
+    new_tree, meta = bundle(tmp_path / "new", version, new_commit, profile="online")
+    meta["images"]["app"]["alias"] = f"factorix/appliance:{version}-r{build_id}"
+    _rewrite_manifest(new_tree, meta)
+    packaging.make_zip(new_tree, candidate / zip_name)
+    new = packaging.verify_qualified_zip(candidate / zip_name, max_bytes=10**7)
+    assert new.manifest["version"] == previous.manifest["version"] == version
+    assert new.package_fingerprint != previous.package_fingerprint
+    sha = new.zip_sha256
+    status = "FAIL" if action == "failed_report" else "PASS"
+    (candidate / "acceptance-report.json").write_text(json.dumps({"status": status, "version": version,
+        "source_commit": new_commit, "build_id": build_id, "sha256": sha, "zip_bytes": new.zip_length}))
+    after = {**entry, "source_commit": new_commit, "sha256": sha, "build_id": build_id,
+             "supersedes_sha256": "0" * 64 if action == "wrong_hash" else old_sha}
+    archived = root / "reports" / "superseded" / version / old_sha
+    if action in {"duplicate", "offline", "skip"}:
+        monkeypatch.setattr(builder, "require_capacity", lambda *a: None)
+        monkeypatch.setattr(builder, "assert_local_engine", lambda *a: None)
+        opt = [] if action == "duplicate" else ["--rebuild-from-sha256", old_sha]
+        opt += {"duplicate": [], "offline": ["--package", "offline"], "skip": ["--skip-acceptance"]}[action]
+        args = cli.parser().parse_args(["build", "--version", version, *opt])
+        assert cli.parser().parse_args(["build", "--version", "1.0.1"]).rebuild_from_sha256 is None
+        with pytest.raises((ValueError, FileExistsError), match="already exists|requires online"):
+            cli.build(args, root)
+    elif action == "success":
+        assert inventory.promote_rebuild(root, candidate, version, index, after) == old
+        assert inventory.read_index(root)["releases"][version] == after
+        assert packaging.digest(old / zip_name) == sha
+        assert packaging.digest(archived / zip_name) == old_sha
+        assert not candidate.exists()
+        return
+    else:
+        if action == "rollback":
+            def abort(*args):
+                raise OSError("index write failed")
+            monkeypatch.setattr(inventory, "write_index", abort)
+        with pytest.raises((ValueError, OSError), match="pinned|SHA-256|index write failed|qualification evidence"):
+            inventory.promote_rebuild(root, candidate, version, index, after)
+    assert inventory.read_index(root)["releases"][version] == entry
+    assert index["releases"][version] == entry
+    assert packaging.digest(old / zip_name) == old_sha
+    assert packaging.digest(candidate / zip_name) == sha
+    assert not archived.exists()

@@ -801,7 +801,8 @@ def test_init_signing_idempotent_profiles_and_fail_closed(monkeypatch, tmp_path)
 
 
 # --------------------------------------------------------------------------- build / transfer
-def test_build_installer_via_ssh_transfers_verified_evidence_and_is_retry_safe(monkeypatch, tmp_path):
+@pytest.mark.parametrize("rebuild", [False, True])
+def test_build_installer_via_ssh_transfers_verified_evidence_and_is_retry_safe(monkeypatch, tmp_path, rebuild):
     remote_tree = tmp_path / "remote"
     zip_path = seed_release_online(remote_tree, tmp_path / "remote-build", VERSION, qualification={"linux": "PASS", "windows": "NOT_RUN"}, add_reports=True)
     remote_index = inventory.read_index(remote_tree)
@@ -813,6 +814,15 @@ def test_build_installer_via_ssh_transfers_verified_evidence_and_is_retry_safe(m
     export = tmp_path / "desktop-releases"
     remote_root = "/srv/dangtai/iiot-platform/releases"
     index_state = {"index": {"schema_version": 1, "releases": {}}}
+
+    prior_sha = "1" * 64
+    build_id = "2" * 32
+    if rebuild:
+        index_state["index"]["releases"][VERSION] = {"state": "qualified", "sha256": prior_sha, "source_commit": "e" * 40}
+        remote_index["releases"][VERSION].update(build_id=build_id, supersedes_sha256=prior_sha)
+        report = zip_path.parent / "acceptance-report.json"
+        data = json.loads(report.read_text())
+        report.write_text(json.dumps({**data, "build_id": build_id}))
 
     def fake_channel_index(root):
         assert root == remote_root
@@ -833,6 +843,8 @@ def test_build_installer_via_ssh_transfers_verified_evidence_and_is_retry_safe(m
                 "sha256": sha,
                 "qualification": {"linux": "PASS", "windows": "NOT_RUN"},
             }
+            if rebuild:
+                result["build_id"] = build_id
             stdout_path.write_text(json.dumps(result), encoding="utf-8")
             stderr_path.write_text("build log line\n", encoding="utf-8")
             index_state["index"] = remote_index
@@ -842,7 +854,12 @@ def test_build_installer_via_ssh_transfers_verified_evidence_and_is_retry_safe(m
     monkeypatch.setattr(owner, "_remote_release_index", fake_channel_index)
     monkeypatch.setattr(owner, "_scp_from_vps", fake_scp)
     monkeypatch.setattr(owner, "_remote_python_cli", fake_remote_python_cli)
-    result = owner.build_installer(VERSION, ref=COMMIT, state_root=state, work_root=work, remote_root=remote_root, export_dir=export)
+    result = owner.build_installer(VERSION, ref=COMMIT, state_root=state, work_root=work, remote_root=remote_root, export_dir=export,
+                                   rebuild_from_sha256=prior_sha if rebuild else None)
+    if rebuild:
+        assert result["build_id"] == build_id
+        assert build_calls[0][-2:] == ["--rebuild-from-sha256", prior_sha]
+        assert build_id in Path(result["local_zip"]).parts
     assert result["status"] == "built"
     assert result["source_commit"] == COMMIT and result["zip_sha256"] == sha
     assert result["qualification"] == {"linux": "PASS", "windows": "NOT_RUN"}
