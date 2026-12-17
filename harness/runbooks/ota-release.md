@@ -3,7 +3,9 @@
 > [!IMPORTANT]
 > Demo V1.0.0 hiện là installer-only. Dùng [quy trình bộ cài](installer-release.md) cho build/verify/cài/phát hành và [backlog thương mại hóa](../../COMMERCIALIZATION_BACKLOG.md) để nối tiếp. Không làm staging, ký TUF, GHCR, Pages hoặc A → B. Phần dưới giữ lại **lịch sử thiết kế và quy trình OTA trước khi tạm dừng**; các điều kiện OTA không áp dụng cho Demo V1.0.0. `rc.4` đã đạt runner Linux và native laptop Windows ở lượt cuối; GUI first-run chưa hoàn tất và hai lab đã gỡ runtime giữ dữ liệu. Không lấy `rc.4` làm kết quả nghiệm thu release cuối.
 
-## 1. Hiện trạng đã kiểm chứng
+## 1. Mốc kiểm chứng lịch sử
+
+Phần này và repo phân phối riêng bên dưới chỉ ghi lại kế hoạch OTA đã tạm dừng. Bộ cài hiện dùng [FactoriX Releases](https://github.com/dangtai111325/factoriX/releases); không cần GHCR, Pages hay khóa TUF để build installer.
 
 > [!IMPORTANT]
 > Mốc Demo V1 trước phát hành: `rc.4` (`8bf436d`) đạt Linux nhưng chưa đạt Windows. Windows dừng khi lệnh xác minh schema hết hạn; phép đối chiếu trên máy thử chạy được container không gắn file, nhưng hết hạn khi gắn một file Windows giả ở chế độ chỉ đọc. Đây là lỗi môi trường đang khoanh vùng, không phải bằng chứng schema sai. Chưa xác nhận OTA A → B, deploy F hay phát hành công khai. Các bằng chứng lịch sử bên dưới không thay thế nghiệm thu này.

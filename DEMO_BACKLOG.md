@@ -2,6 +2,8 @@
 
 **Hiện hành:** Demo V1.0.0 là installer-only, OTA tạm dừng; Linux nghiệm thu tối thiểu, Windows chỉ đóng gói, không ghi Windows PASS. Xem [runbook bộ cài](harness/runbooks/installer-release.md) và [COMMERCIALIZATION_BACKLOG.md](COMMERCIALIZATION_BACKLOG.md) để tra hạng mục, SHA/module, phụ thuộc, kiểm thử và tiêu chí. Các hàng dưới giữ bối cảnh lịch sử, không phải gate demo.
 
+[Demo v1.0.0 đã được chủ dự án công bố](https://github.com/dangtai111325/factoriX/releases/tag/v1.0.0) từ commit `ce92486365879461c95e00911d1bb250bd4f461a`. Công bố không xác nhận quyền phân phối thương mại hay hoàn thành việc đối chiếu giấy phép và mã nguồn tương ứng.
+
 | Hoãn theo kế hoạch cũ | Rủi ro còn lại | Khi nào mở lại |
 |---|---|---|
 | G0/G6: 530 ca, 12 giao thức, soak, 10 bản liên tiếp, cold-cache toàn ma trận | Chưa biết độ ổn định dài hạn hoặc cấu hình hiếm | Trước pilot nhiều khách hàng hoặc thay connector, engine, kiến trúc |

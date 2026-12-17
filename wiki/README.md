@@ -4,6 +4,8 @@ Tài liệu dành cho người bắt đầu với **một hệ thống chưa có
 
 Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn hình](thao-tac-web-console.md) để tra nút, menu, phím tắt, bộ lọc và trạng thái. Khi cấu hình hoặc sửa lỗi, xem [biểu mẫu, kiểm tra và xác nhận](cau-hinh-va-van-hanh.md).
 
+**Bộ cài:** tải [v1.0.0 Demo Preview](https://github.com/dangtai111325/factoriX/releases/tag/v1.0.0) từ Releases của repo FactoriX. Kiểm tra SHA-256 trước khi giải nén; các tệp GitHub tự tạo tên Source code không phải bộ cài. Xem phạm vi nghiệm thu tại [trang chính](../README.md#tải-bộ-cài--v100-demo-preview).
+
 ## Mục lục
 
 - [0. Quickstart từ hệ thống trống](#0-quickstart-từ-hệ-thống-trống)

@@ -1,5 +1,7 @@
 # FactoriX — Tài liệu kỹ thuật
 
+**Đọc theo phiên bản:** [bộ cài Demo Preview đang công bố](../README.md#tải-bộ-cài--v100-demo-preview) khác với HEAD đã sửa Overview. [Hợp đồng đo dung lượng, phạm vi và thời điểm](../harness/knowledge/domains/health-overview.md#storage-measurements) mô tả source hiện hành.
+
 Đây là **tài liệu kỹ thuật duy nhất** của repository. Nó gộp kiến trúc đích, 19 Architecture Decision Record (ADR),
 20 hợp đồng (giữa các tiến trình, và giữa gói phân phối với môi trường cài đặt, bao gồm bộ cài offline và release tooling), runbook vận hành, mô hình storage, chiến lược kiểm thử và phán quyết 31 phát hiện review.
 Hướng dẫn sử dụng theo từng màn hình nằm ở [`wiki/README.md`](../wiki/README.md); tổng quan sản phẩm và quickstart nằm ở

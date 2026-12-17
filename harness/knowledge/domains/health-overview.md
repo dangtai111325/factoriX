@@ -2,6 +2,10 @@
 
 Whether the platform is actually working: readiness and liveness probes, pipeline health, broker depth, collector status and the overview aggregation an operator sees first.
 
+## Storage measurements
+
+The Overview separates the tenant raw-history snapshot and the PostgreSQL database footprint. TDengine disk counters are scoped by database, include WAL, and remain physical engine estimates after a logical delete; PostgreSQL uses its whole-database size. Missing component measurements are not zero. Snapshot age and the page refresh time are distinct; use the cached snapshot boundary instead of querying all raw history per page refresh. The retained raw points/day metric is not disk growth. Recording outbox and Edge replication queues are distinct.
+
 ## What it owns
 
 - Probe endpoints and their role-aware behaviour.

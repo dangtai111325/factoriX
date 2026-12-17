@@ -1,8 +1,21 @@
-# FactoriX IIoT Platform — Product Documentation & System Wiki
+# FactoriX IIoT Platform
 
 FactoriX là nền tảng IIoT dạng **appliance tại nhà máy**: thu thập dữ liệu từ thiết bị OT (Modbus TCP, OPC UA, MQTT, HTTP, WebSocket), chuẩn hóa thành tín hiệu (Signals) gắn với cây tài sản ISA-95, tổng hợp thành Data Models v2, lưu lịch sử chuỗi thời gian trong TDengine và hiển thị trực tiếp trên Web Console (Overview, Historian, Dashboard Studio).
 
-Tài liệu này là **wiki sản phẩm** phục vụ bàn giao, vận hành, bảo trì và phát triển. Mọi tên bảng, endpoint, biến môi trường trong tài liệu đều được đối chiếu với mã nguồn của nhánh hiện tại. Quyết định kiến trúc chi tiết: [`docs/README.md`](docs/README.md) — Phần I–III (kiến trúc đích, 19 ADR, 9 hợp đồng giữa tiến trình ở bảng Phần III), Phần IV–VI (vận hành, storage, kiểm thử), Phần VII (phán quyết 31 phát hiện review), Phần VIII (phụ lục lịch sử). Hướng dẫn sử dụng theo từng màn hình: [`wiki/README.md`](wiki/README.md). Điểm vào cho kỹ sư/agent làm việc trên worktree: [`harness/START_HERE.md`](harness/START_HERE.md).
+## Tải bộ cài · v1.0.0 Demo Preview
+
+[![Tải Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4)](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-windows-x64.zip)
+[![Tải Linux x64](https://img.shields.io/badge/Download-Linux%20x64-218739)](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-linux-x64.zip)
+
+[SHA-256 Windows](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-windows-x64.zip.sha256) · [SHA-256 Linux](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-linux-x64.zip.sha256) · [Hướng dẫn cài đặt](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-install.md) · [Release notes](https://github.com/dangtai111325/factoriX/releases/tag/v1.0.0) · [Tất cả bản phát hành](https://github.com/dangtai111325/factoriX/releases)
+
+1. Windows: chuẩn bị Docker Desktop ở chế độ Linux containers. Linux: chuẩn bị Docker Engine và Compose v2.
+2. Tải đúng bộ cài, đối chiếu SHA-256, giải nén toàn bộ ZIP. Chạy `Setup-Windows.exe` hoặc `bash setup-linux.sh`. Cần Internet để tải ba image phụ thuộc chính thức.
+3. Theo Setup Wizard, mở **Continue setup**, chọn **EDGE** hoặc **CENTER**, tạo tài khoản quản trị và vào Web Console. Với Linux không desktop, làm theo [hướng dẫn cài và tunnel](wiki/README.md#online-install).
+
+**Trạng thái:** Demo Preview dùng để đánh giá, không chứng nhận production/commercial-ready. Linux native đạt trên ZIP đang đăng; Windows đóng gói, chưa nghiệm thu runtime bản cuối; OTA tắt. Tag và ZIP hiện có được build từ `ce92486365879461c95e00911d1bb250bd4f461a`. Các bản sửa trên nhánh mặc định có thể mới hơn; sửa số liệu Overview có tại `25a19d25a88eb3d5992926125b153e331a1d7f2b`, chưa có trong ZIP hiện hành.
+
+[Wiki người dùng](wiki/README.md) · [Tài liệu kỹ thuật và ADR](docs/README.md) · [Harness cho kỹ sư và agent](harness/START_HERE.md)
 
 ---
 
@@ -588,19 +601,21 @@ flowchart LR
 
 Mục này mô tả cấu hình và dữ liệu đang chạy tại hiện trường do chủ dự án ghi nhận (2026-11-10/12); đây là dữ liệu runtime trong cơ sở dữ liệu, không phải giá trị mặc định của mã nguồn.
 
+> Ví dụ lịch sử, không phải cấu hình hay bộ đếm hiện hành. Dùng endpoint đã được cấp quyền của hệ thống bạn.
+
 ### 12.1 Nguồn Dữ liệu Thực tế
 
-Toàn bộ dữ liệu thực tế tại hiện trường đang được thu thập từ trạm thiết bị mô phỏng **PC03** tại địa chỉ IP nội bộ: **`192.168.2.108`**.
+Toàn bộ dữ liệu thực tế tại hiện trường đang được thu thập từ trạm thiết bị mô phỏng **PC03** tại địa chỉ IP nội bộ: **`<host-của-bạn>`**.
 
 Hệ thống kết nối song song qua **5 giao thức công nghiệp**, tất cả đều đang ở trạng thái **`ACTIVE`** và sức khỏe **`HEALTHY`**:
 
 | Tên Kết nối (Connection Name) | Giao thức | Địa chỉ Endpoint Nguồn | Chu kỳ / Cơ chế | Chức năng thu thập |
 |---|---|---|---|---|
-| **PC03 Modbus TCP 502** | `modbus_tcp` | `192.168.2.108:502` | Poll 1000 ms (Holding/Input Registers) | Tọa độ rung 3 trục, lưu lượng dòng chảy, mức dầu, điện áp/dòng điện pha |
-| **PC03 OPC UA 4840** | `opcua` | `opc.tcp://192.168.2.108:4840/simulator/` | Monitored Items (Subscription) | Nhiệt độ máy (temp 1-7), nhiệt độ môi trường, áp suất 1 & 2 |
-| **PC03 MQTT 1883** | `mqtt` | `mqtt://192.168.2.108:1883` | Sub topic `factory/+/+/telemetry` | Công suất tiêu thụ (P, Q, S), hệ số công suất PF, năng lượng tích lũy |
-| **PC03 HTTP 443** | `http` | `http://192.168.2.108:443/` | Concurrent Poll 5000 ms (đối chiếu live PG ngày 2026-11-27) | Thông tin lệnh sản xuất (SO/WO), mã sản phẩm, số lượng Good/Bad, tiến độ |
-| **PC03 WebSocket live** | `websocket` | `ws://192.168.2.108/ws/live` | Stream thời gian thực | Trạng thái máy (Run/Stop/Idle/Error), tốc độ vòng quay (Speed 1/2), ca làm việc, mã nhân viên |
+| **PC03 Modbus TCP 502** | `modbus_tcp` | `<host-của-bạn>:502` | Poll 1000 ms (Holding/Input Registers) | Tọa độ rung 3 trục, lưu lượng dòng chảy, mức dầu, điện áp/dòng điện pha |
+| **PC03 OPC UA 4840** | `opcua` | `opc.tcp://<host-của-bạn>:4840/simulator/` | Monitored Items (Subscription) | Nhiệt độ máy (temp 1-7), nhiệt độ môi trường, áp suất 1 & 2 |
+| **PC03 MQTT 1883** | `mqtt` | `mqtt://<host-của-bạn>:1883` | Sub topic `factory/+/+/telemetry` | Công suất tiêu thụ (P, Q, S), hệ số công suất PF, năng lượng tích lũy |
+| **PC03 HTTP 443** | `http` | `http://<host-của-bạn>:443/` | Concurrent Poll 5000 ms (đối chiếu live PG ngày 2026-11-27) | Thông tin lệnh sản xuất (SO/WO), mã sản phẩm, số lượng Good/Bad, tiến độ |
+| **PC03 WebSocket live** | `websocket` | `ws://<host-của-bạn>/ws/live` | Stream thời gian thực | Trạng thái máy (Run/Stop/Idle/Error), tốc độ vòng quay (Speed 1/2), ca làm việc, mã nhân viên |
 
 
 ### 12.2 Cây Phân cấp Tài sản
