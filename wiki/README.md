@@ -2,6 +2,8 @@
 
 Tài liệu dành cho người bắt đầu với **một hệ thống chưa có tài sản, kết nối, tín hiệu, model hay dashboard của nhà máy**. Bạn cần một nguồn dữ liệu đọc được từ máy chạy Collector: thiết bị được cấp quyền hoặc simulator trong môi trường thử nghiệm. Không cần nhập dữ liệu được dùng để chụp ảnh. Các tên `TIPA / DongNai / Factory-1 / ASSY / AA10-01` và các số liệu trong ảnh chỉ minh họa; hãy thay bằng tài sản và nguồn của bạn.
 
+Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn hình](thao-tac-web-console.md) để tra nút, menu, phím tắt, bộ lọc và trạng thái. Khi cấu hình hoặc sửa lỗi, xem [biểu mẫu, kiểm tra và xác nhận](cau-hinh-va-van-hanh.md).
+
 ## Mục lục
 
 - [0. Quickstart từ hệ thống trống](#0-quickstart-từ-hệ-thống-trống)
@@ -21,14 +23,7 @@ Tài liệu dành cho người bắt đầu với **một hệ thống chưa có
 
 ### Bước 1 — Deploy và đăng nhập
 
-**Mục đích:** Có Web Console chạy và một tài khoản quản trị. **Thao tác:** Cài Docker với Compose, mở thư mục gốc repository, sao chép `.env.example` thành `.env` và cấu hình bí mật riêng theo [hướng dẫn triển khai](../README.md#10-vận-hành-runbook). Đặt `FACTORIX_BOOTSTRAP_TOKEN` cho lần thiết lập đầu trên production. Từ thư mục gốc chạy:
-
-```sh
-docker compose up -d --build
-docker compose ps
-```
-
-Mở địa chỉ Web Console (mặc định `http://localhost:8080` trên máy triển khai). Lần đầu, ứng dụng tự chuyển tới `/setup`: chọn vai cố định **Edge** hoặc **Center**, nhập `Setup code` nếu được yêu cầu, rồi tạo quản trị viên. Sau đó vào `Login`. Cổng `8443` là listener TLS cho ghép cặp Edge–Center, không dùng để mở Console. **Kết quả:** Mở được `Overview`; chưa có dữ liệu nghiệp vụ là bình thường.
+**Mục đích:** Có Web Console và tài khoản quản trị đầu tiên. **Thao tác:** Kiểm checksum và cài theo [hướng dẫn cài đặt online](#online-install). Trong Setup hoặc FactoriX Manager, chọn đúng instance và bấm **Continue setup** để mở thiết lập. Dùng địa chỉ local hoặc HTTPS đã xác minh; chọn **Edge** hoặc **Center**, tạo quản trị viên và đăng nhập. Gói demo hiện hành không yêu cầu nhập Setup code trong luồng Manager. **Kết quả:** Mở được `Overview`; chưa có dữ liệu nghiệp vụ là bình thường. Nếu hệ thống đã được cài, dùng URL và tài khoản do người quản trị cấp, không cài lần nữa.
 
 ![Login của Web Console](images/01-login-page.png)
 
@@ -521,7 +516,7 @@ Nếu muốn chạy không giao diện:
 .\Setup-Windows.exe setup --package "$PWD" --non-interactive --access-mode local_only
 ```
 
-**Kết quả:** khi các kiểm tra hợp lệ và bạn xác nhận kế hoạch, Setup tải ba image chính thức, tạo project riêng gồm bốn container, chờ dịch vụ khỏe, chạy migration bằng quyền riêng rồi mở bàn giao; preflight không tự kéo image hay tạo tài nguyên. Ứng dụng có thể phục vụ `http://localhost:8080` nếu cổng trống và cấu hình phù hợp, hoặc URL/cổng khác do wizard báo. Instance mới ở trạng thái `AWAITING_FIRST_RUN`; mở URL mà wizard in ra, tạo administrator, chọn vai **Edge** hoặc **Center** (cần `Setup code` nếu được yêu cầu). Nếu preflight còn mục `STOP`, sửa đúng mục đó rồi chạy lại; mã thoát `2` nghĩa là đang bị chặn, `4` nghĩa là chưa chứng minh được tình trạng cài đặt.
+**Kết quả:** khi các kiểm tra hợp lệ và bạn xác nhận kế hoạch, Setup tải ba image chính thức, tạo project riêng gồm bốn container, chờ dịch vụ khỏe, chạy migration bằng quyền riêng rồi mở bàn giao; preflight không tự kéo image hay tạo tài nguyên. Ứng dụng có thể phục vụ `http://localhost:8080` nếu cổng trống và cấu hình phù hợp, hoặc URL/cổng khác do wizard báo. Instance mới ở trạng thái `AWAITING_FIRST_RUN`; trong Setup/Manager, chọn instance và bấm **Continue setup**, sau đó chọn vai **Edge** hoặc **Center** và tạo administrator. Không nhập tay Setup code trong luồng này. Nếu preflight còn mục `STOP`, sửa đúng mục đó rồi chạy lại; mã thoát `2` nghĩa là đang bị chặn, `4` nghĩa là chưa chứng minh được tình trạng cài đặt.
 
 EXE chưa ký, nên Windows có thể hiển thị cảnh báo SmartScreen; làm theo chính sách IT và không bỏ qua xác minh nguồn/file bằng cách tắt bảo vệ. Khóa ký OTA không thay chữ ký Authenticode. Nếu mạng doanh nghiệp dùng proxy, cấu hình `NO_PROXY` cho loopback và địa chỉ LAN liên quan theo chính sách IT, không tắt xác minh TLS.
 
@@ -588,6 +583,4 @@ Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc h
 
 ## 11. Build lại bộ cài online sau khi sửa ứng dụng
 
-Trên VPS, commit và kiểm thử thay đổi theo workflow mặc định. Từ laptop, mở workspace launcher đã xác minh bằng **VS Code local** → **Tasks: Run Task → FactoriX: Build Installer** → chọn `HEAD` hoặc SHA đầy đủ và version mới. Lệnh gọi VPS qua SSH, build từ đúng SHA rồi tải và đối chiếu SHA-256 của ZIP đã qua kiểm tra Linux. Hai tên ZIP, checksum, thông tin build và hướng dẫn ngắn được xuất tự động vào `Desktop\FactoriX\releases`.
-
-Task không cần khóa, staging GHCR, TUF hay metadata. VS Code Remote-SSH chỉ build gói chuẩn ở VPS; dùng launcher Windows để chuyển về laptop. **Verify Installer** kiểm ZIP; không thay thế nghiệm thu runtime. Demo v1.0.0 không chạy lại Windows; Linux runner kiểm first-run, đăng nhập và dữ liệu mẫu. WebView chưa xác minh đăng nhập qua GUI. Không dùng `--skip-acceptance` để phát hành. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra), [phát hành installer-only](../harness/runbooks/installer-release.md#4-source-và-phát-hành) và [backlog](../COMMERCIALIZATION_BACKLOG.md).
+Đây là công việc của kỹ sư phát triển, không phải bước cài đặt của người dùng. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra) để chọn SHA, build, xác minh và xuất bộ cài. Nếu chỉ cài hoặc vận hành, quay về [cài online](#online-install) và [Manager](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt).

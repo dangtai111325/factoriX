@@ -3,7 +3,7 @@
 **Mặc định:** sửa và commit local ngay trong worktree `main` tại `/srv/dangtai/iiot-platform/repo` trên VPS. Không dùng mirror Windows, không tự tạo nhánh/worktree, lab hay backup; không push, mở PR, chạy CI/CD hoặc đồng bộ GitHub nếu anh không yêu cầu.
 
 1. [Xác minh checkout](runbooks/access.md), kiểm HEAD/status và đọc scope mới nhất. Nếu yêu cầu triển khai chưa nêu cách bàn giao, hỏi một lần theo [AGENTS.md](../AGENTS.md) trước khi sửa; đã chốt thì làm tự chủ. Câu hỏi chỉ đọc hoặc yêu cầu xem plan không cho phép sửa.
-2. Dùng `python3 -B -m harness context 'mô tả triệu chứng'` để tìm source, contract và test. Đọc code thật và các nơi gọi; nếu chưa khớp, dùng [domain map](knowledge/index.md) và tìm source theo phạm vi.
+2. Dùng `python3 -B -m harness context 'mô tả triệu chứng'` để tìm source, contract và test. Đọc code thật và các nơi gọi; nếu chưa khớp, dùng [bản đồ từ yêu cầu đến source](knowledge/index.md#từ-yêu-cầu-người-dùng-đến-source-và-bài-kiểm-tra) để chọn domain rồi tìm source, contract, luồng và test theo phạm vi. Nếu lệnh báo `budget_insufficient`, dùng `--domain` và `--budget 12000`.
 3. Theo [workflow](rules/workflow.md): sửa → commit local → chạy test liên quan. Với thay đổi ứng dụng, [build/deploy đúng commit local lên bản thử `localhost:8080` và nghiệm thu qua UI](runbooks/feature-delivery.md#7-post-deploy-smoke-and-owner-selected-browser-acceptance). Nếu lỗi, sửa → commit → kiểm lại đúng bản mới. Chỉ sửa Harness/docs thì không build, không restart app.
 4. Dọn tài nguyên thử do task tạo, trừ phần chủ dự án bảo giữ. Bàn giao SHA, kết quả thật và phần chưa kiểm. Xem [safety](rules/safety.md), [verification](runbooks/verification.md) và [recovery](runbooks/recovery.md) khi cần.
 

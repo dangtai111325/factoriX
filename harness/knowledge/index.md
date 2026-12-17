@@ -4,3 +4,27 @@
 - Use `python3 -B -m harness map` for domain IDs, exact entrypoints, tests and curated flows. The [domain catalog](../catalog/domains.json) owns machine-readable routing. The [flow catalog](../catalog/flows.json) connects cross-process entrypoints without pretending every edge is a function call.
 - [Contract catalog](../catalog/contracts.json), [invariants](../catalog/invariants.json) and [feature status](../catalog/features.json) must be checked against the current source. Observation of a production action requires separate evidence; this harness does not collect production data.
 - [Installer release workflow](../runbooks/installer-release.md) and [commercialization backlog](../../COMMERCIALIZATION_BACKLOG.md), including paused OTA, recovery and qualification limits.
+
+## Từ yêu cầu người dùng đến source và bài kiểm tra
+
+Bắt đầu với [START_HERE](../START_HERE.md) trên checkout chuẩn. Tách triệu chứng, quyền, vai Edge/Center, nguồn dữ liệu và thao tác mong muốn. Xem [Wiki theo quy trình](../../wiki/README.md) để hiểu mục đích của màn hình; [sổ tay Console](../../wiki/thao-tac-web-console.md) ghi tên các điều khiển, không xác định contract nội bộ. Tra domain dưới đây, đọc hai đầu của luồng và test trước khi sửa. Một thay đổi có thể đi qua nhiều hàng.
+
+| Yêu cầu hoặc triệu chứng | Đọc trước | Sau đó kiểm |
+|---|---|---|
+| Cài trên máy mới, first-run, đăng nhập, quyền | [Installation](domains/installation-fleet.md), [session](domains/auth-session.md) | Setup/Manager, role của instance vs quyền session, [schema](domains/schema-migrations.md); không suy rằng port khỏe là đăng nhập được |
+| Tìm/menu, Overview, cây nhà máy hoặc graph | [Console](domains/web-console.md), [search](domains/explorer-search.md), [Overview](domains/health-overview.md), [factory](domains/factory-model.md) | Component/route → router → query/dữ liệu; kiểm scope Site, node mirror, trạng thái rỗng và quyền |
+| Connection, preview, địa chỉ OT, mapping và Signals | [Commissioning](domains/connections-commissioning.md), [signals](domains/signals-collector.md), [transport](domains/ot-transports.md), [policy mạng](domains/ot-network-policy.md) | Connector và trường cấu hình theo protocol, boundary Collector; không thử endpoint thật chỉ để debug |
+| Mất dữ liệu, chậm hoặc chất lượng kém | [Worker](domains/acquisition-runtime.md), [delivery](domains/acquisition-delivery.md), [ingestion](domains/center-ingestion.md), [freshness](domains/live-freshness.md), [live store](domains/live-state-store.md) | Trace config → đọc thiết bị → batch → ghi → cache/stream. Tách thời gian nguồn, nhận và ghi; không xóa queue hoặc DB để chẩn đoán |
+| Rule, Data Models, ghi theo điều kiện, lịch sử/export | [Models](domains/data-models.md), [storage](domains/storage-management.md), [recording](domains/recording-outbox.md), [historian](domains/historian-read.md) | Phân biệt giá trị live, snapshot, raw/stored/reconstructed, định nghĩa binding và dữ liệu lịch sử |
+| Widget, template, canvas, save/publish | [Dashboards](domains/dashboards.md) | Phân biệt draft, revision publish, trình xem, nguồn dữ liệu và scope; không publish lên live để thử |
+| Edge/Center, ghép cặp, sync, backfill | [Fleet](domains/installation-fleet.md), [replication](domains/replication-edge.md) | Danh tính, TLS, peer/scope → queue → cursor/checkpoint; phân biệt sync với OT local |
+| Dữ liệu bị xóa/đề xuất reset, migration hoặc release | [Reset](domains/telemetry-reset.md), [schema](domains/schema-migrations.md), [runtime](domains/platform-runtime.md), [release](../runbooks/installer-release.md) | Không chạy reset/purge/restore, thay cấu hình hoặc publish chỉ vì yêu cầu chưa rõ; theo đúng phạm vi, permission và [safety](../rules/safety.md) |
+
+Ví dụ với thay đổi ở màn hình Historian:
+
+```sh
+python3 -B -m harness context --domain historian-read --budget 12000 'thêm một chế độ lọc theo phạm vi nguồn'
+python3 -B -m harness test-plan --domain historian-read --budget 12000 'thêm một chế độ lọc theo phạm vi nguồn'
+```
+
+Đọc entrypoint UI và request thật, đối chiếu nguồn/quyền và contract backend; chọn test có thể phát hiện sai phạm vi, thiếu dữ liệu hoặc màn hình rỗng. Sau sửa, theo [workflow](../rules/workflow.md), kiểm wiki/knowledge/graph và ghi test đã chạy, SHA, môi trường, phạm vi chưa chạy. `budget_insufficient` nghĩa là tăng `--budget` hoặc chọn `--domain` chính xác, không bỏ phần safety để lấy output ngắn.

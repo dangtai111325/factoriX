@@ -113,3 +113,7 @@ These were suspected while reading and are recorded here so they are not re-inve
 - Route table: `/api/v1/edge-sync/*` is documented as permanently retired and is pinned as such by two tests (`test_route_table.py:68`, `test_removed_features.py:26`).
 - `README.md:148-153` claims per-signal epoch fencing, dedup by `event_uid` and ACK-after-TDengine-commit; the stage modules named there exist (`application/ingestion/{decode,persist,td_write,latest_state,notify}.py`) and the end-to-end assertion exists in `tests/integration/ingestion/test_ingestion_e2e.py` (integration-only, not executed here).
 - `tests/README.md:53-71` guard semantics match `tests/integration_guard.py`'s stated two layers; the guard tests are part of the unit CI job (`.github/workflows/ci.yml:37`).
+
+## Guide coverage boundary
+
+The user manual covers workflows and the primary Console controls; a read-only Edge walkthrough does not verify backend writes, conditional Center views, every nested dialog/keyboard state or individual device behavior. Classify those as source-documented or unverified, not GUI acceptance. See the [control reference](../../wiki/thao-tac-web-console.md) and the [verification runbook](../runbooks/verification.md).
