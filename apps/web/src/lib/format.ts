@@ -154,11 +154,11 @@ export function formatTimestamp(iso: string | null | undefined): string {
 }
 
 /**
- * Byte size in the standard binary units used everywhere in the UI (`B, KB, MB, GB, TB`), so the same
+ * Byte size in the standard binary units used everywhere in the UI (`B, KiB, MiB, GiB, TiB`), so the same
  * number never appears as `593 GB` on one screen and `5.7 GB` on another.
  * Two decimals below 10, one below 100, none from 100 up; `—` when the server did not report a size.
  */
-export function formatBytes(value: number | null | undefined): string {
+export function formatBytes(value: number | null | undefined, precision?: number): string {
   const bytes = Number(value)
   if (value === null || value === undefined || !Number.isFinite(bytes) || bytes < 0) return '—'
   if (bytes === 0) return '0 B'
@@ -170,6 +170,7 @@ export function formatBytes(value: number | null | undefined): string {
     unit += 1
   }
   if (unit === 0) return `${Math.round(size)} B`
+  if (precision !== undefined) return `${size.toFixed(precision)} ${units[unit]}`
   if (size < 10) return `${size.toFixed(2)} ${units[unit]}`
   if (size < 100) return `${size.toFixed(1)} ${units[unit]}`
   return `${Math.round(size)} ${units[unit]}`

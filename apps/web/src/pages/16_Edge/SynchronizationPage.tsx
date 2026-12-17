@@ -529,7 +529,7 @@ export const SynchronizationPage: React.FC = () => {
           <Card className="p-5 space-y-3">
             <h2 className="text-[15px] font-bold text-[#111B37]">Stream Queues ({progress?.role || '—'})</h2>
             {(progress?.stream_counts || []).length === 0 ? (
-              <div className="text-[13px] text-[#94A3B8]">No outbox/inbox items recorded yet.</div>
+              <div className="text-[13px] text-[#94A3B8]">No replication outbox/inbox items recorded yet.</div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {(progress?.stream_counts || []).map((c, idx) => (
@@ -916,7 +916,7 @@ const ReplicationHealthPanel: React.FC = () => {
 
       <Card className="overflow-hidden">
         <div className="px-5 py-3.5 border-b border-[#E3EAF3] flex items-center justify-between">
-          <h2 className="text-[15px] font-bold text-[#111B37]">Quarantined Records</h2>
+          <h2 className="text-[15px] font-bold text-[#111B37]">Replication quarantine</h2>
           <span className="text-[12px] text-[#657794]">{quarantine.length} quarantined</span>
         </div>
         <div className="overflow-x-auto">
@@ -945,7 +945,7 @@ const ReplicationHealthPanel: React.FC = () => {
                 </tr>
               ))}
               {quarantine.length === 0 && (
-                <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">Quarantine queue is empty.</td></tr>
+                <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">Replication quarantine is empty.</td></tr>
               )}
             </tbody>
           </table>

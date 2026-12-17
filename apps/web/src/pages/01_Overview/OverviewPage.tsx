@@ -24,6 +24,7 @@ import { refreshCollectorHealth, useCollectorHealth } from '../../components/she
 import { useInstallation } from '../../features/installation';
 import { api } from '../../api/client';
 import { ACCOUNT_EVENTS, AuditRow, describeAudit } from '../../utils/auditText';
+import { serverNowMs } from '../../lib/liveStream';
 import { formatBytes, formatTimestamp, timeAgo } from '../../lib/format';
 import { connectivityDelay, onConnectivityRestored, useConnectivity } from '../../lib/connectivity';
 import { useCatalogSync } from '../../lib/catalogSync';
@@ -375,7 +376,7 @@ export const OverviewPage: React.FC = () => {
   // ---- resources (server summary; client fallback) ----
   const resourceSummary = stats?.resources_summary || null;
   const resourceTotal = resourceSummary?.total ?? resources.length;
-  const typeBreakdown = (resourceSummary?.by_type || []).filter((row) => row.count > 0).slice(0, 3);
+  const typeBreakdown = (resourceSummary?.by_type || []).filter((row) => row.count > 0);
   const typeBreakdownText = typeBreakdown.length
     ? typeBreakdown.map((row) => `${row.count} ${row.name.toLowerCase()}`).join(' · ')
     : 'All resource types';
@@ -517,6 +518,9 @@ export const OverviewPage: React.FC = () => {
   // ---- pipeline & storage summaries ----
   const infra = stats?.infrastructure_health || null;
   const growth = stats?.storage_growth || null;
+  const measuredAt = growth?.measured_at;
+  const historyAgeMs = measuredAt ? serverNowMs() - Date.parse(measuredAt) : NaN;
+  const historyStale = historyAgeMs > 5 * 60_000;
   const reliability = stats?.reliability_summary || null;
   const hourPoints = toHourPoints(growth?.hourly_ingestion_24h);
   const maxHour = hourPoints.reduce((max, point) => (point.value > max ? point.value : max), 0);
@@ -696,7 +700,7 @@ export const OverviewPage: React.FC = () => {
               <div className="text-[26px] font-extrabold text-[#111B37] mt-2 tabular-nums">{formatCount(resourceTotal)}</div>
               <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between gap-2">
                 <span className="min-w-0 truncate" title={typeBreakdownText}>
-                  {typeBreakdownText}
+                  {typeBreakdown.length ? `${formatCount(typeBreakdown.length)} resource types` : typeBreakdownText}
                 </span>
                 <span className="text-blue-600 text-[11px] font-medium flex items-center shrink-0">
                   Hierarchy <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
@@ -816,12 +820,12 @@ export const OverviewPage: React.FC = () => {
                 <Metric
                   label="Queue backlog"
                   value={formatCount(infra?.backlog_messages)}
-                  hint={(infra?.backlog_messages ?? 0) > 0 ? 'Messages waiting' : 'Nothing waiting'}
+                  hint={infra?.backlog_messages == null ? 'Not measured' : infra.backlog_messages > 0 ? 'Messages waiting' : 'Nothing waiting'}
                 />
                 <Metric
-                  label="Quarantine"
+                  label="Ingestion quarantine"
                   value={formatCount(infra?.quarantine_count)}
-                  hint={(infra?.quarantine_count ?? 0) > 0 ? 'Records held back' : 'Empty'}
+                  hint={infra?.quarantine_count == null ? 'Not measured' : infra.quarantine_count > 0 ? 'Ingestion records held back' : 'Empty'}
                 />
                 <Metric
                   label="Connections online"
@@ -922,15 +926,15 @@ export const OverviewPage: React.FC = () => {
                 </div>
                 <span
                   className="text-[12px] text-[#657794] flex items-center gap-1.5"
-                  title={`Historian ${formatBytes(growth?.historian_bytes)} · Metadata ${formatBytes(growth?.metadata_bytes)}`}
+                  title={`Historian ${formatBytes(growth?.historian_bytes, 2)} · Metadata ${formatBytes(growth?.metadata_bytes, 2)}. The total is calculated from bytes before rounding.`}
                 >
                   <HardDrive className="w-3.5 h-3.5" aria-hidden="true" />
-                  {growth?.disk_bytes == null ? 'Combined size unavailable' : `${formatBytes(growth.disk_bytes)} combined`}
+                  {growth?.disk_bytes == null ? 'Combined size unavailable' : `${formatBytes(growth.disk_bytes, 2)} combined`}
                 </span>
               </div>
 
               <p className="mt-2 text-[11px] text-[#657794]">
-                {growth?.measured_at ? `History snapshot ${timeAgo(growth.measured_at)} · refreshed about every 5 min` : 'History measurement unavailable'}
+                {measuredAt ? `History snapshot ${timeAgo(measuredAt)}${historyStale ? ' · Stale: showing the last successful measurement' : ''}` : 'History measurement unavailable'}
                 {overviewLoadFailed && stats ? ' · Showing last successful data' : ''}
               </p>
 
@@ -974,10 +978,10 @@ export const OverviewPage: React.FC = () => {
                 />
                 <Metric
                   label="Tenant historian DB"
-                  value={formatBytes(growth?.historian_bytes)}
+                  value={formatBytes(growth?.historian_bytes, 2)}
                   hint="On disk, including WAL; deletions may not free space immediately"
                 />
-                <Metric label="Metadata DB" value={formatBytes(growth?.metadata_bytes)} hint="Whole PostgreSQL database" />
+                <Metric label="Metadata DB" value={formatBytes(growth?.metadata_bytes, 2)} hint="Whole PostgreSQL database" />
               </div>
 
               <div className="mt-4 pt-3 border-t border-slate-100 grid grid-cols-2 sm:grid-cols-4 gap-3 text-[12px]">
@@ -996,7 +1000,7 @@ export const OverviewPage: React.FC = () => {
                   <span className="text-[#657794]">Error</span>
                   <span className="font-semibold text-[#111B37] tabular-nums">{formatCount(growth?.recording_error)}</span>
                 </div>
-                <div className="flex items-center gap-2" title="Records written but not yet confirmed by the historian">
+                <div className="flex items-center gap-2" title="Managed recording delivery to the historian; separate from Edge replication">
                   <span className="w-2 h-2 rounded-full bg-[#94A3B8]" aria-hidden="true" />
                   <span className="text-[#657794]">Recording outbox</span>
                   <span className="font-semibold text-[#111B37] tabular-nums">{formatCount(growth?.outbox_pending)}</span>

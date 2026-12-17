@@ -9,14 +9,14 @@ function connectionLabel(): string {
   if (typeof window !== 'undefined' && window.location.protocol === 'http:') {
     return 'Local appliance connection'
   }
-  return 'TLS 1.3 secured'
+  return 'HTTPS connection'
 }
 
 function securityDetail(): string {
   if (typeof window !== 'undefined' && window.location.protocol === 'http:') {
     return 'Local appliance connection'
   }
-  return 'TLS 1.3 & data protection'
+  return 'HTTPS connection'
 }
 
 export const AuthStatusFooter: React.FC<AuthStatusFooterProps> = ({ variant = 'login' }) => {
@@ -54,7 +54,7 @@ export const AuthStatusFooter: React.FC<AuthStatusFooterProps> = ({ variant = 'l
         <ShieldCheck className="w-5 h-5 text-[#0DBA67] shrink-0" aria-hidden="true" />
         <div className="text-left leading-tight">
           <div className="text-[12px] font-bold text-[#111B37]">Data Collector</div>
-          <div className="text-[11px] text-[#657794]">v2.4.0</div>
+          <div className="text-[11px] text-[#657794]">Built into FactoriX</div>
         </div>
       </div>
       <div className="flex items-center justify-center gap-2 px-2 py-1 sm:py-0">
