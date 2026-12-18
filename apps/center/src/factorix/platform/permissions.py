@@ -354,7 +354,6 @@ _add(
     "GET /api/v1/resources/{resource_id}/archive-impact",
     "GET /api/v1/resources/{resource_id}/promote-impact",
     "GET /api/v1/resources/{resource_id}/delete-impact",
-    "GET /api/v1/resources/{resource_id}/factory-restructure-impact",
     "GET /api/v1/resources/{resource_id}/references",
     "GET /api/v1/search",
     "GET /api/v1/signals",
@@ -492,6 +491,7 @@ _add(
 # --- configuration edits (Engineer and Administrator) ---------------------------------------------
 _add(
     CONFIG_WRITE,
+    "GET /api/v1/resources/{resource_id}/factory-restructure-impact",
     "POST /api/v1/connections",
     "DELETE /api/v1/connections/{connection_id}",
     "PATCH /api/v1/connections/{connection_id}",

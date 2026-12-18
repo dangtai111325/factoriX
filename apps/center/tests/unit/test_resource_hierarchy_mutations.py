@@ -289,3 +289,13 @@ async def test_signal_permanent_delete_blocked_by_binding(monkeypatch):
         await signals.delete_signal(None,tenant,actor,ident,"fixture",version=2)
     assert exc.value.code == "DELETE_BLOCKED"
     execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_factory_preview_omits_internal_binding_inventory(monkeypatch):
+    from factorix.modules import resources
+    async def inventory(*args):
+        return {"resources":[{"archived_at":None},{"archived_at":"past"}],"signals":[{"id":"signal"}],"bindings":[{"source_field_id":"field"}],"can_apply":False,"inventory_digest":"digest","cells":[]}
+    monkeypatch.setattr(resources,"_factory_restructure_inventory",inventory)
+    result=await resources.factory_restructure_impact(None,uuid4(),uuid4())
+    assert result == {"can_apply":False,"inventory_digest":"digest","cells":[],"signal_count":1,"binding_count":1,"archived_count":1}

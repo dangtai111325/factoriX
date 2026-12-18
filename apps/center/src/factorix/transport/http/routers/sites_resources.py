@@ -241,6 +241,10 @@ async def insert_resource(resource_id: str, body: InsertResourceIn, request: Req
 @router.get("/api/v1/resources/{resource_id}/factory-restructure-impact")
 async def factory_restructure_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
+    from factorix.application.installation import get_profile
+    profile=await get_profile(session)
+    if not principal.get("is_admin") or not profile or profile.get("role")!="EDGE":
+        raise AppError(403,"FORBIDDEN","Factory restructuring requires the local Edge administrator.")
     rid=parse_uuid(resource_id)
     await assert_not_mirrored_id(session,tenant_id,rid)
     return await resources.factory_restructure_impact(session,tenant_id,rid)

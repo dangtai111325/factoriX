@@ -157,8 +157,8 @@ async def _assert_not_retired(session: AsyncSession, tenant_id: UUID, origin_ins
         WHERE m.tenant_id=:tid AND m.origin_installation_id=:oiid AND m.origin_tenant_id=:otid
           AND m.origin_id=ANY(CAST(:ids AS uuid[])) AND c.operation='TOMBSTONE'
           AND c.payload_json->>'status'='DELETED'
-          AND c.payload_json->>'origin_installation_id'=CAST(:oiid AS text)
-          AND c.payload_json->>'origin_tenant_id'=CAST(:otid AS text)
+          AND c.payload_json->>'origin_installation_id'=m.origin_installation_id::text
+          AND c.payload_json->>'origin_tenant_id'=m.origin_tenant_id::text
           AND c.payload_json->>'origin_id'=m.origin_id::text LIMIT 1""",
         {"tid":tenant_id,"oiid":origin_inst,"otid":origin_tenant,"ids":ids})
     if retired:
