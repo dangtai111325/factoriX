@@ -2984,7 +2984,7 @@ async def test_terminal_retention_eligibility_fixture_only(monkeypatch):
         source,mapped=uuid4(),uuid4()
         await _map_signal(center,ctid,pair['edge_inst_id'],tid,source,mapped)
         now=datetime.now(timezone.utc)
-        records=[dict(stream_kind='signal_operational',source_kind='signal',source_id=source,event_key=f'cleanup-fixture-{i}',value_type='float64',value=float(i),quality='GOOD',event_time=now-timedelta(days=30),source_epoch=1) for i in range(1,3)]
+        records=[dict(stream_kind='signal_operational',source_kind='signal',source_id=source,event_key=f'cleanup-fixture-{i}',value_type='float64',value=float(i),quality='GOOD',event_time=now-timedelta(minutes=1),source_epoch=1) for i in range(1,3)]
         assert (await capture.capture_records(edge,tenant_id=tid,records=records,confirm_ready=True))['captured']==2
         await edge.commit()
         _route_pair_replication(monkeypatch,center,pair['peer'])
