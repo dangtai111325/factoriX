@@ -271,3 +271,21 @@ async def test_permanent_delete_rejects_new_dependency(monkeypatch):
         await resources.promote_resource(None,tenant,actor,ident,resources.PromoteIn(version=1),"fixture",permanent=True,impact_token="same")
     assert exc.value.code == "DELETE_BLOCKED"
     execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_signal_permanent_delete_blocked_by_binding(monkeypatch):
+    from unittest.mock import AsyncMock
+    from factorix.application.collector import signals
+    from factorix.platform.errors import AppError
+    tenant,actor,ident=uuid4(),uuid4(),uuid4()
+    async def fetch(_session,sql,params):
+        if "FROM signal_definitions" in sql: return {"version":2,"status":"ACTIVE"}
+        if "FROM signal_bindings" in sql: return {"found":1}
+        return None
+    monkeypatch.setattr(signals,"fetch_one",fetch)
+    execute=AsyncMock();monkeypatch.setattr(signals,"execute",execute)
+    with pytest.raises(AppError) as exc:
+        await signals.delete_signal(None,tenant,actor,ident,"fixture",version=2)
+    assert exc.value.code == "DELETE_BLOCKED"
+    execute.assert_not_awaited()

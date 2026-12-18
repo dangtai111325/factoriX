@@ -1300,7 +1300,7 @@ export const SignalsCatalogPage: React.FC = () => {
         cancelText="Cancel"
         variant="warning"
         wide
-        confirmDisabled={usage.status === 'loading'}
+        confirmDisabled={usage.status !== 'ready' || usage.models.length > 0}
         error={dialogError}
         onConfirm={handleDisable}
         onCancel={() => setDisableTarget(null)}
@@ -1322,7 +1322,7 @@ export const SignalsCatalogPage: React.FC = () => {
       <ConfirmDialog
         isOpen={Boolean(deleteTarget)}
         title={`Delete signal "${deleteTarget?.key || deleteTarget?.name || ''}"?`}
-        message="Collection stops and the signal is removed from the catalog. Its history stays in storage."
+        message="Permanently deletes the signal only if it has no retained dependencies. Stored history is preserved."
         confirmText="Delete signal"
         busyLabel="Deleting…"
         cancelText="Cancel"
@@ -1338,9 +1338,7 @@ export const SignalsCatalogPage: React.FC = () => {
           onRetry={retryUsage}
           onNavigate={() => setDeleteTarget(null)}
           heading={(count) =>
-            `Used in ${count} data model${count === 1 ? '' : 's'}. ${
-              count === 1 ? 'That model loses' : 'These models lose'
-            } this field: it is marked "Signal deleted" until you remove or replace it.`
+            `Used in ${count} data model${count === 1 ? '' : 's'}. Remove these dependencies before deleting.`
           }
         />
       </ConfirmDialog>
@@ -1353,13 +1351,13 @@ export const SignalsCatalogPage: React.FC = () => {
             ? 'Collection starts again for the selected signals. The collector receives the new configuration.'
             : bulkAction === 'disable'
               ? 'Collection of the selected signals stops until you enable them again. Their history stays in storage.'
-              : 'Collection stops and the selected signals are removed from the catalog. Their history stays in storage.'
+              : 'Permanently deletes the selected signals only if all are free of dependencies. Stored history is preserved.'
         }
         confirmText={bulkAction === 'enable' ? 'Enable signals' : bulkAction === 'disable' ? 'Disable signals' : 'Delete signals'}
         busyLabel={bulkAction === 'enable' ? 'Enabling…' : bulkAction === 'disable' ? 'Disabling…' : 'Deleting…'}
         variant={bulkAction === 'delete' ? 'danger' : bulkAction === 'disable' ? 'warning' : 'primary'}
         wide
-        confirmDisabled={bulkAction !== 'enable' && bulkUsage.status === 'loading'}
+        confirmDisabled={bulkAction === 'delete' ? bulkUsage.status !== 'ready' || bulkUsage.models.length > 0 : bulkAction !== 'enable' && bulkUsage.status === 'loading'}
         error={dialogError}
         onConfirm={runBulk}
         onCancel={() => setBulkAction(null)}
@@ -1371,7 +1369,7 @@ export const SignalsCatalogPage: React.FC = () => {
             onNavigate={() => setBulkAction(null)}
             heading={(count) =>
               `Used in ${count} data model${count === 1 ? '' : 's'}: ${
-                bulkAction === 'delete' ? 'their fields are marked "Signal deleted".' : 'their fields stop receiving new values ("Signal disabled").'
+                bulkAction === 'delete' ? 'remove these dependencies before deleting.' : 'their fields stop receiving new values ("Signal disabled").'
               }`
             }
           />

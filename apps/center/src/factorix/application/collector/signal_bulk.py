@@ -488,18 +488,11 @@ async def bulk_action_signals(session: AsyncSession, tenant_id: UUID, actor: UUI
     elif action == "disable":
         await _set_binding_enabled(session, ids, False)
         await execute(session, "UPDATE signal_definitions SET version = version + 1, updated_at = :now WHERE id = ANY(:ids) AND tenant_id = :tenant_id", {"now": now, "ids": ids, "tenant_id": tenant_id})
-    else:
-        await execute(session, "UPDATE signal_definitions SET status = 'ARCHIVED', archived_at = COALESCE(archived_at, :now), version = version + 1, updated_at = :now WHERE id = ANY(:ids) AND tenant_id = :tenant_id", {"now": now, "ids": ids, "tenant_id": tenant_id})
-        await _set_binding_enabled(session, ids, False)
     await _notify_config_changed(session, tenant_id)
     from factorix.application.replication.catalog_export import emit_catalog_change_safely
 
     for row in owned:
         sid = as_uuid(row["id"])
-        if action == "delete":
-            await emit_catalog_change_safely(session, tenant_id=tenant_id, entity_kind="signal", entity_id=sid,
-                                             operation="TOMBSTONE", payload={"status": "ARCHIVED"})
-            continue
         await emit_catalog_change_safely(
             session,
             tenant_id=tenant_id,
