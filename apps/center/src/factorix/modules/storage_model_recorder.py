@@ -216,7 +216,7 @@ async def ensure_targets(session: Any, tenant_id: UUID) -> None:
     if not isinstance(session, AsyncSession):
         return
     cached = _targets.get(str(tenant_id))
-    if not fresh and cached is not None and time.monotonic() - cached[0] < BINDING_TTL_S:
+    if cached is not None and time.monotonic() - cached[0] < BINDING_TTL_S:
         return
     try:
         async with session.begin_nested():
@@ -229,7 +229,7 @@ async def ensure_targets(session: Any, tenant_id: UUID) -> None:
 
 async def load_targets(session: AsyncSession, tenant_id: UUID, *, fresh: bool = False) -> dict[str, list[RecordingTarget]]:
     cached = _targets.get(str(tenant_id))
-    if cached is not None and time.monotonic() - cached[0] < BINDING_TTL_S:
+    if not fresh and cached is not None and time.monotonic() - cached[0] < BINDING_TTL_S:
         return cached[1]
     rows = await fetch_all(
         session,

@@ -635,7 +635,7 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback():
         tid = seeded['tenant_id']
         async with pg.acquire() as conn:
             await conn.execute("INSERT INTO replica_models (center_id,tenant_id,origin_installation_id,origin_id,name) VALUES ($1,$2,$3,$4,'Live test model')",mapped,tid,origin,source)
-            await conn.execute("UPDATE storage_bindings SET model_id=$1, canonical_source_id='model:' || $1::text || ':' || model_field_path WHERE tenant_id=$2",mapped,tid)
+            await conn.execute("UPDATE storage_bindings SET model_id=$1, canonical_source_id='model:' || $1::uuid::text || ':' || model_field_path WHERE tenant_id=$2",mapped,tid)
         REC.invalidate_bindings(tid)
         now = datetime.now(timezone.utc).replace(microsecond=0)
         sample = LiveSample('model',str(source),1,1,'live-model-1',now,now,now,{'a':125.,'b':150.,'d':275.},'GOOD')
