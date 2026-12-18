@@ -38,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 MAX_BATCH_RECORDS = 500
 MAX_BATCH_BYTES = 1_048_576  # 1 MiB
+MAX_RECORD_BYTES = 262_144
 LEASE_SECONDS = 30
 BACKOFF_CAP_SECONDS = 300
 
@@ -442,7 +443,7 @@ def _pack_bounded_batches(rows: list[dict[str, Any]]) -> tuple[list[list[dict[st
             "content_hash": row["content_hash"],
         }
         encoded_len = len(canonical_json(item).encode("utf-8")) + 2
-        if encoded_len > MAX_BATCH_BYTES:
+        if encoded_len > MAX_BATCH_BYTES or len(canonical_json(item["payload"]).encode("utf-8")) > MAX_RECORD_BYTES:
             oversized.append(row)
             continue
         if cur and (len(cur) >= MAX_BATCH_RECORDS or cur_bytes + encoded_len > MAX_BATCH_BYTES):
@@ -454,6 +455,24 @@ def _pack_bounded_batches(rows: list[dict[str, Any]]) -> tuple[list[list[dict[st
     if cur:
         batches.append(cur)
     return batches, oversized
+
+
+def _select_live_rows(oldest, newest, *, limit: int):
+    """Bounded fair window: oldest keys first; choose newest event within each key."""
+    groups = {}
+    for row in [*oldest, *newest]:
+        key = (row["stream_kind"], row["source_id"], row["stream_generation"],
+               row["source_epoch"], row.get("field_path"), row.get("resource_id"), row["policy_revision"])
+        groups.setdefault(key, {})[row["id"]] = row
+    selected, superseded = [], {}
+    for rows in list(groups.values())[:limit]:
+        candidates = list(rows.values())
+        winner = max(candidates, key=lambda r: (_parse_iso_dt(r["payload_json"]["event_time"]), int(r["seq"])))
+        selected.append(winner)
+        for row in candidates:
+            if row["id"] != winner["id"]:
+                superseded[row["id"]] = int(winner["seq"])
+    return selected, superseded
 
 
 async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
@@ -497,45 +516,39 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
         {"tid": tenant_id, "ptid": ptid, "now": now},
     )
 
-    # 2. Fair selection:
-    #    - Latest lane (EDGE-018): coalesce READY live rows per (stream_kind, source_id), selecting newest first!
-    #    - Historical lane: strictly ordered FIFO (no coalescing).
-    all_live_ready = await fetch_all(
-        session,
-        """
+    # Include the oldest due work, not only the newest tail: a hot source cannot
+    # indefinitely exclude a quiet source. Supersession is restricted to live
+    # rows with the same identity, generation and epoch; history is never folded.
+    live_params = {"tid": tenant_id, "ptid": ptid, "kinds": list(LIVE_STREAMS), "now": now}
+    live_window = """
         SELECT * FROM replication_outbox
         WHERE tenant_id = :tid AND peer_trust_id = :ptid
           AND state = 'READY'
           AND stream_kind = ANY(:kinds)
           AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
-        ORDER BY seq DESC
-        LIMIT 1000
-        """,
-        {"tid": tenant_id, "ptid": ptid, "kinds": list(LIVE_STREAMS), "now": now},
-    )
-    live_rows: list[dict[str, Any]] = []
-    superseded_ids_by_newest: dict[int, list[Any]] = {}
-    seen_live_sources: dict[tuple[str, str], int] = {}
-    for lr in all_live_ready:
-        key = (str(lr["stream_kind"]), str(lr["source_id"]))
-        if key not in seen_live_sources:
-            seen_live_sources[key] = int(lr["seq"])
-            if len(live_rows) < 150:
-                live_rows.append(lr)
-        else:
-            superseded_ids_by_newest.setdefault(seen_live_sources[key], []).append(lr["id"])
-
-    for newest_seq, old_ids in superseded_ids_by_newest.items():
-        await _decrement_pending_bytes(session, ptid, old_ids)
-        await execute(
-            session,
-            """
-            UPDATE replication_outbox
-            SET state = 'ACKED', superseded_by_seq = :sseq, applied_at = :now, updated_at = :now
-            WHERE id = ANY(:ids) AND state = 'READY'
-            """,
-            {"sseq": newest_seq, "now": now, "ids": old_ids},
-        )
+    """
+    oldest = await fetch_all(session, live_window + " ORDER BY seq ASC LIMIT 2500", live_params)
+    newest = await fetch_all(session, live_window + " ORDER BY seq DESC LIMIT 2500", live_params)
+    live_rows, superseded = _select_live_rows(oldest, newest, limit=500)
+    if superseded and _is_postgres(session):
+        # Account only for rows actually transitioned, never for a concurrent fence.
+        changed = await fetch_all(session, """
+            UPDATE replication_outbox AS o
+            SET state = 'ACKED', superseded_by_seq = replacements.seq,
+                applied_at = :now, updated_at = :now
+            FROM unnest(CAST(:ids AS uuid[]), CAST(:seqs AS bigint[])) AS replacements(id, seq)
+            WHERE o.id = replacements.id AND o.state = 'READY'
+            RETURNING o.id
+            """, {"ids": list(superseded), "seqs": list(superseded.values()), "now": now})
+        await _decrement_pending_bytes(session, ptid, [r["id"] for r in changed])
+    elif superseded:
+        for old_id, newest_seq in superseded.items():
+            await _decrement_pending_bytes(session, ptid, [old_id])
+            await execute(session, """
+                UPDATE replication_outbox SET state = 'ACKED', superseded_by_seq = :sseq,
+                    applied_at = :now, updated_at = :now
+                WHERE id = ANY(:ids) AND state = 'READY'
+                """, {"sseq": newest_seq, "now": now, "ids": [old_id]})
 
     hist_rows = await fetch_all(
         session,
@@ -631,7 +644,7 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
             """
             UPDATE replication_outbox
             SET state = 'QUARANTINED', error_code = 'PAYLOAD_TOO_LARGE',
-                error_message = 'Single event exceeded 1 MiB replication limit.',
+                error_message = 'Single event exceeded replication payload or batch limit.',
                 lease_token = NULL, lease_until = NULL, updated_at = :now
             WHERE id = :id AND lease_token = :ltok
             """,
@@ -747,7 +760,7 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                     {"id": row["id"], "ltok": lease_token, "now": ts_now},
                 )
                 receipted += 1
-            elif st in {"IDENTITY_CONFLICT", "QUARANTINED"}:
+            elif st in {"IDENTITY_CONFLICT", "QUARANTINED", "REJECTED"}:
                 await execute(
                     session,
                     """
@@ -911,7 +924,7 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "REJECTED", "reason": "INVALID_TIMESTAMP"})
             continue
 
-        if len(canonical_json(payload).encode("utf-8")) > 262_144:
+        if len(canonical_json(payload).encode("utf-8")) > MAX_RECORD_BYTES:
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "REJECTED", "reason": "RECORD_TOO_LARGE"})
             continue
 
@@ -1135,16 +1148,16 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                 FROM replication_inbox
                 WHERE state = 'RECEIVED'
             ) ranked
-            WHERE rn <= 100
+            WHERE rn <= 500
             ORDER BY received_at ASC, seq ASC
-            LIMIT 450
+            LIMIT 1000
             """,
             {},
         )
     else:
         received_rows = await fetch_all(
             session,
-            "SELECT * FROM replication_inbox WHERE state = 'RECEIVED' ORDER BY received_at ASC, seq ASC LIMIT 450",
+            "SELECT * FROM replication_inbox WHERE state = 'RECEIVED' ORDER BY received_at ASC, seq ASC LIMIT 1000",
             {},
         )
     waiting_rows = await fetch_all(
