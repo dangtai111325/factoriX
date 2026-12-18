@@ -243,3 +243,37 @@ async def authorize_live_samples(
                 raise AppError(403, "LIVE_MODEL_FIELD_NOT_AUTHORIZED", "Live model body contains denied fields.")
         authorized.append((row["center_id"], sample, str(row["data_type"]), row["unit"]))
     return authorized
+
+
+def verify_snapshot_coverage(checkpoint: dict[str, Any], samples: Sequence[LiveSample], expected: dict[str, set[str]]) -> None:
+    """Check both present and missing sets against the receiver's authorized catalog.
+
+    Truncated wire lists carry a digest of the full, independently derived set.
+    Missing observations remain missing; they never synthesize a sample or a deletion.
+    """
+    def fail() -> None:
+        raise AppError(409, "LIVE_SNAPSHOT_COVERAGE", "Snapshot coverage differs from the authorized catalog.")
+
+    if checkpoint.get("schema") != "factorix.live.snapshot.checkpoint.v1" or checkpoint.get("coverage") != "FULL_AUTHORIZED_SCOPE":
+        fail()
+    actual: dict[str, set[str]] = {kind: set() for kind in expected}
+    for sample in samples:
+        if sample.source_kind not in expected or sample.source_id not in expected[sample.source_kind] or sample.source_id in actual[sample.source_kind]:
+            fail()
+        actual[sample.source_kind].add(sample.source_id)
+    missing = {kind: ids - actual[kind] for kind, ids in expected.items()}
+    try:
+        metadata = checkpoint["source_id_metadata"]
+        for label, sets in (("present", actual), ("missing", missing)):
+            declared = checkpoint[f"{label}_source_ids"]
+            if set(declared) != set(expected) or set(metadata[label]) != set(expected):
+                fail()
+            for kind, ids in sets.items():
+                ordered = sorted(ids)
+                meta = metadata[label][kind]
+                if type(meta["count"]) is not int or meta["count"] != len(ordered) or meta["sha256"] != canonical_hash(ordered):
+                    fail()
+                if meta["truncated"] is not (len(ordered) > 512) or declared[kind] != ordered[:512]:
+                    fail()
+    except (KeyError, TypeError, AttributeError):
+        fail()

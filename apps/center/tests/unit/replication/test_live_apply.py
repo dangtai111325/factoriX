@@ -74,3 +74,23 @@ async def test_live_samples_revalidate_policy_and_replica_mapping(monkeypatch, c
             "denied-model-field": "LIVE_MODEL_FIELD_NOT_AUTHORIZED",
         }[case]
     assert fetch_one.await_args_list[0].args[2]["version"] == 3
+
+
+def test_snapshot_coverage_uses_receiver_sets_and_counts_missing_without_writes():
+    from factorix.application.replication.catalog_export import canonical_hash
+    from factorix.application.replication.live_apply import verify_snapshot_coverage
+
+    expected = {"signal": {SAMPLE.source_id, "missing"}, "model": set()}
+    cp = {"schema": "factorix.live.snapshot.checkpoint.v1", "coverage": "FULL_AUTHORIZED_SCOPE",
+          "present_source_ids": {"signal": [SAMPLE.source_id], "model": []},
+          "missing_source_ids": {"signal": ["missing"], "model": []}}
+    cp["source_id_metadata"] = {side: {kind: {"count": len(ids), "sha256": canonical_hash(ids), "truncated": False}
+                                         for kind, ids in cp[side + "_source_ids"].items()} for side in ("present", "missing")}
+    verify_snapshot_coverage(cp, [SAMPLE], expected)
+    with pytest.raises(AppError, match="coverage differs"):
+        verify_snapshot_coverage(cp, [SAMPLE], {"signal": expected["signal"] | {"undeclared"}, "model": set()})
+    with pytest.raises(AppError):
+        verify_snapshot_coverage(cp, [SAMPLE, SAMPLE], expected)
+    cp["source_id_metadata"]["missing"]["signal"]["count"] = 0
+    with pytest.raises(AppError):
+        verify_snapshot_coverage(cp, [SAMPLE], expected)
