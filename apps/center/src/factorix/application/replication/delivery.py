@@ -471,7 +471,9 @@ def _select_live_rows(oldest, newest, *, limit: int):
             valid = valid and canonical_hash(payload) == row["content_hash"]
         except (ValueError, TypeError, KeyError, AttributeError):
             valid = False
-        if not valid:
+        if not valid or int(row.get("attempt_count") or 0) > 0:
+            # Retried READY rows may already be durably received despite a lost HTTP response.
+            # Retry their original identity rather than superseding an uncertain delivery.
             key = (*key, row["id"])
         groups.setdefault(key, {})[row["id"]] = row
     selected, superseded = [], {}
