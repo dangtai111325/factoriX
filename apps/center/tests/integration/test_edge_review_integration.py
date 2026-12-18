@@ -2983,11 +2983,11 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
 
         from dataclasses import replace
 
-        async def refresh(index, at, values, seq, *, acquired=None):
+        async def refresh(index, at, values, seq, *, acquired=None, quality='GOOD'):
             origin,otid,samples=inputs[index]
             observed=acquired or at
             refreshed=[(mid,replace(sample,source_time=observed,received_time=at,acquired_at=observed,
-                                    value=value,sample_seq=seq,event_uid=str(uuid4())),dt,unit)
+                                    value=value,quality=quality,sample_seq=seq,event_uid=str(uuid4())),dt,unit)
                        for (mid,sample,dt,unit),value in zip(samples,values,strict=True)]
             assert len(await persist_live_latest(center,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,
                                                  authorized=refreshed,received_at=at))==2
@@ -3014,9 +3014,26 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
         zero=await body(at)
         assert zero['total_production_rate']==0 and zero['total_power']==10000
         assert zero['specific_energy_rate'] is None
+        at+=timedelta(seconds=1)
+        await refresh(0,at,(130.,4600.),4,quality='BAD')
+        bad=await body(at)
+        assert bad['reason']==SM.REASON_QUALITY and bad['coverage']=='1/2'
+        assert bad['total_power'] is None
+        at+=timedelta(seconds=1)
+        await refresh(0,at,(130.,4600.),5)
+        await refresh(1,at,(170.,5400.),5)
+        assert (await body(at))['status']==SM.STRICT_STATUS_VALID
+        at+=timedelta(seconds=1)
+        await refresh(0,at,(130.,4600.),6,acquired=at+timedelta(milliseconds=1))
+        future=await body(at)
+        assert future['reason']==SM.REASON_CLOCK_FUTURE and future['total_power'] is None
+        at+=timedelta(seconds=1)
+        await refresh(0,at,(130.,4600.),7)
+        await refresh(1,at,(170.,5400.),6)
+        assert (await body(at))['status']==SM.STRICT_STATUS_VALID
         await _sql(center,"UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=:id",id=peers[1])
         at+=timedelta(seconds=1)
-        await refresh(0,at,(130.,4600.),4)
+        await refresh(0,at,(130.,4600.),8)
         lost=await body(at)
         assert lost['total_power'] is None and lost['factory_02_power'] is None and lost['coverage']=='1/2'
 
