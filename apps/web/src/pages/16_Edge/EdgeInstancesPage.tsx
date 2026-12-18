@@ -233,7 +233,7 @@ export const EdgeInstancesPage: React.FC = () => {
                     <td className="px-4 py-3 text-[12px] text-[#334568]">
                       {edge.mount_status === 'ACTIVE' ? (edge.mount_alias || 'Mounted') : edge.mount_status}
                     </td>
-                    <td className="px-4 py-3 font-mono text-[12px] text-[#334568]">{edge.peer_endpoint}</td>
+                    <td className="px-4 py-3 text-[12px] text-[#334568] max-w-[240px]"><span className="block truncate font-mono" title={edge.peer_endpoint}>{edge.peer_endpoint}</span></td>
                     <td className="px-4 py-3">
                       <Badge variant={linkBadgeVariant(edge.link_status)}>{edge.link_status}</Badge>
                     </td>
