@@ -238,7 +238,7 @@ async def load_targets(session: AsyncSession, tenant_id: UUID, *, fresh: bool = 
                    so.parent_name, so.recording_json
             FROM storage_bindings sb
             JOIN replica_models rm ON rm.tenant_id=sb.tenant_id AND rm.accessible AND rm.status='ACTIVE'
-              AND sb.canonical_source_id='mod:' || rm.center_id::text || ':' || sb.model_field_path
+              AND sb.canonical_source_id=concat('mod:', rm.center_id::text, chr(58), sb.model_field_path)
               AND sb.policy_config_json->>'origin_installation_id'=rm.origin_installation_id::text
             JOIN fleet_installations fi ON fi.tenant_id=rm.tenant_id AND fi.origin_installation_id=rm.origin_installation_id
               AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL

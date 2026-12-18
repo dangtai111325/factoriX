@@ -74,7 +74,7 @@ class FakeStore:
                 if sid in ids or (can in canonical):
                     out.append(dict(row))
             return out
-        if "from storage_bindings sb" in low and "sb.source_kind = 'model_field'" in low:
+        if "from storage_bindings sb" in low and ("sb.source_kind = 'model_field'" in low or "sb.source_kind='model_field'" in low):
             return [dict(row) for row in self.model_bindings]
         if "from storage_field_state" in low and "binding_key = any(" in low:
             keys = set(params.get("keys") or [])
