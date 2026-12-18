@@ -292,7 +292,7 @@ async def test_real_pg_tdengine_strict_ack_and_hash_rejection_r03() -> None:
 
 @pytest.mark.asyncio
 async def test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23() -> None:
-    tid, fleet, origin, otid, credential = (uuid4() for _ in range(5))
+    tid, fleet, origin, otid, credential, trust_id = (uuid4() for _ in range(6))
     axes = {
         "link_health": "ONLINE", "runtime_health": {"acquisition_ok": True},
         "ot_connection_health": {"total": 1}, "storage_health": {"postgres_ok": True},
@@ -300,7 +300,8 @@ async def test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23() -> None:
         "data_freshness": {"good_signals": 1},
     }
     heartbeat = {"local_paused": True, "effective_paused": True, "axes": axes}
-    peer = {"tenant_id": tid, "fleet_installation_id": fleet, "credential_id": credential}
+    peer = {"tenant_id": tid, "fleet_installation_id": fleet, "credential_id": credential,
+            "peer_trust_id": trust_id, "key_version": 1}
     async with _pg() as session:
         await _seed_tenant(session, tid)
         params = {"fleet": fleet, "tid": tid, "origin": origin, "otid": otid, "fp": "a" * 64}
@@ -313,7 +314,7 @@ async def test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23() -> None:
             INSERT INTO peer_trust (id, tenant_id, fleet_installation_id, direction, peer_installation_id, peer_tenant_id,
                 peer_role, peer_endpoint, peer_tls_fingerprint, credential_id, token_hash, local_paused, center_paused)
             VALUES (:id, :tid, :fleet, 'CENTER_TO_EDGE', :origin, :otid, 'EDGE', 'https://edge.invalid', :fp, :credential, :digest, TRUE, TRUE)
-        """, **params, id=uuid4(), credential=credential, digest=hash_token(new_token()))
+        """, **params, id=trust_id, credential=credential, digest=hash_token(new_token()))
 
         async def trust(cred):
             return (await _sql(session, """
@@ -349,7 +350,7 @@ async def test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23() -> None:
         from factorix.platform.errors import AppError
         with pytest.raises(AppError) as rejected:
             await rotate_fleet_credential(session, tenant_id=tid, actor_id=uuid4(), fleet_id=fleet)
-        assert rejected.value.code in {"CURRENT_PEER_AMBIGUOUS", "ROTATION_IN_PROGRESS"}
+        assert rejected.value.code == "ROTATION_IN_PROGRESS"
         assert (await _sql(session, "SELECT count(*) FROM peer_trust WHERE tenant_id=:tid", tid=tid)).scalar_one() == 2
         assert rotation["rotation_state"] == "PENDING_DELIVERY"
         assert (await trust(credential))[:2] == ("ROTATING", "PENDING_DELIVERY")
@@ -357,6 +358,11 @@ async def test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23() -> None:
         assert delivered["credential_id"] == str(next_credential)
         assert delivered["key_version"] == rotation["key_version"]
         assert (await trust(credential))[:2] == ("ROTATING", "DELIVERED")
+        await _sql(session, "UPDATE peer_trust SET expires_at=now()-interval '1 second' WHERE id=:id", id=trust_id)
+        assert (await handle_heartbeat(session, peer, heartbeat))["pending_rotation"] is None
+        with pytest.raises(AppError) as in_progress:
+            await rotate_fleet_credential(session, tenant_id=tid, actor_id=uuid4(), fleet_id=fleet)
+        assert in_progress.value.code == "ROTATION_IN_PROGRESS"
         reply = await confirm_credential_rotation(session, peer={**peer, "credential_id": next_credential}, body={})
         assert reply["status"] == "CONFIRMED"
         assert (await trust(next_credential))[:2] == ("ACTIVE", "CONFIRMED")
@@ -364,6 +370,16 @@ async def test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23() -> None:
         retry = await confirm_credential_rotation(session, peer={**peer, "credential_id": next_credential}, body={})
         assert retry == reply
         assert await trust(credential) == ("REVOKED", "CONFIRMED", True, True, True)
+        residue = uuid4()
+        await _sql(session, """
+            INSERT INTO peer_trust (id, tenant_id, fleet_installation_id, direction, peer_installation_id,
+                peer_tenant_id, peer_role, peer_endpoint, peer_tls_fingerprint, credential_id, state, expires_at)
+            VALUES (:id, :tid, :fleet, 'CENTER_TO_EDGE', :origin, :otid, 'EDGE', 'https://edge.invalid',
+                :fp, :cred, 'ROTATING', now()-interval '1 second')
+        """, **params, id=uuid4(), cred=residue)
+        following = await rotate_fleet_credential(session, tenant_id=tid, actor_id=uuid4(), fleet_id=fleet)
+        assert following["key_version"] == rotation["key_version"] + 1
+        assert (await trust(residue))[:2] == ("ROTATING", "IDLE")
 
 
 @pytest.mark.asyncio

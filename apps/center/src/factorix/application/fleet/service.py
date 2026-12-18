@@ -1370,7 +1370,7 @@ def _rotation_scopes_param(trust: dict[str, Any]) -> str:
 
 def _rotation_export_scope_param(trust: dict[str, Any]) -> str:
     scope = _rotation_json_value(trust.get("export_scope_json"), field_name="export_scope_json")
-    if not isinstance(scope, dict) or scope.get("mode") not in {"ALL", "SELECTED"}:
+    if not isinstance(scope, dict) or scope.get("mode") not in ("ALL", "SELECTED"):
         raise _rotation_invalid("Current peer export_scope_json is invalid.")
     for key in _ROTATION_EXPORT_SCOPE_LISTS:
         if key in scope and scope[key] is not None:
@@ -1453,9 +1453,12 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
     trust_rows = trust_rows or []
     if not trust_rows:
         raise AppError(409, "CURRENT_PEER_MISSING", "No current trust record exists for this Edge.")
-    if len(trust_rows) != 1:
+    active = [row for row in trust_rows if row.get("state") == "ACTIVE"]
+    if not active:
+        raise AppError(409, "ROTATION_IN_PROGRESS", "A credential rotation is already in progress for this Edge.")
+    if len(active) != 1:
         raise AppError(409, "CURRENT_PEER_AMBIGUOUS", "Multiple current trust records exist for this Edge.")
-    trust = trust_rows[0]
+    trust = active[0]
     if not isinstance(trust, dict):
         raise _rotation_invalid()
     try:
@@ -1468,11 +1471,6 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
         raise _rotation_invalid()
     if trust.get("revoked_at") is not None:
         raise _rotation_invalid("Current peer trust has been revoked.")
-    trust_state = trust.get("state")
-    if trust_state == "ROTATING":
-        raise AppError(409, "ROTATION_IN_PROGRESS", "A credential rotation is already in progress for this Edge.")
-    if trust_state != "ACTIVE":
-        raise _rotation_invalid("Current peer trust is not active.")
     if str(trust.get("direction") or "") != "CENTER_TO_EDGE" or str(trust.get("peer_role") or "") != "EDGE":
         raise _rotation_invalid()
     if not _same_uuid_value(trust.get("peer_installation_id"), fresh_origin) or not _same_uuid_value(trust.get("peer_tenant_id"), fresh_origin_tenant):
@@ -1480,6 +1478,28 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
     expires_at = trust.get("expires_at")
     if expires_at is not None and _rotation_utc(expires_at, field_name="expires_at") <= _rotation_utc(now, field_name="now"):
         raise _rotation_invalid("Current peer credential has expired.")
+    for predecessor in trust_rows:
+        if predecessor is trust or predecessor.get("revoked_at") is not None:
+            continue
+        old_expiry = predecessor.get("expires_at")
+        expired = old_expiry is not None and _rotation_utc(old_expiry, field_name="expires_at") <= now
+        same_peer = (
+            predecessor.get("direction") == "CENTER_TO_EDGE" and predecessor.get("peer_role") == "EDGE"
+            and _same_uuid_value(predecessor.get("peer_installation_id"), fresh_origin)
+            and _same_uuid_value(predecessor.get("peer_tenant_id"), fresh_origin_tenant)
+        )
+        pending = (
+            same_peer and trust.get("rotation_state") in ("PENDING_DELIVERY", "DELIVERED")
+            and predecessor.get("rotation_state") in ("PENDING_DELIVERY", "DELIVERED")
+            and _same_uuid_value(predecessor.get("pending_credential_id"), trust["credential_id"])
+            and predecessor.get("pending_key_version") == trust.get("key_version")
+        )
+        if pending:
+            raise AppError(409, "ROTATION_IN_PROGRESS", "A credential rotation is already in progress for this Edge.")
+        if not expired:
+            raise AppError(409, "CURRENT_PEER_AMBIGUOUS", "Multiple current trust records exist for this Edge.")
+    if trust.get("rotation_state") in ("PENDING_DELIVERY", "DELIVERED"):
+        raise _rotation_invalid("Current peer rotation has no matching predecessor.")
     transport = trust.get("live_transport")
     if not isinstance(transport, str) or transport not in _ROTATION_LIVE_TRANSPORTS:
         raise _rotation_invalid("Current peer live_transport is invalid.")
@@ -1491,6 +1511,8 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
     sync_paused = bool(_rotation_bool(trust, "sync_paused") or local_paused or center_paused or security_suspended)
 
     overlap_until = now + timedelta(minutes=CREDENTIAL_OVERLAP_MINUTES)
+    if expires_at is not None:
+        overlap_until = min(overlap_until, _rotation_utc(expires_at, field_name="expires_at"))
     cur = await fetch_one(
         session,
         "SELECT MAX(key_version) AS max_ver FROM peer_trust WHERE fleet_installation_id = :fid AND tenant_id = :tid",
@@ -1501,7 +1523,7 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
         session,
         """
         UPDATE peer_trust
-        SET state = 'ROTATING', expires_at = COALESCE(expires_at, :exp), updated_at = :now
+        SET state = 'ROTATING', expires_at = LEAST(COALESCE(expires_at, :exp), :exp), updated_at = :now
         WHERE id = :trust_id AND fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ACTIVE'
         """,
         {"trust_id": trust_id, "fid": fleet_id, "tid": tenant_id, "exp": overlap_until, "now": now},
@@ -1807,27 +1829,33 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
     rot_row = await fetch_one(
         session,
         """
-        SELECT pending_credential_id, pending_key_version, pending_encrypted_token
-        FROM peer_trust
-        WHERE fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ROTATING'
-          AND rotation_state IN ('PENDING_DELIVERY', 'DELIVERED') AND pending_encrypted_token IS NOT NULL
-        ORDER BY updated_at DESC LIMIT 1
+        UPDATE peer_trust old SET rotation_state='DELIVERED', updated_at=:now
+        FROM peer_trust successor
+        WHERE old.id=:id AND old.credential_id=:cid AND old.key_version=:version
+          AND old.tenant_id=:tid AND old.fleet_installation_id=:fid
+          AND old.state='ROTATING' AND old.revoked_at IS NULL
+          AND old.direction='CENTER_TO_EDGE' AND old.peer_role='EDGE'
+          AND old.expires_at > :now
+          AND old.rotation_state IN ('PENDING_DELIVERY', 'DELIVERED') AND old.pending_encrypted_token IS NOT NULL
+          AND successor.tenant_id=old.tenant_id AND successor.fleet_installation_id=old.fleet_installation_id
+          AND successor.peer_installation_id=old.peer_installation_id AND successor.peer_tenant_id=old.peer_tenant_id
+          AND successor.direction=old.direction AND successor.peer_role=old.peer_role
+          AND successor.credential_id=old.pending_credential_id AND successor.key_version=old.pending_key_version
+          AND successor.state='ACTIVE' AND successor.revoked_at IS NULL
+          AND (successor.expires_at IS NULL OR successor.expires_at > :now)
+          AND successor.rotation_state='PENDING_DELIVERY'
+        RETURNING old.pending_credential_id, old.pending_key_version, old.pending_encrypted_token
         """,
-        {"fid": fleet_id, "tid": peer["tenant_id"]},
+        {"id": peer.get("peer_trust_id"), "cid": peer.get("credential_id"), "version": peer.get("key_version"),
+         "fid": fleet_id, "tid": peer["tenant_id"], "now": now},
     )
     if rot_row is not None:
         cfg = get_settings()
-        new_raw = decrypt_secret(cfg.data_key, bytes(rot_row["pending_encrypted_token"]))
         pending_rot = {
             "credential_id": str(rot_row["pending_credential_id"]),
-            "key_version": int(rot_row["pending_key_version"] or 2),
-            "token": new_raw,
+            "key_version": int(rot_row["pending_key_version"]),
+            "token": decrypt_secret(cfg.data_key, bytes(rot_row["pending_encrypted_token"])),
         }
-        await execute(
-            session,
-            "UPDATE peer_trust SET rotation_state = 'DELIVERED', updated_at = :now WHERE fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ROTATING'",
-            {"fid": fleet_id, "tid": peer["tenant_id"], "now": now},
-        )
 
     return {
         "server_time": now.isoformat().replace("+00:00", "Z"),
