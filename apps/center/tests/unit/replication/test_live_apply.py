@@ -32,3 +32,45 @@ def test_legacy_cutover_does_not_compare_durable_sequence_or_clock():
     assert newer_live_sample(SAMPLE, current)
     assert not newer_live_sample(replace(SAMPLE, received_time=NOW - timedelta(seconds=1)), current)
     assert not newer_live_sample(replace(SAMPLE, source_epoch=3), current)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["allow", "deny", "wrong-scope", "wrong-epoch", "obsolete-catalog", "denied-model-field"])
+async def test_live_samples_revalidate_policy_and_replica_mapping(monkeypatch, case):
+    from unittest.mock import AsyncMock
+    from uuid import uuid4
+
+    from factorix.application.replication import live_apply
+
+    source_id, mapped_id, resource, resource_origin, tenant, origin, origin_tenant = (uuid4() for _ in range(7))
+    export = {"mode": "ALL"}
+    if case == "deny":
+        export["denied_signal_ids"] = [str(source_id)]
+    sample = replace(SAMPLE, source_id=str(source_id))
+    if case == "denied-model-field":
+        sample = replace(sample, source_kind="model", value={"private": 5})
+        export["denied_field_paths"] = ["private"]
+    state = dict(applied_revision=17, desired_policy_revision=1, applied_policy_revision=1,
+                 export_scope_json=export, current_epoch=5 if case == "wrong-epoch" else 4)
+    source = dict(origin_id=source_id, center_id=mapped_id, mapped_resource_id=resource,
+                  data_type="float64", unit="t/h")
+    resource_row = dict(center_id=resource, origin_id=resource_origin, mapped_parent_id=None)
+    fetch_one = AsyncMock(side_effect=[state, None])
+    fetch_all = AsyncMock(side_effect=[[source], [resource_row]])
+    monkeypatch.setattr(live_apply, "fetch_one", fetch_one)
+    monkeypatch.setattr(live_apply, "fetch_all", fetch_all)
+    peer = dict(tenant_id=tenant, origin_installation_id=origin, origin_tenant_id=origin_tenant,
+                peer_trust_id=uuid4(), key_version=3)
+    args = dict(peer=peer, catalog_rev=16 if case == "obsolete-catalog" else 17, policy_rev=1,
+                samples=[sample], resource_ids=[str(uuid4() if case == "wrong-scope" else resource_origin)])
+    if case == "allow":
+        assert await live_apply.authorize_live_samples(None, **args) == [(mapped_id, sample, "float64", "t/h")]
+    else:
+        with pytest.raises(AppError) as exc:
+            await live_apply.authorize_live_samples(None, **args)
+        assert exc.value.code == {
+            "deny": "LIVE_SOURCE_NOT_AUTHORIZED", "wrong-scope": "LIVE_SOURCE_NOT_AUTHORIZED",
+            "wrong-epoch": "LIVE_EPOCH_CHANGED", "obsolete-catalog": "LIVE_CATALOG_POLICY_CHANGED",
+            "denied-model-field": "LIVE_MODEL_FIELD_NOT_AUTHORIZED",
+        }[case]
+    assert fetch_one.await_args_list[0].args[2]["version"] == 3

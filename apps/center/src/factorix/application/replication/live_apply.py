@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.ingestion.notify import NOTIFY_CHANNEL_STREAM, _latest_ids_payloads
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
+from factorix.application.replication.policy import filter_model_body, is_record_authorized
 from factorix.modules.common import execute, fetch_all, fetch_one, utcnow
 from factorix.platform.errors import AppError
 from factorix_core.contracts.replication_live import LiveOrderEvidence, LiveSample, live_ordering_key, sample_ordering_key
@@ -131,3 +132,114 @@ async def persist_live_latest(
         await execute(session, "SELECT pg_notify(:channel, payload) FROM unnest(CAST(:payloads AS text[])) AS data(payload)",
                       {"channel": NOTIFY_CHANNEL_STREAM, "payloads": payloads})
     return tuple(row["mapped_source_id"] for row in changed)
+
+
+def _origin_resource_chain(mapped_id: UUID | None, resources: dict[UUID, dict[str, Any]]) -> list[str]:
+    chain: list[str] = []
+    seen: set[UUID] = set()
+    while mapped_id is not None:
+        if mapped_id in seen or mapped_id not in resources:
+            raise AppError(409, "LIVE_RESOURCE_SCOPE_CHANGED", "Live source has no active authorized resource path.")
+        seen.add(mapped_id)
+        node = resources[mapped_id]
+        chain.append(str(node["origin_id"]))
+        mapped_id = node["mapped_parent_id"]
+    return chain
+
+
+async def authorize_live_samples(
+    session: AsyncSession,
+    *,
+    peer: dict[str, Any],
+    catalog_rev: int,
+    policy_rev: int,
+    samples: Sequence[LiveSample],
+    resource_ids: Sequence[str] = (),
+) -> list[tuple[UUID, LiveSample, str, str | None]]:
+    """Authorize against the same Center transaction that will persist the Live batch."""
+    params = {"tid": peer["tenant_id"], "oiid": peer["origin_installation_id"], "otid": peer["origin_tenant_id"]}
+    state = await fetch_one(session, """
+        SELECT c.applied_revision, f.desired_policy_revision, f.applied_policy_revision,
+               pt.export_scope_json, COALESCE(e.current_epoch, 1) AS current_epoch
+        FROM replica_catalog_state c
+        JOIN fleet_installations f ON f.tenant_id=c.tenant_id AND f.origin_installation_id=c.origin_installation_id
+          AND f.origin_tenant_id=c.origin_tenant_id
+        JOIN peer_trust pt ON pt.fleet_installation_id=f.id AND pt.tenant_id=f.tenant_id
+          AND pt.peer_installation_id=f.origin_installation_id AND pt.peer_tenant_id=f.origin_tenant_id
+        LEFT JOIN replica_origin_epochs e ON e.tenant_id=c.tenant_id AND e.origin_installation_id=c.origin_installation_id
+          AND e.origin_tenant_id=c.origin_tenant_id
+        WHERE c.tenant_id=:tid AND c.origin_installation_id=:oiid AND c.origin_tenant_id=:otid
+          AND pt.id=:ptid AND pt.key_version=:version AND pt.state IN ('ACTIVE','ROTATING')
+          AND pt.revoked_at IS NULL AND (pt.expires_at IS NULL OR pt.expires_at > now())
+          AND pt.direction='CENTER_TO_EDGE' AND pt.peer_role='EDGE' AND NOT pt.sync_paused
+          AND f.enrollment_state='CONFIRMED' AND NOT f.desired_paused
+        FOR SHARE OF c, f, pt
+    """, {**params, "ptid": peer["peer_trust_id"], "version": peer["key_version"]})
+    if state is None or int(state["applied_revision"]) != catalog_rev or not (
+        int(state["desired_policy_revision"]) == int(state["applied_policy_revision"]) == policy_rev
+    ):
+        raise AppError(409, "LIVE_CATALOG_POLICY_CHANGED", "Live needs an authorized current catalog and policy revision.")
+    if not samples:
+        return []
+    policy = await fetch_one(session, """SELECT revision, default_mode, rules_json FROM sync_policies
+        WHERE tenant_id=:tid AND origin_installation_id=:oiid FOR SHARE""", params)
+    if int(policy["revision"] if policy else 1) != policy_rev:
+        raise AppError(409, "LIVE_CATALOG_POLICY_CHANGED", "The active Live policy revision changed.")
+    grouped: dict[str, list[UUID]] = {"signal": [], "model": []}
+    for sample in samples:
+        if sample.source_kind not in grouped or sample.field_path is not None:
+            raise AppError(422, "LIVE_INVALID_REPRESENTATION", "Live needs a complete signal or model representation.")
+        if sample.source_epoch != int(state["current_epoch"]):
+            raise AppError(409, "LIVE_EPOCH_CHANGED", "Live sample epoch does not match the current origin epoch.")
+        try:
+            source = UUID(sample.source_id)
+        except ValueError as exc:
+            raise AppError(422, "LIVE_INVALID_SOURCE_ID", "Live source must have a canonical ID.") from exc
+        grouped[sample.source_kind].append(source)
+    sources: dict[tuple[str, UUID], dict[str, Any]] = {}
+    for kind, table, columns in (
+        ("signal", "replica_signals", "r.data_type, r.unit"),
+        ("model", "replica_models", "'json' AS data_type, NULL AS unit"),
+    ):
+        if not grouped[kind]:
+            continue
+        rows = await fetch_all(session, f"""
+            SELECT m.origin_id, m.center_id, r.mapped_resource_id, {columns}
+            FROM replica_identity_map m JOIN {table} r ON r.center_id=m.center_id AND r.tenant_id=m.tenant_id
+              AND r.origin_installation_id=m.origin_installation_id AND r.origin_id=m.origin_id
+            WHERE m.tenant_id=:tid AND m.origin_installation_id=:oiid AND m.origin_tenant_id=:otid
+              AND m.kind=:kind AND m.origin_id=ANY(CAST(:ids AS uuid[])) AND r.accessible AND r.status='ACTIVE'
+            FOR SHARE OF m, r
+        """, {**params, "kind": kind, "ids": grouped[kind]})
+        sources.update({(kind, row["origin_id"]): row for row in rows})
+    resources = await fetch_all(session, """
+        SELECT center_id, origin_id, mapped_parent_id FROM replica_resources
+        WHERE tenant_id=:tid AND origin_installation_id=:oiid AND accessible AND status='ACTIVE'
+        ORDER BY center_id LIMIT 5001 FOR SHARE
+    """, params)
+    if len(resources) > 5000:
+        raise AppError(413, "LIVE_RESOURCE_SCOPE_TOO_LARGE", "Live resource scope exceeds the bounded catalog budget.")
+    resource_by_id = {row["center_id"]: row for row in resources}
+    allowed_roots = set(resource_ids)
+    authorized: list[tuple[UUID, LiveSample, str, str | None]] = []
+    for sample in samples:
+        row = sources.get((sample.source_kind, UUID(sample.source_id)))
+        if row is None:
+            raise AppError(403, "LIVE_SOURCE_NOT_AUTHORIZED", "Live source is not in the authorized catalog.")
+        chain = _origin_resource_chain(row["mapped_resource_id"], resource_by_id)
+        source_id = str(row["origin_id"])
+        scope = {"export_scope": state["export_scope_json"], "policy": policy,
+                 "resource_id": chain[0] if chain else None}
+        if (allowed_roots and not allowed_roots.intersection(chain)) or not is_record_authorized(
+            stream_kind=f"latest_{sample.source_kind}", source_kind=sample.source_kind, source_id=source_id,
+            ancestor_resource_ids=chain[1:], **scope,
+        ):
+            raise AppError(403, "LIVE_SOURCE_NOT_AUTHORIZED", "Live source is outside the current export scope.")
+        if sample.source_kind == "model":
+            if not isinstance(sample.value, dict):
+                raise AppError(422, "LIVE_INVALID_MODEL_BODY", "Live model representation requires a JSON object.")
+            _, denied = filter_model_body(sample.value, model_id=source_id, ancestors=chain[1:], **scope)
+            if denied:
+                raise AppError(403, "LIVE_MODEL_FIELD_NOT_AUTHORIZED", "Live model body contains denied fields.")
+        authorized.append((row["center_id"], sample, str(row["data_type"]), row["unit"]))
+    return authorized
