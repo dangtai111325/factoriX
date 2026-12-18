@@ -1904,3 +1904,39 @@ async def test_real_pg_replica_signal_and_model_binding_resolver_r26() -> None:
                 {"bindings": [{"target_column": "value_f64", "source_kind": "signal", "signal_id": str(signal)}]},
                 owners={})
         assert raised.value.field_errors[0]["code"] == "REPLICA_SIGNAL_UNAVAILABLE"
+
+
+@pytest.mark.asyncio
+async def test_real_pg_live_latest_batch_and_atomic_rollback() -> None:
+    from dataclasses import replace
+
+    from factorix.application.replication.live_apply import persist_live_latest
+    from factorix.platform.errors import AppError
+    from factorix_core.contracts.replication_live import LiveSample
+
+    async with _pg() as center:
+        tenant, origin, origin_tenant, mapped, mapped_other = (uuid4() for _ in range(5))
+        await _seed_tenant(center, tenant)
+        now = datetime.now(timezone.utc)
+        sample = LiveSample(source_kind="signal", source_id=str(uuid4()), source_epoch=3,
+                            sample_seq=5, event_uid="sample-5", source_time=now,
+                            received_time=now, acquired_at=now - timedelta(milliseconds=20),
+                            value=17.25, quality="GOOD")
+        args = dict(tenant_id=tenant, origin_id=origin, origin_tenant_id=origin_tenant, received_at=now)
+        assert await persist_live_latest(center, authorized=[(mapped, sample, "float64", "t/h")], **args) == (mapped,)
+        assert await persist_live_latest(center, authorized=[(mapped, sample, "float64", "t/h")], **args) == ()
+        conflicting = replace(sample, value=0)
+        with pytest.raises(AppError) as conflict:
+            async with center.begin_nested():
+                await persist_live_latest(center, authorized=[(mapped, conflicting, "float64", "t/h")], **args)
+        assert conflict.value.code == "LIVE_SAMPLE_CONFLICT"
+        with pytest.raises(RuntimeError, match="fixture transaction rollback"):
+            async with center.begin_nested():
+                await persist_live_latest(center, authorized=[(mapped_other, sample, "float64", "t/h")], **args)
+                raise RuntimeError("fixture transaction rollback")
+        rows = (await _sql(center, """SELECT mapped_source_id, value_json, unit, source_evidence_json,
+                 event_time, edge_received_time FROM replica_latest WHERE tenant_id=:tid""", tid=tenant)).mappings().all()
+        assert len(rows) == 1 and rows[0]["mapped_source_id"] == mapped
+        assert rows[0]["value_json"] == {"v": 17.25} and rows[0]["unit"] == "t/h"
+        assert rows[0]["event_time"] == sample.acquired_at and rows[0]["edge_received_time"] == now
+        assert rows[0]["source_evidence_json"]["event_uid"] == "sample-5"
