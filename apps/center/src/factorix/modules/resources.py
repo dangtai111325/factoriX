@@ -2997,6 +2997,39 @@ async def promote_impact(session: AsyncSession, tenant_id: UUID, resource_id: UU
     return plan
 
 
+async def permanent_delete_impact(session: AsyncSession, tenant_id: UUID, resource_id: UUID) -> dict[str, Any]:
+    import hashlib
+    current = await _resource(session, tenant_id, resource_id)
+    plan, parent, children = await _compute_promote_plan(session, tenant_id, current)
+    params = {"tenant_id":tenant_id,"resource_id":resource_id,"needle":f"%{resource_id}%"}
+    # Include archived dependencies and non-FK references: deletion must not implicitly SET NULL or cascade.
+    checks = (
+        ("ARCHIVED_CHILD", "SELECT id FROM resources WHERE tenant_id=:tenant_id AND parent_id=:resource_id AND archived_at IS NOT NULL"),
+        ("MODEL_REFERENCE", "SELECT id FROM output_groups WHERE tenant_id=:tenant_id AND resource_id=:resource_id"),
+        ("MODEL_REFERENCE", "SELECT model_id AS id FROM model_refs WHERE tenant_id=:tenant_id AND ref_kind='resource' AND ref_id=:resource_id"),
+        ("LAYOUT_REFERENCE", "SELECT id FROM layout_definitions WHERE tenant_id=:tenant_id AND (scope_resource_id=:resource_id OR draft_json::text ILIKE :needle)"),
+        ("LAYOUT_HISTORY", "SELECT lr.id FROM layout_revisions lr JOIN layout_definitions l ON l.id=lr.layout_id WHERE l.tenant_id=:tenant_id AND lr.elements_json::text ILIKE :needle"),
+        ("DASHBOARD_REFERENCE", "SELECT id FROM dashboards WHERE tenant_id=:tenant_id AND draft_json::text ILIKE :needle"),
+        ("DASHBOARD_HISTORY", "SELECT r.id FROM dashboard_revisions r JOIN dashboards d ON d.id=r.dashboard_id WHERE d.tenant_id=:tenant_id AND COALESCE(r.document_json::text,r.widget_configs_json::text) ILIKE :needle"),
+        ("TEMPLATE_REFERENCE", "SELECT id FROM dashboard_templates WHERE tenant_id=:tenant_id AND document_json::text ILIKE :needle"),
+        ("DRAFT_REFERENCE", "SELECT id FROM storage_object_drafts WHERE tenant_id=:tenant_id AND spec_json::text ILIKE :needle"),
+        ("MOUNT_REFERENCE", "SELECT id FROM edge_mounts WHERE tenant_id=:tenant_id AND center_parent_id=:resource_id"),
+        ("HISTORICAL_RELATION", "SELECT rr.id FROM resource_relations rr JOIN relation_types rt ON rt.id=rr.relation_type_id WHERE rr.tenant_id=:tenant_id AND (rr.from_id=:resource_id OR rr.to_id=:resource_id) AND rt.code<>'CONTAINS'"),
+    )
+    for code, sql in checks:
+        if await fetch_one(session, sql+" LIMIT 1", params):
+            plan["blockers"].append({"code":code,"message":"A retained dependency prevents permanent deletion."})
+    if current.get("archived_at") is not None:
+        plan["blockers"].append({"code":"ARCHIVED","message":"Restore the archived resource before permanent deletion."})
+    for child in children:
+        if parent and child.get("site_id") != parent.get("site_id"):
+            plan["blockers"].append({"code":"CROSS_SITE","message":"Deletion would change an operational site."})
+    plan["can_promote"] = not (plan["blockers"] or plan["conflicts"] or plan["strict_violations"])
+    plan["version"] = int(current["version"])
+    plan["impact_token"] = hashlib.sha256(json.dumps({"id":str(resource_id),"version":plan["version"],"parent_version":parent.get("version") if parent else None,"moves":plan["moves"]},sort_keys=True,default=str).encode()).hexdigest()
+    return plan
+
+
 async def promote_resource(
     session: AsyncSession,
     tenant_id: UUID,
@@ -3004,7 +3037,15 @@ async def promote_resource(
     resource_id: UUID,
     body: PromoteIn,
     correlation_id: str,
+    *, permanent: bool = False, impact_token: str | None = None,
 ) -> dict[str, Any]:
+    if permanent:
+        # Lock resource rows in stable order before recomputing impact. FK-backed
+        # concurrent inserts against the target cannot pass the deletion lock.
+        await fetch_all(session, "SELECT id FROM resources WHERE tenant_id=:tenant_id ORDER BY id FOR UPDATE", {"tenant_id":tenant_id})
+        impact = await permanent_delete_impact(session, tenant_id, resource_id)
+        if not impact["can_promote"] or impact["impact_token"] != impact_token:
+            raise AppError(409,"DELETE_BLOCKED","Deletion impact changed or has dependencies.",extra={"promote_impact":impact})
     current = await _resource(session, tenant_id, resource_id)
     if int(current["version"]) != body.version:
         raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere.")
@@ -3106,43 +3147,59 @@ async def promote_resource(
         """,
         {"moment": moment, "tenant_id": tenant_id, "relation_type_id": contains_id, "resource_id": resource_id},
     )
-    archived_rows = await execute_rowcount(
-        session,
-        """
-        UPDATE resources
-        SET status = 'ARCHIVED', archived_at = :now, parent_id = NULL, path_code = code,
-            version = version + 1, updated_at = :now
-        WHERE id = :id AND tenant_id = :tenant_id AND version = :expected_version AND archived_at IS NULL
-        """,
-        {"now": now, "id": resource_id, "tenant_id": tenant_id, "expected_version": int(current["version"])},
-    )
+    if permanent:
+        # Preserve containment lineage in audit before removing the FK-owned relation records.
+        lineage = await fetch_all(session, """SELECT id,from_id,to_id,valid_from,valid_to,revision
+            FROM resource_relations WHERE tenant_id=:tenant_id AND relation_type_id=:relation_type_id
+              AND (from_id=:resource_id OR to_id=:resource_id)""",{"tenant_id":tenant_id,"relation_type_id":contains_id,"resource_id":resource_id})
+        await audit(session,tenant_id=tenant_id,event_type="RESOURCE_DELETE_LINEAGE",actor_id=actor,
+                    entity_type="resource",entity_id=resource_id,before=[{k:str(v) for k,v in row.items()} for row in lineage],after={"deleted":True},correlation_id=correlation_id)
+        await execute(session,"DELETE FROM resource_relations WHERE tenant_id=:tenant_id AND relation_type_id=:relation_type_id AND (from_id=:resource_id OR to_id=:resource_id)",{"tenant_id":tenant_id,"relation_type_id":contains_id,"resource_id":resource_id})
+        archived_rows = await execute_rowcount(session,"DELETE FROM resources WHERE tenant_id=:tenant_id AND id=:id AND version=:version",{"tenant_id":tenant_id,"id":resource_id,"version":body.version})
+    else:
+        archived_rows = await execute_rowcount(
+            session,
+            """
+            UPDATE resources
+            SET status = 'ARCHIVED', archived_at = :now, parent_id = NULL, path_code = code,
+                version = version + 1, updated_at = :now
+            WHERE id = :id AND tenant_id = :tenant_id AND version = :expected_version AND archived_at IS NULL
+            """,
+            {"now": now, "id": resource_id, "tenant_id": tenant_id, "expected_version": int(current["version"])},
+        )
     if archived_rows != 1:
         raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere. Reload it and try again.")
     await _notify_tree_changed(session, tenant_id)
     await audit(
         session,
         tenant_id=tenant_id,
-        event_type="RESOURCE_PROMOTE",
+        event_type="RESOURCE_DELETE" if permanent else "RESOURCE_PROMOTE",
         actor_id=actor,
         entity_type="resource",
         entity_id=resource_id,
         before={"status": current.get("status") or "ACTIVE", "parent_id": str(parent_id) if parent_id else None, "children": [str(child["id"]) for child in children]},
-        after={"status": "ARCHIVED", "parent_id": None, "promoted_children": moved},
+        after={"status": "DELETED" if permanent else "ARCHIVED", "parent_id": None, "promoted_children": moved},
         correlation_id=correlation_id,
     )
-    result = await get_resource(session, tenant_id, resource_id)
+    result = {"id":str(resource_id),"deleted":True} if permanent else await get_resource(session, tenant_id, resource_id)
     result["preview"] = False
     result["valid"] = True
     result["previous_parent_id"] = str(parent_id) if parent_id else None
     result["promoted_children"] = moved
     result["new_parent"] = {"id": str(parent_id), "name": parent.get("name")} if parent is not None and parent_id else None
     result["catalog_events"] = [
-        {"entity_id": str(resource_id), "operation": "TOMBSTONE", "payload": {"status": "ARCHIVED"}},
+        {"entity_id": str(resource_id), "operation": "TOMBSTONE", "payload": {"status": "DELETED" if permanent else "ARCHIVED"}},
         *[
             {"entity_id": child["id"], "operation": "UPSERT", "payload": _catalog_payload(child)}
             for child in catalog_children
         ],
     ]
+    if permanent:
+        from factorix.application.replication.catalog_export import record_catalog_change
+        # Child UPSERTs precede the tombstone; all are in this transaction, and any journal failure rolls back.
+        events = result.pop("catalog_events")
+        for event in [*events[1:], events[0]]:
+            await record_catalog_change(session,tenant_id=tenant_id,entity_kind="resource",entity_id=as_uuid(event["entity_id"]),operation=event["operation"],payload=event["payload"])
     return result
 
 

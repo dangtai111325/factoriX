@@ -10,6 +10,7 @@ import {
   ArrowRightLeft,
   Edit2,
   Archive,
+  Trash2,
   Share2,
   UploadCloud,
   MoreHorizontal,
@@ -22,6 +23,7 @@ import {
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { Badge, BadgeVariant } from '../../components/common/Badge';
 import { MenuButton } from '../../components/common/MenuButton';
 import { ResourceTypeIcon, resourceTypeLabel } from '../../components/common/ResourceTypeIcon';
@@ -355,6 +357,18 @@ export const FactoryStructurePage: React.FC = () => {
   const moveDeepLinkPending = useRef(searchParams.get('modal') === 'move');
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [archiveTarget, setArchiveTarget] = useState<ResourceNode | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ResourceNode | null>(null);
+  const [deleteImpact, setDeleteImpact] = useState<{ version: number; impact_token: string; can_promote: boolean; parent_name?: string; direct_children: Array<{id: string; name: string}>; blockers: Array<{message: string}>; conflicts: Array<{message: string}>; strict_violations: Array<{message: string}> } | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteTyped, setDeleteTyped] = useState('');
+  const canDelete = authState.status === 'authenticated' && Boolean(authState.user.permissions?.includes('config.write')) && (capabilities.can_manage_local_resources || capabilities.can_manage_enterprise_resources);
+  useEffect(() => {
+    setDeleteImpact(null); setDeleteError(null); setDeleteTyped('');
+    if (!deleteTarget) return;
+    let active = true;
+    api<NonNullable<typeof deleteImpact>>(`/api/v1/resources/${encodeURIComponent(deleteTarget.id)}/delete-impact`).then(result => { if (active) setDeleteImpact(result); }).catch(error => { if (active) setDeleteError(translateApiError(error)); });
+    return () => { active = false; };
+  }, [deleteTarget]);
   const [insertTargetId, setInsertTargetId] = useState<string | null>(null);
   const [insertMode, setInsertMode] = useState<'wrap' | 'under'>('wrap');
   const [referenceAnchorId, setReferenceAnchorId] = useState<string | null>(null);
@@ -1494,6 +1508,7 @@ export const FactoryStructurePage: React.FC = () => {
                 <Button size="sm" variant="secondary" icon={<Edit2 className="w-3.5 h-3.5" />} onClick={() => setEditTargetId(selectedResource.id)}>
                   Edit
                 </Button>
+                {canDelete && <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => setDeleteTarget(selectedResource)}>Delete</Button>}
                 <MenuButton
                   size="sm"
                   label="More"
@@ -1811,6 +1826,32 @@ export const FactoryStructurePage: React.FC = () => {
         onMoveResource={handleMoveResource}
       />
       )}
+
+      <ConfirmDialog
+        isOpen={Boolean(deleteTarget)} title={`Delete ${deleteTarget?.name || 'resource'} permanently?`}
+        message="Only this resource will be deleted. Its direct children will move to its parent. This cannot be undone."
+        confirmLabel="Delete permanently" variant="danger" wide
+        error={deleteError}
+        confirmDisabled={!deleteImpact?.can_promote || deleteTyped !== deleteTarget?.code}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget || !deleteImpact?.can_promote || deleteTyped !== deleteTarget.code) return;
+          try {
+            const params = new URLSearchParams({version:String(deleteImpact.version), impact_token:deleteImpact.impact_token});
+            await api(`/api/v1/resources/${encodeURIComponent(deleteTarget.id)}?${params}`, {method:'DELETE'});
+            setSelectedResourceId(deleteTarget.parentId || '');
+            setDeleteTarget(null); notifyModelChanged('resource'); notifyCatalogChanged('resources','signals');
+            await safeRefresh(); showToast({message:'Resource deleted',tone:'info'});
+          } catch (error) { setDeleteError(translateApiError(error)); setDeleteImpact(null); }
+        }}>
+        {!deleteImpact && !deleteError && <p>Checking dependencies…</p>}
+        {deleteImpact && <div className="space-y-3 text-[12px]">
+          <p>{deleteImpact.direct_children.length} children → {deleteImpact.parent_name || 'Top level'}</p>
+          <ul className="list-disc pl-5">{deleteImpact.direct_children.map(child => <li key={child.id}>{child.name}</li>)}</ul>
+          {[...deleteImpact.blockers,...deleteImpact.conflicts,...deleteImpact.strict_violations].map((item,index) => <p className="text-red-700" key={index}>{item.message}</p>)}
+          {deleteImpact.can_promote && <label className="block">Type {deleteTarget?.code} to confirm<input className="block border rounded px-2 py-1 w-full" value={deleteTyped} onChange={event=>setDeleteTyped(event.target.value)}/></label>}
+        </div>}
+      </ConfirmDialog>
 
       <ArchiveResourceModal
         isOpen={Boolean(archiveTarget)}

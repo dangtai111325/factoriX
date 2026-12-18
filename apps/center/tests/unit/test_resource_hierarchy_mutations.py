@@ -239,3 +239,35 @@ def test_resource_cursor_preserves_equal_codes_across_origins():
     assert _resource_cursor("M1") == ("M1", "~")
     with pytest.raises(AppError):
         _resource_cursor("M1:invalid")
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_rechecks_impact_before_any_mutation(monkeypatch):
+    from unittest.mock import AsyncMock
+    from factorix.modules import resources
+    from factorix.platform.errors import AppError
+    tenant, actor, ident = uuid4(), uuid4(), uuid4()
+    monkeypatch.setattr(resources, "fetch_all", AsyncMock(return_value=[]))
+    monkeypatch.setattr(resources, "permanent_delete_impact", AsyncMock(return_value={"can_promote": True, "impact_token": "new"}))
+    execute = AsyncMock()
+    monkeypatch.setattr(resources,"execute",execute)
+    with pytest.raises(AppError) as exc:
+        await resources.promote_resource(None,tenant,actor,ident,resources.PromoteIn(version=1),"fixture",permanent=True,impact_token="old")
+    assert exc.value.code == "DELETE_BLOCKED"
+    execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_permanent_delete_rejects_new_dependency(monkeypatch):
+    from unittest.mock import AsyncMock
+    from factorix.modules import resources
+    from factorix.platform.errors import AppError
+    tenant, actor, ident = uuid4(), uuid4(), uuid4()
+    monkeypatch.setattr(resources, "fetch_all", AsyncMock(return_value=[]))
+    monkeypatch.setattr(resources, "permanent_delete_impact", AsyncMock(return_value={"can_promote": False, "impact_token": "same", "blockers": [{"code":"MODEL_REFERENCE"}]}))
+    execute = AsyncMock()
+    monkeypatch.setattr(resources,"execute",execute)
+    with pytest.raises(AppError) as exc:
+        await resources.promote_resource(None,tenant,actor,ident,resources.PromoteIn(version=1),"fixture",permanent=True,impact_token="same")
+    assert exc.value.code == "DELETE_BLOCKED"
+    execute.assert_not_awaited()

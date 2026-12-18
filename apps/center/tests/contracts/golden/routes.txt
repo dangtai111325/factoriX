@@ -189,12 +189,14 @@ GET /api/v1/resources/duplicates
 POST /api/v1/resources/import
 POST /api/v1/resources/import/from-topics
 GET /api/v1/resources/neighbors
+DELETE /api/v1/resources/{resource_id}
 GET /api/v1/resources/{resource_id}
 PATCH /api/v1/resources/{resource_id}
 POST /api/v1/resources/{resource_id}/archive
 GET /api/v1/resources/{resource_id}/archive-impact
 POST /api/v1/resources/{resource_id}/attributes/reset
 POST /api/v1/resources/{resource_id}/clone
+GET /api/v1/resources/{resource_id}/delete-impact
 POST /api/v1/resources/{resource_id}/insert
 POST /api/v1/resources/{resource_id}/move
 POST /api/v1/resources/{resource_id}/promote

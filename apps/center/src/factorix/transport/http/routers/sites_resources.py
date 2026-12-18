@@ -238,6 +238,20 @@ async def insert_resource(resource_id: str, body: InsertResourceIn, request: Req
     return result
 
 
+@router.get("/api/v1/resources/{resource_id}/delete-impact")
+async def resource_delete_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    tenant_id, _actor = _ids(principal)
+    return await resources.permanent_delete_impact(session,tenant_id,parse_uuid(resource_id))
+
+
+@router.delete("/api/v1/resources/{resource_id}")
+async def delete_resource(resource_id: str, request: Request, version: int, impact_token: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    tenant_id, actor = _ids(principal)
+    rid = parse_uuid(resource_id)
+    await assert_not_mirrored_id(session,tenant_id,rid)
+    return await resources.promote_resource(session,tenant_id,actor,rid,PromoteIn(version=version),correlation_id(request),permanent=True,impact_token=impact_token)
+
+
 @router.get("/api/v1/resources/{resource_id}/promote-impact")
 async def resource_promote_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
