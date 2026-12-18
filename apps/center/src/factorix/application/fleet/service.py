@@ -24,6 +24,7 @@ from factorix.application.fleet.endpoint_policy import (
 from factorix.application.installation import get_profile, require_capability
 from factorix.application.installation.service import validate_display_name
 from factorix.application.installation.tls_identity import ensure_tls_identity, read_tls_fingerprint
+from factorix.domain.health import heartbeat_fresh
 from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_one, utcnow
 from factorix.platform.errors import AppError
 from factorix.platform.security import decrypt_secret, encrypt_secret, hash_token, new_token, tokens_equal
@@ -1125,6 +1126,20 @@ def _effective_link_status(row: dict[str, Any]) -> str:
     return st
 
 
+def _fleet_sync_state(row: dict[str, Any]) -> str:
+    if row.get("desired_paused"):
+        return "PAUSED"
+    summary = row.get("health_summary_json") or {}
+    axes = summary.get("axes") or {}
+    sync = axes.get("sync_health") or {}
+    if isinstance(sync, dict):
+        pending = sync.get("pending_outbox")
+        age = sync.get("oldest_pending_s")
+        if (isinstance(age, (int, float)) and age > 12) or (isinstance(pending, int) and pending > 500):
+            return "CATCHING_UP"
+    return str(row["sync_state"])
+
+
 def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": str(row["id"]),
@@ -1139,7 +1154,7 @@ def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
         "enrollment_state": str(row["enrollment_state"]),
         "link_status": _effective_link_status(row),
         "runtime_health": str(row["runtime_health"]),
-        "sync_state": "PAUSED" if row.get("desired_paused") else str(row["sync_state"]),
+        "sync_state": _fleet_sync_state(row),
         "desired_paused": bool(row.get("desired_paused")),
         "desired_policy_revision": int(row["desired_policy_revision"]),
         "applied_policy_revision": int(row["applied_policy_revision"]),
@@ -1659,8 +1674,11 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
     token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
     local_tenant = as_uuid(trust["tenant_id"])
     rt = await fetch_all(session, "SELECT role, health, last_heartbeat FROM collector_runtime_status", {})
-    acq_ok = any(r.get("role") == "acquisition" and str(r.get("health") or "").upper() != "DOWN" for r in rt)
-    ing_ok = any(r.get("role") == "ingestion" and str(r.get("health") or "").upper() != "DOWN" for r in rt)
+    now = utcnow()
+    def live_runtime(r):
+        return heartbeat_fresh(r.get("last_heartbeat"), now) and str(r.get("health") or "").upper() not in {"DOWN", "OFFLINE"}
+    acq_ok = any(r.get("role") == "acquisition" and live_runtime(r) for r in rt)
+    ing_ok = any(r.get("role") == "ingestion" and live_runtime(r) for r in rt)
 
     # 7-Axis Health (EDGE-022): real OT connection health, storage health, sync backlog, metadata rev, data freshness
     conn_stats = await fetch_one(
@@ -1677,20 +1695,29 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
     sync_stats = await fetch_one(
         session,
         """
-        SELECT COUNT(*) AS pending,
-               SUM(CASE WHEN state = 'QUARANTINED' THEN 1 ELSE 0 END) AS quarantined
-        FROM replication_outbox WHERE tenant_id = :tid AND state IN ('READY', 'IN_FLIGHT', 'RECEIPTED', 'QUARANTINED')
+        SELECT COUNT(*) FILTER (WHERE state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED')) AS pending,
+               COUNT(*) FILTER (WHERE state = 'QUARANTINED') AS quarantined,
+               MIN(created_at) FILTER (WHERE state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED')) AS oldest_pending
+        FROM replication_outbox WHERE tenant_id = :tid AND state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED','QUARANTINED')
         """,
         {"tid": local_tenant},
     )
     fresh_stats = await fetch_one(
         session,
         """
-        SELECT SUM(CASE WHEN quality = 'GOOD' THEN 1 ELSE 0 END) AS good_cnt,
-               SUM(CASE WHEN quality IN ('BAD', 'STALE') THEN 1 ELSE 0 END) AS bad_cnt
-        FROM latest_signal_state WHERE tenant_id = :tid
+        SELECT COUNT(*) FILTER (WHERE l.quality = 'GOOD' AND
+                   COALESCE(l.last_acquired_at,l.received_time) >= :now -
+                   GREATEST(12000, 2 * COALESCE(s.expected_interval_ms,1000)) * interval '1 millisecond') AS good_cnt,
+               COUNT(*) FILTER (WHERE l.signal_id IS NOT NULL AND (l.quality <> 'GOOD' OR
+                   COALESCE(l.last_acquired_at,l.received_time) < :now -
+                   GREATEST(12000, 2 * COALESCE(s.expected_interval_ms,1000)) * interval '1 millisecond')) AS bad_cnt,
+               COUNT(*) FILTER (WHERE l.signal_id IS NULL) AS no_data_cnt,
+               COUNT(*) FILTER (WHERE l.quality='GOOD') AS raw_good_cnt
+        FROM signal_definitions s LEFT JOIN latest_signal_state l
+          ON l.signal_id=s.id AND l.tenant_id=s.tenant_id
+        WHERE s.tenant_id=:tid AND s.status='ACTIVE'
         """,
-        {"tid": local_tenant},
+        {"tid": local_tenant, "now": now},
     )
     total_conns = int((conn_stats or {}).get("total") or 0)
     healthy_conns = int((conn_stats or {}).get("healthy") or 0) if acq_ok else 0
@@ -1721,11 +1748,14 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
             "pending_outbox": int((sync_stats or {}).get("pending") or 0),
             "pending_bytes": int(trust.get("pending_outbox_bytes") or 0),
             "quarantined": int((sync_stats or {}).get("quarantined") or 0),
+            "oldest_pending_s": max(0, (now - sync_stats["oldest_pending"]).total_seconds()) if (sync_stats or {}).get("oldest_pending") else 0,
         },
         "metadata_health": {"pushed_catalog_rev": int(trust.get("last_pushed_catalog_rev") or 0)},
         "data_freshness": {
             "good_signals": int((fresh_stats or {}).get("good_cnt") or 0),
             "stale_or_bad_signals": int((fresh_stats or {}).get("bad_cnt") or 0),
+            "no_data_signals": int((fresh_stats or {}).get("no_data_cnt") or 0),
+            "source_good_signals": int((fresh_stats or {}).get("raw_good_cnt") or 0),
         },
     }
     body = {
