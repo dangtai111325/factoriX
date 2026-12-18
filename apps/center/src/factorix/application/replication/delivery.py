@@ -1179,11 +1179,14 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
     otid = peer["origin_tenant_id"]
     now = utcnow()
 
-    await _sync_tx(session, lock_key=74200402)
+    pending = []
     results: list[dict[str, Any]] = []
     touched_seqs: dict[tuple[str, UUID], list[int]] = {}
 
     for ev in events:
+        if not isinstance(ev, dict):
+            results.append({"status": "REJECTED", "reason": "INVALID_ENVELOPE"})
+            continue
         skind = str(ev.get("stream_kind") or "")
         sgen_raw = str(ev.get("stream_generation") or "")
         ekey = str(ev.get("event_key") or "").strip()
@@ -1199,6 +1202,7 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
             mrev = int(ev.get("metadata_revision") or 1)
             prev = int(ev.get("policy_revision") or 1)
             epoch = int(ev.get("source_epoch") or 1)
+            protocol = int(payload.get("protocol_version") or 1) if isinstance(payload, dict) else 0
         except Exception:
             results.append({"stream_kind": skind, "stream_generation": sgen_raw, "seq": ev.get("seq"), "event_key": ekey, "status": "REJECTED", "reason": "INVALID_ENVELOPE"})
             continue
@@ -1206,13 +1210,13 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
         if (
             skind not in ALL_STREAMS
             or src_kind not in {"signal", "model", "storage"}
-            or seq <= 0
+            or not 0 < seq < 2**63
             or not ekey
-            or mrev < 1
-            or prev < 1
-            or epoch < 1
+            or not 0 < mrev < 2**31
+            or not 0 < prev < 2**31
+            or not 0 < epoch < 2**63
             or not isinstance(payload, dict)
-            or int(payload.get("protocol_version") or 1) != 1
+            or protocol != 1
             or not payload.get("event_time")
         ):
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "REJECTED", "reason": "INVALID_ENVELOPE"})
@@ -1234,34 +1238,66 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "REJECTED", "reason": "HASH_MISMATCH"})
             continue
 
-        existing = await fetch_one(
-            session,
-            """
-            SELECT state, content_hash, seq FROM replication_inbox
-            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND stream_kind = :skind AND event_key = :ek
-            """,
+        pending.append((len(results), skind, sgen, seq, ekey, src_kind, src_id, epoch, mrev, prev, payload, server_hash))
+        results.append({})
+
+    await _sync_tx(session, lock_key=74200402)
+    postgres = _is_postgres(session)
+    existing_by_key = {}
+    seq_by_key = {}
+    if postgres and pending:
+        scope = {"tid": tenant_id, "oiid": oiid}
+        rows = await fetch_all(session, """
+            SELECT i.stream_kind,i.event_key,i.state,i.content_hash,i.seq
+            FROM replication_inbox i JOIN unnest(CAST(:kinds AS text[]),CAST(:keys AS text[])) k(kind,ek)
+              ON i.stream_kind=k.kind AND i.event_key=k.ek
+            WHERE i.tenant_id=:tid AND i.origin_installation_id=:oiid
+        """, {**scope, "kinds": [r[1] for r in pending], "keys": [r[4] for r in pending]})
+        existing_by_key = {(r["stream_kind"], r["event_key"]): r for r in rows}
+        rows = await fetch_all(session, """
+            SELECT i.stream_kind,i.stream_generation,i.seq,i.event_key
+            FROM replication_inbox i JOIN unnest(CAST(:kinds AS text[]),CAST(:generations AS uuid[]),CAST(:seqs AS bigint[])) k(kind,gen,seq)
+              ON i.stream_kind=k.kind AND i.stream_generation=k.gen AND i.seq=k.seq
+            WHERE i.tenant_id=:tid AND i.origin_installation_id=:oiid
+        """, {**scope, "kinds": [r[1] for r in pending], "generations": [r[2] for r in pending], "seqs": [r[3] for r in pending]})
+        seq_by_key = {(r["stream_kind"], as_uuid(r["stream_generation"]), r["seq"]): r for r in rows}
+    inserts = []
+    insert_sql = """
+        INSERT INTO replication_inbox (
+            id, tenant_id, origin_installation_id, origin_tenant_id, stream_kind, stream_generation, seq,
+            event_key, source_kind, origin_source_id, source_epoch, metadata_revision, policy_revision,
+            payload_json, content_hash, state, received_at
+        )
+        VALUES (
+            :id, :tid, :oiid, :otid, :skind, :sgen, :seq,
+            :ek, :srckind, :srcid, :epoch, :mrev, :prev,
+            CAST(:payload AS jsonb), :chash, 'RECEIVED', :now
+        )
+        """
+    for position, skind, sgen, seq, ekey, src_kind, src_id, epoch, mrev, prev, payload, server_hash in pending:
+        existing = existing_by_key.get((skind, ekey)) if postgres else await fetch_one(
+            session, """SELECT state, content_hash, seq FROM replication_inbox
+            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND stream_kind = :skind AND event_key = :ek""",
             {"tid": tenant_id, "oiid": oiid, "skind": skind, "ek": ekey},
         )
         if existing is not None:
             if not hmac.compare_digest(str(existing["content_hash"]), server_hash):
-                results.append(
-                    {
-                        "stream_kind": skind,
-                        "stream_generation": str(sgen),
-                        "seq": seq,
-                        "event_key": ekey,
-                        "status": "IDENTITY_CONFLICT",
-                        "reason": "Semantic identity already received with different payload hash.",
-                    }
-                )
+                results[position] = {
+                "stream_kind": skind,
+                "stream_generation": str(sgen),
+                "seq": seq,
+                "event_key": ekey,
+                "status": "IDENTITY_CONFLICT",
+                "reason": "Semantic identity already received with different payload hash.",
+            }
                 continue
             cur_st = str(existing["state"])
             ret_st = ("DUPLICATE_APPLIED" if cur_st == "APPLIED" else cur_st if cur_st == "POLICY_EXCLUDED" else "DUPLICATE_RECEIVED")
-            results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": ret_st})
+            results[position] = {"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": ret_st}
             continue
 
         # Ensure seq conflict with DIFFERENT event is flagged explicitly
-        seq_clash = await fetch_one(
+        seq_clash = seq_by_key.get((skind, sgen, seq)) if postgres else await fetch_one(
             session,
             """
             SELECT event_key FROM replication_inbox
@@ -1271,8 +1307,7 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
             {"tid": tenant_id, "oiid": oiid, "skind": skind, "sgen": sgen, "seq": seq},
         )
         if seq_clash is not None and str(seq_clash["event_key"]) != ekey:
-            results.append(
-                {
+            results[position] = {
                     "stream_kind": skind,
                     "stream_generation": str(sgen),
                     "seq": seq,
@@ -1280,44 +1315,36 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
                     "status": "IDENTITY_CONFLICT",
                     "reason": "Stream sequence already occupied by a different event_key.",
                 }
-            )
             continue
 
-        await execute(
-            session,
-            """
-            INSERT INTO replication_inbox (
-                id, tenant_id, origin_installation_id, origin_tenant_id, stream_kind, stream_generation, seq,
-                event_key, source_kind, origin_source_id, source_epoch, metadata_revision, policy_revision,
-                payload_json, content_hash, state, received_at
-            )
-            VALUES (
-                :id, :tid, :oiid, :otid, :skind, :sgen, :seq,
-                :ek, :srckind, :srcid, :epoch, :mrev, :prev,
-                CAST(:payload AS jsonb), :chash, 'RECEIVED', :now
-            )
-            """,
-            {
-                "id": uuid4(),
-                "tid": tenant_id,
-                "oiid": oiid,
-                "otid": otid,
-                "skind": skind,
-                "sgen": sgen,
-                "seq": seq,
-                "ek": ekey,
-                "srckind": src_kind,
-                "srcid": src_id,
-                "epoch": epoch,
-                "mrev": mrev,
-                "prev": prev,
-                "payload": canonical_json(payload),
-                "chash": server_hash,
-                "now": now,
-            },
-        )
+        params = {
+            "id": uuid4(),
+            "tid": tenant_id,
+            "oiid": oiid,
+            "otid": otid,
+            "skind": skind,
+            "sgen": sgen,
+            "seq": seq,
+            "ek": ekey,
+            "srckind": src_kind,
+            "srcid": src_id,
+            "epoch": epoch,
+            "mrev": mrev,
+            "prev": prev,
+            "payload": canonical_json(payload),
+            "chash": server_hash,
+            "now": now,
+        }
+        if postgres:
+            inserts.append(params)
+            existing_by_key[(skind, ekey)] = {"content_hash": server_hash, "state": "RECEIVED"}
+            seq_by_key[(skind, sgen, seq)] = {"event_key": ekey}
+        else:
+            await execute(session, insert_sql, params)
         touched_seqs.setdefault((skind, sgen), []).append(seq)
-        results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "RECEIVED"})
+        results[position] = {"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "RECEIVED"}
+    if inserts:
+        await session.execute(text(insert_sql), inserts)
 
     # O(1) incremental contiguous_received watermark update (EDGE-019)
     received_ckpts: dict[str, int] = {}
