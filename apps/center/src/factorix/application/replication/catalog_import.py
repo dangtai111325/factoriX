@@ -618,7 +618,9 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
         )
 
     ordered = sorted(changes, key=lambda x: int(x.get("revision") or 0))
-    if len(ordered) != to_rev - from_rev + 1 or any(int(ch.get("revision") or 0) != from_rev + i for i,ch in enumerate(ordered)):
+    revisions = sorted({int(ch.get("revision") or 0) for ch in ordered})
+    keys = {(int(ch.get("revision") or 0), str(ch["entity_kind"]), str(ch["entity_id"])) for ch in ordered}
+    if len(keys) != len(ordered) or len(revisions) != to_rev - from_rev + 1 or any(rev != from_rev + i for i, rev in enumerate(revisions)):
         raise AppError(409, "EXPECTED_REVISION", "Catalog changes do not cover the declared revision interval.")
     now = utcnow()
     for ch in ordered:
