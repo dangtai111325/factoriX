@@ -129,7 +129,7 @@ class StorageBindingService:
         page_limit = max(1, min(500, limit))
         leaf_limit = page_limit * 10
         params = {"tid": tenant_id, "needle": (search or "").strip().lower(), "n": leaf_limit + 1}
-        local = await fetch_all(session, """
+        local_query = """
             SELECT s.id,s.resource_id,s.key,s.display_name,s.data_type,s.unit,s.status,s.expected_interval_ms,
                    l.quality,l.last_acquired_at,r.name AS resource_name,r.code AS resource_code,
                    r.parent_id,r.site_id,rt.key AS type_key
@@ -139,9 +139,9 @@ class StorageBindingService:
             LEFT JOIN latest_signal_state l ON l.tenant_id=s.tenant_id AND l.signal_id=s.id
             WHERE s.tenant_id=:tid AND s.status='ACTIVE' AND (s.resource_id IS NULL OR r.id IS NOT NULL)
               AND strpos(lower(concat_ws(' ',s.key,s.display_name,s.data_type,s.unit,r.name,r.code)),:needle)>0
-            ORDER BY s.key,s.id LIMIT :n
-        """, params)
-        mirrors = await fetch_all(session, """
+            """
+        local = await fetch_all(session, local_query + " ORDER BY s.key,s.id LIMIT :n", params)
+        mirror_query = """
             SELECT rs.center_id AS id,rs.mapped_resource_id AS resource_id,rs.key,rs.display_name,rs.data_type,rs.unit,
                    rs.status,rs.expected_interval_ms,rs.origin_installation_id,fi.label AS origin_label,fi.link_status,fi.last_seen_at,
                    rl.source_quality AS quality,rl.event_time AS last_acquired_at,
@@ -161,64 +161,101 @@ class StorageBindingService:
               AND rl.representation='signal' AND rl.origin_installation_id=rs.origin_installation_id AND rl.origin_tenant_id=fi.origin_tenant_id
             WHERE rs.tenant_id=:tid AND rs.accessible AND rs.status='ACTIVE' AND (rs.mapped_resource_id IS NULL OR rr.center_id IS NOT NULL)
               AND strpos(lower(concat_ws(' ',rs.key,rs.display_name,rs.data_type,rs.unit,rr.name,rr.code,fi.label)),:needle)>0
-            ORDER BY rs.key,rs.center_id LIMIT :n
-        """, params)
-        selected = sorted([*local,*mirrors], key=lambda r:(str(r['key']),str(r['id'])))
-        truncated = len(selected)>leaf_limit
-        selected=selected[:leaf_limit]
-        ids=[r['id'] for r in selected]
-        bound_rows=await _safe_fetch_all(session,"""
+            """
+        mirrors = await fetch_all(session, mirror_query + " ORDER BY rs.key,rs.center_id LIMIT :n", params)
+        selected = sorted([*local, *mirrors], key=lambda r: (str(r["key"]), str(r["id"])))
+        truncated = len(selected) > leaf_limit
+        selected = selected[:leaf_limit]
+        ids = [r["id"] for r in selected]
+        bound_rows = await fetch_all(session, """
             SELECT signal_id,canonical_source_id,policy_config_json,physical_db,physical_subtable,target_column
             FROM storage_bindings WHERE tenant_id=:tid AND status='ACTIVE' AND source_kind='signal'
               AND (signal_id=ANY(CAST(:ids AS uuid[])) OR (signal_id IS NULL AND canonical_source_id=ANY(CAST(:canonical AS text[]))))
-        """, {"tid":tenant_id,"ids":ids,"canonical":[f'sig:{sid}' for sid in ids]}) if ids else []
-        owners={}
+            ORDER BY physical_db,physical_subtable,target_column
+        """, {"tid": tenant_id, "ids": ids, "canonical": [f"sig:{sid}" for sid in ids]}) if ids else []
+        owners = {}
         for row in bound_rows:
-            cfg=row.get('policy_config_json') or {}
-            if isinstance(cfg,str): cfg=json.loads(cfg)
-            if not row.get('signal_id') and cfg.get('source_origin')!='REPLICA':
+            cfg = row.get("policy_config_json") or {}
+            if isinstance(cfg, str):
+                cfg = json.loads(cfg)
+            replica = cfg.get("source_origin") == "REPLICA"
+            if bool(row.get("signal_id")) == replica:
                 continue
-            if row.get('signal_id') and cfg.get('source_origin')=='REPLICA':
-                continue
-            owners[(str(row.get('signal_id') or row['canonical_source_id'].removeprefix('sig:')),cfg.get('origin_installation_id') if cfg.get('source_origin')=='REPLICA' else None)]={"database":row['physical_db'],"subtable":row['physical_subtable'],"column":row['target_column']}
-        groups={}; leaves=[]; now=utcnow()
+            sid = str(row.get("signal_id") or row["canonical_source_id"].removeprefix("sig:"))
+            owner = (sid, cfg.get("origin_installation_id") if replica else None)
+            owners.setdefault(owner, {"database": row["physical_db"], "subtable": row["physical_subtable"], "column": row["target_column"]})
+        groups = {}
+        leaves = []
+        now = utcnow()
         for row in selected:
-            sid=str(row['id']); rid=str(row['resource_id']) if row.get('resource_id') else None
-            origin=str(row['origin_installation_id']) if row.get('origin_installation_id') else None
-            label=row.get('origin_label') or ''; link=_effective_link(row,now=now) if origin else None
-            name=row.get('resource_name') or 'Unassigned'
-            fresh=freshness_service().classify(signal_id=row['id'],last_acquired_at=row.get('last_acquired_at'),now=now,expected_interval_ms=row.get('expected_interval_ms'))
-            if origin and link!='ONLINE' and row.get('last_acquired_at') is not None: fresh='STALE'
-            item={"kind":"signal","id":f'sig:{sid}',"canonical_id":f'sig:{sid}',"signal_id":sid,"tenant_id":str(tenant_id),"key":row['key'],"name":row['display_name'],"display_name":f'{label} · {name} / {row["key"]}' if origin else f'{name} / {row["key"]}',"data_type":row['data_type'],"unit":row.get('unit'),"status":row['status'],"quality":row.get('quality') or 'UNKNOWN',"freshness":fresh,"resource_id":rid,"resource_name":name,"expected_interval_ms":row.get('expected_interval_ms'),"origin_installation_id":origin,"origin_label":label,"link_status":link,"replicated":bool(origin),"read_only":bool(origin),"bound_to":owners.get((sid,origin))}
-            item['display_path'] = item['display_name']
-            item['path'] = f'{name} / {row["key"]}'
+            sid = str(row["id"])
+            rid = str(row["resource_id"]) if row.get("resource_id") else None
+            origin = str(row["origin_installation_id"]) if row.get("origin_installation_id") else None
+            label = row.get("origin_label") or ""
+            link = _effective_link(row, now=now) if origin else None
+            name = row.get("resource_name") or "Unassigned"
+            fresh = freshness_service().classify(signal_id=row["id"], last_acquired_at=row.get("last_acquired_at"),
+                                               now=now, expected_interval_ms=row.get("expected_interval_ms"))
+            if origin and link != "ONLINE" and row.get("last_acquired_at") is not None:
+                fresh = "STALE"
+            item = {
+                "kind": "signal", "id": f"sig:{sid}", "canonical_id": f"sig:{sid}", "signal_id": sid,
+                "tenant_id": str(tenant_id), "key": row["key"], "name": row["display_name"],
+                "display_name": f"{label} · {name} / {row['key']}" if origin else f"{name} / {row['key']}",
+                "data_type": row["data_type"], "unit": row.get("unit"), "status": row["status"],
+                "quality": row.get("quality") or "UNKNOWN", "freshness": fresh, "resource_id": rid,
+                "resource_name": name, "expected_interval_ms": row.get("expected_interval_ms"),
+                "origin_installation_id": origin, "origin_label": label, "link_status": link,
+                "replicated": bool(origin), "read_only": bool(origin), "bound_to": owners.get((sid, origin)),
+            }
+            item["display_path"] = item["display_name"]
+            item["path"] = f"{name} / {row['key']}"
             if origin:
-                item['provenance'] = {'owner_kind': 'EDGE_MIRROR', 'origin_installation_id': origin, 'origin_label': label, 'link_status': link, 'effective_mode': 'LATEST'}
+                item["provenance"] = {"owner_kind": "EDGE_MIRROR", "origin_installation_id": origin,
+                                      "origin_label": label, "link_status": link, "effective_mode": "LATEST"}
             leaves.append(item)
-            key=rid or f'unassigned:{origin or "local"}'
-            g=groups.setdefault(key,{"id":key,"name":name,"code":row.get('resource_code') or '',"site_id":str(row['site_id']) if row.get('site_id') else None,"parent_id":str(row['parent_id']) if row.get('parent_id') else None,"type_key":row.get('type_key') or 'resource',"signals":[],"signals_count":0,"origin_label":label,"origin_installation_id":origin,"read_only":bool(origin),"replicated":bool(origin)})
-            g['signals'].append(item);g['signals_count']+=1
-        local_resources = await fetch_all(session, """
-            SELECT r.id,r.name,r.code,r.parent_id,r.site_id,rt.key AS type_key,count(*) OVER() AS total_count
+            key = rid or f"unassigned:{origin or 'local'}"
+            group = groups.setdefault(key, {
+                "id": key, "name": name, "code": row.get("resource_code") or "",
+                "site_id": str(row["site_id"]) if row.get("site_id") else None,
+                "parent_id": str(row["parent_id"]) if row.get("parent_id") else None,
+                "type_key": row.get("type_key") or "resource", "signals": [], "signals_count": 0,
+                "origin_label": label, "origin_installation_id": origin, "read_only": bool(origin), "replicated": bool(origin),
+            })
+            group["signals"].append(item)
+            group["signals_count"] += 1
+        local_resource_query = """
+            SELECT r.id,r.name,r.code,r.parent_id,r.site_id,rt.key AS type_key,1 AS marker
             FROM resources r JOIN resource_types rt ON rt.id=r.type_id
             WHERE r.tenant_id=:tid AND r.archived_at IS NULL AND r.status='ACTIVE'
               AND strpos(lower(concat_ws(' ',r.name,r.code)),:needle)>0
-            ORDER BY r.name,r.id LIMIT :groups
-        """, {**params,"groups":page_limit+1})
-        mirror_resources = await fetch_all(session,"""
+            """
+        local_resources = await fetch_all(session, local_resource_query + " ORDER BY r.name,r.id LIMIT :groups", {**params,"groups":page_limit+1})
+        mirror_resource_query = """
             SELECT rr.center_id AS id,rr.name,rr.code,rr.mapped_parent_id AS parent_id,rr.type_key,
-                   rr.origin_installation_id,fi.label AS origin_label,count(*) OVER() AS total_count
+                   rr.origin_installation_id,fi.label AS origin_label,1 AS marker
             FROM replica_resources rr JOIN fleet_installations fi ON fi.tenant_id=rr.tenant_id AND fi.origin_installation_id=rr.origin_installation_id
             JOIN replica_identity_map im ON im.tenant_id=rr.tenant_id AND im.center_id=rr.center_id
               AND im.origin_installation_id=rr.origin_installation_id AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='resource' AND im.origin_id=rr.origin_id
             WHERE rr.tenant_id=:tid AND rr.status='ACTIVE' AND rr.accessible AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
               AND strpos(lower(concat_ws(' ',rr.name,rr.code,fi.label)),:needle)>0
-            ORDER BY rr.name,rr.center_id LIMIT :groups
-        """, {**params,"groups":page_limit+1})
+            """
+        mirror_resources = await fetch_all(session, mirror_resource_query + " ORDER BY rr.name,rr.center_id LIMIT :groups", {**params,"groups":page_limit+1})
         for row in [*local_resources,*mirror_resources]:
             rid=str(row['id'])
             origin=str(row['origin_installation_id']) if row.get('origin_installation_id') else None
             groups.setdefault(rid,{"id":rid,"name":row['name'],"code":row['code'],"type_key":row['type_key'],"parent_id":str(row['parent_id']) if row.get('parent_id') else None,"site_id":str(row['site_id']) if row.get('site_id') else None,"signals":[],"signals_count":0,"origin_installation_id":origin,"origin_label":row.get('origin_label'),"read_only":bool(origin),"replicated":bool(origin)})
+        count_row = await fetch_one(session, f"""
+            WITH local_matches AS ({local_query}), mirror_matches AS ({mirror_query}),
+                 local_resources AS ({local_resource_query}), mirror_resources AS ({mirror_resource_query})
+            SELECT count(*) AS total FROM (
+                SELECT coalesce(resource_id::text, 'unassigned:local') AS id FROM local_matches
+                UNION SELECT coalesce(resource_id::text, concat('unassigned:',origin_installation_id::text)) FROM mirror_matches
+                UNION SELECT id::text FROM local_resources
+                UNION SELECT id::text FROM mirror_resources
+            ) AS matching_resource_ids
+        """, params)
+        total = int(count_row["total"] if count_row else 0)
         resources = list(groups.values())
         context, context_truncated = await self._hierarchy_context(session, tenant_id, resources)
         for resource in resources:
@@ -228,8 +265,8 @@ class StorageBindingService:
         emitted = {r["id"] for r in resources[:page_limit]}
         ancestors = [row for rid, row in context.items() if rid not in emitted]
         return {"view": "hierarchy", "items": resources[:page_limit], "groups": resources[:page_limit],
-                "sources": leaves, "leaves": leaves, "total": len(resources), "ancestors": ancestors[:5000],
-                "truncated": truncated or len(resources)>page_limit or context_truncated or len(ancestors)>5000}
+                "sources": leaves, "leaves": leaves, "total": total, "ancestors": ancestors[:5000],
+                "truncated": truncated or total > page_limit or context_truncated or len(ancestors)>5000}
 
     async def _hierarchy_context(self, session, tenant_id, resources):
         """Resolve only selected owners and their ancestor closure (depth 16, bounded context)."""
