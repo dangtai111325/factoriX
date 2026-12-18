@@ -2566,3 +2566,69 @@ async def test_real_pg_live_delta_locks_fleet_before_rotating_trust() -> None:
             await asyncio.gather(delta, return_exceptions=True)
         await _purge_committed_tenant(engine, tid)
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("epoch_first", [True, False])
+async def test_real_pg_live_epoch_fence_serializes_first_transition(epoch_first) -> None:
+    from factorix.application.replication.delivery import handle_epoch_transition
+    from factorix.application.replication.live_apply import authorize_live_samples, persist_live_latest
+    from factorix.application.replication.live_cutover import authorize_transport
+    from factorix.platform.errors import AppError
+    from factorix_core.contracts.replication_live import LiveSample
+
+    engine = _committed_engine()
+    fixture = None
+    pending = None
+    try:
+        fixture = await _seed_committed_replica(engine, stream_kinds=[], with_catalog_state=True)
+        tid, origin, otid = fixture["tid"], fixture["origin"], fixture["origin_tenant"]
+        async with AsyncSession(engine) as setup, setup.begin():
+            trust_id, version = (await _sql(setup, """
+                UPDATE peer_trust SET live_transport='WSS_V1'
+                WHERE tenant_id=:tid RETURNING id,key_version
+            """, tid=tid)).one()
+            await _sql(setup, "UPDATE fleet_installations SET applied_policy_revision=1 WHERE id=:id",
+                       id=fixture["fleet"])
+        peer = {**fixture["peer"], "fleet_installation_id": fixture["fleet"],
+                "peer_trust_id": trust_id, "key_version": version}
+        now = datetime.now(timezone.utc)
+        sample = LiveSample('signal', str(fixture["source"]), 1, 1, 'prior-epoch', now, now, now, 21.5, 'GOOD')
+
+        async def apply(session):
+            await authorize_transport(session, peer, snapshot=False)
+            authorized = await authorize_live_samples(session, peer=peer, catalog_rev=1, policy_rev=1, samples=[sample])
+            await persist_live_latest(session, tenant_id=tid, origin_id=origin, origin_tenant_id=otid,
+                                      authorized=authorized, received_at=now)
+
+        async def transition(session):
+            await handle_epoch_transition(session, peer=peer, body={"new_epoch": 2})
+
+        async def commit(operation):
+            async with AsyncSession(engine) as session, session.begin():
+                await operation(session)
+
+        async with AsyncSession(engine) as first, first.begin():
+            await (transition if epoch_first else apply)(first)
+            pending = asyncio.create_task(commit(apply if epoch_first else transition))
+            await asyncio.sleep(0.2)
+            assert not pending.done()
+        if epoch_first:
+            with pytest.raises(AppError) as denied:
+                await asyncio.wait_for(pending, 5)
+            assert denied.value.code == 'LIVE_EPOCH_CHANGED'
+        else:
+            await asyncio.wait_for(pending, 5)
+        async with AsyncSession(engine) as verify:
+            assert (await _sql(verify, "SELECT current_epoch FROM replica_origin_epochs WHERE tenant_id=:tid",
+                               tid=tid)).scalar_one() == 2
+            latest = (await _sql(verify, "SELECT origin_epoch,source_quality FROM replica_latest WHERE tenant_id=:tid",
+                                 tid=tid)).one_or_none()
+            assert latest == (None if epoch_first else (1, 'STALE'))
+    finally:
+        if pending is not None and not pending.done():
+            pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+        if fixture is not None:
+            await _purge_committed_tenant(engine, fixture["tid"])
+        await engine.dispose()

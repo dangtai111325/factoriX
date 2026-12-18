@@ -51,11 +51,11 @@ async def test_live_samples_revalidate_policy_and_replica_mapping(monkeypatch, c
         sample = replace(sample, source_kind="model", value={"private": 5})
         export["denied_field_paths"] = ["private"]
     state = dict(applied_revision=17, desired_policy_revision=1, applied_policy_revision=1,
-                 export_scope_json=export, current_epoch=5 if case == "wrong-epoch" else 4)
+                 export_scope_json=export)
     source = dict(origin_id=source_id, center_id=mapped_id, mapped_resource_id=resource,
                   data_type="float64", unit="t/h")
     resource_row = dict(center_id=resource, origin_id=resource_origin, mapped_parent_id=None)
-    fetch_one = AsyncMock(side_effect=[state, None])
+    fetch_one = AsyncMock(side_effect=[state, None, {"current_epoch": 5 if case == "wrong-epoch" else 4}])
     fetch_all = AsyncMock(side_effect=[[source], [resource_row]])
     monkeypatch.setattr(live_apply, "fetch_one", fetch_one)
     monkeypatch.setattr(live_apply, "fetch_all", fetch_all)

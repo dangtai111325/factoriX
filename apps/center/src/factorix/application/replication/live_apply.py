@@ -162,14 +162,12 @@ async def authorize_live_samples(
     row_locks = "FOR SHARE OF c, f, pt" if samples or checkpoint is not None else ""
     state = await fetch_one(session, f"""
         SELECT c.applied_revision, f.desired_policy_revision, f.applied_policy_revision,
-               pt.export_scope_json, COALESCE(e.current_epoch, 1) AS current_epoch
+               pt.export_scope_json
         FROM replica_catalog_state c
         JOIN fleet_installations f ON f.tenant_id=c.tenant_id AND f.origin_installation_id=c.origin_installation_id
           AND f.origin_tenant_id=c.origin_tenant_id
         JOIN peer_trust pt ON pt.fleet_installation_id=f.id AND pt.tenant_id=f.tenant_id
           AND pt.peer_installation_id=f.origin_installation_id AND pt.peer_tenant_id=f.origin_tenant_id
-        LEFT JOIN replica_origin_epochs e ON e.tenant_id=c.tenant_id AND e.origin_installation_id=c.origin_installation_id
-          AND e.origin_tenant_id=c.origin_tenant_id
         WHERE c.tenant_id=:tid AND c.origin_installation_id=:oiid AND c.origin_tenant_id=:otid
           AND pt.id=:ptid AND pt.key_version=:version AND pt.state IN ('ACTIVE','ROTATING')
           AND pt.revoked_at IS NULL AND (pt.expires_at IS NULL OR pt.expires_at > now())
@@ -187,11 +185,27 @@ async def authorize_live_samples(
         WHERE tenant_id=:tid AND origin_installation_id=:oiid FOR SHARE""", params)
     if int(policy["revision"] if policy else 1) != policy_rev:
         raise AppError(409, "LIVE_CATALOG_POLICY_CHANGED", "The active Live policy revision changed.")
+    epoch_sql = """
+        SELECT current_epoch FROM replica_origin_epochs
+        WHERE tenant_id=:tid AND origin_installation_id=:oiid AND origin_tenant_id=:otid
+        FOR SHARE
+    """
+    epoch = await fetch_one(session, epoch_sql, params)
+    if epoch is None:
+        # Serialize even the first transition, when epoch one is still implicit.
+        await execute(session, """
+            INSERT INTO replica_origin_epochs (tenant_id, origin_installation_id, origin_tenant_id, current_epoch)
+            VALUES (:tid, :oiid, :otid, 1)
+            ON CONFLICT (tenant_id, origin_installation_id, origin_tenant_id) DO NOTHING
+        """, params)
+        epoch = await fetch_one(session, epoch_sql, params)
+    if epoch is None:
+        raise AppError(409, "LIVE_EPOCH_CHANGED", "Live could not lock the current origin epoch.")
     grouped: dict[str, list[UUID]] = {"signal": [], "model": []}
     for sample in samples:
         if sample.source_kind not in grouped or sample.field_path is not None:
             raise AppError(422, "LIVE_INVALID_REPRESENTATION", "Live needs a complete signal or model representation.")
-        if sample.source_epoch != int(state["current_epoch"]):
+        if sample.source_epoch != int(epoch["current_epoch"]):
             raise AppError(409, "LIVE_EPOCH_CHANGED", "Live sample epoch does not match the current origin epoch.")
         try:
             source = UUID(sample.source_id)
@@ -227,7 +241,7 @@ async def authorize_live_samples(
     allowed_roots = set(resource_ids)
     if checkpoint is not None:
         # A peer cannot narrow the snapshot solely by claiming a smaller scope.
-        if checkpoint.get("active_epoch") != int(state["current_epoch"]) or checkpoint.get("catalog_rev") != catalog_rev or checkpoint.get("policy_rev") != policy_rev:
+        if checkpoint.get("active_epoch") != int(epoch["current_epoch"]) or checkpoint.get("catalog_rev") != catalog_rev or checkpoint.get("policy_rev") != policy_rev:
             raise AppError(409, "LIVE_SNAPSHOT_COVERAGE", "Snapshot checkpoint revision or epoch is not current.")
         scope_roots = set((state["export_scope_json"] or {}).get("resource_ids") or []) if (state["export_scope_json"] or {}).get("mode") == "SELECTED" else set()
         if allowed_roots != scope_roots:
