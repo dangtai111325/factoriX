@@ -5,11 +5,11 @@ import { ModalPortal } from '../../components/modals/ModalPortal';
 import { useApp } from '../../store/AppContext';
 import { useInstallation } from '../../features/installation';
 import {
-  attachOrMoveMount,
   pairEdge,
   probeEdge,
   type ProbeEdgeResponse,
 } from '../../features/edge';
+import { EdgeMountPreview } from '../../features/edge/EdgeMountPreview';
 import { translateApiError } from '../../utils/apiErrors';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
 
@@ -37,9 +37,6 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
 
   const [pairing, setPairing] = useState(false);
   const [pairedFleetId, setPairedFleetId] = useState<string | null>(null);
-  const [mountParentId, setMountParentId] = useState<string>('');
-  const [mountAlias, setMountAlias] = useState('');
-  const [mounting, setMounting] = useState(false);
 
   const [error, setError] = useState<string | null>(null);
 
@@ -99,28 +96,6 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
       setError(err instanceof Error ? translateApiError(err) : 'Pairing failed.');
     } finally {
       setPairing(false);
-    }
-  };
-
-  const handleAttach = async () => {
-    if (!pairedFleetId) {
-      onClose();
-      return;
-    }
-    setMounting(true);
-    setError(null);
-    try {
-      await attachOrMoveMount(pairedFleetId, {
-        center_parent_id: mountParentId || null,
-        alias: mountAlias.trim() || null,
-      });
-      notifyCatalogChanged('edge');
-      await onPaired();
-      onClose();
-    } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Mount failed.');
-    } finally {
-      setMounting(false);
     }
   };
 
@@ -288,41 +263,23 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
           </form>
         )}
 
-        {step === 3 && (
+        {step === 3 && pairedFleetId && (
           <div className="space-y-4">
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 p-3.5 text-[13px] text-emerald-800">
               Edge paired cleanly and initial catalog pushed! Optionally mount its hierarchy into your enterprise asset hierarchy now.
             </div>
-            <div>
-              <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center parent resource (optional root)</label>
-              <select
-                value={mountParentId}
-                onChange={(e) => setMountParentId(e.target.value)}
-                className="fx-input w-full"
-              >
-                <option value="">Attach at virtual root (or select Enterprise/Site)</option>
-                {resources.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.name} ({r.code})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div>
-              <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center mount alias (optional)</label>
-              <input
-                value={mountAlias}
-                onChange={(e) => setMountAlias(e.target.value)}
-                placeholder="e.g. Plant-01 Edge"
-                className="fx-input w-full"
-              />
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="secondary" onClick={onClose}>Attach later</Button>
-              <Button variant="primary" onClick={() => void handleAttach()} disabled={mounting}>
-                {mounting ? 'Attaching…' : 'Attach & Finish'}
-              </Button>
-            </div>
+            <EdgeMountPreview
+              edgeId={pairedFleetId}
+              centerResources={resources}
+              inline
+              cancelLabel="Attach later"
+              submitLabel="Attach & Finish"
+              onClose={onClose}
+              onSaved={async () => {
+                notifyCatalogChanged('edge');
+                await onPaired();
+              }}
+            />
           </div>
         )}
       </div>

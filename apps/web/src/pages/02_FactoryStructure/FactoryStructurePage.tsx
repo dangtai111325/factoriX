@@ -32,12 +32,12 @@ import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useAuth } from '../../features/auth';
 import { useInstallation } from '../../features/installation';
 import {
-  attachOrMoveMount,
   getMountedFactoryTree,
   listFleetEdges,
   type FleetEdgeItem,
   type MountedResourceNode,
 } from '../../features/edge';
+import { EdgeMountPreview } from '../../features/edge/EdgeMountPreview';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { ApiError, api } from '../../api/client';
 import { ResourceNode, SignalItem } from '../../types';
@@ -400,9 +400,7 @@ export const FactoryStructurePage: React.FC = () => {
   const [isAttachOpen, setIsAttachOpen] = useState(false);
   const [fleetChoices, setFleetChoices] = useState<FleetEdgeItem[]>([]);
   const [attachEdgeId, setAttachEdgeId] = useState('');
-  const [attachParentId, setAttachParentId] = useState('');
-  const [attachAlias, setAttachAlias] = useState('');
-  const [attaching, setAttaching] = useState(false);
+  const [attachDefaultParentId, setAttachDefaultParentId] = useState('');
 
   const loadCenterMounts = useCallback(async () => {
     if (!capabilities.can_manage_fleet) {
@@ -1204,7 +1202,7 @@ export const FactoryStructurePage: React.FC = () => {
               variant="secondary"
               icon={<Share2 className="w-4 h-4" />}
               onClick={() => {
-                setAttachParentId(selectedResource && !mirroredById.has(selectedResource.id) ? selectedResource.id : '');
+                setAttachDefaultParentId(selectedResource && !mirroredById.has(selectedResource.id) ? selectedResource.id : '');
                 setIsAttachOpen(true);
                 void listFleetEdges({ limit: 200 }).then((res) => {
                   const activeEdges = res.items.filter((x) => x.enrollment_state !== 'REVOKED');
@@ -1918,59 +1916,36 @@ export const FactoryStructurePage: React.FC = () => {
       {isAttachOpen && (
         <ModalPortal>
           <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
-            <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-md shadow-xl space-y-4">
+            <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-lg shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
               <h2 className="text-[17px] font-bold text-[#111B37]">Attach Edge Subtree</h2>
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!attachEdgeId) return;
-                  setAttaching(true);
-                  setPageError(null);
-                  try {
-                    await attachOrMoveMount(attachEdgeId, {
-                      center_parent_id: attachParentId || null,
-                      alias: attachAlias.trim() || null,
-                    });
-                    setIsAttachOpen(false);
+              <div>
+                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Edge installation</label>
+                <select value={attachEdgeId} onChange={(e) => setAttachEdgeId(e.target.value)} className="fx-input w-full" required>
+                  {fleetChoices.length === 0 && <option value="">No paired Edge available</option>}
+                  {fleetChoices.map((fc) => (
+                    <option key={fc.id} value={fc.id}>{fc.label} ({fc.link_status})</option>
+                  ))}
+                </select>
+              </div>
+              {attachEdgeId ? (
+                <EdgeMountPreview
+                  key={attachEdgeId}
+                  edgeId={attachEdgeId}
+                  centerResources={rawResources}
+                  defaultParentId={attachDefaultParentId}
+                  inline
+                  submitLabel="Attach Edge"
+                  onClose={() => setIsAttachOpen(false)}
+                  onSaved={async () => {
                     await loadCenterMounts();
                     showToast({ message: 'Edge attached to the asset hierarchy.', tone: 'info' });
-                  } catch (err) {
-                    setPageError(err instanceof Error ? translateApiError(err) : 'Could not attach Edge.');
-                  } finally {
-                    setAttaching(false);
-                  }
-                }}
-                className="space-y-3"
-              >
-                <div>
-                  <label className="block text-[12px] font-semibold text-[#334568] mb-1">Edge installation</label>
-                  <select value={attachEdgeId} onChange={(e) => setAttachEdgeId(e.target.value)} className="fx-input w-full" required>
-                    {fleetChoices.length === 0 && <option value="">No paired Edge available</option>}
-                    {fleetChoices.map((fc) => (
-                      <option key={fc.id} value={fc.id}>{fc.label} ({fc.link_status})</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center parent resource</label>
-                  <select value={attachParentId} onChange={(e) => setAttachParentId(e.target.value)} className="fx-input w-full">
-                    <option value="">Virtual enterprise root</option>
-                    {rawResources.map((r) => (
-                      <option key={r.id} value={r.id}>{r.name} ({r.code})</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[12px] font-semibold text-[#334568] mb-1">Mount alias (optional)</label>
-                  <input value={attachAlias} onChange={(e) => setAttachAlias(e.target.value)} className="fx-input w-full" maxLength={100} />
-                </div>
-                <div className="flex justify-end gap-2 pt-2">
+                  }}
+                />
+              ) : (
+                <div className="flex justify-end">
                   <Button variant="secondary" type="button" onClick={() => setIsAttachOpen(false)}>Cancel</Button>
-                  <Button variant="primary" type="submit" disabled={attaching || !attachEdgeId}>
-                    {attaching ? 'Attaching…' : 'Attach Edge'}
-                  </Button>
                 </div>
-              </form>
+              )}
             </div>
           </div>
         </ModalPortal>

@@ -183,14 +183,67 @@ export interface EdgeMountItem {
   origin_installation_id: string;
   edge_label: string;
   link_status: LinkStatus;
+  enrollment_state?: string;
   origin_root_id: string | null;
+  origin_root_center_id?: string | null;
   origin_root_name: string | null;
   center_parent_id: string | null;
   center_parent_name: string | null;
   alias: string | null;
   status: MountStatus;
+  catalog_revision?: number;
+  scope_revision?: number;
   version: number;
   updated_at: string;
+}
+
+export interface EdgeMirrorResource {
+  center_id: string;
+  origin_id: string;
+  mapped_parent_id: string | null;
+  type_key: string;
+  code: string;
+  name: string;
+  status: string;
+  revision: number;
+}
+
+export interface MountPreviewRequest {
+  center_parent_id: string | null;
+  origin_root_id: string | null;
+  expected_catalog_revision?: number | null;
+}
+
+export interface AttachOrMoveMountRequest {
+  center_parent_id: string | null;
+  origin_root_id?: string | null;
+  alias?: string | null;
+  expected_version?: number | null;
+  expected_catalog_revision?: number | null;
+}
+
+export interface MountPreviewResponse {
+  preview: true;
+  fleet_installation_id: string;
+  origin_installation_id: string;
+  origin_root_id: string | null;
+  origin_root_center_id: string | null;
+  center_parent_id: string | null;
+  catalog_revision: number;
+  scope_revision: number;
+  origin_resource_count: number;
+  projected_resource_count: number;
+  resources: Array<{
+    id: string;
+    origin_id: string;
+    parent_id: string | null;
+    type_key: string;
+    code: string;
+    name: string;
+    status: string;
+    path_code?: string;
+    is_mount_root?: boolean;
+  }>;
 }
 
 export interface MountedResourceNode {
@@ -216,7 +269,7 @@ export interface EdgeMirrorTabsResponse {
   link_status: LinkStatus;
   catalog_revision: number;
   last_catalog_sync_at: string | null;
-  resources: Array<{ center_id: string; origin_id: string; mapped_parent_id: string | null; type_key: string; code: string; name: string; status: string; revision: number }>;
+  resources: EdgeMirrorResource[];
   connections: Array<{ center_id: string; origin_id: string; name: string; protocol: string; status: string; health: string; last_success_at: string | null; version: number }>;
   signals: Array<{ center_id: string; origin_id: string; mapped_resource_id: string; key: string; display_name: string; data_type: string; unit: string | null; status: string; history_capable: boolean }>;
   models: Array<{ center_id: string; origin_id: string; mapped_resource_id: string | null; name: string; status: string; schema_version: number; fields_json: Array<{ path: string; data_type: string; unit?: string | null }>; revision: number }>;

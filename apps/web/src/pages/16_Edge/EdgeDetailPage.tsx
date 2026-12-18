@@ -14,10 +14,9 @@ import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
-import { ModalPortal } from '../../components/modals/ModalPortal';
 import { useApp } from '../../store/AppContext';
+import { EdgeMountPreview } from '../../features/edge/EdgeMountPreview';
 import {
-  attachOrMoveMount,
   detachMount,
   getFleetEdgeDetail,
   getFleetEdgeMirrors,
@@ -49,8 +48,6 @@ export const EdgeDetailPage: React.FC = () => {
   const [busy, setBusy] = useState(false);
 
   const [mountOpen, setMountOpen] = useState(false);
-  const [mountParentId, setMountParentId] = useState('');
-  const [mountAlias, setMountAlias] = useState('');
   const [revokeOpen, setRevokeOpen] = useState(false);
 
   const load = useCallback(async () => {
@@ -64,8 +61,6 @@ export const EdgeDetailPage: React.FC = () => {
       ]);
       setEdge(detail);
       setMirrors(mir);
-      setMountParentId(detail.center_parent_id || '');
-      setMountAlias(detail.mount_alias || '');
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not load Edge detail.');
     } finally {
@@ -134,27 +129,6 @@ export const EdgeDetailPage: React.FC = () => {
       setNotice('Edge trust revoked. Historical replicas were retained.');
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Revoke failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleSaveMount = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!edgeId) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await attachOrMoveMount(edgeId, {
-        center_parent_id: mountParentId || null,
-        alias: mountAlias.trim() || null,
-      });
-      notifyCatalogChanged('edge');
-      setMountOpen(false);
-      setNotice('Edge hierarchy updated.');
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Mount update failed.');
     } finally {
       setBusy(false);
     }
@@ -335,7 +309,12 @@ export const EdgeDetailPage: React.FC = () => {
                   Detach mount
                 </Button>
               )}
-              <Button variant="primary" size="sm" onClick={() => setMountOpen(true)}>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setMountOpen(true)}
+                disabled={!edge || edge.enrollment_state === 'REVOKED'}
+              >
                 {edge?.mount_status === 'ACTIVE' ? 'Move / Edit Mount' : 'Attach to Asset Hierarchy'}
               </Button>
             </div>
@@ -459,33 +438,17 @@ export const EdgeDetailPage: React.FC = () => {
         </Card>
       )}
 
-      {mountOpen && (
-        <ModalPortal>
-          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
-          <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-md shadow-xl space-y-4">
-            <h2 className="text-[17px] font-bold text-[#111B37]">Attach or Move Edge Mount</h2>
-            <form onSubmit={(e) => void handleSaveMount(e)} className="space-y-3">
-              <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center Parent Resource</label>
-                <select value={mountParentId} onChange={(e) => setMountParentId(e.target.value)} className="fx-input w-full">
-                  <option value="">Virtual enterprise root</option>
-                  {centerResources.map((r) => (
-                    <option key={r.id} value={r.id}>{r.name} ({r.code})</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Mount Alias (optional)</label>
-                <input value={mountAlias} onChange={(e) => setMountAlias(e.target.value)} className="fx-input w-full" maxLength={100} />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="secondary" type="button" onClick={() => setMountOpen(false)}>Cancel</Button>
-                <Button variant="primary" type="submit" disabled={busy}>Save mount</Button>
-              </div>
-            </form>
-          </div>
-          </div>
-        </ModalPortal>
+      {mountOpen && edgeId && (
+        <EdgeMountPreview
+          edgeId={edgeId}
+          centerResources={centerResources}
+          onClose={() => setMountOpen(false)}
+          onSaved={async () => {
+            notifyCatalogChanged('edge');
+            setNotice('Edge hierarchy updated.');
+            await load();
+          }}
+        />
       )}
 
       {revokeOpen && edge && (
