@@ -289,6 +289,42 @@ export function compareOffsetMs(c: CompareOffset, spanMs: number): number {
   return 0;
 }
 
+/** Stable cache key for query results, events and live pushes: representation + sources + range + comparison. */
+export function historianQueryKey(s: Pick<ViewState, 'sources' | 'mode' | 'range' | 'compare'>): string {
+  const range = s.range.kind === 'preset' ? `preset:${s.range.preset}` : `abs:${s.range.startMs}-${s.range.endMs}`;
+  return [s.mode, s.sources.join(','), range, s.compare].join('|');
+}
+
+/** Follow is allowed only for selected series on a relative "last …" range. */
+export function historianFollowOn(s: Pick<ViewState, 'sources' | 'range' | 'live'>): boolean {
+  return s.live && s.range.kind === 'preset' && s.sources.length > 0;
+}
+
+/**
+ * Only Raw mode consumes the live WebSocket stream. Stored/Reconstructed follow mode uses bounded query
+ * refresh so LATEST / model samples are never mixed into stored history.
+ */
+export function historianStreamOn(s: Pick<ViewState, 'sources' | 'mode' | 'range' | 'live'>): boolean {
+  return historianFollowOn(s) && s.mode === 'operational';
+}
+
+/** Event query for one representation: raw quality transitions are Raw-only; timestamps are fixed UTC. */
+export function historianEventQuery(
+  mode: HistorianMode,
+  sources: string[],
+  startMs: number,
+  endMs: number,
+): { start: string; end: string; types: string[]; signal_ids: string[]; limit: number } {
+  const signalIds = mode === 'operational' ? sources.filter((t) => kindOfToken(t) === 'signal') : [];
+  return {
+    start: new Date(startMs).toISOString(),
+    end: new Date(endMs).toISOString(),
+    types: ['EPOCH_RESET', 'STORAGE_OPERATION', ...(signalIds.length ? ['QUALITY_TRANSITION'] : [])],
+    signal_ids: signalIds,
+    limit: 500,
+  };
+}
+
 export function rangeLabel(r: RangeState): string {
   if (r.kind === 'preset') return `Last ${r.preset}`;
   return `${formatDateTime(r.startMs)} → ${formatDateTime(r.endMs)}`;
