@@ -506,7 +506,15 @@ async def ingest_catalog_snapshot_chunk(session: AsyncSession, *, peer: dict[str
     origin_inst_id = peer["origin_installation_id"]
     origin_tenant_id = peer["origin_tenant_id"]
 
-    await _sync_tx(session, lock_key=74200301)
+    # Snapshot and delta activation share the transaction lock. A delayed snapshot must
+    # never replace a projection after the origin has applied a newer revision.
+    await _sync_tx(session, lock_key=74200302)
+    state = await fetch_one(session, """SELECT applied_revision, scope_revision FROM replica_catalog_state
+        WHERE tenant_id=:tid AND origin_installation_id=:oiid""", {"tid":tenant_id,"oiid":origin_inst_id})
+    if state is not None and int(manifest["catalog_revision"]) < int(state["applied_revision"]):
+        raise AppError(409, "STALE_CATALOG", "Snapshot is older than the applied catalog revision.")
+    if state is not None and int(manifest.get("scope_revision") or 1) < int(state.get("scope_revision") or 1):
+        raise AppError(409, "STALE_SCOPE", "Snapshot is older than the applied export scope.")
     existing = await fetch_one(
         session,
         """
@@ -609,8 +617,11 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
             extra={"expected_revision": applied + 1, "applied_revision": applied},
         )
 
+    ordered = sorted(changes, key=lambda x: int(x.get("revision") or 0))
+    if len(ordered) != to_rev - from_rev + 1 or any(int(ch.get("revision") or 0) != from_rev + i for i,ch in enumerate(ordered)):
+        raise AppError(409, "EXPECTED_REVISION", "Catalog changes do not cover the declared revision interval.")
     now = utcnow()
-    for ch in sorted(changes, key=lambda x: int(x.get("revision") or 0)):
+    for ch in ordered:
         kind = str(ch["entity_kind"])
         origin_id = UUID(str(ch["entity_id"]))
         op = str(ch["operation"]).upper()
