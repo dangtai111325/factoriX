@@ -42,3 +42,7 @@ Trong Manager, chọn instance theo URL/ID trước khi đọc trạng thái, b�
 - Trong **Storage**, có thể chọn Signal trực tiếp thay cho model field. Kiểm kiểu cột và trạng thái ghi; thông báo chờ không có nghĩa đã ghi thành công. **Stored** chỉ hiển thị bản ghi Historian xác nhận. **Latest** là giá trị gần nhất, không phải lịch sử; chính sách LATEST không đồng bộ lịch sử.
 - **Dashboards → Remote (Edge)** hiển thị revision đã publish, chỉ đọc, theo quyền và nguồn Edge. Nếu tài liệu hoặc nguồn không ánh xạ được, hoặc dashboard cần bộ chọn nguồn động không hỗ trợ ở Center, mở dashboard tại Edge. Gợi ý thay binding chỉ áp dụng khi người dùng sửa bản nháp; revision đã publish không tự thay đổi.
 - Trong **Overview / Fleet**, phân biệt chất lượng nguồn, tuổi mẫu, trạng thái kết nối và tồn đọng đồng bộ. Số liệu độ trễ trên màn hình là ảnh chụp mẫu dữ liệu hiện tại, không phải chứng nhận SLO. Backfill ô chưa xác định không được hiểu là 0.
+
+## Giao diện tổng quan
+
+Cả Edge và Center giữ Overview gọn, không có hai panel chẩn đoán độ trễ và quarantine chi tiết. Center có Edge fleet trong Pipeline & infrastructure health. Trong Signals chọn All factories hoặc từng nhà máy; dashboard từ Edge chỉ được liệt kê ở Center. Dấu gạch ngang ở chỉ số pending là chưa xác định, không phải bằng 0.

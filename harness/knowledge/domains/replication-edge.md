@@ -59,3 +59,7 @@ Verification: existing offline Python tests and browser acceptance must be repea
 ## Catalog and latest reads
 
 Center merges local and accessible mirrors while retaining mapped identifiers and origin attribution. Mirrored live subscriptions validate the requested signal scope; committed updates publish compact latest IDs and are resolved against current permitted rows. Replication link, pending age, and source freshness are separate diagnostics. Snapshot latency percentiles are not a sustained end-to-end SLO measurement. Unknown backfill coverage is not zero, and LATEST is not retained history.
+
+## Independent heartbeat and receipt polling
+
+The leader runs heartbeat and receipt polling independently of the health sweep and send cycle. Heartbeat uses bounded pending stream heads and the durable byte counter; exact pending/quarantined counts are optional and may be unknown. Receipt updates only account for actually transitioned rows. Manual synchronization retains both operations. Runtime performance requires separate measurement.
