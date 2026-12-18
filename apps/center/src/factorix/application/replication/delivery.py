@@ -1416,12 +1416,18 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
             )
             pending_live_ids.append((r["id"], stream_key, seq_val))
 
+    if pending_live_ids and _is_postgres(session):
+        await execute(session, """UPDATE replication_inbox
+            SET state='APPLIED', reason_code=NULL, applied_at=:now
+            WHERE id=ANY(CAST(:ids AS uuid[]))""",
+            {"ids": [r[0] for r in pending_live_ids], "now": now})
     for inbox_id, stream_key, seq_val in pending_live_ids:
-        await execute(
-            session,
-            "UPDATE replication_inbox SET state = 'APPLIED', reason_code = NULL, applied_at = :now WHERE id = :id",
-            {"id": inbox_id, "now": now},
-        )
+        if not _is_postgres(session):
+            await execute(
+                session,
+                "UPDATE replication_inbox SET state = 'APPLIED', reason_code = NULL, applied_at = :now WHERE id = :id",
+                {"id": inbox_id, "now": now},
+            )
         applied += 1
         touched_seqs.setdefault(stream_key, []).append(seq_val)
         touched_edges.add((stream_key[0], stream_key[1]))
