@@ -53,6 +53,8 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
                 if row["status"] != "ARCHIVED" and row["display_name"].lower() == p["name"].lower() and (p["exclude"] is None or row["id"] != p["exclude"]):
                     return {"id": row["id"]}
             return None
+        if sql.strip().startswith("SELECT 1 FROM"):
+            return None
         if "FROM model_state" in sql:
             return None
         if "FROM output_groups" in sql:
@@ -94,6 +96,10 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
         row = db.models.get(str(p["id"]))
         if row is None or row["version"] != p["version"]:
             return 0
+        if "DELETE FROM output_groups" in sql:
+            db.statements.append(sql)
+            del db.models[str(p["id"])]
+            return 1
         row.update(display_name=p["name"], description=p["description"], sample_ms=p["sample_ms"], spec_json=json.loads(p["spec"]), version=row["version"] + 1)
         return 1
 
@@ -108,6 +114,11 @@ def store(monkeypatch: pytest.MonkeyPatch) -> Store:
 
     for name, fn in (("fetch_one", fetch_one), ("fetch_all", fetch_all), ("execute", execute), ("execute_rowcount", execute_rowcount), ("audit", audit)):
         monkeypatch.setattr(DM, name, fn)
+    from factorix.application.replication import catalog_export
+    async def journal(_s: Any, **kw: Any) -> int:
+        db.statements.append("CATALOG " + kw["operation"])
+        return 1
+    monkeypatch.setattr(catalog_export,"record_catalog_change",journal)
     monkeypatch.setattr(E, "load_catalog", load_catalog)
     monkeypatch.setattr(E, "load_samples", load_samples)
     return db
@@ -176,12 +187,14 @@ async def test_patch_version_check_pause_resume_delete(store: Store) -> None:
     assert paused["state"] == again["state"] == "PAUSED" and again["version"] == paused["version"]  # idempotent
     resumed = await DM.set_state(Session(), TENANT, ACTOR, model_id, "RUNNING", DM.StateChangeIn(version=paused["version"]), "c")  # type: ignore[arg-type]
     assert resumed["state"] == "RUNNING"
-    assert await DM.delete_model(Session(), TENANT, ACTOR, model_id, "c") == {"id": str(model_id), "deleted": True}  # type: ignore[arg-type]
+    assert await DM.delete_model(Session(), TENANT, ACTOR, model_id, "c", version=resumed["version"]) == {"id": str(model_id), "deleted": True}  # type: ignore[arg-type]
     with pytest.raises(AppError) as info:
         await DM.get_model(Session(), TENANT, model_id)  # type: ignore[arg-type]
     assert info.value.status == 404
     assert store.audits == ["DATA_MODEL_CREATED", "DATA_MODEL_UPDATED", "DATA_MODEL_PAUSED", "DATA_MODEL_RESUMED", "DATA_MODEL_DELETED"]
-    assert any("DELETE FROM model_snapshots" in s for s in store.statements)
+    assert not any("DELETE FROM model_snapshots" in s for s in store.statements)
+    assert any("DELETE FROM output_groups" in s for s in store.statements)
+    assert "CATALOG TOMBSTONE" in store.statements
 
 
 async def test_duplicate_to_machines_retargets_and_reports_unmatched(store: Store) -> None:
@@ -263,3 +276,14 @@ async def test_list_filters(store: Store) -> None:
 def test_functions_endpoint_payload() -> None:
     out = DM.functions()
     assert {f["name"] for f in out["functions"]} >= {"latest_ts", "value_at", "debounce"} and out["examples"]
+
+
+async def test_model_delete_blocks_retained_history(store: Store, monkeypatch: pytest.MonkeyPatch):
+    from unittest.mock import AsyncMock
+    model = await create(store)
+    monkeypatch.setattr(DM,"_model_delete_blockers",AsyncMock(return_value=["Retained snapshots"]))
+    with pytest.raises(AppError) as exc:
+        await DM.delete_model(Session(),TENANT,ACTOR,UUID(model["id"]),"c",version=model["version"])
+    assert exc.value.code == "DELETE_BLOCKED"
+    assert model["id"] in store.models
+    assert not any("DELETE FROM output_groups" in sql for sql in store.statements)
