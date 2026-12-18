@@ -77,3 +77,11 @@ The materializer rechecks access per origin. A denied record is not applied; pri
 Rotation preserves the current export scope, machine scopes, transport and pause/security flags. The old credential may receive its own pending replacement only within the overlap. Edge first commits the encrypted replacement as `DELIVERED`. A later heartbeat confirms with that persisted credential. Center retires only the matching predecessor; if the response is lost, repeating confirmation with the same active credential is safe. Expiry never renews an old key. If the replacement did not reach Edge before expiry, use the authorized pairing/recovery procedure instead of changing trust rows manually.
 
 Regression coverage: `test_edge_review_integration.py` exercises PostgreSQL races, rotation rollback and the lost-confirmation case with a simulated network response. The WSS TLS integration tests cover the actual pinned transport; neither type of test establishes production throughput.
+
+## Center-managed mirror recordings
+
+A Center Managed binding uses the mapped canonical source (`sig:<uuid>` or `mod:<uuid>:<field>`), with local-only foreign keys left null and the server-resolved origin recorded in policy metadata. Local bindings retain their normal foreign keys. WSS writes that actually change the committed Latest version stage recording state and outbox in the same PostgreSQL transaction. Repeated versions do not stage new rows. Managed storage policy still determines ON_CHANGE and INTERVAL recording. A local Center managed recording is a history of received observations, not every measurement at Edge.
+
+Historian Recorded mode distinguishes replicated Edge histories from local Center Managed targets. A unique authorized local target may supply Recorded for a LATEST-only mirror; multiple targets require an explicit physical table and column. Revocation denies access to mirror-bound physical tokens. Raw and reconstructed representations are not silently replaced by managed rows.
+
+The Storage hierarchy picker uses a bounded leaf selection, filtered before pagination, with an explicit truncation flag and path context. The Signals catalog uses the same exact tenant/origin identity requirements for mirrored paging and counts. Strict two-origin summary preview and sampled model runtime use the same canonical freshness and source authorization rules.
