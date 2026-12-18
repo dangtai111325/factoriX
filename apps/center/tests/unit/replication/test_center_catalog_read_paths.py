@@ -639,6 +639,10 @@ async def test_catalog_delta_refreshes_existing_rows_and_mixed_relations(monkeyp
         if "INSERT INTO replica_identity_map" in sql and "oids" not in params:
             identity[(str(params["kind"]), str(params["oid"]))] = params["cid"]
 
+    async def empty_retirement(_s, sql, params):
+        assert "JOIN replica_catalog_changes" in sql and params["tid"] == tid
+        return []
+    monkeypatch.setattr(ci,"fetch_all",empty_retirement)
     monkeypatch.setattr(ci, "fetch_one", fake_fetch_one)
     monkeypatch.setattr(ci, "execute", fake_execute)
     monkeypatch.setattr(ci, "_is_postgres", lambda _s: False)
@@ -752,3 +756,18 @@ async def test_stream_subscription_accepts_active_mirrors_and_drops_revoked_on_r
     assert str(mirror_sig) in rejected2
     assert channel.signals == {str(local_sig)}
     assert snapshot_calls[-1] == [str(local_sig)]
+
+
+@pytest.mark.asyncio
+async def test_retirement_fence_scopes_existing_origin(monkeypatch):
+    from unittest.mock import AsyncMock
+    from factorix.platform.errors import AppError
+    tid,oiid,otid,oid=uuid4(),uuid4(),uuid4(),uuid4()
+    fetch=AsyncMock(return_value=[{"origin_id":oid}])
+    monkeypatch.setattr(ci,"fetch_all",fetch)
+    with pytest.raises(AppError) as exc:
+        await ci._assert_not_retired(_Session(),tid,oiid,otid,[oid])
+    assert exc.value.code == "RETIRED_IDENTITY"
+    assert fetch.await_args.args[2]=={"tid":tid,"oiid":oiid,"otid":otid,"ids":[oid]}
+    fetch.return_value=[]
+    await ci._assert_not_retired(_Session(),tid,uuid4(),otid,[oid])

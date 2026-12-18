@@ -146,6 +146,37 @@ async def _resolve_snapshot_signal_ids(
     return mapped
 
 
+_RETIRE_TABLES = {"resource": "replica_resources", "signal": "replica_signals", "model": "replica_models", "dashboard": "replica_dashboards"}
+
+
+async def _assert_not_retired(session: AsyncSession, tenant_id: UUID, origin_inst: UUID, origin_tenant: UUID, ids: list[UUID]) -> None:
+    if not ids:
+        return
+    retired = await fetch_all(session, """SELECT m.origin_id FROM replica_identity_map m
+        JOIN replica_catalog_changes c ON c.tenant_id=m.tenant_id AND c.entity_id=m.center_id AND c.entity_kind=m.kind
+        WHERE m.tenant_id=:tid AND m.origin_installation_id=:oiid AND m.origin_tenant_id=:otid
+          AND m.origin_id=ANY(CAST(:ids AS uuid[])) AND c.operation='TOMBSTONE'
+          AND c.payload_json->>'status'='DELETED'
+          AND c.payload_json->>'origin_installation_id'=CAST(:oiid AS text)
+          AND c.payload_json->>'origin_tenant_id'=CAST(:otid AS text)
+          AND c.payload_json->>'origin_id'=m.origin_id::text LIMIT 1""",
+        {"tid":tenant_id,"oiid":origin_inst,"otid":origin_tenant,"ids":ids})
+    if retired:
+        raise AppError(409,"RETIRED_IDENTITY","Catalog includes a permanently deleted identity.")
+
+
+async def _retire_projection(session: AsyncSession, *, tenant_id: UUID, origin_inst: UUID, origin_tenant: UUID, kind: str, origin_id: UUID, center_id: UUID, revision: int) -> None:
+    from factorix.application.replication.catalog_export import record_catalog_change
+    params = {"tid":tenant_id,"oiid":origin_inst,"cid":center_id}
+    if kind == "resource":
+        for table, column in (("replica_resources","mapped_parent_id"),("replica_signals","mapped_resource_id"),("replica_models","mapped_resource_id")):
+            if await fetch_one(session,f"SELECT center_id FROM {table} WHERE tenant_id=:tid AND origin_installation_id=:oiid AND {column}=:cid LIMIT 1",params):
+                raise AppError(409,"DEPENDENT_MIRRORS","Catalog must move dependent mirrors before deletion.")
+    await record_catalog_change(session,tenant_id=tenant_id,entity_kind=kind,entity_id=center_id,operation="TOMBSTONE",payload={"status":"DELETED","origin_installation_id":str(origin_inst),"origin_tenant_id":str(origin_tenant),"origin_id":str(origin_id),"origin_revision":revision})
+    await execute(session,"DELETE FROM replica_relations WHERE tenant_id=:tid AND origin_installation_id=:oiid AND (mapped_from_id=:cid OR mapped_to_id=:cid)",params)
+    await execute(session,f"DELETE FROM {_RETIRE_TABLES[kind]} WHERE tenant_id=:tid AND origin_installation_id=:oiid AND center_id=:cid",params)
+
+
 async def _activate_staged_snapshot(
     session: AsyncSession,
     *,
@@ -169,6 +200,9 @@ async def _activate_staged_snapshot(
         p = ch.get("payload_json") or {}
         for k in merged:
             merged[k].extend(p.get(k) or [])
+
+    await _assert_not_retired(session,tenant_id,origin_installation_id,origin_tenant_id,
+        [UUID(str(item["origin_id"])) for key in ("resources","signals","models","dashboards") for item in merged[key]])
 
     # 1. Resolve immutable mapped IDs for every entity kind before writing projections
     postgres = _is_postgres(session)
@@ -508,6 +542,9 @@ async def ingest_catalog_snapshot_chunk(session: AsyncSession, *, peer: dict[str
 
     # Snapshot and delta activation share the transaction lock. A delayed snapshot must
     # never replace a projection after the origin has applied a newer revision.
+    if (str(manifest.get("origin_installation_id") or origin_inst_id) != str(origin_inst_id) or
+        str(manifest.get("origin_tenant_id") or origin_tenant_id) != str(origin_tenant_id)):
+        raise AppError(409,"ORIGIN_MISMATCH","Snapshot origin does not match the enrolled Edge.")
     await _sync_tx(session, lock_key=74200302)
     state = await fetch_one(session, """SELECT applied_revision, scope_revision FROM replica_catalog_state
         WHERE tenant_id=:tid AND origin_installation_id=:oiid""", {"tid":tenant_id,"oiid":origin_inst_id})
@@ -622,12 +659,20 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
     keys = {(int(ch.get("revision") or 0), str(ch["entity_kind"]), str(ch["entity_id"])) for ch in ordered}
     if len(keys) != len(ordered) or len(revisions) != to_rev - from_rev + 1 or any(rev != from_rev + i for i, rev in enumerate(revisions)):
         raise AppError(409, "EXPECTED_REVISION", "Catalog changes do not cover the declared revision interval.")
+    await _assert_not_retired(session,tenant_id,origin_inst_id,origin_tenant_id,
+        [UUID(str(ch["entity_id"])) for ch in ordered if str(ch["operation"]).upper()=="UPSERT"])
     now = utcnow()
+    retired_in_batch = set()
     for ch in ordered:
         kind = str(ch["entity_kind"])
         origin_id = UUID(str(ch["entity_id"]))
         op = str(ch["operation"]).upper()
         payload = dict(ch.get("payload") or {})
+        identity = (kind,origin_id)
+        if op=="UPSERT" and identity in retired_in_batch:
+            raise AppError(409,"RETIRED_IDENTITY","A later change reuses a deleted identity.")
+        if op=="TOMBSTONE" and payload.get("status")=="DELETED":
+            retired_in_batch.add(identity)
         cid = await resolve_or_create_center_id(
             session,
             tenant_id=tenant_id,
@@ -637,6 +682,9 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
             origin_id=origin_id,
             revision=int(ch.get("revision") or to_rev),
         )
+        if op=="TOMBSTONE" and payload.get("status")=="DELETED" and kind in _RETIRE_TABLES:
+            await _retire_projection(session,tenant_id=tenant_id,origin_inst=origin_inst_id,origin_tenant=origin_tenant_id,kind=kind,origin_id=origin_id,center_id=cid,revision=int(ch["revision"]))
+            continue
         if kind == "resource":
             if op == "TOMBSTONE":
                 await execute(

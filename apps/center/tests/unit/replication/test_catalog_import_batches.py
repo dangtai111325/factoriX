@@ -35,6 +35,9 @@ async def test_snapshot_signal_batches_preserve_identity_and_projection(monkeypa
         return {"applied_revision": 5}
 
     async def fetch_all(_session, sql, params):
+        if "JOIN replica_catalog_changes" in sql:
+            assert params["tid"] == scope["tid"] and params["oiid"] == scope["oiid"]
+            return []
         assert postgres and "kind = 'signal'" in sql
         assert params == {**scope, "oids": identity_batches[-1]}
         return [{"origin_id": oid, "center_id": mapped[("signal", oid)][0]} for oid in reversed(params["oids"])]
