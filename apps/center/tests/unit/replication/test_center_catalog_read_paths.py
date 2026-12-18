@@ -771,8 +771,8 @@ async def test_retirement_fence_scopes_existing_origin(monkeypatch):
     fetch=AsyncMock(return_value=[{"origin_id":oid}])
     monkeypatch.setattr(ci,"fetch_all",fetch)
     with pytest.raises(AppError) as exc:
-        await ci._assert_not_retired(_Session(),tid,oiid,otid,[oid])
+        await ci._assert_not_retired(_Session(),tid,oiid,otid,[("resource",oid)])
     assert exc.value.code == "RETIRED_IDENTITY"
-    assert fetch.await_args.args[2]=={"tid":tid,"oiid":oiid,"otid":otid,"ids":[oid]}
+    assert fetch.await_args.args[2]=={"tid":tid,"oiid":oiid,"otid":otid,"ids":[oid],"kinds":["resource"]}
     fetch.return_value=[]
-    await ci._assert_not_retired(_Session(),tid,uuid4(),otid,[oid])
+    await ci._assert_not_retired(_Session(),tid,uuid4(),otid,[("resource",oid)])

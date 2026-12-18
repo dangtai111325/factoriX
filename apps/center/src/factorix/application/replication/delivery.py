@@ -1294,6 +1294,8 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
     pending_live_ids: list[tuple[Any, tuple[UUID, UUID, str, UUID], int]] = []
     fresh_live_events: list[dict[str, Any]] = []
     latest_cache: dict[tuple[UUID, UUID, str], dict[str, Any] | None] = {}
+    latest_writes: list[dict[str, Any]] = []
+    capability_writes: list[dict[str, Any]] = []
     if _is_postgres(session):
         keys = list(dict.fromkeys((as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]),
                     as_uuid(r["origin_tenant_id"]), str(r["source_kind"]), as_uuid(r["origin_source_id"])) for r in rows))
@@ -1409,9 +1411,7 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                 0,
             )
             if should_update_latest:
-                await execute(
-                    session,
-                    """
+                latest_sql = """
                     INSERT INTO replica_latest (
                         tenant_id, mapped_source_id, representation, origin_installation_id, origin_tenant_id,
                         origin_epoch, value_type, value_json, unit, source_quality, event_time, source_time,
@@ -1431,11 +1431,12 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                         event_time = EXCLUDED.event_time,
                         source_time = EXCLUDED.source_time,
                         edge_received_time = EXCLUDED.edge_received_time,
+                        center_received_at = EXCLUDED.center_received_at,
                         center_applied_at = EXCLUDED.center_applied_at,
                         ordering_key = EXCLUDED.ordering_key,
                         updated_at = EXCLUDED.updated_at
-                    """,
-                    {
+                    """
+                latest_params = {
                         "tid": tid,
                         "msid": mapped_id,
                         "rep": src_kind,
@@ -1452,8 +1453,11 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                         "crec": r["received_at"],
                         "now": now,
                         "okey": ord_key,
-                    },
-                )
+                    }
+                if _is_postgres(session):
+                    latest_writes.append(latest_params)
+                else:
+                    await execute(session, latest_sql, latest_params)
                 latest_cache[latest_key] = {"origin_epoch":src_epoch,"event_time":et,"ordering_key":ord_key}
                 if skind in LIVE_STREAMS:
                     fresh_live_events.append(
@@ -1498,9 +1502,7 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                 }
             )
         else:
-            await execute(
-                session,
-                """
+            capability_sql = """
                 INSERT INTO replica_source_capabilities (
                     tenant_id, mapped_source_id, policy_revision, effective_mode, history_modes_json,
                     fidelity, updated_at
@@ -1509,10 +1511,19 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                 ON CONFLICT (tenant_id, mapped_source_id) DO UPDATE SET
                     policy_revision = GREATEST(replica_source_capabilities.policy_revision, EXCLUDED.policy_revision),
                     updated_at = EXCLUDED.updated_at
-                """,
-                {"tid": tid, "msid": mapped_id, "prev": int(r["policy_revision"]), "now": now},
-            )
+                """
+            capability_params = {"tid": tid, "msid": mapped_id, "prev": int(r["policy_revision"]), "now": now}
+            if _is_postgres(session):
+                capability_writes.append(capability_params)
+            else:
+                await execute(session, capability_sql, capability_params)
             pending_live_ids.append((r["id"], stream_key, seq_val))
+
+    # Preserve row order and transaction atomicity while avoiding one awaited round trip per record.
+    if latest_writes:
+        await session.execute(text(latest_sql), latest_writes)
+    if capability_writes:
+        await session.execute(text(capability_sql), capability_writes)
 
     if pending_live_ids and _is_postgres(session):
         await execute(session, """UPDATE replication_inbox

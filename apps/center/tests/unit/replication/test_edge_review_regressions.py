@@ -1255,3 +1255,38 @@ async def test_ack_batch_counts_only_actual_guarded_transitions(monkeypatch):
     assert params["tid"] == tid and params["ptid"] == ptid
     assert coverage.await_args.kwargs["acked_rows"] == [actual]
     assert bytes_done.await_args.args[2] == [first]
+
+
+@pytest.mark.asyncio
+async def test_materializer_two_origins_500_signals_batched(monkeypatch):
+    from unittest.mock import AsyncMock
+    tenant = uuid4()
+    now = datetime.now(timezone.utc)
+    rows = []
+    mapping = {}
+    for edge in range(2):
+        origin, otid, generation = uuid4(), uuid4(), uuid4()
+        for seq in range(1,501):
+            source, mapped = uuid4(), uuid4()
+            mapping[source] = mapped
+            rows.append({"id":uuid4(),"tenant_id":tenant,"origin_installation_id":origin,"origin_tenant_id":otid,"stream_kind":"latest_signal","stream_generation":generation,"seq":seq,"source_kind":"signal","origin_source_id":source,"source_epoch":1,"policy_revision":1,"payload_json":{"value":seq,"event_time":now.isoformat(),"quality":"GOOD"},"received_at":now})
+    session = SimpleNamespace(execute=AsyncMock())
+    async def read_all(_s,sql,params):
+        if "ROW_NUMBER()" in sql: return rows
+        if "LEFT JOIN replica_identity_map" in sql:
+            return [{"tid":tid,"oiid":oiid,"otid":otid,"source_kind":kind,"oid":oid,"center_id":mapping[oid]} for tid,oiid,otid,kind,oid in zip(params["tids"],params["oiids"],params["otids"],params["kinds"],params["oids"],strict=True)]
+        return []
+    monkeypatch.setattr(delivery,"_is_postgres",lambda _:True)
+    monkeypatch.setattr(delivery,"get_profile",AsyncMock(return_value={"role":"CENTER"}))
+    monkeypatch.setattr(delivery,"get_settings",lambda:SimpleNamespace(tdengine_dsn=""))
+    monkeypatch.setattr(delivery,"fetch_all",read_all)
+    monkeypatch.setattr(delivery,"fetch_one",AsyncMock(return_value=None))
+    write = AsyncMock()
+    monkeypatch.setattr(delivery,"execute",write)
+    result=await delivery.run_center_materializer_cycle(session)
+    batches=[call.args for call in session.execute.await_args_list if len(call.args)==2 and isinstance(call.args[1],list)]
+    assert result["applied"]==1000
+    assert len(batches)==2 and [len(batch[1]) for batch in batches]==[1000,1000]
+    assert {item["msid"] for item in batches[0][1]}==set(mapping.values())
+    assert len({item["oiid"] for item in batches[0][1]})==2
+    assert len([call for call in write.await_args_list if "UPDATE replication_inbox" in call.args[1]])==1
