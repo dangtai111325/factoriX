@@ -1661,11 +1661,26 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
             from factorix.modules.recording_policy import DefaultRecordingPolicyEvaluator
 
             evaluator = DefaultRecordingPolicyEvaluator()
+            active_recording = None
+            if _is_postgres(session):
+                active_recording = set()
+                per_tenant = {}
+                for ev in fresh_live_events:
+                    if ev["source_kind"] == "signal":
+                        per_tenant.setdefault(ev["tenant_id"],set()).add(ev["mapped_source_id"])
+                for tid, ids in per_tenant.items():
+                    matched = await fetch_all(session,"""SELECT k.id FROM unnest(CAST(:ids AS uuid[])) AS k(id)
+                        WHERE EXISTS (SELECT 1 FROM storage_bindings sb WHERE sb.tenant_id=:tid
+                            AND sb.status='ACTIVE' AND (sb.signal_id=k.id OR sb.canonical_source_id='sig:'||k.id::text))""",
+                        {"tid":tid,"ids":list(ids)})
+                    active_recording.update((tid,as_uuid(r["id"])) for r in matched)
             for ev in fresh_live_events:
                 if str(ev["source_kind"]) != "signal":
                     continue
                 tid = ev["tenant_id"]
                 msid = ev["mapped_source_id"]
+                if active_recording is not None and (tid,msid) not in active_recording:
+                    continue
                 edge_row = await fetch_one(
                     session,
                     """
