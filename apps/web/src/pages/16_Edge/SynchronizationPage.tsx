@@ -706,7 +706,7 @@ export const SynchronizationPage: React.FC = () => {
 
             {bfPreview && (
               <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-[12px] grid grid-cols-2 md:grid-cols-4 gap-3" role="status">
-                {bfScope !== 'all' && <p className="col-span-full text-[#465772]">Preview shows confirmed replication evidence for the selected sources and time window. A dash means no scoped evidence is available.</p>}
+                {bfScope !== 'all' && <p className="col-span-full text-[#465772]">Preview shows confirmed replication evidence for the selected sources and time window. Unknown means no scoped evidence is available; it is not zero or confirmation of complete coverage.</p>}
                 <div>
                   <div className="text-[11px] font-bold uppercase text-[#657794]">Local Retained Range</div>
                   <div className="font-mono text-[#111B37]">
@@ -725,11 +725,11 @@ export const SynchronizationPage: React.FC = () => {
                 </div>
                 <div>
                   <div className="text-[11px] font-bold uppercase text-[#657794]">Estimated Missing Records</div>
-                  <div className="font-mono font-bold text-[#0B2545]">{bfPreview.estimated_missing_records ?? '—'}</div>
+                  <div className="font-mono font-bold text-[#0B2545]">{bfPreview.estimated_missing_records ?? 'Unknown'}</div>
                 </div>
                 <div>
                   <div className="text-[11px] font-bold uppercase text-[#657794]">Policy Exclusions</div>
-                  <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions ?? '—'}</div>
+                  <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions ?? 'Unknown'}</div>
                 </div>
               </div>
             )}

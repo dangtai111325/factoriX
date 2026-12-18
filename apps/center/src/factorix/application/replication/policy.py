@@ -235,7 +235,14 @@ def resolve_effective_mode(
             if r.get("selector_kind") == "resource" and str(r.get("selector_id")) == rid:
                 return str(r["mode"]), list(r.get("history_modes") or [])
 
-    # 4. Edge default
+    # 4. Explicit edge selector applies to this installation's policy.
+    origin = str(pol.get("origin_installation_id") or "")
+    if origin:
+        for rule in rules:
+            if rule.get("selector_kind") == "edge" and str(rule.get("selector_id")) == origin:
+                return str(rule["mode"]), list(rule.get("history_modes") or [])
+
+    # 5. Edge default
     def_mode = str(pol.get("default_mode") or "LATEST").upper()
     default_h = ["signal_operational"] if def_mode == "FULL_HISTORY" else []
     return def_mode, default_h

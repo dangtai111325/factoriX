@@ -2563,10 +2563,10 @@ async def preview_backfill_coverage(
             """
             SELECT COALESCE(SUM(estimated_count), 0) AS est
             FROM replication_gap_ranges
-            WHERE tenant_id = :tid AND resolution = 'UNRESOLVED'
+            WHERE tenant_id = :tid AND stream_kind = :hm AND resolution = 'UNRESOLVED'
               AND (from_ts IS NULL OR from_ts < :tts) AND (to_ts IS NULL OR to_ts >= :fts)
             """ + gap_filter,
-            {**params, "fts": from_ts, "tts": to_ts},
+            {**params, "hm": history_mode, "fts": from_ts, "tts": to_ts},
         )
         estimated_missing = int((gap_row or {}).get("est") or 0)
 
