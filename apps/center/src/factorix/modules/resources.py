@@ -3004,6 +3004,9 @@ async def permanent_delete_impact(session: AsyncSession, tenant_id: UUID, resour
     params = {"tenant_id":tenant_id,"resource_id":resource_id,"needle":f"%{resource_id}%"}
     # Include archived dependencies and non-FK references: deletion must not implicitly SET NULL or cascade.
     checks = (
+        ("STORAGE_REFERENCE", "SELECT id FROM storage_dependencies WHERE tenant_id=:tenant_id AND target_id=:resource_id"),
+        ("PENDING_CAPTURE", "SELECT id FROM replication_capture_intents WHERE tenant_id=:tenant_id AND resource_id=:resource_id AND state='PENDING'"),
+        ("PENDING_REPLICATION", "SELECT id FROM replication_outbox WHERE tenant_id=:tenant_id AND resource_id=:resource_id AND state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED','REPAIR','GAP')"),
         ("ARCHIVED_CHILD", "SELECT id FROM resources WHERE tenant_id=:tenant_id AND parent_id=:resource_id AND archived_at IS NOT NULL"),
         ("MODEL_REFERENCE", "SELECT id FROM output_groups WHERE tenant_id=:tenant_id AND resource_id=:resource_id"),
         ("MODEL_REFERENCE", "SELECT model_id AS id FROM model_refs WHERE tenant_id=:tenant_id AND ref_kind='resource' AND ref_id=:resource_id"),
@@ -3019,6 +3022,13 @@ async def permanent_delete_impact(session: AsyncSession, tenant_id: UUID, resour
     for code, sql in checks:
         if await fetch_one(session, sql+" LIMIT 1", params):
             plan["blockers"].append({"code":code,"message":"A retained dependency prevents permanent deletion."})
+    relation_rows = await _active_relation_rows(session,tenant_id,resource_id=resource_id,relation_code="CONTAINS")
+    expected = {(str(resource_id),str(child["id"])) for child in children}
+    if parent:
+        expected.add((str(parent["id"]),str(resource_id)))
+    actual = [(str(row["from_id"]),str(row["to_id"])) for row in relation_rows]
+    if set(actual) != expected or len(actual) != len(expected):
+        plan["blockers"].append({"code":"CONTAINMENT_CONFLICT","message":"Containment relations and parent links disagree."})
     if current.get("archived_at") is not None:
         plan["blockers"].append({"code":"ARCHIVED","message":"Restore the archived resource before permanent deletion."})
     for child in children:
@@ -3026,7 +3036,7 @@ async def permanent_delete_impact(session: AsyncSession, tenant_id: UUID, resour
             plan["blockers"].append({"code":"CROSS_SITE","message":"Deletion would change an operational site."})
     plan["can_promote"] = not (plan["blockers"] or plan["conflicts"] or plan["strict_violations"])
     plan["version"] = int(current["version"])
-    plan["impact_token"] = hashlib.sha256(json.dumps({"id":str(resource_id),"version":plan["version"],"parent_version":parent.get("version") if parent else None,"moves":plan["moves"]},sort_keys=True,default=str).encode()).hexdigest()
+    plan["impact_token"] = hashlib.sha256(json.dumps({"id":str(resource_id),"version":plan["version"],"parent_id":str(parent["id"]) if parent else None,"type_key":current["type_key"],"parent_version":parent.get("version") if parent else None,"moves":plan["moves"]},sort_keys=True,default=str).encode()).hexdigest()
     return plan
 
 
@@ -3042,7 +3052,7 @@ async def promote_resource(
     if permanent:
         # Lock resource rows in stable order before recomputing impact. FK-backed
         # concurrent inserts against the target cannot pass the deletion lock.
-        await fetch_all(session, "SELECT id FROM resources WHERE tenant_id=:tenant_id ORDER BY id FOR UPDATE", {"tenant_id":tenant_id})
+        await fetch_all(session, "SELECT id FROM resources WHERE tenant_id=:tenant_id AND (id=:resource_id OR parent_id=:resource_id OR id=(SELECT parent_id FROM resources WHERE id=:resource_id AND tenant_id=:tenant_id)) ORDER BY id FOR UPDATE", {"tenant_id":tenant_id,"resource_id":resource_id})
         impact = await permanent_delete_impact(session, tenant_id, resource_id)
         if not impact["can_promote"] or impact["impact_token"] != impact_token:
             raise AppError(409,"DELETE_BLOCKED","Deletion impact changed or has dependencies.",extra={"promote_impact":impact})
@@ -3078,7 +3088,7 @@ async def promote_resource(
         old_path = child.get("path_code") or child["code"]
         new_path = join_path_code(parent_path, child["code"])
         child_site = as_uuid(child["site_id"]) if child.get("site_id") else None
-        new_site = parent_site or child_site
+        new_site = child_site if permanent else parent_site or child_site
         if child_site and new_site and child_site != new_site:
             await _assert_no_cross_site_bindings(session, tenant_id, child_id, old_path)
         await _close_incoming_contains(session, tenant_id, child_id, contains_id, moment)
@@ -3109,7 +3119,7 @@ async def promote_resource(
             tenant_id,
             old_path_code=old_path,
             new_path_code=new_path,
-            site_id=new_site,
+            site_id=None if permanent else new_site,
             now=now,
         )
         moved.append(
