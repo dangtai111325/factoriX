@@ -80,6 +80,7 @@ from factorix.application.replication.mounts import (
     get_mounted_factory_tree,
     list_mounts,
     load_mounted_resource_rows,
+    preview_mount,
 )
 
 __all__ = [
@@ -130,6 +131,7 @@ __all__ = [
     "load_replica_catalog_groups",
     "load_replica_latest_states",
     "load_replica_resource_index",
+    "preview_mount",
     "push_catalog_snapshot_from_edge",
     "query_ingest_acks",
     "query_replica_history",

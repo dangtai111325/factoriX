@@ -601,6 +601,7 @@ _add(
     "POST /api/v1/fleet/edges/{edge_id}/dashboards/{dashboard_id}/duplicate",
     "POST /api/v1/fleet/edges/{edge_id}/mount",
     "POST /api/v1/fleet/edges/{edge_id}/mount/detach",
+    "POST /api/v1/fleet/edges/{edge_id}/mount/preview",
     "POST /api/v1/fleet/edges/{edge_id}/pause",
     "PUT /api/v1/fleet/edges/{edge_id}/policy",
     "POST /api/v1/fleet/edges/{edge_id}/resume",

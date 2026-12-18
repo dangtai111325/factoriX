@@ -110,6 +110,7 @@ POST /api/v1/fleet/edges/{edge_id}/dashboards/{dashboard_id}/duplicate
 GET /api/v1/fleet/edges/{edge_id}/mirrors
 POST /api/v1/fleet/edges/{edge_id}/mount
 POST /api/v1/fleet/edges/{edge_id}/mount/detach
+POST /api/v1/fleet/edges/{edge_id}/mount/preview
 POST /api/v1/fleet/edges/{edge_id}/pause
 GET /api/v1/fleet/edges/{edge_id}/policy
 PUT /api/v1/fleet/edges/{edge_id}/policy
