@@ -1300,7 +1300,7 @@ export const SignalsCatalogPage: React.FC = () => {
         cancelText="Cancel"
         variant="warning"
         wide
-        confirmDisabled={usage.status !== 'ready' || usage.models.length > 0}
+        confirmDisabled={usage.status === 'loading'}
         error={dialogError}
         onConfirm={handleDisable}
         onCancel={() => setDisableTarget(null)}
@@ -1328,7 +1328,7 @@ export const SignalsCatalogPage: React.FC = () => {
         cancelText="Cancel"
         variant="danger"
         wide
-        confirmDisabled={usage.status === 'loading'}
+        confirmDisabled={usage.status !== 'ready' || usage.models.length > 0}
         error={dialogError}
         onConfirm={handleDelete}
         onCancel={() => setDeleteTarget(null)}

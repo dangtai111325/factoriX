@@ -745,7 +745,7 @@ async def _model_delete_blockers(session: AsyncSession, tenant_id: UUID, model_i
     params = {"tenant_id":tenant_id,"id":model_id,"needle":f"%{model_id}%"}
     checks = (
         ("Retained snapshots", "SELECT 1 FROM model_snapshots WHERE tenant_id=:tenant_id AND group_id=:id"),
-        ("Output deliveries", "SELECT 1 FROM output_deliveries WHERE group_id=:id"),
+        ("Output deliveries", "SELECT 1 FROM output_deliveries WHERE tenant_id=:tenant_id AND group_id=:id"),
         ("Recording bindings", "SELECT 1 FROM storage_bindings WHERE tenant_id=:tenant_id AND model_id=:id"),
         ("Storage field bindings", "SELECT 1 FROM storage_field_bindings WHERE tenant_id=:tenant_id AND model_id=:id"),
         ("Storage dependencies", "SELECT 1 FROM storage_dependencies WHERE tenant_id=:tenant_id AND target_id=:id"),
