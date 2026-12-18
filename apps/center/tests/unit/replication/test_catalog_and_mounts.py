@@ -332,3 +332,78 @@ async def test_mount_move_and_detach_preserve_ids_and_reject_mirror_parent(monke
 
     detached = await detach_mount(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), fleet_id=fleet_id)  # type: ignore[arg-type]
     assert detached["status"] == "DETACHED"
+
+
+async def test_revoked_edge_tabs_and_mounted_tree_hide_last_known_data(monkeypatch: pytest.MonkeyPatch) -> None:
+    tenant_id, fleet_id, origin_inst = uuid4(), uuid4(), uuid4()
+
+    async def fake_fetch_one(_s: Any, _sql: str, _params: dict[str, Any]) -> dict[str, Any]:
+        return {"origin_installation_id": origin_inst, "label": "Edge 02", "link_status": "REVOKED", "last_seen_at": None, "enrollment_state": "REVOKED"}
+
+    async def fail_fetch_all(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
+        raise AssertionError("revoked Edge scope must not query replica tables")
+
+    monkeypatch.setattr(mnt, "fetch_one", fake_fetch_one)
+    monkeypatch.setattr(mnt, "fetch_all", fail_fetch_all)
+    tabs = await mnt.get_edge_mirror_tabs(SimpleNamespace(), tenant_id=tenant_id, fleet_id=fleet_id)  # type: ignore[arg-type]
+    assert tabs["link_status"] == "REVOKED" and tabs["catalog_revision"] == 0
+    for key in ("resources", "connections", "signals", "models", "dashboards", "storage"):
+        assert tabs[key] == []
+
+    async def fake_list_mounts(_s: Any, *, tenant_id: UUID) -> list[dict[str, Any]]:
+        del tenant_id
+        return [
+            {"id": "m-active", "status": "ACTIVE", "enrollment_state": "CONFIRMED", "link_status": "ONLINE"},
+            {"id": "m-revoked", "status": "ACTIVE", "enrollment_state": "REVOKED", "link_status": "REVOKED"},
+        ]
+
+    async def fake_rows(_s: Any, _tid: UUID) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(mnt, "list_mounts", fake_list_mounts)
+    monkeypatch.setattr(mnt, "load_mounted_resource_rows", fake_rows)
+    tree = await mnt.get_mounted_factory_tree(SimpleNamespace(), tenant_id=tenant_id)  # type: ignore[arg-type]
+    assert [m["id"] for m in tree["mounts"]] == ["m-active"]
+
+
+async def test_mounted_rows_filter_orphans_and_cyclic_paths_without_promotion_or_repair(monkeypatch: pytest.MonkeyPatch) -> None:
+    tenant_id, mount_id, fleet_id, origin_inst, parent, site_id, removed_parent = (uuid4() for _ in range(7))
+    root_c, child_c, orphan_c, orphan_child_c, cyc_a, cyc_b, cyc_child_c, self_cyc_c, type_id = (uuid4() for _ in range(9))
+    now = datetime.now(timezone.utc)
+    mounts_rows = [{"mount_id": mount_id, "fleet_installation_id": fleet_id, "origin_installation_id": origin_inst, "origin_root_id": None, "center_parent_id": parent, "mount_alias": None, "edge_label": "Edge 01", "link_status": "ONLINE", "last_seen_at": now, "center_parent_exists": parent, "center_parent_site_id": site_id, "center_parent_path_code": "BINH-DUONG", "center_parent_name": "Binh Duong"}]
+
+    def row(cid: UUID, pid: Any, code: str) -> dict[str, Any]:
+        return {"center_id": cid, "origin_id": uuid4(), "mapped_parent_id": pid, "mapped_type_id": type_id, "type_key": "machine", "code": code, "name": code, "description": "", "status": "ACTIVE", "revision": 1, "origin_installation_id": origin_inst, "fleet_installation_id": fleet_id, "edge_label": "Edge 01", "link_status": "ONLINE", "last_seen_at": now}
+
+    resource_rows = [
+        row(root_c, None, "R"),
+        row(child_c, root_c, "C"),
+        row(orphan_c, removed_parent, "O"),
+        row(orphan_child_c, orphan_c, "OC"),
+        row(cyc_a, cyc_b, "A"),
+        row(cyc_b, cyc_a, "B"),
+        row(cyc_child_c, cyc_b, "D"),
+        row(self_cyc_c, self_cyc_c, "S"),
+    ]
+
+    async def fake_fetch_all(_s: Any, sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "FROM edge_mounts em" in sql:
+            return mounts_rows
+        if "FROM replica_resources rr" in sql:
+            return resource_rows
+        if "FROM replica_types" in sql:
+            return [{"center_id": type_id, "origin_id": uuid4(), "origin_installation_id": origin_inst, "key": "machine", "name": "Machine", "category": "ASSET"}]
+        return []
+
+    monkeypatch.setattr(mnt, "fetch_all", fake_fetch_all)
+    rows = await mnt.load_mounted_resource_rows(SimpleNamespace(), tenant_id)  # type: ignore[arg-type]
+    by_id = {item["id"]: item for item in rows}
+    assert set(by_id) == {str(root_c), str(child_c)}
+    assert by_id[str(root_c)]["parent_id"] == str(parent) and by_id[str(root_c)]["is_mount_root"] is True
+    assert by_id[str(child_c)]["parent_id"] == str(root_c) and by_id[str(child_c)]["is_mount_root"] is False
+    assert by_id[str(child_c)]["path_code"] == "BINH-DUONG/R/C"
+
+    # An explicit root that is part of a stored cycle is filtered, not silently re-rooted.
+    mounts_rows[0]["origin_root_id"] = cyc_a
+    filtered = await mnt.load_mounted_resource_rows(SimpleNamespace(), tenant_id)  # type: ignore[arg-type]
+    assert filtered == []

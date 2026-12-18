@@ -70,7 +70,7 @@ async def list_mounts(session: AsyncSession, *, tenant_id: UUID) -> list[dict[st
     rows = await fetch_all(
         session,
         """
-        SELECT em.*, fi.label AS edge_label, fi.link_status, fi.last_seen_at,
+        SELECT em.*, fi.label AS edge_label, fi.link_status, fi.last_seen_at, fi.enrollment_state,
                r.name AS center_parent_name, rr.name AS origin_root_name
         FROM edge_mounts em
         JOIN fleet_installations fi ON fi.id = em.fleet_installation_id AND fi.tenant_id = em.tenant_id
@@ -91,7 +91,8 @@ async def list_mounts(session: AsyncSession, *, tenant_id: UUID) -> list[dict[st
             "fleet_installation_id": str(r["fleet_installation_id"]),
             "origin_installation_id": str(r["origin_installation_id"]),
             "edge_label": str(r["edge_label"]),
-            "link_status": _effective_link(r, now=now),
+            "link_status": "REVOKED" if str(r.get("enrollment_state") or "").upper() == "REVOKED" else _effective_link(r, now=now),
+            "enrollment_state": str(r.get("enrollment_state") or ""),
             "origin_root_id": str(r["origin_root_id"]) if r.get("origin_root_id") else None,
             "origin_root_name": r.get("origin_root_name"),
             "center_parent_id": str(r["center_parent_id"]) if r.get("center_parent_id") else None,
@@ -247,6 +248,31 @@ async def detach_mount(
     return next(m for m in mounts if m["fleet_installation_id"] == str(fleet_id))
 
 
+def _cyclic_center_keys(by_center: dict[str, dict[str, Any]]) -> set[str]:
+    """Return center-ID keys whose parent chain loops or leads into a loop (invalid paths)."""
+    cyclic: set[str] = set()
+    finished: set[str] = set()
+    for start in by_center:
+        path: list[str] = []
+        index: dict[str, int] = {}
+        current: str | None = start
+        while current is not None and current in by_center and current not in finished:
+            if current in index:
+                cyclic.update(path)
+                break
+            index[current] = len(path)
+            path.append(current)
+            raw_parent = by_center[current].get("mapped_parent_id")
+            current = str(raw_parent).lower() if raw_parent else None
+            if current == path[-1]:
+                cyclic.update(path)
+                break
+        if current is not None and current in finished and current in cyclic:
+            cyclic.update(path)
+        finished.update(path)
+    return cyclic
+
+
 async def load_mounted_resource_rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
     """Return active-mounted, accessible mirrored Edge resources for the unified Center catalog.
 
@@ -268,7 +294,8 @@ async def load_mounted_resource_rows(session: AsyncSession, tenant_id: UUID) -> 
         JOIN fleet_installations fi
           ON fi.id = em.fleet_installation_id AND fi.tenant_id = em.tenant_id
         LEFT JOIN resources cp
-          ON cp.id = em.center_parent_id AND cp.tenant_id = em.tenant_id AND cp.archived_at IS NULL
+          ON cp.id = em.center_parent_id AND cp.tenant_id = em.tenant_id
+         AND cp.archived_at IS NULL AND cp.status <> 'ARCHIVED'
         WHERE em.tenant_id = :tid
           AND em.status = 'ACTIVE'
           AND fi.enrollment_state <> 'REVOKED'
@@ -337,21 +364,25 @@ async def load_mounted_resource_rows(session: AsyncSession, tenant_id: UUID) -> 
         origin_root_key = str(mount["origin_root_id"]).lower() if mount.get("origin_root_id") else None
 
         by_center = {str(r["center_id"]).lower(): r for r in origin_rows}
+        cyclic_keys = _cyclic_center_keys(by_center)
         children_by_parent: dict[str, list[str]] = {}
         for r in origin_rows:
+            key = str(r["center_id"]).lower()
+            if key in cyclic_keys:
+                continue
             pid = str(r["mapped_parent_id"]).lower() if r.get("mapped_parent_id") else None
             if pid:
-                children_by_parent.setdefault(pid, []).append(str(r["center_id"]).lower())
+                children_by_parent.setdefault(pid, []).append(key)
 
         included: set[str] = set()
         mount_root_ids: set[str] = set()
         if origin_root_key:
             root_key = None
-            if origin_root_key in by_center:
+            if origin_root_key in by_center and origin_root_key not in cyclic_keys:
                 root_key = origin_root_key
             else:
                 for key, r in by_center.items():
-                    if str(r["origin_id"]).lower() == origin_root_key:
+                    if key not in cyclic_keys and str(r["origin_id"]).lower() == origin_root_key:
                         root_key = key
                         break
             if root_key is None:
@@ -359,17 +390,23 @@ async def load_mounted_resource_rows(session: AsyncSession, tenant_id: UUID) -> 
             stack = [root_key]
             while stack:
                 current = stack.pop()
-                if current in included or current not in by_center:
+                if current in included or current not in by_center or current in cyclic_keys:
                     continue
                 included.add(current)
                 stack.extend(children_by_parent.get(current, []))
             mount_root_ids.add(root_key)
         else:
-            included = set(by_center)
-            for key, r in by_center.items():
-                pid = str(r["mapped_parent_id"]).lower() if r.get("mapped_parent_id") else None
-                if not pid or pid not in included or pid == key:
+            # Filter invalid paths: never promote orphans of excluded/archived parents or project cycles.
+            for key, r in sorted(by_center.items()):
+                if key not in cyclic_keys and not r.get("mapped_parent_id"):
                     mount_root_ids.add(key)
+            stack = list(mount_root_ids)
+            while stack:
+                current = stack.pop()
+                if current in included or current not in by_center or current in cyclic_keys:
+                    continue
+                included.add(current)
+                stack.extend(children_by_parent.get(current, []))
 
         effective_parent: dict[str, str | None] = {}
         for key in included:
@@ -377,9 +414,9 @@ async def load_mounted_resource_rows(session: AsyncSession, tenant_id: UUID) -> 
                 effective_parent[key] = center_parent_id
             else:
                 pid = str(by_center[key]["mapped_parent_id"]).lower() if by_center[key].get("mapped_parent_id") else None
-                effective_parent[key] = pid if pid in included else center_parent_id
-                if pid not in included:
-                    mount_root_ids.add(key)
+                if pid in included:
+                    effective_parent[key] = pid
+        included &= set(effective_parent)
 
         path_cache: dict[str, str] = {}
         site_cache: dict[str, str | None] = {}
@@ -463,7 +500,12 @@ async def load_mounted_resource_rows(session: AsyncSession, tenant_id: UUID) -> 
 async def get_mounted_factory_tree(session: AsyncSession, *, tenant_id: UUID) -> dict[str, Any]:
     """Return active Edge mounts + read-only mounted resources for Factory Structure & Graph."""
     all_mounts = await list_mounts(session, tenant_id=tenant_id)
-    mounts = [m for m in all_mounts if m["status"] == "ACTIVE"]
+    mounts = [
+        m for m in all_mounts
+        if m["status"] == "ACTIVE"
+        and str(m.get("enrollment_state") or "").upper() != "REVOKED"
+        and str(m.get("link_status") or "").upper() != "REVOKED"
+    ]
     rows = await load_mounted_resource_rows(session, tenant_id)
     resources = [
         {
@@ -498,12 +540,27 @@ async def get_mounted_factory_tree(session: AsyncSession, *, tenant_id: UUID) ->
 async def get_edge_mirror_tabs(session: AsyncSession, *, tenant_id: UUID, fleet_id: UUID) -> dict[str, Any]:
     fleet = await fetch_one(
         session,
-        "SELECT origin_installation_id, label, link_status, last_seen_at FROM fleet_installations WHERE id = :fid AND tenant_id = :tid",
+        "SELECT origin_installation_id, label, link_status, last_seen_at, enrollment_state FROM fleet_installations WHERE id = :fid AND tenant_id = :tid",
         {"fid": fleet_id, "tid": tenant_id},
     )
     if fleet is None:
         raise AppError(404, "NOT_FOUND", "Edge installation not found.")
     oiid = as_uuid(fleet["origin_installation_id"])
+    if str(fleet.get("enrollment_state") or "").upper() == "REVOKED" or _effective_link(fleet) == "REVOKED":
+        # Revoked scope must not leak last-known replica data through the Edge detail tabs.
+        return {
+            "origin_installation_id": str(oiid),
+            "label": str(fleet["label"]),
+            "link_status": "REVOKED",
+            "catalog_revision": 0,
+            "last_catalog_sync_at": None,
+            "resources": [],
+            "connections": [],
+            "signals": [],
+            "models": [],
+            "dashboards": [],
+            "storage": [],
+        }
     resources = await fetch_all(
         session,
         "SELECT center_id, origin_id, mapped_parent_id, type_key, code, name, status, revision FROM replica_resources WHERE tenant_id = :tid AND origin_installation_id = :oiid AND accessible = TRUE ORDER BY LOWER(name) ASC",
