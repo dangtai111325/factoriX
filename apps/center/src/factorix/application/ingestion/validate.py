@@ -13,7 +13,7 @@ from factorix.platform.broker import ConsumeOutcome
 
 from factorix.application.ingestion.common import YIELD_EVERY_ITEMS, _WorkerStoppingRetry, _utcnow
 from factorix.application.ingestion.envelope import _PendingEnvelope, _PreparedObs
-from factorix.application.ingestion.catalog import TenantCatalog, _default_owned_check
+from factorix.application.ingestion.catalog import TenantCatalog, _default_owned_check_detail
 
 
 class _ValidateStage:
@@ -39,11 +39,16 @@ class _ValidateStage:
             except (ObservationError, ValueError, TypeError, KeyError, AttributeError) as exc:
                 tid = env.batch_tenant or self._header_tenant_uuid(env.headers)
                 uid = str(env.message_id or "invalid")[:256]
+                reason = (
+                    f"{exc.code}: {exc}"
+                    if isinstance(exc, ObservationError)
+                    else (str(exc) or type(exc).__name__)
+                )
                 await self._safe_quarantine(
                     tenant_id=tid,
                     edge_id=None,
                     event_uid=uid,
-                    reason=str(exc) or type(exc).__name__,
+                    reason=reason,
                     payload={"message_id": uid, "bytes": len(env.raw_body)},
                 )
                 self.metrics.dlq_total += 1
@@ -133,7 +138,11 @@ class _ValidateStage:
                     edge_id=None,
                     event_uid=obs.event_uid,
                     reason=f"EPOCH_AHEAD: observation epoch {obs.data_epoch} > active_epoch {cat.active_epoch}",
-                    payload={"signal_id": str(obs.signal_id), "data_epoch": obs.data_epoch},
+                    payload={
+                        "signal_id": str(obs.signal_id),
+                        "data_epoch": obs.data_epoch,
+                        "active_epoch": cat.active_epoch,
+                    },
                 )
                 self.metrics.dlq_total += 1
                 if not env.future.done():
@@ -158,16 +167,25 @@ class _ValidateStage:
                         self.metrics.retried_total += 1
                     continue
 
-            owned = _default_owned_check(cat, obs, rx_time)
+            owned, ownership_reason = _default_owned_check_detail(cat, obs, rx_time)
             if owned is None:
+                reason = ownership_reason or "OWNERSHIP_REJECTED"
+                reason_code = reason.partition(":")[0]
                 await self._safe_quarantine(
                     tenant_id=obs.tenant_id,
                     edge_id=None,
                     event_uid=obs.event_uid,
-                    reason="Signal is not bound or scope/connection mismatch.",
-                    payload={"signal_id": str(obs.signal_id), "connection_id": str(obs.connection_id or "")},
+                    reason=reason,
+                    payload={
+                        "signal_id": str(obs.signal_id),
+                        "connection_id": str(obs.connection_id or ""),
+                        "resource_id": str(obs.resource_id),
+                        "source_field_id": str(obs.source_field_id or ""),
+                        "site_id": str(obs.site_id or ""),
+                        "reason_code": reason_code,
+                    },
                 )
-                if self._rejections.should_audit((str(obs.tenant_id), str(obs.signal_id), "unbound"), now):
+                if self._rejections.should_audit((str(obs.tenant_id), str(obs.signal_id), reason_code), now):
                     try:
                         await self.pg.write_audit(
                             tenant_id=obs.tenant_id,
@@ -178,6 +196,7 @@ class _ValidateStage:
                                 "event_uid": obs.event_uid,
                                 "signal_id": str(obs.signal_id),
                                 "config_revision": obs.config_revision,
+                                "reason": reason,
                             },
                             severity="WARN",
                         )

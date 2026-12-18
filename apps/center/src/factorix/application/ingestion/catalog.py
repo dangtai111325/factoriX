@@ -41,22 +41,43 @@ class TenantCatalog:
 
 
 def _default_owned_check(catalog: TenantCatalog, obs: CanonicalObservation, received_time: datetime) -> dict[str, Any] | None:
-    row = select_binding(catalog.bindings.get(obs.signal_id, []), received_time)
-    if row is None:
-        return None
-    if obs.resource_id != intern_uuid(row["resource_id"]):
-        return None
-    if obs.connection_id is not None and obs.connection_id != intern_uuid(row["connection_id"]):
-        return None
-    if obs.source_field_id is not None and obs.source_field_id != intern_uuid(row["source_field_id"]):
-        return None
-    if obs.provenance and obs.provenance.source_field_id is not None:
-        if obs.provenance.source_field_id != intern_uuid(row["source_field_id"]):
-            return None
-    row_site = row.get("site_id")
-    if obs.site_id is not None and row_site is not None and obs.site_id != intern_uuid(row_site):
-        return None
+    row, _reason = _default_owned_check_detail(catalog, obs, received_time)
     return row
+
+
+def _default_owned_check_detail(
+    catalog: TenantCatalog, obs: CanonicalObservation, received_time: datetime
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Return the owned binding row or the exact ownership rejection reason code."""
+    rows = catalog.bindings.get(obs.signal_id, [])
+    row = select_binding(rows, received_time)
+    if row is None:
+        if not rows:
+            return None, "OWNERSHIP_NOT_BOUND: no enabled binding for signal"
+        return None, f"OWNERSHIP_BINDING_WINDOW_MISMATCH: no binding valid at {received_time.isoformat()}"
+    bound_resource = intern_uuid(row["resource_id"])
+    if obs.resource_id != bound_resource:
+        return None, f"OWNERSHIP_RESOURCE_MISMATCH: observed {obs.resource_id} != bound {bound_resource}"
+    if obs.connection_id is not None:
+        bound_connection = intern_uuid(row["connection_id"])
+        if obs.connection_id != bound_connection:
+            return None, f"OWNERSHIP_CONNECTION_MISMATCH: observed {obs.connection_id} != bound {bound_connection}"
+    if obs.source_field_id is not None:
+        bound_field = intern_uuid(row["source_field_id"])
+        if obs.source_field_id != bound_field:
+            return None, f"OWNERSHIP_SOURCE_FIELD_MISMATCH: observed {obs.source_field_id} != bound {bound_field}"
+    if obs.provenance and obs.provenance.source_field_id is not None:
+        bound_field = intern_uuid(row["source_field_id"])
+        if obs.provenance.source_field_id != bound_field:
+            return None, (
+                f"OWNERSHIP_SOURCE_FIELD_MISMATCH: provenance {obs.provenance.source_field_id} != bound {bound_field}"
+            )
+    row_site = row.get("site_id")
+    if obs.site_id is not None and row_site is not None:
+        bound_site = intern_uuid(row_site)
+        if obs.site_id != bound_site:
+            return None, f"OWNERSHIP_SITE_MISMATCH: observed {obs.site_id} != bound {bound_site}"
+    return row, None
 
 
 # Storage object states that accept writes. A binding whose subtable has no ``storage_objects`` row yet
