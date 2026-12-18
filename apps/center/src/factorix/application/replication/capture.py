@@ -55,12 +55,47 @@ def sync_quota_bytes() -> int:
     return max(1, mb) * 1024 * 1024
 
 
+_CAPTURE_ADVISORY_LOCK_KEY = 74200401
+
+
 def _is_postgres(session: AsyncSession) -> bool:
     try:
         bind = session.get_bind()
         return getattr(getattr(bind, "dialect", None), "name", "") == "postgresql"
     except Exception:
         return False
+
+
+def _peer_live_transport(trust: Any) -> str:
+    if trust is None:
+        return "LEGACY"
+    if isinstance(trust, dict):
+        value = trust.get("live_transport")
+    else:
+        try:
+            value = trust["live_transport"]
+        except (KeyError, TypeError):
+            value = None
+    return str(value or "LEGACY").strip().upper()
+
+
+def _records_for_live_transport(records: list[dict[str, Any]], trust: Any) -> list[dict[str, Any]]:
+    """After WSS_V1 cutover, keep durable History/Event capture but create no new Live rows."""
+    if _peer_live_transport(trust) != "WSS_V1":
+        return records
+    return [record for record in records if str(record.get("stream_kind") or "") not in LIVE_STREAMS]
+
+
+async def _lock_capture_session(session: AsyncSession) -> None:
+    if not _is_postgres(session):
+        return
+    await session.execute(text("SET LOCAL synchronous_commit = on"))
+    await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _CAPTURE_ADVISORY_LOCK_KEY})
+
+
+async def _lock_capture_conn(conn: Any) -> None:
+    await conn.execute("SET LOCAL synchronous_commit = on")
+    await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", _CAPTURE_ADVISORY_LOCK_KEY)
 
 
 def _eligible_for_policy(stream_kind: str, eff_mode: str, history_modes: list[str]) -> bool:
@@ -145,11 +180,14 @@ async def capture_records(
     if profile is None or str(profile["role"]).upper() != "EDGE":
         return {"captured": 0, "skipped_policy": len(records), "quota_gaps": 0}
     inst_id = as_uuid(profile["installation_id"])
+    await _lock_capture_session(session)
 
     trust = await fetch_one(
         session,
         """
-        SELECT id, peer_installation_id, export_scope_json, COALESCE(pending_outbox_bytes, 0) AS pending_outbox_bytes
+        SELECT id, peer_installation_id, export_scope_json,
+               COALESCE(pending_outbox_bytes, 0) AS pending_outbox_bytes,
+               COALESCE(live_transport, 'LEGACY') AS live_transport
         FROM peer_trust
         WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING')
         LIMIT 1
@@ -158,6 +196,9 @@ async def capture_records(
     )
     if trust is None:
         return {"captured": 0, "skipped_policy": len(records), "quota_gaps": 0}
+    records = _records_for_live_transport(records, trust)
+    if not records:
+        return {"captured": 0, "skipped_policy": 0, "quota_gaps": 0}
 
     peer_trust_id = as_uuid(trust["id"])
     export_scope = dict(trust.get("export_scope_json") or {"mode": "ALL"})
@@ -229,10 +270,6 @@ async def capture_records(
                 },
             )
         return {"captured": 0, "skipped_policy": 0, "quota_gaps": len(records)}
-
-    if _is_postgres(session):
-        await session.execute(text("SET LOCAL synchronous_commit = on"))
-        await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": 74200401})
 
     ancestors_map = await load_resource_ancestors(session, tenant_id)
     captured = 0
@@ -646,14 +683,25 @@ async def stage_capture_intents_in_pool(
     if pool is None or not intents:
         return []
     async with pool.acquire() as conn:
-        if not await conn.fetchval("""
-            SELECT EXISTS (SELECT 1 FROM installation_profile WHERE singleton_id = 1 AND role = 'EDGE')
-               AND EXISTS (SELECT 1 FROM peer_trust WHERE tenant_id = $1
-                           AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING'))
-        """, tenant_id):
-            return []
         async with conn.transaction():
-            await conn.execute("SET LOCAL synchronous_commit = on")
+            await _lock_capture_conn(conn)
+            state = await conn.fetchrow("""
+                SELECT COALESCE(pt.live_transport, 'LEGACY') AS live_transport
+                FROM installation_profile ip, peer_trust pt
+                WHERE ip.singleton_id = 1 AND ip.role = 'EDGE'
+                  AND pt.tenant_id = $1 AND pt.direction = 'EDGE_TO_CENTER'
+                  AND pt.state IN ('ACTIVE', 'ROTATING')
+                LIMIT 1
+            """, tenant_id)
+            if state is None:
+                return []
+            if _peer_live_transport(state) == "WSS_V1":
+                intents = [
+                    (record, probe) for record, probe in intents
+                    if str(record.get("stream_kind") or "") not in LIVE_STREAMS
+                ]
+                if not intents:
+                    return []
             rows = [dict(id=uuid4(), stream_kind=r["stream_kind"], source_kind=r["source_kind"],
                          source_id=r["source_id"], resource_id=r.get("resource_id"), source_epoch=r["source_epoch"],
                          event_key=r["event_key"], event_time=r["event_time"], record_json=r, td_probe_json=probe)
@@ -793,7 +841,8 @@ async def reconcile_capture_intents(session: AsyncSession, *, td_client: Any, li
         SELECT i.* FROM replication_capture_intents i
         WHERE i.state = 'PENDING' AND (i.owner_lock_key IS NOT NULL OR i.lease_until <= now())
           AND EXISTS (SELECT 1 FROM peer_trust pt WHERE pt.tenant_id = i.tenant_id
-                      AND pt.direction = 'EDGE_TO_CENTER' AND pt.state IN ('ACTIVE', 'ROTATING'))
+                      AND pt.direction = 'EDGE_TO_CENTER' AND pt.state IN ('ACTIVE', 'ROTATING')
+                      AND (pt.live_transport = 'LEGACY' OR i.stream_kind NOT IN ('latest_signal','latest_model')))
           AND (i.owner_lock_key IS NULL OR NOT EXISTS (
               SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND l.objsubid = 1 AND l.granted
                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
@@ -833,12 +882,21 @@ async def reconcile_capture_intents(session: AsyncSession, *, td_client: Any, li
             result["deferred"] += 1
             continue
         await session.execute(text("SET LOCAL synchronous_commit = on"))
+        if _is_postgres(session):
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(:k)"), {"k": _CAPTURE_ADVISORY_LOCK_KEY}
+            )
         epoch = await fetch_one(session, "SELECT active_epoch FROM telemetry_generations WHERE tenant_id = :tid FOR SHARE", {"tid": tid})
         current = await fetch_one(session, """
-            SELECT id FROM peer_trust WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER'
+            SELECT id, COALESCE(live_transport, 'LEGACY') AS live_transport
+            FROM peer_trust WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER'
             AND state IN ('ACTIVE', 'ROTATING') LIMIT 1
         """, {"tid": tid})
         if not current:
+            await session.rollback()
+            result["deferred"] += 1
+            continue
+        if _peer_live_transport(current) == "WSS_V1" and str(row["stream_kind"] or "") in LIVE_STREAMS:
             await session.rollback()
             result["deferred"] += 1
             continue
@@ -888,25 +946,25 @@ async def capture_ingestion_batch_in_conn(
     profile = await conn.fetchrow("SELECT installation_id, role FROM installation_profile WHERE singleton_id = 1")
     if profile is None or str(profile["role"]).upper() != "EDGE":
         return zero
-    trust = await conn.fetchrow(
-        """SELECT id FROM peer_trust WHERE tenant_id = $1
-           AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1""", tenant_id,
-    )
-    if trust is None:
-        return zero
     records = _build_ingestion_capture_records(
         latest_rows, td_records, calc_records=calc_records, managed_writes=managed_writes,
         signal_resource_map=signal_resource_map,
     )
     if not records:
         return zero
-    await conn.execute("SET LOCAL synchronous_commit = on")
-    await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", 74200401)
+    await _lock_capture_conn(conn)
     trust = await conn.fetchrow(
-        """SELECT id, peer_installation_id, export_scope_json, COALESCE(pending_outbox_bytes, 0) AS pending_outbox_bytes
-           FROM peer_trust WHERE id = $1 AND state IN ('ACTIVE', 'ROTATING') FOR UPDATE""", trust["id"],
+        """SELECT id, peer_installation_id, export_scope_json,
+                  COALESCE(pending_outbox_bytes, 0) AS pending_outbox_bytes,
+                  COALESCE(live_transport, 'LEGACY') AS live_transport
+           FROM peer_trust WHERE tenant_id = $1
+             AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING')
+           LIMIT 1 FOR UPDATE""", tenant_id,
     )
     if trust is None:
+        return zero
+    records = _records_for_live_transport(records, trust)
+    if not records:
         return zero
     installation_id = profile["installation_id"]
     export_scope = trust["export_scope_json"] or {"mode": "ALL"}

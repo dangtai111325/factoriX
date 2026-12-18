@@ -44,6 +44,55 @@ MAX_RECORD_BYTES = 262_144
 _BATCH_ENVELOPE_BYTES = len(f'{{"batch_id":"{UUID(int=0)}","events":[]}}'.encode("utf-8"))
 LEASE_SECONDS = 30
 BACKOFF_CAP_SECONDS = 300
+LEGACY_LIVE_TRANSPORT = "LEGACY"
+WSS_V1_LIVE_TRANSPORT = "WSS_V1"
+LEGACY_LATEST_SUPPRESSED = "LEGACY_LATEST_SUPPRESSED"
+
+
+def _peer_live_transport(row: Any) -> str:
+    if isinstance(row, dict):
+        value = row.get("live_transport")
+    else:
+        value = getattr(row, "live_transport", None)
+    text_value = str(value or "").strip().upper()
+    return text_value or LEGACY_LIVE_TRANSPORT
+
+
+async def _lock_batch_peer_transports(
+    session: AsyncSession, scopes: list[tuple[UUID, UUID, UUID]]
+) -> dict[tuple[UUID, UUID, UUID], str]:
+    """Lock batch peer_trust rows in deterministic order before any canonical Latest write."""
+    transports = {scope: LEGACY_LIVE_TRANSPORT for scope in scopes}
+    if not scopes:
+        return transports
+    lock_clause = "FOR UPDATE OF pt" if _is_postgres(session) else ""
+    rows = await fetch_all(
+        session,
+        f"""
+        SELECT k.tid, k.oiid, k.otid, pt.id AS peer_trust_id,
+               COALESCE(pt.live_transport, 'LEGACY') AS live_transport
+        FROM unnest(CAST(:tids AS uuid[]), CAST(:oiids AS uuid[]), CAST(:otids AS uuid[])) AS k(tid, oiid, otid)
+        JOIN fleet_installations fi
+          ON fi.tenant_id = k.tid AND fi.origin_installation_id = k.oiid AND fi.origin_tenant_id = k.otid
+        JOIN peer_trust pt
+          ON pt.tenant_id = k.tid AND pt.fleet_installation_id = fi.id
+         AND pt.peer_installation_id = k.oiid AND pt.peer_tenant_id = k.otid
+         AND pt.direction = 'CENTER_TO_EDGE' AND pt.peer_role = 'EDGE'
+         AND pt.state IN ('ACTIVE', 'ROTATING')
+        ORDER BY pt.id
+        {lock_clause}
+        """,
+        {
+            "tids": [scope[0] for scope in scopes],
+            "oiids": [scope[1] for scope in scopes],
+            "otids": [scope[2] for scope in scopes],
+        },
+    )
+    for row in rows or []:
+        key = (as_uuid(row["tid"]), as_uuid(row["oiid"]), as_uuid(row["otid"]))
+        if _peer_live_transport(row) == WSS_V1_LIVE_TRANSPORT:
+            transports[key] = WSS_V1_LIVE_TRANSPORT
+    return transports
 
 
 def _is_postgres(session: AsyncSession) -> bool:
@@ -974,12 +1023,15 @@ async def _poll_edge_receipts(session: AsyncSession, trust: dict[str, Any], tena
                             applied.append(changed)
                             acked += 1
                             done_ids.append(rr["id"])
-                    elif dst in {"QUARANTINED", "FENCED"}:
+                    elif dst in {"QUARANTINED", "FENCED", "POLICY_EXCLUDED"}:
                         changed = await fetch_one(
                             session,
-                            """UPDATE replication_outbox SET state = :dst, updated_at = :now
-                            WHERE id = :id AND state = 'RECEIPTED' RETURNING id""",
-                            {"id": rr["id"], "dst": dst, "now": ts_now},
+                            """UPDATE replication_outbox SET state = :dst, error_code = :reason, updated_at = :now
+                            WHERE id = :id AND tenant_id=:tid AND peer_trust_id=:ptid
+                              AND state = 'RECEIPTED' RETURNING id""",
+                            {"id": rr["id"], "tid": tenant_id, "ptid": ptid,
+                             "dst": "FENCED" if dst == "POLICY_EXCLUDED" else dst,
+                             "reason": dst, "now": ts_now},
                         )
                         if changed is not None:
                             done_ids.append(rr["id"])
@@ -1090,7 +1142,7 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
                 )
                 continue
             cur_st = str(existing["state"])
-            ret_st = "DUPLICATE_APPLIED" if cur_st == "APPLIED" else "DUPLICATE_RECEIVED"
+            ret_st = ("DUPLICATE_APPLIED" if cur_st == "APPLIED" else cur_st if cur_st == "POLICY_EXCLUDED" else "DUPLICATE_RECEIVED")
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": ret_st})
             continue
 
@@ -1316,6 +1368,10 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
     rows = [*received_rows, *waiting_rows]
     if not rows:
         return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+    batch_scopes = sorted(
+        {(as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]), as_uuid(r["origin_tenant_id"])) for r in rows},
+        key=lambda scope: (str(scope[0]), str(scope[1]), str(scope[2])),
+    )
 
     cfg = get_settings()
     td_required = bool(getattr(cfg, "tdengine_dsn", "")) or td_client is not None
@@ -1328,7 +1384,7 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
     epoch_cache: dict[tuple[UUID, UUID, UUID], int] = {}
     id_cache: dict[tuple[UUID, UUID, UUID, str, UUID], UUID | None] = {}
     pending_history: list[dict[str, Any]] = []
-    pending_live_ids: list[tuple[Any, tuple[UUID, UUID, str, UUID], int]] = []
+    pending_live_ids: list[tuple[Any, tuple[UUID, UUID, str, UUID], int, tuple[UUID, UUID, UUID]]] = []
     fresh_live_events: list[dict[str, Any]] = []
     latest_cache: dict[tuple[UUID, UUID, str], dict[str, Any] | None] = {}
     latest_writes: list[dict[str, Any]] = []
@@ -1491,10 +1547,7 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                         "now": now,
                         "okey": ord_key,
                     }
-                if _is_postgres(session):
-                    latest_writes.append(latest_params)
-                else:
-                    await execute(session, latest_sql, latest_params)
+                latest_writes.append(latest_params)
                 latest_cache[latest_key] = {"origin_epoch":src_epoch,"event_time":et,"ordering_key":ord_key}
                 if skind in LIVE_STREAMS:
                     fresh_live_events.append(
@@ -1507,6 +1560,8 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                             "quality": quality,
                             "event_time": et,
                             "origin_epoch": src_epoch,
+                            "origin_installation_id": oiid,
+                            "origin_tenant_id": otid,
                         }
                     )
 
@@ -1550,38 +1605,14 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                     updated_at = EXCLUDED.updated_at
                 """
             capability_params = {"tid": tid, "msid": mapped_id, "prev": int(r["policy_revision"]), "now": now}
-            if _is_postgres(session):
-                capability_writes.append(capability_params)
-            else:
-                await execute(session, capability_sql, capability_params)
-            pending_live_ids.append((r["id"], stream_key, seq_val))
+            capability_writes.append(capability_params)
+            pending_live_ids.append((r["id"], stream_key, seq_val, (tid, oiid, otid)))
 
-    # Preserve row order and transaction atomicity while avoiding one awaited round trip per record.
-    if latest_writes:
-        await session.execute(text(latest_sql), latest_writes)
-    if capability_writes:
-        await session.execute(text(capability_sql), capability_writes)
-
-    if pending_live_ids and _is_postgres(session):
-        await execute(session, """UPDATE replication_inbox
-            SET state='APPLIED', reason_code=NULL, applied_at=:now
-            WHERE id=ANY(CAST(:ids AS uuid[]))""",
-            {"ids": [r[0] for r in pending_live_ids], "now": now})
-    for inbox_id, stream_key, seq_val in pending_live_ids:
-        if not _is_postgres(session):
-            await execute(
-                session,
-                "UPDATE replication_inbox SET state = 'APPLIED', reason_code = NULL, applied_at = :now WHERE id = :id",
-                {"id": inbox_id, "now": now},
-            )
-        applied += 1
-        touched_seqs.setdefault(stream_key, []).append(seq_val)
-        touched_edges.add((stream_key[0], stream_key[1]))
-
-    # Strict TDengine materialization for HISTORY_STREAMS (EDGE-003, EDGE-005)
+    # History TDengine writes are a network wait. Run them before acquiring peer row locks
+    # so a slow TDengine does not block live_apply.py's peer_trust row lock.
+    td_succeeded_inbox_ids: set[str] = set()
+    td_perm_failed_ids: dict[str, str] = {}
     if pending_history:
-        succeeded_inbox_ids: set[str] = set()
-        perm_failed_ids: dict[str, str] = {}
         if td_client is not None:
             by_tid: dict[UUID, list[dict[str, Any]]] = {}
             for item in pending_history:
@@ -1608,35 +1639,107 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                 try:
                     if hasattr(td_client, "write_replica_records"):
                         res = await td_client.write_replica_records(tid, td_items)
-                        succeeded_inbox_ids.update(res.succeeded_ids)
+                        td_succeeded_inbox_ids.update(res.succeeded_ids)
                         for fail in res.failures:
                             if not fail.retryable:
-                                perm_failed_ids[str(fail.item_id)] = f"TDENGINE_REJECTED ({fail.code}): {fail.message}"
+                                td_perm_failed_ids[str(fail.item_id)] = f"TDENGINE_REJECTED ({fail.code}): {fail.message}"
                             else:
                                 td_failed += 1
                     else:
                         # Fallback mock td_client in legacy unit tests
                         for it in td_items:
-                            succeeded_inbox_ids.add(str(it["inbox_id"]))
+                            td_succeeded_inbox_ids.add(str(it["inbox_id"]))
                 except Exception as exc:
                     logger.exception("Central TDengine write_replica_records failed for tenant %s; keeping inbox RECEIVED for retry", tid)
                     td_failed += len(td_items)
         else:
             # Pure SQLite/PG unit test without TDengine configured
             for item in pending_history:
-                succeeded_inbox_ids.add(str(item["row"]["id"]))
+                td_succeeded_inbox_ids.add(str(item["row"]["id"]))
 
+    # Scope/order: lock only this batch's peer bindings, in deterministic order, before any write.
+    peer_transports = await _lock_batch_peer_transports(session, batch_scopes)
+    suppressed_scopes = {
+        scope for scope, transport in peer_transports.items() if transport == WSS_V1_LIVE_TRANSPORT
+    }
+    if suppressed_scopes:
+        latest_writes = [
+            params for params in latest_writes
+            if (params["tid"], params["oiid"], params["otid"]) not in suppressed_scopes
+        ]
+        fresh_live_events = [
+            event for event in fresh_live_events
+            if (event["tenant_id"], event["origin_installation_id"], event["origin_tenant_id"]) not in suppressed_scopes
+        ]
+
+    # Preserve row order and transaction atomicity while avoiding one awaited round trip per record.
+    if latest_writes:
+        if _is_postgres(session):
+            await session.execute(text(latest_sql), latest_writes)
+        else:
+            for params in latest_writes:
+                await execute(session, latest_sql, params)
+    if capability_writes:
+        if _is_postgres(session):
+            await session.execute(text(capability_sql), capability_writes)
+        else:
+            for params in capability_writes:
+                await execute(session, capability_sql, params)
+
+    normal_live_ids: list[tuple[Any, tuple[UUID, UUID, str, UUID], int]] = []
+    suppressed_live_ids: list[Any] = []
+    for inbox_id, stream_key, seq_val, scope in pending_live_ids:
+        if scope in suppressed_scopes:
+            suppressed_live_ids.append(inbox_id)
+        else:
+            normal_live_ids.append((inbox_id, stream_key, seq_val))
+    if normal_live_ids and _is_postgres(session):
+        await execute(session, """UPDATE replication_inbox
+            SET state='APPLIED', reason_code=NULL, applied_at=:now
+            WHERE id=ANY(CAST(:ids AS uuid[]))""",
+            {"ids": [r[0] for r in normal_live_ids], "now": now})
+    for inbox_id, stream_key, seq_val in normal_live_ids:
+        if not _is_postgres(session):
+            await execute(
+                session,
+                "UPDATE replication_inbox SET state = 'APPLIED', reason_code = NULL, applied_at = :now WHERE id = :id",
+                {"id": inbox_id, "now": now},
+            )
+        applied += 1
+        touched_seqs.setdefault(stream_key, []).append(seq_val)
+        touched_edges.add((stream_key[0], stream_key[1]))
+    if suppressed_live_ids:
+        if _is_postgres(session):
+            await execute(
+                session,
+                """UPDATE replication_inbox
+                SET state='POLICY_EXCLUDED', reason_code='LEGACY_LATEST_SUPPRESSED', applied_at=NULL
+                WHERE id=ANY(CAST(:ids AS uuid[]))""",
+                {"ids": suppressed_live_ids},
+            )
+        else:
+            for inbox_id in suppressed_live_ids:
+                await execute(
+                    session,
+                    """UPDATE replication_inbox
+                    SET state='POLICY_EXCLUDED', reason_code='LEGACY_LATEST_SUPPRESSED', applied_at=NULL
+                    WHERE id = :id""",
+                    {"id": inbox_id},
+                )
+
+    # Strict TDengine materialization for HISTORY_STREAMS (EDGE-003, EDGE-005)
+    if pending_history:
         for item in pending_history:
             r = item["row"]
             rid_str = str(r["id"])
-            if rid_str in perm_failed_ids:
+            if rid_str in td_perm_failed_ids:
                 await execute(
                     session,
                     "UPDATE replication_inbox SET state = 'QUARANTINED', reason_code = :rc, applied_at = :now WHERE id = :id",
-                    {"id": r["id"], "rc": perm_failed_ids[rid_str][:120], "now": now},
+                    {"id": r["id"], "rc": td_perm_failed_ids[rid_str][:120], "now": now},
                 )
                 continue
-            if rid_str not in succeeded_inbox_ids:
+            if rid_str not in td_succeeded_inbox_ids:
                 continue
 
             await execute(
