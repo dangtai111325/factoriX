@@ -1134,11 +1134,9 @@ def _fleet_sync_state(row: dict[str, Any]) -> str:
     sync = axes.get("sync_health") or {}
     if isinstance(sync, dict):
         pending = sync.get("pending_outbox")
-        pending_bytes = sync.get("pending_bytes")
         age = sync.get("oldest_pending_s")
-        if (isinstance(age, (int, float)) and age > 12) or (isinstance(pending, int) and pending > 500):
-            return "CATCHING_UP"
-        if row.get("sync_state") == "UP_TO_DATE" and (pending is None and (pending_bytes is None or pending_bytes > 0)):
+        # Pending bytes alone cannot establish that delivery is behind.
+        if (type(age) in (int, float) and age > 12) or (type(pending) is int and pending > 500):
             return "CATCHING_UP"
     return str(row["sync_state"])
 

@@ -1224,12 +1224,24 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
             assert execute.await_args.args[2] == {'ptid': trust_id, 'size': 17}
 
 
-def test_unknown_pending_never_claims_up_to_date():
+@pytest.mark.parametrize("pending_bytes", [0, 1, 650, None])
+def test_unknown_pending_count_does_not_infer_backlog_from_bytes(pending_bytes):
     from factorix.application.fleet.service import _fleet_sync_state
-    row = {"sync_state":"UP_TO_DATE", "health_summary_json":{"axes":{"sync_health":{"pending_bytes":1024,"pending_outbox":None}}}}
-    assert _fleet_sync_state(row) == "CATCHING_UP"
-    row["health_summary_json"]["axes"]["sync_health"]["pending_bytes"] = 0
+
+    sync = {"pending_bytes": pending_bytes, "pending_outbox": None, "oldest_pending_s": 0.2}
+    row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": {"sync_health": sync}}}
     assert _fleet_sync_state(row) == "UP_TO_DATE"
+    assert sync["pending_outbox"] is None
+    sync["oldest_pending_s"] = None
+    assert _fleet_sync_state(row) == "UP_TO_DATE"
+    sync["oldest_pending_s"] = 12.1
+    assert _fleet_sync_state(row) == "CATCHING_UP"
+    sync["oldest_pending_s"] = 0.2
+    assert _fleet_sync_state(row) == "UP_TO_DATE"
+    sync["pending_outbox"] = 501
+    assert _fleet_sync_state(row) == "CATCHING_UP"
+    row["desired_paused"] = True
+    assert _fleet_sync_state(row) == "PAUSED"
 
 
 @pytest.mark.asyncio
