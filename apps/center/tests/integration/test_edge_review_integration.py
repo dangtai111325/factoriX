@@ -2724,3 +2724,58 @@ async def test_real_pg_edge_rotation_commits_before_confirm_and_retries_lost_rep
     finally:
         await _purge_committed_tenant(engine, tid)
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("same_timestamp", [False, True])
+async def test_trip_transitions_survive_one_flush_and_receipt_replay(monkeypatch, same_timestamp) -> None:
+    """Three captured samples, one sender flush, lost replies on either side of apply."""
+    from factorix.application.replication import capture, delivery
+
+    async with _pg_pair() as (edge, center):
+        pair = await _seed_edge_center_pair(edge, center)
+        tid, ctid = pair["edge_tid"], pair["center_tid"]
+        source, mapped = uuid4(), uuid4()
+        await _map_signal(center, ctid, pair["edge_inst_id"], tid, source, mapped)
+        start = (datetime.now(timezone.utc) - timedelta(minutes=1)).replace(microsecond=0)
+        samples = [dict(signal_id=source, value_type="float64", value=value, raw_quality="GOOD",
+                        event_uid=f"trip-{source}-{n}", data_epoch=1,
+                        event_time=start + timedelta(milliseconds=100 * (min(n, 1) if same_timestamp else n)))
+                   for n, value in enumerate((0.0, 1.0, 0.0))]
+        records = capture._build_ingestion_capture_records([], samples)
+        result = await capture.capture_records(edge, tenant_id=tid, records=records, confirm_ready=True)
+        assert result["captured"] == 3
+        await edge.commit()
+        route = _route_pair_replication(monkeypatch, center, pair["peer"])
+        batches = []
+
+        async def trace(base, path, *, method, json_body=None, **kwargs):
+            if path == '/api/v1/replication/ingest/batch':
+                batches.append(json_body)
+            return await route(base, path, method=method, json_body=json_body, **kwargs)
+
+        monkeypatch.setattr(delivery, "fetch_peer_json", trace)
+        async with _td(ctid) as td:
+            assert (await delivery.run_edge_sender_cycle(edge))["receipted"] == 3
+            assert len(batches) == 1
+            events = batches[0]["events"]
+            assert [e["seq"] for e in events] == [1, 2, 3]
+            assert [e["event_key"] for e in events] == [s["event_uid"] for s in samples]
+            for phase in ("RECEIVED", "APPLIED"):
+                replay = await ingest_replication_batch(center, peer=pair["peer"], body=batches[0])
+                assert [r["status"] for r in replay["results"]] == [f"DUPLICATE_{phase}"] * 3
+                await center.commit()
+                changed = await run_center_materializer_cycle(center, td_client=td)
+                assert changed["applied"] == (3 if phase == "RECEIVED" else 0)
+            assert (await delivery.run_edge_sender_cycle(edge))["acked"] == 3
+            assert (await _sql(edge, "SELECT pending_outbox_bytes FROM peer_trust WHERE id=:id",
+                               id=pair["edge_trust_id"])).scalar_one() == 0
+            rows, truncated = await TDengineHistoryRepository(td).query_replica_history(
+                ctid, mapped_source_id=mapped, stream_kinds=("signal_operational",), value_type="float64",
+                active_epoch=1, start_dt=start - timedelta(seconds=1), end_dt=start + timedelta(seconds=1), max_points=10)
+            assert not truncated
+            assert [(r["event_key"], r["event_time"], r["value"], r["source_quality"]) for r in rows] == [
+                (s["event_uid"], s["event_time"], s["value"], "GOOD") for s in samples]
+            latest = (await _sql(center, "SELECT value_json FROM replica_latest WHERE tenant_id=:tid AND mapped_source_id=:id",
+                                 tid=ctid, id=mapped)).scalar_one()
+            assert latest == {"v": 0.0}
