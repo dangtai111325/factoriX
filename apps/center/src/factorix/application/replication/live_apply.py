@@ -155,6 +155,7 @@ async def authorize_live_samples(
     policy_rev: int,
     samples: Sequence[LiveSample],
     resource_ids: Sequence[str] = (),
+    checkpoint: dict[str, Any] | None = None,
 ) -> list[tuple[UUID, LiveSample, str, str | None]]:
     """Authorize against the same Center transaction that will persist the Live batch."""
     params = {"tid": peer["tenant_id"], "oiid": peer["origin_installation_id"], "otid": peer["origin_tenant_id"]}
@@ -179,7 +180,7 @@ async def authorize_live_samples(
         int(state["desired_policy_revision"]) == int(state["applied_policy_revision"]) == policy_rev
     ):
         raise AppError(409, "LIVE_CATALOG_POLICY_CHANGED", "Live needs an authorized current catalog and policy revision.")
-    if not samples:
+    if not samples and checkpoint is None:
         return []
     policy = await fetch_one(session, """SELECT revision, default_mode, rules_json FROM sync_policies
         WHERE tenant_id=:tid AND origin_installation_id=:oiid FOR SHARE""", params)
@@ -201,16 +202,18 @@ async def authorize_live_samples(
         ("signal", "replica_signals", "r.data_type, r.unit"),
         ("model", "replica_models", "'json' AS data_type, NULL AS unit"),
     ):
-        if not grouped[kind]:
+        if not grouped[kind] and checkpoint is None:
             continue
         rows = await fetch_all(session, f"""
             SELECT m.origin_id, m.center_id, r.mapped_resource_id, {columns}
             FROM replica_identity_map m JOIN {table} r ON r.center_id=m.center_id AND r.tenant_id=m.tenant_id
               AND r.origin_installation_id=m.origin_installation_id AND r.origin_id=m.origin_id
             WHERE m.tenant_id=:tid AND m.origin_installation_id=:oiid AND m.origin_tenant_id=:otid
-              AND m.kind=:kind AND m.origin_id=ANY(CAST(:ids AS uuid[])) AND r.accessible AND r.status='ACTIVE'
-            FOR SHARE OF m, r
-        """, {**params, "kind": kind, "ids": grouped[kind]})
+              AND m.kind=:kind AND (:all_sources OR m.origin_id=ANY(CAST(:ids AS uuid[]))) AND r.accessible AND r.status='ACTIVE'
+            ORDER BY m.origin_id LIMIT 5001 FOR SHARE OF m, r
+        """, {**params, "kind": kind, "ids": grouped[kind], "all_sources": checkpoint is not None})
+        if len(rows) > 5000:
+            raise AppError(413, "LIVE_SCOPE_TOO_LARGE", "Live source scope exceeds the bounded budget.")
         sources.update({(kind, row["origin_id"]): row for row in rows})
     resources = await fetch_all(session, """
         SELECT center_id, origin_id, mapped_parent_id FROM replica_resources
@@ -221,6 +224,21 @@ async def authorize_live_samples(
         raise AppError(413, "LIVE_RESOURCE_SCOPE_TOO_LARGE", "Live resource scope exceeds the bounded catalog budget.")
     resource_by_id = {row["center_id"]: row for row in resources}
     allowed_roots = set(resource_ids)
+    if checkpoint is not None:
+        # A peer cannot narrow the snapshot solely by claiming a smaller scope.
+        if checkpoint.get("active_epoch") != int(state["current_epoch"]) or checkpoint.get("catalog_rev") != catalog_rev or checkpoint.get("policy_rev") != policy_rev:
+            raise AppError(409, "LIVE_SNAPSHOT_COVERAGE", "Snapshot checkpoint revision or epoch is not current.")
+        scope_roots = set((state["export_scope_json"] or {}).get("resource_ids") or []) if (state["export_scope_json"] or {}).get("mode") == "SELECTED" else set()
+        if allowed_roots != scope_roots:
+            raise AppError(409, "LIVE_SNAPSHOT_COVERAGE", "Snapshot root scope differs from the authorized scope.")
+        expected: dict[str, set[str]] = {"signal": set(), "model": set()}
+        for (kind, source), row in sources.items():
+            chain = _origin_resource_chain(row["mapped_resource_id"], resource_by_id)
+            if is_record_authorized(stream_kind=f"latest_{kind}", source_kind=kind, source_id=str(source),
+                resource_id=chain[0] if chain else None, ancestor_resource_ids=chain[1:],
+                export_scope=state["export_scope_json"], policy=policy):
+                expected[kind].add(str(source))
+        verify_snapshot_coverage(checkpoint, samples, expected)
     authorized: list[tuple[UUID, LiveSample, str, str | None]] = []
     for sample in samples:
         row = sources.get((sample.source_kind, UUID(sample.source_id)))

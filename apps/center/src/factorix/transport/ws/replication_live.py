@@ -88,7 +88,7 @@ async def _run_frames(
                 samples = stage.end(frame, now=received)
                 if not samples:
                     raise AppError(409, "LIVE_SNAPSHOT_EMPTY", "An empty manifest cannot activate the Live writer.")
-                await apply(frame.catalog_rev, frame.policy_rev, samples, received, roots=roots, snapshot=True)
+                await apply(frame.catalog_rev, frame.policy_rev, samples, received, roots=roots, snapshot=True, checkpoint=frame.checkpoint)
                 snapshot_ready = True
                 await send(SnapshotAck(session_id, frame.snapshot_id, frame.generation,
                                        limits.max_credit_items, limits.max_credit_bytes))
@@ -119,7 +119,7 @@ async def _run_frames(
 async def _write_frame(
     conn: AsyncConnection, *, peer: dict[str, Any], reauthenticate: Callable[..., Awaitable[dict[str, Any]]],
     authorize_transport: Cutover, catalog_rev: int, policy_rev: int, samples: Any, received: Any,
-    check_only: bool = False, roots: tuple[str, ...] = (), snapshot: bool = False,
+    check_only: bool = False, roots: tuple[str, ...] = (), snapshot: bool = False, checkpoint: dict[str, Any] | None = None,
 ) -> None:
     async with AsyncSession(bind=conn) as session, session.begin():
         writer_conn = await session.connection()
@@ -131,7 +131,7 @@ async def _write_frame(
         if not check_only:
             await authorize_transport(session, current, snapshot)
         authorized = await authorize_live_samples(
-            session, peer=current, catalog_rev=catalog_rev, policy_rev=policy_rev, samples=samples, resource_ids=roots,
+            session, peer=current, catalog_rev=catalog_rev, policy_rev=policy_rev, samples=samples, resource_ids=roots, checkpoint=checkpoint,
         )
         if not check_only:
             await persist_live_latest(

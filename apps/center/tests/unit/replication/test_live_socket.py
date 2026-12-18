@@ -57,7 +57,7 @@ async def test_center_socket_sends_snapshot_ack_only_after_complete_apply(case):
         async def close(self, *, code):
             assert code == 1008
 
-    async def apply(_catalog, _policy, rows, _received, *, snapshot=False, check_only=False, roots=()):
+    async def apply(_catalog, _policy, rows, _received, *, snapshot=False, check_only=False, roots=(), checkpoint=None):
         if check_only:
             assert rows == ()
             return
