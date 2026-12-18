@@ -3194,3 +3194,44 @@ async def test_real_pg_temp_migration_rollback_guards():
                     result=sync.execute(text(f'SELECT * FROM {table} ORDER BY id'))
                     assert list(result.keys())==['id'] and result.scalars().all()==[1,2]
         await conn.run_sync(verify)
+
+
+@pytest.mark.asyncio
+async def test_real_pg_picker_same_name_origins_and_missing_identity():
+    from factorix.modules.storage_bindings import StorageBindingService
+    from factorix.application.replication.adapters import list_unified_signals
+    async with _pg() as session:
+        tid=uuid4()
+        await _seed_tenant(session,tid)
+        origins=[]
+        for _ in range(2):
+            origin,otid,rid,roid,source,mapped,empty,eoid=(uuid4() for _ in range(8))
+            await _seed_replica_peer(session,tid=tid,origin=origin,origin_tenant=otid)
+            for resource,oid,name in ((rid,roid,'KF-301'),(empty,eoid,'Empty fixture')):
+                await _sql(session,"INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name) VALUES (:id,:tid,:oi,:oid,'machine',:name,:name)",id=resource,tid=tid,oi=origin,oid=oid,name=name)
+                await _sql(session,"INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES (:id,:tid,:oi,:ot,'resource',:oid,:cid)",id=uuid4(),tid=tid,oi=origin,ot=otid,oid=oid,cid=resource)
+            await _map_signal(session,tid,origin,otid,source,mapped,with_catalog=False)
+            await _sql(session,"INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type) VALUES (:id,:tid,:oi,:source,:rid,'power','Power','float64')",id=mapped,tid=tid,oi=origin,source=source,rid=rid)
+            origins.append((origin,otid,rid,mapped,empty))
+        service=StorageBindingService()
+        expected={str(row[3]) for row in origins}
+        async def check(ids):
+            result=await service.list_sources(session,tid,search='Power',limit=20)
+            assert {r['signal_id'] for r in result['sources']}==ids
+            page=await list_unified_signals(session,tid,query='Power',limit=20)
+            assert page['total']==len(ids) and {r['id'] for r in page['items']}==ids
+        await check(expected)
+        for origin,otid,rid,mapped,empty in origins:
+            page=await list_unified_signals(session,tid,origin_installation_id=str(origin),resource_id=str(rid),query='Power',limit=20)
+            assert page['total']==1 and page['items'][0]['id']==str(mapped)
+            assert (await list_unified_signals(session,tid,resource_id=str(empty),limit=20))['total']==0
+        origin,otid,rid,mapped,_=origins[0]
+        other={str(origins[1][3])}
+        await _sql(session,"UPDATE replica_resources SET accessible=false WHERE tenant_id=:tid AND center_id=:rid",tid=tid,rid=rid)
+        await check(other)
+        await _sql(session,"UPDATE replica_resources SET accessible=true WHERE tenant_id=:tid AND center_id=:rid",tid=tid,rid=rid)
+        await check(expected)
+        await _sql(session,"DELETE FROM replica_identity_map WHERE tenant_id=:tid AND center_id=:rid AND kind='resource'",tid=tid,rid=rid)
+        await check(other)
+        await _sql(session,"DELETE FROM replica_identity_map WHERE tenant_id=:tid AND center_id=:id AND kind='signal'",tid=tid,id=origins[1][3])
+        await check(set())
