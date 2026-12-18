@@ -2870,3 +2870,20 @@ async def test_real_pg_nested_mount_scope_two_origins():
         await _sql(session,'UPDATE replica_resources SET accessible=false WHERE center_id=:id',id=nodes[1][1])
         assert (await get_fleet_edge(session,tenant_id=tid,fleet_id=fleet))['mount_status']=='SCOPE_CONFLICT'
         assert {r['id'] for r in await mounts.load_mounted_resource_rows(session,tid)}=={str(peers[1][1][i][1]) for i in (1,2)}
+
+
+@pytest.mark.asyncio
+async def test_real_pg_receiver_mixed_invalid_envelopes_preserve_order():
+    async with _pg() as session:
+        tid,origin,otid,source,generation=(uuid4() for _ in range(5))
+        await _seed_tenant(session,tid)
+        peer=dict(tenant_id=tid,origin_installation_id=origin,origin_tenant_id=otid)
+        payload=dict(protocol_version=1,event_time=datetime.now(timezone.utc).isoformat(),value=1,quality='GOOD',data_type='float64')
+        first=dict(stream_kind='signal_operational',stream_generation=str(generation),seq=1,source_kind='signal',origin_source_id=str(source),event_key='one',payload=payload,content_hash=canonical_hash(payload))
+        second={**first,'seq':2,'event_key':'two'}
+        invalid=[{**second,'content_hash':'\u00e9'}, {**second,'payload':{**payload,'protocol_version':0}}, {**second,'payload':{**payload,'protocol_version':'bad'}}]
+        result=await ingest_replication_batch(session,peer=peer,body={'events':[first,*invalid,second,first,{**second,'event_key':'collision'}]})
+        assert [r['status'] for r in result['results']]==['RECEIVED','REJECTED','REJECTED','REJECTED','RECEIVED','DUPLICATE_RECEIVED','IDENTITY_CONFLICT']
+        assert [r['reason'] for r in result['results'][1:4]]==['HASH_MISMATCH','INVALID_ENVELOPE','INVALID_ENVELOPE']
+        assert result['received_checkpoints'][f'signal_operational:{generation}']==2
+        assert (await _sql(session,'SELECT count(*) FROM replication_inbox WHERE tenant_id=:tid',tid=tid)).scalar_one()==2
