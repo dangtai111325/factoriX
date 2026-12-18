@@ -1702,23 +1702,30 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
         """,
         {"tid": local_tenant},
     )
-    fresh_stats = await fetch_one(
-        session,
-        """
-        SELECT COUNT(*) FILTER (WHERE l.quality = 'GOOD' AND
-                   COALESCE(l.last_acquired_at,l.received_time) >= :now -
-                   GREATEST(12000, 2 * COALESCE(s.expected_interval_ms,1000)) * interval '1 millisecond') AS good_cnt,
-               COUNT(*) FILTER (WHERE l.signal_id IS NOT NULL AND (l.quality <> 'GOOD' OR
-                   COALESCE(l.last_acquired_at,l.received_time) < :now -
-                   GREATEST(12000, 2 * COALESCE(s.expected_interval_ms,1000)) * interval '1 millisecond')) AS bad_cnt,
-               COUNT(*) FILTER (WHERE l.signal_id IS NULL) AS no_data_cnt,
-               COUNT(*) FILTER (WHERE l.quality='GOOD') AS raw_good_cnt
-        FROM signal_definitions s LEFT JOIN latest_signal_state l
-          ON l.signal_id=s.id AND l.tenant_id=s.tenant_id
-        WHERE s.tenant_id=:tid AND s.status='ACTIVE'
-        """,
-        {"tid": local_tenant, "now": now},
-    )
+    from factorix.application.live.latest_api import latest_states
+    from factorix.application.replication.policy import is_record_authorized, load_resource_ancestors
+
+    # Share only permitted signal freshness, evaluated by the same service as the live UI.
+    signals = await fetch_all(session, """SELECT id, resource_id FROM signal_definitions
+        WHERE tenant_id=:tid AND status='ACTIVE'""", {"tid": local_tenant})
+    ancestors = await load_resource_ancestors(session, local_tenant)
+    effective_policy = await fetch_one(session, """SELECT * FROM sync_policies
+        WHERE tenant_id=:tid AND origin_installation_id=:origin""", {"tid": local_tenant, "origin": profile["installation_id"]})
+    allowed = [as_uuid(x["id"]) for x in signals if is_record_authorized(
+        stream_kind="latest_signal", source_kind="signal", source_id=str(x["id"]),
+        resource_id=str(x["resource_id"]) if x.get("resource_id") else None,
+        ancestor_resource_ids=ancestors.get(str(x.get("resource_id")), []),
+        export_scope=trust.get("export_scope_json") or {"mode": "ALL"}, policy=effective_policy)]
+    evaluated = []
+    for offset in range(0,len(allowed),200):
+        evaluated.extend(await latest_states(session, local_tenant, allowed[offset:offset+200]))
+    fresh_stats = {
+        "good_cnt": sum(r.get("effective_status") == "GOOD" and r.get("freshness") == "FRESH" for r in evaluated),
+        "bad_cnt": sum(r.get("effective_status") == "BAD" or r.get("freshness") == "STALE" for r in evaluated),
+        "source_good_cnt": sum(r.get("source_quality") == "GOOD" for r in evaluated),
+        "delayed_cnt": sum(r.get("freshness") == "DELAYED" for r in evaluated),
+        "no_data_cnt": max(0,len(allowed)-len(evaluated)),
+    }
     total_conns = int((conn_stats or {}).get("total") or 0)
     healthy_conns = int((conn_stats or {}).get("healthy") or 0) if acq_ok else 0
     degraded_conns = int((conn_stats or {}).get("degraded") or 0)
@@ -1755,7 +1762,8 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
             "good_signals": int((fresh_stats or {}).get("good_cnt") or 0),
             "stale_or_bad_signals": int((fresh_stats or {}).get("bad_cnt") or 0),
             "no_data_signals": int((fresh_stats or {}).get("no_data_cnt") or 0),
-            "source_good_signals": int((fresh_stats or {}).get("raw_good_cnt") or 0),
+            "source_good_signals": int((fresh_stats or {}).get("source_good_cnt") or 0),
+            "delayed_signals": int((fresh_stats or {}).get("delayed_cnt") or 0),
         },
     }
     body = {

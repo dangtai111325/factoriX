@@ -919,7 +919,7 @@ async def _heartbeat_payload(monkeypatch: pytest.MonkeyPatch, *, runtime: list[d
     monkeypatch.setattr(fleet_svc, "fetch_one", AsyncMock(side_effect=rows))
     for item in runtime:
         item.setdefault("last_heartbeat", fleet_svc.utcnow())
-    monkeypatch.setattr(fleet_svc, "fetch_all", AsyncMock(return_value=runtime))
+    monkeypatch.setattr(fleet_svc, "fetch_all", AsyncMock(side_effect=[runtime, [], []]))
     monkeypatch.setattr(fleet_svc, "get_settings", lambda: SimpleNamespace(data_key="fixture", tdengine_dsn=""))
     monkeypatch.setattr(fleet_svc, "decrypt_secret", lambda *_: "fixture")
     request = AsyncMock(return_value=(200, {"desired_paused": False}, "fixture"))
