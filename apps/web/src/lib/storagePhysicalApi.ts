@@ -80,6 +80,7 @@ export interface SourceBinding {
   destination_column: string;
   row_assembly_policy?: RowAssemblyPolicy | null;
   recording_mode?: RecordingMode | null;
+  interval_ms?: number | null;
   status: 'ACTIVE' | 'PAUSED' | 'UNBOUND';
   last_sample_at?: string | null;
   last_quality?: string | null;
@@ -173,7 +174,15 @@ export interface TDSubtable {
   is_system?: boolean;
   managed?: boolean;
   revision?: number | null;
-  recording?: { mode?: string; state?: string; failed?: number; last_error?: string | null; last_write_at?: string | null } | null;
+  recording?: {
+    mode?: string;
+    row_assembly?: RowAssemblyPolicy | string | null;
+    interval_ms?: number | null;
+    state?: string;
+    failed?: number;
+    last_error?: string | null;
+    last_write_at?: string | null;
+  } | null;
 }
 
 // ============================================================================
@@ -471,6 +480,7 @@ export interface CreateSubtableIntent {
   bindings: FieldBindingIntent[];
   row_assembly_policy: RowAssemblyPolicy;
   recording_mode: RecordingMode;
+  interval_ms?: number | null;
   max_age_seconds?: number | null;
   time_bucket_seconds?: number | null;
   start_recording?: boolean;
@@ -666,7 +676,13 @@ export interface StoragePlan {
     source_kind: string; model_id?: string | null; model_field_path?: string | null;
     signal_id?: string | null; target_column: string; source_data_type?: string; model_name?: string;
   }[] | null;
-  recording?: { mode: RecordingMode; row_assembly: RowAssemblyPolicy; start_recording: boolean; identity_paths: string[] } | null;
+  recording?: {
+    mode: RecordingMode;
+    row_assembly: RowAssemblyPolicy;
+    start_recording: boolean;
+    identity_paths: string[];
+    interval_ms?: number | null;
+  } | null;
 }
 
 /** POST /api/v1/storage/td/plan — validation + the DDL the backend will execute (Review step). */

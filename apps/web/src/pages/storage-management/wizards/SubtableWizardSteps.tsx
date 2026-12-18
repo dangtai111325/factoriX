@@ -48,6 +48,7 @@ export interface SubtableWizardData {
   bindings: FieldBindingIntent[];
   row_assembly_policy: RowAssemblyPolicy;
   recording_mode: RecordingMode;
+  interval_ms?: number | null;
   max_age_seconds?: number | null;
   time_bucket_seconds?: number | null;
   start_recording?: boolean;
@@ -198,10 +199,38 @@ export function autoTagValues(
   });
 }
 
+/** INTERVAL recording bounds shared with the backend validator (100 ms .. 24 h). */
+export const MIN_INTERVAL_MS = 100;
+export const MAX_INTERVAL_MS = 86_400_000;
+
+/** Validation message for a periodic interval in milliseconds, or null when valid. */
+export function intervalMsError(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') {
+    return 'Enter a periodic interval between 100 ms (0.1 s) and 86,400,000 ms (24 h).';
+  }
+  if (typeof value === 'boolean') {
+    return 'Interval must be a whole number of milliseconds between 100 and 86,400,000.';
+  }
+  const n = typeof value === 'number' ? value : typeof value === 'string' && value.trim() ? Number(value) : Number.NaN;
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < MIN_INTERVAL_MS || n > MAX_INTERVAL_MS) {
+    return 'Interval must be a whole number of milliseconds between 100 and 86,400,000.';
+  }
+  return null;
+}
+
+/** True when periodic model-field recording is coherent: all bindings are fields of one Data Model. */
+export function coherentModelInterval(bindings: FieldBindingIntent[]): boolean {
+  if (bindings.length === 0) return false;
+  if (!bindings.every((b) => b.source_kind === 'model_field')) return false;
+  const modelIds = new Set(bindings.map((b) => b.model_id).filter((id): id is string => !!id));
+  return modelIds.size === 1 && bindings.every((b) => !!b.model_id);
+}
+
 /** Request body for plan / create (same shape for both). */
 export function buildSubtableSpec(data: SubtableWizardData): Record<string, unknown> {
   const [db, st] = data.stable_id.includes('.') ? data.stable_id.split('.', 2) : [data.database_name || '', data.stable_id];
-  const atomic = data.recording_mode === 'ON_NEW_EVENT';
+  const atomic = data.recording_mode === 'ON_NEW_EVENT'
+    || (data.recording_mode === 'INTERVAL' && coherentModelInterval(data.bindings));
   return {
     database: db,
     stable: st,
@@ -224,6 +253,7 @@ export function buildSubtableSpec(data: SubtableWizardData): Record<string, unkn
       row_assembly: atomic ? 'ATOMIC_EVENT' : 'INDEPENDENT_EVENTS',
       start_recording: !!data.start_recording,
       identity_paths: data.identity_paths || [],
+      ...(data.recording_mode === 'INTERVAL' ? { interval_ms: data.interval_ms ?? null } : {}),
     },
   };
 }
@@ -751,9 +781,17 @@ export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onC
     const next = atomic
       ? [...data.bindings.filter((b) => bindingColumnOf(b as unknown as Record<string, unknown>) !== column && b.source_kind === 'model_field' && b.model_id === group.id), binding]
       : [...data.bindings.filter((b) => bindingColumnOf(b as unknown as Record<string, unknown>) !== column), binding];
+    const intervalAllSignal = next.length > 0 && next.every((b) => b.source_kind === 'signal');
+    const intervalCoherentModel = coherentModelInterval(next);
+    const intervalFallback = data.recording_mode === 'INTERVAL' && !intervalAllSignal && !intervalCoherentModel;
     onChange({
       bindings: next,
       no_binding: false,
+      ...(intervalFallback
+        ? { recording_mode: 'ON_CHANGE' as RecordingMode, row_assembly_policy: 'INDEPENDENT_EVENTS' as RowAssemblyPolicy }
+        : data.recording_mode === 'INTERVAL'
+          ? { row_assembly_policy: (intervalCoherentModel ? 'ATOMIC_EVENT' : 'INDEPENDENT_EVENTS') as RowAssemblyPolicy }
+          : {}),
       tag_values: autoTagValues(parentStable?.tags || [], data.tag_values, group, leaf),
     });
     setPending(null);
@@ -793,16 +831,36 @@ export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onC
     } as SourceRef;
     const next = [...data.bindings.filter((b) => bindingColumnOf(b as unknown as Record<string, unknown>) !== column), binding];
     const switched = data.recording_mode === 'ON_NEW_EVENT';
+    const intervalAllSignal = next.length > 0 && next.every((b) => b.source_kind === 'signal');
+    const intervalCoherentModel = coherentModelInterval(next);
+    const intervalFallback = data.recording_mode === 'INTERVAL' && !intervalAllSignal && !intervalCoherentModel;
     onChange({
       bindings: next,
       no_binding: false,
-      ...(switched ? { recording_mode: 'ON_CHANGE' as RecordingMode, row_assembly_policy: 'INDEPENDENT_EVENTS' as RowAssemblyPolicy } : {}),
+      ...(switched || intervalFallback
+        ? { recording_mode: 'ON_CHANGE' as RecordingMode, row_assembly_policy: 'INDEPENDENT_EVENTS' as RowAssemblyPolicy }
+        : data.recording_mode === 'INTERVAL'
+          ? { row_assembly_policy: (intervalCoherentModel ? 'ATOMIC_EVENT' : 'INDEPENDENT_EVENTS') as RowAssemblyPolicy }
+          : {}),
       tag_values: autoTagValues(parentStable?.tags || [], data.tag_values, pseudoGroup, leafRef),
     });
     setPendingSignal(null);
   };
 
-  const remove = (col: string) => onChange({ bindings: data.bindings.filter((b) => bindingColumnOf(b as unknown as Record<string, unknown>) !== col) });
+  const remove = (col: string) => {
+    const next = data.bindings.filter((b) => bindingColumnOf(b as unknown as Record<string, unknown>) !== col);
+    const intervalAllSignal = next.length > 0 && next.every((b) => b.source_kind === 'signal');
+    const intervalCoherentModel = coherentModelInterval(next);
+    const intervalFallback = data.recording_mode === 'INTERVAL' && !intervalAllSignal && !intervalCoherentModel;
+    onChange({
+      bindings: next,
+      ...(data.recording_mode === 'INTERVAL'
+        ? (intervalFallback
+          ? { recording_mode: 'ON_CHANGE' as RecordingMode, row_assembly_policy: 'INDEPENDENT_EVENTS' as RowAssemblyPolicy }
+          : { row_assembly_policy: (intervalCoherentModel ? 'ATOMIC_EVENT' : 'INDEPENDENT_EVENTS') as RowAssemblyPolicy })
+        : {}),
+    });
+  };
 
   const modeBtn = (id: 'signal' | 'model_field' | 'none', label: string, hint: string) => (
     <button
@@ -1123,29 +1181,71 @@ const MODES: { id: RecordingMode; label: string; detail: string }[] = [
   { id: 'ON_CHANGE', label: 'On change', detail: 'First value is the baseline; afterwards a row only when the value, null-state or quality changes. Re-publishing the same value writes nothing.' },
   { id: 'ON_NEW_EVENT', label: 'On new event', detail: 'One row holding all bound fields per new event (for example a completion). A repeated identical event is not written again.' },
   { id: 'EVERY_ACQUISITION', label: 'Every model sample', detail: 'A row for every model sample, even when nothing changed. Use only when every sample is needed.' },
+  { id: 'INTERVAL', label: 'Periodic interval', detail: 'One row per fixed time interval (for example every 5 seconds). Direct Signal bindings or Data Model fields from one model (one atomic row per bucket).' },
 ];
 
-export const SubtableRowAssemblyStep: React.FC<SubtableStepProps> = ({ data, onChange, parentStable }) => {
+export const SubtableRowAssemblyStep: React.FC<SubtableStepProps> = ({ data, onChange, errors = {}, parentStable }) => {
   const cols = parentStable?.columns || [];
   const hasSignalBinding = data.bindings.some((b) => b.source_kind === 'signal');
+  const coherentModel = coherentModelInterval(data.bindings);
+  const allSignal = data.bindings.length > 0 && data.bindings.every((b) => b.source_kind === 'signal');
+  const intervalAllowed = allSignal || coherentModel;
+  const intervalError = data.recording_mode === 'INTERVAL'
+    ? (errors.interval_ms || (data.interval_ms === undefined ? undefined : intervalMsError(data.interval_ms) || undefined))
+    : undefined;
   return (
     <div className="space-y-6">
       <StepHeader title="Recording" subtitle="How changes of the bound field(s) are written to this subtable." />
       <div className="space-y-2 max-w-2xl">
         {MODES.map((m) => {
-          const disabled = m.id === 'ON_NEW_EVENT' && hasSignalBinding;
+          const disabled = (m.id === 'ON_NEW_EVENT' && hasSignalBinding) || (m.id === 'INTERVAL' && !intervalAllowed);
+          const disabledDetail = m.id === 'ON_NEW_EVENT'
+            ? 'Disabled: a direct Signal binding uses On change (INDEPENDENT_EVENTS); atomic event rows need one Data Model.'
+            : 'Disabled: periodic interval recording needs direct Signal bindings or Data Model fields from one model (atomic row).';
           return (
             <label key={m.id} className={`flex items-start gap-3 p-3 rounded-xl border ${disabled ? 'opacity-60 cursor-not-allowed border-[#E3EAF3] bg-slate-50' : data.recording_mode === m.id ? 'border-[#EF1B24] bg-[#FFF7F8] cursor-pointer' : 'border-[#E3EAF3] bg-white cursor-pointer'}`}>
               <input type="radio" name="recording_mode" checked={data.recording_mode === m.id} disabled={disabled}
-                onChange={() => onChange({ recording_mode: m.id, row_assembly_policy: m.id === 'ON_NEW_EVENT' ? 'ATOMIC_EVENT' : 'INDEPENDENT_EVENTS' })} className="mt-1" />
+                onChange={() => onChange({
+                  recording_mode: m.id,
+                  row_assembly_policy: m.id === 'ON_NEW_EVENT' || (m.id === 'INTERVAL' && coherentModel)
+                    ? 'ATOMIC_EVENT'
+                    : 'INDEPENDENT_EVENTS',
+                  ...(m.id === 'INTERVAL' && data.interval_ms == null ? { interval_ms: 5000 } : {}),
+                })} className="mt-1" />
               <span>
                 <span className="text-[13px] font-semibold text-[#111B37]">{m.label}</span>
-                <span className="block text-[12px] text-[#657794]">{disabled ? 'Disabled: a direct Signal binding uses On change (INDEPENDENT_EVENTS); atomic event rows need one Data Model.' : m.detail}</span>
+                <span className="block text-[12px] text-[#657794]">{disabled ? disabledDetail : m.detail}</span>
               </span>
             </label>
           );
         })}
       </div>
+      {data.recording_mode === 'INTERVAL' && (
+        <div className="max-w-2xl">
+          <Field
+            label="Interval (ms)"
+            required
+            error={intervalError}
+            hint="Whole milliseconds from 100 ms (0.1 s) to 86,400,000 ms (24 h). For example, 5000 records every 5 seconds."
+          >
+            <input
+              type="number"
+              min={MIN_INTERVAL_MS}
+              max={MAX_INTERVAL_MS}
+              step={1}
+              value={data.interval_ms ?? ''}
+              onChange={(e) => onChange({ interval_ms: e.target.value === '' ? null : Number(e.target.value) })}
+              className={inputCls}
+              placeholder="5000"
+            />
+          </Field>
+        </div>
+      )}
+      {data.recording_mode === 'INTERVAL' && coherentModel && (
+        <div className="max-w-2xl p-3 rounded-xl border border-[#D4DFEC] bg-[#F6F8FC] text-[12px] text-[#334568]">
+          Data Model fields from one model are written as one atomic row per interval bucket, so every bound column comes from the same model body sample.
+        </div>
+      )}
       {data.recording_mode === 'ON_NEW_EVENT' && (
         <div className="max-w-2xl p-3 rounded-xl border border-[#FFE2B3] bg-[#FFF6E5] text-[12px] text-[#334568]">
           The event identity is the bound fields plus the model body <span className="font-mono">source_timestamp</span>.
@@ -1215,6 +1315,8 @@ export const SubtableReviewStep: React.FC<SubtableStepProps> = ({ data, onChange
 
   const mismatches = machineMismatchByTag(plan);
   const otherErrors = (plan?.errors || []).filter((e) => !(e.code === 'TAG_MACHINE_MISMATCH' && e.field?.startsWith('tag_values.')));
+  const recMode = plan?.recording?.mode || data.recording_mode;
+  const recIntervalMs = plan?.recording?.interval_ms ?? data.interval_ms;
   const machineName = (id?: string) => {
     const r = id ? resources.find((x) => x.id === id) : undefined;
     return r ? `${r.name}${r.code && r.code !== r.name ? ` (${r.code})` : ''}` : id || '';
@@ -1247,7 +1349,7 @@ export const SubtableReviewStep: React.FC<SubtableStepProps> = ({ data, onChange
           )}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-[12px]">
             <div className="p-3 rounded-xl border border-[#E3EAF3] bg-white"><div className="text-[#657794]">Target</div><div className="font-mono text-[#111B37]">{data.stable_id} → {data.physical_name}</div></div>
-            <div className="p-3 rounded-xl border border-[#E3EAF3] bg-white"><div className="text-[#657794]">Recording</div><div className="text-[#111B37]">{plan.recording?.mode || data.recording_mode} · {plan.recording?.start_recording ? 'starts after creation' : 'off until started'}</div></div>
+            <div className="p-3 rounded-xl border border-[#E3EAF3] bg-white"><div className="text-[#657794]">Recording</div><div className="text-[#111B37]">{recMode}{recMode === 'INTERVAL' && recIntervalMs != null ? ` · every ${recIntervalMs} ms` : ''} · {plan.recording?.start_recording ? 'starts after creation' : 'off until started'}</div></div>
             <div className="p-3 rounded-xl border border-[#E3EAF3] bg-white"><div className="text-[#657794]">Bindings</div><div className="text-[#111B37]">{(plan.bindings || []).length || (data.no_binding ? 'none (explicit)' : '0')}</div></div>
           </div>
           {data.tag_values.length > 0 && (

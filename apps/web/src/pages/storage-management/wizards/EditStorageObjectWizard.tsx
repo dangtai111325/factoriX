@@ -47,6 +47,8 @@ import {
   TDSubtable,
   StorageOperation,
   ApiError,
+  RecordingMode,
+  RowAssemblyPolicy,
   isSystemStorageName,
 } from '../../../lib/storagePhysicalApi';
 import { displayLabelOf } from '../objectViews';
@@ -138,6 +140,7 @@ export const EditStorageObjectWizard: React.FC = () => {
     bindings: [],
     row_assembly_policy: 'INDEPENDENT_EVENTS',
     recording_mode: 'ON_CHANGE',
+    interval_ms: 5000,
     max_age_seconds: 5,
     time_bucket_seconds: 5,
     start_recording: true,
@@ -177,6 +180,11 @@ export const EditStorageObjectWizard: React.FC = () => {
         });
       } else if (isSubtable(obj)) {
         setObjectKind('subtable');
+        const recMode = (obj.recording?.mode as RecordingMode | undefined) || obj.recording_mode || 'ON_CHANGE';
+        const recInterval = typeof obj.recording?.interval_ms === 'number' ? obj.recording.interval_ms : 5000;
+        const recAssembly = (obj.recording?.row_assembly as RowAssemblyPolicy | undefined)
+          || obj.row_assembly_policy
+          || 'INDEPENDENT_EVENTS';
         subtableDraft.resetData({
           stable_id: obj.stable_id,
           stable_name: obj.stable_name,
@@ -189,8 +197,9 @@ export const EditStorageObjectWizard: React.FC = () => {
             value: t.value || '',
           })),
           bindings: (obj.bindings || []).map((b) => normalizeBindingIntent(b as unknown as Record<string, unknown>)),
-          row_assembly_policy: obj.row_assembly_policy || 'INDEPENDENT_EVENTS',
-          recording_mode: obj.recording_mode || 'ON_CHANGE',
+          row_assembly_policy: recAssembly,
+          recording_mode: recMode,
+          interval_ms: recInterval,
           max_age_seconds: 5,
           time_bucket_seconds: 5,
           start_recording: obj.write_active,
@@ -707,6 +716,7 @@ export const EditStorageObjectWizard: React.FC = () => {
       ...(bindingsNow !== bindingsBefore ? { bindings: subtableDraft.data.bindings } : {}),
       row_assembly_policy: subtableDraft.data.row_assembly_policy,
       recording_mode: subtableDraft.data.recording_mode,
+      ...(subtableDraft.data.recording_mode === 'INTERVAL' ? { interval_ms: subtableDraft.data.interval_ms } : {}),
       start_recording: subtableDraft.data.start_recording,
     });
   };

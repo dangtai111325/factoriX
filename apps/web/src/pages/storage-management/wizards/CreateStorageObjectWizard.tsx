@@ -45,6 +45,8 @@ import {
   SubtableReviewStep,
   SubtableWizardData,
   bindingColumnOf,
+  coherentModelInterval,
+  intervalMsError,
 } from './SubtableWizardSteps';
 import { StoredEventVerificationPanel } from '../StoredEventVerification';
 import { ApiError } from '../../../api/client';
@@ -117,6 +119,7 @@ const INITIAL_SUBTABLE_DATA: SubtableWizardData = {
   bindings: [],
   row_assembly_policy: 'INDEPENDENT_EVENTS',
   recording_mode: 'ON_CHANGE',
+  interval_ms: 5000,
   max_age_seconds: 5,
   time_bucket_seconds: 5,
   start_recording: false,
@@ -475,6 +478,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
             bindings: [],
             no_binding: false,
             recording_mode: (o.recording?.mode as RecordingMode) || 'ON_CHANGE',
+            interval_ms: typeof o.recording?.interval_ms === 'number' ? o.recording.interval_ms : 5000,
             confirmed: false,
           });
           if (!subtableIsDirtyRef.current) subtableDraft.rebaseData(applySubDup);
@@ -779,6 +783,17 @@ export const CreateStorageObjectWizard: React.FC = () => {
     } else if (step === 2) {
       if (subtableDraft.data.bindings.length === 0 && !subtableDraft.data.no_binding) {
         errs.bindings = 'Bind a Signal or Data Model field, or tick "Create this subtable without a binding".';
+      } else if (subtableDraft.data.recording_mode === 'INTERVAL') {
+        const allSignal = subtableDraft.data.bindings.length > 0
+          && subtableDraft.data.bindings.every((b) => b.source_kind === 'signal');
+        if (!allSignal && !coherentModelInterval(subtableDraft.data.bindings)) {
+          errs.bindings = 'Periodic interval recording needs direct Signal bindings or Data Model fields from one model.';
+        }
+      }
+    } else if (step === 3) {
+      if (subtableDraft.data.recording_mode === 'INTERVAL') {
+        const intervalErr = intervalMsError(subtableDraft.data.interval_ms);
+        if (intervalErr) errs.interval_ms = intervalErr;
       }
     } else if (step === 4) {
       if (!subtableDraft.data.confirmed) {

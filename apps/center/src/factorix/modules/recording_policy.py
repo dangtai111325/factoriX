@@ -310,6 +310,22 @@ def build_managed_target_from_storage_binding(row: Mapping[str, Any]) -> Managed
         mode = RecordingMode(mode_str)
     except ValueError:
         mode = RecordingMode.ON_CHANGE
+    intv_ms: int | None = None
+    raw_intv = pol_cfg.get("interval_ms")
+    if raw_intv is not None and not isinstance(raw_intv, bool):
+        try:
+            intv_ms = int(raw_intv)
+        except (TypeError, ValueError):
+            intv_ms = None
+    if intv_ms is None and pol_cfg.get("interval") is not None:
+        raw_alt = pol_cfg.get("interval")
+        if isinstance(raw_alt, (int, float)) and not isinstance(raw_alt, bool):
+            intv_ms = max(0, int(round(float(raw_alt) * 1000.0)))
+        else:
+            try:
+                intv_ms = parse_duration_ms(raw_alt, allow_none=True)
+            except Exception:  # noqa: BLE001 - an invalid stored interval falls back to the evaluator default
+                intv_ms = None
     v_type = str(row.get("data_type") or "FLOAT64").upper()
     series_k = f"{p_sub}:{col}"
     stable_cols = _json_obj(row.get("stable_columns_json"))
@@ -349,6 +365,7 @@ def build_managed_target_from_storage_binding(row: Mapping[str, Any]) -> Managed
         transform_expr=None,
         transform_ast=None,
         mode=mode,
+        interval_ms=intv_ms,
         policy_enabled=True,
         user_columns=user_columns,
         user_tag_values=user_tag_values,

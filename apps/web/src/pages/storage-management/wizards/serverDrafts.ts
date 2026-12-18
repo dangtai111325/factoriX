@@ -176,7 +176,10 @@ export function wizardDataFromSpec<T extends AnyWizardData>(kind: WizardKind, sp
     bindings: binds.map((x) => normalizeBindingIntent(x) as FieldBindingIntent),
     no_binding: !!spec.no_binding,
     recording_mode: mode,
-    row_assembly_policy: mode === 'ON_NEW_EVENT' ? 'ATOMIC_EVENT' : b.row_assembly_policy,
+    interval_ms: num(rec.interval_ms ?? spec.interval_ms) ?? b.interval_ms ?? null,
+    row_assembly_policy: mode === 'ON_NEW_EVENT' || rec.row_assembly === 'ATOMIC_EVENT'
+      ? 'ATOMIC_EVENT'
+      : b.row_assembly_policy,
     start_recording: !!(rec.start_recording ?? spec.start_recording),
     identity_paths: Array.isArray(rec.identity_paths) ? (rec.identity_paths as string[]) : b.identity_paths,
     confirmed: false,

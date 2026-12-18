@@ -26,6 +26,8 @@ from datetime import timedelta
 import hashlib
 import json
 import logging
+import math
+import re
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -40,6 +42,7 @@ from factorix.modules.common import (
     jsonb,
     utcnow,
 )
+from factorix.modules.storage_dsl import StorageDslError, parse_duration_ms
 from factorix.modules.storage_objects import (
     MAX_DISPLAY_NAME_LEN,
     ColumnSpec,
@@ -77,8 +80,10 @@ WRITER_COLUMNS = frozenset({
     "quality_reason", "is_null", "model_ref", "model_field_path", "model_revision", "data_epoch",
     "source_event_uid", "time_basis",
 })
-RECORDING_MODES = ("ON_CHANGE", "ON_NEW_EVENT", "EVERY_ACQUISITION")
+RECORDING_MODES = ("ON_CHANGE", "ON_NEW_EVENT", "EVERY_ACQUISITION", "INTERVAL")
 ROW_ASSEMBLY = ("INDEPENDENT_EVENTS", "ATOMIC_EVENT")
+MIN_INTERVAL_MS = 100
+MAX_INTERVAL_MS = 86_400_000
 IN_PROGRESS = ("PREPARING", "APPLYING", "VERIFYING")
 STUCK_AFTER = timedelta(minutes=5)
 
@@ -226,21 +231,114 @@ def subtable_spec_from(data: dict[str, Any]) -> SubtableSpec:
     )
 
 
+def _recording_interval(data: dict[str, Any]) -> tuple[int | None, str | None, str]:
+    """Parse the INTERVAL recording period from ``recording.interval_ms`` (or DSL ``recording.interval``).
+
+    The wizard sends whole milliseconds; the DSL duration string/seconds form is accepted for compatibility.
+    Returns ``(interval_ms, error_code, field)`` where ``error_code`` is ``MISSING_INTERVAL`` / ``INVALID_INTERVAL``.
+    """
+    rec = data.get("recording") if isinstance(data.get("recording"), dict) else {}
+    raw: Any = None
+    field = "recording.interval_ms"
+    from_duration = False
+    found = False
+    for container in (rec, data):
+        for key in ("interval_ms", "interval"):
+            if key not in container:
+                continue
+            value = container.get(key)
+            if value is None or value == "":
+                continue
+            raw, field, from_duration, found = value, f"recording.{key}", key == "interval", True
+            break
+        if found:
+            break
+    if not found:
+        return None, "MISSING_INTERVAL", field
+    if from_duration:
+        try:
+            ms = parse_duration_ms(raw, field_path=field)
+        except StorageDslError:
+            return None, "INVALID_INTERVAL", field
+        if ms is None:
+            return None, "MISSING_INTERVAL", field
+    else:
+        if isinstance(raw, bool):
+            return None, "INVALID_INTERVAL", field
+        if isinstance(raw, (int, float)):
+            if isinstance(raw, float) and (not math.isfinite(raw) or not raw.is_integer()):
+                return None, "INVALID_INTERVAL", field
+            ms = int(raw)
+        elif isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return None, "MISSING_INTERVAL", field
+            if not re.fullmatch(r"[+-]?\d+", text):
+                return None, "INVALID_INTERVAL", field
+            ms = int(text)
+        else:
+            return None, "INVALID_INTERVAL", field
+    if ms < MIN_INTERVAL_MS or ms > MAX_INTERVAL_MS:
+        return None, "INVALID_INTERVAL", field
+    return ms, None, field
+
+
+def _bindings_are_single_model(data: dict[str, Any]) -> bool:
+    """True when the spec binds only Data Model fields from one model (coherent atomic body)."""
+    raw = data.get("bindings")
+    if not isinstance(raw, list) or not raw:
+        return False
+    mids: set[str] = set()
+    for b in raw:
+        if not isinstance(b, dict):
+            return False
+        kind = str(b.get("source_kind") or b.get("kind") or "").lower()
+        can = str(b.get("canonical_id") or b.get("source_id") or "")
+        if not kind:
+            kind = "model_field" if can.startswith("mod:") or b.get("model_id") else (
+                "signal" if can.startswith("sig:") or b.get("signal_id") else ""
+            )
+        if kind != "model_field":
+            return False
+        mid = b.get("model_id")
+        if not mid:
+            if can.startswith("mod:"):
+                mid = can.split(":", 2)[1] if can.count(":") >= 2 else ""
+            else:
+                try:
+                    mid = str(UUID(can))
+                except (TypeError, ValueError, AttributeError):
+                    return False
+        if not mid:
+            return False
+        mids.add(str(mid))
+    return len(mids) == 1
+
+
 def recording_from(data: dict[str, Any]) -> dict[str, Any]:
     rec = data.get("recording") if isinstance(data.get("recording"), dict) else {}
     mode = str(rec.get("mode") or data.get("recording_mode") or "ON_CHANGE").upper()
+    default_assembly = (
+        "ATOMIC_EVENT"
+        if mode == "ON_NEW_EVENT" or (mode == "INTERVAL" and _bindings_are_single_model(data))
+        else "INDEPENDENT_EVENTS"
+    )
     row_assembly = str(
-        rec.get("row_assembly") or data.get("row_assembly_policy") or ("ATOMIC_EVENT" if mode == "ON_NEW_EVENT" else "INDEPENDENT_EVENTS")
+        rec.get("row_assembly") or data.get("row_assembly_policy") or default_assembly
     ).upper()
     start = rec.get("start_recording", data.get("start_recording", False))
     identity = rec.get("identity_paths") or data.get("identity_paths") or []
-    return {
+    out = {
         "mode": mode,
         "row_assembly": row_assembly,
         "start_recording": bool(start),
         "identity_paths": [SB.normalize_field_path(p) for p in identity if str(p or "").strip()],
         "quality_transitions": bool(rec.get("quality_transitions", True)),
     }
+    interval_ms, _interval_err, _interval_field = _recording_interval(data)
+    if mode == "INTERVAL" or interval_ms is not None:
+        out["interval_ms"] = interval_ms
+    return out
 
 
 def _row_value(row: Any, key: str, index: int) -> Any:
@@ -585,10 +683,24 @@ class StorageRevisionService:
 
         if recording["mode"] not in RECORDING_MODES:
             err(None, "INVALID_MODE", f"Recording mode must be one of {', '.join(RECORDING_MODES)}.")
+        if recording["mode"] == "INTERVAL":
+            _interval_ms, interval_err, interval_field = _recording_interval(spec_data)
+            if interval_err:
+                errors.append({
+                    "field": interval_field,
+                    "code": interval_err,
+                    "message": (
+                        "INTERVAL recording mode requires recording.interval_ms (100 ms to 24 h)."
+                        if interval_err == "MISSING_INTERVAL"
+                        else "INTERVAL duration must be a whole number of milliseconds between 100 ms and 24 h."
+                    ),
+                })
         if recording["row_assembly"] not in ROW_ASSEMBLY:
             err(None, "INVALID_ROW_ASSEMBLY", f"Row assembly must be one of {', '.join(ROW_ASSEMBLY)}.")
-        if (recording["mode"] == "ON_NEW_EVENT") != (recording["row_assembly"] == "ATOMIC_EVENT"):
-            err(None, "EVENT_MODE_MISMATCH", "On new event recording writes one atomic row per event (row assembly ATOMIC_EVENT) and vice versa.")
+        if recording["mode"] == "ON_NEW_EVENT" and recording["row_assembly"] != "ATOMIC_EVENT":
+            err(None, "EVENT_MODE_MISMATCH", "On new event recording writes one atomic row per event (row assembly ATOMIC_EVENT).")
+        elif recording["row_assembly"] == "ATOMIC_EVENT" and recording["mode"] not in ("ON_NEW_EVENT", "INTERVAL"):
+            err(None, "EVENT_MODE_MISMATCH", "Atomic row assembly (ATOMIC_EVENT) is used by On new event and by Data Model Periodic interval only.")
         if not raw:
             if not spec_data.get("no_binding"):
                 err(None, "BINDING_REQUIRED", "Bind at least one source field, or choose 'Create without a binding' explicitly.")
@@ -736,6 +848,21 @@ class StorageRevisionService:
                 out.append(binding_out)
             else:
                 err(i, "SOURCE_KIND_REQUIRED", "Choose a Data Model field (or a signal) as the source.")
+        if not errors and recording["mode"] == "INTERVAL":
+            kinds = {b["source_kind"] for b in out}
+            if kinds == {"model_field"}:
+                if recording["row_assembly"] != "ATOMIC_EVENT":
+                    errors.append({
+                        "field": "recording.row_assembly",
+                        "code": "INTERVAL_ASSEMBLY",
+                        "message": "Periodic interval recording for Data Model fields requires atomic row assembly (ATOMIC_EVENT) of one Data Model body.",
+                    })
+            elif kinds != {"signal"}:
+                errors.append({
+                    "field": "recording.mode",
+                    "code": "INTERVAL_SOURCE",
+                    "message": "INTERVAL recording mode requires either direct Signal bindings or Data Model fields from one model body.",
+                })
         if not errors and recording["row_assembly"] == "ATOMIC_EVENT":
             mids = {b["model_id"] for b in out}
             if len(mids) != 1 or any(b["source_kind"] != "model_field" for b in out):
@@ -1246,8 +1373,11 @@ class StorageRevisionService:
                      "sig": UUID(b["signal_id"]) if b.get("signal_id") else None,
                      "mid": UUID(b["model_id"]) if b.get("model_id") else None, "path": b.get("model_field_path"),
                      "row_pol": recording["row_assembly"],
-                     "cfg": jsonb({"mode": recording["mode"], "identity_paths": recording["identity_paths"],
-                                   "quality_transitions": recording["quality_transitions"]}),
+                     "cfg": jsonb({
+                         "mode": recording["mode"], "identity_paths": recording["identity_paths"],
+                         "quality_transitions": recording["quality_transitions"],
+                         **({"interval_ms": recording["interval_ms"]} if recording.get("interval_ms") is not None else {}),
+                     }),
                      "dtype": b.get("source_data_type"), "now": now},
                 )
         return obj_id
