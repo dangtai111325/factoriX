@@ -38,6 +38,7 @@ class TenantCatalog:
     loaded_at: float = 0.0
     epoch_loaded_at: float = 0.0
     last_miss_refresh_at: float = 0.0
+    raw_inherit: dict[UUID, bool] = field(default_factory=dict)
 
 
 def _default_owned_check(catalog: TenantCatalog, obs: CanonicalObservation, received_time: datetime) -> dict[str, Any] | None:
@@ -99,6 +100,15 @@ def signal_binding_write_active(row: Any) -> bool:
     return True
 
 
+def raw_recording_enabled(catalog: Any, signal_id: UUID) -> bool:
+    """Per-signal Raw inherit gate; absent policy keeps pre-upgrade inherit=True behavior."""
+    raw = getattr(catalog, "raw_inherit", None)
+    if not raw:
+        return True
+    value = raw.get(signal_id, True)
+    return True if value is None else bool(value)
+
+
 class _CatalogStore:
     """PgIngestionStore part: tenant epoch and catalog queries."""
 
@@ -128,6 +138,7 @@ class _CatalogStore:
                 binding_rows = await conn.fetch(
                     """
                     SELECT b.signal_id, b.valid_from, b.valid_to, s.resource_id, s.expected_interval_ms, r.site_id,
+                           COALESCE(s.raw_inherit, TRUE) AS raw_inherit,
                            c.id AS connection_id, f.id AS source_field_id, j.interval_ms AS job_interval_ms,
                            COALESCE((f.address_json->>'nullable') = 'true', FALSE) AS nullable
                     FROM signal_bindings b
@@ -141,16 +152,18 @@ class _CatalogStore:
                     tenant_id,
                 )
                 bindings: dict[UUID, list[dict[str, Any]]] = {}
+                raw_inherit: dict[UUID, bool] = {}
                 for r in binding_rows:
                     d = dict(r)
                     sig = UUID(str(d["signal_id"]))
                     bindings.setdefault(sig, []).append(d)
+                    raw_inherit[sig] = True if d.get("raw_inherit") is None else bool(d["raw_inherit"])
 
                 formula_rows = await conn.fetch(
                     """
                     SELECT d.dependency_signal_id, f.id AS formula_id, f.signal_id AS output_id,
                            f.expression_source, f.revision, s.resource_id, s.data_type, s.unit,
-                           s.expected_interval_ms, r.site_id
+                           s.expected_interval_ms, r.site_id, COALESCE(s.raw_inherit, TRUE) AS raw_inherit
                     FROM formula_dependencies d
                     JOIN formula_definitions f ON f.id = d.formula_id
                     JOIN signal_definitions s ON s.id = f.signal_id
@@ -166,6 +179,8 @@ class _CatalogStore:
                     d = dict(r)
                     dep_sig = UUID(str(d["dependency_signal_id"]))
                     fid = UUID(str(d["formula_id"]))
+                    out_sig = UUID(str(d["output_id"]))
+                    raw_inherit[out_sig] = True if d.get("raw_inherit") is None else bool(d["raw_inherit"])
                     formula_inputs.add(dep_sig)
                     formula_ids.add(fid)
                     existing = formulas_by_dep.setdefault(dep_sig, [])
@@ -322,6 +337,7 @@ class _CatalogStore:
             active_epoch=active_epoch,
             lifecycle_state=lifecycle_state,
             bindings=bindings,
+            raw_inherit=raw_inherit,
             formula_inputs=formula_inputs,
             formulas_by_dep=formulas_by_dep,
             formula_aliases=formula_aliases,

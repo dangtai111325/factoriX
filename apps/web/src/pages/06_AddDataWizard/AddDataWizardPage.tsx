@@ -119,6 +119,7 @@ interface Draft {
   httpPath: string;
   intervalMs: number;
   modbusUnitId: number;
+  rawInherit?: boolean;
   timestampMode: TimestampMode;
   timestampPath: string;
   opcTimestampNodeId: string;
@@ -236,6 +237,7 @@ export const AddDataWizardPage: React.FC = () => {
 
   // Step 5
   const [rewrites, setRewrites] = useState<TargetRewrite[]>([]);
+  const [rawInherit, setRawInherit] = useState(true);
   const [similarOpen, setSimilarOpen] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [outcomes, setOutcomes] = useState<TargetOutcome[] | null>(null);
@@ -276,6 +278,7 @@ export const AddDataWizardPage: React.FC = () => {
       if (draft.httpPath) setHttpPath(draft.httpPath);
       if (typeof draft.intervalMs === 'number') setIntervalMs(draft.intervalMs);
       if (typeof draft.modbusUnitId === 'number') setModbusUnitId(draft.modbusUnitId);
+      if (typeof draft.rawInherit === 'boolean') setRawInherit(draft.rawInherit);
       if (draft.timestampMode) setTimestampMode(draft.timestampMode);
       if (draft.timestampPath) setTimestampPath(draft.timestampPath);
       if (draft.opcTimestampNodeId) setOpcTimestampNodeId(draft.opcTimestampNodeId);
@@ -312,6 +315,7 @@ export const AddDataWizardPage: React.FC = () => {
       httpPath,
       intervalMs,
       modbusUnitId,
+      rawInherit,
       timestampMode,
       timestampPath,
       opcTimestampNodeId,
@@ -322,7 +326,7 @@ export const AddDataWizardPage: React.FC = () => {
     } catch (error) {
       console.warn('Add Data draft could not be saved', error);
     }
-  }, [currentStep, selectedTargetId, selectedConnectionId, fields, mqttTopicFilter, mqttQos, httpPath, intervalMs, modbusUnitId, timestampMode, timestampPath, opcTimestampNodeId, rewrites, jobChoice, jobName, jobMode, jobTimeout, sqlSource, sqlParameters, sqlTimestamp]);
+  }, [currentStep, selectedTargetId, selectedConnectionId, fields, mqttTopicFilter, mqttQos, httpPath, intervalMs, modbusUnitId, rawInherit, timestampMode, timestampPath, opcTimestampNodeId, rewrites, jobChoice, jobName, jobMode, jobTimeout, sqlSource, sqlParameters, sqlTimestamp]);
 
   const clearDraft = () => {
     try {
@@ -951,6 +955,7 @@ export const AddDataWizardPage: React.FC = () => {
                 data_type: row.dataType,
                 unit: row.unit.trim() || undefined,
                 expected_interval_ms: expected,
+                raw_inherit: rawInherit,
                 source_field: {
                   acquisition_job_id: jobId,
                   address_kind: addressKindFor(protocol),
@@ -1938,6 +1943,7 @@ export const AddDataWizardPage: React.FC = () => {
                   ]]
                 : []),
               ['Fields', `${fields.length}${rewrites.length ? ` (+ ${rewrites.length * fields.length} on ${rewrites.length} similar resource(s))` : ''}`],
+              ['Raw history', rawInherit ? 'Inherit installation Raw policy' : 'Off — no new Raw history'],
             ].map(([label, value]) => (
               <div key={label} className="flex justify-between gap-3 py-1.5">
                 <dt className="text-[#657794]">{label}</dt>
@@ -1945,6 +1951,29 @@ export const AddDataWizardPage: React.FC = () => {
               </div>
             ))}
           </dl>
+
+          <div className="space-y-1.5">
+            <label className="flex items-start gap-2 text-[12px] text-[#334568] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={rawInherit}
+                onChange={(e) => setRawInherit(e.target.checked)}
+                className="mt-0.5"
+              />
+              <span>
+                <span className="font-semibold">Inherit Raw operational history</span>
+                <span className="block text-[10px] text-slate-500">
+                  Default on: new signals follow the installation Raw policy. When off, new Raw operational history stops for these signals;
+                  Live values, data models and Managed recording continue, and existing history is not removed.
+                </span>
+              </span>
+            </label>
+            {!rawInherit && (
+              <p className="text-[11px] text-amber-800">
+                Raw Historian/Dashboard views and replication history may show gaps from creation for these signals.
+              </p>
+            )}
+          </div>
 
           {!structured && <div className="space-y-2">
             <div className="flex items-center justify-between">

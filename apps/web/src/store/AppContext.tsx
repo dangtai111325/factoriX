@@ -520,6 +520,8 @@ function mapSignal(row: Record<string, unknown>, connectionName: Map<string, str
     topic: text(addressJson?.topic || addressJson?.path || addressJson?.node_id) || undefined,
     address: addressJson?.jsonpath ? text(addressJson.jsonpath) : summary || undefined,
     expectedIntervalMs: row.expected_interval_ms != null ? Number(row.expected_interval_ms) : undefined,
+    rawInherit: row.raw_inherit === undefined || row.raw_inherit === null ? undefined : Boolean(row.raw_inherit),
+    rawPolicyChangedAt: text(row.raw_policy_changed_at) || undefined,
     staleAfterMs: optNumber(row.stale_after_ms),
     sampleIntervalMs: Number(row.expected_interval_ms || 1000),
     currentValue: '—',

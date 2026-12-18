@@ -23,7 +23,10 @@ def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
               "address_json": {"register": 10}, "native_datatype": "uint16", "edge_id": None, "connection_id": uuid4(),
               "protocol": "modbus_tcp", "enabled": True}
     current = {"id": SIGNAL, "version": 3, "status": "ACTIVE", "display_name": "Temp", "description": "", "unit": "C",
-               "expected_interval_ms": 1000}
+               "expected_interval_ms": 1000, "raw_inherit": True, "raw_policy_changed_at": None}
+
+    async def _not_mirrored(_s: Any, _t: UUID, _sid: UUID) -> None:
+        return None
 
     async def _signal(_s: Any, _t: UUID, _sid: UUID) -> dict[str, Any]:
         return dict(current)
@@ -47,6 +50,7 @@ def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     monkeypatch.setattr(SIG, "_signal", _signal)
     monkeypatch.setattr(SIG, "_current_sources", _current_sources)
     monkeypatch.setattr(SIG, "execute_rowcount", execute_rowcount)
+    monkeypatch.setattr(SIG, "assert_not_mirrored_id", _not_mirrored)
     monkeypatch.setattr(SIG, "_readdress", _readdress)
     monkeypatch.setattr(SIG, "audit", audit)
     monkeypatch.setattr(SIG, "_notify_config_changed", notify)

@@ -21,6 +21,7 @@ from factorix.domain.jsonpath import MappingError, apply_cardinality, compile_pa
 from factorix.domain.units import add_units  # noqa: F401
 from factorix.domain.source_address import AddressCheck, validate_address_patch  # noqa: F401
 from factorix.domain.health import effective_connection_health, effective_edge_health  # noqa: F401
+from factorix.application.replication.mounts import assert_not_mirrored_id  # noqa: F401
 from factorix.modules.common import as_uuid, audit, execute, execute_rowcount, fetch_all, fetch_one, iso_ms, jsonb, parse_uuid, queue_stream_event, utcnow  # noqa: F401
 from factorix.modules.protocols import (  # noqa: F401
     WEBSOCKET_DEFAULT_INTERVAL_MS,

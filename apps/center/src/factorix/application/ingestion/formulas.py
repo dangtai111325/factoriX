@@ -14,7 +14,8 @@ from factorix.domain.quality import Origin, Quality
 
 from factorix.application.ingestion.common import MAX_FORMULA_DEPTH, _WorkerStoppingRetry, _deterministic_calc_uid
 from factorix.application.ingestion.envelope import _PreparedObs
-from factorix.application.ingestion.catalog import TenantCatalog
+from factorix.application.ingestion.catalog import TenantCatalog, raw_recording_enabled
+from factorix.modules.recording_policy import global_operational_recording_enabled
 
 
 class _FormulaStage:
@@ -62,8 +63,12 @@ class _FormulaStage:
         overlay_latest: Mapping[UUID, dict[str, Any]],
         *,
         intent_hooks: tuple | None = None,
-    ) -> tuple[list[dict[str, Any]], dict[UUID, dict[str, Any]], list[dict[str, Any]], bool]:
-        """Compute published formulas up to depth 4 in causal chronological order and persist to TDengine."""
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[UUID, dict[str, Any]], list[dict[str, Any]], bool]:
+        """Compute published formulas up to depth 4 in causal order.
+
+        Returns ``(raw_records, validated_outputs, latest_rows, shadow_rows, stopped)`` so raw-disabled
+        outputs still feed live/Managed while only committed raw rows enter history capture.
+        """
         # Seed pre-batch cache ONLY from already-committed live state (never future values in this batch!)
         trigger_sigs = {p.obs.signal_id for p in triggers}
         state_cache: dict[UUID, tuple[Any, str, datetime]] = {}
@@ -110,9 +115,12 @@ class _FormulaStage:
                 state_cache[sid] = (row["value"], str(row["quality"]), row["received_time"])
 
         calc_td_records: list[dict[str, Any]] = []
+        calc_outputs: list[dict[str, Any]] = []
         calc_latest_rows: dict[UUID, dict[str, Any]] = {}
         candidates: dict[str, dict[str, Any]] = {}
         calc_shadow_rows: list[dict[str, Any]] = []
+        evaluator_raw = bool(getattr(getattr(self, "recording_evaluator", None), "write_operational", True))
+        global_raw = global_operational_recording_enabled() and evaluator_raw
 
         ordered_triggers = sorted(
             triggers,
@@ -194,26 +202,27 @@ class _FormulaStage:
                     calc_uid = _deterministic_calc_uid(fid, rev, output_id, trig_uid)
                     obs_id = uuid4()
 
-                    calc_td_records.append(
-                        {
-                            "event_uid": calc_uid,
-                            "signal_id": output_id,
-                            "resource_id": resource_id,
-                            "connection_id": None,
-                            "value_type": vtype,
-                            "value": val,
-                            "unit": formula.get("unit"),
-                            "raw_quality": qual,
-                            "reason_code": None,
-                            "origin": Origin.CALCULATED.value,
-                            "event_time": ev_time,
-                            "acquired_at": rx_time,
-                            "source_time": None,
-                            "config_revision": rev,
-                            "data_epoch": data_epoch,
-                            "source_seq": None,
-                        }
-                    )
+                    record = {
+                        "event_uid": calc_uid,
+                        "signal_id": output_id,
+                        "resource_id": resource_id,
+                        "connection_id": None,
+                        "value_type": vtype,
+                        "value": val,
+                        "unit": formula.get("unit"),
+                        "raw_quality": qual,
+                        "reason_code": None,
+                        "origin": Origin.CALCULATED.value,
+                        "event_time": ev_time,
+                        "acquired_at": rx_time,
+                        "source_time": None,
+                        "config_revision": rev,
+                        "data_epoch": data_epoch,
+                        "source_seq": None,
+                    }
+                    calc_outputs.append(record)
+                    if global_raw and raw_recording_enabled(cat, output_id):
+                        calc_td_records.append(record)
                     previous_output = state_cache.get(output_id)
                     if previous_output is None or previous_output[2] <= rx_time:
                         state_cache[output_id] = (val, qual, rx_time)
@@ -264,6 +273,8 @@ class _FormulaStage:
                     if output_id in cat.formula_inputs and depth + 1 < MAX_FORMULA_DEPTH:
                         queue.append((output_id, ev_time, rx_time, data_epoch, calc_uid, depth + 1))
 
+        raw_uids = {str(r["event_uid"]) for r in calc_td_records}
+        succeeded: set[str] = set()
         if calc_td_records:
             options = {}
             if intent_hooks is not None:
@@ -278,15 +289,21 @@ class _FormulaStage:
             if intent_hooks is not None:
                 await abort("signal_operational", _perm)
             if aborted:
-                return [], {}, [], True
-            calc_td_records = [r for r in calc_td_records if r["event_uid"] in _succ]
-            calc_shadow_rows = [r for r in calc_shadow_rows if r["event_uid"] in _succ]
-            for uid, candidate in candidates.items():
-                if uid not in _succ:
-                    continue
-                sid = candidate["signal_id"]
-                previous = calc_latest_rows.get(sid)
-                if previous is None or candidate["_sort_key"] > previous["_sort_key"]:
-                    calc_latest_rows[sid] = candidate
+                return [], [], {}, [], True
+            succeeded = {str(uid) for uid in _succ}
+            calc_td_records = [r for r in calc_td_records if str(r["event_uid"]) in succeeded]
 
-        return calc_td_records, calc_latest_rows, calc_shadow_rows, False
+        def _kept(uid: str) -> bool:
+            return uid not in raw_uids or uid in succeeded
+
+        calc_outputs = [r for r in calc_outputs if _kept(str(r["event_uid"]))]
+        calc_shadow_rows = [r for r in calc_shadow_rows if _kept(str(r["event_uid"]))]
+        for uid, candidate in candidates.items():
+            if not _kept(str(uid)):
+                continue
+            sid = candidate["signal_id"]
+            previous = calc_latest_rows.get(sid)
+            if previous is None or candidate["_sort_key"] > previous["_sort_key"]:
+                calc_latest_rows[sid] = candidate
+
+        return calc_td_records, calc_outputs, calc_latest_rows, calc_shadow_rows, False

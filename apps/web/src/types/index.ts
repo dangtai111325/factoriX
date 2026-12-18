@@ -185,6 +185,9 @@ export interface SignalItem {
   enabled?: boolean;
   qualityReason?: string;
   expectedIntervalMs?: number;
+  /** Per-signal Raw operational history inherit (default true). Mirrored Edge signals are managed on the origin Edge. */
+  rawInherit?: boolean;
+  rawPolicyChangedAt?: string;
   description?: string;
   connectionId?: string;
   connection_id?: string;

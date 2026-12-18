@@ -1123,6 +1123,7 @@ def _local_signal_filters(
 def _decorate_local_signal(row: dict[str, Any], freshness: Any) -> dict[str, Any]:
     if row.get("data_type") == "bool":
         row["data_type"] = "boolean"
+    row["raw_inherit"] = True if row.get("raw_inherit") is None else bool(row.get("raw_inherit"))
     row["signal_id"] = str(row["id"])
     row["stale_after_ms"] = freshness.stale_after_ms(
         row["id"],
@@ -1186,6 +1187,7 @@ async def _list_local_signals_page(
         session,
         f"""
         SELECT s.id, s.key, s.display_name, s.data_type, s.unit, s.category, s.resource_id, s.version, s.expected_interval_ms,
+               s.raw_inherit, s.raw_policy_changed_at,
                r.code AS resource_code, r.name AS resource_name, r.path_code,
                c.id AS connection_id, c.name AS connection_name, c.protocol AS connection_protocol, c.status AS connection_status,
                c.edge_id AS edge_id, NULL::text AS edge_name,

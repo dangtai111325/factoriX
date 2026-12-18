@@ -220,6 +220,21 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
               <span className="text-[#657794]">Stale after:</span>
               <span className="font-medium text-[#111B37]">{staleSec} s</span>
             </div>
+            <div className="flex justify-between py-1 border-b border-slate-100 gap-2">
+              <span className="text-[#657794]">Raw history:</span>
+              <span className="font-medium text-[#111B37] text-right">
+                {signal.readOnly
+                  ? 'Managed on origin Edge (read-only)'
+                  : signal.rawInherit === false
+                    ? 'Off — no new Raw history'
+                    : 'Inherited (follows installation Raw policy)'}
+              </span>
+            </div>
+            {!signal.readOnly && signal.rawInherit === false && (
+              <p className="text-[10px] text-amber-700">
+                Existing Raw history is kept; Live values, data models and Managed recording continue. Raw Historian/Dashboard views may show a gap while off.
+              </p>
+            )}
             {signal.description && (
               <div className="pt-1">
                 <span className="text-[#657794] block text-[11px] mb-1">Description:</span>

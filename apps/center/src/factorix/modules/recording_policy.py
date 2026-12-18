@@ -52,6 +52,12 @@ _DEFAULT_STRING_MAX_LEN = 1024
 _DEFAULT_JSON_MAX_LEN = 16384
 
 
+def global_operational_recording_enabled() -> bool:
+    """Installation-wide Raw operational recording policy: default on, explicit false stays off."""
+    raw_env = os.environ.get("FACTORIX_RECORD_OPERATIONAL", "").strip().lower()
+    return raw_env not in {"false", "0", "no"}
+
+
 INTERVAL_SILENCE_GRACE_US = 60_000_000  # 60 s
 
 
@@ -790,14 +796,7 @@ class DefaultRecordingPolicyEvaluator:
         self._event_watermark_us: dict[UUID, int] = {}
         self.metrics = metrics or PolicyMetricsCounter()
         if write_operational is None:
-            raw_env = os.environ.get("FACTORIX_RECORD_OPERATIONAL", "").strip().lower()
-            env_mode = os.environ.get("FACTORIX_ENVIRONMENT", "").strip().lower()
-            if env_mode == "test":
-                self.write_operational = True
-            elif raw_env in ("false", "0", "no"):
-                self.write_operational = False
-            else:
-                self.write_operational = True
+            self.write_operational = global_operational_recording_enabled()
         else:
             self.write_operational = bool(write_operational)
 

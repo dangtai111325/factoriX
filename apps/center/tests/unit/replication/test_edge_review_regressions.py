@@ -1163,9 +1163,10 @@ async def test_formula_latest_uses_older_success_when_newest_td_write_fails() ->
                                                     source_sequence=i, value=10.0 * i),
                                 event_time=now + timedelta(seconds=i), received_time=now + timedelta(seconds=i), norm_quality="GOOD")
                 for i in (1, 2)]
-    records, latest, shadow, stopped = await _FormulaStage._evaluate_formulas(worker, tenant, catalog, triggers, {})
+    records, outputs, latest, shadow, stopped = await _FormulaStage._evaluate_formulas(worker, tenant, catalog, triggers, {})
     assert not stopped and not shadow
     assert [row["value"] for row in records] == [20.0]
+    assert [row["value"] for row in outputs] == [20.0]
     assert latest[output]["event_uid"] == records[0]["event_uid"]
 
 

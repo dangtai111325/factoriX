@@ -45,6 +45,7 @@ class SignalBulkItem(BaseModel):
     unit: str | None = None
     expected_interval_ms: int | None = None
     source_field: dict[str, Any] | None = None
+    raw_inherit: bool = True
 
 
 class SignalBulkIn(BaseModel):
@@ -61,6 +62,8 @@ class SignalPatch(BaseModel):
     expected_interval_ms: int | None = None
     enabled: bool | None = None
     connection_id: str | None = None
+    # Per-signal Raw operational history inherit (default TRUE; global policy still ANDs).
+    raw_inherit: bool | None = None
     # Source address change of a bound signal (R2-SG-03): merged into the current address_json;
     # a key set to null is removed. Validated per protocol; the signal id stays the same.
     address_patch: dict[str, Any] | None = None
@@ -89,6 +92,7 @@ class SignalBulkPropertiesIn(BaseModel):
     unit: str | None = None
     expected_interval_ms: int | None = None
     round_digits: int | None = None
+    raw_inherit: bool | None = None
 
 
 class SignalBulkActionIn(BaseModel):

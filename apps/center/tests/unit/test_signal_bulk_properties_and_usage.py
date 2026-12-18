@@ -35,6 +35,8 @@ class _DB:
                 return None
             row["version"] = int(row["version"]) + 1
             row["unit"], row["expected_interval_ms"] = params["unit"], params["interval"]
+            if "raw_inherit" in params:
+                row["raw_inherit"] = params["raw_inherit"]
             self.updates.append(params)
             return {"version": row["version"]}
         raise AssertionError(sql[:80])
@@ -43,8 +45,8 @@ class _DB:
         self.executed.append((" ".join(sql.split()), params))
 
 
-def _signal(version: int = 1, data_type: str = "float64", unit: str | None = "rpm", interval: int | None = 1000) -> dict[str, Any]:
-    return {"version": version, "status": "ACTIVE", "data_type": data_type, "display_name": f"speed v{version}", "unit": unit, "expected_interval_ms": interval}
+def _signal(version: int = 1, data_type: str = "float64", unit: str | None = "rpm", interval: int | None = 1000, raw_inherit: bool = True) -> dict[str, Any]:
+    return {"version": version, "status": "ACTIVE", "data_type": data_type, "display_name": f"speed v{version}", "unit": unit, "expected_interval_ms": interval, "raw_inherit": raw_inherit}
 
 
 def _source(edge: Any, address: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -64,13 +66,14 @@ def _patches(db: _DB, notify: AsyncMock, audit: AsyncMock):  # noqa: ANN202
         patch.object(collect, "execute", db.execute),
         patch.object(collect, "_notify_config_changed", notify),
         patch.object(collect, "audit", audit),
+        patch.object(collect, "assert_not_mirrored_id", AsyncMock(return_value=None)),
     )
 
 
 async def _run(db: _DB, body: collect.SignalBulkPropertiesIn) -> tuple[dict[str, Any], AsyncMock, AsyncMock]:
     bump, audit = AsyncMock(), AsyncMock()
-    p1, p2, p3, p4, p5 = _patches(db, bump, audit)
-    with p1, p2, p3, p4, p5:
+    p1, p2, p3, p4, p5, p6 = _patches(db, bump, audit)
+    with p1, p2, p3, p4, p5, p6:
         result = await collect.bulk_properties_signals(None, uuid4(), uuid4(), body, "corr")
     return result, bump, audit
 
@@ -123,8 +126,8 @@ async def test_bulk_properties_is_all_or_nothing_with_per_item_errors() -> None:
         round_digits=2,
     )
     bump, audit = AsyncMock(), AsyncMock()
-    p1, p2, p3, p4, p5 = _patches(db, bump, audit)
-    with p1, p2, p3, p4, p5:
+    p1, p2, p3, p4, p5, p6 = _patches(db, bump, audit)
+    with p1, p2, p3, p4, p5, p6:
         with pytest.raises(AppError) as exc:
             await collect.bulk_properties_signals(None, uuid4(), uuid4(), body, "corr")
     assert exc.value.status == 422 and exc.value.code == "BULK_PROPERTIES_REJECTED"
@@ -159,8 +162,8 @@ async def test_bulk_properties_validates_the_request() -> None:
     ]
     for body, code in cases:
         bump, audit = AsyncMock(), AsyncMock()
-        p1, p2, p3, p4, p5 = _patches(db, bump, audit)
-        with p1, p2, p3, p4, p5:
+        p1, p2, p3, p4, p5, p6 = _patches(db, bump, audit)
+        with p1, p2, p3, p4, p5, p6:
             with pytest.raises(AppError) as exc:
                 await collect.bulk_properties_signals(None, uuid4(), uuid4(), body, "corr")
         assert exc.value.code == code
