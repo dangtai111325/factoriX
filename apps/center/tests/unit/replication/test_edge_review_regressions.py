@@ -1302,3 +1302,112 @@ async def test_materializer_two_origins_500_signals_batched(monkeypatch):
     assert {item["msid"] for item in batches[0][1]}==set(mapping.values())
     assert len({item["oiid"] for item in batches[0][1]})==2
     assert len([call for call in write.await_args_list if "UPDATE replication_inbox" in call.args[1]])==1
+
+
+
+def _batch_fixture_rows(pad: int, last_extra: int = 0) -> list[dict[str, Any]]:
+    rows = []
+    for i in range(10):
+        payload = {
+            "protocol_version": 1,
+            "event_time": "2026-12-18T10:00:00+00:00",
+            "quality": "GOOD",
+            "value": float(i),
+            "data_type": "float64",
+            "pad": "x" * (pad + (last_extra if i == 9 else 0)),
+        }
+        rows.append(
+            {
+                "stream_kind": "signal_operational",
+                "stream_generation": uuid4(),
+                "seq": i + 1,
+                "source_kind": "signal",
+                "source_id": uuid4(),
+                "source_epoch": 1,
+                "event_key": f"batch-boundary-{i}",
+                "metadata_revision": 1,
+                "policy_revision": 1,
+                "payload_json": payload,
+                "content_hash": catalog_export.canonical_hash(payload),
+            }
+        )
+    return rows
+
+
+def _wire_batch_bytes(chunk: list[dict[str, Any]]) -> int:
+    body = {"batch_id": "00000000-0000-0000-0000-000000000000", "events": [c["wire"] for c in chunk]}
+    return len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def test_batch_packing_enforces_exact_wire_byte_bound() -> None:
+    base_batches, base_oversized = delivery._pack_bounded_batches(_batch_fixture_rows(0))
+    assert len(base_batches) == 1 and not base_oversized
+    needed = delivery.MAX_BATCH_BYTES - _wire_batch_bytes(base_batches[0])
+    each, extra = divmod(needed, 10)
+    assert each > 0
+
+    exact_batches, exact_oversized = delivery._pack_bounded_batches(_batch_fixture_rows(each, extra))
+    assert not exact_oversized and len(exact_batches) == 1
+    assert _wire_batch_bytes(exact_batches[0]) == delivery.MAX_BATCH_BYTES
+
+    over_batches, over_oversized = delivery._pack_bounded_batches(_batch_fixture_rows(each, extra + 1))
+    assert not over_oversized and len(over_batches) == 2
+    assert max(_wire_batch_bytes(chunk) for chunk in over_batches) <= delivery.MAX_BATCH_BYTES
+
+
+@pytest.mark.asyncio
+async def test_ingest_replication_batch_rejects_wire_body_over_1mib() -> None:
+    now = "2026-12-18T10:00:00+00:00"
+    events = []
+    for i in range(5):
+        payload = {
+            "protocol_version": 1,
+            "event_time": now,
+            "quality": "GOOD",
+            "value": float(i),
+            "data_type": "float64",
+            "pad": "x" * 220_000,
+        }
+        events.append(
+            {
+                "stream_kind": "signal_operational",
+                "stream_generation": str(uuid4()),
+                "seq": i + 1,
+                "source_kind": "signal",
+                "origin_source_id": str(uuid4()),
+                "source_epoch": 1,
+                "event_key": f"ingest-boundary-{i}",
+                "metadata_revision": 1,
+                "policy_revision": 1,
+                "payload": payload,
+                "content_hash": catalog_export.canonical_hash(payload),
+            }
+        )
+    body = {"batch_id": str(uuid4()), "events": events}
+    assert len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > delivery.MAX_BATCH_BYTES
+    peer = {"tenant_id": uuid4(), "origin_installation_id": uuid4(), "origin_tenant_id": uuid4()}
+    with pytest.raises(delivery.AppError) as exc:
+        await delivery.ingest_replication_batch(SimpleNamespace(), peer=peer, body=body)
+    assert (exc.value.status, exc.value.code) == (413, "BATCH_TOO_LARGE")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra, expected", [(0, None), (1, "BATCH_TOO_LARGE")])
+async def test_http_replication_bound_counts_whitespace_and_utf8_chunks(extra, expected):
+    from factorix.transport.http.routers.replication import _read_replication_batch
+
+    content = '{"fixture":"đ"}'.encode("utf-8")
+    padding = b" " * (delivery.MAX_BATCH_BYTES - len(content) + extra)
+
+    async def stream():
+        yield content[:13]  # split the multibyte character across ASGI receive chunks
+        yield content[13:]
+        yield padding
+
+    req = SimpleNamespace(stream=stream)
+    if expected:
+        with pytest.raises(delivery.AppError) as error:
+            await _read_replication_batch(req)
+        assert (error.value.status, error.value.code) == (413, expected)
+    else:
+        assert await _read_replication_batch(req) == {"fixture": "đ"}

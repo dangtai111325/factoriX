@@ -40,6 +40,8 @@ logger = logging.getLogger(__name__)
 MAX_BATCH_RECORDS = 500
 MAX_BATCH_BYTES = 1_048_576  # 1 MiB
 MAX_RECORD_BYTES = 262_144
+# Compact wire wrapper {"batch_id":"<36-char UUID>","events":[...]} before any event bytes.
+_BATCH_ENVELOPE_BYTES = len(f'{{"batch_id":"{UUID(int=0)}","events":[]}}'.encode("utf-8"))
 LEASE_SECONDS = 30
 BACKOFF_CAP_SECONDS = 300
 
@@ -423,12 +425,17 @@ async def reconcile_checkpoints_with_center(session: AsyncSession, *, batch_limi
     return result
 
 
+def _wire_json_bytes(value: Any) -> int:
+    """UTF-8 byte length of the compact JSON body sent over the wire."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8"))
+
+
 def _pack_bounded_batches(rows: list[dict[str, Any]]) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
     """Split claimed rows into batches respecting both 500-record and 1 MiB bounds; quarantine oversized singles."""
     batches: list[list[dict[str, Any]]] = []
     oversized: list[dict[str, Any]] = []
     cur: list[dict[str, Any]] = []
-    cur_bytes = 2
+    cur_bytes = 0
     for row in rows:
         item = {
             "stream_kind": row["stream_kind"],
@@ -443,16 +450,20 @@ def _pack_bounded_batches(rows: list[dict[str, Any]]) -> tuple[list[list[dict[st
             "payload": row["payload_json"],
             "content_hash": row["content_hash"],
         }
-        encoded_len = len(canonical_json(item).encode("utf-8")) + 2
-        if encoded_len > MAX_BATCH_BYTES or len(canonical_json(item["payload"]).encode("utf-8")) > MAX_RECORD_BYTES:
+        item_bytes = _wire_json_bytes(item)
+        if (
+            _BATCH_ENVELOPE_BYTES + item_bytes > MAX_BATCH_BYTES
+            or len(canonical_json(item["payload"]).encode("utf-8")) > MAX_RECORD_BYTES
+        ):
             oversized.append(row)
             continue
-        if cur and (len(cur) >= MAX_BATCH_RECORDS or cur_bytes + encoded_len > MAX_BATCH_BYTES):
+        next_bytes = (cur_bytes + 1 + item_bytes) if cur else (_BATCH_ENVELOPE_BYTES + item_bytes)
+        if cur and (len(cur) >= MAX_BATCH_RECORDS or next_bytes > MAX_BATCH_BYTES):
             batches.append(cur)
             cur = []
-            cur_bytes = 2
-        cur.append({"row": row, "wire": item, "bytes": encoded_len})
-        cur_bytes += encoded_len
+            next_bytes = _BATCH_ENVELOPE_BYTES + item_bytes
+        cur.append({"row": row, "wire": item, "bytes": item_bytes})
+        cur_bytes = next_bytes
     if cur:
         batches.append(cur)
     return batches, oversized
@@ -994,6 +1005,8 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
     events = list(body.get("events") or [])
     if len(events) > MAX_BATCH_RECORDS:
         raise AppError(413, "BATCH_TOO_LARGE", f"Maximum {MAX_BATCH_RECORDS} events per batch.")
+    if _wire_json_bytes(body) > MAX_BATCH_BYTES:
+        raise AppError(413, "BATCH_TOO_LARGE", f"Maximum {MAX_BATCH_BYTES} bytes per batch.")
 
     tenant_id = peer["tenant_id"]
     oiid = peer["origin_installation_id"]

@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
 from typing import Any
 
-from fastapi import Depends
+from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.fleet import (
@@ -28,8 +30,11 @@ from factorix.application.replication import (
     query_ingest_acks,
     report_backfill_progress_from_edge,
 )
+from factorix.application.fleet.endpoint_policy import DEFAULT_READ_TIMEOUT_S
+from factorix.application.replication.delivery import MAX_BATCH_BYTES
 from factorix.application.replication.policy import get_edge_policy
 from factorix.modules.common import parse_uuid
+from factorix.platform.errors import AppError
 from factorix.transport.http.deps import _commit_now, db_session
 from factorix.transport.http.routing import RouteTable
 
@@ -111,12 +116,32 @@ async def replication_checkpoints(
     return await get_checkpoints(session, peer=peer)
 
 
+async def _read_replication_batch(request: Request) -> dict[str, Any]:
+    payload = bytearray()
+    try:
+        async with asyncio.timeout(DEFAULT_READ_TIMEOUT_S):
+            async for chunk in request.stream():
+                if len(payload) + len(chunk) > MAX_BATCH_BYTES:
+                    raise AppError(413, "BATCH_TOO_LARGE", f"Maximum {MAX_BATCH_BYTES} bytes per batch.")
+                payload.extend(chunk)
+    except TimeoutError as exc:
+        raise AppError(408, "BATCH_READ_TIMEOUT", "Timed out receiving the replication batch.") from exc
+    try:
+        body = json.loads(payload)
+    except (ValueError, RecursionError) as exc:
+        raise AppError(422, "INVALID_REPLICATION_BATCH", "Replication batch must be a JSON object.") from exc
+    if not isinstance(body, dict):
+        raise AppError(422, "INVALID_REPLICATION_BATCH", "Replication batch must be a JSON object.")
+    return body
+
+
 @router.post("/api/v1/replication/ingest/batch")
 async def replication_ingest_batch(
-    body: dict[str, Any],
+    request: Request,
     peer: dict[str, Any] = Depends(_machine_peer),
     session: AsyncSession = Depends(db_session),
 ) -> dict[str, Any]:
+    body = await _read_replication_batch(request)
     res = await ingest_replication_batch(session, peer=peer, body=body)
     await _commit_now(session)
     return res
