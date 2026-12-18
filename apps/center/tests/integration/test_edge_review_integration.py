@@ -2890,3 +2890,28 @@ async def test_real_pg_receiver_mixed_invalid_envelopes_preserve_order():
         assert [r['reason'] for r in result['results'][1:4]]==['HASH_MISMATCH','INVALID_ENVELOPE','INVALID_ENVELOPE']
         assert result['received_checkpoints'][f'signal_operational:{generation}']==2
         assert (await _sql(session,'SELECT count(*) FROM replication_inbox WHERE tenant_id=:tid',tid=tid)).scalar_one()==2
+
+
+@pytest.mark.asyncio
+async def test_real_pg_storage_picker_1029_mirror_signals():
+    from factorix.modules.storage_bindings import StorageBindingService
+    async with _pg() as session:
+        tid,origin,otid,rid,oid = (uuid4() for _ in range(5))
+        await _seed_tenant(session,tid)
+        await _seed_replica_peer(session,tid=tid,origin=origin,origin_tenant=otid)
+        await _sql(session,"INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name) VALUES (:id,:tid,:oi,:oid,'machine','KF-301','KF-301')",id=rid,tid=tid,oi=origin,oid=oid)
+        await _sql(session,"INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES (:id,:tid,:oi,:ot,'resource',:oid,:cid)",id=uuid4(),tid=tid,oi=origin,ot=otid,oid=oid,cid=rid)
+        await _sql(session,"""INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type)
+            SELECT gen_random_uuid(),:tid,:oi,gen_random_uuid(),:rid,'S'||lpad(n::text,4,'0'),'Signal '||n,'float64' FROM generate_series(1,1029) n""",tid=tid,oi=origin,rid=rid)
+        await _sql(session,"""INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id)
+            SELECT gen_random_uuid(),tenant_id,origin_installation_id,:ot,'signal',origin_id,center_id FROM replica_signals WHERE tenant_id=:tid""",ot=otid,tid=tid)
+        service=StorageBindingService()
+        full=await service.list_sources(session,tid,limit=500)
+        assert len(full['sources'])==1029 and not full['truncated']
+        assert [full['sources'][i-1]['key'] for i in (999,1000,1001,1029)]==['S0999','S1000','S1001','S1029']
+        bounded=await service.list_sources(session,tid,limit=100)
+        assert bounded['truncated'] and len(bounded['sources'])==1000
+        lookup=await service.list_sources(session,tid,search='S1029',limit=1)
+        assert [r['key'] for r in lookup['sources']]==['S1029']
+        await _sql(session,"UPDATE replica_signals SET accessible=false WHERE tenant_id=:tid AND key='S1029'",tid=tid)
+        assert not (await service.list_sources(session,tid,search='S1029',limit=1))['sources']

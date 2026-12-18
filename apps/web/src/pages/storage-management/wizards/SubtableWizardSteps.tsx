@@ -646,7 +646,7 @@ export function adaptHierarchySources(res: Record<string, unknown> | null | unde
       : [];
   };
 
-  for (const row of [...rowsAt('resources'), ...rowsAt('groups'), ...rowsAt('items')]) {
+  for (const row of [...rowsAt('resources'), ...rowsAt('groups'), ...rowsAt('items'), ...rowsAt('ancestors')]) {
     const resource = asHierarchyResource(row);
     if (resource) {
       addResource(resource);
@@ -662,31 +662,40 @@ export function adaptHierarchySources(res: Record<string, unknown> | null | unde
   return { resources, signals };
 }
 
-function useHierarchySources(): { resources: HierarchyResource[]; signals: HierarchySignal[]; loading: boolean; error: string | null } {
+function useHierarchySources(search: string): { resources: HierarchyResource[]; signals: HierarchySignal[]; loading: boolean; error: string | null; truncated: boolean } {
   const [resources, setResources] = useState<HierarchyResource[]>([]);
   const [signals, setSignals] = useState<HierarchySignal[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [initialTruncated, setInitialTruncated] = useState(false);
+  const [truncated, setTruncated] = useState(false);
+  const query = initialTruncated ? search.trim() : '';
   useEffect(() => {
     let active = true;
-    api<Record<string, unknown>>('/api/v1/storage/sources?view=hierarchy&limit=500')
-      .then((res) => {
-        if (!active) return;
-        const parsed = adaptHierarchySources(res);
-        parsed.resources.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-        parsed.signals.sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
-        setResources(parsed.resources);
-        setSignals(parsed.signals);
-        setError(null);
-      })
-      .catch((err: Error) => {
-        if (!active) return;
-        setError(err.message || 'Signals and resources could not be loaded.');
-      })
-      .finally(() => active && setLoading(false));
-    return () => { active = false; };
-  }, []);
-  return { resources, signals, loading, error };
+    setLoading(true);
+    setResources([]);
+    setSignals([]);
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams({ view: 'hierarchy', limit: '500' });
+      if (query) params.set('search', query);
+      api<Record<string, unknown>>(`/api/v1/storage/sources?${params}`)
+        .then((res) => {
+          if (!active) return;
+          const parsed = adaptHierarchySources(res);
+          parsed.resources.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+          parsed.signals.sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+          setResources(parsed.resources);
+          setSignals(parsed.signals);
+          setTruncated(res.truncated === true);
+          if (!query) setInitialTruncated(res.truncated === true);
+          setError(null);
+        })
+        .catch((err: Error) => { if (active) setError(err.message || 'Signals and resources could not be loaded.'); })
+        .finally(() => active && setLoading(false));
+    }, query ? 250 : 0);
+    return () => { active = false; clearTimeout(timer); };
+  }, [query]);
+  return { resources, signals, loading, error, truncated };
 }
 
 /** Factory path (root → parent) and ancestor FactoryRefs of a hierarchy resource. */
@@ -714,13 +723,13 @@ function hierarchyContext(resources: HierarchyResource[], resourceId: string | n
 
 export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onChange, errors = {}, parentStable }) => {
   const { groups, loading, error } = useModelGroups();
-  const hierarchy = useHierarchySources();
   const [mode, setMode] = useState<'signal' | 'model_field' | 'none'>(() => {
     if (data.bindings.some((b) => b.source_kind === 'signal')) return 'signal';
     if (data.bindings.length > 0) return 'model_field';
     return data.no_binding ? 'none' : 'signal';
   });
   const [search, setSearch] = useState('');
+  const hierarchy = useHierarchySources(mode === 'signal' ? search : '');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<{ group: ModelSourceGroup; leaf: SourceRef } | null>(null);
   const [pendingSignal, setPendingSignal] = useState<{ resource: HierarchyResource; signal: HierarchySignal } | null>(null);
@@ -927,6 +936,7 @@ export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onC
               {mode === 'signal' ? (
                 <>
                   {(hierarchy.loading || loading) && <p className="p-4 text-[12px] text-[#657794] flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />Loading resources and signals…</p>}
+                  {hierarchy.truncated && <p className="p-4 text-[12px] text-[#657794]">More sources available. Refine your search.</p>}
                   {hierarchy.error && <p className="p-4 text-[12px] text-[#F2343B]">{hierarchy.error}</p>}
                   {!hierarchy.loading && !hierarchy.error && filteredHierarchy.length === 0 && (
                     <p className="p-4 text-[12px] text-[#657794]">No signal matches. Create signals in Data Collector / Factory first, or bind a Data Model field.</p>
