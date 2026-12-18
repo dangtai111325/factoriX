@@ -683,6 +683,14 @@ async def stage_capture_intents_in_pool(
     if pool is None or not intents:
         return []
     async with pool.acquire() as conn:
+        # Avoid a separate capture transaction on installations without a paired Edge.
+        # A positive preflight grants nothing; the locked query below remains authoritative.
+        if not await conn.fetchval("""
+            SELECT EXISTS (SELECT 1 FROM installation_profile WHERE singleton_id = 1 AND role = 'EDGE')
+               AND EXISTS (SELECT 1 FROM peer_trust WHERE tenant_id = $1
+                           AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING'))
+        """, tenant_id):
+            return []
         async with conn.transaction():
             await _lock_capture_conn(conn)
             state = await conn.fetchrow("""
