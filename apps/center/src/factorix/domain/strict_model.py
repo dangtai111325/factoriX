@@ -66,6 +66,8 @@ class StrictReading:
     observed_at: datetime | None = None
     authorized: bool = True
     active: bool = True
+    origin_installation_id: str | None = None
+    origin_confirmed: bool = False
 
 
 @dataclass(frozen=True, slots=True)

@@ -24,6 +24,8 @@ import {
   FieldError,
   FieldNode,
   KEY_MAX,
+  StrictFactorySpec,
+  StrictSpec,
   ValueType,
   VALUE_TYPES,
   isContainer,
@@ -113,6 +115,59 @@ export function fromApi(spec: ApiSpec): ContainerNode {
   return root;
 }
 
+const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const STRICT_FACTORY_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
+
+/** Normalize optional strict two-Edge config; returns undefined when absent/invalid so legacy specs stay byte-identical. */
+export function normalizeStrictSpec(raw: unknown): StrictSpec | undefined {
+  if (!raw || typeof raw !== 'object') return undefined;
+  const r = raw as Record<string, unknown>;
+  if (r.mode !== 'multi_edge_summary') return undefined;
+  const unit = (v: unknown, fallback: string): string => {
+    const text = typeof v === 'string' ? v.trim() : '';
+    return text && text.length <= 32 ? text : fallback;
+  };
+  const rawFactories = Array.isArray(r.factories) ? r.factories : [];
+  if (rawFactories.length !== 2) return undefined;
+  const facts: StrictFactorySpec[] = [];
+  const keys = new Set<string>();
+  const origins = new Set<string>();
+  const signals = new Set<string>();
+  for (const item of rawFactories) {
+    if (!item || typeof item !== 'object') return undefined;
+    const f = item as Record<string, unknown>;
+    const key = typeof f.key === 'string' ? f.key : '';
+    const origin = typeof f.origin_installation_id === 'string' ? f.origin_installation_id.toLowerCase() : '';
+    const rate = typeof f.production_rate_signal_id === 'string' ? f.production_rate_signal_id.toLowerCase() : '';
+    const power = typeof f.power_signal_id === 'string' ? f.power_signal_id.toLowerCase() : '';
+    if (!STRICT_FACTORY_KEY_RE.test(key) || keys.has(key)) return undefined;
+    if (!STRICT_UUID_RE.test(origin) || origins.has(origin)) return undefined;
+    if (!STRICT_UUID_RE.test(rate) || !STRICT_UUID_RE.test(power)) return undefined;
+    if (signals.has(rate) || signals.has(power)) return undefined;
+    keys.add(key);
+    origins.add(origin);
+    signals.add(rate);
+    signals.add(power);
+    facts.push({
+      key,
+      origin_installation_id: origin,
+      production_rate_signal_id: rate,
+      power_signal_id: power,
+    });
+  }
+  return {
+    mode: 'multi_edge_summary',
+    production_unit: unit(r.production_unit, 't/h'),
+    power_unit: unit(r.power_unit, 'kW'),
+    specific_energy_unit: unit(r.specific_energy_unit, 'kWh/t'),
+    factories: facts,
+  };
+}
+
+export function strictFromApi(spec: ApiSpec): StrictSpec | undefined {
+  return normalizeStrictSpec(spec.strict);
+}
+
 function toApiNode(node: BodyNode, inArray: boolean): ApiNode {
   const keyPart = inArray ? { id: node.uid } : { id: node.uid, key: node.key };
   if (isContainer(node)) return { ...keyPart, type: node.type, children: node.children.map((c) => toApiNode(c, node.type === 'array')) };
@@ -126,15 +181,17 @@ function toApiNode(node: BodyNode, inArray: boolean): ApiNode {
   return { ...keyPart, type: 'field', mode: 'calculated', value_type: node.valueType, expr, ...round };
 }
 
-export function toApi(root: ContainerNode, labels?: Record<string, string>): ApiSpec {
+export function toApi(root: ContainerNode, labels?: Record<string, string>, strict?: StrictSpec): ApiSpec {
   const spec: ApiSpec = { version: 2, root: { type: 'object', children: root.children.map((c) => toApiNode(c, false)) } };
   if (labels && Object.keys(labels).length) spec.labels = labels;
+  const strictSpec = normalizeStrictSpec(strict);
+  if (strictSpec) spec.strict = strictSpec;
   return spec;
 }
 
 /** Stable text of the spec (dirty check). */
-export function specFingerprint(root: ContainerNode): string {
-  return JSON.stringify(toApi(root));
+export function specFingerprint(root: ContainerNode, strict?: StrictSpec): string {
+  return JSON.stringify(toApi(root, undefined, strict));
 }
 
 // ------------------------------------------------------------------ traversal

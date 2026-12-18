@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Mapping
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -620,6 +620,144 @@ async def load_replica_latest_states(
             }
         )
     return out
+
+
+async def load_replica_strict_inputs(
+    session: AsyncSession,
+    tenant_id: UUID,
+    signal_ids: list[UUID],
+    *,
+    now: datetime | None = None,
+) -> list[dict[str, Any]]:
+    """Strict model inputs for mirrored signals, including origin/authorization metadata.
+
+    Canonical observed time is ``replica_latest.event_time`` (persisted ``sample.acquired_at``);
+    ``source_time`` and ``center_received_at`` are deliberately never used for strict age/skew.
+    Strict two-origin mode accepts only CONFIRMED Edge origins and never falls back to local signals.
+    Unauthorized/inactive/unconfirmed rows return no value or status detail.
+    """
+    if not signal_ids:
+        return []
+    scope = await _safe_all(
+        session,
+        """
+        SELECT rs.center_id AS signal_id, rs.unit AS definition_unit, rs.status AS signal_status,
+               rs.accessible, rs.origin_installation_id, fi.enrollment_state
+        FROM replica_signals rs
+        JOIN fleet_installations fi
+          ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
+        WHERE rs.tenant_id = :tid AND rs.center_id = ANY(:ids)
+        """,
+        {"tid": tenant_id, "ids": signal_ids},
+    )
+    if not scope:
+        return []
+    allow_ids: list[UUID] = []
+    for row in scope:
+        confirmed = str(row.get("enrollment_state") or "").upper() == "CONFIRMED"
+        if bool(row.get("accessible")) and confirmed and str(row.get("signal_status") or "").upper() == "ACTIVE":
+            allow_ids.append(as_uuid(row["signal_id"]))
+    latest_rows = await load_replica_latest_states(session, tenant_id, allow_ids, now=now) if allow_ids else []
+    latest_by_id = {str(row["signal_id"]).lower(): row for row in latest_rows}
+    out: list[dict[str, Any]] = []
+    for row in scope:
+        sid = str(row["signal_id"]).lower()
+        confirmed = str(row.get("enrollment_state") or "").upper() == "CONFIRMED"
+        authorized = bool(row.get("accessible")) and confirmed
+        active = str(row.get("signal_status") or "").upper() == "ACTIVE"
+        origin_id = str(row.get("origin_installation_id") or "").lower() or None
+        latest = latest_by_id.get(sid)
+        if authorized and active and latest is not None:
+            out.append(
+                {
+                    "signal_id": as_uuid(row["signal_id"]),
+                    "origin_installation_id": origin_id,
+                    "origin_confirmed": confirmed,
+                    "authorized": True,
+                    "active": True,
+                    "value": latest.get("value"),
+                    "quality": latest.get("effective_status"),
+                    "unit": latest.get("unit") or row.get("definition_unit"),
+                    "observed_at": latest.get("event_time"),
+                }
+            )
+        else:
+            out.append(
+                {
+                    "signal_id": as_uuid(row["signal_id"]),
+                    "origin_installation_id": origin_id,
+                    "origin_confirmed": confirmed,
+                    "authorized": authorized,
+                    "active": active,
+                    "value": None,
+                    "quality": None,
+                    "unit": row.get("definition_unit") if authorized else None,
+                    "observed_at": None,
+                }
+            )
+    return out
+
+
+async def strict_origin_issues(
+    session: AsyncSession,
+    tenant_id: UUID,
+    strict: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    """Validate strict two-origin config against confirmed Edge replicas (no local fallback)."""
+    factories = strict.get("factories")
+    if not isinstance(factories, list) or len(factories) != 2:
+        return [{"path": "/strict/factories", "severity": "error", "code": "STRICT_TWO_ORIGINS", "message": "Strict two-origin mode requires exactly two factories."}]
+    issues: list[dict[str, Any]] = []
+    origins = [str(factory.get("origin_installation_id") or "").lower() for factory in factories if isinstance(factory, Mapping)]
+    if len(origins) != 2 or not all(origins) or len(set(origins)) != 2:
+        issues.append({"path": "/strict/factories", "severity": "error", "code": "STRICT_DUPLICATE_ORIGIN", "message": "Strict factories must reference distinct confirmed Edge origins."})
+    signal_ids: list[UUID] = []
+    for factory in factories:
+        if not isinstance(factory, Mapping):
+            continue
+        for role in ("production_rate_signal_id", "power_signal_id"):
+            raw_sid = factory.get(role)
+            if raw_sid:
+                try:
+                    signal_ids.append(as_uuid(raw_sid))
+                except Exception:  # noqa: BLE001 - malformed id is reported by body validation
+                    pass
+    rows = await _safe_all(
+        session,
+        """
+        SELECT rs.center_id AS signal_id, rs.origin_installation_id, rs.status AS signal_status,
+               rs.accessible, fi.enrollment_state
+        FROM replica_signals rs
+        LEFT JOIN fleet_installations fi
+          ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
+        WHERE rs.tenant_id = :tid AND rs.center_id = ANY(:ids)
+        """,
+        {"tid": tenant_id, "ids": signal_ids},
+    ) if signal_ids else []
+    by_id = {str(row["signal_id"]).lower(): row for row in rows}
+    for index, factory in enumerate(factories):
+        if not isinstance(factory, Mapping):
+            continue
+        origin = str(factory.get("origin_installation_id") or "").lower()
+        for role in ("production_rate_signal_id", "power_signal_id"):
+            raw_sid = factory.get(role)
+            path = f"/strict/factories/{index}/{role}"
+            if not raw_sid:
+                continue
+            row = by_id.get(str(raw_sid).lower())
+            if row is None:
+                issues.append({"path": path, "severity": "error", "code": "STRICT_LOCAL_ORIGIN_SOURCE", "message": "Strict two-origin mode requires an Edge replica signal; local signals are not allowed."})
+                continue
+            actual_origin = str(row.get("origin_installation_id") or "").lower()
+            if origin and actual_origin != origin:
+                issues.append({"path": path, "severity": "error", "code": "STRICT_ORIGIN_MISMATCH", "message": "Signal does not belong to the configured Edge origin."})
+                continue
+            if str(row.get("enrollment_state") or "").upper() != "CONFIRMED":
+                issues.append({"path": path, "severity": "error", "code": "STRICT_ORIGIN_UNCONFIRMED", "message": "Edge origin must be CONFIRMED."})
+                continue
+            if not bool(row.get("accessible")) or str(row.get("signal_status") or "").upper() != "ACTIVE":
+                issues.append({"path": path, "severity": "error", "code": "STRICT_SOURCE_UNAVAILABLE", "message": "Strict source must be active and accessible."})
+    return issues
 
 
 # ---------------------------------------------------------------------------

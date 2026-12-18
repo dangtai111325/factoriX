@@ -27,7 +27,7 @@ import os
 import time
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
@@ -36,7 +36,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.domain import rules as R
-from factorix.domain.body import BodyContext, CompiledSpec, EvalResult, compile_spec, evaluate_detailed
+from factorix.domain import strict_model as SM
+from factorix.domain.body import BodyContext, CompiledSpec, EvalResult, compile_spec, dumps_ordered, evaluate_detailed
 from factorix.modules import storage_model_recorder
 from factorix.modules.common import execute, fetch_all, queue_stream_event, utcnow
 from factorix.platform import after_commit
@@ -58,6 +59,7 @@ CHANGE_EVENT = "data_model_changed"
 MIN_SAMPLE_MS = 200
 MAX_SAMPLE_MS = 3_600_000
 DEFAULT_SAMPLE_MS = 1000
+STRICT_SAMPLE_MS = 1000
 
 
 def _json(value: Any) -> Any:
@@ -645,6 +647,148 @@ async def evaluate_once(
     return result
 
 
+async def load_strict_readings(
+    session: AsyncSession,
+    tenant_id: UUID,
+    signal_ids: Iterable[Any],
+    *,
+    now: datetime | None = None,
+) -> dict[str, SM.StrictReading]:
+    """Load canonical per-source metadata for strict two-origin models, keyed by lowercase signal id.
+
+    Strict two-origin mode is Edge-replica only (no local Center fallback). Mirrored signals come
+    from ``replica_latest`` with confirmed-origin/accessible/active checks and ``event_time``
+    (persisted ``acquired_at``) as observed time; Center receive time and device ``source_time``
+    are never used.
+    """
+    ids = _uuids(signal_ids)
+    if not ids:
+        return {}
+    now_dt = now or utcnow()
+    out: dict[str, SM.StrictReading] = {}
+    from factorix.application.replication.adapters import load_replica_strict_inputs
+
+    for row in await load_replica_strict_inputs(session, tenant_id, ids, now=now_dt):
+        sid = str(row["signal_id"]).lower()
+        out[sid] = SM.StrictReading(
+            key=sid,
+            value=row.get("value"),
+            quality=row.get("quality"),
+            unit=row.get("unit"),
+            observed_at=R.as_utc(row.get("observed_at")),
+            authorized=bool(row.get("authorized")),
+            active=bool(row.get("active")),
+            origin_installation_id=str(row.get("origin_installation_id") or "").lower() or None,
+            origin_confirmed=bool(row.get("origin_confirmed")),
+        )
+    return out
+
+
+def evaluate_strict_model(
+    compiled: CompiledSpec,
+    readings: Mapping[str, SM.StrictReading],
+    now: datetime,
+) -> EvalResult:
+    """Evaluate a strict two-Edge model with one shared clock and explicit null/reason coverage."""
+    strict = compiled.strict or {}
+    production_unit = str(strict.get("production_unit") or SM.PRODUCTION_RATE_UNIT)
+    power_unit = str(strict.get("power_unit") or SM.POWER_UNIT)
+    ratio_unit = str(strict.get("specific_energy_unit") or SM.SPECIFIC_ENERGY_UNIT)
+    factory_configs = [factory for factory in (strict.get("factories") or []) if isinstance(factory, Mapping)]
+    origins = [str(factory.get("origin_installation_id") or "").lower() for factory in factory_configs]
+    valid_origin_config = len(factory_configs) == 2 and all(origins) and len(set(origins)) == 2
+    factories: list[SM.StrictFactory] = []
+    field_readings: dict[str, SM.StrictReading | None] = {}
+    for factory in factory_configs:
+        factory_key = str(factory.get("key") or "")
+        origin = str(factory.get("origin_installation_id") or "").lower()
+        prod_key = f"{factory_key}_production_rate"
+        power_key = f"{factory_key}_power"
+        prod_source = str(factory.get("production_rate_signal_id") or "").lower()
+        power_source = str(factory.get("power_signal_id") or "").lower()
+        prod = readings.get(prod_source)
+        prod = replace(prod, key=prod_key) if prod is not None else SM.StrictReading(
+            key=prod_key, quality="NO_DATA", unit=production_unit
+        )
+        power = readings.get(power_source)
+        power = replace(power, key=power_key) if power is not None else SM.StrictReading(
+            key=power_key, quality="NO_DATA", unit=power_unit
+        )
+        for reading in (prod, power):
+            if not valid_origin_config or not reading.origin_confirmed or (reading.origin_installation_id or "").lower() != origin:
+                # No local fallback and no cross-origin mixing: omit source details and values.
+                prod = replace(prod, authorized=False, active=True, value=None, quality=None, unit=None, observed_at=None)
+                power = replace(power, authorized=False, active=True, value=None, quality=None, unit=None, observed_at=None)
+                break
+        field_readings[prod_key] = prod
+        field_readings[power_key] = power
+        factories.append(SM.StrictFactory(factory_key, prod, power))
+
+    summary = SM.evaluate_strict_summary(
+        factories,
+        now=now,
+        production_unit=production_unit,
+        power_unit=power_unit,
+        ratio_unit=ratio_unit,
+    )
+    input_by_key = {item.key: item for item in summary.inputs}
+    body: dict[str, Any] = {}
+    field_reasons: dict[str, str | None] = {}
+    for factory in factory_configs:
+        factory_key = str(factory.get("key") or "")
+        for field_key in (f"{factory_key}_production_rate", f"{factory_key}_power"):
+            reading = field_readings.get(field_key)
+            status = input_by_key.get(field_key)
+            if status is not None and status.valid and reading is not None and reading.authorized:
+                body[field_key] = reading.value
+                field_reasons[field_key] = None
+            else:
+                body[field_key] = None
+                field_reasons[field_key] = (
+                    status.reason if status is not None and status.reason else summary.reason
+                )
+    for field_name, field_result in (
+        ("total_production_rate", summary.total_production_rate),
+        ("total_power", summary.total_power),
+        ("specific_energy_rate", summary.specific_energy_rate),
+    ):
+        body[field_name] = field_result.value
+        field_reasons[field_name] = field_result.reason
+    all_inputs_valid = bool(summary.inputs) and len(summary.inputs) == len(field_readings) and all(item.valid for item in summary.inputs)
+    observed = [
+        reading.observed_at
+        for reading in field_readings.values()
+        if reading is not None and reading.authorized and reading.observed_at is not None
+    ]
+    source_timestamp = max(observed) if all_inputs_valid and observed else None
+    evaluated_at = R.fmt_ts(summary.evaluated_at)
+    body["status"] = summary.status
+    body["reason"] = summary.reason
+    body["evaluated_at"] = evaluated_at
+    body["publish_timestamp"] = evaluated_at
+    body["source_timestamp"] = R.fmt_ts(source_timestamp) if source_timestamp is not None else None
+    body["coverage"] = summary.coverage
+    body["inputs"] = [
+        {"key": item.key, "valid": item.valid, "reason": item.reason}
+        for item in summary.inputs
+    ]
+
+    errors: list[dict[str, Any]] = []
+    for field_name, value in body.items():
+        if field_name in field_reasons and value is None:
+            reason = field_reasons.get(field_name) or summary.reason or "STRICT_INCOMPLETE"
+            errors.append({"path": f"/{field_name}", "code": reason, "message": reason})
+    errors_by_path = {item["path"]: item["message"] for item in errors}
+    fields_rows: list[dict[str, Any]] = []
+    for item in compiled.fields:
+        key = item.path.lstrip("/") if item.path.count("/") == 1 else None
+        row: dict[str, Any] = {"path": item.path, "value": body.get(key) if key is not None else None, "error": errors_by_path.get(item.path)}
+        if item.node_id:
+            row["node_id"] = item.node_id
+        fields_rows.append(row)
+    return EvalResult(dumps_ordered(body), body, errors, fields_rows, [])
+
+
 async def write_samples(session: AsyncSession, rows: list[dict[str, Any]]) -> None:
     """Upsert ``model_state`` (PG control plane) and append ``model_snapshots`` (TDengine or PG fallback)."""
     if not rows:
@@ -882,12 +1026,17 @@ class ModelEngine:
             state = str(row.get("state") or "RUNNING")
             sample_ms = clamp_sample_ms(row.get("sample_ms"))
             if current is not None and current.version == version:
+                if current.compiled.strict is not None:
+                    sample_ms = STRICT_SAMPLE_MS
                 current.state, current.sample_ms, current.name = state, sample_ms, str(row.get("display_name") or "")
                 if state != "RUNNING":
                     current.last_sample = None
                 fresh[model_id] = current
                 continue
             spec = _json(row.get("spec_json")) or {}
+            compiled = compile_spec(spec if isinstance(spec, dict) else {})
+            if compiled.strict is not None:
+                sample_ms = STRICT_SAMPLE_MS
             fresh[model_id] = ModelDef(
                 id=model_id,
                 tenant_id=str(row["tenant_id"]),
@@ -895,7 +1044,7 @@ class ModelEngine:
                 version=version,
                 sample_ms=sample_ms,
                 state=state,
-                compiled=compile_spec(spec if isinstance(spec, dict) else {}),
+                compiled=compiled,
             )
         self.models = fresh
 
@@ -925,11 +1074,12 @@ class ModelEngine:
                 self.apply_rows(await load_model_rows(session))
             self._reload_at = time.monotonic() + RELOAD_EVERY_S
         started = time.monotonic()
-        due = self.due(utcnow())
+        now = utcnow()
+        due = self.due(now)
         while due and time.monotonic() - started < CYCLE_BUDGET_S:
             batch, due = due[:MODELS_PER_TX], due[MODELS_PER_TX:]
             async with self._session() as session:
-                await self.process(session, batch, utcnow())
+                await self.process(session, batch, now)
                 await session.commit()
                 await after_commit.flush(session)
         return self.next_delay(utcnow())
@@ -963,8 +1113,11 @@ class ModelEngine:
         for tenant_id, group in by_tenant.items():
             tenant = UUID(tenant_id)
             signal_ids: set[str] = set()
+            strict_ids: set[str] = set()
             for model in group:
                 signal_ids |= model.compiled.signal_ids
+                if model.compiled.strict is not None:
+                    strict_ids |= model.compiled.signal_ids
             catalog = await self._catalog(session, tenant_id, signal_ids)
             await storage_model_recorder.ensure_targets(session, tenant)
             samples, qualities = (
@@ -972,9 +1125,20 @@ class ModelEngine:
                 if self.live_provider is not None
                 else await load_samples(session, tenant, signal_ids)
             )
+            strict_readings = (
+                await load_strict_readings(session, tenant, strict_ids, now=now) if strict_ids else {}
+            )
             for model in group:
                 try:
-                    result = await evaluate_once(session, tenant, model.compiled, catalog, now, model.filter_state, samples, qualities)
+                    if model.compiled.strict is not None:
+                        result = evaluate_strict_model(model.compiled, strict_readings, now)
+                        model_qualities = dict(qualities)
+                        for sid, reading in strict_readings.items():
+                            if reading.quality is not None:
+                                model_qualities[sid] = reading.quality
+                    else:
+                        result = await evaluate_once(session, tenant, model.compiled, catalog, now, model.filter_state, samples, qualities)
+                        model_qualities = qualities
                 except Exception:  # noqa: BLE001 - one model never stops the others; logged
                     log.exception("Data model %s (%s) could not be evaluated", model.name, model.id)
                     continue
@@ -997,9 +1161,14 @@ class ModelEngine:
                             model_revision=model.version,
                             sampled_at=now,
                             body=result.body,
-                            field_quality=storage_model_recorder.field_quality_map(model.compiled, result, qualities),
+                            field_quality=storage_model_recorder.field_quality_map(model.compiled, result, model_qualities),
                             # R2-20: a mapping field's own sample time (guide D2 field provenance)
-                            field_source_ts=storage_model_recorder.field_source_times(model.compiled, samples),
+                            field_source_ts=storage_model_recorder.field_source_times(
+                                model.compiled,
+                                samples,
+                                strict_readings=strict_readings if model.compiled.strict is not None else None,
+                                strict_body=result.body if model.compiled.strict is not None else None,
+                            ),
                         )
                     )
                 model.samples_since_prune += 1

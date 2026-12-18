@@ -33,6 +33,8 @@ SPEC_VERSION = 2
 NODE_TYPES = ("object", "array", "field")
 FIELD_MODES = ("mapping", "calculated")
 VALUE_TYPES = ("auto", "float", "int", "string", "bool", "timestamp", "json")
+STRICT_MODE_MULTI_EDGE_SUMMARY = "multi_edge_summary"
+STRICT_FACTORY_KEY_RE = re.compile(r"^[A-Za-z0-9_.-]{1,64}$")
 MAX_DEPTH = 16
 MAX_FIELDS = 2000
 MAX_KEY_LEN = 128
@@ -103,6 +105,71 @@ def _uuid_text(value: Any) -> str | None:
 # ============================================================================================
 
 
+def _normalize_strict(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    """Optional per-model strict multi-Edge summary config; absent keeps old models byte-identical."""
+    issues: list[dict[str, Any]] = []
+    if raw is None:
+        return None, issues
+    if not isinstance(raw, Mapping):
+        return None, [_issue("/strict", None, "INVALID_STRICT", "The strict configuration must be an object.")]
+    mode = raw.get("mode")
+    if mode != STRICT_MODE_MULTI_EDGE_SUMMARY:
+        issues.append(_issue("/strict/mode", None, "INVALID_STRICT_MODE", f"Unsupported strict mode {mode!r}."))
+    units: dict[str, str] = {}
+    for field_name, default in (
+        ("production_unit", "t/h"),
+        ("power_unit", "kW"),
+        ("specific_energy_unit", "kWh/t"),
+    ):
+        unit = raw.get(field_name, default)
+        if not isinstance(unit, str) or not unit.strip() or len(unit.strip()) > 32:
+            issues.append(_issue(f"/strict/{field_name}", None, "INVALID_STRICT_UNIT", "Each strict unit must be a short text unit."))
+            unit = default
+        units[field_name] = unit.strip()
+    raw_factories = raw.get("factories")
+    factories: list[dict[str, Any]] = []
+    if not isinstance(raw_factories, list) or len(raw_factories) != 2:
+        issues.append(_issue("/strict/factories", None, "STRICT_TWO_ORIGINS", "Strict multi-Edge summary requires exactly two factory source pairs."))
+    else:
+        seen_keys: set[str] = set()
+        seen_origins: set[str] = set()
+        seen_signals: set[str] = set()
+        for index, item in enumerate(raw_factories):
+            base = f"/strict/factories/{index}"
+            if not isinstance(item, Mapping):
+                issues.append(_issue(base, None, "INVALID_STRICT_FACTORY", "A strict factory entry must be an object."))
+                continue
+            key = item.get("key")
+            if not isinstance(key, str) or not STRICT_FACTORY_KEY_RE.match(key) or key in seen_keys:
+                issues.append(_issue(f"{base}/key", None, "INVALID_STRICT_KEY", "Each factory key must be a unique short identifier."))
+                continue
+            seen_keys.add(key)
+            factory: dict[str, Any] = {"key": key}
+            raw_origin = item.get("origin_installation_id")
+            origin = _uuid_text(raw_origin) if raw_origin else None
+            if origin is None:
+                issues.append(_issue(f"{base}/origin_installation_id", None, "STRICT_ORIGIN_ID", "Each strict factory requires a confirmed Edge origin UUID."))
+            elif origin in seen_origins:
+                issues.append(_issue(f"{base}/origin_installation_id", None, "STRICT_DUPLICATE_ORIGIN", "Strict factories must use distinct Edge origins."))
+            else:
+                seen_origins.add(origin)
+                factory["origin_installation_id"] = origin
+            for role in ("production_rate_signal_id", "power_signal_id"):
+                raw_sid = item.get(role)
+                sid = _uuid_text(raw_sid) if raw_sid else None
+                if sid is None:
+                    issues.append(_issue(f"{base}/{role}", None, "STRICT_SIGNAL_ID", "A strict source must be a stable signal UUID."))
+                    continue
+                if sid in seen_signals:
+                    issues.append(_issue(f"{base}/{role}", None, "STRICT_DUPLICATE_SOURCE", "Each strict source signal may be used only once."))
+                seen_signals.add(sid)
+                factory[role] = sid
+            factories.append(factory)
+    if issues:
+        return None, issues
+    return {"mode": STRICT_MODE_MULTI_EDGE_SUMMARY, **units, "factories": factories}, issues
+
+
 def normalize_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
     """Validate the tree structure. Returns a clean copy (known keys only) and structural issues.
 
@@ -127,7 +194,12 @@ def normalize_spec(raw: Any) -> tuple[dict[str, Any], list[dict[str, Any]]]:
             key_text = str(key).lower()
             if _LABEL_KEY_RE.match(key_text) and isinstance(label, str) and 0 < len(label) <= MAX_LABEL_LEN:
                 labels[key_text] = label
-    return {"version": SPEC_VERSION, "root": {"type": "object", "children": children}, "labels": labels}, issues
+    strict, strict_issues = _normalize_strict(raw.get("strict"))
+    issues.extend(strict_issues)
+    out: dict[str, Any] = {"version": SPEC_VERSION, "root": {"type": "object", "children": children}, "labels": labels}
+    if strict is not None:
+        out["strict"] = strict
+    return out, issues
 
 
 def _children(
@@ -262,6 +334,14 @@ def spec_refs(spec: Mapping[str, Any]) -> tuple[set[str], set[str]]:
         else:
             for ref in R.token_refs(str(node.get("expr") or "")):
                 (signals if ref.kind == "sig" else resources).add(ref.id)
+    strict = spec.get("strict")
+    if isinstance(strict, Mapping):
+        for factory in strict.get("factories") or []:
+            if isinstance(factory, Mapping):
+                for role in ("production_rate_signal_id", "power_signal_id"):
+                    sid = factory.get(role)
+                    if sid:
+                        signals.add(str(sid).lower())
     return signals, resources
 
 
@@ -331,6 +411,25 @@ def resolve_spec(raw: Any, catalog: R.Catalog, labels: Mapping[str, str] | None 
                 R.compile_rule(resolved.stored)
             except R.RuleError as err:
                 issues.append(_rule_issue(path, node_id, err, pos=resolved.original_pos(err.pos), end=resolved.original_pos(err.end)))
+    strict = spec.get("strict")
+    if isinstance(strict, dict):
+        for index, factory in enumerate(strict.get("factories") or []):
+            for role, unit_key in (("production_rate_signal_id", "production_unit"), ("power_signal_id", "power_unit")):
+                sid = factory.get(role)
+                if not sid:
+                    continue
+                label = R.refresh_label(catalog, "sig", sid, known.get(f"sig:{sid}"))
+                if label:
+                    new_labels[f"sig:{sid}"] = label
+                path = pointer(["strict", "factories", index, role])
+                sig = catalog.signal(sid)
+                if sig is None or not catalog.signal_live(sid):
+                    issues.append(_issue(path, None, "STRICT_MISSING_SOURCE", "A strict source signal is missing, inactive or not authorized."))
+                elif sig.unit != strict.get(unit_key):
+                    issues.append(_issue(
+                        path, None, "STRICT_UNIT_MISMATCH",
+                        f"Strict source unit {sig.unit!r} does not match the required {strict.get(unit_key)!r}.",
+                    ))
     spec["labels"] = new_labels
     return spec, issues
 
@@ -391,6 +490,25 @@ def render_spec(
                 message += f" ({len(missing)} references are missing.)"
             node["missing_reason"] = message
             issues.append(_issue(path, node.get("id"), "MISSING_REF", message, severity="warning"))
+    strict = spec.get("strict")
+    if isinstance(strict, Mapping):
+        for index, factory in enumerate(strict.get("factories") or []):
+            if not isinstance(factory, Mapping):
+                continue
+            for role, unit_key in (("production_rate_signal_id", "production_unit"), ("power_signal_id", "power_unit")):
+                sid = factory.get(role)
+                if not sid:
+                    continue
+                path = pointer(["strict", "factories", index, role])
+                sig = catalog.signal(sid)
+                if sig is None or not catalog.signal_live(sid):
+                    issues.append(_issue(path, None, "STRICT_MISSING_SOURCE", "A strict source signal is missing, inactive or not authorized.", severity="warning"))
+                elif sig.unit != strict.get(unit_key):
+                    issues.append(_issue(
+                        path, None, "STRICT_UNIT_MISMATCH",
+                        f"Strict source unit {sig.unit!r} does not match the required {strict.get(unit_key)!r}.",
+                        severity="warning",
+                    ))
     return spec, issues
 
 
@@ -413,6 +531,15 @@ def retarget_spec(stored: Mapping[str, Any], mapping: Mapping[str, str]) -> dict
                 node["ref"] = {"signal_id": mapping[f"sig:{signal_id}"]}
         elif node.get("expr"):
             node["expr"] = R.replace_tokens(node["expr"], mapping)
+    strict = spec.get("strict")
+    if isinstance(strict, dict):
+        for factory in strict.get("factories") or []:
+            if not isinstance(factory, dict):
+                continue
+            for role in ("production_rate_signal_id", "power_signal_id"):
+                sid = factory.get(role)
+                if sid and f"sig:{sid}" in mapping:
+                    factory[role] = mapping[f"sig:{sid}"]
     return spec
 
 
@@ -442,6 +569,7 @@ class CompiledSpec:
     resource_ids: frozenset[str]
     labels: dict[str, str]
     issues: list[dict[str, Any]] = field(default_factory=list)
+    strict: dict[str, Any] | None = None
 
 
 def compile_spec(stored: Mapping[str, Any]) -> CompiledSpec:
@@ -477,7 +605,15 @@ def compile_spec(stored: Mapping[str, Any]) -> CompiledSpec:
         return ("field", item.index)
 
     tree = ("obj", tuple((child["key"], build(child, [child["key"]])) for child in spec["root"]["children"]))
-    return CompiledSpec(tree, fields, frozenset(signals), frozenset(resources), dict(spec.get("labels") or {}), issues)
+    strict_raw = spec.get("strict")
+    strict = dict(strict_raw) if isinstance(strict_raw, Mapping) else None
+    if isinstance(strict, dict):
+        for factory in strict.get("factories") or []:
+            for role in ("production_rate_signal_id", "power_signal_id"):
+                sid = factory.get(role)
+                if sid:
+                    signals.add(str(sid).lower())
+    return CompiledSpec(tree, fields, frozenset(signals), frozenset(resources), dict(spec.get("labels") or {}), issues, strict)
 
 
 @dataclass

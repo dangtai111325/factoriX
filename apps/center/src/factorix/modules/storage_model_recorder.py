@@ -321,20 +321,38 @@ def event_key_for(tenant_id: str, binding_key: str, epoch: int, sequence: int) -
     return f"{int(epoch) % 0x1000000:06x}{int(sequence) % 0x10000000000:010x}{digest}"
 
 
-def field_source_times(compiled: Any, samples: Mapping[str, Any]) -> dict[str, datetime]:
+def field_source_times(
+    compiled: Any,
+    samples: Mapping[str, Any],
+    *,
+    strict_readings: Mapping[str, Any] | None = None,
+    strict_body: Mapping[str, Any] | None = None,
+) -> dict[str, datetime]:
     """Real per-field provenance (guide D2) for the recorder: a ``mapping`` field's value IS the
     latest sample of its signal, so its own time is that sample's ``ts`` (source time, else received
     time — the same time ``latest_ts()`` takes the maximum of for the body ``source_timestamp``).
-    Calculated fields get none (their value is derived; the body time is kept, ``MODEL_BODY``)."""
+    Strict models use the per-source canonical observed time (Edge acquired_at), never Center receive
+    time; strict fields that are null/incomplete get no field time so the strict tick's publish time
+    is used for the gap/null row. Calculated fields get none (body time is kept, ``MODEL_BODY``)."""
     out: dict[str, datetime] = {}
     for item in getattr(compiled, "fields", []) or []:
         if getattr(item, "mode", None) != "mapping" or not getattr(item, "signal_id", None):
             continue
         sid = str(item.signal_id)
-        sample = samples.get(sid) or samples.get(sid.lower())
-        ts = _parse_ts(getattr(sample, "ts", None)) if sample is not None else None
+        path = SB.normalize_field_path(item.path)
+        if strict_readings is not None:
+            reading = strict_readings.get(sid.lower()) or strict_readings.get(sid)
+            observed = getattr(reading, "observed_at", None) if reading is not None else None
+            ts = _parse_ts(observed) if reading is not None and getattr(reading, "authorized", False) and observed is not None else None
+            if ts is not None and strict_body is not None:
+                found, value = SB.extract_field(strict_body, path)
+                if not found or value is None:
+                    ts = None
+        else:
+            sample = samples.get(sid) or samples.get(sid.lower())
+            ts = _parse_ts(getattr(sample, "ts", None)) if sample is not None else None
         if ts is not None:
-            out[SB.normalize_field_path(item.path)] = ts
+            out[path] = ts
     return out
 
 
@@ -554,6 +572,11 @@ def field_quality_map(compiled: Any, result: Any, qualities: Mapping[str, str | 
             continue
         q = worst_quality(qualities.get(str(s).lower()) or "NO_DATA" for s in sids)
         out[path] = (q, None if q == "GOOD" else f"source {q.lower()}")
+    if getattr(compiled, "strict", None) is not None and isinstance(result.body, Mapping):
+        for key in ("status", "reason", "evaluated_at", "publish_timestamp", "source_timestamp", "coverage", "inputs"):
+            path = SB.normalize_field_path(key)
+            if path not in out and key in result.body:
+                out[path] = ("GOOD", None)
     return out
 
 

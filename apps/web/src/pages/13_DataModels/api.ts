@@ -2,6 +2,7 @@
 // Contract: scratchpad dm2_api.md (backend). Normalisers stay tolerant so small shape drifts do not
 // break the screens.
 import { api, ApiError } from '../../api/client';
+import { normalizeStrictSpec } from './spec';
 import type {
   ApiContainerNode,
   ApiSpec,
@@ -216,7 +217,8 @@ function normSpec(v: unknown): ApiSpec {
   const root = (s.root && typeof s.root === 'object' ? s.root : { type: 'object', children: [] }) as ApiContainerNode;
   if (!Array.isArray(root.children)) root.children = [];
   const labels = s.labels && typeof s.labels === 'object' ? (s.labels as Record<string, string>) : undefined;
-  return { version: 2, root, labels };
+  const strict = normalizeStrictSpec(s.strict);
+  return strict ? { version: 2, root, labels, strict } : { version: 2, root, labels };
 }
 
 function normDetail(r: Raw): ModelDetail {

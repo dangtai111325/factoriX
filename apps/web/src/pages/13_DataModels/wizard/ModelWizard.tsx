@@ -34,6 +34,7 @@ import {
   outdentNode,
   removeNodes,
   specFingerprint,
+  strictFromApi,
   toApi,
   uniqueKey,
   updateNode,
@@ -52,6 +53,7 @@ import {
   SAMPLE_MS_MAX,
   SAMPLE_MS_MIN,
   SAMPLE_PRESETS,
+  StrictSpec,
   ValueType,
   isContainer,
 } from '../types';
@@ -185,6 +187,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
   const [sampleText, setSampleText] = useState('1');
   const [root, setRoot] = useState<ContainerNode>(emptyRoot);
   const [labels, setLabels] = useState<Record<string, string> | undefined>(undefined);
+  const [strict, setStrict] = useState<StrictSpec | undefined>(undefined);
   const [baseline, setBaseline] = useState<string>(() => JSON.stringify({ n: '', d: '', s: SAMPLE_MS_DEFAULT, b: specFingerprint(emptyRoot()) }));
 
   const [step, setStep] = useState(1);
@@ -216,6 +219,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
     try {
       const d = await getModel(modelId);
       const r = fromApi(d.spec);
+      const loadedStrict = strictFromApi(d.spec);
       setDetail(d);
       setName(d.name);
       setDescription(d.description);
@@ -225,7 +229,8 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
       setSampleText(String(d.sample_ms / 1000));
       setRoot(r);
       setLabels(d.spec.labels);
-      setBaseline(JSON.stringify({ n: d.name, d: d.description, s: d.sample_ms, b: specFingerprint(r) }));
+      setStrict(loadedStrict);
+      setBaseline(JSON.stringify({ n: d.name, d: d.description, s: d.sample_ms, b: specFingerprint(r, loadedStrict) }));
       setSaveIssues([]);
       setSaveError(null);
       setHistory([]);
@@ -258,11 +263,11 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
   }, [notice]);
 
   // ------------------------------------------------------------ derived
-  const fingerprint = useMemo(() => JSON.stringify({ n: name, d: description, s: sampleMs, b: specFingerprint(root) }), [name, description, sampleMs, root]);
+  const fingerprint = useMemo(() => JSON.stringify({ n: name, d: description, s: sampleMs, b: specFingerprint(root, strict) }), [name, description, sampleMs, root, strict]);
   const dirty = loadState === 'ready' && fingerprint !== baseline;
   const guard = useLeaveGuard(dirty);
 
-  const apiSpec = useMemo(() => toApi(root, labels), [root, labels]);
+  const apiSpec = useMemo(() => toApi(root, labels, strict), [root, labels, strict]);
   const fields = useMemo(() => allFields(root), [root]);
   const fieldCount = fields.length;
   const liveEnabled = loadState === 'ready' && step >= 2 && fieldCount > 0;
@@ -532,10 +537,10 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
   const buildRuleSpec = (draft: RuleDraft) => {
     if (!ruleTarget) return apiSpec;
     if (ruleTarget.uid) {
-      return toApi(updateNode(root, ruleTarget.uid, { key: draft.key, exprText: draft.expr, exprEdited: true, valueType: draft.valueType, mode: 'calculated' }), labels);
+      return toApi(updateNode(root, ruleTarget.uid, { key: draft.key, exprText: draft.expr, exprEdited: true, valueType: draft.valueType, mode: 'calculated' }), labels, strict);
     }
     const temp = { ...newRule(draft.key, draft.expr, draft.valueType), uid: TEMP_RULE_UID };
-    return toApi(insertNodes(root, ruleTarget.parentUid, [temp], ruleTarget.index), labels);
+    return toApi(insertNodes(root, ruleTarget.parentUid, [temp], ruleTarget.index), labels, strict);
   };
 
   const applyRule = (draft: RuleDraft) => {
