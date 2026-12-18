@@ -701,25 +701,31 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
                 assert await persist_live_latest(session,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=[(sig_mapped,observed,'float64',None)],received_at=at)==(sig_mapped,)
         async with maker() as session, session.begin():
             assert await persist_live_latest(session,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=[(sig_mapped,observed,'float64',None)],received_at=at)==()
+        # A quality transition must record even when the value and interval bucket are unchanged.
+        for seq,quality in ((4,'BAD'),(5,'GOOD')):
+            at=base+timedelta(seconds=offsets[-1]+seq-3)
+            transition=LiveSample('signal',str(sig_oid),1,seq,f'quality-{seq}',at,at,at,20.,quality)
+            async with maker() as session, session.begin():
+                assert await persist_live_latest(session,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=[(sig_mapped,transition,'float64',None)],received_at=at)==(sig_mapped,)
         await pg.execute("UPDATE storage_objects SET status='PAUSED' WHERE tenant_id=$1 AND physical_name=$2",tid,sigsub)
         at=base+timedelta(seconds=10)
-        paused=LiveSample('signal',str(sig_oid),1,4,'paused-signal',at,at,at,30.,'GOOD')
+        paused=LiveSample('signal',str(sig_oid),1,6,'paused-signal',at,at,at,30.,'GOOD')
         async with maker() as session, session.begin():
             assert await persist_live_latest(session,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=[(sig_mapped,paused,'float64',None)],received_at=at)==(sig_mapped,)
-        assert await dispatcher.run_once()==2
+        assert await dispatcher.run_once()==4
         rows=await td.query_rows(f"SELECT value_f64 FROM `{db}`.`{sigsub}` ORDER BY ts")
-        assert [float(r['value_f64']) for r in rows]==[10.,20.]
+        assert [float(r['value_f64']) for r in rows]==[10.,20.,20.,20.]
         from factorix.modules.historian_service import query_historian
         from factorix.modules.history_repository import TDengineHistoryRepository
         async with maker() as session:
             result=await query_historian(session,tid,{'sources':[str(sig_mapped)],'start':(base-timedelta(seconds=1)).isoformat(),'end':(base+timedelta(seconds=15)).isoformat(),'mode':'recorded','resolution':'raw'},history_provider=TDengineHistoryRepository(td))
             series=result['series_list'][0]
-            assert [float(point['value']) for point in series['points']]==[10.,20.]
+            assert [float(point['value']) for point in series['points']]==[10.,20.,20.,20.]
             assert all(point['record_kind']=='MANAGED_RECORDED' for point in series['points'])
             assert series['recorded_in'][0]['token']==f'subtable:{db}.{sigsub}:value_f64'
             payload={'sources':[f'subtable:{db}.{sigsub}:value_f64'],'start':(base-timedelta(seconds=1)).isoformat(),'end':(base+timedelta(seconds=15)).isoformat(),'mode':'recorded','resolution':'raw'}
             explicit=await query_historian(session,tid,payload,history_provider=TDengineHistoryRepository(td))
-            assert [float(point['value']) for point in explicit['series_list'][0]['points']]==[10.,20.]
+            assert [float(point['value']) for point in explicit['series_list'][0]['points']]==[10.,20.,20.,20.]
         alternate='qa_live_signal_alternate'
         alt_spec={**bspec,'name':alternate}
         async with maker() as session, session.begin():
@@ -731,7 +737,7 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
             assert not ambiguous['series_list'][0]['points']
             assert len(ambiguous['series_list'][0]['recorded_in'])==2
             explicit=await query_historian(session,tid,payload,history_provider=TDengineHistoryRepository(td))
-            assert [float(point['value']) for point in explicit['series_list'][0]['points']]==[10.,20.]
+            assert [float(point['value']) for point in explicit['series_list'][0]['points']]==[10.,20.,20.,20.]
         await pg.execute("UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=$1",fleet)
         from factorix.platform.errors import AppError
         async with maker() as session:
