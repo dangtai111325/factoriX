@@ -2913,8 +2913,19 @@ async def test_real_pg_storage_picker_1029_mirror_signals():
         assert bounded['truncated'] and len(bounded['sources'])==1000
         lookup=await service.list_sources(session,tid,search='S1029',limit=1)
         assert [r['key'] for r in lookup['sources']]==['S1029']
+        from factorix.application.replication.adapters import list_unified_signals
+        first=await list_unified_signals(session,tid,origin_installation_id=str(origin),limit=1000)
+        assert first['total']==1029 and len(first['items'])==1000 and first['next_cursor']=='1000'
+        last=await list_unified_signals(session,tid,origin_installation_id=str(origin),limit=1000,cursor=first['next_cursor'])
+        assert len(last['items'])==29 and last['total']==1029 and last['next_cursor'] is None
+        all_items=first['items']+last['items']
+        assert len({r['id'] for r in all_items})==1029
+        assert {r['id'] for r in all_items}=={r['signal_id'] for r in full['sources']}
+        search_page=await list_unified_signals(session,tid,origin_installation_id=str(origin),resource_id=str(rid),query='S1029',limit=10)
+        assert search_page['total']==1 and search_page['items'][0]['key']=='S1029'
         await _sql(session,"UPDATE replica_signals SET accessible=false WHERE tenant_id=:tid AND key='S1029'",tid=tid)
         assert not (await service.list_sources(session,tid,search='S1029',limit=1))['sources']
+        assert (await list_unified_signals(session,tid,origin_installation_id=str(origin),limit=1,query='S1029'))['total']==0
 
 
 @pytest.mark.asyncio
