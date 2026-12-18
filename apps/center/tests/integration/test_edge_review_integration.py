@@ -1819,10 +1819,13 @@ async def test_real_pg_signal_bulk_and_model_catalog_emitters_r29() -> None:
             VALUES (:id, :tid, 'spindle', 'Spindle', 'ACTIVE', CAST(:spec AS jsonb), 1)""",
             id=model, tid=tid, spec='{"version": 2, "root": {"type": "object", "children": []}}')
         await data_models.set_state(center, tid, actor, model, "PAUSED", None, "cid")
-        await data_models.delete_model(center, tid, actor, model, "cid")
+        model_version = (await _sql(center, "SELECT version FROM output_groups WHERE tenant_id=:tid AND id=:id",
+                                    tid=tid, id=model)).scalar_one()
+        deleted_model = await data_models.delete_model(center, tid, actor, model, "cid", version=int(model_version))
+        assert deleted_model["deleted"] is True
         rows = await _sql(center, """SELECT operation, payload_json->>'status' FROM replica_catalog_changes
             WHERE tenant_id = :tid AND entity_kind = 'model' ORDER BY revision""", tid=tid)
-        assert [tuple(row) for row in rows] == [("UPSERT", "PAUSED"), ("TOMBSTONE", "ARCHIVED")]
+        assert [tuple(row) for row in rows] == [("UPSERT", "PAUSED"), ("TOMBSTONE", "DELETED")]
 
 
 @pytest.mark.asyncio
