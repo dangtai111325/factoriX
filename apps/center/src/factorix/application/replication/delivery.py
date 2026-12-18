@@ -577,19 +577,26 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                 WHERE id = ANY(:ids) AND state = 'READY'
                 """, {"sseq": newest_seq, "now": now, "ids": [old_id]})
 
-    hist_rows = await fetch_all(
-        session,
-        """
-        SELECT * FROM replication_outbox
-        WHERE tenant_id = :tid AND peer_trust_id = :ptid
-          AND state = 'READY'
-          AND stream_kind = ANY(:kinds)
-          AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
-        ORDER BY seq ASC
-        LIMIT 100
-        """,
-        {"tid": tenant_id, "ptid": ptid, "kinds": list(HISTORY_STREAMS), "now": now},
-    )
+    if _is_postgres(session):
+        hist_rows = await fetch_all(session, """SELECT candidate.* FROM unnest(CAST(:kinds AS text[])) AS k(kind)
+            CROSS JOIN LATERAL (SELECT * FROM replication_outbox WHERE tenant_id=:tid AND peer_trust_id=:ptid
+                AND state='READY' AND stream_kind=k.kind AND (next_attempt_at IS NULL OR next_attempt_at<=:now)
+                ORDER BY seq LIMIT 100) AS candidate ORDER BY candidate.seq LIMIT 100""",
+            {"tid":tenant_id,"ptid":ptid,"kinds":list(HISTORY_STREAMS),"now":now})
+    else:
+        hist_rows = await fetch_all(
+            session,
+            """
+            SELECT * FROM replication_outbox
+            WHERE tenant_id = :tid AND peer_trust_id = :ptid
+              AND state = 'READY'
+              AND stream_kind = ANY(:kinds)
+              AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
+            ORDER BY seq ASC
+            LIMIT 100
+            """,
+            {"tid": tenant_id, "ptid": ptid, "kinds": list(HISTORY_STREAMS), "now": now},
+        )
 
     # Send-time policy revalidation (EDGE-009, R14): never transmit outbox rows disallowed by current policy
     export_scope = dict(trust.get("export_scope_json") or {"mode": "ALL"})
@@ -869,16 +876,33 @@ async def run_edge_ack_cycle(session: AsyncSession) -> int:
 async def _poll_edge_receipts(session: AsyncSession, trust: dict[str, Any], tenant_id: UUID, ptid: UUID, token: str) -> int:
     # 3. Poll final APPLIED ACKs for any RECEIPTED rows
     acked = 0
-    receipted_rows = await fetch_all(
-        session,
-        """
-        SELECT id, stream_kind, stream_generation, seq, event_key FROM replication_outbox
-        WHERE tenant_id = :tid AND peer_trust_id = :ptid AND state = 'RECEIPTED'
-        ORDER BY seq ASC
-        LIMIT 750
-        """,
-        {"tid": tenant_id, "ptid": ptid},
-    )
+    if _is_postgres(session):
+        # Bound each stream's lookup by the existing peer/stream/sequence index.
+        # Reserve capacity for the newest receipts so a metadata wait cannot block all ACKs.
+        params={"tid":tenant_id,"ptid":ptid,"kinds":sorted(ALL_STREAMS)}
+        windows=[]
+        for direction in ("ASC","DESC"):
+            window=await fetch_all(session,f"""SELECT candidate.* FROM unnest(CAST(:kinds AS text[])) AS k(kind)
+                CROSS JOIN LATERAL (SELECT id,stream_kind,stream_generation,seq,event_key FROM replication_outbox
+                    WHERE tenant_id=:tid AND peer_trust_id=:ptid AND state='RECEIPTED' AND stream_kind=k.kind
+                    ORDER BY seq {direction} LIMIT 375) AS candidate""",params)
+            groups={kind:[] for kind in params["kinds"]}
+            for row in window:
+                groups[row["stream_kind"]].append(row)
+            window=[group[i] for i in range(max(map(len,groups.values()),default=0)) for group in groups.values() if i<len(group)]
+            windows.extend(window[:375])
+        receipted_rows=list({row["id"]:row for row in windows}.values())
+    else:
+        receipted_rows = await fetch_all(
+            session,
+            """
+            SELECT id, stream_kind, stream_generation, seq, event_key FROM replication_outbox
+            WHERE tenant_id = :tid AND peer_trust_id = :ptid AND state = 'RECEIPTED'
+            ORDER BY seq ASC
+            LIMIT 750
+            """,
+            {"tid": tenant_id, "ptid": ptid},
+        )
     await session.commit()  # release the read transaction before HTTPS
     # Drain receipts in bounded URLs; one cycle may send 600 records, so ACK capacity
     # must not be artificially limited to 250. Keep the protocol-v1 delimiter format.

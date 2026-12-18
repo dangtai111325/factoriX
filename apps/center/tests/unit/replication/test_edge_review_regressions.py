@@ -1239,7 +1239,7 @@ async def test_ack_batch_counts_only_actual_guarded_transitions(monkeypatch):
     tid, ptid, peer, first, second, gen = (uuid4() for _ in range(6))
     rows = [{"id":ident,"stream_kind":"latest_signal","stream_generation":gen,"seq":i,"event_key":str(i)} for i,ident in enumerate((first,second),1)]
     actual = {**rows[0],"source_epoch":1}
-    fetch = AsyncMock(side_effect=[rows,[actual]])
+    fetch = AsyncMock(side_effect=[rows,list(reversed(rows)),[actual]])
     monkeypatch.setattr(delivery,"fetch_all",fetch)
     monkeypatch.setattr(delivery,"_is_postgres",lambda _:True)
     monkeypatch.setattr(delivery,"_sync_tx",AsyncMock())
