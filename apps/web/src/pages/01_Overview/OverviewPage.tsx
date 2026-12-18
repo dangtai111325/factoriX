@@ -47,65 +47,6 @@ interface ResourcesSummary {
   by_type: ResourceTypeCount[];
 }
 
-interface QuarantineCategoryRow {
-  category: string;
-  total: number | null;
-  last_24h: number | null;
-  latest_at: string | null;
-}
-
-interface QuarantineDiagnostics {
-  available: boolean;
-  window_days?: number;
-  sampled_at?: string | null;
-  total: number | null;
-  last_24h: number | null;
-  latest_at: string | null;
-  categories?: Record<string, QuarantineCategoryRow>;
-  category_order?: string[];
-  note?: string;
-}
-
-interface LatencyPercentiles {
-  count?: number | null;
-  p50_ms?: number | null;
-  p95_ms?: number | null;
-  max_ms?: number | null;
-}
-
-interface LatencySourceBasis {
-  source_time_count?: number;
-  event_time_fallback_count?: number;
-  applied_from_source?: LatencyPercentiles;
-  applied_from_event_fallback?: LatencyPercentiles;
-  received_from_source?: LatencyPercentiles;
-  received_from_event_fallback?: LatencyPercentiles;
-}
-
-interface LatencyEvidenceBlock {
-  available: boolean;
-  scope?: string;
-  sample_count: number | null;
-  sample_limit?: number | null;
-  sample_at_cap?: boolean;
-  sampled_at?: string | null;
-  note?: string;
-  ingested_at_available?: boolean;
-  source_basis?: LatencySourceBasis | null;
-  edge_received_to_center_applied?: LatencyPercentiles | null;
-  acquired_to_received?: LatencyPercentiles | null;
-  received_to_persisted?: LatencyPercentiles | null;
-  age_now_to_source_or_event?: LatencyPercentiles | null;
-  latest?: Record<string, string | null> | null;
-}
-
-interface LatencyEvidence {
-  sampled_at?: string | null;
-  replica_latest?: LatencyEvidenceBlock | null;
-  local_latest?: LatencyEvidenceBlock | null;
-  note?: string;
-}
-
 interface InfrastructureHealth {
   collector_status: string;
   broker_health: string;
@@ -113,7 +54,6 @@ interface InfrastructureHealth {
   ingest_per_minute: number;
   backlog_messages: number;
   quarantine_count: number;
-  quarantine_diagnostics?: QuarantineDiagnostics | null;
 }
 
 interface StorageGrowth {
@@ -181,8 +121,6 @@ interface OverviewStats {
   infrastructure_health?: InfrastructureHealth | null;
   storage_growth?: StorageGrowth | null;
   reliability_summary?: ReliabilitySummary | null;
-  quarantine_diagnostics?: QuarantineDiagnostics | null;
-  latency_evidence?: LatencyEvidence | null;
 }
 
 const CHECKLIST_KEY = 'fx.getStarted.hidden';
@@ -300,126 +238,6 @@ function formatCount(value: number | null | undefined): string {
   return NUMBER.format(Math.max(0, Math.trunc(Number(value))));
 }
 
-function formatLatencyMs(value: number | null | undefined): string {
-  if (value == null || !Number.isFinite(Number(value))) return '—';
-  const ms = Number(value);
-  if (Math.abs(ms) < 1000) return `${Math.round(ms)} ms`;
-  return `${(ms / 1000).toFixed(2)} s`;
-}
-
-function latencyPair(metric: LatencyPercentiles | null | undefined): string {
-  if (!metric || (metric.p50_ms == null && metric.p95_ms == null)) return '—';
-  return `p50 ${formatLatencyMs(metric.p50_ms)} · p95 ${formatLatencyMs(metric.p95_ms)}`;
-}
-
-const QUARANTINE_LABELS: Record<string, string> = {
-  TDENGINE_REJECTED: 'TDengine rejected',
-  MANAGED_TDENGINE_REJECTED: 'Managed TDengine rejected',
-  OWNERSHIP_SCOPE_MISMATCH: 'Ownership / scope mismatch',
-  EPOCH: 'Epoch',
-  INVALID_PAYLOAD: 'Invalid payload',
-  OTHER: 'Other',
-};
-
-const LatencyEvidenceCard: React.FC<{ title: string; block: LatencyEvidenceBlock | null | undefined; replica?: boolean }> = ({
-  title,
-  block,
-  replica,
-}) => {
-  if (!block || !block.available) {
-    return (
-      <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100 min-w-0">
-        <div className="text-[11px] font-semibold text-[#111B37]">{title}</div>
-        <div className="text-[12px] text-[#657794] mt-1">Unavailable (unknown) on this installation/schema.</div>
-        {block?.note ? <div className="text-[10px] text-[#94A3B8] mt-1">{block.note}</div> : null}
-      </div>
-    );
-  }
-  const basis = block.source_basis || {};
-  const sourceMetric = replica ? basis.applied_from_source : basis.received_from_source;
-  const fallbackMetric = replica ? basis.applied_from_event_fallback : basis.received_from_event_fallback;
-  return (
-    <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100 min-w-0">
-      <div className="flex flex-wrap items-start justify-between gap-2">
-        <div>
-          <div className="text-[11px] font-semibold text-[#111B37]">{title}</div>
-          <div className="text-[10px] text-[#657794] mt-0.5">
-            {formatCount(block.sample_count)} latest rows sampled
-            {block.sample_limit ? ` (cap ${formatCount(block.sample_limit)}${block.sample_at_cap ? ', at cap' : ''})` : ''}
-            {block.ingested_at_available === false ? ' · ingested_at unavailable' : ''}
-          </div>
-        </div>
-        <span className="text-[10px] text-[#94A3B8] whitespace-nowrap">
-          {block.sampled_at ? `${formatTimestamp(block.sampled_at)} · ${timeAgo(block.sampled_at)}` : ''}
-        </span>
-      </div>
-      <div className="mt-2 space-y-1.5 text-[11px]">
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[#657794]">
-            {replica ? 'Center applied after source_time' : 'Received after source_time'}{' '}
-            <span className="text-[#94A3B8]">({formatCount(basis.source_time_count)})</span>
-          </span>
-          <span className="font-semibold text-[#111B37] tabular-nums">{latencyPair(sourceMetric)}</span>
-        </div>
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[#657794]">
-            {replica ? 'Center applied after event_time fallback' : 'Received after event_time fallback'}{' '}
-            <span className="text-[#94A3B8]">({formatCount(basis.event_time_fallback_count)})</span>
-          </span>
-          <span className="font-semibold text-[#111B37] tabular-nums">{latencyPair(fallbackMetric)}</span>
-        </div>
-        {replica ? (
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[#657794]">
-              Edge received → Center applied{' '}
-              <span className="text-[#94A3B8]">({formatCount(block.edge_received_to_center_applied?.count)})</span>
-            </span>
-            <span className="font-semibold text-[#111B37] tabular-nums">{latencyPair(block.edge_received_to_center_applied)}</span>
-          </div>
-        ) : (
-          <>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[#657794]">
-                Acquired → received{' '}
-                <span className="text-[#94A3B8]">({formatCount(block.acquired_to_received?.count)})</span>
-              </span>
-              <span className="font-semibold text-[#111B37] tabular-nums">{latencyPair(block.acquired_to_received)}</span>
-            </div>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-[#657794]">
-                Received → persisted (ingested_at){' '}
-                <span className="text-[#94A3B8]">({formatCount(block.received_to_persisted?.count)})</span>
-              </span>
-              <span className="font-semibold text-[#111B37] tabular-nums">{latencyPair(block.received_to_persisted)}</span>
-            </div>
-          </>
-        )}
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[#657794]">
-            Age now → source/event <span className="text-[#94A3B8]">({formatCount(block.age_now_to_source_or_event?.count)})</span>
-          </span>
-          <span className="font-semibold text-[#111B37] tabular-nums">{latencyPair(block.age_now_to_source_or_event)}</span>
-        </div>
-      </div>
-      {block.latest ? (
-        <div className="mt-2 pt-2 border-t border-slate-200/70 text-[10px] text-[#657794] space-y-0.5">
-          {Object.entries(block.latest)
-            .filter(([, value]) => Boolean(value))
-            .map(([key, value]) => (
-              <div key={key} className="flex items-center justify-between gap-2">
-                <span>{key.replace(/_/g, ' ')}</span>
-                <span className="font-mono text-[#111B37] truncate" title={value ? formatTimestamp(value) : undefined}>
-                  {value ? formatTimestamp(value) : '—'}
-                </span>
-              </div>
-            ))}
-        </div>
-      ) : null}
-      {block.note ? <div className="text-[10px] text-[#94A3B8] mt-2">{block.note}</div> : null}
-    </div>
-  );
-};
-
 interface HourPoint {
   label: string;
   value: number;
@@ -472,7 +290,7 @@ export const OverviewPage: React.FC = () => {
   const { state: authState } = useAuth();
   const collector = useCollectorHealth();
   const { capabilities, profile } = useInstallation();
-  const centerDiagnostics = profile?.role === 'CENTER' && capabilities.can_manage_fleet;
+  const showFleet = profile?.role === 'CENTER' && capabilities.can_manage_fleet;
   const isCenterReadOnly = !capabilities.can_collect_ot;
   // R3-OV-01: nothing on this page is current while the appliance cannot be reached.
   const { lost: connectionLost } = useConnectivity();
@@ -707,11 +525,6 @@ export const OverviewPage: React.FC = () => {
   const historyAgeMs = measuredAt ? serverNowMs() - Date.parse(measuredAt) : NaN;
   const historyStale = historyAgeMs > 5 * 60_000;
   const reliability = stats?.reliability_summary || null;
-  const quarantine = infra?.quarantine_diagnostics || stats?.quarantine_diagnostics || null;
-  const quarantineOrder = quarantine?.category_order?.length
-    ? quarantine.category_order
-    : Object.keys(QUARANTINE_LABELS);
-  const latencyEvidence = stats?.latency_evidence || null;
   const hourPoints = toHourPoints(growth?.hourly_ingestion_24h);
   const maxHour = hourPoints.reduce((max, point) => (point.value > max ? point.value : max), 0);
   const showChart = hourPoints.length > 0 && maxHour > 0;
@@ -771,7 +584,6 @@ export const OverviewPage: React.FC = () => {
   const kpiClass =
     'text-left bg-white border border-[#CBD5E1] rounded-xl p-4 hover:border-blue-400 hover:shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/50';
   const sectionTitle = 'text-[14px] font-bold text-[#111B37]';
-  const sectionHint = 'text-[12px] text-[#657794]';
 
   return (
     <div className="space-y-6">
@@ -987,7 +799,7 @@ export const OverviewPage: React.FC = () => {
               <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
                 <div>
                   <h3 className={sectionTitle}>Pipeline &amp; infrastructure health</h3>
-                  <p className={sectionHint}>Collector, broker, storage and queue depth</p>
+
                 </div>
                 <div className="flex items-center gap-2" title={collection.hint}>
                   <span className={`w-2.5 h-2.5 rounded-full ${TONE_DOT[collection.tone]}`} aria-hidden="true" />
@@ -1020,16 +832,8 @@ export const OverviewPage: React.FC = () => {
                 />
                 <Metric
                   label="Ingestion quarantine"
-                  value={quarantine?.available ? formatCount(quarantine.total) : formatCount(infra?.quarantine_count)}
-                  hint={
-                    centerDiagnostics && quarantine?.available
-                      ? `${formatCount(quarantine.last_24h)} last 24 h · ${formatCount(quarantine.window_days ?? 30)} d window`
-                      : infra?.quarantine_count == null
-                        ? 'Not measured'
-                        : infra.quarantine_count > 0
-                          ? 'Ingestion records held back'
-                          : 'Empty'
-                  }
+                  value={formatCount(infra?.quarantine_count)}
+                  hint={infra?.quarantine_count == null ? 'Not measured' : infra.quarantine_count > 0 ? 'Ingestion records held back' : 'Empty'}
                 />
                 <Metric
                   label="Connections online"
@@ -1038,48 +842,7 @@ export const OverviewPage: React.FC = () => {
                 />
               </div>
 
-              {centerDiagnostics && (
-              <div className="mt-4 pt-3 border-t border-slate-100">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-[11px] text-[#657794] uppercase font-semibold">
-                    Quarantine diagnostics · {quarantine?.window_days ?? 30} d
-                  </span>
-                  {quarantine?.available ? (
-                    <span className="text-[11px] text-[#657794]">
-                      {formatCount(quarantine.total)} total · {formatCount(quarantine.last_24h)} last 24 h
-                      {quarantine.latest_at ? ` · latest ${timeAgo(quarantine.latest_at)}` : ''}
-                    </span>
-                  ) : (
-                    <span className="text-[11px] text-[#94A3B8]">Unknown — diagnostics unavailable</span>
-                  )}
-                </div>
-                {quarantine?.available ? (
-                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 mt-2">
-                    {quarantineOrder.map((key) => {
-                      const row = quarantine.categories?.[key];
-                      return (
-                        <div key={key} className="rounded-md border border-slate-100 bg-slate-50/70 px-2.5 py-2 min-w-0">
-                          <div className="text-[10px] text-[#657794] truncate" title={QUARANTINE_LABELS[key] || key}>
-                            {QUARANTINE_LABELS[key] || key}
-                          </div>
-                          <div className="text-[13px] font-bold text-[#111B37] tabular-nums">
-                            {formatCount(row?.total ?? 0)}
-                            <span className="text-[10px] font-normal text-[#657794] ml-1">
-                              · {formatCount(row?.last_24h ?? 0)} / 24 h
-                            </span>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : null}
-                <p className="text-[10px] text-[#94A3B8] mt-2">
-                  Aggregate counts only; raw quarantine reasons and payloads are never exposed.
-                </p>
-              </div>
-              )}
-
-              {centerDiagnostics && stats?.fleet_summary ? (
+              {showFleet ? (
                 <div className="mt-4 pt-3 border-t border-slate-100">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] text-[#657794] uppercase font-semibold">Edge fleet</span>
@@ -1091,6 +854,7 @@ export const OverviewPage: React.FC = () => {
                       Manage Edges <ArrowRight className="w-3 h-3 ml-1" aria-hidden="true" />
                     </button>
                   </div>
+                  {stats?.fleet_summary ? (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-2">
                     <Metric label="Edges online" value={`${stats.fleet_summary.online} / ${stats.fleet_summary.total}`} />
                     <Metric label="Offline" value={formatCount(stats.fleet_summary.offline)} />
@@ -1101,6 +865,7 @@ export const OverviewPage: React.FC = () => {
                       hint={`${formatCount(stats.fleet_summary.pending_inbox)} pending inbox`}
                     />
                   </div>
+                  ) : <p className="text-[12px] text-[#657794] mt-2">Fleet status unavailable</p>}
                 </div>
               ) : (
                 <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-[12px]">
@@ -1115,7 +880,7 @@ export const OverviewPage: React.FC = () => {
             <section className="fx-card p-5 border border-[#CBD5E1] bg-white flex flex-col justify-between">
               <div>
                 <h3 className={`${sectionTitle} mb-1`}>Data quality</h3>
-                <p className={`${sectionHint} mb-3`}>Current quality of all signals</p>
+
               </div>
 
               {qualityCounts.total === 0 ? (
@@ -1160,34 +925,6 @@ export const OverviewPage: React.FC = () => {
             </section>
           </div>
 
-          {/* Row 2.5 — bounded latest snapshot latency evidence */}
-          {centerDiagnostics && (
-          <section className="fx-card p-5 border border-[#CBD5E1] bg-white">
-            <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
-              <div>
-                <h3 className={sectionTitle}>Latest snapshot latency evidence</h3>
-                <p className={sectionHint}>
-                  Bounded aggregates over latest state tables only — not raw history queries, not end-to-end UI P95
-                </p>
-              </div>
-              <span className="text-[11px] text-[#657794] whitespace-nowrap">
-                {latencyEvidence?.sampled_at
-                  ? `Sampled ${formatTimestamp(latencyEvidence.sampled_at)} (${timeAgo(latencyEvidence.sampled_at)})`
-                  : 'Not sampled yet'}
-              </span>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-3">
-              <LatencyEvidenceCard
-                title="Center · replicated latest (replica_latest)"
-                block={latencyEvidence?.replica_latest}
-                replica
-              />
-              <LatencyEvidenceCard title="Local · latest ingestion (latest_signal_state)" block={latencyEvidence?.local_latest} />
-            </div>
-            {latencyEvidence?.note ? <p className="text-[10px] text-[#94A3B8] mt-2">{latencyEvidence.note}</p> : null}
-          </section>
-          )}
-
           {/* Row 3 — growth & storage + recent activity on the left, reliability on the right */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
             <div className="lg:col-span-2 flex flex-col gap-6 min-w-0">
@@ -1195,7 +932,7 @@ export const OverviewPage: React.FC = () => {
               <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
                 <div>
                   <h3 className={sectionTitle}>Data growth &amp; storage</h3>
-                  <p className={sectionHint}>Raw history for this tenant · on-disk storage and recording state</p>
+
                 </div>
                 <span
                   className="text-[12px] text-[#657794] flex items-center gap-1.5"
@@ -1287,7 +1024,7 @@ export const OverviewPage: React.FC = () => {
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div>
                   <h3 className={sectionTitle}>Recent activity</h3>
-                  <p className={sectionHint}>Changes recorded on this installation</p>
+
                 </div>
                 <button
                   type="button"
@@ -1341,7 +1078,7 @@ export const OverviewPage: React.FC = () => {
             <section className="fx-card p-5 border border-[#CBD5E1] bg-white min-w-0">
               <div className="pb-3 border-b border-slate-100">
                 <h3 className={sectionTitle}>Reliability &amp; faults</h3>
-                <p className={sectionHint}>Disconnects, historian write rejects and degraded connections</p>
+
               </div>
 
               <div className="grid grid-cols-2 gap-3 mt-3">
@@ -1351,11 +1088,7 @@ export const OverviewPage: React.FC = () => {
                 <Metric
                   label="Historian rejects 24 h"
                   value={formatCount(reliability?.failed_writes_24h)}
-                  hint={!centerDiagnostics ? undefined :
-                    reliability?.failed_writes_24h == null
-                      ? 'Quarantine diagnostics unavailable'
-                      : 'TDENGINE_REJECTED / MANAGED_TDENGINE_REJECTED'
-                  }
+
                 />
               </div>
 
