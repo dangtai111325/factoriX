@@ -9,8 +9,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
-import { errorText } from '../../historian/hsUi';
-import { queryHistorianSeries, type HistorianSeriesResult } from '../../../lib/storagePhysicalApi';
+import { errorText } from '../historian/hsUi';
+import { queryHistorianSeries, type HistorianSeriesResult } from '../../lib/storagePhysicalApi';
 
 export interface StoredEventVerificationProps {
   database: string;

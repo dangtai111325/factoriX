@@ -623,7 +623,7 @@ export const ConnectionsPage: React.FC = () => {
                               type="button"
                               onClick={(event) => {
                                 event.stopPropagation();
-                                navigate(`/edge/instances/${encodeURIComponent(conn.edgeId)}`);
+                                if (conn.edgeId) navigate(`/edge/instances/${encodeURIComponent(conn.edgeId)}`);
                               }}
                               className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 hover:underline"
                             >

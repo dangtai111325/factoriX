@@ -47,7 +47,7 @@ def test_every_dashboard_route_requires_the_admin_principal() -> None:
     from factorix.transport.http.deps import admin
 
     routes = [r for r in app.routes if getattr(r, "path", "").startswith("/api/v1/dashboards")]
-    assert len(routes) == 26  # +GET/PATCH /templates/{template_id} (R3: template detail and refresh)
+    assert len(routes) == 28  # Includes the two read-only remote dashboard GET routes.
     for route in routes:
         deps = [d.call for d in route.dependant.dependencies]
         assert admin in deps, route.path

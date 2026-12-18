@@ -1469,8 +1469,8 @@ export const FactoryStructurePage: React.FC = () => {
                       Read-only Edge
                       {selectedMirrorInfo?.edge_label
                         ? ` · ${selectedMirrorInfo.edge_label}`
-                        : (selectedResource as Record<string, unknown>).edge_label
-                          ? ` · ${String((selectedResource as Record<string, unknown>).edge_label)}`
+                        : selectedResource.edge_label
+                          ? ` · ${String(selectedResource.edge_label)}`
                           : ''}
                     </Badge>
                   )}

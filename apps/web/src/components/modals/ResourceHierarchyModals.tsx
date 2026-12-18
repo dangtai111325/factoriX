@@ -260,7 +260,7 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
     }, 350);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, target?.id, mode, type, trimmedName, trimmedCode, description, selectedChildIds.join(','), target?.version, targetParent?.version]);
+  }, [isOpen, target?.id, mode, type, trimmedName, trimmedCode, description, selectedChildIds.join(','), target?.attributes?.version, targetParent?.attributes?.version]);
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
