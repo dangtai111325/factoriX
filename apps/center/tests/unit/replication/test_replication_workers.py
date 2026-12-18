@@ -25,10 +25,20 @@ async def test_replication_workers_are_independent_and_cancel_cleanly(monkeypatc
             fast_cycle.set()
 
     monkeypatch.setattr(health_loop, "_run_step", run_step)
+    from factorix.transport.background import live_worker
+    live_entered = asyncio.Event()
+
+    async def live():
+        live_entered.set()
+        await asyncio.Future()
+
+    monkeypatch.setattr(live_worker, "run_edge_live_worker", live)
     tasks = health_loop.start_replication_workers()
     try:
         await asyncio.wait_for(fast_cycle.wait(), timeout=1)
-        assert len(tasks) == len(set(t.get_name() for t in tasks)) == 8
+        assert len(tasks) == len(set(t.get_name() for t in tasks)) == 9
+        await asyncio.wait_for(live_entered.wait(), timeout=1)
+        assert "replication-live" in {t.get_name() for t in tasks}
         assert "replication-catalog" in names
         assert "fleet-heartbeat" in names
         assert "replication-acks" in names
