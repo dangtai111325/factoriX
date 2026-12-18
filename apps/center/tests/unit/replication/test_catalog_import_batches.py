@@ -112,3 +112,16 @@ async def test_snapshot_signal_batches_preserve_identity_and_projection(monkeypa
 
 async def _skip_sync_tx(_session, lock_key):
     assert lock_key == 74200302
+
+
+async def test_retirement_matches_kind_and_related_resource(monkeypatch):
+    tenant, installation, origin, oid = uuid4(),uuid4(),uuid4(),uuid4()
+    async def fetch(_session,sql,params):
+        assert "(m.kind,m.origin_id)" in sql
+        assert params["kinds"] == ["resource"] and params["ids"] == [oid]
+        return [{"origin_id":oid}]
+    monkeypatch.setattr(ci,"fetch_all",fetch)
+    refs=ci._related_identities("relation",{"from_origin_id":str(oid)})
+    with pytest.raises(ci.AppError) as exc:
+        await ci._assert_not_retired(None,tenant,installation,origin,refs)
+    assert exc.value.code == "RETIRED_IDENTITY"

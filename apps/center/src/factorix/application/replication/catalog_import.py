@@ -149,20 +149,32 @@ async def _resolve_snapshot_signal_ids(
 _RETIRE_TABLES = {"resource": "replica_resources", "signal": "replica_signals", "model": "replica_models", "dashboard": "replica_dashboards"}
 
 
-async def _assert_not_retired(session: AsyncSession, tenant_id: UUID, origin_inst: UUID, origin_tenant: UUID, ids: list[UUID]) -> None:
-    if not ids:
+async def _assert_not_retired(session: AsyncSession, tenant_id: UUID, origin_inst: UUID, origin_tenant: UUID, identities: list[tuple[str, UUID]]) -> None:
+    if not identities:
         return
     retired = await fetch_all(session, """SELECT m.origin_id FROM replica_identity_map m
         JOIN replica_catalog_changes c ON c.tenant_id=m.tenant_id AND c.entity_id=m.center_id AND c.entity_kind=m.kind
         WHERE m.tenant_id=:tid AND m.origin_installation_id=:oiid AND m.origin_tenant_id=:otid
-          AND m.origin_id=ANY(CAST(:ids AS uuid[])) AND c.operation='TOMBSTONE'
+          AND (m.kind,m.origin_id) IN (SELECT kind,id FROM unnest(CAST(:kinds AS text[]),CAST(:ids AS uuid[])) AS requested(kind,id)) AND c.operation='TOMBSTONE'
           AND c.payload_json->>'status'='DELETED'
           AND c.payload_json->>'origin_installation_id'=m.origin_installation_id::text
           AND c.payload_json->>'origin_tenant_id'=m.origin_tenant_id::text
           AND c.payload_json->>'origin_id'=m.origin_id::text LIMIT 1""",
-        {"tid":tenant_id,"oiid":origin_inst,"otid":origin_tenant,"ids":ids})
+        {"tid":tenant_id,"oiid":origin_inst,"otid":origin_tenant,"ids":[oid for _,oid in identities],"kinds":[kind for kind,_ in identities]})
     if retired:
         raise AppError(409,"RETIRED_IDENTITY","Catalog includes a permanently deleted identity.")
+
+
+def _related_identities(kind: str, payload: dict[str, Any]) -> list[tuple[str, UUID]]:
+    refs = []
+    if kind == "resource":
+        refs.append(("resource", payload.get("origin_parent_id")))
+    elif kind in {"signal", "model"}:
+        refs.append(("resource", payload.get("origin_resource_id") or payload.get("resource_id")))
+    elif kind == "relation":
+        refs.extend(((str(payload.get("from_kind") or "resource"), payload.get("from_origin_id")),
+                     (str(payload.get("to_kind") or "resource"), payload.get("to_origin_id"))))
+    return [(ref_kind, UUID(str(ref))) for ref_kind, ref in refs if ref]
 
 
 async def _retire_projection(session: AsyncSession, *, tenant_id: UUID, origin_inst: UUID, origin_tenant: UUID, kind: str, origin_id: UUID, center_id: UUID, revision: int) -> None:
@@ -202,7 +214,7 @@ async def _activate_staged_snapshot(
             merged[k].extend(p.get(k) or [])
 
     await _assert_not_retired(session,tenant_id,origin_installation_id,origin_tenant_id,
-        [UUID(str(item["origin_id"])) for key in ("resources","signals","models","dashboards") for item in merged[key]])
+        [(kind, UUID(str(item["origin_id"]))) for kind,key in (("resource","resources"),("signal","signals"),("model","models"),("dashboard","dashboards")) for item in merged[key]] + [ref for kind,key in (("resource","resources"),("signal","signals"),("model","models"),("relation","relations")) for item in merged[key] for ref in _related_identities(kind,item)])
 
     # 1. Resolve immutable mapped IDs for every entity kind before writing projections
     postgres = _is_postgres(session)
@@ -660,7 +672,7 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
     if len(keys) != len(ordered) or len(revisions) != to_rev - from_rev + 1 or any(rev != from_rev + i for i, rev in enumerate(revisions)):
         raise AppError(409, "EXPECTED_REVISION", "Catalog changes do not cover the declared revision interval.")
     await _assert_not_retired(session,tenant_id,origin_inst_id,origin_tenant_id,
-        [UUID(str(ch["entity_id"])) for ch in ordered if str(ch["operation"]).upper()=="UPSERT"])
+        [(str(ch["entity_kind"]),UUID(str(ch["entity_id"]))) for ch in ordered if str(ch["operation"]).upper()=="UPSERT"] + [ref for ch in ordered if str(ch["operation"]).upper()=="UPSERT" for ref in _related_identities(str(ch["entity_kind"]),ch.get("payload") or {})])
     now = utcnow()
     retired_in_batch = set()
     for ch in ordered:
@@ -669,7 +681,7 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
         op = str(ch["operation"]).upper()
         payload = dict(ch.get("payload") or {})
         identity = (kind,origin_id)
-        if op=="UPSERT" and identity in retired_in_batch:
+        if op=="UPSERT" and (identity in retired_in_batch or any(ref in retired_in_batch for ref in _related_identities(kind,payload))):
             raise AppError(409,"RETIRED_IDENTITY","A later change reuses a deleted identity.")
         if op=="TOMBSTONE" and payload.get("status")=="DELETED":
             retired_in_batch.add(identity)
