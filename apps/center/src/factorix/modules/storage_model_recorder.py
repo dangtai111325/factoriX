@@ -216,7 +216,7 @@ async def ensure_targets(session: Any, tenant_id: UUID) -> None:
     if not isinstance(session, AsyncSession):
         return
     cached = _targets.get(str(tenant_id))
-    if cached is not None and time.monotonic() - cached[0] < BINDING_TTL_S:
+    if not fresh and cached is not None and time.monotonic() - cached[0] < BINDING_TTL_S:
         return
     try:
         async with session.begin_nested():
@@ -227,7 +227,7 @@ async def ensure_targets(session: Any, tenant_id: UUID) -> None:
         log.warning("Recording bindings could not be loaded for %s: %s", tenant_id, exc)
 
 
-async def load_targets(session: AsyncSession, tenant_id: UUID) -> dict[str, list[RecordingTarget]]:
+async def load_targets(session: AsyncSession, tenant_id: UUID, *, fresh: bool = False) -> dict[str, list[RecordingTarget]]:
     cached = _targets.get(str(tenant_id))
     if cached is not None and time.monotonic() - cached[0] < BINDING_TTL_S:
         return cached[1]
@@ -586,9 +586,11 @@ async def capture_model_results(
     results: Sequence[ModelResult] | Any,
     *,
     epoch: int | None = None,
+    targets: dict[str, list[RecordingTarget]] | None = None,
 ) -> int:
     """Record changed bound fields of ``results`` (same transaction as model_state). Returns rows queued."""
-    targets = await load_targets(session, tenant_id)
+    if targets is None:
+        targets = await load_targets(session, tenant_id)
     if not targets:
         return 0
     results = [r for r in results if r.model_id in targets]

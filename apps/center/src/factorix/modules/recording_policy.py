@@ -806,6 +806,10 @@ class DefaultRecordingPolicyEvaluator:
     def has_series_state(self, tenant_id: UUID, dataset_id: UUID, series_key: str) -> bool:
         return (tenant_id, dataset_id, series_key) in self._states
 
+    def get_series_state(self, tenant_id: UUID, dataset_id: UUID, series_key: str) -> ManagedSeriesState | None:
+        """Expose the current series state for transactional persistence."""
+        return self._states.get((tenant_id, dataset_id, series_key))
+
     def seed_series_state_from_row(
         self,
         tenant_id: UUID,

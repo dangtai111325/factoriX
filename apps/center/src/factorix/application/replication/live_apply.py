@@ -83,6 +83,7 @@ async def persist_live_latest(
     """, {**params, "ids": ids})
     previous = {(row["mapped_source_id"], row["representation"]): row for row in old}
     writes: list[dict[str, Any]] = []
+    candidates: list[tuple[tuple[str, str], tuple[UUID, LiveSample, str, str | None]]] = []
     for mapped_id, sample, value_type, unit in authorized:
         if sample.source_kind not in {"signal", "model"} or sample.field_path is not None:
             raise AppError(422, "LIVE_INVALID_REPRESENTATION", "Live Latest requires a full signal or model representation.")
@@ -99,6 +100,7 @@ async def persist_live_latest(
             "edge_received": sample.received_time.isoformat(), "evidence": live_source_evidence(sample),
             "ordering_key": canonical_json([sample.source_epoch, sample.received_time.isoformat(), sample.sample_seq, sample.event_uid]),
         })
+        candidates.append(((str(mapped_id), sample.source_kind), (mapped_id, sample, value_type, unit)))
     if not writes:
         return ()
     changed = await fetch_all(session, """
@@ -126,6 +128,12 @@ async def persist_live_latest(
     """, {**params, "rows": canonical_json(writes), "received": received_at, "applied": utcnow()})
     if len(changed) != len(writes):
         raise AppError(409, "LIVE_ORIGIN_CONFLICT", "A conflicting origin prevented the complete Live write.")
+    changed_keys = {(str(row["mapped_source_id"]), str(row["representation"])) for row in changed}
+    committed = [entry for key, entry in candidates if key in changed_keys]
+    if committed:
+        from factorix.application.replication.live_recording import record_live_managed_samples
+
+        await record_live_managed_samples(session, tenant_id=tenant_id, samples=committed)
     payloads = _latest_ids_payloads(tenant_id, sorted(str(row["mapped_source_id"]) for row in changed
                                                     if row["representation"] == "signal"), [], None)
     if payloads:
