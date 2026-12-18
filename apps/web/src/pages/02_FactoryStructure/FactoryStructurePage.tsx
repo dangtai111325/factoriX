@@ -358,6 +358,14 @@ export const FactoryStructurePage: React.FC = () => {
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [archiveTarget, setArchiveTarget] = useState<ResourceNode | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ResourceNode | null>(null);
+  const [factoryPreview, setFactoryPreview] = useState<{factory_name:string;cells:Array<{resource_id:string;resource_name:string;direct_children:Array<{id:string;name:string}>}>;machine_ids:string[];signals:Array<{id:string}>;bindings:Array<{id:string}>;blockers:Array<{message?:string}>;inventory_digest:string} | null>(null);
+  const [factoryPreviewError, setFactoryPreviewError] = useState<string | null>(null);
+  const [factoryPreviewName, setFactoryPreviewName] = useState<string | null>(null);
+  const openFactoryPreview = async (resource:ResourceNode) => {
+    setFactoryPreviewName(resource.name);setFactoryPreview(null);setFactoryPreviewError(null);
+    try { setFactoryPreview(await api<NonNullable<typeof factoryPreview>>(`/api/v1/resources/${encodeURIComponent(resource.id)}/factory-restructure-impact`)); }
+    catch(error) { setFactoryPreviewError(translateApiError(error)); }
+  };
   const [deleteImpact, setDeleteImpact] = useState<{ version: number; impact_token: string; can_promote: boolean; parent_name?: string; direct_children: Array<{id: string; name: string}>; blockers: Array<{message: string}>; conflicts: Array<{message: string}>; strict_violations: Array<{message: string}> } | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteTyped, setDeleteTyped] = useState('');
@@ -1515,6 +1523,7 @@ export const FactoryStructurePage: React.FC = () => {
                   ariaLabel={`More actions for ${selectedResource.name}`}
                   icon={<MoreHorizontal className="w-3.5 h-3.5" />}
                   items={[
+                    ...((canDelete && ['site','plant'].includes(selectedResource.type)) ? [{key:'factory-preview',label:'Preview factory restructuring…',icon:<Layers className="w-4 h-4"/>,onSelect:()=>void openFactoryPreview(selectedResource)}] : []),
                     {
                       key: 'insert-parent',
                       label: 'Insert parent above…',
@@ -1827,6 +1836,15 @@ export const FactoryStructurePage: React.FC = () => {
       />
       )}
 
+      <ConfirmDialog isOpen={Boolean(factoryPreviewName)} title={`Preview ${factoryPreviewName || ''}`} message="No changes are made by this preview." confirmLabel="Close" variant="primary" error={factoryPreviewError} onConfirm={()=>setFactoryPreviewName(null)} onCancel={()=>setFactoryPreviewName(null)} wide>
+        {!factoryPreview && !factoryPreviewError && <p>Loading…</p>}
+        {factoryPreview && <div className="space-y-2 text-[12px]">
+          <p>{factoryPreview.cells.length} Cells · {factoryPreview.machine_ids.length} Machines · {factoryPreview.signals.length} signals · {factoryPreview.bindings.length} bindings</p>
+          {factoryPreview.cells.map(cell=><div key={cell.resource_id}><strong>{cell.resource_name}</strong> → {cell.direct_children.map(child=>child.name).join(', ') || 'No children'}</div>)}
+          {factoryPreview.blockers.map((blocker,index)=><p className="text-red-700" key={index}>{blocker.message || 'Unresolved dependency'}</p>)}
+          <p>Target: Enterprise / Binh Duong / Plant / Zone / Line / Machine.</p>
+        </div>}
+      </ConfirmDialog>
       <ConfirmDialog
         isOpen={Boolean(deleteTarget)} title={`Delete ${deleteTarget?.name || 'resource'} permanently?`}
         message="Only this resource will be deleted. Its direct children will move to its parent. This cannot be undone."
