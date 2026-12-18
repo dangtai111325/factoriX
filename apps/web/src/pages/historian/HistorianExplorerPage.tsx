@@ -887,7 +887,6 @@ export const HistorianExplorerPage: React.FC = () => {
       title="Historian"
       subtitle={
         <>
-          Explore time-series values, state changes and stored records.
           {openView && (
             <span className="ml-1 text-[#334568]">
               View: <span className="font-semibold">{openView.name}</span>

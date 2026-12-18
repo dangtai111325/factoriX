@@ -99,6 +99,7 @@ def start_replication_workers() -> list[asyncio.Task[Any]]:
         ("replication-backfill", poll_and_run_backfill_jobs_on_edge, 5.0),
         ("replication-capture-recovery", recover, 5.0),
         ("replication-checkpoint", reconcile_checkpoints_with_center, 60.0),
+        ("fleet-heartbeat", _evaluate_edges, HEARTBEAT_PERIOD_S),
     )
     return [asyncio.create_task(_replication_loop(name, step, interval), name=name) for name, step, interval in cycles]
 
@@ -397,7 +398,6 @@ async def _background_health_loop() -> None:
                 "pipeline_evidence", lambda session, mapping=mapping: _refresh_pipeline_evidence(session, with_mapping=mapping)
             )
             await _run_step("connection_health", _evaluate_connections)
-            await _run_step("edge_fleet_sync", _evaluate_edges)
             await _run_step("commissioning_reaper", _reap_commissioning)
             cfg = _settings()
             _maybe_probe_broker(cfg)

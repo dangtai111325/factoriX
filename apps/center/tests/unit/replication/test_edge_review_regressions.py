@@ -946,6 +946,8 @@ async def test_r22_heartbeat_reports_real_ot_connection_health(monkeypatch: pyte
     assert payload["axes"]["runtime_health"] == {"acquisition_ok": True, "ingestion_ok": True}
     assert payload["axes"]["storage_health"] == {"postgres_ok": True, "tdengine_ok": False}
     assert payload["axes"]["sync_health"]["pending_bytes"] == 2048
+    assert payload["axes"]["sync_health"]["pending_outbox"] is None
+    assert payload["axes"]["sync_health"]["quarantined"] is None
     assert set(payload["axes"]) == {"link_health", "runtime_health", "ot_connection_health", "storage_health",
                                     "sync_health", "metadata_health", "data_freshness"}
 

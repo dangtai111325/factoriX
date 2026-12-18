@@ -770,7 +770,7 @@ export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onC
               <span>Create this subtable without a binding (nothing will be recorded until a binding exists).</span>
             </label>
           )}
-          <p className="text-[11px] text-[#657794]">The backend records this explicit choice as <span className="font-mono">no_binding</span>; no rows are simulated.</p>
+          <p className="text-[11px] text-[#657794]">Recording starts after a source is bound.</p>
         </div>
       ) : (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
@@ -1142,7 +1142,7 @@ export const SubtableReviewStep: React.FC<SubtableStepProps> = ({ data, onChange
 
   return (
     <div className="space-y-5">
-      <StepHeader title="Review" subtitle="Exactly what the backend will execute and register." />
+      <StepHeader title="Review" subtitle="Check before saving." />
       {loading && <p className="text-[12px] text-[#657794] flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />Computing the plan…</p>}
       {planError && <p className="text-[12px] text-[#F2343B]">{planError}</p>}
       {plan && (
@@ -1226,7 +1226,7 @@ export const SubtableReviewStep: React.FC<SubtableStepProps> = ({ data, onChange
             </table>
           )}
           <div>
-            <div className="text-[12px] font-semibold text-[#657794] uppercase tracking-wide mb-1">Physical DDL (from the backend)</div>
+            <div className="text-[12px] font-semibold text-[#657794] uppercase tracking-wide mb-1">Table definition</div>
             <pre className="p-3 rounded-xl bg-[#111B37] text-[#E3EAF3] text-[12px] font-mono whitespace-pre-wrap break-all">{plan.ddl.join(';\n') || '—'}</pre>
           </div>
         </>

@@ -1134,8 +1134,11 @@ def _fleet_sync_state(row: dict[str, Any]) -> str:
     sync = axes.get("sync_health") or {}
     if isinstance(sync, dict):
         pending = sync.get("pending_outbox")
+        pending_bytes = sync.get("pending_bytes")
         age = sync.get("oldest_pending_s")
         if (isinstance(age, (int, float)) and age > 12) or (isinstance(pending, int) and pending > 500):
+            return "CATCHING_UP"
+        if row.get("sync_state") == "UP_TO_DATE" and (pending is None and (pending_bytes is None or pending_bytes > 0)):
             return "CATCHING_UP"
     return str(row["sync_state"])
 
@@ -1692,15 +1695,23 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
         {"tid": local_tenant},
     )
     sig_row = await fetch_one(session, "SELECT COUNT(*) AS c FROM signal_definitions WHERE tenant_id = :tid AND status <> 'ARCHIVED'", {"tid": local_tenant})
+    from factorix.application.replication.capture import ALL_STREAMS
+
+    # The pending index covers (tenant, peer, stream, seq). Do not scan the retained outbox
+    # on the heartbeat path. This is head age evidence, not an exact count or global minimum.
     sync_stats = await fetch_one(
         session,
         """
-        SELECT COUNT(*) FILTER (WHERE state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED')) AS pending,
-               COUNT(*) FILTER (WHERE state = 'QUARANTINED') AS quarantined,
-               MIN(created_at) FILTER (WHERE state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED')) AS oldest_pending
-        FROM replication_outbox WHERE tenant_id = :tid AND state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED','QUARANTINED')
+        SELECT MIN(head.created_at) AS oldest_pending
+        FROM unnest(CAST(:kinds AS text[])) AS kinds(kind)
+        CROSS JOIN LATERAL (
+            SELECT created_at FROM replication_outbox
+            WHERE tenant_id = :tid AND peer_trust_id = :ptid AND stream_kind = kinds.kind
+              AND state IN ('READY','IN_FLIGHT','RECEIPTED')
+            ORDER BY seq LIMIT 1
+        ) AS head
         """,
-        {"tid": local_tenant},
+        {"tid": local_tenant, "ptid": trust["id"], "kinds": sorted(ALL_STREAMS)},
     )
     from factorix.application.live.latest_api import latest_states
     from factorix.application.replication.policy import is_record_authorized, load_resource_ancestors
@@ -1752,10 +1763,10 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
         "ot_connection_health": {"total": total_conns, "healthy": healthy_conns, "degraded": degraded_conns},
         "storage_health": {"postgres_ok": True, "tdengine_ok": td_ok},
         "sync_health": {
-            "pending_outbox": int((sync_stats or {}).get("pending") or 0),
+            "pending_outbox": None,
             "pending_bytes": int(trust.get("pending_outbox_bytes") or 0),
-            "quarantined": int((sync_stats or {}).get("quarantined") or 0),
-            "oldest_pending_s": max(0, (now - sync_stats["oldest_pending"]).total_seconds()) if (sync_stats or {}).get("oldest_pending") else 0,
+            "quarantined": None,
+            "oldest_pending_s": max(0, (now - sync_stats["oldest_pending"]).total_seconds()) if (sync_stats or {}).get("oldest_pending") else None,
         },
         "metadata_health": {"pushed_catalog_rev": int(trust.get("last_pushed_catalog_rev") or 0)},
         "data_freshness": {

@@ -1577,7 +1577,7 @@ export const FactoryStructurePage: React.FC = () => {
                       </div>
                     ))
                   ) : (
-                    <p className="text-[#94A3B8]">No properties. Add them with Edit.</p>
+                    <p className="text-[#94A3B8]">No properties.</p>
                   )}
                 </div>
               </div>
@@ -1629,7 +1629,7 @@ export const FactoryStructurePage: React.FC = () => {
             </Card>
           </div>
 
-          <Card title="References" subtitle="Secondary links; primary parent and counts are unchanged">
+          <Card title="References">
             <div className="space-y-2.5 text-[12px]">
               {selectedIncomingReferences.length === 0 && selectedOutgoingReferences.length === 0 ? (
                 <p className="text-[#94A3B8]">
@@ -1728,7 +1728,7 @@ export const FactoryStructurePage: React.FC = () => {
             </div>
           </Card>
 
-          <Card title="Change history" subtitle={`Changes made to ${selectedResource.name}`}>
+          <Card title="Change history">
             {auditState === 'error' ? (
               <p className="text-[12px] text-[#94A3B8] py-2">
                 The change history could not be loaded.{' '}

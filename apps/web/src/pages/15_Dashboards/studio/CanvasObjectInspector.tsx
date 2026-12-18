@@ -301,7 +301,6 @@ export const CanvasObjectInspector: React.FC<{
               ))}
             </select>
           )}
-          <div className="text-[10px] text-[#94A3B8]">Schema v{doc.schema_version} Canvas object</div>
         </div>
       </div>
     </div>

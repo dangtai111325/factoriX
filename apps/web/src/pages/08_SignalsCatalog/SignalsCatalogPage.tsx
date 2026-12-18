@@ -217,8 +217,8 @@ function classifyType(typeStr: string | undefined): 'number' | 'integer' | 'bool
 export const SignalsCatalogPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const navigate = useNavigate();
-  const { signals, resources, connections, refresh, loadState } = useApp();
-  const { capabilities } = useInstallation();
+  const { signals, resources, connections, refresh, loadState, currentPlant, availablePlants, setCurrentPlant } = useApp();
+  const { capabilities, profile } = useInstallation();
   const isReadOnlyCenter = !capabilities.can_collect_ot;
   const [bulkAddressOpen, setBulkAddressOpen] = useState(false);
   const [bulkPropertiesOpen, setBulkPropertiesOpen] = useState(false);
@@ -643,14 +643,22 @@ export const SignalsCatalogPage: React.FC = () => {
           <h1 className="text-[20px] font-bold text-[#111B37]">Signals</h1>
           <p className="text-[13px] text-[#657794]">
             {loadState !== 'ready' && signals.length === 0
-              ? 'Signal catalog with live values (loading…)'
+              ? 'Loading…'
               : filteredSignals.length === signals.length
-                ? `Signal catalog with live values (${signals.length} signal${signals.length === 1 ? '' : 's'})`
-                : `Signal catalog with live values (${filteredSignals.length} of ${signals.length} signals)`}
+                ? `${signals.length} signal${signals.length === 1 ? '' : 's'}`
+                : `${filteredSignals.length} of ${signals.length} signals`}
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {profile?.role === 'CENTER' && (
+            <select aria-label="Factory scope" value={currentPlant.id} className="rounded-md border border-slate-200 px-3 py-2 text-[12px]" onChange={event => {
+              const scope = availablePlants.find(plant => plant.id === event.target.value);
+              if (scope) { setCurrentPlant(scope); setSelectedFilter('all'); const params = new URLSearchParams(searchParams); params.delete('resourceId'); params.delete('connectionId'); params.delete('signalId'); setSearchParams(params); }
+            }}>
+              {availablePlants.map(plant => <option key={plant.id || 'all'} value={plant.id}>{plant.name}</option>)}
+            </select>
+          )}
           {/* View Mode Toggle */}
           <div className="flex items-center bg-slate-100 p-0.5 rounded-lg border border-slate-200">
             <button

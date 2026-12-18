@@ -147,7 +147,6 @@ export const DashboardListPage: React.FC = () => {
     <div className="space-y-4">
       <PageHeader
         title="Dashboards"
-        subtitle="Read-only views of your signals and Data Model fields: live values, trends and status for operators."
         actions={
           <>
             <Button variant="outline" icon={<Upload className="w-4 h-4" />} onClick={() => setImportOpen(true)}>

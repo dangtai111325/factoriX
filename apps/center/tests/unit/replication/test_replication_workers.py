@@ -28,8 +28,9 @@ async def test_replication_workers_are_independent_and_cancel_cleanly(monkeypatc
     tasks = health_loop.start_replication_workers()
     try:
         await asyncio.wait_for(fast_cycle.wait(), timeout=1)
-        assert len(tasks) == len(set(t.get_name() for t in tasks)) == 6
+        assert len(tasks) == len(set(t.get_name() for t in tasks)) == 7
         assert "replication-catalog" in names
+        assert "fleet-heartbeat" in names
         assert not tasks[0].done()
     finally:
         for task in tasks:
