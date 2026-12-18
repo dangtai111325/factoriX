@@ -1940,3 +1940,28 @@ async def test_real_pg_live_latest_batch_and_atomic_rollback() -> None:
         assert rows[0]["value_json"] == {"v": 17.25} and rows[0]["unit"] == "t/h"
         assert rows[0]["event_time"] == sample.acquired_at and rows[0]["edge_received_time"] == now
         assert rows[0]["source_evidence_json"]["event_uid"] == "sample-5"
+
+
+@pytest.mark.asyncio
+async def test_real_pg_live_peer_fence_is_exclusive_and_session_scoped() -> None:
+    from factorix.application.replication.live_fence import live_peer_fence, verify_live_fence
+    from factorix.platform.errors import AppError
+
+    tenant, edge_a, edge_b = (uuid4() for _ in range(3))
+    async with live_peer_fence(tenant, edge_a) as a:
+        assert not a.in_transaction()
+        async with a.begin():
+            await verify_live_fence(a, tenant, edge_a)
+            with pytest.raises(AppError) as lost:
+                await verify_live_fence(a, tenant, edge_b)
+            assert lost.value.code == "LIVE_FENCE_LOST"
+        with pytest.raises(AppError) as busy:
+            async with live_peer_fence(tenant, edge_a):
+                pytest.fail("Duplicate peer acquired its session fence")
+        assert busy.value.code == "LIVE_PEER_BUSY"
+        async with live_peer_fence(tenant, edge_b) as b:
+            async with b.begin():
+                await verify_live_fence(b, tenant, edge_b)
+    async with live_peer_fence(tenant, edge_a) as replacement:
+        async with replacement.begin():
+            await verify_live_fence(replacement, tenant, edge_a)

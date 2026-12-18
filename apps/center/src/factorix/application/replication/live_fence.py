@@ -45,3 +45,20 @@ def require_live_fence(conn: AsyncConnection) -> None:
     """An invalidated connection cannot be transparently replaced for Live writes."""
     if conn.invalidated or conn.closed:
         raise AppError(409, "LIVE_FENCE_LOST", "The Live writer lost its database session.")
+
+
+async def verify_live_fence(conn: AsyncConnection, tenant_id: UUID, origin_id: UUID) -> None:
+    """Run inside the write transaction; the backend itself must own the session lock."""
+    require_live_fence(conn)
+    key = _lock_key(tenant_id, origin_id)
+    high = (key >> 32) & 0xFFFFFFFF
+    low = key & 0xFFFFFFFF
+    owns = await conn.scalar(text("""
+        SELECT EXISTS (
+            SELECT 1 FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'
+              AND classid=CAST(:high AS oid) AND objid=CAST(:low AS oid)
+              AND objsubid=1 AND mode='ExclusiveLock' AND granted
+        )
+    """), {"high": high, "low": low})
+    if not owns:
+        raise AppError(409, "LIVE_FENCE_LOST", "The current database session does not own the Live writer fence.")
