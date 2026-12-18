@@ -276,7 +276,7 @@ export const SoftwareUpdatesPage: React.FC = () => {
       <p className="fx-page-subtitle">
         {SOFTWARE_UPDATES_ENABLED
           ? 'Only Administrators can view or install software updates.'
-          : 'Automatic updates are not available in this demo release.'}
+          : 'Automatic updates are unavailable.'}
       </p>
     </Card>
   );

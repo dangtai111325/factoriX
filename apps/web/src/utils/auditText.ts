@@ -483,7 +483,7 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
   }
 
   const noun = spec.noun === undefined ? '' : spec.noun;
-  const targetText = NO_TARGET.has(eventType) ? '' : target || (noun ? `a ${noun}` : '');
+  const targetText = NO_TARGET.has(eventType) ? '' : target || (noun ? `${article(noun)} ${noun}` : '');
   let action = targetText ? `${spec.verb} ${targetText}` : spec.verb;
 
   let detail: string | undefined;

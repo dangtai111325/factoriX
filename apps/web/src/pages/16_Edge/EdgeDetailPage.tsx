@@ -151,7 +151,7 @@ export const EdgeDetailPage: React.FC = () => {
       });
       notifyCatalogChanged('edge');
       setMountOpen(false);
-      setNotice('Edge hierarchy mount updated cleanly with stable mapped IDs.');
+      setNotice('Edge hierarchy updated.');
       await load();
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Mount update failed.');

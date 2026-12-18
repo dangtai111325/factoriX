@@ -29,7 +29,7 @@ export const PageHeader: React.FC<{
   /** Optional element left of the title (e.g. back button). */
   leading?: React.ReactNode;
 }> = ({ title, subtitle, actions, leading }) => (
-  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+  <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3 xl:gap-4">
     <div className="min-w-0 flex items-start gap-2">
       {leading}
       <div className="min-w-0">

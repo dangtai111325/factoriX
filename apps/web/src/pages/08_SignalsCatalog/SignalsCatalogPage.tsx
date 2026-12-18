@@ -451,7 +451,7 @@ export const SignalsCatalogPage: React.FC = () => {
   const fleetPageSize = 100;
   const fleetPages = Math.max(1, Math.ceil(sortedSignals.length / fleetPageSize));
   const fleetCurrentPage = Math.min(fleetPage, fleetPages - 1);
-  useEffect(() => setFleetPage(0), [searchTerm, typeFilter, qualityFilter, selectedFilter, resourceFilter, connectionFilter, sortKey, sortDir, viewMode]);
+  useEffect(() => setFleetPage(0), [searchTerm, typeFilter, qualityFilter, selectedFilter, resourceFilter, connectionFilter, sortKey, sortDir, viewMode, currentPlant]);
   const displayedSignals = isReadOnlyCenter ? sortedSignals.slice(fleetCurrentPage * fleetPageSize, (fleetCurrentPage + 1) * fleetPageSize) : sortedSignals;
 
   const toggleSort = (key: SortKey) => {

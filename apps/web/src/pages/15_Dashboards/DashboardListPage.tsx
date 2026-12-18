@@ -199,7 +199,7 @@ export const DashboardListPage: React.FC = () => {
                 </Button>
               )}
               <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
-                {filtersActive ? `${filtered.length} of ${items.length}` : items.length} dashboard{items.length === 1 ? '' : 's'}
+                {`${filtersActive ? `${filtered.length} of ${items.length}` : items.length} dashboard${items.length === 1 ? '' : 's'}`}
               </span>
               <button type="button" onClick={() => void load()} disabled={loading} aria-label="Reload" title="Reload" className="p-1.5 rounded text-slate-500 hover:bg-slate-100 disabled:opacity-50">
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
@@ -408,7 +408,7 @@ const RemoteDashboardsPanel: React.FC<{
       <FilterBar>
         <SearchInput value={q} onChange={setQ} placeholder="Search by name or Edge" ariaLabel="Search remote dashboards" className="flex-1 min-w-[220px]" />
         <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
-          {needle ? `${filtered.length} of ${items.length}` : items.length} remote dashboard{items.length === 1 ? '' : 's'}
+          {`${needle ? `${filtered.length} of ${items.length}` : items.length} remote dashboard${items.length === 1 ? '' : 's'}`}
         </span>
       </FilterBar>
       {!loaded && loading ? (
@@ -471,8 +471,8 @@ const RemoteDashboardsPanel: React.FC<{
                         >
                           Mirrored {d.updated_at ? timeAgo(d.updated_at, now) : '—'}
                         </span>
-                        {d.widget_count !== null && <span>{d.widget_count} widget{d.widget_count === 1 ? '' : 's'}</span>}
-                        <span className="font-mono">Origin {d.origin_installation_id || '—'}</span>
+                        {d.widget_count != null && d.widget_count > 0 && <span>{`${d.widget_count} widget${d.widget_count === 1 ? '' : 's'}`}</span>}
+                        <span title={d.origin_installation_id || undefined}>{d.origin_label || d.edge_label || 'Unknown Edge'}</span>
                       </div>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5 shrink-0">
@@ -586,8 +586,7 @@ const TemplatesPanel: React.FC<{
         </div>
       ) : templates && templates.length === 0 ? (
         <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 px-6 text-center text-[13px] text-[#657794]">
-          No saved template yet. Open a dashboard, use <span className="font-semibold text-[#334568]">Save as template</span> in its card menu or in the Studio,
-          and it appears here.
+          No saved template yet. Open a dashboard, use <span className="font-semibold text-[#334568]">Save as template</span> in its card menu.
         </div>
       ) : (
         <ul className="space-y-2" aria-label="Saved templates">
@@ -859,7 +858,7 @@ const DashboardCard: React.FC<{
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 mt-2.5 text-[11px] text-[#334568]">
         <span>
-          {d.widget_count} widget{d.widget_count === 1 ? '' : 's'}
+          {d.widget_count > 0 ? `${d.widget_count} widget${d.widget_count === 1 ? '' : 's'}` : null}
         </span>
         <span className="inline-flex items-center gap-1" title="Theme">
           <Palette className="w-3 h-3 text-slate-400" aria-hidden="true" /> {themeLabel}

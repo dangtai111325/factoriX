@@ -320,7 +320,7 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                   ['Collected by', readOnly ? `Edge collector · ${connection.originLabel || edgeName}` : `Built-in collector · ${collectorSiteLabel(edgeName)}`],
                   ...(readOnly
                     ? [
-                        ['Origin installation', connection.originInstallationId || '—'],
+                        ['Origin installation', <span title={connection.originInstallationId || undefined}>{connection.originLabel || edgeName || '—'}</span>],
                         ['Link status', connection.linkStatus || '—'],
                         ['Origin Edge', connection.edgeId && connection.mirrored ? <button type="button" onClick={() => navigate(`/edge/instances/${encodeURIComponent(connection.edgeId || '')}`)} className="text-blue-600 font-semibold hover:underline">Open Origin Edge</button> : edgeName || '—'],
                       ]
