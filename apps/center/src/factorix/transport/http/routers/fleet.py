@@ -75,6 +75,7 @@ class MountIn(BaseModel):
     alias: str | None = None
     expected_version: int | None = Field(default=None, ge=1)
     expected_catalog_revision: int | None = Field(default=None, ge=0)
+    expected_scope_revision: int | None = Field(default=None, ge=1)
 
 
 class MountPreviewIn(BaseModel):
@@ -344,6 +345,7 @@ async def fleet_mount_attach(
         alias=body.alias,
         expected_version=body.expected_version,
         expected_catalog_revision=body.expected_catalog_revision,
+        expected_scope_revision=body.expected_scope_revision,
     )
 
 

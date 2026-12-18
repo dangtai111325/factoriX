@@ -220,6 +220,7 @@ export interface AttachOrMoveMountRequest {
   alias?: string | null;
   expected_version?: number | null;
   expected_catalog_revision?: number | null;
+  expected_scope_revision?: number | null;
 }
 
 export interface MountPreviewResponse {

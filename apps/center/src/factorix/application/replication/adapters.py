@@ -141,18 +141,15 @@ def _extract_model_leaves(row: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 async def load_replica_resource_index(session: AsyncSession, tenant_id: UUID) -> dict[str, dict[str, Any]]:
-    """Return mirrored Edge resources keyed by lower-case center UUID, with active mount parentage resolved."""
+    """Return mirrored Edge resources keyed by lower-case center UUID, with the shared business mount projection overlaid on technical origin paths."""
     rows = await _safe_all(
         session,
         """
         SELECT rr.center_id, rr.origin_id, rr.mapped_parent_id, rr.type_key, rr.code, rr.name, rr.status,
-               rr.origin_installation_id, fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
-               em.center_parent_id AS mount_parent_id, em.origin_root_id, em.status AS mount_status
+               rr.origin_installation_id, fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at
         FROM replica_resources rr
         JOIN fleet_installations fi
           ON fi.tenant_id = rr.tenant_id AND fi.origin_installation_id = rr.origin_installation_id
-        LEFT JOIN edge_mounts em
-          ON em.tenant_id = rr.tenant_id AND em.fleet_installation_id = fi.id AND em.status = 'ACTIVE'
         WHERE rr.tenant_id = :tid
           AND rr.status = 'ACTIVE'
           AND rr.accessible = TRUE
@@ -164,10 +161,6 @@ async def load_replica_resource_index(session: AsyncSession, tenant_id: UUID) ->
     for r in rows:
         cid = str(r["center_id"]).lower()
         parent_id = str(r["mapped_parent_id"]).lower() if r.get("mapped_parent_id") else None
-        if parent_id is None and r.get("mount_parent_id"):
-            origin_root = str(r["origin_root_id"]).lower() if r.get("origin_root_id") else None
-            if origin_root is None or origin_root == str(r["origin_id"]).lower():
-                parent_id = str(r["mount_parent_id"]).lower()
         out[cid] = {
             "id": cid,
             "parent_id": parent_id,
@@ -175,11 +168,23 @@ async def load_replica_resource_index(session: AsyncSession, tenant_id: UUID) ->
             "code": str(r.get("code") or ""),
             "type_key": str(r.get("type_key") or "machine"),
             "archived": False,
+            "status": "ACTIVE",
+            "business_mounted": False,
             "read_only": True,
             "origin_installation_id": str(r["origin_installation_id"]),
             "origin_label": str(r.get("origin_label") or ""),
             "link_status": _effective_link(r),
         }
+    from factorix.application.replication.mounts import load_mounted_resource_rows
+
+    for row in await load_mounted_resource_rows(session, tenant_id):
+        cid = str(row["id"]).lower()
+        if cid in out:
+            out[cid].update(parent_id=row["parent_id"], business_mounted=True, path_code=row["path_code"])
+    for item in out.values():
+        parent = out.get(item.get("parent_id") or "")
+        if not item["business_mounted"] and parent and (parent["business_mounted"] or parent["origin_installation_id"] != item["origin_installation_id"]):
+            item["parent_id"] = None
     return out
 
 
@@ -269,6 +274,8 @@ async def load_replica_catalog_groups(
         for r in sig_rows:
             rid = str(r["mapped_resource_id"]).lower() if r.get("mapped_resource_id") else None
             origin_id = str(r["origin_installation_id"])
+            if rid and (rid not in replica_res or replica_res[rid]["origin_installation_id"] != origin_id):
+                continue
             origin_label = str(r.get("origin_label") or origin_id)
             link_status = _effective_link(r, now=now_dt)
             g = group_of(rid, origin_label, origin_id, link_status)
@@ -331,6 +338,8 @@ async def load_replica_catalog_groups(
         for m in mod_rows:
             rid = str(m["mapped_resource_id"]).lower() if m.get("mapped_resource_id") else None
             origin_id = str(m["origin_installation_id"])
+            if rid and (rid not in replica_res or replica_res[rid]["origin_installation_id"] != origin_id):
+                continue
             origin_label = str(m.get("origin_label") or origin_id)
             link_status = _effective_link(m, now=now_dt)
             g = group_of(rid, origin_label, origin_id, link_status)

@@ -515,7 +515,11 @@ async def test_mount_root_guards_exact_identity_catalog_version_and_archive(monk
         await attach_or_move_mount(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), fleet_id=fleet_id, center_parent_id=center_parent, origin_root_id=root_center, expected_catalog_revision=3)  # type: ignore[arg-type]
     assert stale_attach.value.code == "EXPECTED_REVISION" and not state["executed"]
 
-    attached = await attach_or_move_mount(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), fleet_id=fleet_id, center_parent_id=center_parent, origin_root_id=root_center, expected_catalog_revision=4)  # type: ignore[arg-type]
+    with pytest.raises(AppError) as stale_scope:
+        await attach_or_move_mount(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), fleet_id=fleet_id, center_parent_id=center_parent, origin_root_id=root_center, expected_catalog_revision=4, expected_scope_revision=1)
+    assert stale_scope.value.code == "SCOPE_CONFLICT" and not state["executed"]
+
+    attached = await attach_or_move_mount(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), fleet_id=fleet_id, center_parent_id=center_parent, origin_root_id=root_center, expected_catalog_revision=4, expected_scope_revision=2)  # type: ignore[arg-type]
     assert attached["origin_root_id"] == str(root_origin)
     assert state["mount"]["origin_root_id"] == root_origin
     assert state["audits"][-1]["after"]["origin_root_id"] == str(root_origin)
@@ -641,6 +645,7 @@ async def test_list_mounts_reports_catalog_version_and_root_scope_conflict(monke
         "enrollment_state": "CONFIRMED",
         "center_parent_id": uuid4(),
         "center_parent_name": "Binh Duong",
+        "center_parent_exists": uuid4(),
         "alias": None,
         "status": "ACTIVE",
         "catalog_revision": 5,

@@ -66,12 +66,18 @@ async def assert_not_mirrored_id(session: AsyncSession, tenant_id: UUID, entity_
         )
 
 
+def effective_mount_status(raw_status: str, *, root_id: Any, root_exists: Any, parent_id: Any, parent_exists: Any) -> str:
+    if raw_status == "ACTIVE" and ((root_id and not root_exists) or (parent_id and not parent_exists)):
+        return "SCOPE_CONFLICT"
+    return raw_status
+
+
 async def list_mounts(session: AsyncSession, *, tenant_id: UUID) -> list[dict[str, Any]]:
     rows = await fetch_all(
         session,
         """
         SELECT em.*, fi.label AS edge_label, fi.link_status, fi.last_seen_at, fi.enrollment_state,
-               r.name AS center_parent_name, rr.name AS origin_root_name,
+               r.name AS center_parent_name, r.id AS center_parent_exists, rr.name AS origin_root_name,
                rr.center_id AS origin_root_center_id,
                COALESCE(rcs.applied_revision, 0) AS catalog_revision,
                COALESCE(rcs.scope_revision, 0) AS catalog_scope_revision
@@ -96,11 +102,9 @@ async def list_mounts(session: AsyncSession, *, tenant_id: UUID) -> list[dict[st
     out: list[dict[str, Any]] = []
     for r in rows:
         raw_status = str(r["status"])
-        effective_status = (
-            "SCOPE_CONFLICT"
-            if raw_status == "ACTIVE" and r.get("origin_root_id") and not r.get("origin_root_center_id")
-            else raw_status
-        )
+        effective_status = effective_mount_status(raw_status, root_id=r.get("origin_root_id"),
+            root_exists=r.get("origin_root_center_id"), parent_id=r.get("center_parent_id"),
+            parent_exists=r.get("center_parent_exists"))
         edge_revoked = str(r.get("enrollment_state") or "").upper() == "REVOKED"
         out.append(
             {
@@ -134,11 +138,13 @@ async def _resolve_mount_target(
     center_parent_id: UUID | None,
     origin_root_id: UUID | None,
     expected_catalog_revision: int | None = None,
+    expected_scope_revision: int | None = None,
+    lock: bool = False,
 ) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None, int, int]:
     """Validate mount target identity/catalog/scope guards and return canonical root info."""
     fleet = await fetch_one(
         session,
-        "SELECT * FROM fleet_installations WHERE id = :fid AND tenant_id = :tid",
+        "SELECT * FROM fleet_installations WHERE id = :fid AND tenant_id = :tid" + (" FOR UPDATE" if lock else ""),
         {"fid": fleet_id, "tid": tenant_id},
     )
     if fleet is None:
@@ -151,7 +157,7 @@ async def _resolve_mount_target(
         await assert_not_mirrored_id(session, tenant_id, center_parent_id)
         parent_row = await fetch_one(
             session,
-            "SELECT id, status, archived_at, site_id, path_code, name FROM resources WHERE id = :pid AND tenant_id = :tid",
+            "SELECT id, status, archived_at, site_id, path_code, name FROM resources WHERE id = :pid AND tenant_id = :tid" + (" FOR SHARE" if lock else ""),
             {"pid": center_parent_id, "tid": tenant_id},
         )
         if (
@@ -163,8 +169,8 @@ async def _resolve_mount_target(
 
     catalog_state = await fetch_one(
         session,
-        "SELECT applied_revision, scope_revision FROM replica_catalog_state WHERE tenant_id = :tid AND origin_installation_id = :oiid",
-        {"tid": tenant_id, "oiid": fleet["origin_installation_id"]},
+        "SELECT applied_revision, scope_revision FROM replica_catalog_state WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id=:otid" + (" FOR SHARE" if lock else ""),
+        {"tid": tenant_id, "oiid": fleet["origin_installation_id"], "otid": fleet["origin_tenant_id"]},
     )
     applied_revision = int((catalog_state or {}).get("applied_revision") or 0)
     scope_revision = int((catalog_state or {}).get("scope_revision") or 1)
@@ -175,6 +181,9 @@ async def _resolve_mount_target(
             "Edge catalog changed since preview; refresh and retry.",
             extra={"expected_catalog_revision": int(expected_catalog_revision), "applied_revision": applied_revision},
         )
+
+    if expected_scope_revision is not None and scope_revision != expected_scope_revision:
+        raise AppError(409, "SCOPE_CONFLICT", "Edge scope changed since preview; refresh and retry.")
 
     root_row: dict[str, Any] | None = None
     if origin_root_id is not None:
@@ -320,6 +329,7 @@ async def attach_or_move_mount(
     alias: str | None = None,
     expected_version: int | None = None,
     expected_catalog_revision: int | None = None,
+    expected_scope_revision: int | None = None,
 ) -> dict[str, Any]:
     """Bind or move an Edge catalog subtree under a Center-owned parent (mapped IDs stay unchanged)."""
     fleet, _parent_row, root_row, _applied_revision, _scope_revision = await _resolve_mount_target(
@@ -329,6 +339,8 @@ async def attach_or_move_mount(
         center_parent_id=center_parent_id,
         origin_root_id=origin_root_id,
         expected_catalog_revision=expected_catalog_revision,
+        expected_scope_revision=expected_scope_revision,
+        lock=True,
     )
     canonical_root_id = as_uuid(root_row["origin_id"]) if root_row is not None else None
 
@@ -336,7 +348,7 @@ async def attach_or_move_mount(
     now = utcnow()
     existing = await fetch_one(
         session,
-        "SELECT * FROM edge_mounts WHERE tenant_id = :tid AND fleet_installation_id = :fid",
+        "SELECT * FROM edge_mounts WHERE tenant_id = :tid AND fleet_installation_id = :fid FOR UPDATE",
         {"tid": tenant_id, "fid": fleet_id},
     )
     if existing is None:
@@ -465,7 +477,7 @@ def _project_origin_mount_rows(
     now: datetime,
 ) -> tuple[list[dict[str, Any]], set[str]]:
     """Project one mount's accessible origin rows under its effective Center parent."""
-    if not origin_rows:
+    if not origin_rows or (mount.get("center_parent_id") and not mount.get("center_parent_exists")):
         return [], set()
     oiid = str(mount["origin_installation_id"]).lower()
     mount_id = str(mount.get("mount_id") or "")

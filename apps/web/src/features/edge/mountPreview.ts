@@ -150,6 +150,7 @@ export function buildAttachPayload(
     alias: alias.trim() || null,
     ...(version !== null ? { expected_version: version } : {}),
     expected_catalog_revision: preview.catalog_revision,
+    expected_scope_revision: preview.scope_revision,
   };
 }
 

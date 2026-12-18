@@ -1147,6 +1147,8 @@ def _effective_link_status(row: dict[str, Any]) -> str:
 
 
 def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
+    from factorix.application.replication.mounts import effective_mount_status
+
     return {
         "id": str(row["id"]),
         "origin_installation_id": str(row["origin_installation_id"]),
@@ -1169,7 +1171,9 @@ def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
         "last_successful_sync_at": row.get("last_successful_sync_at"),
         "health_summary": dict(row.get("health_summary_json") or {}),
         "version": int(row["version"]),
-        "mount_status": row.get("mount_status") or "UNBOUND",
+        "mount_status": effective_mount_status(row.get("mount_status") or "UNBOUND", root_id=row.get("origin_root_id"),
+            root_exists=row.get("origin_root_center_id"), parent_id=row.get("center_parent_id"),
+            parent_exists=row.get("center_parent_exists")),
         "mount_alias": row.get("mount_alias"),
         "center_parent_id": str(row["center_parent_id"]) if row.get("center_parent_id") else None,
         "origin_root_id": str(row["origin_root_id"]) if row.get("origin_root_id") else None,
@@ -1198,10 +1202,21 @@ async def list_fleet_edges(
         SELECT fi.*,
                em.status AS mount_status, em.alias AS mount_alias,
                em.center_parent_id, em.origin_root_id,
+               cp.id AS center_parent_exists,
+               (SELECT rr.center_id FROM replica_resources rr JOIN replica_identity_map m
+                 ON m.tenant_id=rr.tenant_id AND m.center_id=rr.center_id AND m.kind='resource'
+                 AND m.origin_installation_id=rr.origin_installation_id AND m.origin_id=rr.origin_id
+                WHERE rr.tenant_id=fi.tenant_id AND rr.origin_installation_id=fi.origin_installation_id
+                  AND m.origin_tenant_id=fi.origin_tenant_id AND rr.accessible AND rr.status <> 'ARCHIVED'
+                  AND (rr.origin_id=em.origin_root_id OR rr.center_id=em.origin_root_id)
+                LIMIT 1) AS origin_root_center_id,
                COALESCE(rcs.applied_revision, 0) AS catalog_revision
         FROM fleet_installations fi
         LEFT JOIN edge_mounts em ON em.fleet_installation_id = fi.id AND em.tenant_id = fi.tenant_id
+        LEFT JOIN resources cp ON cp.id=em.center_parent_id AND cp.tenant_id=fi.tenant_id
+          AND cp.archived_at IS NULL AND cp.status <> 'ARCHIVED'
         LEFT JOIN replica_catalog_state rcs ON rcs.tenant_id = fi.tenant_id AND rcs.origin_installation_id = fi.origin_installation_id
+          AND rcs.origin_tenant_id=fi.origin_tenant_id
         WHERE fi.tenant_id = :tid
         ORDER BY LOWER(fi.label) ASC, fi.id ASC
         """,
@@ -1247,10 +1262,21 @@ async def get_fleet_edge(session: AsyncSession, *, tenant_id: UUID, fleet_id: UU
         SELECT fi.*,
                em.status AS mount_status, em.alias AS mount_alias,
                em.center_parent_id, em.origin_root_id,
+               cp.id AS center_parent_exists,
+               (SELECT rr.center_id FROM replica_resources rr JOIN replica_identity_map m
+                 ON m.tenant_id=rr.tenant_id AND m.center_id=rr.center_id AND m.kind='resource'
+                 AND m.origin_installation_id=rr.origin_installation_id AND m.origin_id=rr.origin_id
+                WHERE rr.tenant_id=fi.tenant_id AND rr.origin_installation_id=fi.origin_installation_id
+                  AND m.origin_tenant_id=fi.origin_tenant_id AND rr.accessible AND rr.status <> 'ARCHIVED'
+                  AND (rr.origin_id=em.origin_root_id OR rr.center_id=em.origin_root_id)
+                LIMIT 1) AS origin_root_center_id,
                COALESCE(rcs.applied_revision, 0) AS catalog_revision
         FROM fleet_installations fi
         LEFT JOIN edge_mounts em ON em.fleet_installation_id = fi.id AND em.tenant_id = fi.tenant_id
+        LEFT JOIN resources cp ON cp.id=em.center_parent_id AND cp.tenant_id=fi.tenant_id
+          AND cp.archived_at IS NULL AND cp.status <> 'ARCHIVED'
         LEFT JOIN replica_catalog_state rcs ON rcs.tenant_id = fi.tenant_id AND rcs.origin_installation_id = fi.origin_installation_id
+          AND rcs.origin_tenant_id=fi.origin_tenant_id
         WHERE fi.id = :fid AND fi.tenant_id = :tid
         """,
         {"fid": fleet_id, "tid": tenant_id},

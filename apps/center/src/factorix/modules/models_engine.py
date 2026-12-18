@@ -217,9 +217,14 @@ async def load_catalog(session: AsyncSession, tenant_id: UUID, signal_ids: Itera
             rep_sigs = await fetch_all(
                 session,
                 """
-                SELECT center_id AS id, mapped_resource_id AS resource_id, key, display_name, data_type, unit, status
-                FROM replica_signals
-                WHERE tenant_id = :tid AND accessible = TRUE
+                SELECT rs.center_id AS id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name, rs.data_type, rs.unit, rs.status
+                FROM replica_signals rs JOIN fleet_installations fi
+                  ON fi.tenant_id=rs.tenant_id AND fi.origin_installation_id=rs.origin_installation_id
+                JOIN replica_identity_map m ON m.tenant_id=rs.tenant_id AND m.center_id=rs.center_id
+                  AND m.origin_installation_id=rs.origin_installation_id AND m.origin_id=rs.origin_id
+                  AND m.origin_tenant_id=fi.origin_tenant_id AND m.kind='signal'
+                WHERE rs.tenant_id = :tid AND rs.accessible = TRUE AND rs.status='ACTIVE'
+                  AND fi.enrollment_state <> 'REVOKED'
                 """,
                 {"tid": tenant_id},
             )
