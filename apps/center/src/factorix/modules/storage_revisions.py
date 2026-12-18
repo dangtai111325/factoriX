@@ -813,16 +813,19 @@ class StorageRevisionService:
                         "SELECT rs.center_id, rs.key, rs.data_type, rs.unit, rs.status, rs.accessible, "
                         "       rs.origin_installation_id, fi.label AS origin_label, fi.enrollment_state "
                         "FROM replica_signals rs "
-                        "LEFT JOIN fleet_installations fi ON fi.tenant_id = rs.tenant_id "
+                        "JOIN fleet_installations fi ON fi.tenant_id = rs.tenant_id "
                         "  AND fi.origin_installation_id = rs.origin_installation_id "
-                        "WHERE rs.tenant_id = :tenant_id AND rs.center_id = :id",
+                        "JOIN replica_identity_map im ON im.tenant_id=rs.tenant_id AND im.center_id=rs.center_id "
+                        "AND im.origin_installation_id=rs.origin_installation_id AND im.origin_id=rs.origin_id AND im.kind='signal' "
+                        "AND im.origin_tenant_id=fi.origin_tenant_id "
+                        "WHERE rs.tenant_id = :tenant_id AND rs.center_id = :id AND fi.revoked_at IS NULL",
                         {"tenant_id": tenant_id, "id": sid_uuid},
                     )
                     if rep is None:
                         err(i, "SIGNAL_NOT_FOUND", "The selected signal does not exist or is not active.")
                         continue
                     if (not rep.get("accessible") or str(rep.get("status") or "") != "ACTIVE"
-                            or str(rep.get("enrollment_state") or "").upper() == "REVOKED"):
+                            or str(rep.get("enrollment_state") or "").upper() != "CONFIRMED"):
                         err(i, "REPLICA_SIGNAL_UNAVAILABLE",
                             "The replicated Edge signal is archived or no longer shared by its installation.")
                         continue
@@ -1370,12 +1373,13 @@ class StorageRevisionService:
                     """,
                     {"id": uuid4(), "tenant_id": tenant_id, "subtable_id": obj_id, "db": db_name, "sub": obj_name,
                      "can": b["canonical_id"], "kind": b["source_kind"], "col": b["target_column"],
-                     "sig": UUID(b["signal_id"]) if b.get("signal_id") else None,
-                     "mid": UUID(b["model_id"]) if b.get("model_id") else None, "path": b.get("model_field_path"),
+                     "sig": UUID(b["signal_id"]) if b.get("signal_id") and b.get("source_origin") != "REPLICA" else None,
+                     "mid": UUID(b["model_id"]) if b.get("model_id") and b.get("source_origin") != "REPLICA" else None, "path": b.get("model_field_path"),
                      "row_pol": recording["row_assembly"],
                      "cfg": jsonb({
                          "mode": recording["mode"], "identity_paths": recording["identity_paths"],
                          "quality_transitions": recording["quality_transitions"],
+                         **({"source_origin": "REPLICA", "origin_installation_id": b["origin_installation_id"]} if b.get("source_origin") == "REPLICA" else {}),
                          **({"interval_ms": recording["interval_ms"]} if recording.get("interval_ms") is not None else {}),
                      }),
                      "dtype": b.get("source_data_type"), "now": now},
@@ -1572,11 +1576,15 @@ async def load_models(session: AsyncSession, tenant_id: UUID, model_ids: list[st
         session,
         """
         SELECT rm.center_id AS id, rm.name AS display_name, rm.fields_json, rm.mapped_resource_id AS resource_id,
-               rm.origin_installation_id, fi.label AS origin_label
+               rm.origin_installation_id, fi.label AS origin_label, rm.revision
         FROM replica_models rm
-        LEFT JOIN fleet_installations fi ON fi.tenant_id = rm.tenant_id
+        JOIN fleet_installations fi ON fi.tenant_id = rm.tenant_id
           AND fi.origin_installation_id = rm.origin_installation_id
-        WHERE rm.tenant_id = :tenant_id AND rm.accessible = TRUE AND rm.status <> 'ARCHIVED' AND rm.center_id = ANY(:ids)
+        JOIN replica_identity_map im ON im.tenant_id=rm.tenant_id AND im.center_id=rm.center_id
+          AND im.origin_installation_id=rm.origin_installation_id AND im.origin_id=rm.origin_id
+          AND im.kind='model' AND im.origin_tenant_id=fi.origin_tenant_id
+        WHERE rm.tenant_id = :tenant_id AND rm.accessible = TRUE AND rm.status='ACTIVE' AND rm.center_id = ANY(:ids)
+          AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
         """,
         {"tenant_id": tenant_id, "ids": valid_ids},
     )
@@ -1600,7 +1608,7 @@ async def load_models(session: AsyncSession, tenant_id: UUID, model_ids: list[st
                 "unit": f.get("unit"),
             }
         models[mid] = {
-            "name": r["display_name"], "kind": "STATE", "version": 1,
+            "name": r["display_name"], "kind": "STATE", "version": int(r.get("revision") or 1),
             "leaves": leaves, "spec_json": None, "resource_id": r.get("resource_id"),
             "origin": "REPLICA",
             "origin_installation_id": str(r["origin_installation_id"]) if r.get("origin_installation_id") else None,

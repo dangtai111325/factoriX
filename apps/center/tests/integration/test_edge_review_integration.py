@@ -1965,17 +1965,20 @@ async def test_real_pg_replica_signal_and_model_binding_resolver_r26() -> None:
     from factorix.modules.storage_objects import ColumnSpec, SubtableSpec
 
     async with _pg() as center:
-        tid, origin = uuid4(), uuid4()
+        tid, origin, otid, signal_oid, model_oid = (uuid4() for _ in range(5))
         await _seed_tenant(center, tid)
         signal, model = uuid4(), uuid4()
+        await _seed_replica_peer(center, tid=tid, origin=origin, origin_tenant=otid)
+        for kind, oid, cid in (("signal", signal_oid, signal), ("model", model_oid, model)):
+            await _sql(center,"INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES (:id,:tid,:origin,:otid,:kind,:oid,:cid)",id=uuid4(),tid=tid,origin=origin,otid=otid,kind=kind,oid=oid,cid=cid)
         await _sql(center, """INSERT INTO replica_signals
             (center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id, key, display_name, data_type)
             VALUES (:id, :tid, :origin, :oid, :rid, 'speed', 'Speed', 'float64')""",
-            id=signal, tid=tid, origin=origin, oid=uuid4(), rid=uuid4())
+            id=signal, tid=tid, origin=origin, oid=signal_oid, rid=uuid4())
         await _sql(center, """INSERT INTO replica_models
             (center_id, tenant_id, origin_installation_id, origin_id, name, fields_json)
             VALUES (:id, :tid, :origin, :oid, 'Spindle', CAST(:fields AS jsonb))""",
-            id=model, tid=tid, origin=origin, oid=uuid4(),
+            id=model, tid=tid, origin=origin, oid=model_oid,
             fields='[{"path": "spindle/speed", "data_type": "float64", "unit": "rpm"}]')
         sub = SubtableSpec(database="db1", stable="st1", name="sub1")
         columns = [

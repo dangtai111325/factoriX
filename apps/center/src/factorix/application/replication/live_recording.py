@@ -48,7 +48,7 @@ _SIGNAL_BINDINGS_SQL = """
            sb.physical_db,
            sb.physical_subtable,
            sb.target_column,
-           sb.signal_id,
+           rs.center_id AS signal_id,
            sb.model_id,
            sb.model_field_path,
            sb.row_assembly_policy,
@@ -59,8 +59,8 @@ _SIGNAL_BINDINGS_SQL = """
            so.status AS subtable_status,
            pso.status AS stable_status,
            COALESCE(so.parent_name, pr.td_stable, '') AS td_stable,
-           COALESCE(s.data_type, rs.data_type, sb.source_data_type) AS data_type,
-           COALESCE(s.resource_id, rs.mapped_resource_id) AS resource_id,
+           rs.data_type AS data_type,
+           rs.mapped_resource_id AS resource_id,
            so.tags_json AS subtable_tags_json,
            pso.tags_json AS stable_tags_json,
            pso.schema_json AS stable_columns_json
@@ -79,21 +79,22 @@ _SIGNAL_BINDINGS_SQL = """
       ON pr.tenant_id = sb.tenant_id
      AND pr.td_database = sb.physical_db
      AND pr.td_subtable = sb.physical_subtable
-    LEFT JOIN signal_definitions s ON s.id = sb.signal_id AND s.tenant_id = sb.tenant_id
     JOIN replica_signals rs
       ON rs.tenant_id = sb.tenant_id
-     AND (rs.center_id = sb.signal_id OR sb.canonical_source_id = 'sig:' || rs.center_id::text)
+     AND sb.signal_id IS NULL AND sb.canonical_source_id = 'sig:' || rs.center_id::text
+     AND sb.policy_config_json->>'source_origin'='REPLICA'
+     AND sb.policy_config_json->>'origin_installation_id'=rs.origin_installation_id::text
      AND rs.accessible AND rs.status='ACTIVE'
     JOIN fleet_installations fi ON fi.tenant_id=rs.tenant_id AND fi.origin_installation_id=rs.origin_installation_id
-      AND fi.enrollment_state='CONFIRMED'
+      AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
+    JOIN replica_identity_map im ON im.tenant_id=rs.tenant_id AND im.center_id=rs.center_id
+      AND im.origin_installation_id=rs.origin_installation_id AND im.origin_id=rs.origin_id
+      AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='signal'
     WHERE sb.tenant_id = :tenant_id
       AND sb.status = 'ACTIVE'
       AND sb.source_kind = 'signal'
       AND so.status='ACTIVE' AND pso.status='ACTIVE'
-      AND (
-          sb.signal_id = ANY(CAST(:ids AS uuid[]))
-          OR sb.canonical_source_id = ANY(CAST(:canonical_ids AS text[]))
-      )
+      AND rs.center_id=ANY(CAST(:ids AS uuid[]))
     ORDER BY sb.physical_db, sb.physical_subtable, sb.target_column, sb.id
 """
 

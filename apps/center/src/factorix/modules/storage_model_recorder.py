@@ -231,6 +231,29 @@ async def load_targets(session: AsyncSession, tenant_id: UUID, *, fresh: bool = 
     cached = _targets.get(str(tenant_id))
     if not fresh and cached is not None and time.monotonic() - cached[0] < BINDING_TTL_S:
         return cached[1]
+    if fresh:
+        rows = await fetch_all(session, """
+            SELECT sb.id, sb.physical_db, sb.physical_subtable, sb.target_column, rm.center_id AS model_id,
+                   sb.model_field_path, sb.row_assembly_policy, sb.policy_config_json, sb.source_data_type,
+                   so.parent_name, so.recording_json
+            FROM storage_bindings sb
+            JOIN replica_models rm ON rm.tenant_id=sb.tenant_id AND rm.accessible AND rm.status='ACTIVE'
+              AND sb.canonical_source_id='mod:' || rm.center_id::text || ':' || sb.model_field_path
+              AND sb.policy_config_json->>'origin_installation_id'=rm.origin_installation_id::text
+            JOIN fleet_installations fi ON fi.tenant_id=rm.tenant_id AND fi.origin_installation_id=rm.origin_installation_id
+              AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
+            JOIN replica_identity_map im ON im.tenant_id=rm.tenant_id AND im.center_id=rm.center_id
+              AND im.origin_installation_id=rm.origin_installation_id AND im.origin_id=rm.origin_id
+              AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='model'
+            JOIN storage_objects so ON so.tenant_id=sb.tenant_id AND so.object_type='subtable'
+              AND so.physical_db=sb.physical_db AND so.physical_name=sb.physical_subtable AND so.status='ACTIVE'
+            JOIN storage_objects st ON st.tenant_id=so.tenant_id AND st.object_type='stable'
+              AND st.physical_db=so.physical_db AND st.physical_name=so.parent_name AND st.status='ACTIVE'
+            WHERE sb.tenant_id=:tenant_id AND sb.status='ACTIVE' AND sb.source_kind='model_field'
+              AND sb.model_id IS NULL AND sb.policy_config_json->>'source_origin'='REPLICA'
+            ORDER BY sb.physical_db,sb.physical_subtable,sb.target_column
+        """, {"tenant_id": tenant_id})
+        return targets_from_rows(rows)
     rows = await fetch_all(
         session,
         """

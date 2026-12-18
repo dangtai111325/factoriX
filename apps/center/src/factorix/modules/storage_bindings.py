@@ -871,6 +871,18 @@ async def bound_model_fields(session: AsyncSession, tenant_id: UUID) -> dict[tup
         FROM storage_bindings
         WHERE tenant_id = :tenant_id AND status = 'ACTIVE' AND source_kind = 'model_field'
           AND model_id IS NOT NULL
+        UNION ALL
+        SELECT rm.center_id, sb.model_field_path, sb.physical_db, sb.physical_subtable, sb.target_column
+        FROM storage_bindings sb JOIN replica_models rm ON rm.tenant_id=sb.tenant_id
+          AND sb.canonical_source_id='mod:' || rm.center_id::text || ':' || sb.model_field_path
+          AND sb.policy_config_json->>'origin_installation_id'=rm.origin_installation_id::text
+        JOIN fleet_installations fi ON fi.tenant_id=rm.tenant_id AND fi.origin_installation_id=rm.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rm.tenant_id AND im.center_id=rm.center_id
+          AND im.origin_installation_id=rm.origin_installation_id AND im.origin_id=rm.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='model'
+        WHERE sb.tenant_id=:tenant_id AND sb.status='ACTIVE' AND sb.source_kind='model_field'
+          AND sb.model_id IS NULL AND sb.policy_config_json->>'source_origin'='REPLICA'
+          AND rm.accessible AND rm.status='ACTIVE' AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
         """,
         {"tenant_id": tenant_id},
     )

@@ -633,9 +633,28 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback():
     try:
         seeded = await _seed_tenant(pg, td)
         tid = seeded['tenant_id']
+        from factorix.modules.storage_revisions import StorageRevisionService, subtable_spec_from, stable_spec_from
+        from factorix.modules.storage_bindings import bound_model_fields
+        from sqlalchemy import text
+        fleet = uuid4()
+        db = seeded['db_name']
+        stable, sub = 'st_live_mirror', 'qa_live_mirror'
+        fields = [{'path': path, 'data_type': 'float64'} for path in ('a','b','d')]
         async with pg.acquire() as conn:
-            await conn.execute("INSERT INTO replica_models (center_id,tenant_id,origin_installation_id,origin_id,name) VALUES ($1,$2,$3,$4,'Live test model')",mapped,tid,origin,source)
-            await conn.execute("UPDATE storage_bindings SET model_id=$1, canonical_source_id='model:' || $1::uuid::text || ':' || model_field_path WHERE tenant_id=$2",mapped,tid)
+            await conn.execute("INSERT INTO fleet_installations (id,tenant_id,origin_installation_id,origin_tenant_id,label,peer_endpoint,tls_fingerprint,enrollment_state) VALUES ($1,$2,$3,$4,'Test Edge','https://edge.invalid','fixture','CONFIRMED')",fleet,tid,origin,otid)
+            await conn.execute("INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES ($1,$2,$3,$4,'model',$5,$6)",uuid4(),tid,origin,otid,source,mapped)
+            await conn.execute("INSERT INTO replica_models (center_id,tenant_id,origin_installation_id,origin_id,name,fields_json) VALUES ($1,$2,$3,$4,'Live test model',$5::jsonb)",mapped,tid,origin,source,json.dumps(fields))
+        stable_spec = {'database':db,'name':stable,'columns':[{'name':'ts','td_type':'TIMESTAMP'},{'name':'event_key','td_type':'VARCHAR','length':64,'primary_key':True}]+[{'name':f'value_{path}','td_type':'DOUBLE'} for path in ('a','b','d')]}
+        spec = {'database':db,'stable':stable,'name':sub,'recording':{'mode':'INTERVAL','interval_ms':5000,'row_assembly':'ATOMIC_EVENT','start_recording':True},'bindings':[{'source_kind':'model_field','model_id':str(mapped),'field_path':path,'target_column':f'value_{path}'} for path in ('a','b','d')]}
+        service = StorageRevisionService(td)
+        async with maker() as session, session.begin():
+            await service._register(session,tid,'stable',stable_spec,{},db,stable,'fixture-stable')
+            bindings = await service.resolve_bindings(session,tid,subtable_spec_from(spec),stable_spec_from(stable_spec).columns,spec)
+            await service._register(session,tid,'subtable',spec,{'bindings':bindings},db,sub,'fixture-subtable')
+            owners = await bound_model_fields(session,tid)
+            assert all((str(mapped),path) in owners for path in ('a','b','d'))
+        await td.execute_sql(f"CREATE TABLE `{db}`.`{sub}` (`ts` TIMESTAMP, `event_key` VARCHAR(64), `value_a` DOUBLE, `value_b` DOUBLE, `value_d` DOUBLE)")
+        assert await pg.fetchval("SELECT count(*) FROM storage_bindings WHERE tenant_id=$1 AND physical_subtable=$2 AND model_id IS NULL AND policy_config_json->>'source_origin'='REPLICA'",tid,sub)==3
         REC.invalidate_bindings(tid)
         now = datetime.now(timezone.utc).replace(microsecond=0)
         sample = LiveSample('model',str(source),1,1,'live-model-1',now,now,now,{'a':125.,'b':150.,'d':275.},'GOOD')
@@ -654,7 +673,7 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback():
         assert await pg.fetchval('SELECT count(*) FROM storage_record_outbox WHERE tenant_id=$1',tid)==1
         dispatcher=REC.RecordingDispatcher(td_client=td,session_factory=maker)
         assert await dispatcher.run_once()==1
-        rows=await td.query_rows(f"SELECT value_a,value_b,value_d FROM `{seeded['db_name']}`.`{SUBTABLE}`")
+        rows=await td.query_rows(f"SELECT value_a,value_b,value_d FROM `{seeded['db_name']}`.`{sub}`")
         assert [(float(r['value_a']),float(r['value_b']),float(r['value_d'])) for r in rows]==[(125.,150.,275.)]
         assert await pg.fetchval("SELECT count(*) FROM storage_record_outbox WHERE tenant_id=$1 AND status='CONFIRMED'",tid)==1
     finally:
@@ -662,5 +681,7 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback():
             tid=seeded['tenant_id']; REC.invalidate_bindings(tid)
             await pg.execute('DELETE FROM replica_latest WHERE tenant_id=$1',tid)
             await pg.execute('DELETE FROM replica_models WHERE tenant_id=$1',tid)
+            await pg.execute('DELETE FROM replica_identity_map WHERE tenant_id=$1',tid)
+            await pg.execute('DELETE FROM fleet_installations WHERE tenant_id=$1',tid)
             await _cleanup_tenant(pg,td,tid,'test-w08-live-model')
         await td.close(); await engine.dispose(); await pg.close()
