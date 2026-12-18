@@ -3031,9 +3031,25 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
         await refresh(0,at,(130.,4600.),7)
         await refresh(1,at,(170.,5400.),6)
         assert (await body(at))['status']==SM.STRICT_STATUS_VALID
+        at+=timedelta(seconds=1)
+        await refresh(0,at,(-180.,4600.),8)
+        negative=await body(at)
+        assert negative['total_production_rate']==-10 and negative['specific_energy_rate'] is None
+        at+=timedelta(seconds=1)
+        await refresh(0,at,(None,4600.),9)
+        null=await body(at)
+        assert null['total_power'] is None and null['coverage']=='1/2'
+        at+=timedelta(seconds=1)
+        await refresh(0,at,(130.,4600.),10,acquired=at+timedelta(seconds=25))
+        future=await body(at)
+        assert future['reason']==SM.REASON_CLOCK_FUTURE and future['total_power'] is None
+        at+=timedelta(seconds=1)
+        await refresh(0,at,(130.,4600.),11)
+        await refresh(1,at,(170.,5400.),7)
+        assert (await body(at))['status']==SM.STRICT_STATUS_VALID
         await _sql(center,"UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=:id",id=peers[1])
         at+=timedelta(seconds=1)
-        await refresh(0,at,(130.,4600.),8)
+        await refresh(0,at,(130.,4600.),12)
         lost=await body(at)
         assert lost['total_power'] is None and lost['factory_02_power'] is None and lost['coverage']=='1/2'
 
