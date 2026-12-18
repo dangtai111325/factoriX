@@ -9,6 +9,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { useInstallation } from '../../features/installation/InstallationContext';
 import { Copy, Download, EllipsisVertical, Eye, FileStack, LayoutDashboard, Lock, Palette, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
@@ -47,6 +48,8 @@ const LAYOUT_LABEL: Record<string, string> = { grid: 'Grid', canvas: 'Canvas' };
 
 export const DashboardListPage: React.FC = () => {
   const navigate = useNavigate();
+  const { profile, capabilities } = useInstallation();
+  const canViewRemote = profile?.role === 'CENTER' && capabilities.can_view_mirrors;
   const [items, setItems] = useState<DashboardSummary[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -106,8 +109,9 @@ export const DashboardListPage: React.FC = () => {
   }, []);
   useEffect(() => {
     // Remote (Edge mirror) list is optional: an older server answers 404/405 and the tab stays honest.
-    void loadRemote();
-  }, [loadRemote]);
+    if (canViewRemote) void loadRemote();
+    else setView(previous => previous === 'remote' ? 'dashboards' : previous);
+  }, [canViewRemote, loadRemote]);
 
   const needle = q.trim().toLowerCase();
   const filtered = useMemo(() => {
@@ -161,7 +165,7 @@ export const DashboardListPage: React.FC = () => {
         onChange={(id) => setView(id as ViewTab)}
         tabs={[
           { id: 'dashboards', label: 'Dashboards', count: items.length },
-          { id: 'remote', label: 'Remote (Edge)', count: remoteLoaded ? remoteItems.length : undefined },
+          ...(canViewRemote ? [{ id: 'remote', label: 'Remote (Edge)', count: remoteLoaded ? remoteItems.length : undefined }] : []),
           { id: 'templates', label: 'Templates' },
         ]}
       />
@@ -240,7 +244,7 @@ export const DashboardListPage: React.FC = () => {
             </div>
           )}
         </>
-      ) : view === 'remote' ? (
+      ) : view === 'remote' && canViewRemote ? (
         <RemoteDashboardsPanel
           items={remoteItems}
           loading={remoteLoading}

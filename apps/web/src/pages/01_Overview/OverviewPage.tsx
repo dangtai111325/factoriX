@@ -471,7 +471,8 @@ export const OverviewPage: React.FC = () => {
   const { resources, connections, signals, dataModels, refresh, loadState } = useApp();
   const { state: authState } = useAuth();
   const collector = useCollectorHealth();
-  const { capabilities } = useInstallation();
+  const { capabilities, profile } = useInstallation();
+  const centerDiagnostics = profile?.role === 'CENTER' && capabilities.can_manage_fleet;
   const isCenterReadOnly = !capabilities.can_collect_ot;
   // R3-OV-01: nothing on this page is current while the appliance cannot be reached.
   const { lost: connectionLost } = useConnectivity();
@@ -1021,7 +1022,7 @@ export const OverviewPage: React.FC = () => {
                   label="Ingestion quarantine"
                   value={quarantine?.available ? formatCount(quarantine.total) : formatCount(infra?.quarantine_count)}
                   hint={
-                    quarantine?.available
+                    centerDiagnostics && quarantine?.available
                       ? `${formatCount(quarantine.last_24h)} last 24 h · ${formatCount(quarantine.window_days ?? 30)} d window`
                       : infra?.quarantine_count == null
                         ? 'Not measured'
@@ -1037,6 +1038,7 @@ export const OverviewPage: React.FC = () => {
                 />
               </div>
 
+              {centerDiagnostics && (
               <div className="mt-4 pt-3 border-t border-slate-100">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <span className="text-[11px] text-[#657794] uppercase font-semibold">
@@ -1075,8 +1077,9 @@ export const OverviewPage: React.FC = () => {
                   Aggregate counts only; raw quarantine reasons and payloads are never exposed.
                 </p>
               </div>
+              )}
 
-              {capabilities.can_manage_fleet && stats?.fleet_summary ? (
+              {centerDiagnostics && stats?.fleet_summary ? (
                 <div className="mt-4 pt-3 border-t border-slate-100">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] text-[#657794] uppercase font-semibold">Edge fleet</span>
@@ -1158,6 +1161,7 @@ export const OverviewPage: React.FC = () => {
           </div>
 
           {/* Row 2.5 — bounded latest snapshot latency evidence */}
+          {centerDiagnostics && (
           <section className="fx-card p-5 border border-[#CBD5E1] bg-white">
             <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
               <div>
@@ -1182,6 +1186,7 @@ export const OverviewPage: React.FC = () => {
             </div>
             {latencyEvidence?.note ? <p className="text-[10px] text-[#94A3B8] mt-2">{latencyEvidence.note}</p> : null}
           </section>
+          )}
 
           {/* Row 3 — growth & storage + recent activity on the left, reliability on the right */}
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 items-start">
@@ -1346,7 +1351,7 @@ export const OverviewPage: React.FC = () => {
                 <Metric
                   label="Historian rejects 24 h"
                   value={formatCount(reliability?.failed_writes_24h)}
-                  hint={
+                  hint={!centerDiagnostics ? undefined :
                     reliability?.failed_writes_24h == null
                       ? 'Quarantine diagnostics unavailable'
                       : 'TDENGINE_REJECTED / MANAGED_TDENGINE_REJECTED'
