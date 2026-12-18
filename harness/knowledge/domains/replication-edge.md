@@ -65,3 +65,15 @@ Center merges local and accessible mirrors while retaining mapped identifiers an
 The leader runs heartbeat and receipt polling independently of the health sweep and send cycle. Heartbeat uses bounded pending stream heads and the durable byte counter; exact pending/quarantined counts are optional and may be unknown. Receipt updates only account for actually transitioned rows. Manual synchronization retains both operations. Runtime performance requires separate measurement.
 
 Catalog activation rejects stale revisions, inconsistent staged manifests and reuse of permanently retired scoped identities, including referenced parent and relation endpoints. The PostgreSQL materializer sends ordered latest/capability updates in bounded batches before acknowledging live inbox rows; receipt polling reserves oldest and newest bounded per-stream work. Unit bursts are contract evidence, not measured live SLO.
+
+## Live and durable transaction boundaries
+
+The authenticated Live route uses WSS on the pinned TLS listener. Snapshot activation and durable policy, catalog, trust and epoch mutations serialize per Center tenant and origin installation. Ordinary Live frames do not take that advisory lock. Lock the fleet before the credential, then validate the catalog, policy, source mapping and origin epoch in the same transaction as Latest. The first epoch has an explicit row before writes so a concurrent reset either fences the earlier commit or rejects the stale frame. A committed Live ACK never advances durable history coverage.
+
+The materializer rechecks access per origin. A denied record is not applied; prior accepted history is not erased. A transport change suppresses legacy Latest, not durable history. A successful TDengine write and a PostgreSQL commit are separate events: retry uses the original event identity.
+
+## Credential rotation recovery
+
+Rotation preserves the current export scope, machine scopes, transport and pause/security flags. The old credential may receive its own pending replacement only within the overlap. Edge first commits the encrypted replacement as `DELIVERED`. A later heartbeat confirms with that persisted credential. Center retires only the matching predecessor; if the response is lost, repeating confirmation with the same active credential is safe. Expiry never renews an old key. If the replacement did not reach Edge before expiry, use the authorized pairing/recovery procedure instead of changing trust rows manually.
+
+Regression coverage: `test_edge_review_integration.py` exercises PostgreSQL races, rotation rollback and the lost-confirmation case with a simulated network response. The WSS TLS integration tests cover the actual pinned transport; neither type of test establishes production throughput.
