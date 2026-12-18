@@ -927,10 +927,13 @@ async def capture_ingestion_batch_in_conn(
     overflow: list[dict[str, Any]] = []
     quota = sync_quota_bytes()
     now = utcnow()
+    keys = sorted({(r["stream_kind"], r["event_key"]) for r in records})
     existing = await conn.fetch("""
-        SELECT id, state, stream_kind, event_key FROM replication_outbox
-        WHERE tenant_id=$1 AND peer_trust_id=$2 AND event_key=ANY($3::text[])
-    """, tenant_id, trust["id"], list({r["event_key"] for r in records}))
+        SELECT o.id, o.state, o.stream_kind, o.event_key FROM
+        unnest($3::text[], $4::text[]) AS k(stream_kind,event_key)
+        JOIN replication_outbox o ON o.tenant_id=$1 AND o.peer_trust_id=$2
+          AND o.stream_kind=k.stream_kind AND o.event_key=k.event_key
+    """, tenant_id, trust["id"], [k[0] for k in keys], [k[1] for k in keys])
     duplicates = {(r["stream_kind"], r["event_key"]): r for r in existing}
     pending = {}
     promote = []

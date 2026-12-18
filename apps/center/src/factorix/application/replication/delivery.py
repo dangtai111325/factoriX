@@ -463,11 +463,22 @@ def _select_live_rows(oldest, newest, *, limit: int):
     for row in [*oldest, *newest]:
         key = (row["stream_kind"], row["source_id"], row["stream_generation"],
                row["source_epoch"], row.get("field_path"), row.get("resource_id"), row["policy_revision"])
+        # A malformed or oversized candidate must never supersede a valid one.
+        try:
+            payload = row["payload_json"]
+            _parse_iso_dt(payload["event_time"])
+            valid = len(canonical_json(payload).encode("utf-8")) <= MAX_RECORD_BYTES
+            valid = valid and canonical_hash(payload) == row["content_hash"]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            valid = False
+        if not valid:
+            key = (*key, row["id"])
         groups.setdefault(key, {})[row["id"]] = row
     selected, superseded = [], {}
     for rows in list(groups.values())[:limit]:
         candidates = list(rows.values())
-        winner = max(candidates, key=lambda r: (_parse_iso_dt(r["payload_json"]["event_time"]), int(r["seq"])))
+        winner = candidates[0] if len(candidates) == 1 else max(
+            candidates, key=lambda r: (_parse_iso_dt(r["payload_json"]["event_time"]), int(r["seq"])))
         selected.append(winner)
         for row in candidates:
             if row["id"] != winner["id"]:
@@ -527,8 +538,21 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
           AND stream_kind = ANY(:kinds)
           AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
     """
-    oldest = await fetch_all(session, live_window + " ORDER BY seq ASC LIMIT 2500", live_params)
-    newest = await fetch_all(session, live_window + " ORDER BY seq DESC LIMIT 2500", live_params)
+    if _is_postgres(session):
+        # Per-stream index scans avoid sorting the entire pending backlog.
+        def window(direction: str) -> str:
+            return f"""SELECT candidate.* FROM unnest(CAST(:kinds AS text[])) AS k(kind)
+                CROSS JOIN LATERAL (
+                    SELECT * FROM replication_outbox
+                    WHERE tenant_id=:tid AND peer_trust_id=:ptid AND stream_kind=k.kind
+                      AND state='READY' AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
+                    ORDER BY seq {direction} LIMIT 2500
+                ) AS candidate ORDER BY candidate.created_at {direction}, candidate.seq {direction}"""
+        oldest = await fetch_all(session, window("ASC"), live_params)
+        newest = await fetch_all(session, window("DESC"), live_params) if len(oldest) >= 2500 else []
+    else:
+        oldest = await fetch_all(session, live_window + " ORDER BY seq ASC LIMIT 2500", live_params)
+        newest = await fetch_all(session, live_window + " ORDER BY seq DESC LIMIT 2500", live_params)
     live_rows, superseded = _select_live_rows(oldest, newest, limit=500)
     if superseded and _is_postgres(session):
         # Account only for rows actually transitioned, never for a concurrent fence.
