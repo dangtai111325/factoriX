@@ -1260,7 +1260,14 @@ def _replica_signal_where(
         "rs.tenant_id = :tid",
         "rs.status = 'ACTIVE'",
         "rs.accessible = TRUE",
-        "fi.enrollment_state <> 'REVOKED'",
+        "fi.enrollment_state = 'CONFIRMED' AND fi.revoked_at IS NULL",
+        """EXISTS (SELECT 1 FROM replica_identity_map im WHERE im.tenant_id=rs.tenant_id
+          AND im.center_id=rs.center_id AND im.origin_id=rs.origin_id AND im.kind='signal'
+          AND im.origin_installation_id=rs.origin_installation_id AND im.origin_tenant_id=fi.origin_tenant_id)""",
+        """(rs.mapped_resource_id IS NULL OR (rr.center_id IS NOT NULL AND rr.accessible AND rr.status='ACTIVE'
+          AND EXISTS (SELECT 1 FROM replica_identity_map rm WHERE rm.tenant_id=rr.tenant_id
+            AND rm.center_id=rr.center_id AND rm.origin_id=rr.origin_id AND rm.kind='resource'
+            AND rm.origin_installation_id=rs.origin_installation_id AND rm.origin_tenant_id=fi.origin_tenant_id)))""",
     ]
     params: dict[str, Any] = {"tid": tenant_id}
     if resource_id:
@@ -1379,6 +1386,7 @@ async def _query_replica_signals_page(
           ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
         LEFT JOIN replica_resources rr
           ON rr.tenant_id = rs.tenant_id AND rr.center_id = rs.mapped_resource_id
+          AND rr.origin_installation_id=rs.origin_installation_id
         WHERE {where}
         """,
         params,
@@ -1401,13 +1409,16 @@ async def _query_replica_signals_page(
           ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
         LEFT JOIN replica_resources rr
           ON rr.tenant_id = rs.tenant_id AND rr.center_id = rs.mapped_resource_id
+          AND rr.origin_installation_id=rs.origin_installation_id
         LEFT JOIN replica_latest rl
           ON rl.tenant_id = rs.tenant_id AND rl.mapped_source_id = rs.center_id
          AND rl.representation = 'signal' AND rl.origin_installation_id = rs.origin_installation_id
+         AND rl.origin_tenant_id=fi.origin_tenant_id
         LEFT JOIN LATERAL (
             SELECT rel.mapped_to_id AS connection_id
             FROM replica_relations rel
             WHERE rel.tenant_id = rs.tenant_id
+              AND rel.origin_installation_id=rs.origin_installation_id
               AND rel.mapped_from_id = rs.center_id
               AND rel.relation_code = 'COLLECTED_VIA'
               AND (rel.valid_to IS NULL OR rel.valid_to > now())
@@ -1418,6 +1429,7 @@ async def _query_replica_signals_page(
           ON c_center.tenant_id = rs.tenant_id
          AND c_center.center_id = bind.connection_id
          AND c_center.accessible = TRUE
+         AND c_center.origin_installation_id=rs.origin_installation_id AND c_center.status='ACTIVE'
         WHERE {where}
         ORDER BY LOWER(COALESCE(fi.label, '')), COALESCE(rr.code, ''), rs.key ASC, rs.center_id ASC
         LIMIT :lim OFFSET :off
@@ -1486,14 +1498,6 @@ async def list_unified_signals(
             "total": total,
         }
 
-    replica_total_row = await _safe_one(
-        session,
-        "SELECT count(*) AS count FROM replica_signals rs JOIN fleet_installations fi "
-        "ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id "
-        "WHERE rs.tenant_id = :tid AND rs.status = 'ACTIVE' AND rs.accessible = TRUE AND fi.enrollment_state <> 'REVOKED'",
-        {"tid": tenant_id},
-    ) if not resource_id and not query else None
-
     _local_where, _local_params = _local_signal_filters(tenant_id, resource_id=resource_id, query=query)
     local_total_row = await fetch_one(
         session,
@@ -1506,29 +1510,10 @@ async def list_unified_signals(
         _local_params,
     )
     local_total = int((local_total_row or {}).get("count") or 0)
-    if replica_total_row is not None:
-        replica_total = int(replica_total_row.get("count") or 0)
-    else:
-        _where, _params = _replica_signal_where(
-            tenant_id, resource_id=resource_id, query=query, origin_installation_id=None
-        )
-        if _where is None:
-            replica_total = 0
-        else:
-            rc_row = await _safe_one(
-                session,
-                f"""
-                SELECT count(*) AS count
-                FROM replica_signals rs
-                JOIN fleet_installations fi
-                  ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
-                LEFT JOIN replica_resources rr
-                  ON rr.tenant_id = rs.tenant_id AND rr.center_id = rs.mapped_resource_id
-                WHERE {_where}
-                """,
-                _params,
-            )
-            replica_total = int((rc_row or {}).get("count") or 0)
+    _, replica_total = await _query_replica_signals_page(
+        session, tenant_id, resource_id=resource_id, query=query,
+        origin_installation_id=None, limit=0, offset=0,
+    )
 
     page: list[dict[str, Any]] = []
     next_cursor: str | None = None
