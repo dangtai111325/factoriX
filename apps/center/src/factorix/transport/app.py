@@ -90,6 +90,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         bg_tasks.extend([task, notify_task])
         from factorix.transport.background.health_loop import start_replication_workers
 
+        from factorix.platform.after_commit import listen
+        from factorix.transport.background.live_worker import note_committed_ids
+
+        async def note_models(events):
+            for event in events:
+                if event.get("kind") == "model_body" and event.get("group_id"):
+                    note_committed_ids(event["tenant_id"], "model", [event["group_id"]])
+
+        listen(note_models)
         bg_tasks.extend(start_replication_workers())
         # Data Model v2: one sampling scheduler, the only writer of model_state / model_snapshots.
         models_engine.ENGINE.start()

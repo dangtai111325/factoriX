@@ -23,3 +23,21 @@ async def authorize_transport(session: AsyncSession, peer: dict, snapshot: bool)
         await execute(session, "UPDATE peer_trust SET live_transport='WSS_V1' WHERE id=:id AND tenant_id=:tid", params)
     elif row['live_transport'] != 'WSS_V1':
         raise AppError(409, 'LIVE_SNAPSHOT_REQUIRED', 'Live transport has not committed a snapshot.')
+
+
+async def activate_edge_after_snapshot(context, ack) -> None:
+    """Persist only a verified sender ACK under the existing capture serialization."""
+    from sqlalchemy import text
+    from factorix.application.replication.live_sender import load_edge_live_context, _context_fingerprint
+    from factorix.platform.db import session_factory
+    from factorix.modules.common import as_uuid
+
+    async with session_factory()() as session, session.begin():
+        await session.execute(text("SELECT pg_advisory_xact_lock(74200401)"))
+        current = await load_edge_live_context(session)
+        if current is None or current.paused or _context_fingerprint(current) != _context_fingerprint(context):
+            raise AppError(409, 'LIVE_CONTEXT_CHANGED', 'Live peer changed before transport activation.')
+        await execute(session, """UPDATE peer_trust SET live_transport='WSS_V1'
+            WHERE id=:id AND tenant_id=:tid AND direction='EDGE_TO_CENTER'
+              AND state IN ('ACTIVE','ROTATING') AND NOT sync_paused""",
+            {'id':as_uuid(context.peer_trust_id),'tid':as_uuid(context.tenant_id)})

@@ -103,7 +103,11 @@ def start_replication_workers() -> list[asyncio.Task[Any]]:
         ("replication-checkpoint", reconcile_checkpoints_with_center, 60.0),
         ("fleet-heartbeat", _evaluate_edges, HEARTBEAT_PERIOD_S),
     )
-    return [asyncio.create_task(_replication_loop(name, step, interval), name=name) for name, step, interval in cycles]
+    from factorix.transport.background.live_worker import run_edge_live_worker
+
+    return [asyncio.create_task(_replication_loop(name, step, interval), name=name) for name, step, interval in cycles] + [
+        asyncio.create_task(run_edge_live_worker(), name="replication-live")
+    ]
 
 
 async def _evaluate_connections(session: AsyncSession) -> None:
