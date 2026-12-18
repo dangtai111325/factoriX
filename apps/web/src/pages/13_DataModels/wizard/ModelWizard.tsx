@@ -63,6 +63,8 @@ import { MapAllDialog, PasteJsonDialog } from './BuilderDialogs';
 import { DataTree } from './DataTree';
 import { PreviewPane } from './PreviewPane';
 import { RuleDraft, RuleEditorDialog, RuleText } from './RuleEditor';
+import { StrictModelSection, useStrictModelControls } from './StrictModelSection';
+import { syncStrictOutputFields } from './strictModel';
 
 interface Props {
   /** Model id, or null to create. */
@@ -361,6 +363,39 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
     setNotice(note ? { text: note, undo: true } : null);
   };
 
+  // ------------------------------------------------------------ strict two-Edge controls
+  const handleStrictSpecChange = (next: StrictSpec | undefined, previous: StrictSpec | undefined) => {
+    setStrict(next);
+    if (next) {
+      const nextRoot = syncStrictOutputFields(root, previous, next, index);
+      if (nextRoot !== root) change(nextRoot);
+    }
+    setSaveIssues([]);
+    setSaveError(null);
+  };
+  const strictControls = useStrictModelControls({
+    modelId,
+    loadState,
+    initialStrict: strict,
+    onStrictSpecChange: handleStrictSpecChange,
+  });
+  const strictSamplingLocked = strictControls.draft.enabled;
+  const strictBlocking = strictSamplingLocked && !strictControls.validation.valid;
+  const strictIssueSummary =
+    strictControls.validation.pending && strictControls.validation.issues.length === 0
+      ? 'Strict mode is still verifying confirmed Edge origins and mirrored signals.'
+      : `${strictControls.validation.issues.length || 1} strict issue${strictControls.validation.issues.length === 1 ? '' : 's'}: ${
+          strictControls.validation.issues[0]?.message || 'Complete the strict two-Edge configuration.'
+        }`;
+  const toggleStrict = (enabled: boolean) => {
+    if (enabled) {
+      setCustomSample(false);
+      setSampleMs(1000);
+      setSampleText('1');
+    }
+    strictControls.setEnabled(enabled);
+  };
+
   const undo = () => {
     const prev = history[history.length - 1];
     if (!prev) return;
@@ -637,7 +672,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
 
   const goStep = (n: number) => {
     setTouched(true);
-    if (n > 1 && !basicsValid) {
+    if (n > 1 && (!basicsValid || strictBlocking)) {
       setStep(1);
       return;
     }
@@ -816,12 +851,13 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
                     type="button"
                     role="radio"
                     aria-checked={on}
+                    disabled={strictSamplingLocked}
                     onClick={() => {
                       setCustomSample(false);
                       setSampleMs(p.ms);
                       setSampleText(String(p.ms / 1000));
                     }}
-                    className={`h-8 px-3 rounded-lg border text-[12px] font-semibold ${on ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
+                    className={`h-8 px-3 rounded-lg border text-[12px] font-semibold disabled:opacity-50 ${on ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
                   >
                     {p.label}
                   </button>
@@ -831,8 +867,9 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
                 type="button"
                 role="radio"
                 aria-checked={customSample}
+                disabled={strictSamplingLocked}
                 onClick={() => setCustomSample(true)}
-                className={`h-8 px-3 rounded-lg border text-[12px] font-semibold ${customSample ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
+                className={`h-8 px-3 rounded-lg border text-[12px] font-semibold disabled:opacity-50 ${customSample ? 'bg-[#111B37] text-white border-[#111B37]' : 'bg-white text-[#334568] border-[#D4DFEC] hover:bg-[#F8FAFC]'}`}
               >
                 Custom
               </button>
@@ -845,6 +882,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
                   max={3600}
                   step={0.1}
                   value={sampleText}
+                  disabled={strictSamplingLocked}
                   aria-label="Custom sampling rate in seconds"
                   aria-invalid={Boolean(sampleError)}
                   onChange={(e) => {
@@ -862,17 +900,22 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
               <p className="mt-1 text-[11px] text-red-700" role="alert">
                 {sampleError}
               </p>
+            ) : strictSamplingLocked ? (
+              <p className="mt-2 text-[12px] text-[#657794] leading-relaxed">
+                Strict two-Edge models sample every second, including unchanged data.
+              </p>
             ) : (
               <p className="mt-2 text-[12px] text-[#657794] leading-relaxed">
                 Every {sampleLabel(sampleMs)} the model reads the latest value of each data point. Independent of how often the collector reads the source.
               </p>
             )}
           </fieldset>
+          <StrictModelSection controls={strictControls} onToggle={toggleStrict} />
           <div className="flex justify-between pt-3 border-t border-slate-100">
             <Button variant="outline" size="sm" onClick={requestCancel}>
               Cancel
             </Button>
-            <Button variant="primary" size="sm" onClick={() => goStep(2)} disabled={touched && !basicsValid}>
+            <Button variant="primary" size="sm" onClick={() => goStep(2)} disabled={strictBlocking || (touched && !basicsValid)}>
               Next: Body <ArrowRight className="w-3.5 h-3.5" />
             </Button>
           </div>
@@ -997,11 +1040,12 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
             ) : fieldCount > 0 ? (
               <span className="text-[12px] font-semibold text-emerald-700">No errors</span>
             ) : null}
+            {strictBlocking && <span className="text-[12px] font-semibold text-red-700">Strict configuration incomplete</span>}
             <div className="ml-auto flex items-center gap-2">
               <Button variant="outline" size="sm" onClick={() => goStep(1)}>
                 <ArrowLeft className="w-3.5 h-3.5" /> Basics
               </Button>
-              <Button variant="primary" size="sm" onClick={() => goStep(3)} disabled={fieldCount === 0}>
+              <Button variant="primary" size="sm" onClick={() => goStep(3)} disabled={fieldCount === 0 || strictBlocking}>
                 Next: Review <ArrowRight className="w-3.5 h-3.5" />
               </Button>
             </div>
@@ -1039,6 +1083,15 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
               <div>
                 <span className="font-semibold">Resources involved:</span> {machines.length ? machines.join(', ') : '—'}
               </div>
+              {strictControls.validation.spec && (
+                <div>
+                  <span className="font-semibold">Strict mode:</span>{' '}
+                  {strictControls.validation.spec.factories
+                    .map((f) => `${f.key} (${f.origin_installation_id.slice(0, 8)}…)`)
+                    .join(', ')}{' '}
+                  · 1 s
+                </div>
+              )}
             </div>
             {ruleCount > 0 && (
               <div>
@@ -1060,13 +1113,18 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
                 {Math.max(specBlocking, blockingCount)} problem(s) must be fixed before saving.
               </Banner>
             )}
+            {strictBlocking && (
+              <Banner tone="error" action={<Button size="sm" variant="outline" onClick={() => setStep(1)}>Fix in Basics</Button>}>
+                {strictIssueSummary}
+              </Banner>
+            )}
             <div className="flex flex-wrap justify-between gap-2 pt-3 border-t border-slate-100">
               <Button variant="outline" size="sm" onClick={() => setStep(2)}>
                 <ArrowLeft className="w-3.5 h-3.5" /> Body
               </Button>
               <div className="flex gap-2">
                 {isEdit && (
-                  <Button variant="outline" size="sm" icon={<Save className="w-3.5 h-3.5" />} disabled={save.pending || specBlocking > 0} onClick={() => void save.run(false)}>
+                  <Button variant="outline" size="sm" icon={<Save className="w-3.5 h-3.5" />} disabled={save.pending || specBlocking > 0 || strictBlocking} onClick={() => void save.run(false)}>
                     {save.pending ? 'Saving…' : detail?.state === 'PAUSED' ? 'Save (keep paused)' : 'Save'}
                   </Button>
                 )}
@@ -1074,7 +1132,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
                   variant="primary"
                   size="sm"
                   icon={<Rocket className="w-3.5 h-3.5" />}
-                  disabled={save.pending || specBlocking > 0 || fieldCount === 0}
+                  disabled={save.pending || specBlocking > 0 || strictBlocking || fieldCount === 0}
                   aria-busy={save.pending}
                   onClick={() => void save.run(true)}
                 >
