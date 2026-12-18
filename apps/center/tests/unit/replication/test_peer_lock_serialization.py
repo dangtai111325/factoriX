@@ -228,10 +228,12 @@ async def test_fleet_revoke_rotation_confirm_pairing_and_pause_take_peer_lock(mo
     lock_mock.assert_awaited_once_with(session, tenant_id=tenant, origin_installation_id=str(origin))
 
     lock_mock.reset_mock()
+    monkeypatch.setattr(fleet_svc, "fetch_one", AsyncMock(return_value={"rotation_state": "CONFIRMED"}))
     await fleet_svc.confirm_credential_rotation(
         session,
-        peer={"tenant_id": tenant, "origin_installation_id": str(origin), "fleet_installation_id": fleet, "credential_id": str(cred)},
-        body={},
+        peer={"tenant_id": tenant, "origin_installation_id": str(origin), "fleet_installation_id": fleet,
+              "origin_tenant_id": origin_tenant, "peer_trust_id": trust_id, "key_version": 2, "credential_id": cred},
+        body={"credential_id": str(cred)},
     )
     lock_mock.assert_awaited_once_with(session, tenant_id=tenant, origin_installation_id=str(origin))
 

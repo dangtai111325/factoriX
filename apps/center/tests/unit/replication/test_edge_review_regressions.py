@@ -464,6 +464,8 @@ async def test_center_pause_remains_effective_and_rotation_confirmation_returns_
         return {"role": "EDGE", "installation_id": str(edge_inst), "tenant_id": str(tid)}
 
     async def fake_fetch_one(_session: Any, sql: str, _params: Any = None) -> dict[str, Any] | None:
+        if "SELECT rotation_state FROM peer_trust" in sql:
+            return {"rotation_state": "CONFIRMED"}
         if "FROM peer_trust" in sql:
             return {"id": trust_id, "local_paused": False, "center_paused": True, "security_suspended": False, "sync_paused": True}
         if "FROM fleet_installations" in sql:
@@ -496,10 +498,12 @@ async def test_center_pause_remains_effective_and_rotation_confirmation_returns_
     assert any("sync_paused = :ep" in sql and params["ep"] is True for sql, params in updates)
 
     # A credential confirmation returns the corresponding status.
+    cred = uuid4()
     cred_res = await fleet_svc.confirm_credential_rotation(
         None,  # type: ignore[arg-type]
-        peer={"tenant_id": tid, "origin_installation_id": edge_inst, "fleet_installation_id": uuid4(), "credential_id": uuid4()},
-        body={"credential_fingerprint": "fp-new"},
+        peer={"tenant_id": tid, "origin_installation_id": edge_inst, "fleet_installation_id": uuid4(), "credential_id": cred,
+              "peer_trust_id": trust_id, "origin_tenant_id": uuid4(), "key_version": 2},
+        body={"credential_id": str(cred)},
     )
     assert cred_res["status"] == "CONFIRMED"
 

@@ -1591,36 +1591,47 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
 
 async def confirm_credential_rotation(session: AsyncSession, *, peer: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
     """Center handler: Edge confirms it persisted & switched to the new credential (EDGE-023, R23)."""
-    fid = peer.get("fleet_installation_id")
-    tid = peer["tenant_id"]
-    cred_id = peer.get("credential_id")
-    now = utcnow()
-    if peer.get("origin_installation_id") is not None:
-        await lock_replica_peer(session, tenant_id=tid, origin_installation_id=peer["origin_installation_id"])
-    elif fid is not None:
-        await lock_replica_peer_for_fleet(session, tenant_id=tid, fleet_id=fid)
+    fid, tid, cred_id = peer.get("fleet_installation_id"), peer["tenant_id"], peer.get("credential_id")
+    if not fid or not _same_uuid_value(cred_id, body.get("credential_id")):
+        raise AppError(409, "ROTATION_ID_MISMATCH", "Confirmation must use the replacement credential.")
+    await lock_replica_peer(session, tenant_id=tid, origin_installation_id=peer["origin_installation_id"])
     await _sync_tx(session, lock_key=74200208)
-    await execute(
-        session,
-        """
-        UPDATE peer_trust
-        SET state = 'REVOKED', revoked_at = :now, rotation_state = 'CONFIRMED',
-            pending_encrypted_token = NULL, updated_at = :now
-        WHERE fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ROTATING'
-          AND pending_credential_id = :cid
-        """,
-        {"fid": fid, "tid": tid, "cid": cred_id, "now": now},
-    )
-    await execute(
-        session,
-        """
-        UPDATE peer_trust
-        SET rotation_state = 'CONFIRMED', updated_at = :now
-        WHERE fleet_installation_id = :fid AND tenant_id = :tid AND credential_id = :cid
-        """,
-        {"fid": fid, "tid": tid, "cid": cred_id, "now": now},
-    )
-    return {"status": "CONFIRMED", "credential_id": str(cred_id)}
+    params = {"fid": fid, "tid": tid, "cid": cred_id, "id": peer["peer_trust_id"],
+              "origin": peer["origin_installation_id"], "otid": peer["origin_tenant_id"],
+              "version": peer["key_version"], "now": utcnow()}
+    current = await fetch_one(session, """
+        SELECT rotation_state FROM peer_trust
+        WHERE tenant_id=:tid AND fleet_installation_id=:fid AND id=:id AND credential_id=:cid
+          AND peer_installation_id=:origin AND peer_tenant_id=:otid AND key_version=:version
+          AND direction='CENTER_TO_EDGE' AND peer_role='EDGE' AND state='ACTIVE'
+          AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > :now)
+        FOR UPDATE
+    """, params)
+    if not current or current["rotation_state"] not in ("PENDING_DELIVERY", "CONFIRMED"):
+        raise _rotation_invalid("No matching current replacement credential.")
+    reply = {"status": "CONFIRMED", "credential_id": str(cred_id)}
+    if current["rotation_state"] == "CONFIRMED":
+        return reply
+    previous = await fetch_all(session, """
+        SELECT id FROM peer_trust
+        WHERE tenant_id=:tid AND fleet_installation_id=:fid AND state='ROTATING'
+          AND direction='CENTER_TO_EDGE' AND peer_role='EDGE' AND revoked_at IS NULL
+          AND peer_installation_id=:origin AND peer_tenant_id=:otid
+          AND pending_credential_id=:cid AND pending_key_version=:version AND rotation_state='DELIVERED'
+        FOR UPDATE
+    """, params)
+    if len(previous) != 1:
+        raise _rotation_invalid("No unique delivered predecessor for this credential.")
+    await execute(session, """
+        UPDATE peer_trust SET state='REVOKED', revoked_at=:now, rotation_state='CONFIRMED',
+            pending_encrypted_token=NULL, updated_at=:now
+        WHERE tenant_id=:tid AND fleet_installation_id=:fid AND id=:old_id AND state='ROTATING'
+    """, {**params, "old_id": previous[0]["id"]})
+    await execute(session, """
+        UPDATE peer_trust SET rotation_state='CONFIRMED', updated_at=:now
+        WHERE tenant_id=:tid AND fleet_installation_id=:fid AND id=:id AND credential_id=:cid
+    """, params)
+    return reply
 
 
 async def revoke_fleet_edge(session: AsyncSession, *, tenant_id: UUID, actor_id: UUID, fleet_id: UUID) -> dict[str, Any]:
@@ -2019,34 +2030,45 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
             {"cp": desired_paused, "ep": new_eff, "now": now, "id": trust["id"]},
         )
 
-        # EDGE-023: Stateful credential rotation delivery -> local switch -> confirm
-        pending_rot = hb_body.get("pending_rotation")
-        if isinstance(pending_rot, dict) and pending_rot.get("token") and pending_rot.get("credential_id"):
-            new_raw_token = str(pending_rot["token"])
-            new_cid = UUID(str(pending_rot["credential_id"]))
-            new_kver = int(pending_rot.get("key_version") or 2)
-            c_code, _c_body, _ = await fetch_peer_json(
-                str(trust["peer_endpoint"]),
-                "/api/v1/replication/credential/confirm",
-                method="POST",
-                json_body={"credential_id": str(new_cid)},
-                headers={"Authorization": f"Bearer {new_raw_token}"},
-                expected_fingerprint=str(trust["peer_tls_fingerprint"]),
-                timeout_s=5.0,
+        # Commit the replacement before asking Center to retire the old credential.
+        if trust.get("rotation_state") == "DELIVERED":
+            cid = str(trust["credential_id"])
+            status, confirmation, _ = await fetch_peer_json(
+                str(trust["peer_endpoint"]), "/api/v1/replication/credential/confirm",
+                method="POST", json_body={"credential_id": cid},
+                headers={"Authorization": f"Bearer {token}"},
+                expected_fingerprint=str(trust["peer_tls_fingerprint"]), timeout_s=5.0,
             )
-            if c_code == 200:
-                new_enc = encrypt_secret(cfg.data_key, new_raw_token)
-                await execute(
-                    session,
-                    """
-                    UPDATE peer_trust
-                    SET encrypted_token = :enc, credential_id = :cid, key_version = :kver,
-                        rotation_state = 'CONFIRMED', updated_at = :now
-                    WHERE id = :id
-                    """,
-                    {"enc": new_enc, "cid": new_cid, "kver": new_kver, "now": now, "id": trust["id"]},
-                )
-                token = new_raw_token
+            if (status == 200 and isinstance(confirmation, dict) and confirmation.get("status") == "CONFIRMED"
+                    and _same_uuid_value(confirmation.get("credential_id"), cid)):
+                await execute(session, """
+                    UPDATE peer_trust SET rotation_state='CONFIRMED', updated_at=:now
+                    WHERE id=:id AND tenant_id=:tid AND direction='EDGE_TO_CENTER' AND state IN ('ACTIVE','ROTATING')
+                      AND revoked_at IS NULL AND rotation_state='DELIVERED' AND credential_id=:cid AND key_version=:version
+                """, {"id": trust["id"], "tid": local_tenant, "cid": trust["credential_id"],
+                      "version": trust["key_version"], "now": now})
+        else:
+            pending = hb_body.get("pending_rotation")
+            if isinstance(pending, dict):
+                raw, version = pending.get("token"), pending.get("key_version")
+                try:
+                    cid = UUID(str(pending.get("credential_id")))
+                except ValueError as exc:
+                    raise _rotation_invalid("Malformed replacement credential identity.") from exc
+                if (not isinstance(raw, str) or not raw.strip() or type(version) is not int
+                        or version <= trust["key_version"] or _same_uuid_value(cid, trust["credential_id"])):
+                    raise _rotation_invalid("Invalid replacement credential version.")
+                changed = await fetch_one(session, """
+                    UPDATE peer_trust SET encrypted_token=:enc, credential_id=:cid, key_version=:version,
+                        rotation_state='DELIVERED', updated_at=:now
+                    WHERE id=:id AND tenant_id=:tid AND direction='EDGE_TO_CENTER' AND state IN ('ACTIVE','ROTATING')
+                      AND revoked_at IS NULL AND credential_id=:old_id AND key_version=:old_version
+                    RETURNING id
+                """, {"id": trust["id"], "tid": local_tenant, "old_id": trust["credential_id"],
+                      "old_version": trust["key_version"], "enc": encrypt_secret(cfg.data_key, raw),
+                      "cid": cid, "version": version, "now": now})
+                if changed is None:
+                    raise _rotation_invalid("Edge credential changed during delivery.")
 
         desired_rev = int(hb_body.get("desired_policy_revision") or 0)
         local_pol = await fetch_one(

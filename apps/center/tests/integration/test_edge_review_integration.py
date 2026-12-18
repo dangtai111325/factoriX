@@ -363,11 +363,21 @@ async def test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23() -> None:
         with pytest.raises(AppError) as in_progress:
             await rotate_fleet_credential(session, tenant_id=tid, actor_id=uuid4(), fleet_id=fleet)
         assert in_progress.value.code == "ROTATION_IN_PROGRESS"
-        reply = await confirm_credential_rotation(session, peer={**peer, "credential_id": next_credential}, body={})
+        successor_id = (await _sql(session, "SELECT id FROM peer_trust WHERE tenant_id=:tid AND credential_id=:cid",
+                                   tid=tid, cid=next_credential)).scalar_one()
+        successor = {**peer, "credential_id": next_credential, "peer_trust_id": successor_id,
+                     "key_version": rotation["key_version"], "origin_installation_id": origin, "origin_tenant_id": otid}
+        confirmation = {"credential_id": str(next_credential)}
+        with pytest.raises(AppError) as mismatched:
+            await confirm_credential_rotation(session, peer=successor, body={"credential_id": str(credential)})
+        assert mismatched.value.code == "ROTATION_ID_MISMATCH"
+        assert (await trust(credential))[:2] == ("ROTATING", "DELIVERED")
+        assert (await handle_heartbeat(session, successor, heartbeat))["pending_rotation"] is None
+        reply = await confirm_credential_rotation(session, peer=successor, body=confirmation)
         assert reply["status"] == "CONFIRMED"
         assert (await trust(next_credential))[:2] == ("ACTIVE", "CONFIRMED")
         assert await trust(credential) == ("REVOKED", "CONFIRMED", True, True, True)
-        retry = await confirm_credential_rotation(session, peer={**peer, "credential_id": next_credential}, body={})
+        retry = await confirm_credential_rotation(session, peer=successor, body=confirmation)
         assert retry == reply
         assert await trust(credential) == ("REVOKED", "CONFIRMED", True, True, True)
         residue = uuid4()
@@ -2647,4 +2657,70 @@ async def test_real_pg_live_epoch_fence_serializes_first_transition(epoch_first)
             await asyncio.gather(pending, return_exceptions=True)
         if fixture is not None:
             await _purge_committed_tenant(engine, fixture["tid"])
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_pg_edge_rotation_commits_before_confirm_and_retries_lost_reply(monkeypatch) -> None:
+    from factorix.application.fleet import service
+    from factorix.platform.security import decrypt_secret
+
+    engine = _committed_engine()
+    tid, origin, peer_tid, peer_inst, row_id, old, new = (uuid4() for _ in range(7))
+    old_token, new_token_value = new_token(), new_token()
+    data_key = service.get_settings().data_key
+    fingerprint = "a" * 64
+    attempts = []
+
+    async def profile(_session):
+        return {"role": "EDGE", "installation_id": origin}
+
+    async def transport(endpoint, path, **kwargs):
+        assert endpoint == "https://center.invalid" and kwargs["expected_fingerprint"] == fingerprint
+        if path.endswith("/heartbeat"):
+            if kwargs["headers"]["Authorization"] == f"Bearer {old_token}":
+                return 200, {"pending_rotation": {"credential_id": str(new), "key_version": 2,
+                                                   "token": new_token_value}}, fingerprint
+            assert kwargs["headers"]["Authorization"] == f"Bearer {new_token_value}"
+            return 200, {}, fingerprint
+        assert path.endswith("/credential/confirm")
+        assert kwargs["json_body"] == {"credential_id": str(new)}
+        async with AsyncSession(engine) as observer:
+            persisted = (await _sql(observer, """
+                SELECT credential_id,key_version,rotation_state,encrypted_token FROM peer_trust WHERE id=:id
+            """, id=row_id)).one()
+            assert persisted[:3] == (new, 2, 'DELIVERED')
+            assert decrypt_secret(data_key, bytes(persisted[3])) == new_token_value
+        attempts.append(new)
+        if len(attempts) == 1:
+            raise TimeoutError("synthetic lost confirmation reply")
+        return 200, {"status": "CONFIRMED", "credential_id": str(new)}, fingerprint
+
+    monkeypatch.setattr(service, "get_profile", profile)
+    monkeypatch.setattr(service, "fetch_peer_json", transport)
+    try:
+        async with AsyncSession(engine) as setup, setup.begin():
+            assert (await _sql(setup, """SELECT count(*) FROM peer_trust WHERE direction='EDGE_TO_CENTER'
+                AND state IN ('ACTIVE','ROTATING')""")).scalar_one() == 0
+            await _seed_tenant(setup, tid)
+            await _sql(setup, """INSERT INTO peer_trust (id,tenant_id,direction,peer_installation_id,peer_tenant_id,
+                peer_role,peer_endpoint,peer_tls_fingerprint,credential_id,key_version,encrypted_token)
+                VALUES (:id,:tid,'EDGE_TO_CENTER',:inst,:peer_tid,'CENTER','https://center.invalid',:fp,:cid,1,:enc)
+            """, id=row_id, tid=tid, inst=peer_inst, peer_tid=peer_tid, fp=fingerprint, cid=old,
+                enc=encrypt_secret(data_key, old_token))
+        async with AsyncSession(engine) as edge, edge.begin():
+            assert await service.send_edge_heartbeat_once(edge)
+            assert not attempts
+        with pytest.raises(TimeoutError, match="synthetic lost"):
+            async with AsyncSession(engine) as edge, edge.begin():
+                await service.send_edge_heartbeat_once(edge)
+        async with AsyncSession(engine) as edge, edge.begin():
+            assert await service.send_edge_heartbeat_once(edge)
+        async with AsyncSession(engine) as verify:
+            state = (await _sql(verify, "SELECT credential_id,key_version,rotation_state FROM peer_trust WHERE id=:id",
+                                id=row_id)).one()
+            assert tuple(state) == (new, 2, 'CONFIRMED')
+        assert attempts == [new, new]
+    finally:
+        await _purge_committed_tenant(engine, tid)
         await engine.dispose()
