@@ -1,0 +1,25 @@
+"""Explicit peer transport activation, used only with migration 0028."""
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from factorix.modules.common import fetch_one, execute
+from factorix.platform.errors import AppError
+
+
+async def authorize_transport(session: AsyncSession, peer: dict, snapshot: bool) -> None:
+    """Lock the same peer row as legacy materialization, and activate within snapshot transaction."""
+    params = {"id": peer["peer_trust_id"], "tid": peer["tenant_id"],
+              "origin": peer["origin_installation_id"], "otid": peer["origin_tenant_id"],
+              "version": peer["key_version"]}
+    row = await fetch_one(session, """
+        SELECT live_transport FROM peer_trust
+        WHERE id=:id AND tenant_id=:tid AND peer_installation_id=:origin AND peer_tenant_id=:otid
+          AND key_version=:version AND direction='CENTER_TO_EDGE' AND state IN ('ACTIVE','ROTATING')
+          AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) AND NOT sync_paused
+        FOR UPDATE
+    """, params)
+    if row is None or row['live_transport'] not in ('LEGACY', 'WSS_V1'):
+        raise AppError(403, 'LIVE_TRANSPORT_DENIED', 'Live transport is not authorized.')
+    if snapshot:
+        await execute(session, "UPDATE peer_trust SET live_transport='WSS_V1' WHERE id=:id AND tenant_id=:tid", params)
+    elif row['live_transport'] != 'WSS_V1':
+        raise AppError(409, 'LIVE_SNAPSHOT_REQUIRED', 'Live transport has not committed a snapshot.')

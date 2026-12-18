@@ -240,6 +240,16 @@ _search_routes.router.register(app)
 _edge_legacy_routes.router.register(app)
 _software_updates_routes.router.register(app)
 _stream_routes.router.register(app)
+
+from factorix.application.replication.live_cutover import authorize_transport
+from factorix.transport.ws.replication_live import serve_replication_live
+from fastapi import WebSocket
+
+
+@app.websocket("/api/v1/replication/live")
+async def replication_live_socket(socket: WebSocket):
+    await serve_replication_live(socket, authorize_transport)
+
 app.include_router(data_models_api.build_router(admin, db_session))
 app.include_router(storage_api.build_router(admin, db_session))
 app.include_router(telemetry_reset.build_router(admin, db_session))
