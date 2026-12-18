@@ -1695,6 +1695,27 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
         except Exception:
             logger.debug("Central managed recording live hook skipped", exc_info=True)
 
+    if fresh_live_events and _is_postgres(session):
+        from factorix.application.ingestion.notify import NOTIFY_CHANNEL_STREAM, _latest_ids_payloads
+
+        # v2 notifications carry only committed IDs; the bridge reloads the canonical latest
+        # values after transaction commit. Never announce denied or retired mirror definitions.
+        changed_by_tenant: dict[UUID, set[UUID]] = {}
+        for ev in fresh_live_events:
+            if ev["source_kind"] == "signal":
+                changed_by_tenant.setdefault(ev["tenant_id"], set()).add(ev["mapped_source_id"])
+        for tid, changed_ids in changed_by_tenant.items():
+            visible = await fetch_all(session, """
+                SELECT rs.center_id FROM replica_signals rs JOIN fleet_installations fi
+                  ON fi.tenant_id=rs.tenant_id AND fi.origin_installation_id=rs.origin_installation_id
+                WHERE rs.tenant_id=:tid AND rs.center_id=ANY(CAST(:ids AS uuid[]))
+                  AND rs.accessible=TRUE AND rs.status='ACTIVE' AND fi.enrollment_state <> 'REVOKED'
+                """, {"tid":tid,"ids":list(changed_ids)})
+            payloads = _latest_ids_payloads(tid, sorted(str(r["center_id"]) for r in visible), [], None)
+            if payloads:
+                await execute(session, "SELECT pg_notify(:channel, payload) FROM unnest(CAST(:payloads AS text[])) AS chunks(payload)",
+                              {"channel":NOTIFY_CHANNEL_STREAM,"payloads":payloads})
+
     return {"applied": applied, "waiting_metadata": waiting_meta, "fenced": fenced, "td_failed": td_failed}
 
 
