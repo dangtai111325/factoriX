@@ -2973,16 +2973,50 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
         assert good['total_production_rate']==275 and good['total_power']==9700
         assert good['specific_energy_rate']==pytest.approx(9700/275)
         assert good['coverage']=='2/2' and good['status']==SM.STRICT_STATUS_VALID
+        before_boundary=await body(now+timedelta(milliseconds=4499))
+        assert before_boundary['coverage']=='2/2' and before_boundary['total_production_rate']==275
         at_boundary=await body(now+timedelta(milliseconds=4500))
         assert at_boundary['coverage']=='2/2' and at_boundary['total_production_rate']==275
         stale=await body(now+timedelta(milliseconds=4501))
         assert stale['total_production_rate'] is None and stale['reason']==SM.REASON_AGE
-        await _sql(center,"UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=:id",id=peers[1])
+        assert stale['coverage']=='0/2'
+
         from dataclasses import replace
-        origin,otid,samples=inputs[0]
+
+        async def refresh(index, at, values, seq, *, acquired=None):
+            origin,otid,samples=inputs[index]
+            observed=acquired or at
+            refreshed=[(mid,replace(sample,source_time=observed,received_time=at,acquired_at=observed,
+                                    value=value,sample_seq=seq,event_uid=str(uuid4())),dt,unit)
+                       for (mid,sample,dt,unit),value in zip(samples,values,strict=True)]
+            assert len(await persist_live_latest(center,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,
+                                                 authorized=refreshed,received_at=at))==2
+
         at=now+timedelta(seconds=6)
-        refreshed=[(mid,replace(sample,source_time=at,received_time=at,acquired_at=at,sample_seq=2,event_uid=str(uuid4())),dt,unit) for mid,sample,dt,unit in samples]
-        await persist_live_latest(center,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=refreshed,received_at=at)
+        await refresh(0,at,(130.,4600.),2)
+        partial=await body(at)
+        assert partial['coverage']=='1/2' and partial['total_power'] is None
+        at+=timedelta(milliseconds=1999)
+        await refresh(1,at,(170.,5400.),2)
+        recovered=await body(at)
+        assert recovered['coverage']=='2/2' and recovered['total_production_rate']==300
+        assert recovered['total_power']==10000 and recovered['specific_energy_rate']==pytest.approx(10000/300)
+        at+=timedelta(milliseconds=1)
+        await refresh(1,at,(170.,5400.),3)
+        assert (await body(at))['status']==SM.STRICT_STATUS_VALID
+        at+=timedelta(milliseconds=1)
+        await refresh(1,at,(170.,5400.),4)
+        skewed=await body(at)
+        assert skewed['coverage']=='2/2' and skewed['reason']==SM.REASON_SKEW
+        assert skewed['total_power'] is None
+        at+=timedelta(seconds=1)
+        await refresh(0,at,(-170.,4600.),3)
+        zero=await body(at)
+        assert zero['total_production_rate']==0 and zero['total_power']==10000
+        assert zero['specific_energy_rate'] is None
+        await _sql(center,"UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=:id",id=peers[1])
+        at+=timedelta(seconds=1)
+        await refresh(0,at,(130.,4600.),4)
         lost=await body(at)
         assert lost['total_power'] is None and lost['factory_02_power'] is None and lost['coverage']=='1/2'
 
