@@ -8,6 +8,7 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
@@ -844,12 +845,27 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
         SELECT id, stream_kind, stream_generation, seq, event_key FROM replication_outbox
         WHERE tenant_id = :tid AND peer_trust_id = :ptid AND state = 'RECEIPTED'
         ORDER BY seq ASC
-        LIMIT 250
+        LIMIT 750
         """,
         {"tid": tenant_id, "ptid": ptid},
     )
-    if receipted_rows:
-        keys_param = ",".join(f"{r['stream_kind']}|{r['event_key']}" for r in receipted_rows)
+    # Drain receipts in bounded URLs; one cycle may send 600 records, so ACK capacity
+    # must not be artificially limited to 250. Keep the protocol-v1 delimiter format.
+    ack_chunks = []
+    chunk = []
+    size = 0
+    for row in receipted_rows:
+        key = quote(f"{row['stream_kind']}|{row['event_key']}", safe="|:")
+        if chunk and (size + len(key) + 1 > 7000 or len(chunk) >= 500):
+            ack_chunks.append(chunk)
+            chunk, size = [], 0
+        chunk.append((row,key))
+        size += len(key) + 1
+    if chunk:
+        ack_chunks.append(chunk)
+    for ack_chunk in ack_chunks:
+        keys_param = ",".join(key for _,key in ack_chunk)
+        ack_rows = [row for row,_ in ack_chunk]
         try:
             ack_code, ack_body, _ = await fetch_peer_json(
                 str(trust["peer_endpoint"]),
@@ -865,7 +881,7 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                 ts_now = utcnow()
                 done_ids = []
                 applied = []
-                for rr in receipted_rows:
+                for rr in ack_rows:
                     dst = ack_map.get((str(rr["stream_kind"]), str(rr["event_key"])))
                     if dst == "APPLIED":
                         changed = await fetch_one(
@@ -1094,6 +1110,16 @@ async def query_ingest_acks(session: AsyncSession, *, peer: dict[str, Any], keys
     pairs = [k.split("|", 1) for k in keys.split(",") if "|" in k]
     if not pairs:
         return {"statuses": []}
+    if _is_postgres(session):
+        pairs = pairs[:500]
+        rows = await fetch_all(session, """SELECT i.stream_kind, i.event_key, i.state, i.reason_code
+            FROM unnest(CAST(:kinds AS text[]), CAST(:keys AS text[])) AS k(kind,event_key)
+            JOIN replication_inbox i ON i.tenant_id=:tid AND i.origin_installation_id=:oiid
+              AND i.stream_kind=k.kind AND i.event_key=k.event_key""",
+            {"tid":peer["tenant_id"],"oiid":peer["origin_installation_id"],
+             "kinds":[k[0] for k in pairs],"keys":[k[1] for k in pairs]})
+        return {"statuses":[{"stream_kind":r["stream_kind"],"event_key":r["event_key"],
+                              "status":str(r["state"]),"reason_code":r.get("reason_code")} for r in rows]}
     statuses: list[dict[str, Any]] = []
     for skind, ekey in pairs[:500]:
         row = await fetch_one(
