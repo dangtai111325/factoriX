@@ -683,14 +683,14 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
         await pg.execute("INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES ($1,$2,$3,$4,'signal',$5,$6)",uuid4(),tid,origin,otid,sig_oid,sig_mapped)
         await pg.execute("INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type) VALUES ($1,$2,$3,$4,$5,'power','Power','float64')",sig_mapped,tid,origin,sig_oid,rid)
         sigstable, sigsub = 'st_live_signal', 'qa_live_signal'
-        sigcols = [{'name':'ts','td_type':'TIMESTAMP'}, {'name':'event_key','td_type':'VARCHAR','length':64,'primary_key':True}, {'name':'value_f64','td_type':'DOUBLE'}]
+        sigcols = [{'name':'ts','td_type':'TIMESTAMP'}, {'name':'event_key','td_type':'VARCHAR','length':64,'primary_key':True}, {'name':'value_f64','td_type':'DOUBLE'}, {'name':'quality','td_type':'VARCHAR','length':16}]
         sspec = {'database':db,'name':sigstable,'columns':sigcols}
         bspec = {'database':db,'stable':sigstable,'name':sigsub,'recording':{'mode':signal_mode,'start_recording':True,**({'interval_ms':5000} if signal_mode=='INTERVAL' else {})},'bindings':[{'source_kind':'signal','signal_id':str(sig_mapped),'target_column':'value_f64'}]}
         async with maker() as session, session.begin():
             await service._register(session,tid,'stable',sspec,{},db,sigstable,'fixture-sig-stable')
             bindings=await service.resolve_bindings(session,tid,subtable_spec_from(bspec),stable_spec_from(sspec).columns,bspec)
             await service._register(session,tid,'subtable',bspec,{'bindings':bindings},db,sigsub,'fixture-sig-subtable')
-        await td.execute_sql(f"CREATE TABLE `{db}`.`{sigsub}` (`ts` TIMESTAMP, `event_key` VARCHAR(64), `value_f64` DOUBLE)")
+        await td.execute_sql(f"CREATE TABLE `{db}`.`{sigsub}` (`ts` TIMESTAMP, `event_key` VARCHAR(64), `value_f64` DOUBLE, `quality` VARCHAR(16))")
         assert await pg.fetchval("SELECT count(*) FROM storage_bindings WHERE tenant_id=$1 AND physical_subtable=$2 AND signal_id IS NULL AND canonical_source_id=$3",tid,sigsub,f'sig:{sig_mapped}')==1
         base=now.replace(second=now.second-now.second%5)
         offsets=(0,1,5) if signal_mode=='INTERVAL' else (0,1,2)
@@ -713,25 +713,31 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
         async with maker() as session, session.begin():
             assert await persist_live_latest(session,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=[(sig_mapped,paused,'float64',None)],received_at=at)==(sig_mapped,)
         assert await dispatcher.run_once()==4
-        rows=await td.query_rows(f"SELECT value_f64 FROM `{db}`.`{sigsub}` ORDER BY ts")
+        rows=await td.query_rows(f"SELECT value_f64, quality FROM `{db}`.`{sigsub}` ORDER BY ts")
         assert [float(r['value_f64']) for r in rows]==[10.,20.,20.,20.]
+        assert [r['quality'] for r in rows]==['GOOD','GOOD','BAD','GOOD']
         from factorix.modules.historian_service import query_historian
         from factorix.modules.history_repository import TDengineHistoryRepository
         async with maker() as session:
             result=await query_historian(session,tid,{'sources':[str(sig_mapped)],'start':(base-timedelta(seconds=1)).isoformat(),'end':(base+timedelta(seconds=15)).isoformat(),'mode':'recorded','resolution':'raw'},history_provider=TDengineHistoryRepository(td))
             series=result['series_list'][0]
             assert [float(point['value']) for point in series['points']]==[10.,20.,20.,20.]
+            assert [point['quality'] for point in series['points']]==['GOOD','GOOD','BAD','GOOD']
             assert all(point['record_kind']=='MANAGED_RECORDED' for point in series['points'])
             assert series['recorded_in'][0]['token']==f'subtable:{db}.{sigsub}:value_f64'
             payload={'sources':[f'subtable:{db}.{sigsub}:value_f64'],'start':(base-timedelta(seconds=1)).isoformat(),'end':(base+timedelta(seconds=15)).isoformat(),'mode':'recorded','resolution':'raw'}
             explicit=await query_historian(session,tid,payload,history_provider=TDengineHistoryRepository(td))
             assert [float(point['value']) for point in explicit['series_list'][0]['points']]==[10.,20.,20.,20.]
+            assert [point['quality'] for point in explicit['series_list'][0]['points']]==['GOOD','GOOD','BAD','GOOD']
+            missing=await query_historian(session,tid,{**payload,'sources':[f'subtable:{db}.{sigsub}:missing_column']},history_provider=TDengineHistoryRepository(td))
+            assert not missing['series_list'][0]['points']
+            assert missing['series_list'][0]['status']=='NO_VALUE_COLUMN'
         alternate='qa_live_signal_alternate'
         alt_spec={**bspec,'name':alternate}
         async with maker() as session, session.begin():
             alt_bindings=await service.resolve_bindings(session,tid,subtable_spec_from(alt_spec),stable_spec_from(sspec).columns,alt_spec)
             await service._register(session,tid,'subtable',alt_spec,{'bindings':alt_bindings},db,alternate,'fixture-alternate')
-        await td.execute_sql(f"CREATE TABLE `{db}`.`{alternate}` (`ts` TIMESTAMP, `event_key` VARCHAR(64), `value_f64` DOUBLE)")
+        await td.execute_sql(f"CREATE TABLE `{db}`.`{alternate}` (`ts` TIMESTAMP, `event_key` VARCHAR(64), `value_f64` DOUBLE, `quality` VARCHAR(16))")
         async with maker() as session:
             ambiguous=await query_historian(session,tid,{**payload,'sources':[str(sig_mapped)]},history_provider=TDengineHistoryRepository(td))
             assert not ambiguous['series_list'][0]['points']
