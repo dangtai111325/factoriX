@@ -618,3 +618,49 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback() -> 
 async def _raw_values(td: TDEngineClient, db_name: str, sig_id: UUID, start: datetime, end: datetime) -> list[float]:
     rows = await td.query_range(db_name, op_subtable_name(sig_id, "float64"), start=start, end=end, columns=("ts", "val"))
     return [float(r["val"]) for r in rows]
+
+
+@pytest.mark.asyncio
+async def test_live_model_outbox_atomic_commit_and_physical_interval_readback():
+    from factorix.application.replication.live_apply import persist_live_latest
+    from factorix_core.contracts.replication_live import LiveSample
+    pg = await asyncpg.create_pool(_pg_dsn(), min_size=1, max_size=4)
+    engine = create_async_engine(_pg_sa_dsn())
+    maker = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
+    td = TDEngineClient(_td_dsn())
+    seeded = None
+    origin, otid, source, mapped = (uuid4() for _ in range(4))
+    try:
+        seeded = await _seed_tenant(pg, td)
+        tid = seeded['tenant_id']
+        async with pg.acquire() as conn:
+            await conn.execute("INSERT INTO replica_models (center_id,tenant_id,origin_installation_id,origin_id,name) VALUES ($1,$2,$3,$4,'Live test model')",mapped,tid,origin,source)
+            await conn.execute("UPDATE storage_bindings SET model_id=$1, canonical_source_id='model:' || $1::text || ':' || model_field_path WHERE tenant_id=$2",mapped,tid)
+        REC.invalidate_bindings(tid)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        sample = LiveSample('model',str(source),1,1,'live-model-1',now,now,now,{'a':125.,'b':150.,'d':275.},'GOOD')
+        async def apply(session):
+            return await persist_live_latest(session,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=[(mapped,sample,'json',None)],received_at=now)
+        with pytest.raises(RuntimeError,match='fixture rollback'):
+            async with maker() as session, session.begin():
+                assert await apply(session)==(mapped,)
+                raise RuntimeError('fixture rollback')
+        assert await pg.fetchval('SELECT count(*) FROM storage_record_outbox WHERE tenant_id=$1',tid)==0
+        assert await pg.fetchval('SELECT count(*) FROM replica_latest WHERE tenant_id=$1',tid)==0
+        async with maker() as session, session.begin():
+            assert await apply(session)==(mapped,)
+        async with maker() as session, session.begin():
+            assert await apply(session)==()
+        assert await pg.fetchval('SELECT count(*) FROM storage_record_outbox WHERE tenant_id=$1',tid)==1
+        dispatcher=REC.RecordingDispatcher(td_client=td,session_factory=maker)
+        assert await dispatcher.run_once()==1
+        rows=await td.query_rows(f"SELECT value_a,value_b,value_d FROM `{seeded['db_name']}`.`{SUBTABLE}`")
+        assert [(float(r['value_a']),float(r['value_b']),float(r['value_d'])) for r in rows]==[(125.,150.,275.)]
+        assert await pg.fetchval("SELECT count(*) FROM storage_record_outbox WHERE tenant_id=$1 AND status='CONFIRMED'",tid)==1
+    finally:
+        if seeded is not None:
+            tid=seeded['tenant_id']; REC.invalidate_bindings(tid)
+            await pg.execute('DELETE FROM replica_latest WHERE tenant_id=$1',tid)
+            await pg.execute('DELETE FROM replica_models WHERE tenant_id=$1',tid)
+            await _cleanup_tenant(pg,td,tid,'test-w08-live-model')
+        await td.close(); await engine.dispose(); await pg.close()
