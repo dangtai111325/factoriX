@@ -278,6 +278,7 @@ class EdgeLiveContext:
     generation: str = "generation-1"
     scope_resource_ids: tuple[str, ...] = ()
     paused: bool = False
+    key_version: int = 1
 
 
 @dataclass
@@ -722,6 +723,7 @@ def _context_fingerprint(context: EdgeLiveContext) -> str:
         "endpoint": context.endpoint,
         "tls_fingerprint": context.tls_fingerprint,
         "token_sha256": hashlib.sha256(context.token.encode("utf-8")).hexdigest(),
+        "key_version": context.key_version,
         "export_scope": dict(context.export_scope),
         "policy": dict(context.policy) if context.policy is not None else None,
         "ancestors": {str(k): list(v) for k, v in sorted(context.ancestors.items())},
@@ -764,7 +766,7 @@ async def load_edge_live_context(session: Any, *, now: datetime | None = None) -
         """
         SELECT id, tenant_id, peer_installation_id, peer_tenant_id, peer_endpoint,
                peer_tls_fingerprint, encrypted_token, scopes_json, export_scope_json,
-               sync_paused, state, revoked_at, expires_at
+               sync_paused, state, revoked_at, expires_at, key_version
         FROM peer_trust
         WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING')
         LIMIT 1
@@ -878,6 +880,7 @@ async def load_edge_live_context(session: Any, *, now: datetime | None = None) -
         generation=f"gen-{catalog_rev}-{policy_rev}",
         scope_resource_ids=scope_resource_ids,
         paused=bool(trust.get("sync_paused")),
+        key_version=int(trust.get("key_version") or 1),
     )
 
 

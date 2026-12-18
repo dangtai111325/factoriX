@@ -1,7 +1,7 @@
 """Explicit peer transport activation, used only with migration 0028."""
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.modules.common import fetch_one, execute
+from factorix.modules.common import fetch_one, execute, execute_rowcount
 from factorix.platform.errors import AppError
 
 
@@ -37,7 +37,10 @@ async def activate_edge_after_snapshot(context, ack) -> None:
         current = await load_edge_live_context(session)
         if current is None or current.paused or _context_fingerprint(current) != _context_fingerprint(context):
             raise AppError(409, 'LIVE_CONTEXT_CHANGED', 'Live peer changed before transport activation.')
-        await execute(session, """UPDATE peer_trust SET live_transport='WSS_V1'
+        changed = await execute_rowcount(session, """UPDATE peer_trust SET live_transport='WSS_V1'
             WHERE id=:id AND tenant_id=:tid AND direction='EDGE_TO_CENTER'
-              AND state IN ('ACTIVE','ROTATING') AND NOT sync_paused""",
-            {'id':as_uuid(context.peer_trust_id),'tid':as_uuid(context.tenant_id)})
+              AND key_version=:version AND state IN ('ACTIVE','ROTATING') AND NOT sync_paused
+              AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now())""",
+            {'id':as_uuid(context.peer_trust_id),'tid':as_uuid(context.tenant_id),'version':context.key_version})
+        if changed != 1:
+            raise AppError(409, 'LIVE_CONTEXT_CHANGED', 'Live peer activation did not update its original binding.')
