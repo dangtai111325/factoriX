@@ -615,6 +615,9 @@ async def evaluate_once(
     qualities: Mapping[str, str | None] | None = None,
 ) -> EvalResult:
     """Evaluate a compiled body against current data, resolving ``value_at`` lookups in rounds."""
+    if compiled.strict is not None:
+        readings = await load_strict_readings(session, tenant_id, compiled.signal_ids, now=now)
+        return evaluate_strict_model(compiled, readings, now)
     if samples is None:
         samples, qualities = await load_samples(session, tenant_id, compiled.signal_ids)
     qualities = qualities or {}

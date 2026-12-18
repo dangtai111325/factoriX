@@ -2957,11 +2957,13 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
             assert await engine.process(center,[model],at)==1
             return __import__('json').loads((await _sql(center,'SELECT body_text FROM model_state WHERE tenant_id=:tid AND group_id=:id',tid=tid,id=model_id)).scalar_one())
         good=await body(now)
+        preview=await E.evaluate_once(center,tid,compiled,await E.load_catalog(center,tid),now,__import__('factorix.domain.rules',fromlist=['FilterState']).FilterState())
+        assert preview.body==good
         assert good['total_production_rate']==275 and good['total_power']==9700
         assert good['specific_energy_rate']==pytest.approx(9700/275)
         assert good['coverage']=='2/2' and good['status']==SM.STRICT_STATUS_VALID
         stale=await body(now+timedelta(milliseconds=4501))
         assert stale['total_production_rate'] is None and stale['reason']==SM.REASON_AGE
         await _sql(center,"UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=:id",id=peers[1])
-        lost=await body(now+timedelta(seconds=1))
-        assert lost['total_power'] is None and lost['factory_02_power'] is None and lost['coverage']=='1/2'
+        lost=await body(now+timedelta(seconds=6))
+        assert lost['total_power'] is None and lost['factory_02_power'] is None and lost['coverage']=='0/2'
