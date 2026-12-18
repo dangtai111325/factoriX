@@ -2779,3 +2779,51 @@ async def test_trip_transitions_survive_one_flush_and_receipt_replay(monkeypatch
             latest = (await _sql(center, "SELECT value_json FROM replica_latest WHERE tenant_id=:tid AND mapped_source_id=:id",
                                  tid=ctid, id=mapped)).scalar_one()
             assert latest == {"v": 0.0}
+
+
+@pytest.mark.asyncio
+async def test_real_pg_receiver_two_batches_sparse_and_replay_cost():
+    from time import perf_counter
+    from sqlalchemy import event as sa_event
+
+    engine = _committed_engine()
+    tid, origin, otid, source, generation = (uuid4() for _ in range(5))
+    count = 0
+    def count_sql(*args):
+        nonlocal count
+        count += 1
+    sa_event.listen(engine.sync_engine, "before_cursor_execute", count_sql)
+    peer = dict(tenant_id=tid, origin_installation_id=origin, origin_tenant_id=otid)
+    ts = datetime.now(timezone.utc).isoformat()
+    def make(seq, gen=generation):
+        payload = dict(protocol_version=1, event_time=ts, value=seq, quality="GOOD", data_type="float64")
+        return dict(stream_kind="signal_operational", stream_generation=str(gen), seq=seq,
+                    source_kind="signal", origin_source_id=str(source), event_key=f"{gen}:{seq}",
+                    payload=payload, content_hash=canonical_hash(payload))
+    async def ingest(events):
+        async with AsyncSession(engine) as session, session.begin():
+            return await ingest_replication_batch(session, peer=peer, body={"events": events})
+    try:
+        async with AsyncSession(engine) as setup, setup.begin():
+            await _seed_tenant(setup, tid)
+        first = [make(seq) for seq in range(1, 502) if seq != 3]
+        second = [make(3)] + [make(seq) for seq in range(502, 1001)]
+        count = 0
+        started = perf_counter()
+        for rows, prefix in ((first, 2), (second, 1000)):
+            result = await ingest(rows)
+            assert [r['status'] for r in result['results']] == ['RECEIVED'] * 500
+            assert result['received_checkpoints'][f'signal_operational:{generation}'] == prefix
+        print(f'RECEIVER_COST statements={count} elapsed_s={perf_counter()-started:.6f}')
+        replay = await asyncio.gather(ingest(first), ingest(first))
+        assert all(r['status'] == 'DUPLICATE_RECEIVED' for response in replay for r in response['results'])
+        other = make(1, uuid4())
+        result = await ingest([other, other, {**other, 'event_key': 'conflicting-seq'}])
+        assert [r['status'] for r in result['results']] == ['RECEIVED','DUPLICATE_RECEIVED','IDENTITY_CONFLICT']
+        async with AsyncSession(engine) as verify:
+            assert (await _sql(verify, 'SELECT count(*) FROM replication_inbox WHERE tenant_id=:tid', tid=tid)).scalar_one() == 1001
+            assert (await _sql(verify, 'SELECT contiguous_received FROM replication_checkpoints WHERE tenant_id=:tid AND stream_generation=:gen', tid=tid, gen=generation)).scalar_one() == 1000
+    finally:
+        sa_event.remove(engine.sync_engine, "before_cursor_execute", count_sql)
+        await _purge_committed_tenant(engine, tid)
+        await engine.dispose()
