@@ -707,6 +707,7 @@ async def query_historian(
     )
     # Session-bound series (PG fallback, designer recorded/reconstructed, or Edge replica) cannot run concurrently.
     session_bound: dict[str, dict[str, Any]] = {}
+    managed_reads: dict[str, dict[str, Any]] = {}
     for window in [(start_dt, end_dt)] + ([(start_dt - timedelta(milliseconds=compare_ms),
                                             end_dt - timedelta(milliseconds=compare_ms))] if compare_ms else []):
         for src in sources:
@@ -721,11 +722,7 @@ async def query_historian(
                     elif ctx.reader is None:
                         session_bound[key] = {"points": [], "total": 0, "status": "UNAVAILABLE", "recorded_in": targets}
                     else:
-                        target = targets[0]
-                        info = await _read_table_series(ctx.reader, src, db=target['database'], table=target['subtable'], value_col=target['column'], start_dt=window[0], end_dt=window[1], epoch=ctx.epoch, resolution=ctx.resolution, max_points=ctx.max_points, cursor=ctx.cursor, bucket_ms=ctx.bucket_ms, record_kind="MANAGED_RECORDED")
-                        info.update(fidelity="managed_recorded", provenance={**meta['provenance'], "fidelity": "center_managed_latest"}, recorded_in=targets)
-                        info.setdefault('notes', []).append("Center Managed · recorded from received Latest, not every Edge sample.")
-                        session_bound[key] = info
+                        managed_reads[key] = targets[0]
                 else:
                     info = await query_replica_history(session, tenant_id, src, meta, window[0], window[1], max_points, mode=mode)
                     if targets:
@@ -754,7 +751,20 @@ async def query_historian(
         if pre is not None:
             return pre
         async with sem:
-            return await _series_info(ctx, src, w_start, w_end)
+            target = managed_reads.get(f"{src.key}|{w_start.isoformat()}")
+            if target is None:
+                return await _series_info(ctx, src, w_start, w_end)
+            try:
+                info = await _read_table_series(
+                    ctx.reader, src, db=target["database"], table=target["subtable"], value_col=target["column"],
+                    start_dt=w_start, end_dt=w_end, epoch=ctx.epoch, resolution=ctx.resolution,
+                    max_points=ctx.max_points, cursor=ctx.cursor, bucket_ms=ctx.bucket_ms, record_kind="MANAGED_RECORDED",
+                )
+            except TDEngineError:
+                info = {"points": [], "total": 0, "status": "ERROR", "notes": ["Center Managed history query failed."]}
+            info.update(fidelity="managed_recorded", provenance={**replica_meta[src.key]["provenance"], "fidelity": "center_managed_latest"}, recorded_in=center_targets[src.key])
+            info.setdefault("notes", []).append("Center Managed · recorded from received Latest, not every Edge sample.")
+            return info
 
     windows = [(start_dt, end_dt)]
     if compare_ms:
