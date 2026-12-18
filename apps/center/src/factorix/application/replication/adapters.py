@@ -548,14 +548,18 @@ async def load_replica_latest_states(
         FROM replica_signals rs
         JOIN fleet_installations fi
           ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rs.tenant_id AND im.center_id=rs.center_id
+          AND im.origin_installation_id=rs.origin_installation_id AND im.origin_id=rs.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='signal'
         LEFT JOIN replica_latest rl
           ON rl.tenant_id = rs.tenant_id AND rl.mapped_source_id = rs.center_id
          AND rl.representation = 'signal' AND rl.origin_installation_id = rs.origin_installation_id
+         AND rl.origin_tenant_id=fi.origin_tenant_id
         WHERE rs.tenant_id = :tid
           AND rs.center_id = ANY(:ids)
           AND rs.status = 'ACTIVE'
           AND rs.accessible = TRUE
-          AND fi.enrollment_state <> 'REVOKED'
+          AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
         """,
         {"tid": tenant_id, "ids": signal_ids},
     )
@@ -658,6 +662,9 @@ async def load_replica_strict_inputs(
         FROM replica_signals rs
         JOIN fleet_installations fi
           ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rs.tenant_id AND im.center_id=rs.center_id
+          AND im.origin_installation_id=rs.origin_installation_id AND im.origin_id=rs.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='signal'
         WHERE rs.tenant_id = :tid AND rs.center_id = ANY(:ids)
         """,
         {"tid": tenant_id, "ids": signal_ids},
@@ -742,6 +749,9 @@ async def strict_origin_issues(
         FROM replica_signals rs
         LEFT JOIN fleet_installations fi
           ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rs.tenant_id AND im.center_id=rs.center_id
+          AND im.origin_installation_id=rs.origin_installation_id AND im.origin_id=rs.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='signal'
         WHERE rs.tenant_id = :tid AND rs.center_id = ANY(:ids)
         """,
         {"tid": tenant_id, "ids": signal_ids},
