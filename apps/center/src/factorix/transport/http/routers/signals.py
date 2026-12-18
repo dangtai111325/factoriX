@@ -63,9 +63,9 @@ async def patch_signal(signal_id: str, body: SignalPatch, request: Request, prin
 
 
 @router.delete("/api/v1/signals/{signal_id}")
-async def delete_signal(signal_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def delete_signal(signal_id: str, request: Request, version: int, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
-    return await collect.delete_signal(session, tenant_id, actor, parse_uuid(signal_id), correlation_id(request))
+    return await collect.delete_signal(session, tenant_id, actor, parse_uuid(signal_id), correlation_id(request), version=version)
 
 
 @router.get("/api/v1/signals/{signal_id}/usage")

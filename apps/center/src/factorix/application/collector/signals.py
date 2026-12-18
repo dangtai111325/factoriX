@@ -351,17 +351,40 @@ async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sign
     return result
 
 
-async def delete_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, signal_id: UUID, correlation_id: str) -> dict[str, Any]:
-    sig = await _signal(session, tenant_id, signal_id)
-    now = utcnow()
-    await execute(session, "UPDATE signal_definitions SET status = 'ARCHIVED', archived_at = COALESCE(archived_at, :now), version = version + 1, updated_at = :now WHERE id = :id AND tenant_id = :tenant_id", {"now": now, "id": signal_id, "tenant_id": tenant_id})
-    await _set_binding_enabled(session, [signal_id], False)
-    await _notify_config_changed(session, tenant_id)
-    await audit(session, tenant_id=tenant_id, event_type="SIGNAL_DELETE", actor_id=actor, entity_type="signal", entity_id=signal_id, before={"status": sig["status"]}, after={"status": "ARCHIVED"}, correlation_id=correlation_id)
-    from factorix.application.replication.catalog_export import emit_catalog_change_safely
-
-    await emit_catalog_change_safely(session, tenant_id=tenant_id, entity_kind="signal", entity_id=signal_id, operation="TOMBSTONE", payload={"status": "ARCHIVED"})
-    return {"id": str(signal_id), "status": "ARCHIVED"}
+async def delete_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, signal_id: UUID, correlation_id: str, *, version: int | None = None) -> dict[str, Any]:
+    params = {"tenant_id":tenant_id,"id":signal_id,"needle":f"%{signal_id}%"}
+    sig = await fetch_one(session,"SELECT * FROM signal_definitions WHERE tenant_id=:tenant_id AND id=:id FOR UPDATE",params)
+    if sig is None:
+        raise AppError(404,"NOT_FOUND","Signal not found.")
+    if version is None or int(sig["version"]) != version:
+        raise AppError(409,"VERSION_CONFLICT","Reload the signal before deleting it.")
+    checks = (
+        ("Bindings", "SELECT 1 FROM signal_bindings WHERE signal_id=:id"),
+        ("Formula", "SELECT 1 FROM formula_definitions WHERE signal_id=:id"),
+        ("Formula dependency", "SELECT 1 FROM formula_dependencies WHERE dependency_signal_id=:id"),
+        ("Model references", "SELECT 1 FROM model_refs WHERE tenant_id=:tenant_id AND ref_kind='signal' AND ref_id=:id"),
+        ("Recording bindings", "SELECT 1 FROM storage_bindings WHERE tenant_id=:tenant_id AND signal_id=:id"),
+        ("Storage field bindings", "SELECT 1 FROM storage_field_bindings WHERE tenant_id=:tenant_id AND signal_id=:id"),
+        ("Storage physical registry", "SELECT 1 FROM storage_physical_registry WHERE tenant_id=:tenant_id AND signal_id=:id"),
+        ("Storage dependencies", "SELECT 1 FROM storage_dependencies WHERE tenant_id=:tenant_id AND target_id=:id"),
+        ("Dashboard references", "SELECT 1 FROM dashboards WHERE tenant_id=:tenant_id AND draft_json::text ILIKE :needle"),
+        ("Dashboard history", "SELECT 1 FROM dashboard_revisions r JOIN dashboards d ON d.id=r.dashboard_id WHERE d.tenant_id=:tenant_id AND COALESCE(r.document_json::text,r.widget_configs_json::text) ILIKE :needle"),
+        ("Templates", "SELECT 1 FROM dashboard_templates WHERE tenant_id=:tenant_id AND document_json::text ILIKE :needle"),
+        ("Storage drafts", "SELECT 1 FROM storage_object_drafts WHERE tenant_id=:tenant_id AND spec_json::text ILIKE :needle"),
+        ("Pending capture", "SELECT 1 FROM replication_capture_intents WHERE tenant_id=:tenant_id AND source_id=:id AND source_kind='signal' AND state='PENDING'"),
+        ("Pending replication", "SELECT 1 FROM replication_outbox WHERE tenant_id=:tenant_id AND source_id=:id AND source_kind='signal' AND state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED','REPAIR','GAP')"),
+    )
+    blockers = [label for label,sql in checks if await fetch_one(session,sql+" LIMIT 1",params)]
+    if blockers:
+        raise AppError(409,"DELETE_BLOCKED","Signal has retained dependencies: "+", ".join(blockers))
+    await execute(session,"DELETE FROM latest_signal_state WHERE tenant_id=:tenant_id AND signal_id=:id",params)
+    if await execute_rowcount(session,"DELETE FROM signal_definitions WHERE tenant_id=:tenant_id AND id=:id AND version=:version",{**params,"version":version}) != 1:
+        raise AppError(409,"VERSION_CONFLICT","Signal changed during deletion.")
+    from factorix.application.replication.catalog_export import record_catalog_change
+    await record_catalog_change(session,tenant_id=tenant_id,entity_kind="signal",entity_id=signal_id,operation="TOMBSTONE",payload={"status":"DELETED"})
+    await _notify_config_changed(session,tenant_id)
+    await audit(session,tenant_id=tenant_id,event_type="SIGNAL_DELETE",actor_id=actor,entity_type="signal",entity_id=signal_id,before={"status":sig["status"],"version":version},after={"status":"DELETED"},correlation_id=correlation_id)
+    return {"id":str(signal_id),"status":"DELETED"}
 
 
 async def _signal(session: AsyncSession, tenant_id: UUID, signal_id: UUID) -> dict[str, Any]:

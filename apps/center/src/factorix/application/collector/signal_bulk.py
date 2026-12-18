@@ -25,6 +25,7 @@ from factorix.application.collector.signals import (
     _set_binding_enabled,
     _source_view,
     check_address_change,
+    delete_signal,
 )
 
 
@@ -474,6 +475,12 @@ async def bulk_action_signals(session: AsyncSession, tenant_id: UUID, actor: UUI
     ids = [as_uuid(row["id"]) for row in owned]
     if not ids:
         return {"affected": 0, "action": action}
+    if action == "delete":
+        if len(set(requested)) != len(ids) or not body.versions:
+            raise AppError(409,"DELETE_SCOPE_CHANGED","Reload the selected signals before deleting.")
+        for sid in sorted(ids):
+            await delete_signal(session,tenant_id,actor,sid,correlation_id,version=body.versions.get(str(sid)))
+        return {"affected":len(ids),"action":action}
     now = utcnow()
     if action == "enable":
         await _set_binding_enabled(session, ids, True)

@@ -509,7 +509,7 @@ export const SignalsCatalogPage: React.FC = () => {
     try {
       const result = await api<{ affected?: number }>('/api/v1/signals/bulk-action', {
         method: 'POST',
-        body: JSON.stringify({ signal_ids: ids, action }),
+        body: JSON.stringify({ signal_ids: ids, action, versions: Object.fromEntries(signals.filter(signal=>ids.includes(signal.id)).map(signal=>[signal.id,signal.version])) }),
       });
       setBulkAction(null);
       if (action === 'delete') {
@@ -581,7 +581,7 @@ export const SignalsCatalogPage: React.FC = () => {
     if (!sig) return;
     setDialogError(null);
     try {
-      await api(`/api/v1/signals/${encodeURIComponent(sig.id)}`, { method: 'DELETE' });
+      await api(`/api/v1/signals/${encodeURIComponent(sig.id)}?version=${sig.version ?? 0}`, { method: 'DELETE' });
       setDeleteTarget(null);
       if (selectedSignalId === sig.id) setSelectedSignal(null);
       setTrendSignals((prev) => prev.filter((s) => s.id !== sig.id));

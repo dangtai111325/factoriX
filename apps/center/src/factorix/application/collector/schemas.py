@@ -94,6 +94,7 @@ class SignalBulkPropertiesIn(BaseModel):
 class SignalBulkActionIn(BaseModel):
     signal_ids: list[str]
     action: str  # "enable" | "disable" | "delete"
+    versions: dict[str, int] | None = None
 
 
 class CaptureIn(BaseModel):
