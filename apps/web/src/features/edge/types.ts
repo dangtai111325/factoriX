@@ -14,7 +14,17 @@ export type SyncState =
   | 'UP_TO_DATE'
   | 'PAUSED'
   | 'BLOCKED'
-  | 'DEGRADED';
+  | 'DEGRADED'
+  | 'UNKNOWN'
+  | 'REVOKED';
+
+export type SyncProgress =
+  | 'UNKNOWN'
+  | 'EMPTY'
+  | 'TRANSMITTING'
+  | 'CATCHING_UP'
+  | 'PAUSED'
+  | 'REVOKED';
 
 export type MountStatus = 'UNBOUND' | 'ACTIVE' | 'SCOPE_CONFLICT' | 'DETACHED';
 
@@ -40,6 +50,7 @@ export interface FleetEdgeItem {
   link_status: LinkStatus;
   runtime_health: string;
   sync_state: SyncState;
+  sync_progress?: SyncProgress;
   desired_paused: boolean;
   desired_policy_revision: number;
   applied_policy_revision: number;
@@ -62,6 +73,8 @@ export interface FleetSummary {
   online: number;
   offline: number;
   catching_up: number;
+  unknown_progress?: number;
+  transmitting?: number;
   revoked: number;
 }
 

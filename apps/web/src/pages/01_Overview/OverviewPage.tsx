@@ -112,6 +112,8 @@ interface OverviewStats {
     online: number;
     offline: number;
     catching_up: number;
+    unknown_progress?: number;
+    transmitting?: number;
     pending_inbox: number;
     mirrored_resources: number;
     mirrored_signals: number;
@@ -467,8 +469,32 @@ export const OverviewPage: React.FC = () => {
     if (showFleet && !connectionLost) {
       const fleet = stats?.fleet_summary;
       if (!fleet) return { tone: 'neutral', label: 'Checking fleet', hint: 'Fleet status unavailable' };
+      const unknownProgress = fleet.unknown_progress ?? 0;
+      const transmitting = fleet.transmitting ?? 0;
       if (fleet.offline > 0) return { tone: 'warning', label: 'Edge offline', hint: `${fleet.offline} Edge offline` };
-      if (fleet.catching_up > 0 || qualityCounts.stale > 0 || qualityCounts.delayed > 0) return { tone: 'warning', label: 'Synchronization delayed', hint: `${fleet.catching_up} Edge catching up` };
+      if (fleet.catching_up > 0 || qualityCounts.stale > 0 || qualityCounts.delayed > 0) {
+        const syncHints = [
+          fleet.catching_up > 0 ? `${fleet.catching_up} Edge${fleet.catching_up === 1 ? '' : 's'} catching up` : '',
+          unknownProgress > 0 ? `${unknownProgress} Edge${unknownProgress === 1 ? '' : 's'} unknown` : '',
+          qualityCounts.stale > 0 ? `${qualityCounts.stale} stale signal${qualityCounts.stale === 1 ? '' : 's'}` : '',
+          qualityCounts.delayed > 0 ? `${qualityCounts.delayed} delayed signal${qualityCounts.delayed === 1 ? '' : 's'}` : '',
+        ].filter(Boolean);
+        return { tone: 'warning', label: 'Synchronization delayed', hint: syncHints.join(' · ') || 'Edge synchronization delayed' };
+      }
+      if (unknownProgress > 0) {
+        return {
+          tone: 'neutral',
+          label: 'Sync progress unknown',
+          hint: `${unknownProgress} of ${fleet.total} Edge${fleet.total === 1 ? '' : 's'} not measured yet${transmitting > 0 ? ` · ${transmitting} transmitting` : ''}`,
+        };
+      }
+      if (transmitting > 0) {
+        return {
+          tone: 'neutral',
+          label: 'Transmitting',
+          hint: `${transmitting} Edge${transmitting === 1 ? '' : 's'} transmitting normally · ${fleet.online} / ${fleet.total} online`,
+        };
+      }
       return { tone: 'neutral', label: 'Fleet online', hint: `${fleet.online} / ${fleet.total} Edge online` };
     }
 
@@ -527,6 +553,25 @@ export const OverviewPage: React.FC = () => {
   })();
 
   // ---- pipeline & storage summaries ----
+  const fleetSummary = stats?.fleet_summary;
+  const fleetUnknownProgress = fleetSummary?.unknown_progress ?? 0;
+  const fleetTransmitting = fleetSummary?.transmitting ?? 0;
+  const fleetCatchingValue = !fleetSummary
+    ? '—'
+    : fleetSummary.catching_up > 0
+      ? formatCount(fleetSummary.catching_up)
+      : fleetUnknownProgress > 0
+        ? '—'
+        : formatCount(0);
+  const fleetCatchingHint = (() => {
+    if (!fleetSummary) return undefined;
+    const parts = [
+      fleetSummary.catching_up > 0 ? `${fleetSummary.catching_up} catching up` : '',
+      fleetUnknownProgress > 0 ? `${fleetUnknownProgress} unknown` : '',
+      fleetTransmitting > 0 ? `${fleetTransmitting} transmitting` : '',
+    ].filter(Boolean);
+    return parts.length ? parts.join(' · ') : 'No measured backlog';
+  })();
   const infra = stats?.infrastructure_health || null;
   const growth = stats?.storage_growth || null;
   const measuredAt = growth?.measured_at;
@@ -866,7 +911,7 @@ export const OverviewPage: React.FC = () => {
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-2">
                     <Metric label="Edges online" value={`${stats.fleet_summary.online} / ${stats.fleet_summary.total}`} />
                     <Metric label="Offline" value={formatCount(stats.fleet_summary.offline)} />
-                    <Metric label="Catching up" value={formatCount(stats.fleet_summary.catching_up)} />
+                    <Metric label="Catching up" value={fleetCatchingValue} hint={fleetCatchingHint} />
                     <Metric
                       label="Mirrored signals"
                       value={formatCount(stats.fleet_summary.mirrored_signals)}

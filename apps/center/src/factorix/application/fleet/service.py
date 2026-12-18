@@ -21,6 +21,11 @@ from factorix.application.fleet.endpoint_policy import (
     resolve_and_check_target,
     validate_peer_https_url,
 )
+from factorix.application.fleet.progress import (
+    fleet_sync_progress as _fleet_sync_progress,
+    fleet_sync_state as _fleet_sync_state,
+    optional_nonneg_int as _optional_nonneg_int,
+)
 from factorix.application.installation import get_profile, require_capability
 from factorix.application.installation.service import validate_display_name
 from factorix.application.installation.tls_identity import ensure_tls_identity, read_tls_fingerprint
@@ -1126,21 +1131,6 @@ def _effective_link_status(row: dict[str, Any]) -> str:
     return st
 
 
-def _fleet_sync_state(row: dict[str, Any]) -> str:
-    if row.get("desired_paused"):
-        return "PAUSED"
-    summary = row.get("health_summary_json") or {}
-    axes = summary.get("axes") or {}
-    sync = axes.get("sync_health") or {}
-    if isinstance(sync, dict):
-        pending = sync.get("pending_outbox")
-        age = sync.get("oldest_pending_s")
-        # Pending bytes alone cannot establish that delivery is behind.
-        if (type(age) in (int, float) and age > 12) or (type(pending) is int and pending > 500):
-            return "CATCHING_UP"
-    return str(row["sync_state"])
-
-
 def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
     return {
         "id": str(row["id"]),
@@ -1156,6 +1146,7 @@ def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
         "link_status": _effective_link_status(row),
         "runtime_health": str(row["runtime_health"]),
         "sync_state": _fleet_sync_state(row),
+        "sync_progress": _fleet_sync_progress(row),
         "desired_paused": bool(row.get("desired_paused")),
         "desired_policy_revision": int(row["desired_policy_revision"]),
         "applied_policy_revision": int(row["applied_policy_revision"]),
@@ -1207,6 +1198,8 @@ async def list_fleet_edges(
         "online": sum(1 for x in items if x["link_status"] == "ONLINE"),
         "offline": sum(1 for x in items if x["link_status"] == "OFFLINE"),
         "catching_up": sum(1 for x in items if x["sync_state"] in {"INITIAL_SYNC", "CATCHING_UP"}),
+        "unknown_progress": sum(1 for x in items if x["sync_progress"] == "UNKNOWN"),
+        "transmitting": sum(1 for x in items if x["sync_progress"] == "TRANSMITTING"),
         "revoked": sum(1 for x in items if x["enrollment_state"] == "REVOKED"),
     }
 
@@ -1696,11 +1689,13 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
     from factorix.application.replication.capture import ALL_STREAMS
 
     # The pending index covers (tenant, peer, stream, seq). Do not scan the retained outbox
-    # on the heartbeat path. This is head age evidence, not an exact count or global minimum.
+    # on the heartbeat path. This is bounded per-stream head age and stream-head evidence,
+    # not an exact event count or global minimum.
     sync_stats = await fetch_one(
         session,
         """
-        SELECT MIN(head.created_at) AS oldest_pending
+        SELECT MIN(head.created_at) AS oldest_pending,
+               COUNT(*) AS pending_streams
         FROM unnest(CAST(:kinds AS text[])) AS kinds(kind)
         CROSS JOIN LATERAL (
             SELECT created_at FROM replication_outbox
@@ -1755,16 +1750,21 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
         except Exception:
             td_ok = False
 
+    oldest_pending = (sync_stats or {}).get("oldest_pending")
+    pending_streams = _optional_nonneg_int((sync_stats or {}).get("pending_streams"))
+    pending_bytes = _optional_nonneg_int(trust.get("pending_outbox_bytes"))
+
     axes = {
         "link_health": "ONLINE",
         "runtime_health": {"acquisition_ok": acq_ok, "ingestion_ok": ing_ok},
         "ot_connection_health": {"total": total_conns, "healthy": healthy_conns, "degraded": degraded_conns},
         "storage_health": {"postgres_ok": True, "tdengine_ok": td_ok},
         "sync_health": {
-            "pending_outbox": None,
-            "pending_bytes": int(trust.get("pending_outbox_bytes") or 0),
+            "pending_outbox": 0 if pending_streams == 0 else None,
+            "pending_bytes": pending_bytes,
+            "pending_streams": pending_streams,
             "quarantined": None,
-            "oldest_pending_s": max(0, (now - sync_stats["oldest_pending"]).total_seconds()) if (sync_stats or {}).get("oldest_pending") else None,
+            "oldest_pending_s": max(0.0, (now - oldest_pending).total_seconds()) if oldest_pending is not None else None,
         },
         "metadata_health": {"pushed_catalog_rev": int(trust.get("last_pushed_catalog_rev") or 0)},
         "data_freshness": {

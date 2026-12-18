@@ -12,6 +12,10 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.fleet.progress import (
+    fleet_sync_progress as _fallback_fleet_sync_progress,
+    fleet_sync_state as _fallback_fleet_sync_state,
+)
 from factorix.application.live.freshness_service import freshness_service
 from factorix.modules import storage_bindings as SB
 from factorix.modules.common import as_uuid, audit, fetch_all, fetch_one, iso_ms, parse_uuid, utcnow
@@ -1764,22 +1768,6 @@ def _normalize_health_summary(raw: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-def _fallback_fleet_sync_state(row: dict[str, Any]) -> str:
-    if row.get("desired_paused"):
-        return "PAUSED"
-    summary = _normalize_health_summary(row.get("health_summary_json"))
-    axes = summary.get("axes") or {}
-    sync = axes.get("sync_health") or {}
-    if isinstance(sync, dict):
-        pending = sync.get("pending_outbox")
-        age = sync.get("oldest_pending_s")
-        if (isinstance(age, (int, float)) and not isinstance(age, bool) and age > 12) or (
-            isinstance(pending, int) and not isinstance(pending, bool) and pending > 500
-        ):
-            return "CATCHING_UP"
-    return str(row.get("sync_state") or "IDLE")
-
-
 async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[str, Any]:
     edges = await _safe_all(
         session,
@@ -1813,15 +1801,23 @@ async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[
         {"tid": tenant_id},
     )
     try:
-        from factorix.application.fleet.service import _fleet_sync_state as fleet_sync_state
+        from factorix.application.fleet.service import (
+            _fleet_sync_progress as fleet_sync_progress,
+            _fleet_sync_state as fleet_sync_state,
+        )
     except Exception:  # pragma: no cover - defensive for partial imports in tests
         fleet_sync_state = _fallback_fleet_sync_state
+        fleet_sync_progress = _fallback_fleet_sync_progress
 
     now_dt = utcnow()
     eff_edges: list[dict[str, Any]] = []
     for e in edges:
         summary = _normalize_health_summary(e.get("health_summary_json"))
         row_for_sync = {**e, "health_summary_json": summary}
+        try:
+            sync_progress = str(fleet_sync_progress(row_for_sync))
+        except Exception:
+            sync_progress = _fallback_fleet_sync_progress(row_for_sync)
         try:
             sync_state = str(fleet_sync_state(row_for_sync))
         except Exception:
@@ -1831,6 +1827,7 @@ async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[
                 **e,
                 "link_status": _effective_link(e, now=now_dt),
                 "sync_state": sync_state,
+                "sync_progress": sync_progress,
                 "desired_paused": bool(e.get("desired_paused")),
                 "health_summary": summary,
             }
@@ -1838,11 +1835,15 @@ async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[
     online = sum(1 for e in eff_edges if e["link_status"] == "ONLINE")
     offline = sum(1 for e in eff_edges if e["link_status"] == "OFFLINE")
     catching_up = sum(1 for e in eff_edges if str(e.get("sync_state")).upper() in {"INITIAL_SYNC", "CATCHING_UP"})
+    unknown_progress = sum(1 for e in eff_edges if e.get("sync_progress") == "UNKNOWN")
+    transmitting = sum(1 for e in eff_edges if e.get("sync_progress") == "TRANSMITTING")
     return {
         "total": len(eff_edges),
         "online": online,
         "offline": offline,
         "catching_up": catching_up,
+        "unknown_progress": unknown_progress,
+        "transmitting": transmitting,
         "pending_inbox": int((pending_cnt or {}).get("cnt") or 0),
         "mirrored_resources": int((res_cnt or {}).get("cnt") or 0),
         "mirrored_signals": int((sig_cnt or {}).get("cnt") or 0),
@@ -1854,6 +1855,7 @@ async def center_fleet_overview(session: AsyncSession, tenant_id: UUID) -> dict[
                 "label": str(e["label"]),
                 "link_status": e["link_status"],
                 "sync_state": str(e["sync_state"]),
+                "sync_progress": str(e["sync_progress"]),
                 "desired_paused": bool(e.get("desired_paused")),
                 "runtime_health": str(e["runtime_health"]),
                 "health_summary": e.get("health_summary") or {},

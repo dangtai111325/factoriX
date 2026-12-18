@@ -195,6 +195,36 @@ export const EdgeDetailPage: React.FC = () => {
     health.center_paused && 'Center Paused',
     health.security_suspended && 'Security Suspended',
   ].filter(Boolean);
+  const syncAxes = (axes?.sync_health ?? {}) as Record<string, unknown>;
+  const metricNumber = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+  const pendingCount = metricNumber(syncAxes.pending_outbox);
+  const pendingStreams = metricNumber(syncAxes.pending_streams);
+  const oldestPending = metricNumber(syncAxes.oldest_pending_s);
+  const pendingDisplay =
+    pendingCount !== null
+      ? String(pendingCount)
+      : pendingStreams !== null && pendingStreams > 0
+        ? `${String(pendingStreams)} stream${pendingStreams === 1 ? '' : 's'}`
+        : '—';
+  const syncProgress = edge?.sync_progress;
+  const syncProgressText = (() => {
+    if (!syncProgress || syncProgress === 'UNKNOWN') return 'Unknown — not measured yet';
+    if (syncProgress === 'REVOKED') return 'Revoked — trust is revoked';
+    if (syncProgress === 'PAUSED') return 'Paused — synchronization is paused';
+    if (syncProgress === 'EMPTY') return 'Empty — no pending queue measured';
+    if (syncProgress === 'CATCHING_UP') {
+      const reasons: string[] = [];
+      if (oldestPending !== null && oldestPending > 12) reasons.push(`oldest pending ${oldestPending.toFixed(1)} s > 12 s`);
+      if (pendingCount !== null && pendingCount > 500) reasons.push(`${pendingCount} pending > 500`);
+      return `Catching up — ${reasons.length ? reasons.join('; ') : 'delivery is behind'}`;
+    }
+    const details: string[] = [];
+    if (pendingCount !== null) details.push(`${pendingCount} pending`);
+    else if (pendingStreams !== null && pendingStreams > 0) details.push(`${pendingStreams} stream${pendingStreams === 1 ? '' : 's'} with pending head`);
+    if (oldestPending !== null) details.push(`oldest ${oldestPending.toFixed(1)} s`);
+    return `Transmitting normally${details.length ? ` — ${details.join(', ')}` : ''}`;
+  })();
 
   return (
     <div className="space-y-5 pb-10 animate-in fade-in duration-200">
@@ -278,11 +308,12 @@ export const EdgeDetailPage: React.FC = () => {
             <div><strong>Runtime Health:</strong> {edge.runtime_health} · Acquisition {axisHealth('runtime_health', 'acquisition_ok')} · Ingestion {axisHealth('runtime_health', 'ingestion_ok')}</div>
             <div><strong>OT Connections:</strong> {axisValue('ot_connection_health', 'healthy', health.healthy_connections)} / {axisValue('ot_connection_health', 'total', health.local_connections)} healthy</div>
             <div><strong>Storage Health:</strong> PostgreSQL {axisHealth('storage_health', 'postgres_ok')} · TDengine {axisHealth('storage_health', 'tdengine_ok')}</div>
-            <div><strong>Sync Health:</strong> {axisValue('sync_health', 'pending_outbox')} pending · {axisValue('sync_health', 'pending_bytes')} bytes · {axisValue('sync_health', 'quarantined')} quarantined</div>
+            <div><strong>Sync Progress:</strong> {syncProgressText}</div>
+            <div><strong>Sync Health:</strong> {pendingDisplay} pending · {axisValue('sync_health', 'pending_bytes')} bytes · {axisValue('sync_health', 'quarantined')} quarantined</div>
             <div><strong>Metadata Health:</strong> Catalog revision {mirrors?.catalog_revision ?? edge.catalog_revision} · {axisValue('metadata_health', 'pushed_catalog_rev')} pushed</div>
             <div><strong>Data Freshness (Edge report):</strong> {axisValue('data_freshness', 'good_signals')} fresh good · {axisValue('data_freshness', 'delayed_signals')} delayed · {axisValue('data_freshness', 'stale_or_bad_signals')} stale / bad · {axisValue('data_freshness', 'no_data_signals')} no data</div>
             <div><strong>Source Quality:</strong> {axisValue('data_freshness', 'source_good_signals')} Good before transport freshness checks</div>
-            <div><strong>Oldest Pending:</strong> {axisValue('sync_health', 'oldest_pending_s')} s</div>
+            <div><strong>Oldest Pending:</strong> {oldestPending !== null ? `${oldestPending.toFixed(1)} s` : '—'}</div>
             <div><strong>Pause State:</strong> {pauseReasons.join(' · ') || (health.effective_paused ? 'Paused' : 'Active')}</div>
             <div><strong>Mount Status:</strong> {edge.mount_status} {edge.mount_alias ? `(${edge.mount_alias})` : ''}</div>
             <div><strong>Last Seen:</strong> {edge.last_seen_at ? new Date(edge.last_seen_at).toLocaleString() : 'Never'}</div>

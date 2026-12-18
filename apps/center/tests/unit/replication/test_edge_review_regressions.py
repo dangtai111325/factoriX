@@ -904,7 +904,8 @@ async def test_r22_edge_local_pause_survives_center_heartbeat(monkeypatch: pytes
 
 
 async def _heartbeat_payload(monkeypatch: pytest.MonkeyPatch, *, runtime: list[dict],
-                             conn_stats: dict) -> dict:
+                             conn_stats: dict, sync_stats: dict | None = None,
+                             trust_overrides: dict[str, Any] | None = None) -> dict:
     """Drive ``send_edge_heartbeat_once`` with real-shaped rows and return the posted body."""
     from unittest.mock import AsyncMock
 
@@ -913,8 +914,11 @@ async def _heartbeat_payload(monkeypatch: pytest.MonkeyPatch, *, runtime: list[d
              "center_paused": False, "security_suspended": False, "pending_outbox_bytes": 2048,
              "last_pushed_catalog_rev": 7, "peer_endpoint": "https://center.example.invalid",
              "peer_tls_fingerprint": "fixture"}
-    rows = [trust, conn_stats, {"c": 336}, {"pending": 3, "quarantined": 1}, {"good_cnt": 300, "bad_cnt": 36},
-            {"revision": 0}]
+    if trust_overrides:
+        trust.update(trust_overrides)
+    rows = [trust, conn_stats, {"c": 336},
+            sync_stats if sync_stats is not None else {"pending": 3, "quarantined": 1},
+            {"good_cnt": 300, "bad_cnt": 36}, {"revision": 0}]
     monkeypatch.setattr(fleet_svc, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
     monkeypatch.setattr(fleet_svc, "fetch_one", AsyncMock(side_effect=rows))
     for item in runtime:
@@ -965,6 +969,76 @@ async def test_r22_heartbeat_zeroes_connection_health_when_acquisition_down(monk
     assert payload["healthy_connections"] == 0
     assert payload["acquisition_ok"] is False
     assert payload["runtime_health"] == "DEGRADED"
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_reports_measured_empty_without_false_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = await _heartbeat_payload(
+        monkeypatch,
+        runtime=[{"role": "acquisition", "health": "OK"}, {"role": "ingestion", "health": "OK"}],
+        conn_stats={"total": 1, "healthy": 1, "degraded": 0},
+        sync_stats={"oldest_pending": None, "pending_streams": 0},
+    )
+    sync = payload["axes"]["sync_health"]
+    assert sync["pending_outbox"] == 0
+    assert sync["pending_streams"] == 0
+    assert sync["oldest_pending_s"] is None
+    assert sync["pending_bytes"] == 2048
+    assert sync["quarantined"] is None
+    row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": payload["axes"]}}
+    assert fleet_svc._fleet_sync_progress(row) == "EMPTY"
+    assert fleet_svc._fleet_sync_state(row) == "UP_TO_DATE"
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_reports_unknown_without_false_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = await _heartbeat_payload(
+        monkeypatch,
+        runtime=[{"role": "acquisition", "health": "OK"}, {"role": "ingestion", "health": "OK"}],
+        conn_stats={"total": 1, "healthy": 1, "degraded": 0},
+        sync_stats={"pending": 3, "quarantined": 1},
+        trust_overrides={"pending_outbox_bytes": None},
+    )
+    sync = payload["axes"]["sync_health"]
+    assert sync["pending_outbox"] is None
+    assert sync["pending_bytes"] is None
+    assert sync["pending_streams"] is None
+    assert sync["oldest_pending_s"] is None
+    row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": payload["axes"]}}
+    assert fleet_svc._fleet_sync_progress(row) == "UNKNOWN"
+    assert fleet_svc._fleet_sync_state(row) == "UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_preserves_measured_light_and_delayed_head_age(monkeypatch: pytest.MonkeyPatch) -> None:
+    light = await _heartbeat_payload(
+        monkeypatch,
+        runtime=[{"role": "acquisition", "health": "OK"}, {"role": "ingestion", "health": "OK"}],
+        conn_stats={"total": 1, "healthy": 1, "degraded": 0},
+        sync_stats={"oldest_pending": fleet_svc.utcnow() - timedelta(seconds=0.2), "pending_streams": 2},
+    )
+    light_sync = light["axes"]["sync_health"]
+    assert light_sync["pending_outbox"] is None
+    assert light_sync["pending_streams"] == 2
+    assert light_sync["pending_bytes"] == 2048
+    assert 0 <= light_sync["oldest_pending_s"] < 5
+    light_row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": light["axes"]}}
+    assert fleet_svc._fleet_sync_progress(light_row) == "TRANSMITTING"
+    assert fleet_svc._fleet_sync_state(light_row) == "UP_TO_DATE"
+
+    delayed = await _heartbeat_payload(
+        monkeypatch,
+        runtime=[{"role": "acquisition", "health": "OK"}, {"role": "ingestion", "health": "OK"}],
+        conn_stats={"total": 1, "healthy": 1, "degraded": 0},
+        sync_stats={"oldest_pending": fleet_svc.utcnow() - timedelta(seconds=20), "pending_streams": 1},
+    )
+    delayed_sync = delayed["axes"]["sync_health"]
+    assert delayed_sync["pending_outbox"] is None
+    assert delayed_sync["pending_streams"] == 1
+    assert delayed_sync["oldest_pending_s"] >= 19
+    delayed_row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": delayed["axes"]}}
+    assert fleet_svc._fleet_sync_progress(delayed_row) == "CATCHING_UP"
+    assert fleet_svc._fleet_sync_state(delayed_row) == "CATCHING_UP"
 
 
 @pytest.mark.asyncio
@@ -1226,22 +1300,201 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
 
 @pytest.mark.parametrize("pending_bytes", [0, 1, 650, None])
 def test_unknown_pending_count_does_not_infer_backlog_from_bytes(pending_bytes):
-    from factorix.application.fleet.service import _fleet_sync_state
+    from factorix.application.fleet.service import _fleet_sync_progress, _fleet_sync_state
 
     sync = {"pending_bytes": pending_bytes, "pending_outbox": None, "oldest_pending_s": 0.2}
     row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": {"sync_health": sync}}}
+    assert _fleet_sync_progress(row) == "TRANSMITTING"
     assert _fleet_sync_state(row) == "UP_TO_DATE"
     assert sync["pending_outbox"] is None
     sync["oldest_pending_s"] = None
-    assert _fleet_sync_state(row) == "UP_TO_DATE"
+    assert _fleet_sync_progress(row) == "UNKNOWN"
+    assert _fleet_sync_state(row) == "UNKNOWN"
     sync["oldest_pending_s"] = 12.1
+    assert _fleet_sync_progress(row) == "CATCHING_UP"
     assert _fleet_sync_state(row) == "CATCHING_UP"
     sync["oldest_pending_s"] = 0.2
+    assert _fleet_sync_progress(row) == "TRANSMITTING"
     assert _fleet_sync_state(row) == "UP_TO_DATE"
     sync["pending_outbox"] = 501
+    assert _fleet_sync_progress(row) == "CATCHING_UP"
     assert _fleet_sync_state(row) == "CATCHING_UP"
     row["desired_paused"] = True
+    assert _fleet_sync_progress(row) == "PAUSED"
     assert _fleet_sync_state(row) == "PAUSED"
+
+
+def _service_progress(row):
+    return fleet_svc._fleet_sync_progress(row)
+
+
+def _service_state(row):
+    return fleet_svc._fleet_sync_state(row)
+
+
+def _fallback_progress(row):
+    return adapters._fallback_fleet_sync_progress(row)
+
+
+def _fallback_state(row):
+    return adapters._fallback_fleet_sync_state(row)
+
+
+@pytest.mark.parametrize("progress_fn,state_fn", [
+    (_service_progress, _service_state),
+    (_fallback_progress, _fallback_state),
+])
+def test_fleet_progress_distinguishes_empty_light_delayed_unknown_and_terminal(progress_fn, state_fn):
+    def row(sync: dict[str, Any] | None = None, **overrides: Any) -> dict[str, Any]:
+        base = {
+            "sync_state": "UP_TO_DATE",
+            "enrollment_state": "CONFIRMED",
+            "link_status": "ONLINE",
+            "health_summary_json": {"axes": {"sync_health": sync or {}}},
+        }
+        base.update(overrides)
+        return base
+
+    empty = row({"pending_outbox": 0, "pending_streams": 0, "pending_bytes": 0})
+    assert progress_fn(empty) == "EMPTY"
+    assert state_fn(empty) == "UP_TO_DATE"
+    assert progress_fn(row({"pending_streams": 0})) == "EMPTY"
+    assert progress_fn(row({"pending_outbox": 0})) == "EMPTY"
+
+    # Bytes alone never prove empty, light, or delayed delivery.
+    for pending_bytes in (0, 1, 650, None):
+        unknown = row({"pending_bytes": pending_bytes})
+        assert progress_fn(unknown) == "UNKNOWN"
+        assert state_fn(unknown) == "UNKNOWN"
+    assert progress_fn(row({})) == "UNKNOWN"
+    assert state_fn({"sync_state": "UP_TO_DATE", "health_summary_json": None}) == "UNKNOWN"
+    assert progress_fn(row(health_summary_json='{"axes":{"sync_health":{"pending_bytes":0}}}')) == "UNKNOWN"
+
+    # Small fresh queues transmit normally regardless of byte size.
+    for sync in (
+        {"oldest_pending_s": 0.2},
+        {"oldest_pending_s": 12.0},
+        {"pending_outbox": 1, "oldest_pending_s": 0.2},
+        {"pending_outbox": 500, "oldest_pending_s": 0.2},
+        {"pending_streams": 2, "oldest_pending_s": 0.2},
+        {"pending_streams": 1},
+    ):
+        light = row(sync)
+        assert progress_fn(light) == "TRANSMITTING"
+        assert state_fn(light) == "UP_TO_DATE"
+
+    delayed = row({"oldest_pending_s": 12.1})
+    assert progress_fn(delayed) == "CATCHING_UP"
+    assert state_fn(delayed) == "CATCHING_UP"
+    assert progress_fn(row({"pending_outbox": 501})) == "CATCHING_UP"
+    # Age increases then clears immediately when the measured head age drops.
+    delayed["health_summary_json"] = {"axes": {"sync_health": {"oldest_pending_s": 0.2}}}
+    assert progress_fn(delayed) == "TRANSMITTING"
+    assert state_fn(delayed) == "UP_TO_DATE"
+
+    # Paused/revoked stay explicit and are never masked by delayed/unknown health.
+    for paused_row in (row({"oldest_pending_s": 30, "pending_outbox": 999}, desired_paused=True), row({}, desired_paused=True)):
+        assert progress_fn(paused_row) == "PAUSED"
+        assert state_fn(paused_row) == "PAUSED"
+    for revoked_row in (
+        row({"oldest_pending_s": 30}, enrollment_state="REVOKED"),
+        row({"pending_outbox": 999}, link_status="REVOKED"),
+        row({}, revoked_at=datetime.now(timezone.utc)),
+    ):
+        assert progress_fn(revoked_row) == "REVOKED"
+        assert state_fn(revoked_row) == "REVOKED"
+
+    # Booleans and negative values are not queue measurements.
+    assert progress_fn(row({"pending_outbox": True, "pending_streams": True, "oldest_pending_s": True})) == "UNKNOWN"
+    assert progress_fn(row({"oldest_pending_s": -1})) == "UNKNOWN"
+
+
+def test_fleet_sync_progress_helpers_are_shared_without_import_cycle():
+    from factorix.application.fleet import progress as fleet_progress
+
+    assert fleet_svc._fleet_sync_progress is fleet_progress.fleet_sync_progress
+    assert fleet_svc._fleet_sync_state is fleet_progress.fleet_sync_state
+    assert adapters._fallback_fleet_sync_progress is fleet_progress.fleet_sync_progress
+    assert adapters._fallback_fleet_sync_state is fleet_progress.fleet_sync_state
+
+
+def test_adapter_fallback_parses_json_health_summary_progress():
+    delayed = {"sync_state": "UP_TO_DATE", "health_summary_json": '{"axes":{"sync_health":{"pending_outbox":600}}}'}
+    assert adapters._fallback_fleet_sync_progress(delayed) == "CATCHING_UP"
+    assert adapters._fallback_fleet_sync_state(delayed) == "CATCHING_UP"
+    unknown = {"sync_state": "UP_TO_DATE", "health_summary_json": '{"axes":{"sync_health":{"pending_bytes":0}}}'}
+    assert adapters._fallback_fleet_sync_progress(unknown) == "UNKNOWN"
+    assert adapters._fallback_fleet_sync_state(unknown) == "UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_center_fleet_overview_exposes_derived_sync_progress(monkeypatch):
+    tid = uuid4()
+    now = datetime.now(timezone.utc)
+    base = {"origin_installation_id": uuid4(), "link_status": "ONLINE", "runtime_health": "HEALTHY",
+            "desired_paused": False, "last_seen_at": now, "last_successful_sync_at": now}
+    edge_rows = [
+        {**base, "id": uuid4(), "label": "Empty", "sync_state": "UP_TO_DATE",
+         "health_summary_json": {"axes": {"sync_health": {"pending_outbox": 0, "pending_streams": 0}}}},
+        {**base, "id": uuid4(), "label": "Light", "sync_state": "UP_TO_DATE",
+         "health_summary_json": {"axes": {"sync_health": {"pending_bytes": 650, "pending_streams": 1, "oldest_pending_s": 0.2}}}},
+        {**base, "id": uuid4(), "label": "Unknown", "sync_state": "UP_TO_DATE",
+         "health_summary_json": {"axes": {"sync_health": {"pending_bytes": 0}}}},
+        {**base, "id": uuid4(), "label": "Delayed", "sync_state": "UP_TO_DATE",
+         "health_summary_json": '{"axes":{"sync_health":{"pending_outbox":600}}}'},
+        {**base, "id": uuid4(), "label": "Paused", "sync_state": "PAUSED", "desired_paused": True, "health_summary_json": None},
+    ]
+
+    async def fake_safe_all(_s, sql, _p):
+        assert "health_summary_json" in sql
+        return edge_rows
+
+    async def fake_safe_one(_s, _sql, _p):
+        return {"cnt": 0}
+
+    monkeypatch.setattr(adapters, "_safe_all", fake_safe_all)
+    monkeypatch.setattr(adapters, "_safe_one", fake_safe_one)
+    result = await adapters.center_fleet_overview(SimpleNamespace(), tid)
+    by_label = {edge["label"]: edge for edge in result["edges"]}
+    assert by_label["Empty"]["sync_progress"] == "EMPTY" and by_label["Empty"]["sync_state"] == "UP_TO_DATE"
+    assert by_label["Light"]["sync_progress"] == "TRANSMITTING"
+    assert by_label["Unknown"]["sync_progress"] == "UNKNOWN" and by_label["Unknown"]["sync_state"] == "UNKNOWN"
+    assert by_label["Delayed"]["sync_progress"] == "CATCHING_UP" and by_label["Delayed"]["sync_state"] == "CATCHING_UP"
+    assert by_label["Paused"]["sync_progress"] == "PAUSED" and by_label["Paused"]["sync_state"] == "PAUSED"
+    assert result["catching_up"] == 1
+    assert result["unknown_progress"] == 1
+    assert result["transmitting"] == 1
+
+
+@pytest.mark.asyncio
+async def test_list_fleet_edges_serializes_sync_progress_without_false_zero(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    now = datetime.now(timezone.utc)
+    base = {
+        "origin_tenant_id": uuid4(), "peer_endpoint": "https://edge.example.invalid", "tls_fingerprint": "fixture",
+        "software_version": "2.0.0-edge", "protocol_min": 1, "protocol_max": 1, "link_status": "ONLINE",
+        "runtime_health": "HEALTHY", "desired_paused": False,
+        "desired_policy_revision": 1, "applied_policy_revision": 0, "last_seen_at": now,
+        "last_successful_sync_at": now, "version": 1, "mount_status": "UNBOUND", "mount_alias": None,
+        "center_parent_id": None, "origin_root_id": None, "catalog_revision": 0, "created_at": now,
+        "updated_at": now, "revoked_at": None, "enrollment_state": "CONFIRMED",
+    }
+    rows = [
+        {**base, "id": uuid4(), "origin_installation_id": uuid4(), "label": "Light", "sync_state": "UP_TO_DATE",
+         "health_summary_json": {"axes": {"sync_health": {"pending_bytes": 650, "oldest_pending_s": 0.2}}}},
+        {**base, "id": uuid4(), "origin_installation_id": uuid4(), "label": "Unknown", "sync_state": "UP_TO_DATE",
+         "health_summary_json": {"axes": {"sync_health": {"pending_bytes": 0}}}},
+    ]
+    monkeypatch.setattr(fleet_svc, "fetch_all", AsyncMock(return_value=rows))
+    res = await fleet_svc.list_fleet_edges(SimpleNamespace(execute=AsyncMock()), tenant_id=uuid4())
+    by_label = {item["label"]: item for item in res["items"]}
+    assert by_label["Light"]["sync_progress"] == "TRANSMITTING"
+    assert by_label["Light"]["sync_state"] == "UP_TO_DATE"
+    assert by_label["Unknown"]["sync_progress"] == "UNKNOWN"
+    assert by_label["Unknown"]["sync_state"] == "UNKNOWN"
+    assert res["summary"]["transmitting"] == 1
+    assert res["summary"]["unknown_progress"] == 1
 
 
 @pytest.mark.asyncio
