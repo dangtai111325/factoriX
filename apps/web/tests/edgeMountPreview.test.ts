@@ -99,7 +99,7 @@ test('attach payload sends preview canonical IDs, snapshot revision, and existin
     alias: 'Bình Dương mirror',
     expected_version: 4,
     expected_catalog_revision: 7,
-    expected_scope_revision: 2,
+    expected_scope_revision: 3,
   });
   const noVersion = buildAttachPayload(preview(), '   ', null);
   assert.ok(noVersion);

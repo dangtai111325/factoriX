@@ -30,6 +30,8 @@ def test_mount_request_models_accept_zero_catalog_revision_and_reject_invalid() 
     )
     assert preview.expected_catalog_revision == 7
     with pytest.raises(ValidationError):
+        fleet_router.MountIn(expected_scope_revision=0)
+    with pytest.raises(ValidationError):
         fleet_router.MountIn(expected_catalog_revision=-1)
     with pytest.raises(ValidationError):
         fleet_router.MountPreviewIn(expected_catalog_revision=-1)
@@ -58,6 +60,7 @@ async def test_fleet_mount_attach_wires_ids_alias_version_and_expected_catalog_r
             alias="Factory 01 mirror",
             expected_version=2,
             expected_catalog_revision=7,
+            expected_scope_revision=2,
         ),
         principal={"tenant_id": str(tenant_id), "admin_id": str(actor_id)},
         session=session,  # type: ignore[arg-type]
@@ -73,6 +76,7 @@ async def test_fleet_mount_attach_wires_ids_alias_version_and_expected_catalog_r
         "alias": "Factory 01 mirror",
         "expected_version": 2,
         "expected_catalog_revision": 7,
+        "expected_scope_revision": 2,
     }
 
 
