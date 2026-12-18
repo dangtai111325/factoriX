@@ -74,6 +74,7 @@ def start_replication_workers() -> list[asyncio.Task[Any]]:
         reconcile_checkpoints_with_center,
         run_center_materializer_cycle,
         run_edge_sender_cycle,
+        run_edge_ack_cycle,
     )
     from factorix.modules.history_repository import get_history_provider
     from factorix.application.installation import get_profile
@@ -93,7 +94,8 @@ def start_replication_workers() -> list[asyncio.Task[Any]]:
         await reconcile_capture_intents(session, td_client=getattr(hp, "client", None) or getattr(hp, "td", None))
 
     cycles = (
-        ("replication-sender", run_edge_sender_cycle, 0.25),
+        ("replication-sender", lambda session: run_edge_sender_cycle(session, poll_acks=False), 0.25),
+        ("replication-acks", run_edge_ack_cycle, 0.5),
         ("replication-materializer", materialize, 0.25),
         ("replication-catalog", run_edge_catalog_sync_cycle, 1.0),
         ("replication-backfill", poll_and_run_backfill_jobs_on_edge, 5.0),

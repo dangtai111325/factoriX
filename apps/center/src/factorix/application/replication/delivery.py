@@ -489,7 +489,7 @@ def _select_live_rows(oldest, newest, *, limit: int):
     return selected, superseded
 
 
-async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
+async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True) -> dict[str, int]:
     """Run one bounded Edge replication cycle: recover stale leases, send fair live+history, poll applied ACKs."""
     profile = await get_profile(session)
     if profile is None or str(profile["role"]).upper() != "EDGE":
@@ -758,6 +758,7 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
         ts_now = utcnow()
         applied: list[dict[str, Any]] = []
         done_ids: list[Any] = []
+        receipt_ids = set()
         for res in resp.get("results") or []:
             key = (str(res["stream_kind"]), str(res["event_key"]))
             row = rows_by_key.get(key)
@@ -781,6 +782,9 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                     done_ids.append(row["id"])
                     acked += 1
             elif st in {"RECEIVED", "DUPLICATE_RECEIVED", "WAITING_METADATA"}:
+                if _is_postgres(session):
+                    receipt_ids.add(row["id"])
+                    continue
                 await execute(
                     session,
                     """
@@ -831,6 +835,14 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                     {"id": row["id"], "ltok": lease_token, "now": ts_now},
                 )
                 requeued += 1
+        if receipt_ids:
+            received = await fetch_all(session, """UPDATE replication_outbox
+                SET state='RECEIPTED', receipt_at=COALESCE(receipt_at,:now), lease_token=NULL,
+                    lease_until=NULL,error_code=NULL,updated_at=:now
+                WHERE id=ANY(CAST(:ids AS uuid[])) AND tenant_id=:tid AND peer_trust_id=:ptid
+                  AND lease_token=:ltok AND state='IN_FLIGHT' RETURNING id""",
+                {"ids": list(receipt_ids), "tid": tenant_id, "ptid": ptid, "ltok": lease_token, "now": ts_now})
+            receipted += len(received)
         await _record_edge_applied_checkpoints(
             session, tenant_id=tenant_id, peer_installation_id=as_uuid(trust["peer_installation_id"]),
             peer_trust_id=ptid, acked_rows=applied, now=ts_now,
@@ -838,7 +850,25 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
         await _decrement_pending_bytes(session, ptid, done_ids)
         await session.commit()
 
+    if poll_acks:
+        acked += await _poll_edge_receipts(session, trust, tenant_id, ptid, token)
+    return {"sent": sent, "receipted": receipted, "acked": acked, "requeued": requeued, "quarantined": quarantined}
+
+
+async def run_edge_ack_cycle(session: AsyncSession) -> int:
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "EDGE":
+        return 0
+    trust = await fetch_one(session, "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE','ROTATING') LIMIT 1", {})
+    if trust is None or trust.get("sync_paused"):
+        return 0
+    token = decrypt_secret(get_settings().data_key, bytes(trust["encrypted_token"]))
+    return await _poll_edge_receipts(session, trust, as_uuid(trust["tenant_id"]), as_uuid(trust["id"]), token)
+
+
+async def _poll_edge_receipts(session: AsyncSession, trust: dict[str, Any], tenant_id: UUID, ptid: UUID, token: str) -> int:
     # 3. Poll final APPLIED ACKs for any RECEIPTED rows
+    acked = 0
     receipted_rows = await fetch_all(
         session,
         """
@@ -881,9 +911,22 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                 ts_now = utcnow()
                 done_ids = []
                 applied = []
+                if _is_postgres(session):
+                    ids = list({rr["id"] for rr in ack_rows if ack_map.get((str(rr["stream_kind"]), str(rr["event_key"]))) == "APPLIED"})
+                    if ids:
+                        changed_rows = await fetch_all(session, """UPDATE replication_outbox
+                            SET state='ACKED',applied_at=:now,updated_at=:now
+                            WHERE id=ANY(CAST(:ids AS uuid[])) AND tenant_id=:tid AND peer_trust_id=:ptid
+                              AND state='RECEIPTED' RETURNING id,stream_kind,stream_generation,source_epoch,seq""",
+                            {"ids":ids,"tid":tenant_id,"ptid":ptid,"now":ts_now})
+                        applied.extend(changed_rows)
+                        done_ids.extend(r["id"] for r in changed_rows)
+                        acked += len(changed_rows)
                 for rr in ack_rows:
                     dst = ack_map.get((str(rr["stream_kind"]), str(rr["event_key"])))
                     if dst == "APPLIED":
+                        if _is_postgres(session):
+                            continue
                         changed = await fetch_one(
                             session,
                             """UPDATE replication_outbox SET state = 'ACKED', applied_at = :now, updated_at = :now
@@ -913,7 +956,7 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
         except AppError:
             pass
 
-    return {"sent": sent, "receipted": receipted, "acked": acked, "requeued": requeued, "quarantined": quarantined}
+    return acked
 
 
 # ---------------------------------------------------------------------------
