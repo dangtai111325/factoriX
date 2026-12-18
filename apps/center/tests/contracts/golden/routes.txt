@@ -197,6 +197,7 @@ GET /api/v1/resources/{resource_id}/archive-impact
 POST /api/v1/resources/{resource_id}/attributes/reset
 POST /api/v1/resources/{resource_id}/clone
 GET /api/v1/resources/{resource_id}/delete-impact
+GET /api/v1/resources/{resource_id}/factory-restructure-impact
 POST /api/v1/resources/{resource_id}/insert
 POST /api/v1/resources/{resource_id}/move
 POST /api/v1/resources/{resource_id}/promote

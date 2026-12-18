@@ -3213,6 +3213,43 @@ async def promote_resource(
     return result
 
 
+async def factory_restructure_impact(session: AsyncSession, tenant_id: UUID, factory_id: UUID) -> dict[str, Any]:
+    """Read-only inventory for the owner's scoped Cell simplification; no source values or secrets."""
+    import hashlib
+    factory = await _resource(session,tenant_id,factory_id)
+    if factory.get("type_key") not in {"site","plant"} or not factory.get("parent_id") or factory.get("archived_at"):
+        raise AppError(409,"INVALID_FACTORY","Select an active factory below its enterprise.")
+    parent = await _resource(session,tenant_id,as_uuid(factory["parent_id"]))
+    if parent.get("type_key")!="enterprise":
+        raise AppError(409,"INVALID_FACTORY","Select a factory directly under its enterprise.")
+    params={"tid":tenant_id,"fid":factory_id,"prefix":str(factory["path_code"])+"/","n":len(str(factory["path_code"]))+1}
+    rows=await fetch_all(session,"""SELECT r.id,r.parent_id,r.site_id,r.code,r.name,r.version,r.archived_at,t.key AS type_key,r.path_code
+        FROM resources r JOIN resource_types t ON t.id=r.type_id WHERE r.tenant_id=:tid
+        AND (r.id=:fid OR left(r.path_code,CAST(:n AS integer))=:prefix) ORDER BY r.id""",params)
+    ids=[as_uuid(row["id"]) for row in rows]
+    signals=await fetch_all(session,"""SELECT id,resource_id,version,status FROM signal_definitions
+        WHERE tenant_id=:tid AND resource_id=ANY(CAST(:ids AS uuid[])) ORDER BY id""",{"tid":tenant_id,"ids":ids})
+    bindings=await fetch_all(session,"""SELECT sb.id,sb.signal_id,sb.source_field_id,sb.revision,sb.enabled,sb.valid_to
+        FROM signal_bindings sb JOIN signal_definitions sd ON sd.id=sb.signal_id
+        WHERE sd.tenant_id=:tid AND sd.resource_id=ANY(CAST(:ids AS uuid[])) ORDER BY sb.id""",{"tid":tenant_id,"ids":ids})
+    cells=[]
+    blockers=[]
+    by_id={str(row["id"]):row for row in rows}
+    for row in rows:
+        if row["type_key"]!="cell": continue
+        parent_row=by_id.get(str(row["parent_id"]))
+        impact=await permanent_delete_impact(session,tenant_id,as_uuid(row["id"]))
+        if not parent_row or parent_row["type_key"]!="line":
+            impact["blockers"].append({"code":"INVALID_CELL_PARENT","message":"Cell parent must be a Line."})
+        if row.get("archived_at") or any(child.get("type_key")!="machine" for child in impact["direct_children"]):
+            impact["blockers"].append({"code":"INVALID_CELL_CHILD","message":"Only active Cells with direct Machine children are supported."})
+        blockers.extend(impact["blockers"]+impact["conflicts"]+impact["strict_violations"])
+        cells.append(impact)
+    preserved=[row for row in rows if row["type_key"]!="cell"]
+    digest=hashlib.sha256(json.dumps({"factory":factory_id,"parent":parent["id"],"resources":rows,"signals":signals,"bindings":bindings},sort_keys=True,default=str).encode()).hexdigest()
+    return {"factory_id":str(factory_id),"factory_name":factory["name"],"enterprise_id":str(parent["id"]),"cell_ids":[cell["resource_id"] for cell in cells],"cells":cells,"machine_ids":[str(row["id"]) for row in preserved if row["type_key"]=="machine"],"resources":rows,"signals":signals,"bindings":bindings,"inventory_digest":digest,"blockers":blockers,"can_apply":not blockers,"target":"Enterprise / Binh Duong / Plant / Zone / Line / Machine"}
+
+
 async def insert_resource(
     session: AsyncSession,
     tenant_id: UUID,

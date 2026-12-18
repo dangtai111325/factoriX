@@ -354,6 +354,7 @@ _add(
     "GET /api/v1/resources/{resource_id}/archive-impact",
     "GET /api/v1/resources/{resource_id}/promote-impact",
     "GET /api/v1/resources/{resource_id}/delete-impact",
+    "GET /api/v1/resources/{resource_id}/factory-restructure-impact",
     "GET /api/v1/resources/{resource_id}/references",
     "GET /api/v1/search",
     "GET /api/v1/signals",

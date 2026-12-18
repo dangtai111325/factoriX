@@ -238,6 +238,14 @@ async def insert_resource(resource_id: str, body: InsertResourceIn, request: Req
     return result
 
 
+@router.get("/api/v1/resources/{resource_id}/factory-restructure-impact")
+async def factory_restructure_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    tenant_id, _actor = _ids(principal)
+    rid=parse_uuid(resource_id)
+    await assert_not_mirrored_id(session,tenant_id,rid)
+    return await resources.factory_restructure_impact(session,tenant_id,rid)
+
+
 @router.get("/api/v1/resources/{resource_id}/delete-impact")
 async def resource_delete_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
