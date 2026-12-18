@@ -2915,3 +2915,53 @@ async def test_real_pg_storage_picker_1029_mirror_signals():
         assert [r['key'] for r in lookup['sources']]==['S1029']
         await _sql(session,"UPDATE replica_signals SET accessible=false WHERE tenant_id=:tid AND key='S1029'",tid=tid)
         assert not (await service.list_sources(session,tid,search='S1029',limit=1))['sources']
+
+
+@pytest.mark.asyncio
+async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
+    from factorix.application.replication.live_apply import persist_live_latest
+    from factorix.domain import body as B, strict_model as SM
+    from factorix.modules import models_engine as E
+    from factorix_core.contracts.replication_live import LiveSample
+
+    tid, model_id = uuid4(), uuid4()
+    now = datetime.now(timezone.utc).replace(microsecond=0)
+    async with _pg() as center:
+        await _seed_tenant(center, tid, materializer=True)
+        configs, children, peers = [], [], []
+        for index, (production, power) in enumerate(((125., 4500.), (150., 5200.)), 1):
+            origin, otid = uuid4(), uuid4()
+            fleet = await _seed_replica_peer(center, tid=tid, origin=origin, origin_tenant=otid, live_transport='WSS_V1')
+            await _sql(center,"UPDATE fleet_installations SET link_status='ONLINE',last_seen_at=:now WHERE id=:id",now=now,id=fleet)
+            config = {'key':f'factory_{index:02}', 'origin_installation_id':str(origin)}
+            samples=[]
+            for key,value,unit in (('production_rate',production,'t/h'),('power',power,'kW')):
+                source,mapped=uuid4(),uuid4()
+                await _map_signal(center,tid,origin,otid,source,mapped)
+                await _sql(center,'UPDATE replica_signals SET unit=:unit WHERE center_id=:id',unit=unit,id=mapped)
+                at=now-timedelta(milliseconds=500)
+                sample=LiveSample('signal',str(source),1,1,str(uuid4()),at,at,at,value,'GOOD')
+                samples.append((mapped,sample,'float64',unit))
+                config[f'{key}_signal_id']=str(mapped)
+                children.append({'type':'field','key':f'{config["key"]}_{key}','mode':'mapping','value_type':'float','ref':{'signal_id':str(mapped)}})
+            assert len(await persist_live_latest(center,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=samples,received_at=now))==2
+            configs.append(config);peers.append(fleet)
+        spec,issues=B.normalize_spec({'version':2,'root':{'type':'object','children':children},'strict':{'mode':'multi_edge_summary','production_unit':'t/h','power_unit':'kW','specific_energy_unit':'kWh/t','factories':configs}})
+        assert not issues,issues
+        compiled=B.compile_spec(spec)
+        await _sql(center,"""INSERT INTO output_groups (id,tenant_id,key,display_name,topic_template,projection_policy_json,version,status,kind,emit_policy_json,spec_json,sample_ms,state,created_at,updated_at)
+            VALUES (:id,:tid,'strict_two','Strict two','', '{}'::jsonb,1,'ACTIVE','STATE','{}'::jsonb,CAST(:spec AS jsonb),1000,'RUNNING',:now,:now)""",id=model_id,tid=tid,spec=canonical_json(spec),now=now)
+        model=E.ModelDef(id=str(model_id),tenant_id=str(tid),name='Strict two',version=1,sample_ms=1000,state='RUNNING',compiled=compiled)
+        engine=E.ModelEngine()
+        async def body(at):
+            assert await engine.process(center,[model],at)==1
+            return __import__('json').loads((await _sql(center,'SELECT body_text FROM model_state WHERE tenant_id=:tid AND group_id=:id',tid=tid,id=model_id)).scalar_one())
+        good=await body(now)
+        assert good['total_production_rate']==275 and good['total_power']==9700
+        assert good['specific_energy_rate']==pytest.approx(9700/275)
+        assert good['coverage']=='2/2' and good['status']==SM.STRICT_STATUS_VALID
+        stale=await body(now+timedelta(milliseconds=4501))
+        assert stale['total_production_rate'] is None and stale['reason']==SM.REASON_AGE
+        await _sql(center,"UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=:id",id=peers[1])
+        lost=await body(now+timedelta(seconds=1))
+        assert lost['total_power'] is None and lost['factory_02_power'] is None and lost['coverage']=='1/2'
