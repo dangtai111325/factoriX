@@ -46,3 +46,5 @@ Trong Manager, chọn instance theo URL/ID trước khi đọc trạng thái, b�
 ## Giao diện tổng quan
 
 Cả Edge và Center giữ Overview gọn, không có hai panel chẩn đoán độ trễ và quarantine chi tiết. Center có Edge fleet trong Pipeline & infrastructure health. Trong Signals chọn All factories hoặc từng nhà máy; dashboard từ Edge chỉ được liệt kê ở Center. Dấu gạch ngang ở chỉ số pending là chưa xác định, không phải bằng 0.
+
+Giao diện Center phân trang danh sách tín hiệu để giảm tải hiển thị; bộ lọc và tổng số vẫn áp dụng cho toàn bộ catalog. Edge giữ cách hiển thị cũ. Preview factory restructuring chỉ kiểm kê, không sửa cây. Xóa vĩnh viễn resource, signal và model chưa được mở mặc định; Archive là thao tác riêng, không thay cho xóa vĩnh viễn. Cần xác minh phục hồi và hoàn tất kiểm thử trước khi mở thao tác xóa hoặc đổi cấu trúc thực tế.

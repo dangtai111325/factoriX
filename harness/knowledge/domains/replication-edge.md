@@ -63,3 +63,5 @@ Center merges local and accessible mirrors while retaining mapped identifiers an
 ## Independent heartbeat and receipt polling
 
 The leader runs heartbeat and receipt polling independently of the health sweep and send cycle. Heartbeat uses bounded pending stream heads and the durable byte counter; exact pending/quarantined counts are optional and may be unknown. Receipt updates only account for actually transitioned rows. Manual synchronization retains both operations. Runtime performance requires separate measurement.
+
+Catalog activation rejects stale revisions, inconsistent staged manifests and reuse of permanently retired scoped identities, including referenced parent and relation endpoints. The PostgreSQL materializer sends ordered latest/capability updates in bounded batches before acknowledging live inbox rows; receipt polling reserves oldest and newest bounded per-stream work. Unit bursts are contract evidence, not measured live SLO.

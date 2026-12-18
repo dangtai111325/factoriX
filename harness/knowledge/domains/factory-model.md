@@ -44,3 +44,5 @@ None of the twelve catalogued flows runs through this domain directly.
 ## Resource hierarchy edits
 
 Insert and promote are transactional primary-containment edits with version and dependency checks. Promote archives the selected node and preserves identities of the promoted direct children and their descendants. References are secondary edges; clone creates independent IDs and excludes input bindings and history. Typed attribute inheritance follows primary containment only. These implementation contracts require offline tests; live mutation acceptance needs authorization for test objects.
+
+The local Edge administrator can preview the scoped factory restructuring inventory, including Cell child promotions and retained-dependency blockers. Preview is read-only. Newly introduced permanent deletion of resource, signal and model definitions is disabled by default; the server rejects these mutations unless the explicit permanent-delete setting is enabled after verification. Archive remains separate. The structural Site/Plant apply operation is not released.
