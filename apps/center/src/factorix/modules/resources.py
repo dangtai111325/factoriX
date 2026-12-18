@@ -2997,7 +2997,7 @@ async def promote_impact(session: AsyncSession, tenant_id: UUID, resource_id: UU
     return plan
 
 
-async def permanent_delete_impact(session: AsyncSession, tenant_id: UUID, resource_id: UUID) -> dict[str, Any]:
+async def permanent_delete_impact(session: AsyncSession, tenant_id: UUID, resource_id: UUID, *, pending_blockers: dict[UUID, set[str]] | None = None) -> dict[str, Any]:
     import hashlib
     current = await _resource(session, tenant_id, resource_id)
     plan, parent, children = await _compute_promote_plan(session, tenant_id, current)
@@ -3020,7 +3020,11 @@ async def permanent_delete_impact(session: AsyncSession, tenant_id: UUID, resour
         ("HISTORICAL_RELATION", "SELECT rr.id FROM resource_relations rr JOIN relation_types rt ON rt.id=rr.relation_type_id WHERE rr.tenant_id=:tenant_id AND (rr.from_id=:resource_id OR rr.to_id=:resource_id) AND rt.code<>'CONTAINS'"),
     )
     for code, sql in checks:
-        if await fetch_one(session, sql+" LIMIT 1", params):
+        if pending_blockers is not None and code in {"PENDING_CAPTURE","PENDING_REPLICATION"}:
+            found = code in pending_blockers.get(resource_id,set())
+        else:
+            found = await fetch_one(session, sql+" LIMIT 1", params)
+        if found:
             plan["blockers"].append({"code":code,"message":"A retained dependency prevents permanent deletion."})
     relation_rows = await _active_relation_rows(session,tenant_id,resource_id=resource_id,relation_code="CONTAINS")
     expected = {(str(resource_id),str(child["id"])) for child in children}
@@ -3275,10 +3279,20 @@ async def _factory_restructure_inventory(session: AsyncSession, tenant_id: UUID,
     if await fetch_one(session,"SELECT id FROM resources WHERE tenant_id=:tid AND parent_id=:parent AND (lower(code)='binh-duong' OR lower(name)='binh duong')",{"tid":tenant_id,"parent":parent["id"]}):
         blockers.append({"code":"SITE_EXISTS","message":"A Binh Duong grouping already exists; inspect it first."})
 
+    cell_ids=[as_uuid(row["id"]) for row in rows if row["type_key"]=="cell"]
+    pending_blockers: dict[UUID,set[str]] = {}
+    if cell_ids:
+        for code,query in (
+            ("PENDING_CAPTURE","SELECT DISTINCT resource_id FROM replication_capture_intents WHERE tenant_id=:tid AND resource_id=ANY(CAST(:ids AS uuid[])) AND state='PENDING'"),
+            ("PENDING_REPLICATION","SELECT DISTINCT resource_id FROM replication_outbox WHERE tenant_id=:tid AND resource_id=ANY(CAST(:ids AS uuid[])) AND state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED','REPAIR','GAP')"),
+        ):
+            for pending in await fetch_all(session,query,{"tid":tenant_id,"ids":cell_ids}):
+                pending_blockers.setdefault(as_uuid(pending["resource_id"]),set()).add(code)
+    policy=await _hierarchy_mode(session,tenant_id)
     for row in rows:
         if row["type_key"]!="cell": continue
         parent_row=by_id.get(str(row["parent_id"]))
-        impact=await permanent_delete_impact(session,tenant_id,as_uuid(row["id"]))
+        impact=await permanent_delete_impact(session,tenant_id,as_uuid(row["id"]),pending_blockers=pending_blockers)
         if not parent_row or parent_row["type_key"]!="line":
             impact["blockers"].append({"code":"INVALID_CELL_PARENT","message":"Cell parent must be a Line."})
         if row.get("archived_at") or any(child.get("type_key")!="machine" for child in impact["direct_children"]):
@@ -3286,7 +3300,7 @@ async def _factory_restructure_inventory(session: AsyncSession, tenant_id: UUID,
         blockers.extend(impact["blockers"]+impact["conflicts"]+impact["strict_violations"])
         cells.append(impact)
     preserved=[row for row in rows if row["type_key"]!="cell"]
-    digest=hashlib.sha256(json.dumps({"factory":factory_id,"parent":parent["id"],"parent_version":parent["version"],"resources":rows,"signals":signals,"bindings":bindings,"edges":edges,"cell_tokens":[cell["impact_token"] for cell in cells]},sort_keys=True,default=str).encode()).hexdigest()
+    digest=hashlib.sha256(json.dumps({"factory":factory_id,"parent":parent["id"],"parent_version":parent["version"],"resources":rows,"signals":signals,"bindings":bindings,"edges":edges,"hierarchy_mode":policy,"cell_tokens":[cell["impact_token"] for cell in cells]},sort_keys=True,default=str).encode()).hexdigest()
     return {"factory_id":str(factory_id),"factory_name":factory["name"],"enterprise_id":str(parent["id"]),"cell_ids":[cell["resource_id"] for cell in cells],"cells":cells,"machine_ids":[str(row["id"]) for row in preserved if row["type_key"]=="machine"],"resources":rows,"signals":signals,"bindings":bindings,"factory_code":factory["code"],"version":factory["version"],"inventory_digest":digest,"blockers":blockers,"can_apply":bool(cells) and not blockers,"target":"Enterprise / Binh Duong / Plant / Zone / Line / Machine"}
 
 
