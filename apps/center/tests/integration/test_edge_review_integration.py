@@ -2973,6 +2973,8 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
         assert good['total_production_rate']==275 and good['total_power']==9700
         assert good['specific_energy_rate']==pytest.approx(9700/275)
         assert good['coverage']=='2/2' and good['status']==SM.STRICT_STATUS_VALID
+        at_boundary=await body(now+timedelta(milliseconds=4500))
+        assert at_boundary['coverage']=='2/2' and at_boundary['total_production_rate']==275
         stale=await body(now+timedelta(milliseconds=4501))
         assert stale['total_production_rate'] is None and stale['reason']==SM.REASON_AGE
         await _sql(center,"UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=:id",id=peers[1])
