@@ -3019,3 +3019,35 @@ async def test_terminal_retention_eligibility_fixture_only(monkeypatch):
             assert await eligible()==[1]
             assert await eligible()==[1]
             assert (await _sql(edge,'SELECT count(*) FROM replication_outbox WHERE tenant_id=:tid',tid=tid)).scalar_one()==3
+
+
+@pytest.mark.asyncio
+async def test_real_pg_quota_gap_then_ack_recovers_capacity(monkeypatch):
+    from factorix.application.replication import capture,delivery
+    async with _pg_pair() as (edge,center):
+        pair=await _seed_edge_center_pair(edge,center)
+        tid,ctid=pair['edge_tid'],pair['center_tid']
+        source,mapped=uuid4(),uuid4()
+        await _map_signal(center,ctid,pair['edge_inst_id'],tid,source,mapped)
+        now=datetime.now(timezone.utc)
+        rec=dict(stream_kind='signal_operational',source_kind='signal',source_id=source,event_key='quota-accepted',value_type='float64',value=1.,quality='GOOD',event_time=now,source_epoch=1)
+        assert (await capture.capture_records(edge,tenant_id=tid,records=[rec],confirm_ready=True))['captured']==1
+        used=(await _sql(edge,'SELECT pending_outbox_bytes FROM peer_trust WHERE id=:id',id=pair['edge_trust_id'])).scalar_one()
+        assert used>0
+        monkeypatch.setattr(capture,'sync_quota_bytes',lambda:used)
+        overflow={**rec,'event_key':'quota-overflow','event_time':now+timedelta(seconds=1)}
+        result=await capture.capture_records(edge,tenant_id=tid,records=[overflow],confirm_ready=True)
+        assert result['captured']==0 and result['quota_gaps']==1
+        gap=(await _sql(edge,"SELECT reason,estimated_count,resolution FROM replication_gap_ranges WHERE tenant_id=:tid",tid=tid)).one()
+        assert tuple(gap)==('SYNC_CAPACITY_EXCEEDED',1,'UNRESOLVED')
+        await edge.commit();_route_pair_replication(monkeypatch,center,pair['peer'])
+        async with _td(ctid) as td:
+            assert (await delivery.run_edge_sender_cycle(edge))['receipted']==1
+            assert (await delivery.run_center_materializer_cycle(center,td_client=td))['applied']==1
+            assert (await delivery.run_edge_sender_cycle(edge))['acked']==1
+            assert (await _sql(edge,'SELECT pending_outbox_bytes FROM peer_trust WHERE id=:id',id=pair['edge_trust_id'])).scalar_one()==0
+            recovered={**rec,'event_key':'quota-recovered','event_time':now+timedelta(seconds=2)}
+            monkeypatch.setattr(capture,'sync_quota_bytes',lambda:used*2)
+            assert (await capture.capture_records(edge,tenant_id=tid,records=[recovered],confirm_ready=True))['captured']==1
+            assert (await _sql(edge,"SELECT count(*) FROM replication_outbox WHERE tenant_id=:tid",tid=tid)).scalar_one()==2
+            assert (await _sql(edge,"SELECT count(*) FROM replication_gap_ranges WHERE tenant_id=:tid AND resolution='UNRESOLVED'",tid=tid)).scalar_one()==1
