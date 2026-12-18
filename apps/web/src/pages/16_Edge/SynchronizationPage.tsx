@@ -312,11 +312,6 @@ export const SynchronizationPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="fx-page-title">Synchronization</h1>
-          <p className="fx-page-subtitle">
-            {isCenter
-              ? 'Fleet replication policies, checkpoints, and historical backfill jobs.'
-              : 'Local Edge replication scope, catalog synchronization, and delivery checkpoints.'}
-          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="primary" size="sm" icon={<Zap className="w-3.5 h-3.5" />} onClick={() => void handleRunSyncNow()} disabled={busy}>

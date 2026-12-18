@@ -1222,3 +1222,36 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
             execute.assert_not_awaited()
         else:
             assert execute.await_args.args[2] == {'ptid': trust_id, 'size': 17}
+
+
+def test_unknown_pending_never_claims_up_to_date():
+    from factorix.application.fleet.service import _fleet_sync_state
+    row = {"sync_state":"UP_TO_DATE", "health_summary_json":{"axes":{"sync_health":{"pending_bytes":1024,"pending_outbox":None}}}}
+    assert _fleet_sync_state(row) == "CATCHING_UP"
+    row["health_summary_json"]["axes"]["sync_health"]["pending_bytes"] = 0
+    assert _fleet_sync_state(row) == "UP_TO_DATE"
+
+
+@pytest.mark.asyncio
+async def test_ack_batch_counts_only_actual_guarded_transitions(monkeypatch):
+    from unittest.mock import AsyncMock
+    from factorix.application.replication import delivery
+    tid, ptid, peer, first, second, gen = (uuid4() for _ in range(6))
+    rows = [{"id":ident,"stream_kind":"latest_signal","stream_generation":gen,"seq":i,"event_key":str(i)} for i,ident in enumerate((first,second),1)]
+    actual = {**rows[0],"source_epoch":1}
+    fetch = AsyncMock(side_effect=[rows,[actual]])
+    monkeypatch.setattr(delivery,"fetch_all",fetch)
+    monkeypatch.setattr(delivery,"_is_postgres",lambda _:True)
+    monkeypatch.setattr(delivery,"_sync_tx",AsyncMock())
+    monkeypatch.setattr(delivery,"fetch_peer_json",AsyncMock(return_value=(200,{"statuses":[{"stream_kind":"latest_signal","event_key":key,"status":"APPLIED"} for key in ("1","1","2","other")]},"fixture")))
+    coverage = AsyncMock(); bytes_done = AsyncMock()
+    monkeypatch.setattr(delivery,"_record_edge_applied_checkpoints",coverage)
+    monkeypatch.setattr(delivery,"_decrement_pending_bytes",bytes_done)
+    session = SimpleNamespace(commit=AsyncMock())
+    trust = {"peer_installation_id":peer,"peer_endpoint":"https://center.example.invalid","peer_tls_fingerprint":"fixture"}
+    assert await delivery._poll_edge_receipts(session,trust,tid,ptid,"fixture") == 1
+    params = fetch.await_args.args[2]
+    assert set(params["ids"]) == {first,second}
+    assert params["tid"] == tid and params["ptid"] == ptid
+    assert coverage.await_args.kwargs["acked_rows"] == [actual]
+    assert bytes_done.await_args.args[2] == [first]

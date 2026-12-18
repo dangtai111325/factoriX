@@ -147,7 +147,6 @@ const UpdateControls: React.FC = () => {
     <div className="space-y-4 max-w-4xl">
       <header>
         <h1 className="fx-page-title">Software Updates</h1>
-        <p className="fx-page-subtitle">Check for approved releases and update this FactoriX appliance.</p>
       </header>
       <Card className="space-y-4">
         {denied ? (

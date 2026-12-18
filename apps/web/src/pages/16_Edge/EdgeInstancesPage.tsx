@@ -100,7 +100,6 @@ export const EdgeInstancesPage: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
           <h1 className="fx-page-title">Edge Instances</h1>
-          <p className="fx-page-subtitle">Paired Edge installations reporting catalogs and replicated telemetry to Center.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" icon={<KeyRound className="w-4 h-4" />} onClick={() => void handleCenterInvite()}>

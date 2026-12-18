@@ -199,7 +199,7 @@ async def test_center_fleet_overview_aggregates_counts(monkeypatch):
 
     async def fake_safe_all(session, sql, params):
         return [
-            {"id": uuid4(), "origin_installation_id": uuid4(), "label": "Plant A", "link_status": "ONLINE", "sync_state": "UP_TO_DATE", "runtime_health": "HEALTHY"},
+            {"id": uuid4(), "origin_installation_id": uuid4(), "label": "Plant A", "link_status": "ONLINE", "sync_state": "UP_TO_DATE", "runtime_health": "HEALTHY", "health_summary_json": {"axes": {"sync_health": {"pending_outbox": 0, "pending_bytes": 0}}}},
             {"id": uuid4(), "origin_installation_id": uuid4(), "label": "Plant B", "link_status": "OFFLINE", "sync_state": "CATCHING_UP", "runtime_health": "DEGRADED"},
         ]
 

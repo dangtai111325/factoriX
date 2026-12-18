@@ -879,6 +879,7 @@ async def _poll_edge_receipts(session: AsyncSession, trust: dict[str, Any], tena
         """,
         {"tid": tenant_id, "ptid": ptid},
     )
+    await session.commit()  # release the read transaction before HTTPS
     # Drain receipts in bounded URLs; one cycle may send 600 records, so ACK capacity
     # must not be artificially limited to 250. Keep the protocol-v1 delimiter format.
     ack_chunks = []

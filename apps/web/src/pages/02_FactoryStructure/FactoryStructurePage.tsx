@@ -1085,7 +1085,6 @@ export const FactoryStructurePage: React.FC = () => {
       <div className="space-y-4">
         <div>
           <h1 className="fx-page-title">Asset Hierarchy</h1>
-          <p className="fx-page-subtitle">The levels and assets of your operation, and the data bound to them.</p>
         </div>
         <Card className="border border-[#E3EAF3]">
           <LoadStateNotice subject="the asset model" />
@@ -1153,7 +1152,6 @@ export const FactoryStructurePage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
           <h1 className="fx-page-title">Asset Hierarchy</h1>
-          <p className="fx-page-subtitle">The levels and assets of your operation, and the data bound to them.</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap w-full sm:w-auto">
           <div className="relative w-full sm:w-56">

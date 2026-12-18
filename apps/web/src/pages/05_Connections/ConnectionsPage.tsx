@@ -356,11 +356,6 @@ export const ConnectionsPage: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-[20px] font-bold text-[#111B37]">Data Connections</h1>
-          <p className="text-[13px] text-[#657794]">
-            {isCenterReadOnly
-              ? 'Read-only mirrored connections aggregated from connected Edge installations.'
-              : 'PLCs, building automation, OPC UA servers, MQTT brokers, REST APIs, WebSocket streams and SQL databases read by the FactoriX collector.'}
-          </p>
         </div>
         {!isCenterReadOnly && (
           <Button

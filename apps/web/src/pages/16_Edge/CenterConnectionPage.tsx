@@ -301,9 +301,6 @@ export const CenterConnectionPage: React.FC = () => {
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <h1 className="fx-page-title">Center Connection</h1>
-          <p className="fx-page-subtitle">
-            Pair this autonomous Edge installation with a FactoriX Center node and control what is shared.
-          </p>
         </div>
         <Button variant="secondary" icon={<RefreshCw className="w-4 h-4" />} onClick={() => void load()} disabled={loading}>
           Refresh
