@@ -231,6 +231,37 @@ async def list_remote_dashboards(session: AsyncSession, tenant_id: UUID, *, q: s
     return {"items": items, "total": len(items), "observed_at": iso_ms(now)}
 
 
+def scoped_remote_analysis(raw: Any, id_map: dict[str, str]) -> dict[str, Any]:
+    """Never allow an origin UUID or dynamic selector to resolve against local sources."""
+    analysis = analyze_remote_document(raw)
+    doc = analysis.get("document")
+    if doc is None:
+        return analysis
+
+    def check(node: Any) -> bool:
+        if isinstance(node, list):
+            return all(check(value) for value in node)
+        if not isinstance(node, dict):
+            return True
+        if node.get("kind") in {"signal_key", "role"}:
+            return False
+        for key in ("signal_id", "model_id", "resource_id", "site_id"):
+            if node.get(key) is not None and str(node[key]).lower() not in id_map:
+                return False
+        return all(check(value) for value in node.values())
+
+    if doc.get("variables") or not check(doc):
+        return {
+            **analysis,
+            "document": None,
+            "metadata_only": True,
+            "capability": "metadata_only",
+            "capability_reason": "ORIGIN_BINDINGS_UNAVAILABLE",
+            "capability_message": "One or more source references cannot be safely resolved within this Edge origin. Open the origin Edge to view the published dashboard.",
+        }
+    return analyze_remote_document(doc, id_map)
+
+
 async def get_remote_dashboard(session: AsyncSession, tenant_id: UUID, dashboard_id: UUID) -> dict[str, Any]:
     """One mirrored Edge dashboard: read-only document viewer or honest metadata-only fallback."""
     rows = await fetch_all(
@@ -266,13 +297,23 @@ async def get_remote_dashboard(session: AsyncSession, tenant_id: UUID, dashboard
             map_rows = await fetch_all(
                 session,
                 """
-                SELECT origin_id, center_id FROM replica_identity_map
-                WHERE tenant_id = :tenant_id AND origin_installation_id = :oiid AND origin_tenant_id = :otid
+                SELECT m.origin_id, m.center_id FROM replica_identity_map m
+                WHERE m.tenant_id = :tenant_id AND m.origin_installation_id = :oiid AND m.origin_tenant_id = :otid
+                  AND EXISTS (
+                    SELECT 1 FROM replica_signals r WHERE m.kind = 'signal' AND r.center_id = m.center_id
+                      AND r.tenant_id = m.tenant_id AND r.origin_installation_id = m.origin_installation_id AND r.accessible AND r.status = 'ACTIVE'
+                    UNION ALL
+                    SELECT 1 FROM replica_models r WHERE m.kind = 'model' AND r.center_id = m.center_id
+                      AND r.tenant_id = m.tenant_id AND r.origin_installation_id = m.origin_installation_id AND r.accessible AND r.status = 'ACTIVE'
+                    UNION ALL
+                    SELECT 1 FROM replica_resources r WHERE m.kind = 'resource' AND r.center_id = m.center_id
+                      AND r.tenant_id = m.tenant_id AND r.origin_installation_id = m.origin_installation_id AND r.accessible AND r.status = 'ACTIVE'
+                  )
                 """,
                 {"tenant_id": tenant_id, "oiid": oiid, "otid": row["origin_tenant_id"]},
             )
             id_map = {str(m["origin_id"]).lower(): str(m["center_id"]).lower() for m in map_rows if m.get("origin_id")}
-    analysis = analyze_remote_document(row.get("document_json"), id_map)
+    analysis = scoped_remote_analysis(row.get("document_json"), id_map)
     item = remote_dashboard_item(row, now=now, analysis=analysis)
     return {
         **item,

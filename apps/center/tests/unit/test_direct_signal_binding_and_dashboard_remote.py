@@ -106,3 +106,17 @@ def test_analyze_remote_document_valid_is_read_only_viewer() -> None:
     assert isinstance(out["document"], dict)
     assert out["document"]["schema_version"] == doc["schema_version"]
     assert out["document"] is not doc  # validated copy, never the stored mutable object
+
+
+def test_remote_origin_references_never_fall_through_to_local_sources(monkeypatch):
+    origin, mapped = str(uuid4()), str(uuid4())
+    doc = {"widgets": [{"bindings": [{"source": {"kind": "signal", "signal_id": origin}}]}], "variables": []}
+    def fake_analysis(raw, id_map=None):
+        return {"document": remote.rewrite_uuid_refs(raw, id_map or {}), "metadata_only": False}
+    monkeypatch.setattr(remote, "analyze_remote_document", fake_analysis)
+    denied = remote.scoped_remote_analysis(doc, {})
+    assert denied["metadata_only"] and denied["document"] is None
+    assert denied["capability_reason"] == "ORIGIN_BINDINGS_UNAVAILABLE"
+    allowed = remote.scoped_remote_analysis(doc, {origin: mapped})
+    assert allowed["document"]["widgets"][0]["bindings"][0]["source"]["signal_id"] == mapped
+    assert remote.scoped_remote_analysis({"variables": [{"id": "resource"}]}, {})["metadata_only"]
