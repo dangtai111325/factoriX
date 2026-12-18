@@ -116,6 +116,51 @@ async def test_machine_auth_rejects_cookies_cleartext_and_revoked(monkeypatch: p
     assert exc_rev.value.status == 401 and exc_rev.value.code == "CREDENTIAL_REVOKED"
 
 
+async def test_live_peer_requires_direct_tls_even_with_http_test_setting(monkeypatch):
+    from factorix.application.fleet.machine_auth import authenticate_live_peer
+
+    monkeypatch.setenv("FACTORIX_ALLOW_INSECURE_LOCAL_TEST", "1")
+    for scheme, port in (("ws", 8443), ("wss", 8080), ("wss", None)):
+        with pytest.raises(AppError) as exc:
+            await authenticate_live_peer(SimpleNamespace(), "Bearer fixture", scheme=scheme, listener_port=port)
+        assert exc.value.code == "WSS_REQUIRED"
+
+
+@pytest.mark.parametrize("changes, expected", [
+    ({}, None),
+    ({"state": "REVOKED"}, "CREDENTIAL_REVOKED"),
+    ({"scopes_json": []}, "MACHINE_SCOPE_DENIED"),
+    ({"direction": "EDGE_TO_CENTER"}, "LIVE_PEER_NOT_ENROLLED"),
+    ({"peer_role": "CENTER"}, "LIVE_PEER_NOT_ENROLLED"),
+    ({"enrollment_state": "REGISTERED"}, "LIVE_PEER_NOT_ENROLLED"),
+    ({"fleet_origin_tenant_id": None}, "LIVE_PEER_NOT_ENROLLED"),
+    ({"fleet_tenant_id": None}, "LIVE_PEER_NOT_ENROLLED"),
+    ({"fleet_paused": True}, "LIVE_PEER_PAUSED"),
+    ({"security_suspended": True}, "LIVE_PEER_PAUSED"),
+])
+async def test_live_peer_requires_confirmed_edge_and_matching_fleet(monkeypatch, changes, expected):
+    from factorix.application.fleet import machine_auth as app
+
+    tenant, origin, origin_tenant, peer_id = (uuid4() for _ in range(4))
+    row = dict(id=peer_id, tenant_id=tenant, fleet_tenant_id=tenant, fleet_installation_id=uuid4(),
+               peer_installation_id=origin, fleet_origin_id=origin, peer_tenant_id=origin_tenant,
+               fleet_origin_tenant_id=origin_tenant, peer_role="EDGE", direction="CENTER_TO_EDGE",
+               enrollment_state="CONFIRMED", scopes_json=["replication"], state="ACTIVE",
+               peer_endpoint="https://edge.test:8443", peer_tls_fingerprint="a" * 64,
+               credential_id=uuid4(), key_version=1)
+    row.update(changes)
+    monkeypatch.setattr(app, "get_profile", lambda _: _async_val({"role": "CENTER"}))
+    monkeypatch.setattr(app, "fetch_one", lambda *_: _async_val(row))
+    kwargs = dict(scheme="wss", listener_port=8443)
+    if expected:
+        with pytest.raises(AppError) as exc:
+            await app.authenticate_live_peer(SimpleNamespace(), "Bearer fixture", **kwargs)
+        assert exc.value.code == expected
+    else:
+        peer = await app.authenticate_live_peer(SimpleNamespace(), "Bearer fixture", **kwargs)
+        assert peer["peer_trust_id"] == peer_id and peer["origin_tenant_id"] == origin_tenant
+
+
 async def _async_val(val: Any) -> Any:
     return val
 
