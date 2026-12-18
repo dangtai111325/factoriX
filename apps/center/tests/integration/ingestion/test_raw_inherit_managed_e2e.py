@@ -771,6 +771,10 @@ async def test_strict_center_model_physical_stored_rows():
             async with maker() as session,session.begin():
                 assert await runtime.process(session,[model],tick)==1
             assert await dispatcher.run_once()==1
+        async with maker() as session:
+            refs=[{'kind':'model_field','model_id':str(model_id),'field_path':key} for key,_,_ in formulas]
+            resolved=await resolve_sources(session,tid,None,refs)
+            assert len(resolved)==len(refs) and all(row['ok'] for row in resolved)
         rows=await td.query_rows(f"SELECT total_production_rate,total_power,specific_energy_rate,status,reason,coverage,quality,source_timestamp FROM `{db}`.`{sub}` ORDER BY ts")
         assert len(rows)==2
         good,stale=rows

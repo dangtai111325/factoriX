@@ -2928,7 +2928,7 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
     now = datetime.now(timezone.utc).replace(microsecond=0)
     async with _pg() as center:
         await _seed_tenant(center, tid, materializer=True)
-        configs, children, peers = [], [], []
+        configs, children, peers, inputs = [], [], [], []
         for index, (production, power) in enumerate(((125., 4500.), (150., 5200.)), 1):
             origin, otid = uuid4(), uuid4()
             fleet = await _seed_replica_peer(center, tid=tid, origin=origin, origin_tenant=otid, live_transport='WSS_V1')
@@ -2945,7 +2945,7 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
                 config[f'{key}_signal_id']=str(mapped)
                 children.append({'type':'field','key':f'{config["key"]}_{key}','mode':'mapping','value_type':'float','ref':{'signal_id':str(mapped)}})
             assert len(await persist_live_latest(center,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=samples,received_at=now))==2
-            configs.append(config);peers.append(fleet)
+            configs.append(config);peers.append(fleet);inputs.append((origin,otid,samples))
         spec,issues=B.normalize_spec({'version':2,'root':{'type':'object','children':children},'strict':{'mode':'multi_edge_summary','production_unit':'t/h','power_unit':'kW','specific_energy_unit':'kWh/t','factories':configs}})
         assert not issues,issues
         compiled=B.compile_spec(spec)
@@ -2965,5 +2965,10 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
         stale=await body(now+timedelta(milliseconds=4501))
         assert stale['total_production_rate'] is None and stale['reason']==SM.REASON_AGE
         await _sql(center,"UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=:id",id=peers[1])
-        lost=await body(now+timedelta(seconds=6))
-        assert lost['total_power'] is None and lost['factory_02_power'] is None and lost['coverage']=='0/2'
+        from dataclasses import replace
+        origin,otid,samples=inputs[0]
+        at=now+timedelta(seconds=6)
+        refreshed=[(mid,replace(sample,source_time=at,received_time=at,acquired_at=at,sample_seq=2,event_uid=str(uuid4())),dt,unit) for mid,sample,dt,unit in samples]
+        await persist_live_latest(center,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=refreshed,received_at=at)
+        lost=await body(at)
+        assert lost['total_power'] is None and lost['factory_02_power'] is None and lost['coverage']=='1/2'
