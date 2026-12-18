@@ -1965,3 +1965,43 @@ async def test_real_pg_live_peer_fence_is_exclusive_and_session_scoped() -> None
     async with live_peer_fence(tenant, edge_a) as replacement:
         async with replacement.begin():
             await verify_live_fence(replacement, tenant, edge_a)
+
+
+@pytest.mark.asyncio
+async def test_real_pg_live_catalog_authorization_revocation_and_origin() -> None:
+    from factorix.application.replication.live_apply import authorize_live_samples
+    from factorix.platform.errors import AppError
+    from factorix_core.contracts.replication_live import LiveSample
+
+    async with _pg_pair() as (edge, center):
+        pair = await _seed_edge_center_pair(edge, center)
+        tid, origin, otid = pair['center_tid'], pair['edge_inst_id'], pair['edge_tid']
+        source, mapped, resource, origin_resource = (uuid4() for _ in range(4))
+        await _map_signal(center, tid, origin, otid, source, mapped)
+        await _sql(center, """INSERT INTO replica_resources
+            (center_id, tenant_id, origin_installation_id, origin_id, type_key, code, name)
+            VALUES (:mapped, :tid, :origin, :resource, 'machine', 'M', 'Synthetic source')""",
+            mapped=resource, tid=tid, origin=origin, resource=origin_resource)
+        await _sql(center, """INSERT INTO replica_signals
+            (center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id, key, display_name, data_type, unit)
+            VALUES (:mapped, :tid, :origin, :source, :resource, 'temp', 'Fixture temperature', 'float64', 'C')""",
+            mapped=mapped, tid=tid, origin=origin, source=source, resource=resource)
+        await _sql(center, """INSERT INTO replica_catalog_state (tenant_id, origin_installation_id, origin_tenant_id, applied_revision)
+            VALUES (:tid, :origin, :otid, 7)""", tid=tid, origin=origin, otid=otid)
+        await _sql(center, "UPDATE fleet_installations SET applied_policy_revision=1 WHERE id=:fleet", fleet=pair['fleet_id'])
+        now = datetime.now(timezone.utc)
+        sample = LiveSample('signal', str(source), 1, 1, 'fixture-event', now, now, now, 21.5, 'GOOD')
+        peer = {**pair['peer'], 'key_version': 1}
+        args = dict(catalog_rev=7, policy_rev=1, samples=[sample], resource_ids=[str(origin_resource)])
+        assert await authorize_live_samples(center, peer=peer, **args) == [(mapped, sample, 'float64', 'C')]
+        with pytest.raises(AppError) as wrong:
+            await authorize_live_samples(center, peer={**peer, 'origin_tenant_id': uuid4()}, **args)
+        assert wrong.value.code == 'LIVE_CATALOG_POLICY_CHANGED'
+        await _sql(center, "UPDATE replica_signals SET accessible=FALSE WHERE center_id=:mapped", mapped=mapped)
+        with pytest.raises(AppError) as denied:
+            await authorize_live_samples(center, peer=peer, **args)
+        assert denied.value.code == 'LIVE_SOURCE_NOT_AUTHORIZED'
+        await _sql(center, "UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=:fleet", fleet=pair['fleet_id'])
+        with pytest.raises(AppError) as revoked:
+            await authorize_live_samples(center, peer=peer, **args)
+        assert revoked.value.code == 'LIVE_CATALOG_POLICY_CHANGED'
