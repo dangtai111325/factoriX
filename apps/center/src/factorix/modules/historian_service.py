@@ -682,8 +682,22 @@ async def query_historian(
     recorded_targets = await SB.replica_recorded_targets(session, tenant_id, list(canonical.values())) if mode == "recorded" else {}
     center_targets = {key: recorded_targets.get(can, []) for key, can in canonical.items()}
     for src in sources:
-        if src.kind == "subtable" and src.database and src.table and not await _tenant_owns_database(session, tenant_id, src.database):
+        if src.kind != "subtable" or not src.database or not src.table:
+            continue
+        if not await _tenant_owns_database(session, tenant_id, src.database):
             raise AppError(404, "NOT_FOUND", f"Subtable '{src.database}.{src.table}' not found")
+        mirror_bindings = await fetch_all(session, """
+            SELECT canonical_source_id,target_column FROM storage_bindings
+            WHERE tenant_id=:tid AND physical_db=:db AND physical_subtable=:sub
+              AND policy_config_json->>'source_origin'='REPLICA'
+              AND (CAST(:column AS text) IS NULL OR target_column=:column)
+        """, {"tid":tenant_id,"db":src.database,"sub":src.table,"column":src.column})
+        if mirror_bindings:
+            allowed = await SB.replica_recorded_targets(session,tenant_id,[row['canonical_source_id'] for row in mirror_bindings])
+            for binding in mirror_bindings:
+                if not any(t['database']==src.database and t['subtable']==src.table and t['column']==binding['target_column']
+                           for t in allowed.get(binding['canonical_source_id'], [])):
+                    raise AppError(404,"NOT_FOUND","Recorded mirror source is no longer shared.")
     active_epoch_num = await _active_epoch(session, tenant_id)
     provider = history_provider or get_history_provider()
     ctx = _SeriesContext(

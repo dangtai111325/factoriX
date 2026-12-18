@@ -709,6 +709,14 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
         assert await dispatcher.run_once()==2
         rows=await td.query_rows(f"SELECT value_f64 FROM `{db}`.`{sigsub}` ORDER BY ts")
         assert [float(r['value_f64']) for r in rows]==[10.,20.]
+        from factorix.modules.historian_service import query_historian
+        from factorix.modules.history_repository import TDengineHistoryRepository
+        async with maker() as session:
+            result=await query_historian(session,tid,{'sources':[str(sig_mapped)],'start':(base-timedelta(seconds=1)).isoformat(),'end':(base+timedelta(seconds=15)).isoformat(),'mode':'recorded','resolution':'raw'},history_provider=TDengineHistoryRepository(td))
+            series=result['series_list'][0]
+            assert [float(point['value']) for point in series['points']]==[10.,20.]
+            assert all(point['record_kind']=='MANAGED_RECORDED' for point in series['points'])
+            assert series['recorded_in'][0]['token']==f'subtable:{db}.{sigsub}:value_f64'
     finally:
         if seeded is not None:
             tid=seeded['tenant_id']; REC.invalidate_bindings(tid)
