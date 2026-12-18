@@ -196,11 +196,39 @@ async def _seed_tenant(session, tid, *, materializer=False):
         """, id=uuid4())
 
 
-async def _map_signal(session, tid, origin, origin_tenant, source, mapped):
+async def _map_signal(session, tid, origin, origin_tenant, source, mapped, *, with_catalog=True):
     await _sql(session, """
         INSERT INTO replica_identity_map (id, tenant_id, origin_installation_id, origin_tenant_id, kind, origin_id, center_id)
         VALUES (:id, :tid, :origin, :otid, 'signal', :source, :mapped)
     """, id=uuid4(), tid=tid, origin=origin, otid=origin_tenant, source=source, mapped=mapped)
+    if with_catalog:
+        catalog_resource = uuid4()
+        await _sql(session, """
+            INSERT INTO replica_resources (center_id, tenant_id, origin_installation_id, origin_id, type_key, code, name)
+            VALUES (:cid, :tid, :origin, :oid, 'fixture', 'FIX', 'Fixture resource')
+        """, cid=catalog_resource, tid=tid, origin=origin, oid=uuid4())
+        await _sql(session, """
+            INSERT INTO replica_signals (center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id,
+                key, display_name, data_type)
+            VALUES (:cid, :tid, :origin, :source, :rid, 'fixture_signal', 'Fixture signal', 'float64')
+        """, cid=mapped, tid=tid, origin=origin, source=source, rid=catalog_resource)
+
+
+async def _seed_replica_peer(session, *, tid, origin, origin_tenant, fleet=None, live_transport="LEGACY"):
+    fp = "a" * 64
+    if fleet is None:
+        fleet = uuid4()
+        await _sql(session, """
+            INSERT INTO fleet_installations (id, tenant_id, origin_installation_id, origin_tenant_id, label,
+                peer_endpoint, tls_fingerprint, enrollment_state)
+            VALUES (:id, :tid, :origin, :otid, 'Fixture Edge', 'https://edge.invalid', :fp, 'CONFIRMED')
+        """, id=fleet, tid=tid, origin=origin, otid=origin_tenant, fp=fp)
+    await _sql(session, """
+        INSERT INTO peer_trust (id, tenant_id, fleet_installation_id, direction, peer_installation_id, peer_tenant_id,
+            peer_role, peer_endpoint, peer_tls_fingerprint, credential_id, live_transport)
+        VALUES (:id, :tid, :fleet, 'CENTER_TO_EDGE', :origin, :otid, 'EDGE', 'https://edge.invalid', :fp, :cred, :transport)
+    """, id=uuid4(), tid=tid, fleet=fleet, origin=origin, otid=origin_tenant, fp=fp, cred=uuid4(), transport=live_transport)
+    return fleet
 
 
 @pytest.mark.asyncio
@@ -231,6 +259,7 @@ async def test_real_pg_tdengine_strict_ack_and_hash_rejection_r03() -> None:
     async with _pg() as session, _td(tid) as td:
         await _seed_tenant(session, tid, materializer=True)
         await _map_signal(session, tid, origin, origin_tenant, source, mapped)
+        await _seed_replica_peer(session, tid=tid, origin=origin, origin_tenant=origin_tenant)
 
         async def inbox():
             return (await _sql(session, "SELECT state, td_applied FROM replication_inbox WHERE tenant_id = :tid", tid=tid)).one_or_none()
@@ -299,8 +328,29 @@ async def test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23() -> None:
         assert summary["axes"] == axes
         assert summary["local_paused"] and summary["effective_paused"]
         assert (await trust(credential))[2:4] == (True, True)
+        scope = {"mode": "SELECTED", "resource_ids": [str(uuid4())], "fixture_extension": "preserve"}
+        await _sql(session, """
+            UPDATE peer_trust SET export_scope_json=CAST(:scope AS jsonb), live_transport='WSS_V1'
+            WHERE tenant_id=:tid AND credential_id=:credential
+        """, scope=canonical_json(scope), tid=tid, credential=credential)
+        savepoint = await session.begin_nested()
+        rolled_back = await rotate_fleet_credential(session, tenant_id=tid, actor_id=uuid4(), fleet_id=fleet)
+        await savepoint.rollback()
+        assert (await trust(credential))[:2] == ("ACTIVE", "IDLE")
+        assert (await _sql(session, "SELECT count(*) FROM peer_trust WHERE tenant_id=:tid AND credential_id=:cid",
+                           tid=tid, cid=UUID(rolled_back["credential_id"]))).scalar_one() == 0
         rotation = await rotate_fleet_credential(session, tenant_id=tid, actor_id=uuid4(), fleet_id=fleet)
         next_credential = UUID(rotation["credential_id"])
+        active = (await _sql(session, """
+            SELECT export_scope_json, live_transport, local_paused, center_paused, security_suspended, sync_paused
+            FROM peer_trust WHERE tenant_id=:tid AND credential_id=:cid
+        """, tid=tid, cid=next_credential)).one()
+        assert tuple(active) == (scope, "WSS_V1", True, True, False, True)
+        from factorix.platform.errors import AppError
+        with pytest.raises(AppError) as rejected:
+            await rotate_fleet_credential(session, tenant_id=tid, actor_id=uuid4(), fleet_id=fleet)
+        assert rejected.value.code in {"CURRENT_PEER_AMBIGUOUS", "ROTATION_IN_PROGRESS"}
+        assert (await _sql(session, "SELECT count(*) FROM peer_trust WHERE tenant_id=:tid", tid=tid)).scalar_one() == 2
         assert rotation["rotation_state"] == "PENDING_DELIVERY"
         assert (await trust(credential))[:2] == ("ROTATING", "PENDING_DELIVERY")
         delivered = (await handle_heartbeat(session, peer, heartbeat))["pending_rotation"]
@@ -311,6 +361,9 @@ async def test_real_pg_pause_heartbeat_and_rotation_confirm_r22_r23() -> None:
         assert reply["status"] == "CONFIRMED"
         assert (await trust(next_credential))[:2] == ("ACTIVE", "CONFIRMED")
         assert await trust(credential) == ("REVOKED", "CONFIRMED", True, True, True)
+        retry = await confirm_credential_rotation(session, peer={**peer, "credential_id": next_credential}, body={})
+        assert retry == reply
+        assert await trust(credential) == ("REVOKED", "CONFIRMED", True, True, True)
 
 
 @pytest.mark.asyncio
@@ -320,6 +373,7 @@ async def test_real_pg_fair_inbox_selection_no_starvation_r24() -> None:
     async with _pg() as session, _td(tid) as td:
         await _seed_tenant(session, tid, materializer=True)
         await _map_signal(session, tid, ready_origin, otid, ready_source, mapped)
+        await _seed_replica_peer(session, tid=tid, origin=ready_origin, origin_tenant=otid)
         for origin, source, state, size in [(blocked_origin, blocked_source, "WAITING_METADATA", 500), (ready_origin, ready_source, "RECEIVED", 5)]:
             await _sql(session, """
                 INSERT INTO replication_inbox (id, tenant_id, origin_installation_id, origin_tenant_id, stream_kind,
@@ -933,6 +987,10 @@ async def test_real_pg_td_calculated_and_model_streams_r09_r10(monkeypatch) -> N
             (id, tenant_id, origin_installation_id, origin_tenant_id, kind, origin_id, center_id)
             VALUES (:id, :tid, :origin, :otid, 'model', :model, :mapped)""",
             id=uuid4(), tid=tid, origin=origin, otid=edge_tid, model=model, mapped=mapped_model)
+        await _sql(center, """INSERT INTO replica_models
+            (center_id, tenant_id, origin_installation_id, origin_id, name)
+            VALUES (:cid, :tid, :origin, :oid, 'Fixture Model')""",
+            cid=mapped_model, tid=tid, origin=origin, oid=model)
         now = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=1)
         await capture_records(edge, tenant_id=edge_tid, confirm_ready=True, records=[
             dict(stream_kind='signal_operational', source_kind='signal', source_id=signal,
@@ -982,6 +1040,10 @@ async def test_real_pg_td_offline_epoch_transition_and_post_reset_model_r11_r12(
             (id, tenant_id, origin_installation_id, origin_tenant_id, kind, origin_id, center_id)
             VALUES (:id, :tid, :origin, :otid, 'model', :model, :mapped)""",
             id=uuid4(), tid=tid, origin=origin, otid=edge_tid, model=model, mapped=mapped)
+        await _sql(center, """INSERT INTO replica_models
+            (center_id, tenant_id, origin_installation_id, origin_id, name)
+            VALUES (:cid, :tid, :origin, :oid, 'Fixture Model')""",
+            cid=mapped, tid=tid, origin=origin, oid=model)
         now = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(seconds=1)
         payload = dict(event_time=(now - timedelta(seconds=1)).isoformat(), protocol_version=1,
                        data_type='json', value={'temp': -1}, quality='GOOD')
@@ -1071,6 +1133,7 @@ async def test_real_pg_td_partial_coverage_r15(monkeypatch) -> None:
     async with _pg() as center, _td(tid) as td:
         await _seed_tenant(center, tid, materializer=True)
         await _map_signal(center, tid, origin, edge_tid, signal, mapped)
+        await _seed_replica_peer(center, tid=tid, origin=origin, origin_tenant=edge_tid)
         points = [(start + timedelta(hours=h), float(h)) for h in (0, 2, 5)]
         events = []
         for seq, (ts, value) in enumerate(points, 1):
@@ -1355,7 +1418,12 @@ async def test_real_pg_enterprise_model_multi_edge_and_on_change_r19_r20() -> No
                 (id, tenant_id, origin_installation_id, origin_tenant_id, label, peer_endpoint, tls_fingerprint, enrollment_state, link_status, last_seen_at)
                 VALUES (:id, :tid, :origin, :otid, :label, 'https://edge.test', :fp, 'CONFIRMED', 'ONLINE', :now)""",
                 id=fleet, tid=tid, origin=origin, otid=edge_tid, label=f'Edge {i}', fp='a'*64, now=now)
-            await _map_signal(center, tid, origin, edge_tid, source, mapped)
+            await _map_signal(center, tid, origin, edge_tid, source, mapped, with_catalog=False)
+            await _seed_replica_peer(center, tid=tid, origin=origin, origin_tenant=edge_tid, fleet=fleet)
+            await _sql(center, """INSERT INTO replica_resources
+                (center_id, tenant_id, origin_installation_id, origin_id, type_key, code, name)
+                VALUES (:cid, :tid, :origin, :oid, 'fixture', 'FIX', 'Fixture resource')""",
+                cid=resource, tid=tid, origin=origin, oid=uuid4())
             await _sql(center, """INSERT INTO replica_signals
                 (center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id, key, display_name, data_type, expected_interval_ms)
                 VALUES (:id, :tid, :origin, :source, :rid, 'temperature', 'Temperature', 'float64', 60000)""",
@@ -1635,6 +1703,7 @@ async def test_real_pg_replica_latest_uses_sequence_tie_breaker_r27() -> None:
     async with _pg() as center, _td(tid) as td:
         await _seed_tenant(center, tid, materializer=True)
         await _map_signal(center, tid, origin, edge_tid, signal, mapped)
+        await _seed_replica_peer(center, tid=tid, origin=origin, origin_tenant=edge_tid)
         reply = await ingest_replication_batch(center, peer=peer, body={"events": [event(1, "tie-1", 1.0), event(2, "tie-2", 2.0)]})
         assert [row["status"] for row in reply["results"]] == ["RECEIVED", "RECEIVED"]
         assert (await run_center_materializer_cycle(center, td_client=td))["applied"] == 2
@@ -1666,6 +1735,7 @@ async def test_real_pg_td_recorded_metadata_and_stream_kind_r24_r28(monkeypatch)
     async with _pg() as center, _td(tid) as td:
         await _seed_tenant(center, tid, materializer=True)
         await _map_signal(center, tid, origin, edge_tid, signal, mapped)
+        await _seed_replica_peer(center, tid=tid, origin=origin, origin_tenant=edge_tid)
         assert (await ingest_replication_batch(center, peer=peer, body={"events": [event]}))["results"][0]["status"] == "RECEIVED"
         assert (await run_center_materializer_cycle(center, td_client=td))["applied"] == 1
         stored = (await _sql(center, """SELECT source_quality, quality_reason, is_null, stream_kind
@@ -1977,7 +2047,7 @@ async def test_real_pg_live_catalog_authorization_revocation_and_origin() -> Non
         pair = await _seed_edge_center_pair(edge, center)
         tid, origin, otid = pair['center_tid'], pair['edge_inst_id'], pair['edge_tid']
         source, mapped, resource, origin_resource = (uuid4() for _ in range(4))
-        await _map_signal(center, tid, origin, otid, source, mapped)
+        await _map_signal(center, tid, origin, otid, source, mapped, with_catalog=False)
         await _sql(center, """INSERT INTO replica_resources
             (center_id, tenant_id, origin_installation_id, origin_id, type_key, code, name)
             VALUES (:mapped, :tid, :origin, :resource, 'machine', 'M', 'Synthetic source')""",
@@ -2005,3 +2075,451 @@ async def test_real_pg_live_catalog_authorization_revocation_and_origin() -> Non
         with pytest.raises(AppError) as revoked:
             await authorize_live_samples(center, peer=peer, **args)
         assert revoked.value.code == 'LIVE_CATALOG_POLICY_CHANGED'
+
+
+@pytest.mark.asyncio
+async def test_real_pg_revoked_peer_preserves_accepted_history_and_blocks_delayed_rows() -> None:
+    from types import SimpleNamespace
+
+    tid, origin, edge_tid, source, mapped, generation = (uuid4() for _ in range(6))
+    ts = (datetime.now(timezone.utc) - timedelta(minutes=2)).replace(microsecond=0)
+    peer = dict(tenant_id=tid, origin_installation_id=origin, origin_tenant_id=edge_tid)
+
+    def history_event(seq: int, key: str, value: float) -> dict:
+        payload = dict(
+            protocol_version=1, event_time=(ts + timedelta(seconds=seq)).isoformat(),
+            quality="GOOD", value=value, data_type="float64",
+        )
+        return dict(
+            stream_kind="signal_operational", stream_generation=str(generation), seq=seq,
+            source_kind="signal", origin_source_id=str(source), event_key=key, payload=payload,
+            content_hash=canonical_hash(payload),
+        )
+
+    class Writer:
+        def __init__(self):
+            self.calls = []
+
+        async def write_replica_records(self, tenant_id, items):
+            self.calls.append((tenant_id, items))
+            return SimpleNamespace(succeeded_ids=[item["inbox_id"] for item in items], failures=[])
+
+    async with _pg() as center:
+        await _seed_tenant(center, tid, materializer=True)
+        await _map_signal(center, tid, origin, edge_tid, source, mapped)
+        await _seed_replica_peer(center, tid=tid, origin=origin, origin_tenant=edge_tid)
+        accepted = history_event(1, "accepted-before-revoke", 10.0)
+        reply = await ingest_replication_batch(center, peer=peer, body={"events": [accepted]})
+        assert reply["results"][0]["status"] == "RECEIVED"
+        await center.commit()
+        first_writer = Writer()
+        assert (await run_center_materializer_cycle(center, td_client=first_writer))["applied"] == 1
+        await center.commit()
+        assert [item["event_key"] for _, items in first_writer.calls for item in items] == ["accepted-before-revoke"]
+
+        await _sql(center, """
+            UPDATE peer_trust SET state='REVOKED', revoked_at=now()
+            WHERE tenant_id=:tid AND fleet_installation_id=(
+                SELECT id FROM fleet_installations WHERE tenant_id=:tid AND origin_installation_id=:origin
+            )
+        """, tid=tid, origin=origin)
+        await _sql(center, """
+            UPDATE fleet_installations SET enrollment_state='REVOKED', link_status='REVOKED', revoked_at=now()
+            WHERE tenant_id=:tid AND origin_installation_id=:origin
+        """, tid=tid, origin=origin)
+        await center.commit()
+
+        delayed_hist = history_event(2, "delayed-after-revoke", 20.0)
+        delayed_payload = dict(
+            protocol_version=1, event_time=(ts + timedelta(seconds=3)).isoformat(),
+            quality="GOOD", value=30.0, data_type="float64",
+        )
+        delayed_latest = dict(
+            stream_kind="latest_signal", stream_generation=str(uuid4()), seq=1,
+            source_kind="signal", origin_source_id=str(source), event_key="delayed-latest-after-revoke",
+            payload=delayed_payload, content_hash=canonical_hash(delayed_payload),
+        )
+        delayed_reply = await ingest_replication_batch(center, peer=peer, body={"events": [delayed_hist, delayed_latest]})
+        assert [row["status"] for row in delayed_reply["results"]] == ["RECEIVED", "RECEIVED"]
+        await center.commit()
+        second_writer = Writer()
+        assert (await run_center_materializer_cycle(center, td_client=second_writer))["applied"] == 0
+        await center.commit()
+
+        assert second_writer.calls == []
+        inbox = {
+            row.event_key: (row.state, row.reason_code, row.applied_at is None)
+            for row in (await _sql(center, """
+                SELECT event_key, state, reason_code, applied_at FROM replication_inbox WHERE tenant_id=:tid
+            """, tid=tid)).all()
+        }
+        assert inbox["accepted-before-revoke"] == ("APPLIED", None, False)
+        assert inbox["delayed-after-revoke"] == ("POLICY_EXCLUDED", "PEER_TRANSPORT_UNAUTHORIZED", True)
+        assert inbox["delayed-latest-after-revoke"] == ("POLICY_EXCLUDED", "PEER_TRANSPORT_UNAUTHORIZED", True)
+        history = (await _sql(center, """
+            SELECT event_key, (value_json->>'v')::float8 FROM replica_history_records WHERE tenant_id=:tid
+        """, tid=tid)).all()
+        assert [tuple(row) for row in history] == [("accepted-before-revoke", 10.0)]
+        latest = (await _sql(center, """
+            SELECT (value_json->>'v')::float8 FROM replica_latest WHERE tenant_id=:tid AND mapped_source_id=:mapped
+        """, tid=tid, mapped=mapped)).scalar_one()
+        assert latest == 10.0
+        applied_checkpoint = (await _sql(center, """
+            SELECT contiguous_applied FROM replication_checkpoints
+            WHERE tenant_id=:tid AND stream_kind='signal_operational' AND stream_generation=:generation
+        """, tid=tid, generation=generation)).scalar_one()
+        assert applied_checkpoint == 1
+
+
+def _committed_engine():
+    url = os.environ.get("FACTORIX_DATABASE_URL")
+    if not url:
+        pytest.skip("FACTORIX_DATABASE_URL not set")
+    return create_async_engine(url)
+
+
+async def _purge_committed_tenant(engine, tid) -> None:
+    tables = (
+        "audit_events", "replication_inbox", "replication_checkpoints", "replication_outbox",
+        "replica_history_records", "replica_latest", "replica_source_capabilities",
+        "replica_origin_epochs", "replica_catalog_changes", "replica_catalog_revision", "replica_catalog_state", "replica_identity_map",
+        "replica_signals", "replica_models", "replica_resources",
+        "sync_policies", "sync_policy_status", "replication_gap_ranges", "replication_backfill_jobs",
+        "peer_trust", "fleet_installations",
+    )
+    async with AsyncSession(engine) as cleanup:
+        for table in tables:
+            await cleanup.execute(text(f"DELETE FROM {table} WHERE tenant_id = :tid"), {"tid": tid})
+        await cleanup.execute(text("DELETE FROM tenants WHERE id = :tid"), {"tid": tid})
+        await cleanup.commit()
+
+
+async def _seed_committed_replica(engine, *, stream_kinds, with_policy=False, with_catalog_state=False):
+    tid, origin, origin_tenant, source, mapped = (uuid4() for _ in range(5))
+    async with AsyncSession(engine) as setup:
+        await _seed_tenant(setup, tid)
+        await _map_signal(setup, tid, origin, origin_tenant, source, mapped)
+        fleet = await _seed_replica_peer(setup, tid=tid, origin=origin, origin_tenant=origin_tenant)
+        if with_policy:
+            await _sql(setup, """INSERT INTO sync_policies
+                (id, tenant_id, origin_installation_id, default_mode, policy_hash)
+                VALUES (:id, :tid, :origin, 'FULL_HISTORY', 'fixture')""",
+                id=uuid4(), tid=tid, origin=origin)
+        if with_catalog_state:
+            await _sql(setup, """INSERT INTO replica_catalog_state
+                (tenant_id, origin_installation_id, origin_tenant_id, applied_revision)
+                VALUES (:tid, :origin, :otid, 1)""", tid=tid, origin=origin, otid=origin_tenant)
+        peer = dict(tenant_id=tid, origin_installation_id=origin, origin_tenant_id=origin_tenant)
+        now = datetime.now(timezone.utc).replace(microsecond=0)
+        events = []
+        for index, stream_kind in enumerate(stream_kinds, 1):
+            payload = dict(
+                protocol_version=1, event_time=(now - timedelta(seconds=10 - index)).isoformat(),
+                quality="GOOD", value=float(10 * index), data_type="float64",
+            )
+            events.append(dict(
+                stream_kind=stream_kind, stream_generation=str(uuid4()), seq=index,
+                source_kind="signal", origin_source_id=str(source), event_key=f"race-{stream_kind}-{index}",
+                payload=payload, content_hash=canonical_hash(payload),
+            ))
+        reply = await ingest_replication_batch(setup, peer=peer, body={"events": events})
+        assert [row["status"] for row in reply["results"]] == ["RECEIVED"] * len(events)
+        await setup.commit()
+    return dict(tid=tid, origin=origin, origin_tenant=origin_tenant, source=source, mapped=mapped,
+                fleet=fleet, peer=peer, events=events)
+
+
+class _RecordingWriter:
+    def __init__(self, *, entered=None, release=None):
+        self.calls = []
+        self.entered = entered
+        self.release = release
+
+    async def write_replica_records(self, tenant_id, items):
+        self.calls.append((tenant_id, items))
+        if self.entered is not None:
+            self.entered.set()
+        if self.release is not None:
+            await asyncio.wait_for(self.release.wait(), timeout=10)
+        return __import__("types").SimpleNamespace(succeeded_ids=[item["inbox_id"] for item in items], failures=[])
+
+
+@pytest.mark.asyncio
+async def test_real_pg_materializer_peer_lock_blocks_revoke_until_history_commit(monkeypatch) -> None:
+    from factorix.application.fleet.service import revoke_fleet_edge
+    from factorix.application.replication import delivery as delivery_mod
+
+    engine = _committed_engine()
+    fixture = None
+    tasks = []
+    try:
+        async def fake_profile(_session):
+            return {"role": "CENTER"}
+
+        monkeypatch.setattr(delivery_mod, "get_profile", fake_profile)
+        fixture = await _seed_committed_replica(engine, stream_kinds=["signal_operational"])
+        entered, release = asyncio.Event(), asyncio.Event()
+        writer = _RecordingWriter(entered=entered, release=release)
+
+        async def run_materializer():
+            async with AsyncSession(engine) as session:
+                return await run_center_materializer_cycle(session, td_client=writer)
+
+        async def run_revoke():
+            async with AsyncSession(engine) as session:
+                result = await revoke_fleet_edge(session, tenant_id=fixture["tid"], actor_id=uuid4(), fleet_id=fixture["fleet"])
+                await session.commit()
+                return result
+
+        materializer = asyncio.create_task(run_materializer())
+        tasks.append(materializer)
+        await asyncio.wait_for(entered.wait(), timeout=10)
+        revoke = asyncio.create_task(run_revoke())
+        tasks.append(revoke)
+        await asyncio.sleep(0.15)
+        assert not revoke.done()
+        release.set()
+        mat_result = await asyncio.wait_for(materializer, timeout=10)
+        await asyncio.wait_for(revoke, timeout=10)
+        assert mat_result["applied"] == 1
+        assert [item["event_key"] for _, items in writer.calls for item in items] == ["race-signal_operational-1"]
+        async with AsyncSession(engine) as verify:
+            assert (await _sql(verify, """SELECT state, applied_at IS NOT NULL FROM replication_inbox
+                WHERE tenant_id = :tid AND event_key = 'race-signal_operational-1'""", tid=fixture["tid"])).one() == ("APPLIED", True)
+            assert (await _sql(verify, """SELECT count(*) FROM replica_history_records WHERE tenant_id = :tid""",
+                tid=fixture["tid"])).scalar_one() == 1
+            assert (await _sql(verify, """SELECT (value_json->>'v')::float8 FROM replica_latest
+                WHERE tenant_id = :tid AND mapped_source_id = :mapped""", tid=fixture["tid"], mapped=fixture["mapped"])).scalar_one() == 10.0
+            assert (await _sql(verify, """SELECT enrollment_state FROM fleet_installations WHERE id = :fleet""",
+                fleet=fixture["fleet"])).scalar_one() == "REVOKED"
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if fixture is not None:
+            await _purge_committed_tenant(engine, fixture["tid"])
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_pg_policy_wins_peer_lock_denies_late_history_without_td_or_ack(monkeypatch) -> None:
+    from factorix.application.replication import delivery as delivery_mod
+    from factorix.application.replication.policy import save_desired_policy
+
+    engine = _committed_engine()
+    fixture = None
+    tasks = []
+    try:
+        async def fake_profile(_session):
+            return {"role": "CENTER"}
+
+        monkeypatch.setattr(delivery_mod, "get_profile", fake_profile)
+        fixture = await _seed_committed_replica(engine, stream_kinds=["signal_operational"], with_policy=True)
+        writer = _RecordingWriter()
+
+        async def run_materializer():
+            async with AsyncSession(engine) as session:
+                return await run_center_materializer_cycle(session, td_client=writer)
+
+        async with AsyncSession(engine) as locker:
+            await save_desired_policy(
+                locker, tenant_id=fixture["tid"], actor_id=uuid4(), fleet_id=fixture["fleet"],
+                expected_revision=1, default_mode="LOCAL_ONLY", rules=[],
+            )
+            materializer = asyncio.create_task(run_materializer())
+            tasks.append(materializer)
+            await asyncio.sleep(0.2)
+            assert not materializer.done()
+            assert writer.calls == []
+            await locker.commit()
+            mat_result = await asyncio.wait_for(materializer, timeout=10)
+        assert mat_result["applied"] == 0 and writer.calls == []
+        async with AsyncSession(engine) as verify:
+            inbox = (await _sql(verify, """SELECT state, reason_code, applied_at IS NULL
+                FROM replication_inbox WHERE tenant_id = :tid AND event_key = 'race-signal_operational-1'""",
+                tid=fixture["tid"])).one()
+            assert tuple(inbox) == ("POLICY_EXCLUDED", "POLICY_DENIED", True)
+            assert (await _sql(verify, """SELECT count(*) FROM replica_history_records WHERE tenant_id = :tid""",
+                tid=fixture["tid"])).scalar_one() == 0
+            assert (await _sql(verify, """SELECT count(*) FROM replica_latest WHERE tenant_id = :tid""",
+                tid=fixture["tid"])).scalar_one() == 0
+            checkpoint = (await _sql(verify, """
+                SELECT contiguous_received, contiguous_applied, applied_ranges_json
+                FROM replication_checkpoints
+                WHERE tenant_id = :tid AND peer_installation_id = :origin
+                  AND stream_kind = 'signal_operational' AND stream_generation = :generation
+                """, tid=fixture["tid"], origin=fixture["origin"],
+                generation=UUID(fixture["events"][0]["stream_generation"]))).one()
+            assert tuple(checkpoint) == (1, 0, [])
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if fixture is not None:
+            await _purge_committed_tenant(engine, fixture["tid"])
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_pg_catalog_retirement_wins_peer_lock_blocks_delayed_rows_without_td(monkeypatch) -> None:
+    from factorix.application.replication import catalog_import, delivery as delivery_mod
+
+    engine = _committed_engine()
+    fixture = None
+    tasks = []
+    try:
+        async def fake_profile(_session):
+            return {"role": "CENTER"}
+
+        monkeypatch.setattr(delivery_mod, "get_profile", fake_profile)
+        fixture = await _seed_committed_replica(engine, stream_kinds=["signal_operational"], with_catalog_state=True)
+        writer = _RecordingWriter()
+
+        async def run_materializer():
+            async with AsyncSession(engine) as session:
+                return await run_center_materializer_cycle(session, td_client=writer)
+
+        async with AsyncSession(engine) as locker:
+            retired = await catalog_import.ingest_catalog_deltas(
+                locker, peer=fixture["peer"],
+                body={
+                    "from_revision": 2, "to_revision": 2,
+                    "changes": [{
+                        "revision": 2, "entity_kind": "signal", "entity_id": str(fixture["source"]),
+                        "operation": "TOMBSTONE", "payload": {"status": "DELETED", "origin_revision": 2},
+                    }],
+                },
+            )
+            assert retired["applied_revision"] == 2
+            materializer = asyncio.create_task(run_materializer())
+            tasks.append(materializer)
+            await asyncio.sleep(0.2)
+            assert not materializer.done()
+            assert writer.calls == []
+            await locker.commit()
+            mat_result = await asyncio.wait_for(materializer, timeout=10)
+        assert mat_result["applied"] == 0 and writer.calls == []
+        async with AsyncSession(engine) as verify:
+            inbox = (await _sql(verify, """SELECT state, reason_code, applied_at IS NULL
+                FROM replication_inbox WHERE tenant_id = :tid AND event_key = 'race-signal_operational-1'""",
+                tid=fixture["tid"])).one()
+            assert tuple(inbox) == ("POLICY_EXCLUDED", "SOURCE_RETIRED", True)
+            assert (await _sql(verify, """SELECT count(*) FROM replica_history_records WHERE tenant_id = :tid""",
+                tid=fixture["tid"])).scalar_one() == 0
+            assert (await _sql(verify, """SELECT count(*) FROM replica_latest WHERE tenant_id = :tid""",
+                tid=fixture["tid"])).scalar_one() == 0
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if fixture is not None:
+            await _purge_committed_tenant(engine, fixture["tid"])
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_pg_epoch_first_fences_late_history_without_td_or_ack(monkeypatch) -> None:
+    from factorix.application.replication import delivery as delivery_mod
+
+    engine = _committed_engine()
+    fixture = None
+    tasks = []
+    try:
+        async def fake_profile(_session):
+            return {"role": "CENTER"}
+
+        monkeypatch.setattr(delivery_mod, "get_profile", fake_profile)
+        fixture = await _seed_committed_replica(engine, stream_kinds=["signal_operational"])
+        writer = _RecordingWriter()
+
+        async def run_materializer():
+            async with AsyncSession(engine) as session:
+                return await run_center_materializer_cycle(session, td_client=writer)
+
+        async with AsyncSession(engine) as locker:
+            result = await delivery_mod.handle_epoch_transition(
+                locker, peer=fixture["peer"], body={"new_epoch": 2, "reason": "RACE_RESET"},
+            )
+            assert result["status"] == "FENCED"
+            materializer = asyncio.create_task(run_materializer())
+            tasks.append(materializer)
+            await asyncio.sleep(0.2)
+            assert not materializer.done()
+            assert writer.calls == []
+            await locker.commit()
+            mat_result = await asyncio.wait_for(materializer, timeout=10)
+        assert mat_result["fenced"] == 1 and mat_result["applied"] == 0 and writer.calls == []
+        async with AsyncSession(engine) as verify:
+            inbox = (await _sql(verify, """SELECT state, reason_code FROM replication_inbox
+                WHERE tenant_id = :tid AND event_key = 'race-signal_operational-1'""", tid=fixture["tid"])).one()
+            assert tuple(inbox) == ("FENCED", "EPOCH_FENCED")
+            assert (await _sql(verify, """SELECT count(*) FROM replica_history_records WHERE tenant_id = :tid""",
+                tid=fixture["tid"])).scalar_one() == 0
+            assert (await _sql(verify, """SELECT count(*) FROM replica_latest WHERE tenant_id = :tid""",
+                tid=fixture["tid"])).scalar_one() == 0
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+        if fixture is not None:
+            await _purge_committed_tenant(engine, fixture["tid"])
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_pg_mapping_origin_conflict_is_quarantined_without_canonical_overwrite_or_ack(monkeypatch) -> None:
+    from sqlalchemy.exc import IntegrityError
+
+    from factorix.application.replication import delivery as delivery_mod
+
+    engine = _committed_engine()
+    fixture = None
+    try:
+        async def fake_profile(_session):
+            return {"role": "CENTER"}
+
+        monkeypatch.setattr(delivery_mod, "get_profile", fake_profile)
+        fixture = await _seed_committed_replica(engine, stream_kinds=["latest_signal", "signal_operational"])
+        other_origin, other_tenant = uuid4(), uuid4()
+        async with AsyncSession(engine) as setup:
+            await _sql(setup, """INSERT INTO replica_latest
+                (tenant_id, mapped_source_id, representation, origin_installation_id, origin_tenant_id,
+                 origin_epoch, value_type, value_json, source_quality, event_time, ordering_key)
+                VALUES (:tid, :mapped, 'signal', :oiid, :otid, 1, 'float64', CAST(:fixture_value AS jsonb),
+                 'GOOD', now(), 'fixture-origin')""",
+                tid=fixture["tid"], mapped=fixture["mapped"], oiid=other_origin, otid=other_tenant, fixture_value='{"v":999}')
+            await setup.commit()
+        async with AsyncSession(engine) as conflict_session:
+            try:
+                await _sql(conflict_session, """INSERT INTO replica_identity_map
+                    (id, tenant_id, origin_installation_id, origin_tenant_id, kind, origin_id, center_id)
+                    VALUES (:id, :tid, :oiid, :otid, 'signal', :oid, :mapped)""",
+                    id=uuid4(), tid=fixture["tid"], oiid=other_origin, otid=other_tenant,
+                    oid=uuid4(), mapped=fixture["mapped"])
+                await conflict_session.commit()
+                pytest.fail("UNIQUE(tenant_id, center_id) unexpectedly allowed a second mapping")
+            except IntegrityError:
+                await conflict_session.rollback()
+        writer = _RecordingWriter()
+        async with AsyncSession(engine) as session:
+            result = await run_center_materializer_cycle(session, td_client=writer)
+        assert result["applied"] == 0 and writer.calls == []
+        async with AsyncSession(engine) as verify:
+            states = (await _sql(verify, """SELECT state, reason_code, applied_at IS NULL
+                FROM replication_inbox WHERE tenant_id = :tid ORDER BY seq""", tid=fixture["tid"])).all()
+            assert [tuple(row) for row in states] == [
+                ("QUARANTINED", "MAPPING_ORIGIN_CONFLICT", True),
+                ("QUARANTINED", "MAPPING_ORIGIN_CONFLICT", True),
+            ]
+            latest = (await _sql(verify, """SELECT origin_installation_id, origin_tenant_id, (value_json->>'v')::float8
+                FROM replica_latest WHERE tenant_id = :tid AND mapped_source_id = :mapped""",
+                tid=fixture["tid"], mapped=fixture["mapped"])).one()
+            assert tuple(latest) == (other_origin, other_tenant, 999.0)
+            assert (await _sql(verify, """SELECT count(*) FROM replica_history_records WHERE tenant_id = :tid""",
+                tid=fixture["tid"])).scalar_one() == 0
+            assert (await _sql(verify, """SELECT count(*) FROM replica_source_capabilities WHERE tenant_id = :tid""",
+                tid=fixture["tid"])).scalar_one() == 0
+    finally:
+        if fixture is not None:
+            await _purge_committed_tenant(engine, fixture["tid"])
+        await engine.dispose()

@@ -6,7 +6,7 @@ import asyncio
 import hashlib
 import json
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -29,6 +29,7 @@ from factorix.application.fleet.progress import (
 from factorix.application.installation import get_profile, require_capability
 from factorix.application.installation.service import validate_display_name
 from factorix.application.installation.tls_identity import ensure_tls_identity, read_tls_fingerprint
+from factorix.application.replication.peer_lock import lock_replica_peer, lock_replica_peer_for_fleet
 from factorix.domain.health import heartbeat_fresh
 from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_one, utcnow
 from factorix.platform.errors import AppError
@@ -709,6 +710,13 @@ async def handle_pair_register(session: AsyncSession, body: dict[str, Any]) -> d
     if pmax < PROTOCOL_MIN or pmin > PROTOCOL_MAX:
         raise AppError(422, "INCOMPATIBLE_VERSION", "Unsupported protocol version.")
 
+    pairing_tenant = await fetch_one(
+        session,
+        "SELECT tenant_id FROM pairing_sessions WHERE request_id = :id AND direction = 'CENTER_PAIR_REQUEST'",
+        {"id": req_id},
+    )
+    if pairing_tenant is not None:
+        await lock_replica_peer(session, tenant_id=pairing_tenant["tenant_id"], origin_installation_id=origin_inst_id)
     await _sync_tx(session, lock_key=74200204)
     sess = await fetch_one(session, "SELECT * FROM pairing_sessions WHERE request_id = :id AND direction = 'CENTER_PAIR_REQUEST'", {"id": req_id})
     if sess is None or sess["state"] not in {"OPEN", "RESERVED", "REGISTERED"}:
@@ -829,6 +837,7 @@ async def handle_outbound_register(session: AsyncSession, body: dict[str, Any]) 
     if str(origin_inst_id) == str(profile["installation_id"]):
         raise AppError(422, "SELF_PAIRING_NOT_ALLOWED", "Self-pairing is forbidden.")
 
+    await lock_replica_peer(session, tenant_id=center_tenant, origin_installation_id=origin_inst_id)
     await _sync_tx(session, lock_key=74200205)
     now = utcnow()
     invite = await fetch_one(
@@ -948,6 +957,12 @@ async def handle_pair_complete(session: AsyncSession, peer: dict[str, Any], body
     if fleet_id is None:
         raise AppError(409, "FLEET_NOT_BOUND", "Peer trust is missing fleet binding.")
 
+    await lock_replica_peer_for_fleet(
+        session,
+        tenant_id=peer["tenant_id"],
+        fleet_id=fleet_id,
+        origin_installation_id=peer.get("origin_installation_id"),
+    )
     await _sync_tx(session, lock_key=74200206)
     now = utcnow()
     await execute(
@@ -1288,7 +1303,8 @@ async def set_edge_paused_on_center(
     fleet_id: UUID,
     paused: bool,
 ) -> dict[str, Any]:
-    await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+    edge = await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+    await lock_replica_peer(session, tenant_id=tenant_id, origin_installation_id=edge["origin_installation_id"])
     await _sync_tx(session)
     now = utcnow()
     await execute(
@@ -1316,13 +1332,164 @@ async def test_fleet_edge_from_center(session: AsyncSession, *, tenant_id: UUID,
     }
 
 
+_ROTATION_LIVE_TRANSPORTS = frozenset({"LEGACY", "WSS_V1"})
+_ROTATION_EXPORT_SCOPE_LISTS = (
+    "resource_ids",
+    "denied_resource_ids",
+    "denied_signal_ids",
+    "denied_field_paths",
+)
+
+
+def _rotation_invalid(message: str = "Current peer trust is invalid for credential rotation.") -> AppError:
+    return AppError(409, "CURRENT_PEER_INVALID", message)
+
+
+def _rotation_json_value(value: Any, *, field_name: str) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except (TypeError, ValueError) as exc:
+            raise _rotation_invalid(f"Current peer {field_name} is invalid.") from exc
+    return value
+
+
+def _rotation_scopes_param(trust: dict[str, Any]) -> str:
+    scopes = _rotation_json_value(trust.get("scopes_json"), field_name="scopes_json")
+    if (
+        not isinstance(scopes, list)
+        or not scopes
+        or any(not isinstance(scope, str) or not scope.strip() for scope in scopes)
+    ):
+        raise _rotation_invalid("Current peer scopes_json is invalid.")
+    try:
+        return json.dumps(scopes, separators=(",", ":"), ensure_ascii=False)
+    except (TypeError, ValueError) as exc:
+        raise _rotation_invalid("Current peer scopes_json is invalid.") from exc
+
+
+def _rotation_export_scope_param(trust: dict[str, Any]) -> str:
+    scope = _rotation_json_value(trust.get("export_scope_json"), field_name="export_scope_json")
+    if not isinstance(scope, dict) or scope.get("mode") not in {"ALL", "SELECTED"}:
+        raise _rotation_invalid("Current peer export_scope_json is invalid.")
+    for key in _ROTATION_EXPORT_SCOPE_LISTS:
+        if key in scope and scope[key] is not None:
+            values = scope[key]
+            if not isinstance(values, list) or any(not isinstance(item, str) for item in values):
+                raise _rotation_invalid("Current peer export_scope_json is invalid.")
+    try:
+        return json.dumps(scope, separators=(",", ":"), sort_keys=True, ensure_ascii=False)
+    except (TypeError, ValueError) as exc:
+        raise _rotation_invalid("Current peer export_scope_json is invalid.") from exc
+
+
+def _rotation_bool(trust: dict[str, Any], field_name: str) -> bool:
+    value = trust.get(field_name, False)
+    if not isinstance(value, bool):
+        raise _rotation_invalid(f"Current peer {field_name} is invalid.")
+    return value
+
+
+def _rotation_utc(value: Any, *, field_name: str) -> datetime:
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise _rotation_invalid(f"Current peer {field_name} is invalid.") from exc
+    if not isinstance(value, datetime):
+        raise _rotation_invalid(f"Current peer {field_name} is invalid.")
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def _same_uuid_value(left: Any, right: Any) -> bool:
+    try:
+        return UUID(str(left)) == UUID(str(right))
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, actor_id: UUID, fleet_id: UUID) -> dict[str, Any]:
     """Mark prior credentials ROTATING and issue new scoped Bearer secret (overlap window)."""
     edge = await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
     if edge["enrollment_state"] == "REVOKED":
         raise AppError(409, "EDGE_REVOKED", "Cannot rotate credential for a revoked Edge.")
+    try:
+        locked_origin = UUID(str(edge["origin_installation_id"]))
+        locked_origin_tenant = UUID(str(edge["origin_tenant_id"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _rotation_invalid("Edge identity is invalid.") from exc
+    await lock_replica_peer(session, tenant_id=tenant_id, origin_installation_id=str(edge["origin_installation_id"]))
     await _sync_tx(session, lock_key=74200208)
     now = utcnow()
+    edge = await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+    if edge["enrollment_state"] == "REVOKED":
+        raise AppError(409, "EDGE_REVOKED", "Cannot rotate credential for a revoked Edge.")
+    try:
+        fresh_origin = UUID(str(edge["origin_installation_id"]))
+        fresh_origin_tenant = UUID(str(edge["origin_tenant_id"]))
+    except (KeyError, TypeError, ValueError) as exc:
+        raise _rotation_invalid("Current Edge identity is invalid.") from exc
+    if fresh_origin != locked_origin or fresh_origin_tenant != locked_origin_tenant:
+        raise _rotation_invalid("Current Edge identity changed during credential rotation.")
+    fresh_label = edge.get("label")
+    fresh_endpoint = edge.get("peer_endpoint")
+    fresh_fp = edge.get("tls_fingerprint")
+    if not all(isinstance(value, str) and value.strip() for value in (fresh_label, fresh_endpoint, fresh_fp)):
+        raise _rotation_invalid("Current Edge settings are invalid.")
+
+    trust_rows = await fetch_all(
+        session,
+        """
+        SELECT *
+        FROM peer_trust
+        WHERE tenant_id = :tid AND fleet_installation_id = :fid AND state IN ('ACTIVE', 'ROTATING')
+        ORDER BY id ASC
+        FOR UPDATE
+        """,
+        {"fid": fleet_id, "tid": tenant_id},
+    )
+    trust_rows = trust_rows or []
+    if not trust_rows:
+        raise AppError(409, "CURRENT_PEER_MISSING", "No current trust record exists for this Edge.")
+    if len(trust_rows) != 1:
+        raise AppError(409, "CURRENT_PEER_AMBIGUOUS", "Multiple current trust records exist for this Edge.")
+    trust = trust_rows[0]
+    if not isinstance(trust, dict):
+        raise _rotation_invalid()
+    try:
+        trust_id = UUID(str(trust.get("id")))
+    except (TypeError, ValueError) as exc:
+        raise _rotation_invalid() from exc
+    if trust.get("credential_id") is None:
+        raise _rotation_invalid()
+    if not _same_uuid_value(trust.get("tenant_id"), tenant_id) or not _same_uuid_value(trust.get("fleet_installation_id"), fleet_id):
+        raise _rotation_invalid()
+    if trust.get("revoked_at") is not None:
+        raise _rotation_invalid("Current peer trust has been revoked.")
+    trust_state = trust.get("state")
+    if trust_state == "ROTATING":
+        raise AppError(409, "ROTATION_IN_PROGRESS", "A credential rotation is already in progress for this Edge.")
+    if trust_state != "ACTIVE":
+        raise _rotation_invalid("Current peer trust is not active.")
+    if str(trust.get("direction") or "") != "CENTER_TO_EDGE" or str(trust.get("peer_role") or "") != "EDGE":
+        raise _rotation_invalid()
+    if not _same_uuid_value(trust.get("peer_installation_id"), fresh_origin) or not _same_uuid_value(trust.get("peer_tenant_id"), fresh_origin_tenant):
+        raise _rotation_invalid("Current peer identity does not match the Edge installation.")
+    expires_at = trust.get("expires_at")
+    if expires_at is not None and _rotation_utc(expires_at, field_name="expires_at") <= _rotation_utc(now, field_name="now"):
+        raise _rotation_invalid("Current peer credential has expired.")
+    transport = trust.get("live_transport")
+    if not isinstance(transport, str) or transport not in _ROTATION_LIVE_TRANSPORTS:
+        raise _rotation_invalid("Current peer live_transport is invalid.")
+    scopes_param = _rotation_scopes_param(trust)
+    scope_param = _rotation_export_scope_param(trust)
+    local_paused = _rotation_bool(trust, "local_paused")
+    center_paused = _rotation_bool(trust, "center_paused")
+    security_suspended = _rotation_bool(trust, "security_suspended")
+    sync_paused = bool(_rotation_bool(trust, "sync_paused") or local_paused or center_paused or security_suspended)
+
     overlap_until = now + timedelta(minutes=CREDENTIAL_OVERLAP_MINUTES)
     cur = await fetch_one(
         session,
@@ -1335,9 +1502,9 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
         """
         UPDATE peer_trust
         SET state = 'ROTATING', expires_at = COALESCE(expires_at, :exp), updated_at = :now
-        WHERE fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ACTIVE'
+        WHERE id = :trust_id AND fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ACTIVE'
         """,
-        {"fid": fleet_id, "tid": tenant_id, "exp": overlap_until, "now": now},
+        {"trust_id": trust_id, "fid": fleet_id, "tid": tenant_id, "exp": overlap_until, "now": now},
     )
     raw_token = new_token()
     cred_id = uuid4()
@@ -1352,9 +1519,9 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
             pending_credential_id = :pcid,
             pending_key_version = :pkver,
             updated_at = :now
-        WHERE fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ROTATING'
+        WHERE id = :trust_id AND fleet_installation_id = :fid AND tenant_id = :tid AND state = 'ROTATING'
         """,
-        {"penc": pending_enc, "pcid": cred_id, "pkver": next_ver, "now": now, "fid": fleet_id, "tid": tenant_id},
+        {"trust_id": trust_id, "penc": pending_enc, "pcid": cred_id, "pkver": next_ver, "now": now, "fid": fleet_id, "tid": tenant_id},
     )
     await execute(
         session,
@@ -1362,26 +1529,37 @@ async def rotate_fleet_credential(session: AsyncSession, *, tenant_id: UUID, act
         INSERT INTO peer_trust (
             id, tenant_id, fleet_installation_id, direction, peer_installation_id, peer_tenant_id,
             peer_role, peer_label, peer_endpoint, peer_tls_fingerprint, credential_id, key_version,
-            token_hash, scopes_json, state, rotation_state, created_at, updated_at
+            token_hash, scopes_json, export_scope_json, live_transport,
+            sync_paused, local_paused, center_paused, security_suspended,
+            state, rotation_state, created_at, updated_at
         )
         VALUES (
             :id, :tid, :fid, 'CENTER_TO_EDGE', :oid, :otid,
             'EDGE', :label, :ep, :fp, :cid, :kver,
-            :th, '["replication"]'::jsonb, 'ACTIVE', 'PENDING_DELIVERY', :now, :now
+            :th, CAST(:scopes AS jsonb), CAST(:scope AS jsonb), :transport,
+            :sync_paused, :local_paused, :center_paused, :security_suspended,
+            'ACTIVE', 'PENDING_DELIVERY', :now, :now
         )
         """,
         {
             "id": uuid4(),
             "tid": tenant_id,
             "fid": fleet_id,
-            "oid": UUID(edge["origin_installation_id"]),
-            "otid": UUID(edge["origin_tenant_id"]),
-            "label": edge["label"],
-            "ep": edge["peer_endpoint"],
-            "fp": edge["tls_fingerprint"],
+            "oid": fresh_origin,
+            "otid": fresh_origin_tenant,
+            "label": fresh_label,
+            "ep": fresh_endpoint,
+            "fp": fresh_fp,
             "cid": cred_id,
             "kver": next_ver,
             "th": hash_token(raw_token),
+            "scopes": scopes_param,
+            "scope": scope_param,
+            "transport": transport,
+            "sync_paused": sync_paused,
+            "local_paused": local_paused,
+            "center_paused": center_paused,
+            "security_suspended": security_suspended,
             "now": now,
         },
     )
@@ -1395,6 +1573,10 @@ async def confirm_credential_rotation(session: AsyncSession, *, peer: dict[str, 
     tid = peer["tenant_id"]
     cred_id = peer.get("credential_id")
     now = utcnow()
+    if peer.get("origin_installation_id") is not None:
+        await lock_replica_peer(session, tenant_id=tid, origin_installation_id=peer["origin_installation_id"])
+    elif fid is not None:
+        await lock_replica_peer_for_fleet(session, tenant_id=tid, fleet_id=fid)
     await _sync_tx(session, lock_key=74200208)
     await execute(
         session,
@@ -1422,6 +1604,7 @@ async def confirm_credential_rotation(session: AsyncSession, *, peer: dict[str, 
 async def revoke_fleet_edge(session: AsyncSession, *, tenant_id: UUID, actor_id: UUID, fleet_id: UUID) -> dict[str, Any]:
     """Immediately revoke Edge trust & tokens on Center while retaining replicated history unless explicitly purged."""
     edge = await get_fleet_edge(session, tenant_id=tenant_id, fleet_id=fleet_id)
+    await lock_replica_peer(session, tenant_id=tenant_id, origin_installation_id=edge["origin_installation_id"])
     await _sync_tx(session, lock_key=74200209)
     now = utcnow()
     await execute(

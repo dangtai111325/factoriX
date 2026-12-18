@@ -1,6 +1,7 @@
 """Explicit peer transport activation, used only with migration 0028."""
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.replication.peer_lock import lock_replica_peer
 from factorix.modules.common import fetch_one, execute, execute_rowcount
 from factorix.platform.errors import AppError
 
@@ -10,6 +11,12 @@ async def authorize_transport(session: AsyncSession, peer: dict, snapshot: bool)
     params = {"id": peer["peer_trust_id"], "tid": peer["tenant_id"],
               "origin": peer["origin_installation_id"], "otid": peer["origin_tenant_id"],
               "version": peer["key_version"]}
+    if snapshot:
+        await lock_replica_peer(
+            session,
+            tenant_id=peer["tenant_id"],
+            origin_installation_id=peer["origin_installation_id"],
+        )
     row = await fetch_one(session, """
         SELECT live_transport FROM peer_trust
         WHERE id=:id AND tenant_id=:tid AND peer_installation_id=:origin AND peer_tenant_id=:otid

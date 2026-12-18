@@ -11,6 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
+from factorix.application.replication.peer_lock import lock_replica_peer
 from factorix.modules.common import as_uuid, execute, fetch_all, fetch_one, utcnow
 from factorix.platform.errors import AppError
 
@@ -557,6 +558,7 @@ async def ingest_catalog_snapshot_chunk(session: AsyncSession, *, peer: dict[str
     if (str(manifest.get("origin_installation_id") or origin_inst_id) != str(origin_inst_id) or
         str(manifest.get("origin_tenant_id") or origin_tenant_id) != str(origin_tenant_id)):
         raise AppError(409,"ORIGIN_MISMATCH","Snapshot origin does not match the enrolled Edge.")
+    await lock_replica_peer(session, tenant_id=tenant_id, origin_installation_id=origin_inst_id)
     await _sync_tx(session, lock_key=74200302)
     state = await fetch_one(session, """SELECT applied_revision, scope_revision FROM replica_catalog_state
         WHERE tenant_id=:tid AND origin_installation_id=:oiid""", {"tid":tenant_id,"oiid":origin_inst_id})
@@ -654,6 +656,7 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
     to_rev = int(body.get("to_revision") or from_rev)
     changes = list(body.get("changes") or [])
 
+    await lock_replica_peer(session, tenant_id=tenant_id, origin_installation_id=origin_inst_id)
     await _sync_tx(session, lock_key=74200302)
     state = await fetch_one(
         session,

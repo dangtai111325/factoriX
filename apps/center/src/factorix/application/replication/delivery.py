@@ -24,6 +24,7 @@ from factorix.application.replication.capture import (
     default_stream_generation,
 )
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
+from factorix.application.replication.peer_lock import lock_replica_peer
 from factorix.application.replication.policy import (
     filter_model_body,
     is_record_authorized,
@@ -47,38 +48,129 @@ BACKOFF_CAP_SECONDS = 300
 LEGACY_LIVE_TRANSPORT = "LEGACY"
 WSS_V1_LIVE_TRANSPORT = "WSS_V1"
 LEGACY_LATEST_SUPPRESSED = "LEGACY_LATEST_SUPPRESSED"
+PEER_TRANSPORT_UNAUTHORIZED = "PEER_TRANSPORT_UNAUTHORIZED"
+POLICY_DENIED = "POLICY_DENIED"
+SOURCE_NOT_AUTHORIZED = "SOURCE_NOT_AUTHORIZED"
+SOURCE_RETIRED = "SOURCE_RETIRED"
+MAPPING_ORIGIN_CONFLICT = "MAPPING_ORIGIN_CONFLICT"
 
 
-def _peer_live_transport(row: Any) -> str:
+def _peer_live_transport(row: Any) -> str | None:
     if isinstance(row, dict):
         value = row.get("live_transport")
     else:
         value = getattr(row, "live_transport", None)
-    text_value = str(value or "").strip().upper()
-    return text_value or LEGACY_LIVE_TRANSPORT
+    text_value = str(value or "").strip()
+    return text_value if text_value in {LEGACY_LIVE_TRANSPORT, WSS_V1_LIVE_TRANSPORT} else None
 
 
-async def _lock_batch_peer_transports(
-    session: AsyncSession, scopes: list[tuple[UUID, UUID, UUID]]
-) -> dict[tuple[UUID, UUID, UUID], str]:
-    """Lock batch peer_trust rows in deterministic order before any canonical Latest write."""
-    transports = {scope: LEGACY_LIVE_TRANSPORT for scope in scopes}
+def _json_object(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except Exception:
+            return {}
+    return value
+
+
+def _normalize_export_scope(value: Any) -> dict[str, Any] | None:
+    parsed = value
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except Exception:
+            return None
+    if parsed is None:
+        parsed = {"mode": "ALL"}
+    if not isinstance(parsed, dict):
+        return None
+    mode = str(parsed.get("mode") or "ALL").strip().upper()
+    if mode not in {"ALL", "SELECTED"}:
+        return None
+    normalized: dict[str, Any] = {"mode": mode}
+    for key in ("resource_ids", "denied_resource_ids", "denied_signal_ids", "denied_field_paths"):
+        values = parsed.get(key) or []
+        if not isinstance(values, list):
+            return None
+        normalized[key] = [str(item) for item in values]
+    return normalized
+
+
+def _normalize_policy_row(row: Any) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    rules = row.get("rules_json")
+    if rules is None:
+        rules = row.get("rules") or []
+    if isinstance(rules, str):
+        try:
+            rules = json.loads(rules)
+        except Exception:
+            rules = []
+    if not isinstance(rules, list):
+        rules = []
+    return {
+        "default_mode": str(row.get("default_mode") or "LATEST").strip().upper(),
+        "rules_json": rules,
+        "origin_installation_id": str(row.get("origin_installation_id") or ""),
+    }
+
+
+def _has_explicit_policy(export_scope: dict[str, Any] | None, policy: dict[str, Any] | None) -> bool:
+    if policy is not None or export_scope is None:
+        return True
+    if str(export_scope.get("mode") or "ALL").upper() != "ALL":
+        return True
+    return any(export_scope.get(key) for key in ("denied_resource_ids", "denied_signal_ids", "denied_field_paths"))
+
+
+def _catalog_resource_chain(
+    mapped_resource_id: UUID | None, resources: dict[UUID, dict[str, Any]] | None
+) -> tuple[list[str] | None, str | None]:
+    if mapped_resource_id is None:
+        return [], None
+    if resources is None:
+        return None, SOURCE_NOT_AUTHORIZED
+    chain: list[str] = []
+    seen: set[UUID] = set()
+    current: UUID | None = mapped_resource_id
+    while current is not None:
+        if current in seen or current not in resources:
+            return None, SOURCE_NOT_AUTHORIZED
+        seen.add(current)
+        node = resources[current]
+        status = str(node.get("status") or "").upper()
+        if not node.get("accessible") or status != "ACTIVE":
+            return None, SOURCE_RETIRED if status == "ARCHIVED" else SOURCE_NOT_AUTHORIZED
+        chain.append(str(node["origin_id"]))
+        parent = node.get("mapped_parent_id")
+        current = as_uuid(parent) if parent else None
+    return chain, None
+
+
+async def _resolve_batch_peer_bindings(
+    session: AsyncSession, scopes: list[tuple[UUID, UUID, UUID]], *, lock: bool
+) -> dict[tuple[UUID, UUID, UUID], dict[str, Any] | None]:
+    """Resolve the single authorized binding and export scope for this batch, failing closed on ambiguity."""
+    bindings: dict[tuple[UUID, UUID, UUID], dict[str, Any] | None] = {scope: None for scope in scopes}
     if not scopes:
-        return transports
-    lock_clause = "FOR UPDATE OF pt" if _is_postgres(session) else ""
+        return bindings
+    lock_clause = "FOR UPDATE OF pt" if lock and _is_postgres(session) else ""
     rows = await fetch_all(
         session,
         f"""
-        SELECT k.tid, k.oiid, k.otid, pt.id AS peer_trust_id,
-               COALESCE(pt.live_transport, 'LEGACY') AS live_transport
+        SELECT k.tid, k.oiid, k.otid, pt.id AS peer_trust_id, pt.live_transport, pt.export_scope_json
         FROM unnest(CAST(:tids AS uuid[]), CAST(:oiids AS uuid[]), CAST(:otids AS uuid[])) AS k(tid, oiid, otid)
         JOIN fleet_installations fi
           ON fi.tenant_id = k.tid AND fi.origin_installation_id = k.oiid AND fi.origin_tenant_id = k.otid
+         AND fi.enrollment_state <> 'REVOKED' AND fi.link_status <> 'REVOKED' AND fi.revoked_at IS NULL
         JOIN peer_trust pt
           ON pt.tenant_id = k.tid AND pt.fleet_installation_id = fi.id
          AND pt.peer_installation_id = k.oiid AND pt.peer_tenant_id = k.otid
          AND pt.direction = 'CENTER_TO_EDGE' AND pt.peer_role = 'EDGE'
          AND pt.state IN ('ACTIVE', 'ROTATING')
+         AND pt.revoked_at IS NULL
+         AND (pt.expires_at IS NULL OR pt.expires_at > :now)
         ORDER BY pt.id
         {lock_clause}
         """,
@@ -86,13 +178,35 @@ async def _lock_batch_peer_transports(
             "tids": [scope[0] for scope in scopes],
             "oiids": [scope[1] for scope in scopes],
             "otids": [scope[2] for scope in scopes],
+            "now": utcnow(),
         },
     )
+    resolved: dict[tuple[UUID, UUID, UUID], list[tuple[str | None, dict[str, Any] | None]]] = {
+        scope: [] for scope in scopes
+    }
     for row in rows or []:
         key = (as_uuid(row["tid"]), as_uuid(row["oiid"]), as_uuid(row["otid"]))
-        if _peer_live_transport(row) == WSS_V1_LIVE_TRANSPORT:
-            transports[key] = WSS_V1_LIVE_TRANSPORT
-    return transports
+        if key in resolved:
+            raw_scope = row.get("export_scope_json") if isinstance(row, dict) else getattr(row, "export_scope_json", None)
+            resolved[key].append((_peer_live_transport(row), _normalize_export_scope(raw_scope)))
+    for scope, entries in resolved.items():
+        transports = {transport for transport, _ in entries}
+        if len(transports) != 1:
+            continue
+        transport = next(iter(transports))
+        if transport is None:
+            continue
+        export_scopes = {canonical_json(export_scope) for _, export_scope in entries if export_scope is not None}
+        export_scope = entries[0][1] if len(export_scopes) == 1 and all(esc is not None for _, esc in entries) else None
+        bindings[scope] = {"live_transport": transport, "export_scope_json": export_scope}
+    return bindings
+
+
+async def _resolve_batch_peer_transports(
+    session: AsyncSession, scopes: list[tuple[UUID, UUID, UUID]], *, lock: bool
+) -> dict[tuple[UUID, UUID, UUID], str | None]:
+    bindings = await _resolve_batch_peer_bindings(session, scopes, lock=lock)
+    return {scope: (binding["live_transport"] if binding else None) for scope, binding in bindings.items()}
 
 
 def _is_postgres(session: AsyncSession) -> bool:
@@ -1325,53 +1439,77 @@ async def _record_replica_model_snapshot(
     return await SMR.capture_model_results(session, tenant_id, [result], epoch=epoch)
 
 
-async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any = None) -> dict[str, int]:
-    """Apply durable RECEIVED/WAITING_METADATA inbox items to `replica_latest` and Central TDengine + PG history."""
-    profile = await get_profile(session)
-    if profile is None or str(profile["role"]).upper() != "CENTER":
-        return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+async def _reload_peer_inbox_rows(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    origin_installation_id: UUID,
+    row_ids: list[Any],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Bounded re-read of this peer's selected inbox rows after acquiring its per-peer advisory lock."""
+    id_predicate = "id = ANY(CAST(:ids AS uuid[]))" if _is_postgres(session) else "id = ANY(:ids)"
+    lock_clause = " FOR UPDATE" if _is_postgres(session) else ""
+    return await fetch_all(
+        session,
+        f"""
+        SELECT * FROM replication_inbox
+        WHERE tenant_id = :tid AND origin_installation_id = :oiid
+          AND {id_predicate}
+          AND (state = 'RECEIVED' OR (state = 'WAITING_METADATA' AND (retry_after IS NULL OR retry_after <= :now)))
+        ORDER BY received_at ASC, seq ASC
+        LIMIT 1000{lock_clause}
+        """,
+        {"tid": tenant_id, "oiid": origin_installation_id, "ids": row_ids, "now": now},
+    )
 
-    await _sync_tx(session, lock_key=74200403)
-    now = utcnow()
-    # Fair per-Edge selection for RECEIVED + exponential-backoff retry for WAITING_METADATA (EDGE-021)
+
+async def _mark_inbox_excluded(session: AsyncSession, ids: list[Any], *, state: str, reason: str) -> None:
+    unique_ids = list(dict.fromkeys(ids))
+    if not unique_ids:
+        return
     if _is_postgres(session):
-        received_rows = await fetch_all(
+        await execute(
             session,
-            """
-            SELECT * FROM (
-                SELECT *, ROW_NUMBER() OVER (PARTITION BY origin_installation_id ORDER BY received_at ASC, seq ASC) AS rn
-                FROM replication_inbox
-                WHERE state = 'RECEIVED'
-            ) ranked
-            WHERE rn <= 500
-            ORDER BY received_at ASC, seq ASC
-            LIMIT 1000
-            """,
-            {},
+            f"""UPDATE replication_inbox
+            SET state='{state}', reason_code='{reason}', applied_at=NULL
+            WHERE id=ANY(CAST(:ids AS uuid[]))""",
+            {"ids": unique_ids},
         )
     else:
-        received_rows = await fetch_all(
-            session,
-            "SELECT * FROM replication_inbox WHERE state = 'RECEIVED' ORDER BY received_at ASC, seq ASC LIMIT 1000",
-            {},
-        )
-    waiting_rows = await fetch_all(
-        session,
-        """
-        SELECT * FROM replication_inbox
-        WHERE state = 'WAITING_METADATA' AND (retry_after IS NULL OR retry_after <= :now)
-        ORDER BY retry_after ASC NULLS FIRST, received_at ASC, seq ASC
-        LIMIT 100
-        """,
-        {"now": now},
-    )
-    rows = [*received_rows, *waiting_rows]
-    if not rows:
-        return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+        for inbox_id in unique_ids:
+            await execute(
+                session,
+                f"""UPDATE replication_inbox
+                SET state='{state}', reason_code='{reason}', applied_at=NULL
+                WHERE id = :id""",
+                {"id": inbox_id},
+            )
+
+
+async def _materialize_peer_rows(
+    session: AsyncSession, rows: list[dict[str, Any]], *, td_client: Any = None
+) -> dict[str, int]:
+    """Apply one peer's bounded inbox rows under its held per-peer advisory lock; caller owns commit."""
+    now = utcnow()
     batch_scopes = sorted(
         {(as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]), as_uuid(r["origin_tenant_id"])) for r in rows},
         key=lambda scope: (str(scope[0]), str(scope[1]), str(scope[2])),
     )
+    initial_bindings = await _resolve_batch_peer_bindings(session, batch_scopes, lock=False)
+    authorized_scopes = {scope for scope, binding in initial_bindings.items() if binding is not None}
+    unauthorized_ids: list[Any] = [
+        r["id"]
+        for r in rows
+        if (as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]), as_uuid(r["origin_tenant_id"]))
+        not in authorized_scopes
+    ]
+    rows = [
+        r
+        for r in rows
+        if (as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]), as_uuid(r["origin_tenant_id"]))
+        in authorized_scopes
+    ]
 
     cfg = get_settings()
     td_required = bool(getattr(cfg, "tdengine_dsn", "")) or td_client is not None
@@ -1383,32 +1521,150 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
     touched_edges: set[tuple[UUID, UUID]] = set()
     epoch_cache: dict[tuple[UUID, UUID, UUID], int] = {}
     id_cache: dict[tuple[UUID, UUID, UUID, str, UUID], UUID | None] = {}
+    source_meta_cache: dict[tuple[UUID, UUID, UUID, str, UUID], dict[str, Any]] = {}
+    mapping_conflict_keys: set[tuple[UUID, UUID, UUID, str, UUID]] = set()
+    policy_cache: dict[tuple[UUID, UUID], dict[str, Any] | None] = {}
+    resource_cache: dict[tuple[UUID, UUID], dict[UUID, dict[str, Any]] | None] = {}
     pending_history: list[dict[str, Any]] = []
     pending_live_ids: list[tuple[Any, tuple[UUID, UUID, str, UUID], int, tuple[UUID, UUID, UUID]]] = []
     fresh_live_events: list[dict[str, Any]] = []
     latest_cache: dict[tuple[UUID, UUID, str], dict[str, Any] | None] = {}
     latest_writes: list[dict[str, Any]] = []
-    capability_writes: list[dict[str, Any]] = []
-    if _is_postgres(session):
-        keys = list(dict.fromkeys((as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]),
-                    as_uuid(r["origin_tenant_id"]), str(r["source_kind"]), as_uuid(r["origin_source_id"])) for r in rows))
-        mapped = await fetch_all(session, """SELECT k.tid,k.oiid,k.otid,k.source_kind,k.oid,m.center_id
+    capability_writes: list[tuple[tuple[UUID, UUID, UUID], dict[str, Any], tuple[UUID, UUID, str]]] = []
+    pending_epoch_fenced: list[tuple[Any, tuple[UUID, UUID, str, UUID], int, tuple[UUID, UUID, UUID]]] = []
+    pending_metadata_waits: list[tuple[Any, int, datetime, tuple[UUID, UUID, UUID]]] = []
+    policy_excluded_ids: list[tuple[Any, str]] = []
+    quarantine_ids: list[tuple[Any, str]] = []
+    row_latest_keys: dict[Any, tuple[UUID, UUID, str]] = {}
+    keys: list[tuple[UUID, UUID, UUID, str, UUID]] = list(dict.fromkeys(
+        (as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]),
+         as_uuid(r["origin_tenant_id"]), str(r["source_kind"]), as_uuid(r["origin_source_id"]))
+        for r in rows
+    ))
+    if keys and _is_postgres(session):
+        mapped = await fetch_all(session, """SELECT k.tid,k.oiid,k.otid,k.source_kind,k.oid,m.center_id,
+                COALESCE(rs.accessible, rm.accessible) AS accessible,
+                COALESCE(rs.status, rm.status) AS status,
+                COALESCE(rs.mapped_resource_id, rm.mapped_resource_id) AS mapped_resource_id,
+                (rs.center_id IS NOT NULL OR rm.center_id IS NOT NULL) AS project_exists,
+                EXISTS (
+                    SELECT 1 FROM replica_catalog_changes c
+                    WHERE m.center_id IS NOT NULL AND c.tenant_id = m.tenant_id
+                      AND c.entity_kind = m.kind AND c.entity_id = m.center_id
+                      AND c.operation = 'TOMBSTONE' AND c.payload_json->>'status' = 'DELETED'
+                      AND c.payload_json->>'origin_installation_id' = m.origin_installation_id::text
+                      AND c.payload_json->>'origin_tenant_id' = m.origin_tenant_id::text
+                      AND c.payload_json->>'origin_id' = m.origin_id::text
+                ) AS retired
             FROM unnest(CAST(:tids AS uuid[]),CAST(:oiids AS uuid[]),CAST(:otids AS uuid[]),
                 CAST(:kinds AS text[]),CAST(:oids AS uuid[])) AS k(tid,oiid,otid,source_kind,oid)
             LEFT JOIN replica_identity_map m ON m.tenant_id=k.tid AND m.origin_installation_id=k.oiid
-                AND m.origin_tenant_id=k.otid AND m.kind=k.source_kind AND m.origin_id=k.oid""",
+                AND m.origin_tenant_id=k.otid AND m.kind=k.source_kind AND m.origin_id=k.oid
+            LEFT JOIN replica_signals rs ON k.source_kind='signal' AND rs.center_id=m.center_id
+                AND rs.tenant_id=m.tenant_id AND rs.origin_installation_id=m.origin_installation_id AND rs.origin_id=m.origin_id
+            LEFT JOIN replica_models rm ON k.source_kind='model' AND rm.center_id=m.center_id
+                AND rm.tenant_id=m.tenant_id AND rm.origin_installation_id=m.origin_installation_id AND rm.origin_id=m.origin_id""",
             {"tids":[k[0] for k in keys],"oiids":[k[1] for k in keys],"otids":[k[2] for k in keys],
              "kinds":[k[3] for k in keys],"oids":[k[4] for k in keys]})
-        for r in mapped:
-            id_cache[(as_uuid(r["tid"]),as_uuid(r["oiid"]),as_uuid(r["otid"]),r["source_kind"],as_uuid(r["oid"]))] = as_uuid(r["center_id"]) if r.get("center_id") else None
-        latest_keys = list(dict.fromkeys((k[0],mid,k[3]) for k,mid in id_cache.items() if mid is not None))
+        for row_map in mapped or []:
+            map_key = (as_uuid(row_map["tid"]), as_uuid(row_map["oiid"]), as_uuid(row_map["otid"]),
+                       str(row_map["source_kind"]), as_uuid(row_map["oid"]))
+            center_id = as_uuid(row_map["center_id"]) if row_map.get("center_id") else None
+            id_cache[map_key] = center_id
+            source_meta_cache[map_key] = {
+                "center_id": center_id,
+                "project_exists": bool(row_map.get("project_exists")),
+                "accessible": row_map.get("accessible"),
+                "status": row_map.get("status"),
+                "mapped_resource_id": as_uuid(row_map["mapped_resource_id"]) if row_map.get("mapped_resource_id") else None,
+                "retired": bool(row_map.get("retired")),
+            }
+    elif keys:
+        for map_key in keys:
+            tid, oiid, otid, src_kind, osrc_id = map_key
+            table = "replica_signals" if src_kind == "signal" else "replica_models"
+            join_catalog = (
+                f"LEFT JOIN {table} r ON r.center_id = m.center_id AND r.tenant_id = m.tenant_id "
+                "AND r.origin_installation_id = m.origin_installation_id AND r.origin_id = m.origin_id"
+                if src_kind in {"signal", "model"} else ""
+            )
+            catalog_columns = (
+                "r.accessible, r.status, r.mapped_resource_id, (r.center_id IS NOT NULL) AS project_exists, "
+                "EXISTS (SELECT 1 FROM replica_catalog_changes c WHERE c.tenant_id = m.tenant_id "
+                "AND c.entity_kind = m.kind AND c.entity_id = m.center_id AND c.operation = 'TOMBSTONE' "
+                "AND c.payload_json->>'status' = 'DELETED' "
+                "AND c.payload_json->>'origin_installation_id' = m.origin_installation_id::text "
+                "AND c.payload_json->>'origin_tenant_id' = m.origin_tenant_id::text "
+                "AND c.payload_json->>'origin_id' = m.origin_id::text) AS retired"
+                if join_catalog else "NULL AS accessible, NULL AS status, NULL AS mapped_resource_id, FALSE AS project_exists, FALSE AS retired"
+            )
+            row_map = await fetch_one(
+                session,
+                f"""SELECT m.center_id, {catalog_columns}
+                FROM replica_identity_map m {join_catalog}
+                WHERE m.tenant_id = :tid AND m.origin_installation_id = :oiid
+                  AND m.origin_tenant_id = :otid AND m.kind = :kind AND m.origin_id = :oid
+                LIMIT 1""",
+                {"tid": tid, "oiid": oiid, "otid": otid, "kind": src_kind, "oid": osrc_id},
+            )
+            center_id = as_uuid(row_map["center_id"]) if row_map and row_map.get("center_id") else None
+            id_cache[map_key] = center_id
+            if row_map is not None:
+                source_meta_cache[map_key] = {
+                    "center_id": center_id,
+                    "project_exists": bool(row_map.get("project_exists")),
+                    "accessible": row_map.get("accessible"),
+                    "status": row_map.get("status"),
+                    "mapped_resource_id": as_uuid(row_map["mapped_resource_id"]) if row_map.get("mapped_resource_id") else None,
+                    "retired": bool(row_map.get("retired")),
+                }
+    center_owners: dict[tuple[UUID, UUID], set[tuple[UUID, UUID, UUID, str, UUID]]] = {}
+    for map_key, center_id in id_cache.items():
+        if center_id is not None:
+            center_owners.setdefault((map_key[0], center_id), set()).add(map_key)
+    for owners in center_owners.values():
+        if len(owners) > 1:
+            mapping_conflict_keys.update(owners)
+    for tid, oiid in sorted({(key[0], key[1]) for key in keys}):
+        policy_row = await fetch_one(
+            session,
+            "SELECT default_mode, rules_json, origin_installation_id, revision FROM sync_policies "
+            "WHERE tenant_id = :tid AND origin_installation_id = :oid"
+            + (" FOR SHARE" if _is_postgres(session) else ""),
+            {"tid": tid, "oid": oiid},
+        )
+        policy_cache[(tid, oiid)] = _normalize_policy_row(policy_row)
+    if keys and _is_postgres(session):
+        latest_keys = list(dict.fromkeys((k[0], mid, k[3]) for k, mid in id_cache.items() if mid is not None))
         if latest_keys:
-            latest_rows = await fetch_all(session,"""SELECT k.tid,k.mid,k.rep,l.origin_epoch,l.event_time,l.ordering_key
+            latest_rows = await fetch_all(session,"""SELECT k.tid,k.mid,k.rep,l.origin_installation_id,l.origin_tenant_id,
+                    l.origin_epoch,l.event_time,l.ordering_key
                 FROM unnest(CAST(:tids AS uuid[]),CAST(:mids AS uuid[]),CAST(:reps AS text[])) AS k(tid,mid,rep)
                 LEFT JOIN replica_latest l ON l.tenant_id=k.tid AND l.mapped_source_id=k.mid AND l.representation=k.rep""",
                 {"tids":[k[0] for k in latest_keys],"mids":[k[1] for k in latest_keys],"reps":[k[2] for k in latest_keys]})
-            for r in latest_rows:
-                latest_cache[(as_uuid(r["tid"]),as_uuid(r["mid"]),r["rep"])] = r if r.get("event_time") else None
+            for row_latest in latest_rows:
+                latest_cache[(as_uuid(row_latest["tid"]),as_uuid(row_latest["mid"]),row_latest["rep"])] = (
+                    row_latest if row_latest.get("event_time") else None
+                )
+
+    async def _load_resources(tid: UUID, oiid: UUID) -> dict[UUID, dict[str, Any]] | None:
+        cache_key = (tid, oiid)
+        if cache_key in resource_cache:
+            return resource_cache[cache_key]
+        suffix = " FOR SHARE" if _is_postgres(session) else ""
+        rows_res = await fetch_all(
+            session,
+            f"""SELECT center_id, origin_id, mapped_parent_id, accessible, status
+            FROM replica_resources
+            WHERE tenant_id = :tid AND origin_installation_id = :oiid
+            ORDER BY center_id LIMIT 5001{suffix}""",
+            {"tid": tid, "oiid": oiid},
+        )
+        if len(rows_res or []) > 5000:
+            resource_cache[cache_key] = None
+        else:
+            resource_cache[cache_key] = {as_uuid(res_row["center_id"]): res_row for res_row in (rows_res or [])}
+        return resource_cache[cache_key]
 
     for r in rows:
         tid = as_uuid(r["tenant_id"])
@@ -1435,46 +1691,86 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
             epoch_cache[ep_key] = int((epoch_row or {}).get("current_epoch") or 1)
         active_epoch = epoch_cache[ep_key]
         if src_epoch < active_epoch:
-            await execute(
-                session,
-                "UPDATE replication_inbox SET state = 'FENCED', reason_code = 'EPOCH_FENCED', applied_at = :now WHERE id = :id",
-                {"id": r["id"], "now": now},
-            )
-            fenced += 1
-            touched_seqs.setdefault(stream_key, []).append(seq_val)
-            touched_edges.add((tid, oiid))
+            pending_epoch_fenced.append((r["id"], stream_key, seq_val, ep_key))
             continue
 
         map_key = (tid, oiid, otid, src_kind, osrc_id)
-        if map_key not in id_cache:
-            id_row = await fetch_one(
-                session,
-                """
-                SELECT center_id FROM replica_identity_map
-                WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id = :otid
-                  AND kind = :kind AND origin_id = :oid
-                """,
-                {"tid": tid, "oiid": oiid, "otid": otid, "kind": src_kind, "oid": osrc_id},
-            )
-            id_cache[map_key] = as_uuid(id_row["center_id"]) if id_row is not None else None
-        mapped_id = id_cache[map_key]
+        mapped_id = id_cache.get(map_key)
         if mapped_id is None:
             attempts = int(r.get("wait_attempts") or 0) + 1
             delay_s = min(300, 5 * (2 ** min(attempts, 6)))
-            await execute(
-                session,
-                """
-                UPDATE replication_inbox
-                SET state = 'WAITING_METADATA', reason_code = 'UNKNOWN_SOURCE_METADATA',
-                    wait_attempts = :att, retry_after = :ra
-                WHERE id = :id
-                """,
-                {"id": r["id"], "att": attempts, "ra": now + timedelta(seconds=delay_s)},
+            pending_metadata_waits.append((r["id"], attempts, now + timedelta(seconds=delay_s), ep_key))
+            continue
+        if map_key in mapping_conflict_keys:
+            quarantine_ids.append((r["id"], MAPPING_ORIGIN_CONFLICT))
+            continue
+        if src_kind not in {"signal", "model"}:
+            policy_excluded_ids.append((r["id"], SOURCE_NOT_AUTHORIZED))
+            continue
+        source_meta = source_meta_cache.get(map_key)
+        if source_meta is None or not source_meta.get("project_exists"):
+            if source_meta and source_meta.get("retired"):
+                policy_excluded_ids.append((r["id"], SOURCE_RETIRED))
+            else:
+                attempts = int(r.get("wait_attempts") or 0) + 1
+                delay_s = min(300, 5 * (2 ** min(attempts, 6)))
+                pending_metadata_waits.append((r["id"], attempts, now + timedelta(seconds=delay_s), ep_key))
+            continue
+        source_status = str(source_meta.get("status") or "").upper()
+        if not source_meta.get("accessible") or source_status != "ACTIVE":
+            policy_excluded_ids.append(
+                (r["id"], SOURCE_RETIRED if source_status == "ARCHIVED" else SOURCE_NOT_AUTHORIZED)
             )
-            waiting_meta += 1
+            continue
+        mapped_resource_id = source_meta.get("mapped_resource_id")
+        resources = await _load_resources(tid, oiid) if mapped_resource_id is not None else {}
+        resource_chain, resource_reason = _catalog_resource_chain(mapped_resource_id, resources)
+        if resource_chain is None:
+            policy_excluded_ids.append((r["id"], resource_reason or SOURCE_NOT_AUTHORIZED))
             continue
 
-        payload = r.get("payload_json") or {}
+        payload = _json_object(r.get("payload_json") or {})
+        if not isinstance(payload, dict):
+            payload = {}
+        source_info = payload.get("source") if isinstance(payload.get("source"), dict) else {}
+        field_path_raw = source_info.get("field_path") or payload.get("field_path")
+        field_path = str(field_path_raw) if field_path_raw else None
+        scope_binding = initial_bindings.get((tid, oiid, otid))
+        export_scope = scope_binding.get("export_scope_json") if scope_binding else None
+        policy = policy_cache.get((tid, oiid))
+        if export_scope is None or (
+            _has_explicit_policy(export_scope, policy)
+            and not is_record_authorized(
+                stream_kind=skind,
+                export_scope=export_scope,
+                policy=policy,
+                resource_id=resource_chain[0] if resource_chain else None,
+                ancestor_resource_ids=resource_chain[1:],
+                source_kind=src_kind,
+                source_id=str(osrc_id),
+                field_path=field_path,
+            )
+        ):
+            policy_excluded_ids.append((r["id"], POLICY_DENIED))
+            continue
+        if (
+            export_scope is not None
+            and _has_explicit_policy(export_scope, policy)
+            and skind in {"latest_model", "model_snapshot"}
+            and isinstance(payload.get("value"), dict)
+        ):
+            _, excluded_fields = filter_model_body(
+                payload.get("value"),
+                model_id=str(osrc_id),
+                resource_id=resource_chain[0] if resource_chain else None,
+                ancestors=resource_chain[1:],
+                export_scope=export_scope,
+                policy=policy,
+            )
+            if excluded_fields:
+                policy_excluded_ids.append((r["id"], POLICY_DENIED))
+                continue
+
         et = _parse_iso_dt(payload.get("event_time") or now)
         st_time = _parse_iso_dt(payload["source_time"]) if payload.get("source_time") else None
         edge_rt = _parse_iso_dt(payload["edge_received_time"]) if payload.get("edge_received_time") else et
@@ -1488,15 +1784,24 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
 
         if skind in LIVE_STREAMS or skind in HISTORY_STREAMS:
             latest_key = (tid,mapped_id,src_kind)
+            row_latest_keys[r["id"]] = latest_key
             if latest_key in latest_cache:
                 existing_latest = latest_cache[latest_key]
             else:
                 existing_latest = await fetch_one(
                     session,
-                    "SELECT origin_epoch, event_time, ordering_key FROM replica_latest "
+                    "SELECT origin_installation_id, origin_tenant_id, origin_epoch, event_time, ordering_key FROM replica_latest "
                     "WHERE tenant_id = :tid AND mapped_source_id = :msid AND representation = :rep",
                     {"tid": tid, "msid": mapped_id, "rep": src_kind},
                 )
+            if existing_latest is not None and (
+                (existing_latest.get("origin_installation_id") is not None
+                 and as_uuid(existing_latest["origin_installation_id"]) != oiid)
+                or (existing_latest.get("origin_tenant_id") is not None
+                    and as_uuid(existing_latest["origin_tenant_id"]) != otid)
+            ):
+                quarantine_ids.append((r["id"], MAPPING_ORIGIN_CONFLICT))
+                continue
             should_update_latest = existing_latest is None or new_order > _replica_order_tuple(
                 existing_latest.get("ordering_key"),
                 int(existing_latest["origin_epoch"]),
@@ -1528,6 +1833,8 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                         center_applied_at = EXCLUDED.center_applied_at,
                         ordering_key = EXCLUDED.ordering_key,
                         updated_at = EXCLUDED.updated_at
+                    WHERE replica_latest.origin_installation_id = EXCLUDED.origin_installation_id
+                      AND replica_latest.origin_tenant_id = EXCLUDED.origin_tenant_id
                     """
                 latest_params = {
                         "tid": tid,
@@ -1548,7 +1855,13 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                         "okey": ord_key,
                     }
                 latest_writes.append(latest_params)
-                latest_cache[latest_key] = {"origin_epoch":src_epoch,"event_time":et,"ordering_key":ord_key}
+                latest_cache[latest_key] = {
+                    "origin_installation_id": oiid,
+                    "origin_tenant_id": otid,
+                    "origin_epoch": src_epoch,
+                    "event_time": et,
+                    "ordering_key": ord_key,
+                }
                 if skind in LIVE_STREAMS:
                     fresh_live_events.append(
                         {
@@ -1590,7 +1903,9 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                     "quality_reason": payload.get("quality_reason"),
                     "is_null": payload.get("is_null"),
                     "policy_revision": int(r["policy_revision"]),
+                    "otid": otid,
                     "stream_key": stream_key,
+                    "latest_key": latest_key,
                 }
             )
         else:
@@ -1605,7 +1920,7 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                     updated_at = EXCLUDED.updated_at
                 """
             capability_params = {"tid": tid, "msid": mapped_id, "prev": int(r["policy_revision"]), "now": now}
-            capability_writes.append(capability_params)
+            capability_writes.append(((tid, oiid, otid), capability_params, latest_key))
             pending_live_ids.append((r["id"], stream_key, seq_val, (tid, oiid, otid)))
 
     # History TDengine writes are a network wait. Run them before acquiring peer row locks
@@ -1657,39 +1972,132 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
             for item in pending_history:
                 td_succeeded_inbox_ids.add(str(item["row"]["id"]))
 
-    # Scope/order: lock only this batch's peer bindings, in deterministic order, before any write.
-    peer_transports = await _lock_batch_peer_transports(session, batch_scopes)
-    suppressed_scopes = {
-        scope for scope, transport in peer_transports.items() if transport == WSS_V1_LIVE_TRANSPORT
+    # Scope/order: resolve authorized peer bindings, then lock in deterministic order before any write.
+    peer_bindings = await _resolve_batch_peer_bindings(session, batch_scopes, lock=True)
+    peer_transports = {
+        scope: (binding["live_transport"] if binding else None) for scope, binding in peer_bindings.items()
     }
-    if suppressed_scopes:
-        latest_writes = [
-            params for params in latest_writes
-            if (params["tid"], params["oiid"], params["otid"]) not in suppressed_scopes
-        ]
-        fresh_live_events = [
-            event for event in fresh_live_events
-            if (event["tenant_id"], event["origin_installation_id"], event["origin_tenant_id"]) not in suppressed_scopes
-        ]
+    authorized_final_scopes = {
+        scope for scope in authorized_scopes
+        if peer_transports.get(scope) in {LEGACY_LIVE_TRANSPORT, WSS_V1_LIVE_TRANSPORT}
+    }
+    for inbox_id, stream_key, seq_val, scope in pending_epoch_fenced:
+        if scope not in authorized_final_scopes:
+            unauthorized_ids.append(inbox_id)
+            continue
+        await execute(
+            session,
+            "UPDATE replication_inbox SET state = 'FENCED', reason_code = 'EPOCH_FENCED', applied_at = :now WHERE id = :id",
+            {"id": inbox_id, "now": now},
+        )
+        fenced += 1
+        touched_seqs.setdefault(stream_key, []).append(seq_val)
+        touched_edges.add((stream_key[0], stream_key[1]))
+    for inbox_id, attempts, retry_after, scope in pending_metadata_waits:
+        if scope not in authorized_final_scopes:
+            unauthorized_ids.append(inbox_id)
+            continue
+        await execute(
+            session,
+            """
+            UPDATE replication_inbox
+            SET state = 'WAITING_METADATA', reason_code = 'UNKNOWN_SOURCE_METADATA',
+                wait_attempts = :att, retry_after = :ra
+            WHERE id = :id
+            """,
+            {"id": inbox_id, "att": attempts, "ra": retry_after},
+        )
+        waiting_meta += 1
+    suppressed_scopes = {
+        scope for scope in authorized_final_scopes
+        if peer_transports.get(scope) == WSS_V1_LIVE_TRANSPORT
+    }
+    latest_writes = [
+        params for params in latest_writes
+        if (params["tid"], params["oiid"], params["otid"]) in authorized_final_scopes
+        and (params["tid"], params["oiid"], params["otid"]) not in suppressed_scopes
+    ]
+    fresh_live_events = [
+        event for event in fresh_live_events
+        if (event["tenant_id"], event["origin_installation_id"], event["origin_tenant_id"]) in authorized_final_scopes
+        and (event["tenant_id"], event["origin_installation_id"], event["origin_tenant_id"]) not in suppressed_scopes
+    ]
+    capability_writes = [
+        entry for entry in capability_writes if entry[0] in authorized_final_scopes
+    ]
+    authorized_history: list[dict[str, Any]] = []
+    for item in pending_history:
+        if (item["tid"], item["oiid"], item["otid"]) not in authorized_final_scopes:
+            unauthorized_ids.append(item["row"]["id"])
+        else:
+            authorized_history.append(item)
+    pending_history = authorized_history
 
     # Preserve row order and transaction atomicity while avoiding one awaited round trip per record.
     if latest_writes:
         if _is_postgres(session):
             await session.execute(text(latest_sql), latest_writes)
+            conflict_rows = await fetch_all(
+                session,
+                """SELECT k.tid,k.mid,k.rep
+                FROM unnest(CAST(:tids AS uuid[]),CAST(:mids AS uuid[]),CAST(:reps AS text[]),
+                            CAST(:oiids AS uuid[]),CAST(:otids AS uuid[])) AS k(tid,mid,rep,exp_oiid,exp_otid)
+                LEFT JOIN replica_latest l ON l.tenant_id=k.tid AND l.mapped_source_id=k.mid AND l.representation=k.rep
+                WHERE l.mapped_source_id IS NULL
+                   OR l.origin_installation_id IS DISTINCT FROM k.exp_oiid
+                   OR l.origin_tenant_id IS DISTINCT FROM k.exp_otid""",
+                {
+                    "tids": [p["tid"] for p in latest_writes],
+                    "mids": [p["msid"] for p in latest_writes],
+                    "reps": [p["rep"] for p in latest_writes],
+                    "oiids": [p["oiid"] for p in latest_writes],
+                    "otids": [p["otid"] for p in latest_writes],
+                },
+            )
+            conflict_latest_keys = {
+                (as_uuid(row_c["tid"]), as_uuid(row_c["mid"]), str(row_c["rep"]))
+                for row_c in (conflict_rows or [])
+            }
         else:
             for params in latest_writes:
                 await execute(session, latest_sql, params)
+            conflict_latest_keys = set()
+        if conflict_latest_keys:
+            conflict_inbox_ids = {
+                inbox_id for inbox_id, latest_key in row_latest_keys.items() if latest_key in conflict_latest_keys
+            }
+            quarantine_ids.extend((inbox_id, MAPPING_ORIGIN_CONFLICT) for inbox_id in conflict_inbox_ids)
+            pending_live_ids = [entry for entry in pending_live_ids if entry[0] not in conflict_inbox_ids]
+            pending_history = [item for item in pending_history if item["row"]["id"] not in conflict_inbox_ids]
+            capability_writes = [entry for entry in capability_writes if entry[2] not in conflict_latest_keys]
+            fresh_live_events = [
+                event for event in fresh_live_events
+                if (event["tenant_id"], event["mapped_source_id"], event["source_kind"]) not in conflict_latest_keys
+            ]
+    if policy_excluded_ids or quarantine_ids:
+        grouped_exclusions: dict[str, list[Any]] = {}
+        for inbox_id, reason in [*policy_excluded_ids, *quarantine_ids]:
+            grouped_exclusions.setdefault(reason, []).append(inbox_id)
+        for reason, inbox_ids in grouped_exclusions.items():
+            await _mark_inbox_excluded(
+                session,
+                inbox_ids,
+                state="QUARANTINED" if reason == MAPPING_ORIGIN_CONFLICT else "POLICY_EXCLUDED",
+                reason=reason,
+            )
     if capability_writes:
         if _is_postgres(session):
-            await session.execute(text(capability_sql), capability_writes)
+            await session.execute(text(capability_sql), [params for _, params, _ in capability_writes])
         else:
-            for params in capability_writes:
+            for _, params, _ in capability_writes:
                 await execute(session, capability_sql, params)
 
     normal_live_ids: list[tuple[Any, tuple[UUID, UUID, str, UUID], int]] = []
     suppressed_live_ids: list[Any] = []
     for inbox_id, stream_key, seq_val, scope in pending_live_ids:
-        if scope in suppressed_scopes:
+        if scope not in authorized_final_scopes:
+            unauthorized_ids.append(inbox_id)
+        elif scope in suppressed_scopes:
             suppressed_live_ids.append(inbox_id)
         else:
             normal_live_ids.append((inbox_id, stream_key, seq_val))
@@ -1723,6 +2131,25 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                     session,
                     """UPDATE replication_inbox
                     SET state='POLICY_EXCLUDED', reason_code='LEGACY_LATEST_SUPPRESSED', applied_at=NULL
+                    WHERE id = :id""",
+                    {"id": inbox_id},
+                )
+    if unauthorized_ids:
+        unauthorized_ids = list(dict.fromkeys(unauthorized_ids))
+        if _is_postgres(session):
+            await execute(
+                session,
+                f"""UPDATE replication_inbox
+                SET state='POLICY_EXCLUDED', reason_code='{PEER_TRANSPORT_UNAUTHORIZED}', applied_at=NULL
+                WHERE id=ANY(CAST(:ids AS uuid[]))""",
+                {"ids": unauthorized_ids},
+            )
+        else:
+            for inbox_id in unauthorized_ids:
+                await execute(
+                    session,
+                    f"""UPDATE replication_inbox
+                    SET state='POLICY_EXCLUDED', reason_code='{PEER_TRANSPORT_UNAUTHORIZED}', applied_at=NULL
                     WHERE id = :id""",
                     {"id": inbox_id},
                 )
@@ -1981,6 +2408,74 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
     return {"applied": applied, "waiting_metadata": waiting_meta, "fenced": fenced, "td_failed": td_failed}
 
 
+async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any = None) -> dict[str, int]:
+    """Process durable inbox peers one per independent transaction with bounded re-read and per-peer locking."""
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "CENTER":
+        return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+
+    now = utcnow()
+    # Fair per-Edge selection for RECEIVED + exponential-backoff retry for WAITING_METADATA (EDGE-021)
+    if _is_postgres(session):
+        received_rows = await fetch_all(
+            session,
+            """
+            SELECT * FROM (
+                SELECT *, ROW_NUMBER() OVER (PARTITION BY origin_installation_id ORDER BY received_at ASC, seq ASC) AS rn
+                FROM replication_inbox
+                WHERE state = 'RECEIVED'
+            ) ranked
+            WHERE rn <= 500
+            ORDER BY received_at ASC, seq ASC
+            LIMIT 1000
+            """,
+            {},
+        )
+    else:
+        received_rows = await fetch_all(
+            session,
+            "SELECT * FROM replication_inbox WHERE state = 'RECEIVED' ORDER BY received_at ASC, seq ASC LIMIT 1000",
+            {},
+        )
+    waiting_rows = await fetch_all(
+        session,
+        """
+        SELECT * FROM replication_inbox
+        WHERE state = 'WAITING_METADATA' AND (retry_after IS NULL OR retry_after <= :now)
+        ORDER BY retry_after ASC NULLS FIRST, received_at ASC, seq ASC
+        LIMIT 100
+        """,
+        {"now": now},
+    )
+    rows = [*received_rows, *waiting_rows]
+    if not rows:
+        return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+    peer_rows_by_key: dict[tuple[UUID, UUID], list[Any]] = {}
+    for r in rows:
+        key = (as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]))
+        peer_rows_by_key.setdefault(key, []).append(r["id"])
+    totals = {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+    for (tenant_id, origin_installation_id), row_ids in peer_rows_by_key.items():
+        # One peer per independent transaction: permission mutations for this peer wait here,
+        # while other peers, Live frames, and heartbeats remain independent.
+        await lock_replica_peer(session, tenant_id=tenant_id, origin_installation_id=origin_installation_id)
+        await _sync_tx(session)
+        peer_now = utcnow()
+        peer_rows = await _reload_peer_inbox_rows(
+            session,
+            tenant_id=tenant_id,
+            origin_installation_id=origin_installation_id,
+            row_ids=row_ids,
+            now=peer_now,
+        )
+        if peer_rows:
+            result = await _materialize_peer_rows(session, peer_rows, td_client=td_client)
+            for key in totals:
+                totals[key] += result[key]
+        await session.commit()
+    return totals
+
+
 # ---------------------------------------------------------------------------
 # Epoch Transitions, Backfill Jobs, Progress & Quarantine
 # ---------------------------------------------------------------------------
@@ -1996,6 +2491,7 @@ async def handle_epoch_transition(session: AsyncSession, *, peer: dict[str, Any]
     oiid = peer["origin_installation_id"]
     otid = peer["origin_tenant_id"]
 
+    await lock_replica_peer(session, tenant_id=tid, origin_installation_id=oiid)
     await _sync_tx(session, lock_key=74200404)
     now = utcnow()
     await execute(

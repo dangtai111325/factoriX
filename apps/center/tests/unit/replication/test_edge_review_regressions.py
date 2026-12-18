@@ -23,6 +23,19 @@ from factorix.platform.tdengine import (
 from factorix.transport.background.leader import BackgroundLeaderLock
 
 
+def _legacy_peer_rows(params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "tid": tid,
+            "oiid": oiid,
+            "otid": otid,
+            "peer_trust_id": uuid4(),
+            "live_transport": "LEGACY",
+        }
+        for tid, oiid, otid in zip(params["tids"], params["oiids"], params["otids"])
+    ]
+
+
 def test_r13_filter_model_body_strips_denied_nested_fields() -> None:
     """R13 / EDGE-009: Nested model fields denied by policy are stripped before replication."""
     body = {
@@ -553,12 +566,15 @@ async def test_r03_tdengine_outage_does_not_apply_history_or_advance_checkpoint(
 
     async def fetch_one(_session, sql, _params):
         if "FROM replica_identity_map" in sql:
-            return {"center_id": mapped_id}
+            return {"center_id": mapped_id, "project_exists": True, "accessible": True,
+                    "status": "ACTIVE", "mapped_resource_id": None, "retired": False}
         if "FROM replication_inbox" in sql:
             return row
         return None
 
-    async def fetch_all(_session, sql, _params):
+    async def fetch_all(_session, sql, params):
+        if "peer_trust" in sql and "live_transport" in sql:
+            return _legacy_peer_rows(params)
         return [row] if "state = 'RECEIVED'" in sql or "FROM replication_inbox" in sql and "event_key" in sql else []
 
     monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "CENTER"}))
@@ -1055,14 +1071,18 @@ async def test_r20_historical_replay_does_not_trigger_central_managed_recording(
            "payload_json": {"value": 15.5, "data_type": "float64", "event_time": now.isoformat()},
            "event_key": "history-replay", "content_hash": "fixture", "state": "RECEIVED", "received_at": now}
     session = SimpleNamespace(commit=AsyncMock())
-    read_all = AsyncMock(side_effect=lambda _s, sql, _p: [row] if "state = 'RECEIVED'" in sql else [])
+    read_all = AsyncMock(
+        side_effect=lambda _s, sql, params: _legacy_peer_rows(params)
+        if "peer_trust" in sql and "live_transport" in sql
+        else ([row] if "state = 'RECEIVED'" in sql else [])
+    )
     write = AsyncMock(return_value=SimpleNamespace(succeeded_ids=[str(inbox_id)], failures=[]))
     evaluator = Mock()
     monkeypatch.setattr(recording_policy, "DefaultRecordingPolicyEvaluator", evaluator)
     monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "CENTER"}))
     monkeypatch.setattr(delivery, "get_settings", lambda: SimpleNamespace(tdengine_dsn="configured"))
     monkeypatch.setattr(delivery, "fetch_all", read_all)
-    monkeypatch.setattr(delivery, "fetch_one", AsyncMock(side_effect=lambda _s, sql, _p: {"center_id": mapped} if "FROM replica_identity_map" in sql else None))
+    monkeypatch.setattr(delivery, "fetch_one", AsyncMock(side_effect=lambda _s, sql, _p: ({"center_id": mapped, "project_exists": True, "accessible": True, "status": "ACTIVE", "mapped_resource_id": None, "retired": False} if "FROM replica_identity_map" in sql else None)))
     monkeypatch.setattr(delivery, "execute", AsyncMock())
 
     result = await delivery.run_center_materializer_cycle(session, td_client=SimpleNamespace(write_replica_records=write))
@@ -1536,11 +1556,17 @@ async def test_materializer_two_origins_500_signals_batched(monkeypatch):
             source, mapped = uuid4(), uuid4()
             mapping[source] = mapped
             rows.append({"id":uuid4(),"tenant_id":tenant,"origin_installation_id":origin,"origin_tenant_id":otid,"stream_kind":"latest_signal","stream_generation":generation,"seq":seq,"source_kind":"signal","origin_source_id":source,"source_epoch":1,"policy_revision":1,"payload_json":{"value":seq,"event_time":now.isoformat(),"quality":"GOOD"},"received_at":now})
-    session = SimpleNamespace(execute=AsyncMock())
+    session = SimpleNamespace(execute=AsyncMock(), commit=AsyncMock())
     async def read_all(_s,sql,params):
+        if "peer_trust" in sql and "live_transport" in sql: return _legacy_peer_rows(params)
         if "ROW_NUMBER()" in sql: return rows
+        if "FROM replication_inbox" in sql and "id = ANY" in sql:
+            ids = set(params["ids"])
+            return [row for row in rows if row["id"] in ids]
         if "LEFT JOIN replica_identity_map" in sql:
-            return [{"tid":tid,"oiid":oiid,"otid":otid,"source_kind":kind,"oid":oid,"center_id":mapping[oid]} for tid,oiid,otid,kind,oid in zip(params["tids"],params["oiids"],params["otids"],params["kinds"],params["oids"],strict=True)]
+            return [{"tid":tid,"oiid":oiid,"otid":otid,"source_kind":kind,"oid":oid,"center_id":mapping[oid],
+                     "project_exists": True, "accessible": True, "status": "ACTIVE", "mapped_resource_id": None, "retired": False}
+                    for tid,oiid,otid,kind,oid in zip(params["tids"],params["oiids"],params["otids"],params["kinds"],params["oids"],strict=True)]
         return []
     monkeypatch.setattr(delivery,"_is_postgres",lambda _:True)
     monkeypatch.setattr(delivery,"get_profile",AsyncMock(return_value={"role":"CENTER"}))
@@ -1551,11 +1577,14 @@ async def test_materializer_two_origins_500_signals_batched(monkeypatch):
     monkeypatch.setattr(delivery,"execute",write)
     result=await delivery.run_center_materializer_cycle(session)
     batches=[call.args for call in session.execute.await_args_list if len(call.args)==2 and isinstance(call.args[1],list)]
+    latest_batches=[call for call in batches if "INSERT INTO replica_latest" in getattr(call[0],"text","")]
     assert result["applied"]==1000
-    assert len(batches)==2 and [len(batch[1]) for batch in batches]==[1000,1000]
-    assert {item["msid"] for item in batches[0][1]}==set(mapping.values())
-    assert len({item["oiid"] for item in batches[0][1]})==2
-    assert len([call for call in write.await_args_list if "UPDATE replication_inbox" in call.args[1]])==1
+    assert len(batches)==4 and sorted(len(batch[1]) for batch in batches)==[500,500,500,500]
+    assert len(latest_batches)==2 and all(len(batch[1])==500 for batch in latest_batches)
+    assert {item["msid"] for batch in latest_batches for item in batch[1]}==set(mapping.values())
+    assert all(len({item["oiid"] for item in batch[1]})==1 for batch in latest_batches)
+    assert len({batch[1][0]["oiid"] for batch in latest_batches})==2
+    assert len([call for call in write.await_args_list if "UPDATE replication_inbox" in call.args[1]])==2
 
 
 

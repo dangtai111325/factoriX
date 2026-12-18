@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.installation import get_profile
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
+from factorix.application.replication.peer_lock import lock_replica_peer
 from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_one, utcnow
 from factorix.platform.errors import AppError
 
@@ -307,6 +308,7 @@ async def save_desired_policy(
         raise AppError(404, "NOT_FOUND", "Edge installation not found.")
     oiid = as_uuid(fleet["origin_installation_id"])
     mode, cleaned_rules, phash = validate_policy_payload(default_mode=default_mode, rules=rules)
+    await lock_replica_peer(session, tenant_id=tenant_id, origin_installation_id=oiid)
 
     try:
         bind = session.get_bind()
@@ -406,6 +408,11 @@ async def apply_policy_ack_from_edge(session: AsyncSession, *, peer: dict[str, A
     rejected = list(body.get("rejected_rules") or [])
     status = "REJECTED" if rejected else "APPLIED"
     now = utcnow()
+    await lock_replica_peer(
+        session,
+        tenant_id=peer["tenant_id"],
+        origin_installation_id=peer["origin_installation_id"],
+    )
     await execute(
         session,
         """

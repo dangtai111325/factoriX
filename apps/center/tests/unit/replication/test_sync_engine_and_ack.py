@@ -281,13 +281,26 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
             return {"current_epoch": ep} if ep else None
         if "FROM replica_identity_map" in sql:
             if str(params["oiid"]) == str(edge_inst):
-                return {"center_id": sig_center}
+                return {"center_id": sig_center, "project_exists": True, "accessible": True,
+                        "status": "ACTIVE", "mapped_resource_id": None, "retired": False}
             return None
         if "FROM replica_latest" in sql:
             return store["latest"].get(str(params["msid"]))
         return None
 
     async def fake_fetch_all(s: FakeSession, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        if "peer_trust" in sql and "live_transport" in sql:
+            return [
+                {
+                    "tid": tid,
+                    "oiid": oiid,
+                    "otid": otid,
+                    "peer_trust_id": uuid4(),
+                    "live_transport": "LEGACY",
+                    "export_scope_json": {"mode": "ALL"},
+                }
+                for tid, oiid, otid in zip(params["tids"], params["oiids"], params["otids"])
+            ]
         if "FROM replication_outbox" in sql and "stream_kind = ANY" in sql:
             return [r for r in store["outbox"] if r["state"] == "READY" and r["stream_kind"] in params["kinds"]]
         if "FROM replication_outbox" in sql and "state = 'RECEIPTED'" in sql:
@@ -363,6 +376,7 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
         elif "INSERT INTO replica_latest" in sql:
             store["latest"][str(params["msid"])] = {
                 "origin_installation_id": params["oiid"],
+                "origin_tenant_id": params.get("otid"),
                 "origin_epoch": params["epoch"],
                 "event_time": params["et"],
                 "value": json.loads(params["vj"])["v"],
