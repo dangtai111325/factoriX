@@ -446,7 +446,7 @@ export const SubtableTagValuesStep: React.FC<SubtableStepProps> = ({ data, onCha
 // Step 3: Bind sources (Data Model field leaves)
 // ============================================================================
 
-interface HierarchySignal {
+export interface HierarchySignal {
   id: string;
   signal_id: string;
   key: string;
@@ -466,7 +466,7 @@ interface HierarchySignal {
   link_status?: string | null;
 }
 
-interface HierarchyResource {
+export interface HierarchyResource {
   id: string;
   name: string;
   code: string;
@@ -478,12 +478,32 @@ interface HierarchyResource {
   link_status?: string | null;
 }
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && UUID_RE.test(value);
+}
+
+/** Signal UUID from a signal leaf only; a bare resource UUID (`id` without signal kind/field) is rejected. */
+function hierarchySignalUuid(raw: Record<string, unknown>, kind: string | null): string | null {
+  const field = raw.signal_id == null ? null : String(raw.signal_id).replace(/^sig:/i, '');
+  const rawId = typeof raw.id === 'string' ? raw.id : '';
+  const idToken = /^sig:/i.test(rawId) ? rawId.replace(/^sig:/i, '') : kind === 'signal' ? rawId : null;
+  if (field != null && !isUuid(field)) return null;
+  if (idToken != null && !isUuid(idToken)) return null;
+  if (field && idToken && field.toLowerCase() !== idToken.toLowerCase()) return null;
+  return field || idToken || null;
+}
+
 function asHierarchySignal(raw: Record<string, unknown>): HierarchySignal | null {
-  const sigId = String(raw.signal_id || raw.id || '').replace(/^sig:/, '');
+  const kind = raw.kind == null ? null : String(raw.kind).toLowerCase();
+  if (kind && kind !== 'signal') return null;
+  if (Array.isArray(raw.signals) || raw.signals_count != null) return null; // resource group, not a signal leaf
+  const sigId = hierarchySignalUuid(raw, kind);
   if (!sigId) return null;
   const prov = raw.provenance && typeof raw.provenance === 'object' ? (raw.provenance as Record<string, unknown>) : null;
   return {
-    id: String(raw.id || `sig:${sigId}`),
+    id: typeof raw.id === 'string' && /^sig:/i.test(raw.id) ? raw.id : `sig:${sigId}`,
     signal_id: sigId,
     key: String(raw.key || raw.name || sigId),
     name: String(raw.name || raw.key || sigId),
@@ -493,7 +513,7 @@ function asHierarchySignal(raw: Record<string, unknown>): HierarchySignal | null
     status: String(raw.status || 'ACTIVE'),
     quality: raw.quality == null ? null : String(raw.quality),
     freshness: raw.freshness == null ? null : String(raw.freshness),
-    resource_id: raw.resource_id == null ? null : String(raw.resource_id),
+    resource_id: isUuid(raw.resource_id) ? raw.resource_id : null,
     resource_name: raw.resource_name == null ? null : String(raw.resource_name),
     bound_to: (raw.bound_to as HierarchySignal['bound_to']) || null,
     read_only: raw.read_only === true || Boolean(prov),
@@ -501,6 +521,115 @@ function asHierarchySignal(raw: Record<string, unknown>): HierarchySignal | null
     origin_label: raw.origin_label == null ? (prov?.origin_label as string | undefined) ?? null : String(raw.origin_label),
     link_status: raw.link_status == null ? (prov?.link_status as string | undefined) ?? null : String(raw.link_status),
   };
+}
+
+function asHierarchyResource(raw: Record<string, unknown>): HierarchyResource | null {
+  const kind = raw.kind == null ? null : String(raw.kind).toLowerCase();
+  if (kind && kind !== 'resource') return null;
+  if (raw.signal_id != null) return null;
+  const rid = typeof raw.id === 'string' ? raw.id : '';
+  if (!isUuid(rid)) return null;
+  if (!Array.isArray(raw.signals) && raw.type_key == null && raw.signals_count == null) return null; // ambiguous row
+  const name = String(raw.name || rid);
+  const seen = new Set<string>();
+  const signals = (Array.isArray(raw.signals) ? raw.signals : [])
+    .filter((s): s is Record<string, unknown> => Boolean(s) && typeof s === 'object' && !Array.isArray(s))
+    .map((s) => asHierarchySignal({ ...s, resource_id: rid, resource_name: name }))
+    .filter((s): s is HierarchySignal => Boolean(s))
+    .filter((s) => (seen.has(s.signal_id) ? false : (seen.add(s.signal_id), true)));
+  return {
+    id: rid,
+    name,
+    code: String(raw.code || ''),
+    parent_id: isUuid(raw.parent_id) ? raw.parent_id : null,
+    type_key: String(raw.type_key || 'resource'),
+    signals,
+    read_only: raw.read_only === true || Boolean(raw.origin_installation_id),
+    origin_label: raw.origin_label == null ? null : String(raw.origin_label),
+    link_status: raw.link_status == null ? null : String(raw.link_status),
+  };
+}
+
+/**
+ * Typed adapter for `GET /api/v1/storage/sources?view=hierarchy`.
+ * Current server shape: `items`/`groups` are resource groups, `sources`/`leaves` are signal leaves.
+ * Legacy nested shape (`resources` groups + `items` flat leaves) is supported when identifiable.
+ */
+export function adaptHierarchySources(res: Record<string, unknown> | null | undefined): { resources: HierarchyResource[]; signals: HierarchySignal[] } {
+  if (!res || typeof res !== 'object' || Array.isArray(res)) return { resources: [], signals: [] };
+  if (res.view != null && String(res.view) !== 'hierarchy') return { resources: [], signals: [] };
+  const resources: HierarchyResource[] = [];
+  const byId = new Map<string, HierarchyResource>();
+  const signals: HierarchySignal[] = [];
+  const seenSignals = new Set<string>();
+
+  const addSignal = (signal: HierarchySignal, group?: HierarchyResource) => {
+    const target = group || byId.get(signal.resource_id || '__unassigned__');
+    if (seenSignals.has(signal.signal_id)) {
+      if (target && !target.signals.some((x) => x.signal_id === signal.signal_id)) target.signals.push(signal);
+      return;
+    }
+    seenSignals.add(signal.signal_id);
+    signals.push(signal);
+    if (target) {
+      if (!target.signals.some((x) => x.signal_id === signal.signal_id)) target.signals.push(signal);
+      return;
+    }
+    const rid = signal.resource_id || '__unassigned__';
+    const bucket: HierarchyResource = {
+      id: rid,
+      name: signal.resource_name || (rid === '__unassigned__' ? 'Unassigned' : rid),
+      code: '',
+      parent_id: null,
+      type_key: 'resource',
+      signals: [signal],
+      read_only: signal.read_only,
+      origin_label: signal.origin_label,
+      link_status: signal.link_status,
+    };
+    byId.set(rid, bucket);
+    resources.push(bucket);
+  };
+
+  const addResource = (row: HierarchyResource) => {
+    const existing = byId.get(row.id);
+    if (existing) {
+      if (existing.name === existing.id || existing.name === 'Unassigned') existing.name = row.name;
+      if (!existing.code && row.code) existing.code = row.code;
+      if (!existing.parent_id && row.parent_id) existing.parent_id = row.parent_id;
+      if (existing.type_key === 'resource' && row.type_key !== 'resource') existing.type_key = row.type_key;
+      if (!existing.origin_label && row.origin_label) existing.origin_label = row.origin_label;
+      if (!existing.link_status && row.link_status) existing.link_status = row.link_status;
+      if (row.read_only) existing.read_only = true;
+      for (const signal of row.signals) addSignal(signal, existing);
+      return;
+    }
+    byId.set(row.id, row);
+    resources.push(row);
+    for (const signal of row.signals) addSignal(signal, row);
+  };
+
+  const rowsAt = (key: string): Record<string, unknown>[] => {
+    const value = res[key];
+    return Array.isArray(value)
+      ? value.filter((item): item is Record<string, unknown> => Boolean(item) && typeof item === 'object' && !Array.isArray(item))
+      : [];
+  };
+
+  for (const row of [...rowsAt('resources'), ...rowsAt('groups'), ...rowsAt('items')]) {
+    const resource = asHierarchyResource(row);
+    if (resource) {
+      addResource(resource);
+      continue;
+    }
+    const signal = asHierarchySignal(row);
+    if (signal) addSignal(signal);
+  }
+  for (const row of [...rowsAt('sources'), ...rowsAt('leaves')]) {
+    const signal = asHierarchySignal(row);
+    if (signal) addSignal(signal);
+  }
+  return { resources, signals };
 }
 
 function useHierarchySources(): { resources: HierarchyResource[]; signals: HierarchySignal[]; loading: boolean; error: string | null } {
@@ -513,58 +642,11 @@ function useHierarchySources(): { resources: HierarchyResource[]; signals: Hiera
     api<Record<string, unknown>>('/api/v1/storage/sources?view=hierarchy&limit=500')
       .then((res) => {
         if (!active) return;
-        const flatSignals = (Array.isArray(res?.items) ? res.items : [])
-          .filter((x) => x && typeof x === 'object')
-          .map((x) => asHierarchySignal(x as Record<string, unknown>))
-          .filter((x): x is HierarchySignal => Boolean(x));
-        const resRows = Array.isArray(res?.resources) ? (res.resources as Record<string, unknown>[]) : [];
-        const outResources: HierarchyResource[] = [];
-        const seenRes = new Set<string>();
-        const allSignals: HierarchySignal[] = [];
-        for (const rr of resRows) {
-          const rid = String(rr.id || '');
-          if (!rid) continue;
-          const own = (Array.isArray(rr.signals) ? rr.signals : [])
-            .filter((s) => s && typeof s === 'object')
-            .map((s) => asHierarchySignal({ ...(s as Record<string, unknown>), resource_id: rid, resource_name: rr.name }))
-            .filter((s): s is HierarchySignal => Boolean(s));
-          seenRes.add(rid);
-          outResources.push({
-            id: rid,
-            name: String(rr.name || rid),
-            code: String(rr.code || ''),
-            parent_id: rr.parent_id == null ? null : String(rr.parent_id),
-            type_key: String(rr.type_key || 'resource'),
-            signals: own,
-            read_only: rr.read_only === true || Boolean(rr.origin_installation_id),
-            origin_label: rr.origin_label == null ? null : String(rr.origin_label),
-            link_status: rr.link_status == null ? null : String(rr.link_status),
-          });
-          allSignals.push(...own);
-        }
-        // Flat items not nested under a resource (older server shape): group them by resource_id or unassigned.
-        for (const s of flatSignals) {
-          if (seenRes.has(String(s.resource_id || '')) && outResources.some((r) => r.id === s.resource_id && r.signals.some((x) => x.signal_id === s.signal_id))) continue;
-          const rid = s.resource_id || '__unassigned__';
-          let target = outResources.find((r) => r.id === rid);
-          if (!target) {
-            target = {
-              id: rid,
-              name: s.resource_name || 'Unassigned',
-              code: '',
-              parent_id: null,
-              type_key: 'resource',
-              signals: [],
-            };
-            outResources.push(target);
-          }
-          if (!target.signals.some((x) => x.signal_id === s.signal_id)) target.signals.push(s);
-          if (!allSignals.some((x) => x.signal_id === s.signal_id)) allSignals.push(s);
-        }
-        outResources.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
-        allSignals.sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
-        setResources(outResources);
-        setSignals(allSignals);
+        const parsed = adaptHierarchySources(res);
+        parsed.resources.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+        parsed.signals.sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+        setResources(parsed.resources);
+        setSignals(parsed.signals);
         setError(null);
       })
       .catch((err: Error) => {
