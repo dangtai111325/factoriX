@@ -1202,7 +1202,7 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
             mrev = int(ev.get("metadata_revision") or 1)
             prev = int(ev.get("policy_revision") or 1)
             epoch = int(ev.get("source_epoch") or 1)
-            protocol = int(payload.get("protocol_version") or 1) if isinstance(payload, dict) else 0
+            protocol = int(payload.get("protocol_version", 1)) if isinstance(payload, dict) else 0
         except Exception:
             results.append({"stream_kind": skind, "stream_generation": sgen_raw, "seq": ev.get("seq"), "event_key": ekey, "status": "REJECTED", "reason": "INVALID_ENVELOPE"})
             continue
@@ -1234,7 +1234,7 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
 
         # Recompute canonical hash server-side (EDGE-017)
         server_hash = canonical_hash(payload)
-        if not chash or not hmac.compare_digest(server_hash, chash):
+        if not chash or not chash.isascii() or not hmac.compare_digest(server_hash, chash):
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "REJECTED", "reason": "HASH_MISMATCH"})
             continue
 
@@ -1283,13 +1283,13 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
         if existing is not None:
             if not hmac.compare_digest(str(existing["content_hash"]), server_hash):
                 results[position] = {
-                "stream_kind": skind,
-                "stream_generation": str(sgen),
-                "seq": seq,
-                "event_key": ekey,
-                "status": "IDENTITY_CONFLICT",
-                "reason": "Semantic identity already received with different payload hash.",
-            }
+                    "stream_kind": skind,
+                    "stream_generation": str(sgen),
+                    "seq": seq,
+                    "event_key": ekey,
+                    "status": "IDENTITY_CONFLICT",
+                    "reason": "Semantic identity already received with different payload hash.",
+                }
                 continue
             cur_st = str(existing["state"])
             ret_st = ("DUPLICATE_APPLIED" if cur_st == "APPLIED" else cur_st if cur_st == "POLICY_EXCLUDED" else "DUPLICATE_RECEIVED")
@@ -1308,13 +1308,13 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
         )
         if seq_clash is not None and str(seq_clash["event_key"]) != ekey:
             results[position] = {
-                    "stream_kind": skind,
-                    "stream_generation": str(sgen),
-                    "seq": seq,
-                    "event_key": ekey,
-                    "status": "IDENTITY_CONFLICT",
-                    "reason": "Stream sequence already occupied by a different event_key.",
-                }
+                "stream_kind": skind,
+                "stream_generation": str(sgen),
+                "seq": seq,
+                "event_key": ekey,
+                "status": "IDENTITY_CONFLICT",
+                "reason": "Stream sequence already occupied by a different event_key.",
+            }
             continue
 
         params = {

@@ -541,14 +541,18 @@ async def test_real_pg_catalog_100k_chunk_sizes_r18() -> None:
             await center.commit()
         print(f"100k catalog stage/activate: {time.perf_counter() - start:.2f}s; {len(snapshot['chunks'])} chunks; max wire body {max_request_bytes} bytes")
         assert len(seen) == 100000
-        rows = await _sql(center, """SELECT s.origin_id, m.center_id = s.center_id AS correct_mapping,
-                r.origin_id = :resource AS correct_parent
-            FROM replica_signals s
-            JOIN replica_identity_map m ON m.tenant_id = s.tenant_id AND m.kind = 'signal'
-                AND m.origin_installation_id = s.origin_installation_id AND m.origin_id = s.origin_id
-            JOIN replica_resources r ON r.tenant_id = s.tenant_id AND r.center_id = s.mapped_resource_id
-            WHERE s.tenant_id = :tid AND s.origin_installation_id = :origin""", tid=center_tid, resource=rid, origin=origin)
-        assert {str(row.origin_id) for row in rows if row.correct_mapping and row.correct_parent} == seen
+        rows = (await _sql(center, """SELECT origin_id,center_id,mapped_resource_id FROM replica_signals
+            WHERE tenant_id=:tid AND origin_installation_id=:origin""", tid=center_tid, origin=origin)).all()
+        mappings = (await _sql(center, """SELECT origin_id,center_id FROM replica_identity_map
+            WHERE tenant_id=:tid AND origin_installation_id=:origin AND origin_tenant_id=:otid AND kind='signal'""",
+            tid=center_tid, origin=origin, otid=tid)).all()
+        parent = (await _sql(center, """SELECT center_id FROM replica_resources
+            WHERE tenant_id=:tid AND origin_installation_id=:origin AND origin_id=:resource""",
+            tid=center_tid, origin=origin, resource=rid)).scalar_one()
+        mapped = {r.origin_id: r.center_id for r in mappings}
+        assert len(rows) == len(mappings) == len(mapped) == 100000
+        assert {str(r.origin_id) for r in rows} == seen == {str(k) for k in mapped}
+        assert all(mapped[r.origin_id] == r.center_id and r.mapped_resource_id == parent for r in rows)
         assert (await _sql(center, 'SELECT count(*) FROM replica_catalog_staging WHERE tenant_id = :tid', tid=center_tid)).scalar_one() == 0
 
 
