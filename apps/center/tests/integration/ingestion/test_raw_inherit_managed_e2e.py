@@ -1,0 +1,620 @@
+"""Isolated synthetic proof of W11 Raw off/on + formula/model D + Managed INTERVAL same-body.
+
+Uses the existing integration fixtures (isolated PostgreSQL/RabbitMQ/TDengine, integration guard,
+test topology prefix) to exercise real services end to end:
+
+* direct signals A/B start with Raw inherit on; a versioned bulk update turns A/B Raw off and back on;
+* formula signal D = A + B has Raw inherit off from creation (formula live/model output only);
+* a Data Model body (a, b, d) writes one Managed INTERVAL atomic same-body row per UTC bucket via
+  ``storage_model_recorder`` + ``RecordingDispatcher`` into a real TDengine subtable;
+* old Raw rows for A/B stay queryable, the Raw-off bucket leaves no Raw row/backfill, and no
+  fabricated replication capture rows are created.
+
+Synthetic tenant only; all PG/TDengine/broker resources created here are removed in ``finally``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from uuid import UUID, uuid4
+
+import aio_pika
+import asyncpg
+import pytest
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from factorix.application.collector.schemas import SignalBulkPropertiesIn
+from factorix.application.collector.signal_bulk import bulk_properties_signals
+from factorix.domain import body as B
+from factorix.domain.canonical import CanonicalObservation, CanonicalProvenance, derive_event_uid
+from factorix.domain.quality import Origin, Quality
+from factorix.modules import models_engine
+from factorix.modules import storage_model_recorder as REC
+from factorix.modules.history_repository import (
+    configure_model_snapshot_provider,
+    get_model_snapshot_provider,
+)
+from factorix.modules.ingestion_worker import IngestionWorker, PgIngestionStore
+from factorix.modules.live_state import configure_live_state_provider, get_live_state_provider
+from factorix.platform.broker import BrokerConfig, RabbitMQPublisher
+from factorix.platform.tdengine import (
+    TDEngineClient,
+    op_subtable_name,
+    tenant_database_name,
+    to_td_timestamp_us,
+)
+from tests.integration_guard import isolated_topology_names
+
+INTERVAL_MS = 5000
+SUBTABLE = "qa_abd_interval"
+MODEL_KEY = "qa_abd"
+
+
+def _pg_dsn() -> str:
+    return os.environ["FACTORIX_DATABASE_URL"].replace("postgresql+asyncpg://", "postgresql://")
+
+
+def _pg_sa_dsn() -> str:
+    url = os.environ["FACTORIX_DATABASE_URL"]
+    return url if "asyncpg" in url else url.replace("postgresql://", "postgresql+asyncpg://")
+
+
+def _td_dsn() -> str:
+    return os.environ["FACTORIX_TDENGINE_DSN"]
+
+
+def _broker_cfg(suffix: str) -> BrokerConfig:
+    return BrokerConfig(
+        amqp_url=os.environ["FACTORIX_RABBITMQ_URL"],
+        mgmt_url=os.environ.get("FACTORIX_RABBITMQ_MGMT_URL", "http://127.0.0.1:15672"),
+        **isolated_topology_names("s11raw", suffix),
+        delivery_limit=2,
+        prefetch_count=64,
+        consumer_concurrency=16,
+        confirm_timeout_s=5.0,
+    )
+
+
+async def _cleanup_broker(cfg: BrokerConfig) -> None:
+    conn = await aio_pika.connect(cfg.amqp_url, timeout=5.0)
+    try:
+        ch = await conn.channel()
+        for qname in (cfg.queue_name, cfg.live_queue_name, cfg.dlq_name):
+            try:
+                await ch.queue_delete(qname, if_unused=False, if_empty=False)
+            except Exception:
+                pass
+        for xname in (cfg.exchange_name, cfg.dlx_name):
+            try:
+                await ch.exchange_delete(xname, if_unused=False)
+            except Exception:
+                pass
+    finally:
+        await conn.close()
+
+
+async def _cleanup_tenant(pg_pool: asyncpg.Pool, td: TDEngineClient, tenant_id: UUID, worker_prefix: str) -> None:
+    try:
+        await td.drop_database(tenant_database_name(tenant_id), confirm=True)
+    except Exception:
+        pass
+    async with pg_pool.acquire() as conn:
+        for sql in (
+            "DELETE FROM storage_record_outbox WHERE tenant_id = $1",
+            "DELETE FROM storage_field_state WHERE tenant_id = $1",
+            "DELETE FROM storage_bindings WHERE tenant_id = $1",
+            "DELETE FROM storage_objects WHERE tenant_id = $1",
+            "DELETE FROM storage_physical_registry WHERE tenant_id = $1",
+            "DELETE FROM model_state WHERE tenant_id = $1",
+            "DELETE FROM model_snapshots WHERE tenant_id = $1",
+            "DELETE FROM model_refs WHERE tenant_id = $1",
+            "DELETE FROM output_groups WHERE tenant_id = $1",
+            "DELETE FROM replication_outbox WHERE tenant_id = $1",
+            "DELETE FROM replication_capture_intents WHERE tenant_id = $1",
+            "DELETE FROM replica_catalog_changes WHERE tenant_id = $1",
+            "DELETE FROM replica_catalog_revision WHERE tenant_id = $1",
+            "DELETE FROM audit_events WHERE tenant_id = $1",
+            "DELETE FROM observation_quarantine WHERE tenant_id = $1",
+            "DELETE FROM latest_signal_state WHERE tenant_id = $1",
+            "DELETE FROM observations WHERE tenant_id = $1",
+            "DELETE FROM ingest_dedup WHERE tenant_id = $1",
+        ):
+            await conn.execute(sql, tenant_id)
+        await conn.execute(
+            "DELETE FROM formula_dependencies WHERE formula_id IN (SELECT f.id FROM formula_definitions f "
+            "JOIN signal_definitions s ON s.id = f.signal_id WHERE s.tenant_id = $1)",
+            tenant_id,
+        )
+        await conn.execute(
+            "DELETE FROM formula_definitions WHERE signal_id IN (SELECT id FROM signal_definitions WHERE tenant_id = $1)",
+            tenant_id,
+        )
+        await conn.execute(
+            "DELETE FROM signal_bindings WHERE signal_id IN (SELECT id FROM signal_definitions WHERE tenant_id = $1)",
+            tenant_id,
+        )
+        await conn.execute("DELETE FROM signal_definitions WHERE tenant_id = $1", tenant_id)
+        await conn.execute(
+            "DELETE FROM source_fields WHERE acquisition_job_id IN (SELECT j.id FROM acquisition_jobs j "
+            "JOIN connections c ON c.id = j.connection_id WHERE c.tenant_id = $1)",
+            tenant_id,
+        )
+        await conn.execute(
+            "DELETE FROM acquisition_jobs WHERE connection_id IN (SELECT id FROM connections WHERE tenant_id = $1)",
+            tenant_id,
+        )
+        await conn.execute("DELETE FROM connections WHERE tenant_id = $1", tenant_id)
+        await conn.execute("DELETE FROM resources WHERE tenant_id = $1", tenant_id)
+        await conn.execute("DELETE FROM resource_types WHERE tenant_id = $1", tenant_id)
+        await conn.execute("DELETE FROM sites WHERE tenant_id = $1", tenant_id)
+        await conn.execute("DELETE FROM telemetry_generations WHERE tenant_id = $1", tenant_id)
+        await conn.execute("DELETE FROM collector_runtime_status WHERE instance_id LIKE $1", f"{worker_prefix}%")
+        await conn.execute("DELETE FROM tenants WHERE id = $1", tenant_id)
+
+
+async def _seed_tenant(pg_pool: asyncpg.Pool, td: TDEngineClient) -> dict[str, Any]:
+    tenant_id = uuid4()
+    site_id = uuid4()
+    rtype_id = uuid4()
+    res_id = uuid4()
+    conn_id = uuid4()
+    job_id = uuid4()
+    sig_a, fld_a = uuid4(), uuid4()
+    sig_b, fld_b = uuid4(), uuid4()
+    sig_d, formula_id, model_id = uuid4(), uuid4(), uuid4()
+    now = datetime.now(timezone.utc)
+    valid_from = now - timedelta(hours=1)
+    spec = {
+        "version": 2,
+        "root": {
+            "type": "object",
+            "children": [
+                {"type": "field", "key": "a", "mode": "mapping", "ref": {"signal_id": str(sig_a)}, "value_type": "float"},
+                {"type": "field", "key": "b", "mode": "mapping", "ref": {"signal_id": str(sig_b)}, "value_type": "float"},
+                {"type": "field", "key": "d", "mode": "mapping", "ref": {"signal_id": str(sig_d)}, "value_type": "float"},
+            ],
+        },
+    }
+    async with pg_pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                "INSERT INTO tenants (id, code, display_name, created_at) VALUES ($1, $2, 'W11 Raw Model QA', $3)",
+                tenant_id, f"w11raw-{tenant_id.hex[:8]}", now,
+            )
+            await conn.execute(
+                "INSERT INTO telemetry_generations (tenant_id, active_epoch, lifecycle_state, updated_at) "
+                "VALUES ($1, 1, 'ACTIVE', $2)",
+                tenant_id, now,
+            )
+            await conn.execute(
+                "INSERT INTO sites (id, tenant_id, code, name, timezone, created_at) VALUES ($1, $2, 'S1', 'Site 1', 'UTC', $3)",
+                site_id, tenant_id, now,
+            )
+            await conn.execute(
+                "INSERT INTO resource_types (id, tenant_id, key, name, category) VALUES ($1, $2, 'machine', 'Machine', 'ASSET')",
+                rtype_id, tenant_id,
+            )
+            await conn.execute(
+                "INSERT INTO resources (id, tenant_id, site_id, type_id, code, name, status, version, created_at, updated_at) "
+                "VALUES ($1, $2, $3, $4, 'M01', 'QA Machine 01', 'ACTIVE', 1, $5, $5)",
+                res_id, tenant_id, site_id, rtype_id, now,
+            )
+            await conn.execute(
+                "INSERT INTO connections (id, tenant_id, site_id, edge_id, protocol, name, endpoint_redacted, config_json, "
+                "status, health, version, created_at, updated_at) "
+                "VALUES ($1, $2, $3, NULL, 'modbus_tcp', 'QA Modbus', '127.0.0.1:15020', '{}'::jsonb, 'ACTIVE', 'UNKNOWN', 1, $4, $4)",
+                conn_id, tenant_id, site_id, now,
+            )
+            await conn.execute(
+                "INSERT INTO acquisition_jobs (id, connection_id, mode, interval_ms, timeout_ms, enabled, concurrency_limit, "
+                "config_revision, version) VALUES ($1, $2, 'POLL', 1000, 3000, TRUE, 1, 1, 1)",
+                job_id, conn_id,
+            )
+            for idx, (sid, fid, key, category, raw_inherit) in enumerate(
+                [
+                    (sig_a, fld_a, "qa_a", "COLLECTED", True),
+                    (sig_b, fld_b, "qa_b", "COLLECTED", True),
+                    (sig_d, None, "qa_d", "CALCULATED", False),
+                ]
+            ):
+                if fid is not None:
+                    await conn.execute(
+                        "INSERT INTO source_fields (id, acquisition_job_id, address_kind, address_json, native_datatype, "
+                        "decode_json, ordinal) VALUES ($1, $2, 'modbus_register', $3::jsonb, 'float64', '{}'::jsonb, $4)",
+                        fid, job_id, json.dumps({"offset": idx + 1, "native_type": "float64"}), idx,
+                    )
+                await conn.execute(
+                    "INSERT INTO signal_definitions (id, tenant_id, resource_id, key, display_name, data_type, unit, category, "
+                    "expected_interval_ms, raw_inherit, status, version, created_at, updated_at) "
+                    "VALUES ($1, $2, $3, $4, $4, 'float64', 'kW', $5, 1000, $6, 'ACTIVE', 1, $7, $7)",
+                    sid, tenant_id, res_id, key, category, raw_inherit, now,
+                )
+                if fid is not None:
+                    await conn.execute(
+                        "INSERT INTO signal_bindings (id, signal_id, source_field_id, enabled, revision, valid_from) "
+                        "VALUES ($1, $2, $3, TRUE, 1, $4)",
+                        uuid4(), sid, fid, valid_from,
+                    )
+            await conn.execute(
+                "INSERT INTO formula_definitions (id, signal_id, expression_source, ast_json, unit, temporal_policy_json, "
+                "revision, status) VALUES ($1, $2, 'a + b', '{}'::jsonb, 'kW', '{\"mode\":\"LATEST\"}'::jsonb, 1, 'PUBLISHED')",
+                formula_id, sig_d,
+            )
+            await conn.execute(
+                "INSERT INTO formula_dependencies (formula_id, variable_alias, dependency_signal_id) "
+                "VALUES ($1, 'a', $2), ($1, 'b', $3)",
+                formula_id, sig_a, sig_b,
+            )
+            await conn.execute(
+                "INSERT INTO output_groups (id, tenant_id, key, display_name, topic_template, projection_policy_json, version, "
+                "status, kind, emit_policy_json, spec_json, sample_ms, state, created_at, updated_at) "
+                "VALUES ($1, $2, $3, 'QA ABD', '', '{}'::jsonb, 1, 'ACTIVE', 'STATE', '{}'::jsonb, CAST($4 AS jsonb), 1000, 'RUNNING', $5, $5)",
+                model_id, tenant_id, MODEL_KEY, json.dumps(spec), now,
+            )
+
+    db_name = tenant_database_name(tenant_id)
+    await td.ensure_operational_schema(tenant_id)
+    await td.execute_sql(
+        f"CREATE TABLE IF NOT EXISTS `{db_name}`.`{SUBTABLE}` ("
+        "`ts` TIMESTAMP, `event_key` VARCHAR(64), `value_a` DOUBLE, `value_b` DOUBLE, `value_d` DOUBLE)"
+    )
+    recording = {"mode": "INTERVAL", "row_assembly": "ATOMIC_EVENT", "interval_ms": INTERVAL_MS}
+    policy = {"mode": "INTERVAL", "interval_ms": INTERVAL_MS}
+    obj_id = uuid4()
+    async with pg_pool.acquire() as conn:
+        async with conn.transaction():
+            await conn.execute(
+                "INSERT INTO storage_objects (id, tenant_id, object_type, physical_db, physical_name, parent_name, display_name, "
+                "description, status, schema_json, tags_json, recording_json, binding_revision, revision, created_at, updated_at) "
+                "VALUES ($1, $2, 'subtable', $3, $4, 'st_qa_abd', $4, '', 'ACTIVE', '{}'::jsonb, '{}'::jsonb, CAST($5 AS jsonb), 1, 1, $6, $6)",
+                obj_id, tenant_id, db_name, SUBTABLE, json.dumps(recording), now,
+            )
+            for col, path in (("value_a", "a"), ("value_b", "b"), ("value_d", "d")):
+                await conn.execute(
+                    "INSERT INTO storage_bindings (id, tenant_id, subtable_id, physical_db, physical_subtable, canonical_source_id, "
+                    "source_kind, target_column, model_id, model_field_path, row_assembly_policy, policy_config_json, "
+                    "binding_revision, status, source_data_type, created_at, updated_at) "
+                    "VALUES ($1, $2, $3, $4, $5, $6, 'model_field', $7, $8, $9, 'ATOMIC_EVENT', CAST($10 AS jsonb), 1, 'ACTIVE', 'float', $11, $11)",
+                    uuid4(), tenant_id, obj_id, db_name, SUBTABLE, f"model:{model_id}:{path}", col, model_id, path,
+                    json.dumps(policy), now,
+                )
+    return {
+        "tenant_id": tenant_id,
+        "site_id": site_id,
+        "resource_id": res_id,
+        "connection_id": conn_id,
+        "job_id": job_id,
+        "sig_a": sig_a,
+        "fld_a": fld_a,
+        "sig_b": sig_b,
+        "fld_b": fld_b,
+        "sig_d": sig_d,
+        "model_id": model_id,
+        "model_spec": spec,
+        "db_name": db_name,
+    }
+
+
+def _make_obs(
+    seeded: dict[str, Any], *, sig_id: UUID, field_id: UUID, value: float, acquired_at: datetime, seq: int, key: str
+) -> CanonicalObservation:
+    return CanonicalObservation(
+        event_uid=derive_event_uid(
+            tenant_id=seeded["tenant_id"],
+            connection_id=seeded["connection_id"],
+            source_field_id=field_id,
+            signal_id=sig_id,
+            acquired_at=acquired_at,
+            sequence_or_key=f"{key}-{seq}",
+            data_epoch=1,
+        ),
+        tenant_id=seeded["tenant_id"],
+        site_id=seeded["site_id"],
+        connection_id=seeded["connection_id"],
+        acquisition_job_id=seeded["job_id"],
+        source_field_id=field_id,
+        signal_id=sig_id,
+        resource_id=seeded["resource_id"],
+        source_time=acquired_at,
+        acquired_at=acquired_at,
+        value_type="float64",
+        value=value,
+        unit="kW",
+        quality=Quality.GOOD,
+        origin=Origin.LIVE,
+        data_epoch=1,
+        config_revision=1,
+        source_sequence=seq,
+        provenance=CanonicalProvenance(
+            protocol="modbus_tcp",
+            connection_id=seeded["connection_id"],
+            source_field_id=field_id,
+            config_revision=1,
+        ),
+    )
+
+
+async def _wait(predicate: Any, timeout: float, label: str) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if await predicate():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError(f"Timed out waiting for {label}")
+
+
+async def _latest_values(pg_pool: asyncpg.Pool, tenant_id: UUID, ids: list[UUID]) -> dict[UUID, Any]:
+    rows = await pg_pool.fetch(
+        "SELECT signal_id, value_json FROM latest_signal_state WHERE tenant_id = $1 AND signal_id = ANY($2::uuid[])",
+        tenant_id, ids,
+    )
+    out: dict[UUID, Any] = {}
+    for row in rows:
+        raw = row["value_json"]
+        body = json.loads(raw) if isinstance(raw, str) else raw
+        out[UUID(str(row["signal_id"]))] = body.get("v") if isinstance(body, dict) else body
+    return out
+
+
+async def _publish_bucket(
+    pub: RabbitMQPublisher,
+    worker: IngestionWorker,
+    pg_pool: asyncpg.Pool,
+    seeded: dict[str, Any],
+    *,
+    expected_acked: int,
+    t_bucket: datetime,
+    a_val: float,
+    b_val: float,
+    seq: int,
+) -> None:
+    obs_a = _make_obs(
+        seeded, sig_id=seeded["sig_a"], field_id=seeded["fld_a"], value=a_val,
+        acquired_at=t_bucket + timedelta(milliseconds=100), seq=seq, key="a",
+    )
+    obs_b = _make_obs(
+        seeded, sig_id=seeded["sig_b"], field_id=seeded["fld_b"], value=b_val,
+        acquired_at=t_bucket + timedelta(milliseconds=200), seq=seq + 1, key="b",
+    )
+    await pub.publish_observation(obs_a)
+    await pub.publish_observation(obs_b)
+
+    async def _acked() -> bool:
+        return worker.metrics.acked_total >= expected_acked
+
+    await _wait(_acked, 30.0, "ingestion ACK")
+    expected = {seeded["sig_a"]: a_val, seeded["sig_b"]: b_val, seeded["sig_d"]: a_val + b_val}
+    await _wait(
+        lambda: _latest_match(pg_pool, seeded["tenant_id"], expected),
+        15.0,
+        f"latest state {expected}",
+    )
+
+
+async def _latest_match(pg_pool: asyncpg.Pool, tenant_id: UUID, expected: dict[UUID, float]) -> bool:
+    values = await _latest_values(pg_pool, tenant_id, list(expected))
+    return all(sid in values and values[sid] == val for sid, val in expected.items())
+
+
+async def _set_raw_inherit(
+    session_factory: async_sessionmaker[AsyncSession],
+    tenant_id: UUID,
+    actor_id: UUID,
+    versions: dict[UUID, int],
+    raw_inherit: bool,
+) -> dict[UUID, int]:
+    async with session_factory() as session:
+        result = await bulk_properties_signals(
+            session,
+            tenant_id,
+            actor_id,
+            SignalBulkPropertiesIn(
+                items=[{"signal_id": str(sid), "version": version} for sid, version in versions.items()],
+                raw_inherit=raw_inherit,
+            ),
+            f"w11raw-{raw_inherit}",
+        )
+        await session.commit()
+    assert result["count"] == len(versions)
+    assert all(u["changed"] == ["raw_inherit"] for u in result["updated"])
+    return {UUID(u["signal_id"]): int(u["version"]) for u in result["updated"]}
+
+
+async def _wait_catalog_invalidated(worker: IngestionWorker, tenant_id: UUID) -> None:
+    async def _invalidated() -> bool:
+        cat = worker._catalogs.get(tenant_id)
+        return cat is not None and cat.loaded_at == 0.0
+
+    await _wait(_invalidated, 5.0, "PG config notify catalog invalidation")
+
+
+async def _sample_model_and_dispatch(
+    session_factory: async_sessionmaker[AsyncSession],
+    td: TDEngineClient,
+    model_def: models_engine.ModelDef,
+    sampled_at: datetime,
+) -> None:
+    engine = models_engine.ModelEngine(session_factory=session_factory, live_provider=None)
+    async with session_factory() as session:
+        processed = await engine.process(session, [model_def], sampled_at)
+        await session.commit()
+    assert processed == 1
+    dispatcher = REC.RecordingDispatcher(td_client=td, session_factory=session_factory)
+    assert await dispatcher.run_once() == 1
+
+
+def _utc(value: Any) -> datetime:
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    assert isinstance(value, datetime)
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _json_obj(value: Any) -> Any:
+    return json.loads(value) if isinstance(value, str) else value
+
+
+@pytest.mark.asyncio
+async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback() -> None:
+    suffix = uuid4().hex[:8]
+    cfg = _broker_cfg(suffix)
+    pg_pool = await asyncpg.create_pool(_pg_dsn(), min_size=1, max_size=4)
+    sa_engine = create_async_engine(_pg_sa_dsn())
+    sa_maker = async_sessionmaker(sa_engine, expire_on_commit=False, class_=AsyncSession)
+    td = TDEngineClient(_td_dsn())
+    worker_prefix = f"test-s11raw-{suffix}"
+    tenant_id = uuid4()
+    worker: IngestionWorker | None = None
+    prev_live_provider = get_live_state_provider()
+    prev_snapshot_provider = get_model_snapshot_provider()
+    configure_live_state_provider(None)
+    configure_model_snapshot_provider(None)
+    try:
+        seeded = await _seed_tenant(pg_pool, td)
+        tenant_id = seeded["tenant_id"]
+        REC.invalidate_bindings(tenant_id)
+        model_def = models_engine.ModelDef(
+            id=str(seeded["model_id"]),
+            tenant_id=str(tenant_id),
+            name="QA ABD",
+            version=1,
+            sample_ms=1000,
+            state="RUNNING",
+            compiled=B.compile_spec(seeded["model_spec"]),
+        )
+        wall = datetime.now(timezone.utc).replace(microsecond=0)
+        t0 = wall - timedelta(seconds=wall.second % 5) - timedelta(seconds=25)
+        buckets = [t0 + timedelta(seconds=5 * i) for i in range(4)]
+        sig_a, sig_b, sig_d = seeded["sig_a"], seeded["sig_b"], seeded["sig_d"]
+        db_name, sub = seeded["db_name"], SUBTABLE
+
+        worker = IngestionWorker(
+            pg_store=PgIngestionStore(_pg_dsn(), min_pool=1, max_pool=4),
+            tdengine=td,
+            broker_cfg=cfg,
+            instance_id=worker_prefix,
+            batch_size=50,
+            flush_ms=15,
+            enable_gap_sweep=False,
+            db_dsn_for_notify=_pg_dsn(),
+        )
+        await worker.start()
+
+        async def _notify_ready() -> bool:
+            return worker._notify_conn is not None
+
+        await _wait(_notify_ready, 5.0, "PG notify listener")
+
+        async with RabbitMQPublisher(cfg) as pub:
+            # Baseline: A/B Raw inherit on (buckets 0 and 1); formula/model D = A + B (Raw off from creation).
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=2, t_bucket=buckets[0], a_val=1.0, b_val=2.0, seq=10)
+            await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[0] + timedelta(seconds=1))
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=4, t_bucket=buckets[1], a_val=10.0, b_val=20.0, seq=20)
+            await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[1] + timedelta(seconds=1))
+
+            cat = worker._catalogs[tenant_id]
+            assert cat.raw_inherit[sig_a] is True and cat.raw_inherit[sig_b] is True and cat.raw_inherit[sig_d] is False
+            old_a = await _raw_values(td, db_name, sig_a, t0 - timedelta(seconds=1), t0 + timedelta(seconds=9))
+            old_b = await _raw_values(td, db_name, sig_b, t0 - timedelta(seconds=1), t0 + timedelta(seconds=9))
+            assert old_a == [1.0, 10.0] and old_b == [2.0, 20.0]
+
+            # Versioned bulk Raw OFF for A/B only.
+            actor = uuid4()
+            versions = await _set_raw_inherit(sa_maker, tenant_id, actor, {sig_a: 1, sig_b: 1}, False)
+            await _wait_catalog_invalidated(worker, tenant_id)
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=6, t_bucket=buckets[2], a_val=100.0, b_val=200.0, seq=30)
+            await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[2] + timedelta(seconds=1))
+
+            cat = worker._catalogs[tenant_id]
+            assert cat.raw_inherit[sig_a] is False and cat.raw_inherit[sig_b] is False and cat.raw_inherit[sig_d] is False
+            assert await _raw_values(td, db_name, sig_a, t0 + timedelta(seconds=10), t0 + timedelta(seconds=14)) == []
+            assert await _raw_values(td, db_name, sig_b, t0 + timedelta(seconds=10), t0 + timedelta(seconds=14)) == []
+            # Old Raw rows are preserved while off.
+            assert await _raw_values(td, db_name, sig_a, t0 - timedelta(seconds=1), t0 + timedelta(seconds=14)) == [1.0, 10.0]
+            assert await _raw_values(td, db_name, sig_b, t0 - timedelta(seconds=1), t0 + timedelta(seconds=14)) == [2.0, 20.0]
+
+            # Versioned bulk Raw ON for A/B: new Raw rows resume; the Off bucket stays a gap.
+            await _set_raw_inherit(sa_maker, tenant_id, actor, versions, True)
+            await _wait_catalog_invalidated(worker, tenant_id)
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=8, t_bucket=buckets[3], a_val=1000.0, b_val=2000.0, seq=40)
+            await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[3] + timedelta(seconds=1))
+            cat = worker._catalogs[tenant_id]
+            assert cat.raw_inherit[sig_a] is True and cat.raw_inherit[sig_b] is True and cat.raw_inherit[sig_d] is False
+
+        await worker.stop(drain_timeout_s=5.0)
+        assert worker.metrics.tdengine_writes == 6
+        assert worker.metrics.formula_writes == 0
+        worker = None
+        assert await _raw_values(td, db_name, sig_a, t0 - timedelta(seconds=1), t0 + timedelta(seconds=20)) == [1.0, 10.0, 1000.0]
+        assert await _raw_values(td, db_name, sig_b, t0 - timedelta(seconds=1), t0 + timedelta(seconds=20)) == [2.0, 20.0, 2000.0]
+        assert op_subtable_name(sig_d, "float64") not in await td.list_subtables(db_name)
+
+        # Managed INTERVAL atomic same-body readback: exactly one row per bucket with a, b, d from one body.
+        md_rows = await td.query_range(
+            db_name, sub,
+            start=t0 - timedelta(seconds=1), end=t0 + timedelta(seconds=20),
+            columns=("ts", "value_a", "value_b", "value_d"),
+        )
+        assert [[float(r["value_a"]), float(r["value_b"]), float(r["value_d"])] for r in md_rows] == [
+            [1.0, 2.0, 3.0], [10.0, 20.0, 30.0], [100.0, 200.0, 300.0], [1000.0, 2000.0, 3000.0],
+        ]
+        assert [_utc(r["ts"]) for r in md_rows] == buckets
+        assert all(float(r["value_d"]) == pytest.approx(float(r["value_a"]) + float(r["value_b"])) for r in md_rows)
+
+        outbox = await pg_pool.fetch(
+            "SELECT status, event_key FROM storage_record_outbox WHERE tenant_id = $1 AND physical_subtable = $2",
+            tenant_id, sub,
+        )
+        assert len(outbox) == 4 and all(r["status"] == "CONFIRMED" for r in outbox)
+        last_bucket_idx = to_td_timestamp_us(buckets[3]) // (INTERVAL_MS * 1000)
+        state_row = await pg_pool.fetchrow(
+            "SELECT last_identity, sequence FROM storage_field_state WHERE tenant_id = $1 AND binding_key = $2",
+            tenant_id, f"{db_name}.{sub}:interval",
+        )
+        assert state_row is not None and state_row["last_identity"] == f"bucket:{last_bucket_idx}" and int(state_row["sequence"]) == 4
+
+        # No fabricated Raw rows or capture rows.
+        assert await pg_pool.fetchval("SELECT count(*) FROM replication_outbox WHERE tenant_id = $1", tenant_id) == 0
+        assert await pg_pool.fetchval("SELECT count(*) FROM replication_capture_intents WHERE tenant_id = $1", tenant_id) == 0
+        model_state = await pg_pool.fetchrow(
+            "SELECT body_text FROM model_state WHERE tenant_id = $1 AND group_id = $2", tenant_id, seeded["model_id"],
+        )
+        assert model_state is not None
+        body = json.loads(model_state["body_text"])
+        assert body == {"a": 1000.0, "b": 2000.0, "d": 3000.0}
+
+        # Exact Raw off/on audit + changed timestamp in the real PG control plane.
+        audits = await pg_pool.fetch(
+            "SELECT before_json, after_json FROM audit_events WHERE tenant_id = $1 AND entity_id = $2 "
+            "AND event_type = 'SIGNAL_UPDATE' ORDER BY (after_json->>'version')::int ASC",
+            tenant_id, sig_a,
+        )
+        assert [
+            (_json_obj(r["before_json"])["raw_inherit"], _json_obj(r["after_json"])["raw_inherit"]) for r in audits
+        ] == [(True, False), (False, True)]
+        policy_row = await pg_pool.fetchrow(
+            "SELECT raw_inherit, raw_policy_changed_at FROM signal_definitions WHERE tenant_id = $1 AND id = $2",
+            tenant_id, sig_a,
+        )
+        assert policy_row is not None and policy_row["raw_inherit"] is True and policy_row["raw_policy_changed_at"] is not None
+    finally:
+        if worker is not None:
+            await worker.stop(drain_timeout_s=5.0)
+        REC.invalidate_bindings(tenant_id)
+        await _cleanup_tenant(pg_pool, td, tenant_id, worker_prefix)
+        await _cleanup_broker(cfg)
+        configure_live_state_provider(prev_live_provider)
+        configure_model_snapshot_provider(prev_snapshot_provider)
+        await td.close()
+        await sa_engine.dispose()
+        await pg_pool.close()
+
+
+async def _raw_values(td: TDEngineClient, db_name: str, sig_id: UUID, start: datetime, end: datetime) -> list[float]:
+    rows = await td.query_range(db_name, op_subtable_name(sig_id, "float64"), start=start, end=end, columns=("ts", "val"))
+    return [float(r["val"]) for r in rows]
