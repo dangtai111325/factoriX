@@ -88,6 +88,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         task = asyncio.create_task(_background_health_loop(), name="health-loop")
         notify_task = asyncio.create_task(_pg_notify_bridge_loop(), name="pg-notify-bridge")
         bg_tasks.extend([task, notify_task])
+        from factorix.transport.background.health_loop import start_replication_workers
+
+        bg_tasks.extend(start_replication_workers())
         # Data Model v2: one sampling scheduler, the only writer of model_state / model_snapshots.
         models_engine.ENGINE.start()
         # Managed recording of Data Model fields into user subtables (outbox -> TDengine), WS-H.

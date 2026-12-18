@@ -483,8 +483,9 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
     token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
     now = utcnow()
 
+    # Serialize claims from the background sender and manual Sync Now; release before HTTP.
     # 1. Recover expired IN_FLIGHT leases safely without creating new IDs
-    await _sync_tx(session)
+    await _sync_tx(session, lock_key=74200405)
     await execute(
         session,
         """
