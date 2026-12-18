@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from uuid import UUID
 
 from factorix.application.replication.live_cutover import activate_edge_after_snapshot
@@ -11,6 +12,8 @@ from factorix.application.replication.live_sender import (
 )
 from factorix.platform.db import session_factory
 from factorix_core.contracts.replication_live import LiveSessionLimits
+
+logger = logging.getLogger(__name__)
 
 _pending: set[tuple[str, DirtyKey]] = set()
 _overflow = False
@@ -54,18 +57,27 @@ async def run_edge_live_worker() -> None:
             await asyncio.sleep(0.25)
             if not _pending and not _overflow:
                 continue
-            ctx = await context()
-            if ctx is None or ctx.paused:
-                _pending.clear(); _overflow = False
-                continue
-            keys = [key for tenant, key in _pending if tenant == ctx.tenant_id]
-            _pending.clear()
-            if _overflow:
+            try:
+                ctx = await context()
+                if ctx is None or ctx.paused:
+                    _pending.clear()
+                    _overflow = False
+                    continue
+                keys = [key for tenant, key in _pending if tenant == ctx.tenant_id]
+                _pending.clear()
+                if _overflow:
+                    sender.dirty.overflow = True
+                    _overflow = False
+                if keys:
+                    for sample in await latest(ctx, keys):
+                        sender.mark_dirty(sample)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                # The committed snapshot is authoritative; recover dropped notifications on reconnect.
                 sender.dirty.overflow = True
-                _overflow = False
-            if keys:
-                for sample in await latest(ctx, keys):
-                    sender.mark_dirty(sample)
+                logger.warning("Live committed-id refresh failed (%s)", type(exc).__name__)
+                await asyncio.sleep(1)
 
     async with asyncio.TaskGroup() as tasks:
         tasks.create_task(sender.run())

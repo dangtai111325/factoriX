@@ -90,7 +90,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         bg_tasks.extend([task, notify_task])
         from factorix.transport.background.health_loop import start_replication_workers
 
-        from factorix.platform.after_commit import listen
+        from factorix.platform.after_commit import listen, unlisten
         from factorix.transport.background.live_worker import note_committed_ids
 
         async def note_models(events):
@@ -113,6 +113,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         await _stop(stream_heartbeat_task)
         if is_leader:
+            unlisten(note_models)
             for t in bg_tasks[1:]:
                 await _stop(t)
             await models_engine.ENGINE.stop()
