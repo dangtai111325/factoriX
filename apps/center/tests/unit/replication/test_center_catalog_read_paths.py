@@ -565,6 +565,11 @@ async def test_snapshot_mixed_relations_preserve_identity_and_same_revision_reac
         elif sql.startswith("DELETE FROM replica_"):
             deletes.append(sql)
 
+    async def empty_retirement(_s, sql, params):
+        assert "JOIN replica_catalog_changes" in sql and params["tid"] == tid
+        assert params["oiid"] == oiid and params["otid"] == otid
+        return []
+    monkeypatch.setattr(ci,"fetch_all",empty_retirement)
     monkeypatch.setattr(ci, "fetch_one", fake_fetch_one)
     monkeypatch.setattr(ci, "execute", fake_execute)
     monkeypatch.setattr(ci, "_is_postgres", lambda _s: False)
