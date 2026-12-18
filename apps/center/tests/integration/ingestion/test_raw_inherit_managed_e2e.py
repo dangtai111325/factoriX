@@ -720,6 +720,18 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
             payload={'sources':[f'subtable:{db}.{sigsub}:value_f64'],'start':(base-timedelta(seconds=1)).isoformat(),'end':(base+timedelta(seconds=15)).isoformat(),'mode':'recorded','resolution':'raw'}
             explicit=await query_historian(session,tid,payload,history_provider=TDengineHistoryRepository(td))
             assert [float(point['value']) for point in explicit['series_list'][0]['points']]==[10.,20.]
+        alternate='qa_live_signal_alternate'
+        alt_spec={**bspec,'name':alternate}
+        async with maker() as session, session.begin():
+            alt_bindings=await service.resolve_bindings(session,tid,subtable_spec_from(alt_spec),stable_spec_from(sspec).columns,alt_spec)
+            await service._register(session,tid,'subtable',alt_spec,{'bindings':alt_bindings},db,alternate,'fixture-alternate')
+        await td.execute_sql(f"CREATE TABLE `{db}`.`{alternate}` (`ts` TIMESTAMP, `event_key` VARCHAR(64), `value_f64` DOUBLE)")
+        async with maker() as session:
+            ambiguous=await query_historian(session,tid,{**payload,'sources':[str(sig_mapped)]},history_provider=TDengineHistoryRepository(td))
+            assert not ambiguous['series_list'][0]['points']
+            assert len(ambiguous['series_list'][0]['recorded_in'])==2
+            explicit=await query_historian(session,tid,payload,history_provider=TDengineHistoryRepository(td))
+            assert [float(point['value']) for point in explicit['series_list'][0]['points']]==[10.,20.]
         await pg.execute("UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=$1",fleet)
         from factorix.platform.errors import AppError
         async with maker() as session:
