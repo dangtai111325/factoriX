@@ -74,7 +74,7 @@ export const EdgeMountPreview: React.FC<EdgeMountPreviewProps> = ({
   const roots = mappedRootOptions(resources);
   const selectedRoot = findMappedRoot(draft.rootId, resources);
   const parents = centerParentChoices(centerResources);
-  const savedRootMissing = Boolean(existingMount?.origin_root_id) && !findMappedRoot(existingMount.origin_root_id, resources);
+  const savedRootMissing = !!existingMount?.origin_root_id && !findMappedRoot(existingMount.origin_root_id, resources);
   const savedParent = existingMount?.center_parent_id ? centerResources.find((r) => r.id === existingMount.center_parent_id) : undefined;
   const savedParentText = existingMount?.center_parent_id
     ? (savedParent ? `${savedParent.name} (${savedParent.code})` : existingMount.center_parent_id)
