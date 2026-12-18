@@ -446,6 +446,14 @@ export const SignalsCatalogPage: React.FC = () => {
     });
   }, [filteredSignals, sortKey, sortDir, resources]);
 
+  // Keep the Edge interaction unchanged; bound the fleet DOM while retaining the full catalog.
+  const [fleetPage, setFleetPage] = useState(0);
+  const fleetPageSize = 100;
+  const fleetPages = Math.max(1, Math.ceil(sortedSignals.length / fleetPageSize));
+  const fleetCurrentPage = Math.min(fleetPage, fleetPages - 1);
+  useEffect(() => setFleetPage(0), [searchTerm, typeFilter, qualityFilter, selectedFilter, resourceFilter, connectionFilter, sortKey, sortDir, viewMode]);
+  const displayedSignals = isReadOnlyCenter ? sortedSignals.slice(fleetCurrentPage * fleetPageSize, (fleetCurrentPage + 1) * fleetPageSize) : sortedSignals;
+
   const toggleSort = (key: SortKey) => {
     if (sortKey !== key) {
       setSortKey(key);
@@ -1112,7 +1120,7 @@ export const SignalsCatalogPage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
-                      {sortedSignals.map((sig) => {
+                      {displayedSignals.map((sig) => {
                         const res = resources.find((r) => r.id === sig.resourceId);
                         const isChecked = selection.isSelected(sig.id);
                         const selectDisabled = Boolean(sig.readOnly) || isReadOnlyCenter;
@@ -1224,6 +1232,13 @@ export const SignalsCatalogPage: React.FC = () => {
                       })}
                     </tbody>
                   </table>
+                  {isReadOnlyCenter && fleetPages > 1 && <div className="flex items-center justify-between gap-3 px-3 py-2 border-t border-slate-200 text-xs text-slate-600">
+                    <span>{fleetCurrentPage * fleetPageSize + 1}–{Math.min(sortedSignals.length, (fleetCurrentPage + 1) * fleetPageSize)} of {sortedSignals.length} signals</span>
+                    <div className="flex items-center gap-2">
+                      <Button size="sm" variant="outline" disabled={fleetCurrentPage === 0} onClick={() => setFleetPage(fleetCurrentPage - 1)}>Previous</Button>
+                      <Button size="sm" variant="outline" disabled={fleetCurrentPage === fleetPages - 1} onClick={() => setFleetPage(fleetCurrentPage + 1)}>Next</Button>
+                    </div>
+                  </div>}
                 </div>
               )}
             </Card>
