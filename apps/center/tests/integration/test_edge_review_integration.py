@@ -2972,3 +2972,37 @@ async def test_real_pg_strict_model_two_origins_runtime_and_revocation():
         await persist_live_latest(center,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=refreshed,received_at=at)
         lost=await body(at)
         assert lost['total_power'] is None and lost['factory_02_power'] is None and lost['coverage']=='1/2'
+
+
+@pytest.mark.asyncio
+async def test_terminal_retention_eligibility_fixture_only(monkeypatch):
+    """C09 dry run only: retain all rows; explicit synthetic deadlines and dual-ACK evidence."""
+    from factorix.application.replication import capture, delivery
+    async with _pg_pair() as (edge,center):
+        pair=await _seed_edge_center_pair(edge,center)
+        tid,ctid=pair['edge_tid'],pair['center_tid']
+        source,mapped=uuid4(),uuid4()
+        await _map_signal(center,ctid,pair['edge_inst_id'],tid,source,mapped)
+        now=datetime.now(timezone.utc)
+        records=[dict(stream_kind='signal_operational',source_kind='signal',source_id=source,event_key=f'cleanup-fixture-{i}',value_type='float64',value=float(i),quality='GOOD',event_time=now-timedelta(days=30),source_epoch=1) for i in range(1,3)]
+        assert (await capture.capture_records(edge,tenant_id=tid,records=records,confirm_ready=True))['captured']==2
+        await edge.commit()
+        _route_pair_replication(monkeypatch,center,pair['peer'])
+        async with _td(ctid) as td:
+            assert (await delivery.run_edge_sender_cycle(edge))['receipted']==2
+            assert (await delivery.run_center_materializer_cycle(center,td_client=td))['applied']==2
+            assert (await delivery.run_edge_sender_cycle(edge))['acked']==2
+            applied=(await _sql(center,"SELECT contiguous_applied FROM replication_checkpoints WHERE tenant_id=:tid AND stream_kind='signal_operational'",tid=ctid)).scalar_one()
+            assert applied==2
+            await _sql(edge,"UPDATE replication_outbox SET applied_at=:old WHERE tenant_id=:tid AND seq=1",old=now-timedelta(days=30),tid=tid)
+            pending={**records[0],'event_key':'cleanup-fixture-pending'}
+            assert (await capture.capture_records(edge,tenant_id=tid,records=[pending],confirm_ready=True))['captured']==1
+            async def eligible():
+                return (await _sql(edge,"""SELECT o.seq FROM replication_outbox o JOIN replication_applied_coverage c
+                    ON c.tenant_id=o.tenant_id AND c.peer_trust_id=o.peer_trust_id AND c.source_epoch=o.source_epoch
+                    AND c.stream_kind=o.stream_kind AND c.stream_generation=o.stream_generation
+                    WHERE o.tenant_id=:tid AND o.state='ACKED' AND o.superseded_by_seq IS NULL AND o.seq <= :applied
+                      AND c.acked_ranges @> o.seq AND o.applied_at < :deadline ORDER BY o.seq""",tid=tid,applied=applied,deadline=now-timedelta(days=14))).scalars().all()
+            assert await eligible()==[1]
+            assert await eligible()==[1]
+            assert (await _sql(edge,'SELECT count(*) FROM replication_outbox WHERE tenant_id=:tid',tid=tid)).scalar_one()==3
