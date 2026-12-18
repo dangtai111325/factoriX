@@ -862,7 +862,7 @@ async def test_r14_queued_backlog_excluded_at_send_time_after_policy_change(monk
     session = SimpleNamespace(commit=AsyncMock())
     monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
     monkeypatch.setattr(delivery, "fetch_one", AsyncMock(side_effect=[trust, new_policy]))
-    monkeypatch.setattr(delivery, "fetch_all", AsyncMock(side_effect=[[], [row], []]))
+    monkeypatch.setattr(delivery, "fetch_all", AsyncMock(side_effect=[[], [], [row], []]))
     monkeypatch.setattr(delivery, "_decrement_pending_bytes", AsyncMock())
     monkeypatch.setattr(delivery, "flush_pending_epoch_transitions", AsyncMock())
     monkeypatch.setattr(delivery, "load_resource_ancestors", AsyncMock(return_value={}))

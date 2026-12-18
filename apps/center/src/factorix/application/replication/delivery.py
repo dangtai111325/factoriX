@@ -639,18 +639,23 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
 
     batches, oversized = _pack_bounded_batches(claimed)
     for ov in oversized:
-        await execute(
+        changed = await fetch_one(
             session,
             """
             UPDATE replication_outbox
             SET state = 'QUARANTINED', error_code = 'PAYLOAD_TOO_LARGE',
                 error_message = 'Single event exceeded replication payload or batch limit.',
                 lease_token = NULL, lease_until = NULL, updated_at = :now
-            WHERE id = :id AND lease_token = :ltok
+            WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
+            RETURNING id
             """,
             {"id": ov["id"], "ltok": lease_token, "now": utcnow()},
         )
-        quarantined += 1
+        if changed is not None:
+            await _decrement_pending_bytes(session, ptid, [changed["id"]])
+            quarantined += 1
+    if oversized:
+        await session.commit()
 
     for chunk in batches:
         batch_id = str(uuid4())
@@ -761,27 +766,33 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                 )
                 receipted += 1
             elif st in {"IDENTITY_CONFLICT", "QUARANTINED", "REJECTED"}:
-                await execute(
+                changed = await fetch_one(
                     session,
                     """
                     UPDATE replication_outbox
                     SET state = 'QUARANTINED', error_code = :ecode, error_message = :emsg,
                         lease_token = NULL, lease_until = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok
+                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
+                    RETURNING id
                     """,
                     {"id": row["id"], "ltok": lease_token, "ecode": st, "emsg": str(res.get("reason") or ""), "now": ts_now},
                 )
-                quarantined += 1
+                if changed is not None:
+                    done_ids.append(changed["id"])
+                    quarantined += 1
             elif st in {"FENCED", "POLICY_EXCLUDED"}:
-                await execute(
+                changed = await fetch_one(
                     session,
                     """
                     UPDATE replication_outbox
                     SET state = 'FENCED', error_code = :ecode, lease_token = NULL, lease_until = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok
+                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
+                    RETURNING id
                     """,
                     {"id": row["id"], "ltok": lease_token, "ecode": st, "now": ts_now},
                 )
+                if changed is not None:
+                    done_ids.append(changed["id"])
             else:
                 await execute(
                     session,
@@ -934,8 +945,6 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "REJECTED", "reason": "HASH_MISMATCH"})
             continue
 
-        touched_seqs.setdefault((skind, sgen), []).append(seq)
-
         existing = await fetch_one(
             session,
             """
@@ -1018,6 +1027,7 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
                 "now": now,
             },
         )
+        touched_seqs.setdefault((skind, sgen), []).append(seq)
         results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "RECEIVED"})
 
     # O(1) incremental contiguous_received watermark update (EDGE-019)
