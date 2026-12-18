@@ -57,3 +57,7 @@ The dashboard document: widgets, bindings to signals or model fields, layout, th
   subscribed value, not history. A dangling bbox anchor keeps the draft warning and blocks publish via completeness.
 - An older strict backend may reject a document that uses these fields at write/validation time, so a partial
   backend/frontend rollback after such a document is saved is not supported.
+
+## Remote published dashboard reads
+
+Remote routes require dashboard read permission and resolve tenant-owned, accessible published mirrors from confirmed Edge enrollments. The viewer maps fixed references to active identities of that Edge, never guesses a local replacement, and falls back to metadata for unsupported documents or dynamic/unmapped sources. A manual draft rebind does not change a published revision.

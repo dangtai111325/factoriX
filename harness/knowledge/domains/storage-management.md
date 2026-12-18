@@ -47,3 +47,7 @@ The Storage Designer: a declarative document that describes databases, super tab
 - The DSL is bounded on purpose: 512 KB document, depth 24, 32 datasets, 256 fields per dataset, 16 tags, retention between 1 and 3650 days.
 - APPLIED means verified by read-back, not merely executed.
 - TDengine integration fixtures use recent, minute-aligned timestamps: a pinned calendar date ages out of the operational database's 30-day KEEP and fails with `Timestamp data out of range`; keep minute alignment and the relative offsets when changing them.
+
+## Direct signal binding
+
+Storage setup accepts compatible direct signals as well as model fields. Check recording state and confirm a real recorded event through the Historian Stored representation; a valid binding or a current Latest value alone does not establish that recording has succeeded.

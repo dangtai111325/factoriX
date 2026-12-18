@@ -55,3 +55,7 @@ The application leader owns independent tasks for sender, materializer, catalog,
 Fleet freshness uses active, permitted signals and the canonical evaluator. Source Good is distinct from usable fresh and delayed. Pending age and backlog determine catch-up; a heartbeat or one successful apply does not prove the fleet caught up.
 
 Verification: existing offline Python tests and browser acceptance must be repeated for the exact deployed revision; the scheduling change itself is not proof of end-to-end latency or new throughput capability.
+
+## Catalog and latest reads
+
+Center merges local and accessible mirrors while retaining mapped identifiers and origin attribution. Mirrored live subscriptions validate the requested signal scope; committed updates publish compact latest IDs and are resolved against current permitted rows. Replication link, pending age, and source freshness are separate diagnostics. Snapshot latency percentiles are not a sustained end-to-end SLO measurement. Unknown backfill coverage is not zero, and LATEST is not retained history.

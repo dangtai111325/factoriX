@@ -40,3 +40,7 @@ None of the twelve catalogued flows runs through this domain directly.
 - Renaming a node changes topic projections but not stored series, because series are keyed by signal UUID.
 - Depth is data, not schema; do not hardcode a fixed number of levels.
 - Moving a resource is a relation change, and it can affect which Edge owns a connection.
+
+## Resource hierarchy edits
+
+Insert and promote are transactional primary-containment edits with version and dependency checks. Promote archives the selected node and preserves identities of the promoted direct children and their descendants. References are secondary edges; clone creates independent IDs and excludes input bindings and history. Typed attribute inheritance follows primary containment only. These implementation contracts require offline tests; live mutation acceptance needs authorization for test objects.
