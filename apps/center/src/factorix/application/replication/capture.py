@@ -654,25 +654,25 @@ async def stage_capture_intents_in_pool(
             return []
         async with conn.transaction():
             await conn.execute("SET LOCAL synchronous_commit = on")
-            owned = []
-            for record, probe in intents:
-                key = await conn.fetchrow("""
-                    INSERT INTO replication_capture_intents (
-                        id, tenant_id, batch_id, owner_id, owner_lock_key, stream_kind, source_kind,
-                        source_id, resource_id, source_epoch, event_key, event_time, record_json,
-                        td_probe_json, lease_until
-                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,
-                              now() + $15::double precision * interval '1 second')
-                    ON CONFLICT (tenant_id, stream_kind, event_key) DO NOTHING
-                    RETURNING stream_kind, event_key
-                """, uuid4(), tenant_id, batch_id, owner_id, owner_lock_key, record["stream_kind"],
-                    record["source_kind"], as_uuid(record["source_id"]),
-                    as_uuid(record["resource_id"]) if record.get("resource_id") else None,
-                    record["source_epoch"], record["event_key"], record["event_time"],
-                    canonical_json(record), canonical_json(probe), lease_seconds)
-                if key is not None:
-                    owned.append((key["stream_kind"], key["event_key"]))
-            return owned
+            rows = [dict(id=uuid4(), stream_kind=r["stream_kind"], source_kind=r["source_kind"],
+                         source_id=r["source_id"], resource_id=r.get("resource_id"), source_epoch=r["source_epoch"],
+                         event_key=r["event_key"], event_time=r["event_time"], record_json=r, td_probe_json=probe)
+                    for r, probe in intents]
+            owned = await conn.fetch("""
+                INSERT INTO replication_capture_intents (
+                    id, tenant_id, batch_id, owner_id, owner_lock_key, stream_kind, source_kind,
+                    source_id, resource_id, source_epoch, event_key, event_time, record_json,
+                    td_probe_json, lease_until)
+                SELECT r.id, $1, $2, $3, $4, r.stream_kind, r.source_kind, r.source_id,
+                    r.resource_id, r.source_epoch, r.event_key, r.event_time, r.record_json,
+                    r.td_probe_json, now() + $5::double precision * interval '1 second'
+                FROM jsonb_to_recordset($6::jsonb) AS r(id uuid, stream_kind text, source_kind text,
+                    source_id uuid, resource_id uuid, source_epoch bigint, event_key text,
+                    event_time timestamptz, record_json jsonb, td_probe_json jsonb)
+                ON CONFLICT (tenant_id, stream_kind, event_key) DO NOTHING
+                RETURNING stream_kind, event_key
+            """, tenant_id, batch_id, owner_id, owner_lock_key, lease_seconds, canonical_json(rows))
+            return [(r["stream_kind"], r["event_key"]) for r in owned]
 
 
 async def renew_capture_intent_leases_in_pool(
@@ -927,6 +927,13 @@ async def capture_ingestion_batch_in_conn(
     overflow: list[dict[str, Any]] = []
     quota = sync_quota_bytes()
     now = utcnow()
+    existing = await conn.fetch("""
+        SELECT id, state, stream_kind, event_key FROM replication_outbox
+        WHERE tenant_id=$1 AND peer_trust_id=$2 AND event_key=ANY($3::text[])
+    """, tenant_id, trust["id"], list({r["event_key"] for r in records}))
+    duplicates = {(r["stream_kind"], r["event_key"]): r for r in existing}
+    pending = {}
+    promote = []
     for record in records:
         kind, source_kind = record["stream_kind"], record["source_kind"]
         source_id = as_uuid(record["source_id"])
@@ -947,18 +954,13 @@ async def capture_ingestion_batch_in_conn(
             skipped += 1
             continue
         key = record["event_key"]
-        duplicate = await conn.fetchrow(
-            """SELECT id, state FROM replication_outbox
-               WHERE tenant_id = $1 AND peer_trust_id = $2 AND stream_kind = $3 AND event_key = $4""",
-            tenant_id, trust["id"], kind, key,
-        )
-        if duplicate is not None:
+        identity = (kind, key)
+        if identity in duplicates:
+            duplicate = duplicates[identity]
             if duplicate["state"] == "PREPARED":
-                await conn.execute(
-                    "UPDATE replication_outbox SET state = 'READY', updated_at = $2 WHERE id = $1 AND state = 'PREPARED'",
-                    duplicate["id"], now,
-                )
+                promote.append(duplicate["id"])
                 captured += 1
+                duplicates[identity] = {"state": "READY"}
             continue
         envelope = canonical_record_envelope(
             installation_id=installation_id, tenant_id=tenant_id, stream_kind=kind, source_kind=source_kind,
@@ -973,26 +975,37 @@ async def capture_ingestion_batch_in_conn(
         if trust["pending_outbox_bytes"] + added_bytes + size > quota:
             overflow.append(record)
             continue
+        pending.setdefault(kind, []).append((source_kind, source_id, record["source_epoch"], key,
+                                             revision, payload, size, as_uuid(resource) if resource else None,
+                                             path, canonical_hash(envelope)))
+        duplicates[identity] = {"state": "READY"}
+        captured += 1
+        added_bytes += size
+    if promote:
+        await conn.execute("UPDATE replication_outbox SET state='READY', updated_at=$2 WHERE id=ANY($1::uuid[]) AND state='PREPARED'", promote, now)
+    # Reserve sequence ranges once per stream, inside the existing durable transaction.
+    inserts = []
+    for kind, batch in sorted(pending.items()):
         generation = default_stream_generation(trust["id"], kind)
-        seq = await conn.fetchval(
+        first = await conn.fetchval(
             """INSERT INTO replication_checkpoints (tenant_id, peer_installation_id, stream_kind, stream_generation,
                        contiguous_received, contiguous_applied, next_send_seq, updated_at)
-               VALUES ($1, $2, $3, $4, 0, 0, 2, $5)
+               VALUES ($1, $2, $3, $4, 0, 0, 1+$6::bigint, $5)
                ON CONFLICT (tenant_id, peer_installation_id, stream_kind, stream_generation) DO UPDATE
-               SET next_send_seq = replication_checkpoints.next_send_seq + 1, updated_at = EXCLUDED.updated_at
-               RETURNING next_send_seq - 1""",
-            tenant_id, trust["peer_installation_id"], kind, generation, now,
+               SET next_send_seq = replication_checkpoints.next_send_seq + $6::bigint, updated_at = EXCLUDED.updated_at
+               RETURNING next_send_seq - $6::bigint""",
+            tenant_id, trust["peer_installation_id"], kind, generation, now, len(batch),
         )
-        await conn.execute(
+        for offset, row in enumerate(batch):
+            inserts.append((uuid4(), tenant_id, trust["id"], kind, generation, first + offset, *row, now))
+    if inserts:
+        await conn.executemany(
             """INSERT INTO replication_outbox (id, tenant_id, peer_trust_id, stream_kind, stream_generation, seq,
                      source_kind, source_id, source_epoch, event_key, metadata_revision, policy_revision, payload_json,
                      payload_bytes, resource_id, field_path, content_hash, state, created_at, updated_at)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12::jsonb, $13, $14, $15, $16, 'READY', $17, $17)""",
-            uuid4(), tenant_id, trust["id"], kind, generation, seq, source_kind, source_id, record["source_epoch"],
-            key, revision, payload, size, as_uuid(resource) if resource else None, path, canonical_hash(envelope), now,
+            inserts,
         )
-        captured += 1
-        added_bytes += size
     if added_bytes:
         await conn.execute("UPDATE peer_trust SET pending_outbox_bytes = pending_outbox_bytes + $2 WHERE id = $1", trust["id"], added_bytes)
     if overflow:
