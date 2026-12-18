@@ -819,6 +819,43 @@ def resource_context(index: dict[str, dict[str, Any]], resource_id: Any) -> dict
     return {"resource": resource, "ancestors": ancestors}
 
 
+async def replica_recorded_targets(session: AsyncSession, tenant_id: UUID, canonical_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Return currently permitted Center-managed targets for explicit canonical mirror sources."""
+    if not canonical_ids:
+        return {}
+    rows = await fetch_all(session, """
+        SELECT sb.canonical_source_id, sb.physical_db, sb.physical_subtable, sb.target_column,
+               so.display_name, so.status AS object_status, sb.policy_config_json
+        FROM storage_bindings sb
+        JOIN storage_objects so ON so.tenant_id=sb.tenant_id AND so.object_type='subtable'
+          AND so.physical_db=sb.physical_db AND so.physical_name=sb.physical_subtable
+          AND so.status IN ('ACTIVE','PAUSED')
+        JOIN replica_identity_map im ON im.tenant_id=sb.tenant_id
+          AND im.origin_installation_id::text=sb.policy_config_json->>'origin_installation_id'
+        JOIN fleet_installations fi ON fi.tenant_id=im.tenant_id AND fi.origin_installation_id=im.origin_installation_id
+          AND fi.origin_tenant_id=im.origin_tenant_id AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
+        WHERE sb.tenant_id=:tid AND sb.canonical_source_id=ANY(CAST(:keys AS text[]))
+          AND sb.signal_id IS NULL AND sb.model_id IS NULL AND sb.status IN ('ACTIVE','PAUSED')
+          AND sb.policy_config_json->>'source_origin'='REPLICA'
+          AND ((im.kind='signal' AND sb.canonical_source_id=concat('sig:',im.center_id::text)
+                AND EXISTS(SELECT 1 FROM replica_signals rs WHERE rs.tenant_id=im.tenant_id AND rs.center_id=im.center_id
+                  AND rs.origin_installation_id=im.origin_installation_id AND rs.origin_id=im.origin_id AND rs.accessible AND rs.status='ACTIVE'))
+            OR (im.kind='model' AND sb.canonical_source_id=concat('mod:',im.center_id::text,chr(58),sb.model_field_path)
+                AND EXISTS(SELECT 1 FROM replica_models rm WHERE rm.tenant_id=im.tenant_id AND rm.center_id=im.center_id
+                  AND rm.origin_installation_id=im.origin_installation_id AND rm.origin_id=im.origin_id AND rm.accessible AND rm.status='ACTIVE'
+                  AND EXISTS(SELECT 1 FROM jsonb_array_elements(rm.fields_json) f WHERE f->>'path'=sb.model_field_path))))
+        ORDER BY sb.physical_db,sb.physical_subtable,sb.target_column
+    """, {"tid":tenant_id,"keys":canonical_ids})
+    out: dict[str,list[dict[str,Any]]] = {}
+    for row in rows:
+        db,table,column=row['physical_db'],row['physical_subtable'],row['target_column']
+        out.setdefault(row['canonical_source_id'],[]).append({
+            "token":f"subtable:{db}.{table}:{column}","database":db,"subtable":table,"column":column,
+            "label":row.get('display_name') or table,"recording":row['object_status'],
+        })
+    return out
+
+
 async def bound_model_fields(session: AsyncSession, tenant_id: UUID) -> dict[tuple[str, str], dict[str, Any]]:
     """Active owners of model fields: ``(model_id, field_path) -> {database, subtable, column}``."""
     rows = await fetch_all(

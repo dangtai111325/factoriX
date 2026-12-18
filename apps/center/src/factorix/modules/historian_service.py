@@ -560,7 +560,9 @@ async def _read_table_series(
     names = [c[0] for c in schema]
     types = {c[0]: c[1] for c in schema}
     ts_col = names[0]
-    if value_col is None or value_col not in types:
+    if value_col is not None and value_col not in types:
+        return {"points": [], "total": 0, "status": "NO_VALUE_COLUMN"}
+    if value_col is None:
         value_col = next(
             (n for n, t, note in schema[1:] if "COMPOSITE" not in note and n not in _WRITER_COLUMNS and n != "val"),
             "val" if "val" in types else None,
@@ -675,6 +677,10 @@ async def query_historian(
     # ---- PostgreSQL phase (one session, sequential)
     await _enrich_sources(session, tenant_id, sources)
     replica_meta = await enrich_replica_historian_sources(session, tenant_id, sources)
+    canonical = {src.key: (f"sig:{src.signal_id}" if src.kind == "signal" else f"mod:{src.model_id}:{src.field_path}")
+                 for src in sources if src.key in replica_meta}
+    recorded_targets = await SB.replica_recorded_targets(session, tenant_id, list(canonical.values())) if mode == "recorded" else {}
+    center_targets = {key: recorded_targets.get(can, []) for key, can in canonical.items()}
     for src in sources:
         if src.kind == "subtable" and src.database and src.table and not await _tenant_owns_database(session, tenant_id, src.database):
             raise AppError(404, "NOT_FOUND", f"Subtable '{src.database}.{src.table}' not found")
@@ -692,9 +698,25 @@ async def query_historian(
         for src in sources:
             if src.key in replica_meta:
                 key = f"{src.key}|{window[0].isoformat()}"
-                session_bound[key] = await query_replica_history(
-                    session, tenant_id, src, replica_meta[src.key], window[0], window[1], max_points, mode=mode
-                )
+                targets = center_targets.get(src.key, [])
+                meta = replica_meta[src.key]
+                origin_history = bool(meta.get("capabilities", {}).get("historical"))
+                if mode == "recorded" and targets and not origin_history:
+                    if len(targets) != 1:
+                        session_bound[key] = {"points": [], "total": 0, "notes": ["Choose a recorded table; multiple Center Managed targets exist."], "recorded_in": targets}
+                    elif ctx.reader is None:
+                        session_bound[key] = {"points": [], "total": 0, "status": "UNAVAILABLE", "recorded_in": targets}
+                    else:
+                        target = targets[0]
+                        info = await _read_table_series(ctx.reader, src, db=target['database'], table=target['subtable'], value_col=target['column'], start_dt=window[0], end_dt=window[1], epoch=ctx.epoch, resolution=ctx.resolution, max_points=ctx.max_points, cursor=ctx.cursor, bucket_ms=ctx.bucket_ms, record_kind="MANAGED_RECORDED")
+                        info.update(fidelity="managed_recorded", provenance={**meta['provenance'], "fidelity": "center_managed_latest"}, recorded_in=targets)
+                        info.setdefault('notes', []).append("Center Managed · recorded from received Latest, not every Edge sample.")
+                        session_bound[key] = info
+                else:
+                    info = await query_replica_history(session, tenant_id, src, meta, window[0], window[1], max_points, mode=mode)
+                    if targets:
+                        info['recorded_in'] = targets
+                    session_bound[key] = info
             elif src.kind == "signal" and src.value_type and (provider is None or mode in ("recorded", "reconstructed")):
                 key = f"{src.key}|{window[0].isoformat()}"
                 if provider is None and not pg_fallback_enabled():
@@ -773,7 +795,7 @@ async def _add_recorded_in(session: AsyncSession, tenant_id: UUID, sources: list
     where = await HR.recorded_for_signals(session, tenant_id, [str(src.signal_id) for src, _ in empty])
     for src, sr in empty:
         hits = where.get(str(src.signal_id).lower()) or []
-        sr["recorded_in"] = hits
+        sr["recorded_in"] = sr.get("recorded_in") or hits
         if hits:
             sr["coverage_notes"].append(
                 "This signal is recorded in " + ", ".join(h["label"] for h in hits[:3])
@@ -911,6 +933,8 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
                 src.signal_id, expected_interval_ms=src.expected_interval_ms))),
         "coverage_notes": notes,
     }
+    if "recorded_in" in info:
+        out["recorded_in"] = info["recorded_in"]
     if "coverage" in info:
         out["coverage"] = info["coverage"]
     if "gap_ranges" in info:

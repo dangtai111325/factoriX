@@ -830,7 +830,10 @@ async def enrich_replica_historian_sources(
             src.notes = [n for n in src.notes if "not found" not in n.lower()]
             leaves = {leaf["path"]: leaf for leaf in _extract_model_leaves(m)}
             leaf = leaves.get(src.field_path or "")
-            src.value_type = leaf.get("data_type") if leaf else "string"
+            if leaf is None:
+                src.notes.append("Model field is outside the current shared catalog.")
+                continue
+            src.value_type = leaf.get("data_type")
             src.resource_id = str(m["resource_id"]) if m.get("resource_id") else None
             res_info = res_index.get(src.resource_id or "")
             src.resource_name = res_info["name"] if res_info else None
