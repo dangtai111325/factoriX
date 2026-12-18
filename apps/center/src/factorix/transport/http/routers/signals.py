@@ -65,6 +65,8 @@ async def patch_signal(signal_id: str, body: SignalPatch, request: Request, prin
 @router.delete("/api/v1/signals/{signal_id}")
 async def delete_signal(signal_id: str, request: Request, version: int, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    from factorix.platform.permissions import require_permanent_delete
+    require_permanent_delete()
     return await collect.delete_signal(session, tenant_id, actor, parse_uuid(signal_id), correlation_id(request), version=version)
 
 
@@ -109,6 +111,9 @@ async def signal_bulk_address(body: collect.SignalBulkAddressIn, request: Reques
 @router.post("/api/v1/signals/bulk-action")
 async def signal_bulk_action(body: SignalBulkActionIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    if body.action.strip().lower() == "delete":
+        from factorix.platform.permissions import require_permanent_delete
+        require_permanent_delete()
     return await collect.bulk_action_signals(session, tenant_id, actor, body, correlation_id(request))
 
 

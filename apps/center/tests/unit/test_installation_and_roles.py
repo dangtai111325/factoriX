@@ -388,3 +388,15 @@ async def test_installation_route_accepts_only_authorized_first_run_handoff(monk
     assert await route.setup(Request({"type": "http", "headers": [valid]}), payload, session) == {"initialized": True}
     init.assert_awaited_once_with(session, payload, data_dir=None)
     commit.assert_awaited_once_with(session)
+
+
+def test_permanent_delete_gate_explicit_setting(monkeypatch):
+    from types import SimpleNamespace
+    from factorix.platform import settings, permissions
+    from factorix.platform.errors import AppError
+    monkeypatch.setattr(settings,"get_settings",lambda:SimpleNamespace(permanent_delete_enabled=False))
+    with pytest.raises(AppError) as exc:
+        permissions.require_permanent_delete()
+    assert exc.value.code == "DELETE_UNAVAILABLE"
+    monkeypatch.setattr(settings,"get_settings",lambda:SimpleNamespace(permanent_delete_enabled=True))
+    permissions.require_permanent_delete()

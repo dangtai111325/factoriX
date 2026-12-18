@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useInstallation } from '../../features/installation/InstallationContext';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { once } from '../../lib/useSubmit';
@@ -18,6 +19,7 @@ import { ModelWizard } from './wizard/ModelWizard';
  */
 export const DataModelsPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
+  const { capabilities } = useInstallation();
   const list = useModelList();
   const { toast, show, dismiss } = useActionToast();
   const [dup, setDup] = useState<ModelListItem | null>(null);
@@ -73,10 +75,10 @@ export const DataModelsPage: React.FC = () => {
     duplicate: setDup,
     duplicateToMachines: (m) => setDupMachines([m]),
     toggleRunning: (m) => void toggleRunning(m),
-    remove: (m) => {
+    remove: capabilities.can_permanent_delete ? (m) => {
       setDeleteError(null);
       setToDelete(m);
-    },
+    } : undefined,
   };
 
   const summary = list.models.find((m) => m.id === modelParam) || null;
@@ -91,10 +93,10 @@ export const DataModelsPage: React.FC = () => {
       setBulkError(null);
       setBulkOp({ kind: 'resume', models: models.filter((m) => m.state !== 'RUNNING') });
     },
-    remove: (models) => {
+    remove: capabilities.can_permanent_delete ? (models) => {
       setBulkError(null);
       setBulkOp({ kind: 'delete', models });
-    },
+    } : undefined,
     duplicateToMachines: (models) => setDupMachines(models),
   };
 

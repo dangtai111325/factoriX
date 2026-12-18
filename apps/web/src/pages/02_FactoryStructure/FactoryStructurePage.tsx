@@ -1519,7 +1519,7 @@ export const FactoryStructurePage: React.FC = () => {
                 <Button size="sm" variant="secondary" icon={<Edit2 className="w-3.5 h-3.5" />} onClick={() => setEditTargetId(selectedResource.id)}>
                   Edit
                 </Button>
-                {canDelete && <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => setDeleteTarget(selectedResource)}>Delete</Button>}
+                {canDelete && capabilities.can_permanent_delete && <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => setDeleteTarget(selectedResource)}>Delete</Button>}
                 <MenuButton
                   size="sm"
                   label="More"

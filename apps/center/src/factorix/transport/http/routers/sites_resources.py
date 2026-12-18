@@ -261,6 +261,8 @@ async def delete_resource(resource_id: str, request: Request, version: int, impa
     tenant_id, actor = _ids(principal)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session,tenant_id,rid)
+    from factorix.platform.permissions import require_permanent_delete
+    require_permanent_delete()
     return await resources.promote_resource(session,tenant_id,actor,rid,PromoteIn(version=version),correlation_id(request),permanent=True,impact_token=impact_token)
 
 

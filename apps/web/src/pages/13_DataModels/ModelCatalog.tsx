@@ -13,14 +13,14 @@ export interface CardActions {
   duplicate: (m: ModelListItem) => void;
   duplicateToMachines: (m: ModelListItem) => void;
   toggleRunning: (m: ModelListItem) => void;
-  remove: (m: ModelListItem) => void;
+  remove?: (m: ModelListItem) => void;
 }
 
 /** Actions on several selected cards (UX#4); each one confirms with the count first. */
 export interface BulkActions {
   pause: (models: ModelListItem[]) => void;
   resume: (models: ModelListItem[]) => void;
-  remove: (models: ModelListItem[]) => void;
+  remove?: (models: ModelListItem[]) => void;
   duplicateToMachines: (models: ModelListItem[]) => void;
 }
 
@@ -90,7 +90,7 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
       onSelect: () => actions.toggleRunning(model),
       separator: true,
     },
-    { key: 'del', label: 'Delete…', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, onSelect: () => actions.remove(model), separator: true },
+    ...(actions.remove ? [{ key: 'del', label: 'Delete…', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, onSelect: () => actions.remove?.(model), separator: true }] : []),
   ];
 
   return (
@@ -295,7 +295,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
               <Button size="sm" variant="outline" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => bulk.duplicateToMachines(selectedModels)}>
                 Duplicate to resources…
               </Button>
-              <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => bulk.remove(selectedModels)}>
+              <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} disabled={!bulk.remove} title={bulk.remove ? undefined : "Permanent deletion unavailable"} onClick={() => bulk.remove?.(selectedModels)}>
                 Delete…
               </Button>
               <Button size="sm" variant="ghost" onClick={() => onSelection(new Set())}>

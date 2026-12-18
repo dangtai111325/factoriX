@@ -785,3 +785,10 @@ def stream_message_allowed(role: str | None, message: Mapping[str, Any]) -> bool
         )
     # Anything else (admin notices, secrets, future privileged event kinds) is denied.
     return False
+
+
+def require_permanent_delete() -> None:
+    from factorix.platform.settings import get_settings
+    from factorix.platform.errors import AppError
+    if not get_settings().permanent_delete_enabled:
+        raise AppError(409,"DELETE_UNAVAILABLE","Permanent deletion is unavailable until recovery and deletion checks are verified.")

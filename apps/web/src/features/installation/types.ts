@@ -2,6 +2,7 @@ export type InstallationRole = 'EDGE' | 'CENTER';
 
 export interface InstallationCapabilities {
   can_collect_ot: boolean;
+  can_permanent_delete?: boolean;
   can_manage_local_resources: boolean;
   can_pair_as_edge: boolean;
   can_manage_fleet: boolean;

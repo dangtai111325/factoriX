@@ -126,6 +126,7 @@ class Settings(BrokerSettings):
     DATABASE_URL_FIELDS: ClassVar[dict[str, str]] = {"database_url": "FACTORIX_DATABASE"}
 
     environment: Literal["development", "test", "production"] = "production"
+    permanent_delete_enabled: bool = False
     # legacy = compatibility fallback; managed = protected path (verify-only schema, fail-closed explorer).
     security_profile: Literal["legacy", "managed"] = "legacy"
     database_url: str

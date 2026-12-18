@@ -24,7 +24,7 @@ interface Props {
   onDuplicate: (m: ModelListItem) => void;
   onDuplicateToMachines: (m: ModelListItem) => void;
   onToggleRunning: (m: ModelListItem) => void;
-  onDelete: (m: ModelListItem) => void;
+  onDelete?: (m: ModelListItem) => void;
 }
 
 export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, busy, onBack, onEdit, onDuplicate, onDuplicateToMachines, onToggleRunning, onDelete }) => {
@@ -167,7 +167,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
             <Button variant="outline" size="sm" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => onDuplicateToMachines(info)}>
               Duplicate to resources…
             </Button>
-            <Button variant="danger" size="sm" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => onDelete(info)}>
+            <Button variant="danger" size="sm" icon={<Trash2 className="w-3.5 h-3.5" />} disabled={!onDelete} title={onDelete ? undefined : "Permanent deletion unavailable"} onClick={() => onDelete?.(info)}>
               Delete
             </Button>
             <Button variant="primary" size="sm" icon={<Pencil className="w-3.5 h-3.5" />} onClick={onEdit}>

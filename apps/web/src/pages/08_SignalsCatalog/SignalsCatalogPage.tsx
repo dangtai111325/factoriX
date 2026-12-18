@@ -938,9 +938,9 @@ export const SignalsCatalogPage: React.FC = () => {
               <Button variant="outline" size="sm" onClick={() => openBulk('disable')}>
                 Disable…
               </Button>
-              <Button variant="danger" size="sm" onClick={() => openBulk('delete')}>
+              {capabilities.can_permanent_delete && <Button variant="danger" size="sm" onClick={() => openBulk('delete')}>
                 <Trash2 className="w-3.5 h-3.5" /> Delete…
-              </Button>
+              </Button>}
               <Button variant="outline" size="sm" onClick={() => setBulkPropertiesOpen(true)}>
                 <Pencil className="w-3.5 h-3.5" /> Edit properties…
               </Button>
@@ -1259,7 +1259,7 @@ export const SignalsCatalogPage: React.FC = () => {
         onToggleEnabled={isReadOnlyCenter || selectedSignal?.readOnly ? undefined : handleToggleEnabled}
         togglePending={setEnabled.pending}
         onDelete={
-          isReadOnlyCenter || selectedSignal?.readOnly
+          isReadOnlyCenter || selectedSignal?.readOnly || !capabilities.can_permanent_delete
             ? undefined
             : (sig) => {
                 setDialogError(null);
