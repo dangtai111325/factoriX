@@ -413,13 +413,16 @@ async def resolve_replica_signals_by_id(
         FROM replica_signals rs
         JOIN fleet_installations fi
           ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rs.tenant_id AND im.center_id=rs.center_id
+          AND im.origin_installation_id=rs.origin_installation_id AND im.origin_id=rs.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='signal'
         LEFT JOIN replica_source_capabilities rc
           ON rc.tenant_id = rs.tenant_id AND rc.mapped_source_id = rs.center_id
         WHERE rs.tenant_id = :tid
           AND rs.center_id = ANY(:ids)
           AND rs.status = 'ACTIVE'
           AND rs.accessible = TRUE
-          AND fi.enrollment_state <> 'REVOKED'
+          AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
         """,
         {"tid": tenant_id, "ids": ids},
     )
@@ -456,6 +459,9 @@ async def resolve_replica_signals_by_key(
         FROM replica_signals rs
         JOIN fleet_installations fi
           ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rs.tenant_id AND im.center_id=rs.center_id
+          AND im.origin_installation_id=rs.origin_installation_id AND im.origin_id=rs.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='signal'
         LEFT JOIN replica_source_capabilities rc
           ON rc.tenant_id = rs.tenant_id AND rc.mapped_source_id = rs.center_id
         WHERE rs.tenant_id = :tid
@@ -463,7 +469,7 @@ async def resolve_replica_signals_by_key(
           AND rs.accessible = TRUE
           AND rs.mapped_resource_id = ANY(:rids)
           AND rs.key = ANY(:keys)
-          AND fi.enrollment_state <> 'REVOKED'
+          AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
         """,
         {"tid": tenant_id, "rids": resource_ids, "keys": keys},
     )
@@ -498,12 +504,15 @@ async def resolve_replica_models(
         FROM replica_models rm
         JOIN fleet_installations fi
           ON fi.tenant_id = rm.tenant_id AND fi.origin_installation_id = rm.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rm.tenant_id AND im.center_id=rm.center_id
+          AND im.origin_installation_id=rm.origin_installation_id AND im.origin_id=rm.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='model'
         LEFT JOIN replica_source_capabilities rc
           ON rc.tenant_id = rm.tenant_id AND rc.mapped_source_id = rm.center_id
         WHERE rm.tenant_id = :tid
           AND rm.center_id = ANY(:ids)
           AND rm.accessible = TRUE
-          AND fi.enrollment_state <> 'REVOKED'
+          AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
         """,
         {"tid": tenant_id, "ids": ids},
     )
