@@ -290,3 +290,27 @@ async def test_duplicate_edge_dashboard_to_center_rewrites_origin_uuids(monkeypa
     assert out["name"] == "Line 1 View (Plant A)"
     doc = out["document"]
     assert doc["widgets"][0]["sources"][0]["signal_id"] == str(mapped_sig)
+
+
+@pytest.mark.asyncio
+async def test_resource_index_uses_nested_mount_projection_without_moving_sibling(monkeypatch):
+    from factorix.application.replication import mounts
+    from unittest.mock import AsyncMock
+
+    tenant, origin, other, parent, root, child, sibling, outside, wrong = (uuid4() for _ in range(9))
+    def row(cid, oid, pid):
+        return dict(center_id=cid, origin_id=uuid4(), mapped_parent_id=pid, origin_installation_id=oid,
+                    type_key='machine', code='KF-301', name='KF-301', status='ACTIVE')
+    technical = [row(root, origin, parent), row(child, origin, root), row(sibling, origin, parent),
+                 row(parent, origin, None), row(outside, other, None), row(wrong, other, root)]
+    monkeypatch.setattr(adapters, '_safe_all', AsyncMock(return_value=technical))
+    monkeypatch.setattr(mounts, 'load_mounted_resource_rows', AsyncMock(return_value=[
+        dict(id=str(root), parent_id=str(outside), path_code='BINH-DUONG/F01'),
+        dict(id=str(child), parent_id=str(root), path_code='BINH-DUONG/F01/KF-301')]))
+    projected = await adapters.load_replica_resource_index(_DummySession(), tenant)
+    assert projected[str(root)]['parent_id'] == str(outside)
+    assert projected[str(child)]['parent_id'] == str(root)
+    assert projected[str(sibling)]['parent_id'] == str(parent)
+    assert projected[str(wrong)]['parent_id'] is None
+    assert projected[str(root)]['business_mounted'] and not projected[str(sibling)]['business_mounted']
+    assert all(item['status'] == 'ACTIVE' for item in projected.values())

@@ -150,6 +150,9 @@ async def load_replica_resource_index(session: AsyncSession, tenant_id: UUID) ->
         FROM replica_resources rr
         JOIN fleet_installations fi
           ON fi.tenant_id = rr.tenant_id AND fi.origin_installation_id = rr.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rr.tenant_id AND im.center_id=rr.center_id
+          AND im.origin_installation_id=rr.origin_installation_id AND im.origin_id=rr.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='resource'
         WHERE rr.tenant_id = :tid
           AND rr.status = 'ACTIVE'
           AND rr.accessible = TRUE

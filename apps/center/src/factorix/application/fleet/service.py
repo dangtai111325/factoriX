@@ -1207,12 +1207,13 @@ async def list_fleet_edges(
                  ON m.tenant_id=rr.tenant_id AND m.center_id=rr.center_id AND m.kind='resource'
                  AND m.origin_installation_id=rr.origin_installation_id AND m.origin_id=rr.origin_id
                 WHERE rr.tenant_id=fi.tenant_id AND rr.origin_installation_id=fi.origin_installation_id
-                  AND m.origin_tenant_id=fi.origin_tenant_id AND rr.accessible AND rr.status <> 'ARCHIVED'
+                  AND m.origin_tenant_id=fi.origin_tenant_id AND rr.accessible AND rr.status = 'ACTIVE'
                   AND (rr.origin_id=em.origin_root_id OR rr.center_id=em.origin_root_id)
                 LIMIT 1) AS origin_root_center_id,
                COALESCE(rcs.applied_revision, 0) AS catalog_revision
         FROM fleet_installations fi
         LEFT JOIN edge_mounts em ON em.fleet_installation_id = fi.id AND em.tenant_id = fi.tenant_id
+          AND em.origin_installation_id=fi.origin_installation_id
         LEFT JOIN resources cp ON cp.id=em.center_parent_id AND cp.tenant_id=fi.tenant_id
           AND cp.archived_at IS NULL AND cp.status <> 'ARCHIVED'
         LEFT JOIN replica_catalog_state rcs ON rcs.tenant_id = fi.tenant_id AND rcs.origin_installation_id = fi.origin_installation_id
@@ -1267,12 +1268,13 @@ async def get_fleet_edge(session: AsyncSession, *, tenant_id: UUID, fleet_id: UU
                  ON m.tenant_id=rr.tenant_id AND m.center_id=rr.center_id AND m.kind='resource'
                  AND m.origin_installation_id=rr.origin_installation_id AND m.origin_id=rr.origin_id
                 WHERE rr.tenant_id=fi.tenant_id AND rr.origin_installation_id=fi.origin_installation_id
-                  AND m.origin_tenant_id=fi.origin_tenant_id AND rr.accessible AND rr.status <> 'ARCHIVED'
+                  AND m.origin_tenant_id=fi.origin_tenant_id AND rr.accessible AND rr.status = 'ACTIVE'
                   AND (rr.origin_id=em.origin_root_id OR rr.center_id=em.origin_root_id)
                 LIMIT 1) AS origin_root_center_id,
                COALESCE(rcs.applied_revision, 0) AS catalog_revision
         FROM fleet_installations fi
         LEFT JOIN edge_mounts em ON em.fleet_installation_id = fi.id AND em.tenant_id = fi.tenant_id
+          AND em.origin_installation_id=fi.origin_installation_id
         LEFT JOIN resources cp ON cp.id=em.center_parent_id AND cp.tenant_id=fi.tenant_id
           AND cp.archived_at IS NULL AND cp.status <> 'ARCHIVED'
         LEFT JOIN replica_catalog_state rcs ON rcs.tenant_id = fi.tenant_id AND rcs.origin_installation_id = fi.origin_installation_id

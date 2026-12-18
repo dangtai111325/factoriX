@@ -83,16 +83,21 @@ async def list_mounts(session: AsyncSession, *, tenant_id: UUID) -> list[dict[st
                COALESCE(rcs.scope_revision, 0) AS catalog_scope_revision
         FROM edge_mounts em
         JOIN fleet_installations fi ON fi.id = em.fleet_installation_id AND fi.tenant_id = em.tenant_id
+          AND fi.origin_installation_id=em.origin_installation_id
         LEFT JOIN resources r ON r.id = em.center_parent_id AND r.tenant_id = em.tenant_id
           AND r.archived_at IS NULL AND r.status <> 'ARCHIVED'
         LEFT JOIN replica_resources rr
           ON rr.tenant_id = em.tenant_id
          AND rr.origin_installation_id = em.origin_installation_id
          AND (rr.center_id = em.origin_root_id OR rr.origin_id = em.origin_root_id)
-         AND rr.accessible = TRUE AND rr.status <> 'ARCHIVED'
+         AND rr.accessible = TRUE AND rr.status = 'ACTIVE'
+         AND EXISTS (SELECT 1 FROM replica_identity_map im WHERE im.tenant_id=rr.tenant_id
+           AND im.center_id=rr.center_id AND im.origin_installation_id=rr.origin_installation_id
+           AND im.origin_id=rr.origin_id AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='resource')
         LEFT JOIN replica_catalog_state rcs
           ON rcs.tenant_id = em.tenant_id
          AND rcs.origin_installation_id = em.origin_installation_id
+         AND rcs.origin_tenant_id=fi.origin_tenant_id
         WHERE em.tenant_id = :tid
         ORDER BY LOWER(fi.label) ASC, em.id ASC
         """,
@@ -254,10 +259,13 @@ async def preview_mount(
         FROM replica_resources rr
         JOIN fleet_installations fi
           ON fi.tenant_id = rr.tenant_id AND fi.origin_installation_id = rr.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rr.tenant_id AND im.center_id=rr.center_id
+          AND im.origin_installation_id=rr.origin_installation_id AND im.origin_id=rr.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='resource'
         WHERE rr.tenant_id = :tid
           AND rr.origin_installation_id = :oiid
           AND rr.accessible = TRUE
-          AND rr.status <> 'ARCHIVED'
+          AND rr.status = 'ACTIVE'
           AND fi.enrollment_state <> 'REVOKED'
         ORDER BY LOWER(rr.code) ASC, rr.center_id ASC
         """,
@@ -643,6 +651,7 @@ async def load_mounted_resource_rows(session: AsyncSession, tenant_id: UUID) -> 
         FROM edge_mounts em
         JOIN fleet_installations fi
           ON fi.id = em.fleet_installation_id AND fi.tenant_id = em.tenant_id
+          AND fi.origin_installation_id=em.origin_installation_id
         LEFT JOIN resources cp
           ON cp.id = em.center_parent_id AND cp.tenant_id = em.tenant_id
          AND cp.archived_at IS NULL AND cp.status <> 'ARCHIVED'
@@ -666,9 +675,12 @@ async def load_mounted_resource_rows(session: AsyncSession, tenant_id: UUID) -> 
         FROM replica_resources rr
         JOIN fleet_installations fi
           ON fi.tenant_id = rr.tenant_id AND fi.origin_installation_id = rr.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rr.tenant_id AND im.center_id=rr.center_id
+          AND im.origin_installation_id=rr.origin_installation_id AND im.origin_id=rr.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='resource'
         WHERE rr.tenant_id = :tid
           AND rr.accessible = TRUE
-          AND rr.status <> 'ARCHIVED'
+          AND rr.status = 'ACTIVE'
           AND fi.enrollment_state <> 'REVOKED'
         ORDER BY LOWER(rr.code) ASC, rr.center_id ASC
         """,
