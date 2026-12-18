@@ -676,10 +676,32 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback():
         rows=await td.query_rows(f"SELECT value_a,value_b,value_d FROM `{seeded['db_name']}`.`{sub}`")
         assert [(float(r['value_a']),float(r['value_b']),float(r['value_d'])) for r in rows]==[(125.,150.,275.)]
         assert await pg.fetchval("SELECT count(*) FROM storage_record_outbox WHERE tenant_id=$1 AND status='CONFIRMED'",tid)==1
+        sig_oid, sig_mapped, rid = uuid4(), uuid4(), seeded['resource_id']
+        await pg.execute("INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES ($1,$2,$3,$4,'signal',$5,$6)",uuid4(),tid,origin,otid,sig_oid,sig_mapped)
+        await pg.execute("INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type) VALUES ($1,$2,$3,$4,$5,'power','Power','float64')",sig_mapped,tid,origin,sig_oid,rid)
+        sigstable, sigsub = 'st_live_signal', 'qa_live_signal'
+        sigcols = [{'name':'ts','td_type':'TIMESTAMP'}, {'name':'event_key','td_type':'VARCHAR','length':64,'primary_key':True}, {'name':'value_f64','td_type':'DOUBLE'}]
+        sspec = {'database':db,'name':sigstable,'columns':sigcols}
+        bspec = {'database':db,'stable':sigstable,'name':sigsub,'recording':{'mode':'ON_CHANGE','start_recording':True},'bindings':[{'source_kind':'signal','signal_id':str(sig_mapped),'target_column':'value_f64'}]}
+        async with maker() as session, session.begin():
+            await service._register(session,tid,'stable',sspec,{},db,sigstable,'fixture-sig-stable')
+            bindings=await service.resolve_bindings(session,tid,subtable_spec_from(bspec),stable_spec_from(sspec).columns,bspec)
+            await service._register(session,tid,'subtable',bspec,{'bindings':bindings},db,sigsub,'fixture-sig-subtable')
+        await td.execute_sql(f"CREATE TABLE `{db}`.`{sigsub}` (`ts` TIMESTAMP, `event_key` VARCHAR(64), `value_f64` DOUBLE)")
+        assert await pg.fetchval("SELECT count(*) FROM storage_bindings WHERE tenant_id=$1 AND physical_subtable=$2 AND signal_id IS NULL AND canonical_source_id=$3",tid,sigsub,f'sig:{sig_mapped}')==1
+        for i,val in enumerate((10.,10.,20.)):
+            at=now+timedelta(seconds=i)
+            observed=LiveSample('signal',str(sig_oid),1,i+1,f'live-signal-{i}',at,at,at,val,'GOOD')
+            async with maker() as session, session.begin():
+                assert await persist_live_latest(session,tenant_id=tid,origin_id=origin,origin_tenant_id=otid,authorized=[(sig_mapped,observed,'float64',None)],received_at=at)==(sig_mapped,)
+        assert await dispatcher.run_once()==2
+        rows=await td.query_rows(f"SELECT value_f64 FROM `{db}`.`{sigsub}` ORDER BY ts")
+        assert [float(r['value_f64']) for r in rows]==[10.,20.]
     finally:
         if seeded is not None:
             tid=seeded['tenant_id']; REC.invalidate_bindings(tid)
             await pg.execute('DELETE FROM replica_latest WHERE tenant_id=$1',tid)
+            await pg.execute('DELETE FROM replica_signals WHERE tenant_id=$1',tid)
             await pg.execute('DELETE FROM replica_models WHERE tenant_id=$1',tid)
             await pg.execute('DELETE FROM replica_identity_map WHERE tenant_id=$1',tid)
             await pg.execute('DELETE FROM fleet_installations WHERE tenant_id=$1',tid)
