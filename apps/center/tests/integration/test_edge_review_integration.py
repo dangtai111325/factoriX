@@ -3143,3 +3143,54 @@ async def test_real_pg_quota_gap_then_ack_recovers_capacity(monkeypatch):
             assert (await capture.capture_records(edge,tenant_id=tid,records=[recovered],confirm_ready=True))['captured']==1
             assert (await _sql(edge,"SELECT count(*) FROM replication_outbox WHERE tenant_id=:tid",tid=tid)).scalar_one()==2
             assert (await _sql(edge,"SELECT count(*) FROM replication_gap_ranges WHERE tenant_id=:tid AND resolution='UNRESOLVED'",tid=tid)).scalar_one()==1
+
+
+@pytest.mark.asyncio
+async def test_real_pg_temp_migration_rollback_guards():
+    """Exercise real migration SQL on connection-local temporary tables only."""
+    from importlib import import_module
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy.exc import IntegrityError
+
+    live = import_module('apps.center.migrations.versions.0028_peer_live_transport')
+    raw = import_module('apps.center.migrations.versions.0029_signal_raw_policy')
+    async with _pg() as session:
+        conn = await session.connection()
+
+        def verify(sync):
+            sync.execute(text('CREATE TEMP TABLE peer_trust (id integer PRIMARY KEY) ON COMMIT DROP'))
+            sync.execute(text('CREATE TEMP TABLE signal_definitions (id integer PRIMARY KEY) ON COMMIT DROP'))
+            namespace = sync.execute(text('SELECT nspname FROM pg_namespace WHERE oid=pg_my_temp_schema()')).scalar_one()
+            assert namespace.startswith('pg_temp_') and namespace[8:].isdigit()
+            sync.execute(text(f'SET LOCAL search_path TO "{namespace}"'))
+            for table in ('peer_trust', 'signal_definitions'):
+                assert sync.execute(text('SELECT relnamespace=pg_my_temp_schema() FROM pg_class WHERE oid=to_regclass(:name)'), {'name': table}).scalar_one()
+                sync.execute(text(f'INSERT INTO {table} (id) VALUES (1)'))
+            with Operations.context(MigrationContext.configure(sync)):
+                live.upgrade()
+                raw.upgrade()
+                sync.execute(text('INSERT INTO peer_trust (id) VALUES (2)'))
+                sync.execute(text('INSERT INTO signal_definitions (id) VALUES (2)'))
+                assert sync.execute(text('SELECT id,live_transport FROM peer_trust ORDER BY id')).all()==[(1,'LEGACY'),(2,'LEGACY')]
+                assert sync.execute(text('SELECT id,raw_inherit,raw_policy_changed_at FROM signal_definitions ORDER BY id')).all()==[(1,True,None),(2,True,None)]
+                with pytest.raises(IntegrityError), sync.begin_nested():
+                    sync.execute(text("UPDATE peer_trust SET live_transport='INVALID' WHERE id=1"))
+                savepoint=sync.begin_nested()
+                try:
+                    sync.execute(text('UPDATE signal_definitions SET raw_inherit=false WHERE id=1'))
+                    with pytest.raises(RuntimeError, match='Refusing downgrade'):
+                        raw.downgrade()
+                    assert sync.execute(text('SELECT raw_inherit FROM signal_definitions WHERE id=1')).scalar_one() is False
+                    sync.execute(text("UPDATE peer_trust SET live_transport='WSS_V1' WHERE id=1"))
+                    with pytest.raises(RuntimeError, match='Refusing downgrade'):
+                        live.downgrade()
+                    assert sync.execute(text('SELECT live_transport FROM peer_trust WHERE id=1')).scalar_one()=='WSS_V1'
+                finally:
+                    savepoint.rollback()
+                raw.downgrade()
+                live.downgrade()
+                for table in ('peer_trust','signal_definitions'):
+                    result=sync.execute(text(f'SELECT * FROM {table} ORDER BY id'))
+                    assert list(result.keys())==['id'] and result.scalars().all()==[1,2]
+        await conn.run_sync(verify)
