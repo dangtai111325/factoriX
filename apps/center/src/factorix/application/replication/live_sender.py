@@ -782,7 +782,7 @@ async def load_edge_live_context(session: Any, *, now: datetime | None = None) -
             scopes = json.loads(scopes)
         except ValueError:
             return None
-    if isinstance(scopes, list) and scopes and "replication" not in scopes:
+    if not isinstance(scopes, list) or "replication" not in scopes:
         return None
     endpoint = str(trust.get("peer_endpoint") or "").strip()
     fingerprint = str(trust.get("peer_tls_fingerprint") or "").strip()
@@ -801,9 +801,9 @@ async def load_edge_live_context(session: Any, *, now: datetime | None = None) -
         try:
             export_scope = json.loads(export_scope)
         except ValueError:
-            export_scope = {"mode": "LOCAL_ONLY"}
-    if not isinstance(export_scope, dict):
-        export_scope = {"mode": "LOCAL_ONLY"}
+            return None
+    if not isinstance(export_scope, dict) or export_scope.get("mode", "ALL") not in {"ALL", "SELECTED"}:
+        return None
 
     policy_row = await fetch_one(
         session,
@@ -817,11 +817,13 @@ async def load_edge_live_context(session: Any, *, now: datetime | None = None) -
         try:
             rules_raw = json.loads(rules_raw)
         except ValueError:
-            rules_raw = []
+            return None
+    if not isinstance(rules_raw, list):
+        return None
     policy = {
         "revision": policy_rev,
         "default_mode": str((policy_row or {}).get("default_mode") or "LATEST"),
-        "rules_json": list(rules_raw) if isinstance(rules_raw, list) else [],
+        "rules_json": list(rules_raw),
         "origin_installation_id": str(origin_uuid),
     }
 
