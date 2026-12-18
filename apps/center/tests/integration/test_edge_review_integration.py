@@ -3077,14 +3077,39 @@ async def test_terminal_retention_eligibility_fixture_only(monkeypatch):
             await _sql(edge,"UPDATE replication_outbox SET applied_at=:old WHERE tenant_id=:tid AND seq=1",old=now-timedelta(days=30),tid=tid)
             pending={**records[0],'event_key':'cleanup-fixture-pending'}
             assert (await capture.capture_records(edge,tenant_id=tid,records=[pending],confirm_ready=True))['captured']==1
-            async def eligible():
+            # Synthetic deadlines only: no production retention policy or DELETE.
+            async def eligible(*, retention_days=14, rollback_days=7, dedup_days=21):
                 return (await _sql(edge,"""SELECT o.seq FROM replication_outbox o JOIN replication_applied_coverage c
                     ON c.tenant_id=o.tenant_id AND c.peer_trust_id=o.peer_trust_id AND c.source_epoch=o.source_epoch
                     AND c.stream_kind=o.stream_kind AND c.stream_generation=o.stream_generation
                     WHERE o.tenant_id=:tid AND o.state='ACKED' AND o.superseded_by_seq IS NULL AND o.seq <= :applied
-                      AND c.acked_ranges @> o.seq AND o.applied_at < :deadline ORDER BY o.seq""",tid=tid,applied=applied,deadline=now-timedelta(days=14))).scalars().all()
+                      AND c.acked_ranges @> o.seq AND o.receipt_at IS NOT NULL
+                      AND o.applied_at < :retention AND o.applied_at < :rollback AND o.applied_at < :dedup
+                      AND NOT EXISTS (SELECT 1 FROM replication_gap_ranges g WHERE g.tenant_id=o.tenant_id
+                        AND g.peer_trust_id=o.peer_trust_id AND g.source_epoch=o.source_epoch
+                        AND g.stream_kind=o.stream_kind AND g.stream_generation=o.stream_generation
+                        AND g.resolution='UNRESOLVED' AND o.seq BETWEEN g.from_seq AND g.to_seq)
+                    ORDER BY o.seq""",tid=tid,applied=applied,retention=now-timedelta(days=retention_days),
+                    rollback=now-timedelta(days=rollback_days),dedup=now-timedelta(days=dedup_days))).scalars().all()
             assert await eligible()==[1]
-            assert await eligible()==[1]
+            assert await eligible(retention_days=31)==[]
+            assert await eligible(rollback_days=31)==[]
+            assert await eligible(dedup_days=31)==[]
+            await _sql(edge,"UPDATE replication_outbox SET applied_at=:old WHERE tenant_id=:tid AND seq=2",old=now-timedelta(days=30),tid=tid)
+            assert await eligible()==[1,2]
+            generation=(await _sql(edge,"SELECT stream_generation FROM replication_outbox WHERE tenant_id=:tid AND seq=1",tid=tid)).scalar_one()
+            await _sql(edge,"UPDATE replication_applied_coverage SET acked_ranges=int8multirange(int8range(2,2,'[]')) WHERE tenant_id=:tid",tid=tid)
+            assert await eligible()==[2]
+            await _sql(edge,"UPDATE replication_applied_coverage SET stream_generation=:gen WHERE tenant_id=:tid",tid=tid,gen=uuid4())
+            assert await eligible()==[]
+            await _sql(edge,"UPDATE replication_applied_coverage SET stream_generation=:gen,acked_ranges=int8multirange(int8range(1,2,'[]')) WHERE tenant_id=:tid",tid=tid,gen=generation)
+            gap=uuid4()
+            await _sql(edge,"""INSERT INTO replication_gap_ranges (id,tenant_id,origin_installation_id,stream_kind,source_epoch,peer_trust_id,stream_generation,from_seq,to_seq,reason)
+                VALUES (:id,:tid,:origin,'signal_operational',1,:peer,:gen,1,1,'SYNTHETIC_RETENTION_GAP')""",id=gap,tid=tid,origin=pair['edge_inst_id'],peer=pair['edge_trust_id'],gen=generation)
+            assert await eligible()==[2]
+            await _sql(edge,"UPDATE replication_outbox SET superseded_by_seq=3 WHERE tenant_id=:tid AND seq=2",tid=tid)
+            assert await eligible()==[]
+            assert await eligible()==[]
             assert (await _sql(edge,'SELECT count(*) FROM replication_outbox WHERE tenant_id=:tid',tid=tid)).scalar_one()==3
 
 
