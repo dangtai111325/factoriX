@@ -464,6 +464,14 @@ export const OverviewPage: React.FC = () => {
   const withInactive = (hint: string) => (inactiveNote ? `${hint} (${inactiveNote}.)` : hint);
 
   const collection: { tone: Tone; label: string; hint: string } = (() => {
+    if (showFleet && !connectionLost) {
+      const fleet = stats?.fleet_summary;
+      if (!fleet) return { tone: 'neutral', label: 'Checking fleet', hint: 'Fleet status unavailable' };
+      if (fleet.offline > 0) return { tone: 'warning', label: 'Edge offline', hint: `${fleet.offline} Edge offline` };
+      if (fleet.catching_up > 0 || qualityCounts.stale > 0 || qualityCounts.delayed > 0) return { tone: 'warning', label: 'Synchronization delayed', hint: `${fleet.catching_up} Edge catching up` };
+      return { tone: 'neutral', label: 'Fleet online', hint: `${fleet.online} / ${fleet.total} Edge online` };
+    }
+
     if (connectionLost || collector.state === 'unknown') {
       return {
         tone: 'neutral',
@@ -808,8 +816,8 @@ export const OverviewPage: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
-                <StatusLine label="Collector" value={connectionLost ? 'unknown' : infra?.collector_status || collector.state} />
-                <StatusLine label="Broker" value={connectionLost ? 'unknown' : infra?.broker_health} />
+                {!showFleet && <StatusLine label="Collector" value={connectionLost ? 'unknown' : infra?.collector_status || collector.state} />}
+                {!showFleet && <StatusLine label="Broker" value={connectionLost ? 'unknown' : infra?.broker_health} />}
                 <StatusLine label="Storage" value={connectionLost ? 'unknown' : infra?.storage_health} />
                 <div className="flex items-center gap-2 min-w-0">
                   <Activity className="w-3.5 h-3.5 text-[#657794] shrink-0" aria-hidden="true" />
@@ -822,8 +830,8 @@ export const OverviewPage: React.FC = () => {
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
                 <Metric
-                  label="Collectors online"
-                  value={collector.total === 0 || collector.state === 'unknown' ? '—' : `${collector.online}/${collector.total}`}
+                  label={showFleet ? "Edges online" : "Collectors online"}
+                  value={showFleet ? (stats?.fleet_summary ? `${stats.fleet_summary.online}/${stats.fleet_summary.total}` : '—') : collector.total === 0 || collector.state === 'unknown' ? '—' : `${collector.online}/${collector.total}`}
                 />
                 <Metric
                   label="Queue backlog"
