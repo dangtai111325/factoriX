@@ -1802,12 +1802,17 @@ async def test_real_pg_signal_bulk_and_model_catalog_emitters_r29() -> None:
         disabled = await signal_bulk.bulk_action_signals(
             center, tid, actor, SignalBulkActionIn(action="disable", signal_ids=[str(signal)]), "cid")
         assert disabled["affected"] == 1
+        live_version = (await _sql(
+            center, "SELECT version FROM signal_definitions WHERE tenant_id = :tid AND id = :id", tid=tid, id=signal
+        )).scalar_one()
         deleted = await signal_bulk.bulk_action_signals(
-            center, tid, actor, SignalBulkActionIn(action="delete", signal_ids=[str(signal)]), "cid")
+            center, tid, actor,
+            SignalBulkActionIn(action="delete", signal_ids=[str(signal)], versions={str(signal): live_version}),
+            "cid")
         assert deleted["affected"] == 1
         rows = await _sql(center, """SELECT operation, payload_json->>'status' FROM replica_catalog_changes
             WHERE tenant_id = :tid AND entity_kind = 'signal' ORDER BY revision""", tid=tid)
-        assert [tuple(row) for row in rows] == [("UPSERT", "ACTIVE"), ("TOMBSTONE", "ARCHIVED")]
+        assert [tuple(row) for row in rows] == [("UPSERT", "ACTIVE"), ("TOMBSTONE", "DELETED")]
 
         model = uuid4()
         await _sql(center, """INSERT INTO output_groups (id, tenant_id, key, display_name, status, spec_json, version)
