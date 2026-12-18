@@ -47,3 +47,11 @@ How an Edge sends recorded history to its Center and how the Center accepts it: 
 - Acknowledgement covers only a contiguous applied prefix; a hole keeps the range open.
 - Epoch transitions must be flushed in order, otherwise the Center rejects the batch as stale.
 - Backoff is capped, so an unreachable Center does not turn into a hot retry loop.
+
+## Scheduling and backlog
+
+The application leader owns independent tasks for sender, materializer, catalog, backfill, capture recovery and checkpoint reconciliation. Each cycle has a fresh session and bounded work. The sender and materializer poll at 250 ms minimum idle spacing, not a fixed five-second health tick. Sender claims are serialized in PostgreSQL and committed before network I/O. Oldest and newest bounded windows per stream prevent the newest tail alone from dominating, and only equivalent live identities can supersede one another. Superseded live rows are not applied history coverage. History remains a separate FIFO lane. The receiver accepts payloads at most 256 KiB per event and no more than 500 events per batch. Invalid events have explicit terminal rejection; pending bytes decrease only for actual terminal state transitions. Capture intents and outbox insertion use batch operations, and sequence ranges are reserved per stream under the durable capture transaction.
+
+Fleet freshness uses active, permitted signals and the canonical evaluator. Source Good is distinct from usable fresh and delayed. Pending age and backlog determine catch-up; a heartbeat or one successful apply does not prove the fleet caught up.
+
+Verification: existing offline Python tests and browser acceptance must be repeated for the exact deployed revision; the scheduling change itself is not proof of end-to-end latency or new throughput capability.
