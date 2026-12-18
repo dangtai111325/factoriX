@@ -1249,6 +1249,27 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
     pending_history: list[dict[str, Any]] = []
     pending_live_ids: list[tuple[Any, tuple[UUID, UUID, str, UUID], int]] = []
     fresh_live_events: list[dict[str, Any]] = []
+    latest_cache: dict[tuple[UUID, UUID, str], dict[str, Any] | None] = {}
+    if _is_postgres(session):
+        keys = list(dict.fromkeys((as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]),
+                    as_uuid(r["origin_tenant_id"]), str(r["source_kind"]), as_uuid(r["origin_source_id"])) for r in rows))
+        mapped = await fetch_all(session, """SELECT k.tid,k.oiid,k.otid,k.source_kind,k.oid,m.center_id
+            FROM unnest(CAST(:tids AS uuid[]),CAST(:oiids AS uuid[]),CAST(:otids AS uuid[]),
+                CAST(:kinds AS text[]),CAST(:oids AS uuid[])) AS k(tid,oiid,otid,source_kind,oid)
+            LEFT JOIN replica_identity_map m ON m.tenant_id=k.tid AND m.origin_installation_id=k.oiid
+                AND m.origin_tenant_id=k.otid AND m.kind=k.source_kind AND m.origin_id=k.oid""",
+            {"tids":[k[0] for k in keys],"oiids":[k[1] for k in keys],"otids":[k[2] for k in keys],
+             "kinds":[k[3] for k in keys],"oids":[k[4] for k in keys]})
+        for r in mapped:
+            id_cache[(as_uuid(r["tid"]),as_uuid(r["oiid"]),as_uuid(r["otid"]),r["source_kind"],as_uuid(r["oid"]))] = as_uuid(r["center_id"]) if r.get("center_id") else None
+        latest_keys = list(dict.fromkeys((k[0],mid,k[3]) for k,mid in id_cache.items() if mid is not None))
+        if latest_keys:
+            latest_rows = await fetch_all(session,"""SELECT k.tid,k.mid,k.rep,l.origin_epoch,l.event_time,l.ordering_key
+                FROM unnest(CAST(:tids AS uuid[]),CAST(:mids AS uuid[]),CAST(:reps AS text[])) AS k(tid,mid,rep)
+                LEFT JOIN replica_latest l ON l.tenant_id=k.tid AND l.mapped_source_id=k.mid AND l.representation=k.rep""",
+                {"tids":[k[0] for k in latest_keys],"mids":[k[1] for k in latest_keys],"reps":[k[2] for k in latest_keys]})
+            for r in latest_rows:
+                latest_cache[(as_uuid(r["tid"]),as_uuid(r["mid"]),r["rep"])] = r if r.get("event_time") else None
 
     for r in rows:
         tid = as_uuid(r["tenant_id"])
@@ -1327,12 +1348,16 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
         new_order = (int(src_epoch), _as_utc(et), int(seq_val))
 
         if skind in LIVE_STREAMS or skind in HISTORY_STREAMS:
-            existing_latest = await fetch_one(
-                session,
-                "SELECT origin_epoch, event_time, ordering_key FROM replica_latest "
-                "WHERE tenant_id = :tid AND mapped_source_id = :msid AND representation = :rep",
-                {"tid": tid, "msid": mapped_id, "rep": src_kind},
-            )
+            latest_key = (tid,mapped_id,src_kind)
+            if latest_key in latest_cache:
+                existing_latest = latest_cache[latest_key]
+            else:
+                existing_latest = await fetch_one(
+                    session,
+                    "SELECT origin_epoch, event_time, ordering_key FROM replica_latest "
+                    "WHERE tenant_id = :tid AND mapped_source_id = :msid AND representation = :rep",
+                    {"tid": tid, "msid": mapped_id, "rep": src_kind},
+                )
             should_update_latest = existing_latest is None or new_order > _replica_order_tuple(
                 existing_latest.get("ordering_key"),
                 int(existing_latest["origin_epoch"]),
@@ -1385,6 +1410,7 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                         "okey": ord_key,
                     },
                 )
+                latest_cache[latest_key] = {"origin_epoch":src_epoch,"event_time":et,"ordering_key":ord_key}
                 if skind in LIVE_STREAMS:
                     fresh_live_events.append(
                         {
