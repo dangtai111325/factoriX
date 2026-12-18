@@ -1609,16 +1609,16 @@ async def revoke_fleet_edge(session: AsyncSession, *, tenant_id: UUID, actor_id:
     now = utcnow()
     await execute(
         session,
-        "UPDATE peer_trust SET state = 'REVOKED', revoked_at = :now, updated_at = :now WHERE fleet_installation_id = :fid AND tenant_id = :tid",
-        {"fid": fleet_id, "tid": tenant_id, "now": now},
-    )
-    await execute(
-        session,
         """
         UPDATE fleet_installations
         SET enrollment_state = 'REVOKED', link_status = 'REVOKED', revoked_at = :now, version = version + 1, updated_at = :now
         WHERE id = :fid AND tenant_id = :tid
         """,
+        {"fid": fleet_id, "tid": tenant_id, "now": now},
+    )
+    await execute(
+        session,
+        "UPDATE peer_trust SET state = 'REVOKED', revoked_at = :now, updated_at = :now WHERE fleet_installation_id = :fid AND tenant_id = :tid",
         {"fid": fleet_id, "tid": tenant_id, "now": now},
     )
     await audit(session, tenant_id=tenant_id, event_type="FLEET_EDGE_REVOKED", actor_id=actor_id, entity_type="fleet_installation", entity_id=fleet_id, before={"enrollment_state": edge["enrollment_state"]}, after={"enrollment_state": "REVOKED"}, correlation_id=uuid4().hex)

@@ -159,7 +159,8 @@ async def authorize_live_samples(
 ) -> list[tuple[UUID, LiveSample, str, str | None]]:
     """Authorize against the same Center transaction that will persist the Live batch."""
     params = {"tid": peer["tenant_id"], "oiid": peer["origin_installation_id"], "otid": peer["origin_tenant_id"]}
-    state = await fetch_one(session, """
+    row_locks = "FOR SHARE OF c, f, pt" if samples or checkpoint is not None else ""
+    state = await fetch_one(session, f"""
         SELECT c.applied_revision, f.desired_policy_revision, f.applied_policy_revision,
                pt.export_scope_json, COALESCE(e.current_epoch, 1) AS current_epoch
         FROM replica_catalog_state c
@@ -174,7 +175,7 @@ async def authorize_live_samples(
           AND pt.revoked_at IS NULL AND (pt.expires_at IS NULL OR pt.expires_at > now())
           AND pt.direction='CENTER_TO_EDGE' AND pt.peer_role='EDGE' AND NOT pt.sync_paused
           AND f.enrollment_state='CONFIRMED' AND NOT f.desired_paused
-        FOR SHARE OF c, f, pt
+        {row_locks}
     """, {**params, "ptid": peer["peer_trust_id"], "version": peer["key_version"]})
     if state is None or int(state["applied_revision"]) != catalog_rev or not (
         int(state["desired_policy_revision"]) == int(state["applied_policy_revision"]) == policy_rev

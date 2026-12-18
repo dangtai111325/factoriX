@@ -2523,3 +2523,46 @@ async def test_real_pg_mapping_origin_conflict_is_quarantined_without_canonical_
         if fixture is not None:
             await _purge_committed_tenant(engine, fixture["tid"])
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_pg_live_delta_locks_fleet_before_rotating_trust() -> None:
+    from factorix.application.replication.live_cutover import authorize_transport
+
+    engine = _committed_engine()
+    tid, origin, otid = (uuid4() for _ in range(3))
+    started = asyncio.Event()
+    delta = None
+    try:
+        async with AsyncSession(engine) as setup, setup.begin():
+            await _seed_tenant(setup, tid)
+            fleet = await _seed_replica_peer(setup, tid=tid, origin=origin, origin_tenant=otid,
+                                             live_transport="WSS_V1")
+            trust_id, key_version = (await _sql(setup, """
+                UPDATE peer_trust SET state='ROTATING', rotation_state='PENDING_DELIVERY'
+                WHERE tenant_id=:tid AND fleet_installation_id=:fleet RETURNING id,key_version
+            """, tid=tid, fleet=fleet)).one()
+        peer = dict(tenant_id=tid, origin_installation_id=origin, origin_tenant_id=otid,
+                    fleet_installation_id=fleet, peer_trust_id=trust_id, key_version=key_version)
+
+        async def apply_delta():
+            async with AsyncSession(engine) as live, live.begin():
+                started.set()
+                await authorize_transport(live, peer, snapshot=False)
+
+        async with AsyncSession(engine) as heartbeat, heartbeat.begin():
+            await _sql(heartbeat, "UPDATE fleet_installations SET last_seen_at=now() WHERE id=:fid", fid=fleet)
+            delta = asyncio.create_task(apply_delta())
+            await asyncio.wait_for(started.wait(), 2)
+            await asyncio.sleep(0.2)
+            assert not delta.done()
+            await asyncio.wait_for(_sql(heartbeat, """
+                UPDATE peer_trust SET rotation_state='DELIVERED' WHERE id=:id AND tenant_id=:tid
+            """, id=trust_id, tid=tid), 2)
+        await asyncio.wait_for(delta, 5)
+    finally:
+        if delta is not None and not delta.done():
+            delta.cancel()
+            await asyncio.gather(delta, return_exceptions=True)
+        await _purge_committed_tenant(engine, tid)
+        await engine.dispose()

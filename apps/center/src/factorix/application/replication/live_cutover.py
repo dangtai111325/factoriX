@@ -7,22 +7,34 @@ from factorix.platform.errors import AppError
 
 
 async def authorize_transport(session: AsyncSession, peer: dict, snapshot: bool) -> None:
-    """Lock the same peer row as legacy materialization, and activate within snapshot transaction."""
+    """Recheck the fleet and trust in heartbeat lock order before accepting a write."""
     params = {"id": peer["peer_trust_id"], "tid": peer["tenant_id"],
               "origin": peer["origin_installation_id"], "otid": peer["origin_tenant_id"],
-              "version": peer["key_version"]}
+              "version": peer["key_version"], "fid": peer["fleet_installation_id"]}
     if snapshot:
         await lock_replica_peer(
             session,
             tenant_id=peer["tenant_id"],
             origin_installation_id=peer["origin_installation_id"],
         )
-    row = await fetch_one(session, """
+    fleet = await fetch_one(session, """
+        SELECT id FROM fleet_installations
+        WHERE id=:fid AND tenant_id=:tid AND origin_installation_id=:origin AND origin_tenant_id=:otid
+          AND enrollment_state='CONFIRMED' AND NOT desired_paused AND revoked_at IS NULL
+        FOR SHARE
+    """, params)
+    if fleet is None:
+        raise AppError(403, 'LIVE_TRANSPORT_DENIED', 'Live fleet binding is not authorized.')
+    row_lock = "FOR UPDATE" if snapshot else "FOR SHARE"
+    row = await fetch_one(session, f"""
         SELECT live_transport FROM peer_trust
-        WHERE id=:id AND tenant_id=:tid AND peer_installation_id=:origin AND peer_tenant_id=:otid
-          AND key_version=:version AND direction='CENTER_TO_EDGE' AND state IN ('ACTIVE','ROTATING')
-          AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at > now()) AND NOT sync_paused
-        FOR UPDATE
+        WHERE id=:id AND tenant_id=:tid AND fleet_installation_id=:fid
+          AND peer_installation_id=:origin AND peer_tenant_id=:otid
+          AND key_version=:version AND direction='CENTER_TO_EDGE' AND peer_role='EDGE'
+          AND state IN ('ACTIVE','ROTATING') AND revoked_at IS NULL
+          AND (expires_at IS NULL OR expires_at > now()) AND NOT sync_paused
+          AND NOT local_paused AND NOT center_paused AND NOT security_suspended
+        {row_lock}
     """, params)
     if row is None or row['live_transport'] not in ('LEGACY', 'WSS_V1'):
         raise AppError(403, 'LIVE_TRANSPORT_DENIED', 'Live transport is not authorized.')

@@ -48,7 +48,16 @@ async def test_replica_peer_lock_scope_and_exact_advisory_sql():
 async def test_live_snapshot_activation_locks_peer_but_regular_frames_do_not(monkeypatch):
     order = []
     lock_mock = AsyncMock(side_effect=lambda *a, **k: order.append("lock"))
-    fetch_mock = AsyncMock(side_effect=lambda *a, **k: (order.append("fetch"), {"live_transport": "WSS_V1"})[1])
+    async def fetch(_session, sql, params):
+        if "FROM fleet_installations" in sql:
+            assert "FOR SHARE" in sql
+            order.append("fleet")
+            return {"id": params["fid"]}
+        assert "fleet_installation_id=:fid" in sql
+        order.append("trust-write" if "FOR UPDATE" in sql else "trust-share")
+        return {"live_transport": "WSS_V1"}
+
+    fetch_mock = AsyncMock(side_effect=fetch)
     execute_mock = AsyncMock(side_effect=lambda *a, **k: order.append("execute"))
     monkeypatch.setattr(live_cutover, "lock_replica_peer", lock_mock)
     monkeypatch.setattr(live_cutover, "fetch_one", fetch_mock)
@@ -59,16 +68,17 @@ async def test_live_snapshot_activation_locks_peer_but_regular_frames_do_not(mon
         "origin_installation_id": uuid4(),
         "origin_tenant_id": uuid4(),
         "key_version": 1,
+        "fleet_installation_id": uuid4(),
     }
     session = SimpleNamespace()
 
     await live_cutover.authorize_transport(session, peer, snapshot=False)
     assert lock_mock.await_count == 0
-    assert order == ["fetch"]
+    assert order == ["fleet", "trust-share"]
 
     order.clear()
     await live_cutover.authorize_transport(session, peer, snapshot=True)
-    assert order == ["lock", "fetch", "execute"]
+    assert order == ["lock", "fleet", "trust-write", "execute"]
     lock_mock.assert_awaited_once_with(
         session,
         tenant_id=peer["tenant_id"],
