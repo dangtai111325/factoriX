@@ -43,6 +43,7 @@ import type {
   RefreshPolicy,
   RegistryLimits,
   ResolvedSource,
+  SourceProvenance,
   SourceRef,
   TimeRange,
 } from '../types';
@@ -59,6 +60,9 @@ export interface RawLatest {
   effective_status: string | null;
   reason_code: string | null;
   epoch: number | null;
+  unit?: string | null;
+  provenance?: SourceProvenance | null;
+  read_only?: boolean;
 }
 
 export interface RawPoint {
@@ -77,6 +81,24 @@ export interface RawHistory {
   notes: string[];
   bucket_ms: number | null;
   next_cursor: string | null;
+  provenance?: SourceProvenance | null;
+  read_only?: boolean;
+  coverage?: Record<string, unknown> | null;
+}
+
+export type FreshnessState = 'empty' | 'fresh' | 'mixed' | 'stale' | 'bad' | 'no_data' | 'unknown';
+
+export interface FreshnessSummary {
+  state: FreshnessState;
+  total: number;
+  fresh: number;
+  stale: number;
+  delayed: number;
+  noData: number;
+  bad: number;
+  unknown: number;
+  /** True when values are the last known snapshot because the appliance stopped answering. */
+  contactLost: boolean;
 }
 
 export interface HistoryParams {
@@ -169,6 +191,7 @@ function numOrNull(v: unknown): number | null {
 function latestFromRow(row: Record<string, unknown>): RawLatest {
   const vj = row.value_json as { v?: unknown } | null | undefined;
   const value = row.value !== undefined ? row.value : vj && typeof vj === 'object' ? vj.v : null;
+  const prov = row.provenance && typeof row.provenance === 'object' ? (row.provenance as SourceProvenance) : null;
   return {
     value: value === undefined ? null : value,
     found: value !== undefined && value !== null,
@@ -178,6 +201,9 @@ function latestFromRow(row: Record<string, unknown>): RawLatest {
     effective_status: str(row.effective_status)?.toUpperCase() ?? null,
     reason_code: str(row.reason_code),
     epoch: numOrNull(row.data_epoch),
+    unit: str(row.unit),
+    provenance: prov,
+    read_only: row.read_only === true || Boolean(prov),
   };
 }
 
@@ -268,6 +294,62 @@ export class DashboardRuntimeStore {
    */
   get contactLost(): boolean {
     return getStreamStatus() !== 'open' && Date.now() - this.lastContactAt > CONTACT_LOST_MS;
+  }
+
+  /**
+   * Data freshness of the values currently retained by this dashboard (independent of the live socket's
+   * open/closed state): FRESH / MIXED / STALE / BAD / NO DATA / UNKNOWN. Never reports fresh while the
+   * appliance stopped answering (contactLost) or a signal's last freshness is STALE.
+   */
+  freshnessSummary(): FreshnessSummary {
+    let fresh = 0, stale = 0, delayed = 0, noData = 0, bad = 0, unknown = 0;
+    const lost = this.contactLost;
+    const now = Date.now();
+    const classify = (raw: RawLatest | null): void => {
+      if (!raw) {
+        unknown++;
+        return;
+      }
+      if (lost && raw.found) {
+        stale++;
+        return;
+      }
+      if ((raw.quality || '').toUpperCase() === 'BAD') {
+        bad++;
+        return;
+      }
+      const f = (raw.freshness || '').toUpperCase();
+      if (f === 'STALE') stale++;
+      else if (f === 'DELAYED') delayed++;
+      else if (f === 'NO_DATA' || !raw.found) noData++;
+      else if (f === 'FRESH' || (raw.quality || '').toUpperCase() === 'GOOD') fresh++;
+      else unknown++;
+    };
+    for (const id of this.signalRefs.keys()) classify(this.latest.get(id) ?? null);
+    for (const st of this.models.values()) {
+      if (st.refs <= 0) continue;
+      if (st.loadError) bad++;
+      else if (!st.loaded) unknown++;
+      else if (lost && st.hasBody) stale++;
+      else if (!st.hasBody || st.sampledAt === null) noData++;
+      else if (now - st.sampledAt > 120_000) stale++;
+      else fresh++;
+    }
+    const total = fresh + stale + delayed + noData + bad + unknown;
+    let state: FreshnessState;
+    if (total === 0) state = 'empty';
+    else if (fresh === total) state = 'fresh';
+    else if (fresh > 0) state = 'mixed';
+    else if (stale > 0) state = 'stale';
+    else if (bad > 0) state = 'bad';
+    else if (noData > 0) state = 'no_data';
+    else state = 'unknown';
+    return { state, total, fresh, stale, delayed, noData, bad, unknown, contactLost: lost };
+  }
+
+  freshnessSignature(): string {
+    const f = this.freshnessSummary();
+    return `${f.state}|${f.total}|${f.fresh}|${f.stale}|${f.delayed}|${f.noData}|${f.bad}|${f.unknown}|${f.contactLost ? 1 : 0}`;
   }
 
   private contact(): void {
@@ -374,6 +456,10 @@ export class DashboardRuntimeStore {
 
   get limits(): RegistryLimits | null {
     return this.inputs?.limits ?? null;
+  }
+
+  getDocument(): DashboardDocument | null {
+    return this.inputs?.document ?? null;
   }
 
   // ---------------------------------------------------------------- resolution
@@ -927,8 +1013,11 @@ export class DashboardRuntimeStore {
             notes: [...(sr.coverage_notes || []), ...topNotes],
             bucket_ms: sr.bucket_ms ?? null,
             next_cursor: sr.next_cursor ?? null,
+            provenance: sr.provenance ?? null,
+            read_only: sr.read_only === true || Boolean(sr.provenance),
+            coverage: sr.coverage ?? null,
           }
-        : { status: 'NOT_FOUND', points: [], downsampled: false, truncated: false, fidelity: '', notes: ['The Historian did not return this series.'], bucket_ms: null, next_cursor: null };
+        : { status: 'NOT_FOUND', points: [], downsampled: false, truncated: false, fidelity: '', notes: ['The Historian did not return this series.'], bucket_ms: null, next_cursor: null, provenance: null, read_only: false, coverage: null };
       // Pushes that arrived while the request ran: keep those newer than the answer's last point.
       const pending = e.pending;
       e.pending = [];

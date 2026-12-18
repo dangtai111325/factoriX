@@ -207,6 +207,32 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
               <span className="text-[11px] font-mono text-[#64748B] truncate" title={connection.endpoint}>{connection.endpoint}</span>
             </div>
             <h2 id={titleId} className="text-lg font-bold text-[#0B2545] truncate">{connection.name}</h2>
+            {readOnly && (
+              <div className="flex flex-wrap items-center gap-1.5 mt-1 text-[10px]">
+                <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold">Read-only Edge mirror</span>
+                {connection.originLabel && (
+                  <span
+                    className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-semibold"
+                    title={connection.originInstallationId ? `Origin installation ${connection.originInstallationId}` : undefined}
+                  >
+                    Edge: {connection.originLabel}
+                  </span>
+                )}
+                {connection.linkStatus && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded font-semibold ${
+                      connection.linkStatus === 'ONLINE'
+                        ? 'bg-emerald-50 text-emerald-700'
+                        : connection.linkStatus === 'OFFLINE'
+                          ? 'bg-slate-100 text-slate-600'
+                          : 'bg-amber-50 text-amber-700'
+                    }`}
+                  >
+                    {connection.linkStatus}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
           <button type="button" onClick={onClose} aria-label="Close details" className="p-1.5 rounded-lg text-[#64748B] hover:text-[#0B2545] hover:bg-[#E2E8F0] transition-colors shrink-0">
             <X className="w-5 h-5" />
@@ -214,22 +240,41 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
         </div>
 
         <div role="toolbar" aria-label="Connection actions" className="px-4 py-3 border-b border-[#E2E8F0] bg-[#F1F5F9] flex flex-wrap gap-2 [&>button]:flex-1 [&>button]:min-w-[96px] [&>button]:whitespace-nowrap">
-          <button type="button" disabled={testing} onClick={() => onTest(connection.id)} className="py-1.5 px-2 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#134074] text-xs font-semibold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50">
-            <Activity className="w-3.5 h-3.5" />
-            <span>{testing ? 'Testing…' : 'Test'}</span>
-          </button>
-          <button type="button" onClick={() => onEdit(connection)} className="py-1.5 px-2 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#134074] text-xs font-semibold text-[#0B2545] flex items-center justify-center gap-1.5 shadow-sm">
-            <Edit2 className="w-3.5 h-3.5" />
-            <span>Edit</span>
-          </button>
-          <button type="button" disabled={pauseBusy} onClick={() => onPauseResume(connection)} className="py-1.5 px-2 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#134074] text-xs font-semibold text-[#0B2545] flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50">
-            {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
-            <span>{pauseBusy ? (paused ? 'Resuming…' : 'Pausing…') : paused ? 'Resume' : 'Pause…'}</span>
-          </button>
-          <button type="button" onClick={() => navigate(`/collector/add-data?connectionId=${encodeURIComponent(connection.id)}`)} className="py-1.5 px-2 rounded-lg bg-[#EF1B24] hover:bg-[#D9141D] active:bg-[#C7111A] text-xs font-semibold text-white flex items-center justify-center gap-1.5 shadow-sm">
-            <PlusCircle className="w-3.5 h-3.5" />
-            <span>Add data</span>
-          </button>
+          {readOnly ? (
+            <>
+              <span className="flex-1 min-w-[140px] text-[11px] text-[#64748B] self-center">
+                Mutations are disabled. Collection and configuration are managed on the origin Edge installation.
+              </span>
+              {connection.mirrored && connection.edgeId && (
+                <button
+                  type="button"
+                  onClick={() => navigate(`/edge/instances/${encodeURIComponent(connection.edgeId || '')}`)}
+                  className="py-1.5 px-2 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#134074] text-xs font-semibold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm"
+                >
+                  <span>Open Origin Edge</span>
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button type="button" disabled={testing} onClick={() => onTest(connection.id)} className="py-1.5 px-2 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#134074] text-xs font-semibold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50">
+                <Activity className="w-3.5 h-3.5" />
+                <span>{testing ? 'Testing…' : 'Test'}</span>
+              </button>
+              <button type="button" onClick={() => onEdit(connection)} className="py-1.5 px-2 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#134074] text-xs font-semibold text-[#0B2545] flex items-center justify-center gap-1.5 shadow-sm">
+                <Edit2 className="w-3.5 h-3.5" />
+                <span>Edit</span>
+              </button>
+              <button type="button" disabled={pauseBusy} onClick={() => onPauseResume(connection)} className="py-1.5 px-2 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#134074] text-xs font-semibold text-[#0B2545] flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50">
+                {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                <span>{pauseBusy ? (paused ? 'Resuming…' : 'Pausing…') : paused ? 'Resume' : 'Pause…'}</span>
+              </button>
+              <button type="button" onClick={() => navigate(`/collector/add-data?connectionId=${encodeURIComponent(connection.id)}`)} className="py-1.5 px-2 rounded-lg bg-[#EF1B24] hover:bg-[#D9141D] active:bg-[#C7111A] text-xs font-semibold text-white flex items-center justify-center gap-1.5 shadow-sm">
+                <PlusCircle className="w-3.5 h-3.5" />
+                <span>Add data</span>
+              </button>
+            </>
+          )}
         </div>
 
         <div role="tablist" className="flex border-b border-[#E2E8F0] px-4 bg-white text-xs font-semibold overflow-x-auto">
@@ -272,7 +317,14 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
               <dl className="p-3 rounded-xl border border-[#E2E8F0] bg-white text-xs divide-y divide-[#F1F5F9]">
                 {[
                   ['Endpoint', <span className="font-mono break-all">{connection.endpoint}</span>],
-                  ['Collected by', `Built-in collector · ${collectorSiteLabel(edgeName)}`],
+                  ['Collected by', readOnly ? `Edge collector · ${connection.originLabel || edgeName}` : `Built-in collector · ${collectorSiteLabel(edgeName)}`],
+                  ...(readOnly
+                    ? [
+                        ['Origin installation', connection.originInstallationId || '—'],
+                        ['Link status', connection.linkStatus || '—'],
+                        ['Origin Edge', connection.edgeId && connection.mirrored ? <button type="button" onClick={() => navigate(`/edge/instances/${encodeURIComponent(connection.edgeId || '')}`)} className="text-blue-600 font-semibold hover:underline">Open Origin Edge</button> : edgeName || '—'],
+                      ]
+                    : []),
                   ['Jobs', connection.readOnly ? 'Managed on Edge' : jobsLoading && jobs.length === 0 ? 'Loading…' : `${jobs.length} (${enabledJobs} enabled)`],
                   ['Lifecycle', connection.lifecycleStatus || '—'],
                   ['Health (server)', connection.effectiveHealth || connection.health || '—'],
@@ -292,7 +344,9 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
             <div className="space-y-4">
               {connSignals.length === 0 ? (
                 <div className="p-8 text-center border-2 border-dashed border-[#CBD5E1] rounded-xl text-xs text-[#94A3B8]">
-                  No signals bound to this connection yet. Click "Add data" above to collect signals.
+                  {readOnly
+                    ? 'No signals are attributed to this mirrored connection yet. Signal-to-connection catalog links appear after the Edge pushes an updated catalog snapshot/delta.'
+                    : 'No signals bound to this connection yet. Click "Add data" above to collect signals.'}
                 </div>
               ) : (
                 Array.from(signalsByResource.entries()).map(([resId, sigList]) => {

@@ -5,8 +5,9 @@
  * rules (min/max bindings, required roles, value kinds) as clear messages.
  */
 import React, { useMemo, useState } from 'react';
-import { ArrowDown, ArrowUp, ChevronDown, ChevronRight, Database, Link2, Plus, Trash2, Unlink, Variable } from 'lucide-react';
+import { ArrowDown, ArrowRight, ArrowUp, ChevronDown, ChevronRight, Database, Link2, Lock, Plus, Trash2, Unlink, Variable } from 'lucide-react';
 import { CapabilityChip } from '../../../features/dashboard/components/SourcePicker';
+import { diagnosticFromResolved, sourceErrorDetail } from '../../../features/dashboard/diagnostics';
 import { bindingIssues } from '../../../features/dashboard/document';
 import { useRuntime, useRuntimeVersion } from '../../../features/dashboard/runtime/RuntimeProvider';
 import { kindAccepted, valueKindOf, type CatalogState } from '../../../features/dashboard/sources';
@@ -82,6 +83,9 @@ export const BindingsEditor: React.FC<{
           const resolvedKind = resolved?.ok ? valueKindOf(resolved.value_type, resolved.value_kind) : 'unknown';
           const kindBad = resolved?.ok && !kindAccepted(resolvedKind, def.data.value_kinds);
           const kindUnknown = resolved?.ok && resolvedKind === 'unknown' && !def.data.value_kinds.includes('any');
+          const diag = resolved ? diagnosticFromResolved(b.source, resolved, catalog.catalog?.items || []) : null;
+          const errorDetail = sourceErrorDetail(resolved?.error);
+          const mirror = Boolean(resolved?.read_only || resolved?.provenance);
           return (
             <li key={b.id} className="rounded-lg border border-[#E3EAF3] bg-white">
               <div className="flex items-center gap-1 px-1.5 py-1">
@@ -97,6 +101,14 @@ export const BindingsEditor: React.FC<{
                   </span>
                 </button>
                 {resolved && !resolved.ok && <span className="text-[9px] font-bold uppercase text-red-700 shrink-0">Error</span>}
+                {mirror && (
+                  <span
+                    className="inline-flex items-center gap-0.5 text-[9px] font-bold uppercase text-indigo-700 shrink-0"
+                    title={`Read-only Edge mirror${resolved?.provenance?.origin_label ? ` from ${resolved.provenance.origin_label}` : ''}`}
+                  >
+                    <Lock className="w-2.5 h-2.5" aria-hidden="true" /> Edge
+                  </span>
+                )}
                 <button type="button" className={smallBtn} onClick={() => move(i, -1)} disabled={i === 0} aria-label={`Move ${name} up`}>
                   <ArrowUp className="w-3.5 h-3.5" />
                 </button>
@@ -121,11 +133,73 @@ export const BindingsEditor: React.FC<{
                       </span>
                       {resolved?.capabilities && <CapabilityChip item={{ capabilities: resolved.capabilities }} />}
                     </div>
+                    {mirror && (
+                      <div className="rounded border border-indigo-200 bg-indigo-50/70 px-2 py-1 text-[10px] text-indigo-950 leading-snug">
+                        <span className="font-semibold inline-flex items-center gap-1">
+                          <Lock className="w-3 h-3" aria-hidden="true" /> Read-only Edge mirror
+                        </span>
+                        {resolved?.provenance?.origin_label || resolved?.resource?.origin_label
+                          ? ` from “${resolved?.provenance?.origin_label || resolved?.resource?.origin_label}”`
+                          : ''}
+                        {resolved?.provenance?.link_status || resolved?.resource?.link_status
+                          ? ` · link ${resolved?.provenance?.link_status || resolved?.resource?.link_status}`
+                          : ''}
+                        {resolved?.provenance?.effective_mode ? ` · replication ${resolved.provenance.effective_mode}` : ''}
+                        . Mirrored values are not editable at Center.
+                      </div>
+                    )}
                     {!resolved && <p className="text-[#94A3B8]">Resolving…</p>}
                     {resolved && !resolved.ok && (
-                      <p className="text-red-700">
-                        {resolved.error?.message || 'This source cannot be used.'} {resolved.error?.code ? <span className="text-red-700/70">({resolved.error.code})</span> : null}
-                      </p>
+                      <div className="text-red-700 space-y-1">
+                        <p>
+                          {resolved.error?.message || 'This source cannot be used.'} {resolved.error?.code ? <span className="text-red-700/70">({resolved.error.code})</span> : null}
+                        </p>
+                        {errorDetail.length > 0 && (
+                          <ul className="text-[10px] text-red-900/80 space-y-0.5">
+                            {errorDetail.map((line) => (
+                              <li key={line}>{line}</li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    )}
+                    {diag && (diag.candidates.length > 0 || diag.hint) && (
+                      <div className="rounded-md border border-amber-200 bg-amber-50/80 p-2 space-y-1 text-[11px] text-amber-950">
+                        {diag.hint && <p className="text-[10px] text-amber-900/90">{diag.hint}</p>}
+                        {diag.candidates.length > 0 && (
+                          <>
+                            <div className="text-[10px] font-semibold uppercase tracking-wide text-amber-900/70">
+                              Candidate replacement{diag.candidates.length === 1 ? '' : 's'}
+                            </div>
+                            <ul className="space-y-1">
+                              {diag.candidates.map((c) => (
+                                <li key={c.token} className="flex flex-wrap items-center gap-1.5 rounded border border-amber-200 bg-white/80 px-1.5 py-1">
+                                  <div className="min-w-0 flex-1">
+                                    <div className="font-semibold truncate" title={c.label}>{c.label}</div>
+                                    <div className="text-[10px] text-amber-900/80 truncate">
+                                      {c.kind === 'signal' ? `Signal key ${c.key}` : `Field ${c.fieldPath || c.key}`}
+                                      {c.unit ? ` · ${c.unit}` : ''}
+                                      {c.readOnly ? ` · read-only Edge mirror${c.originLabel ? ` (${c.originLabel})` : ''}` : ''}
+                                      {c.resourceId ? ` · resource ${c.resourceId}` : ''}
+                                    </div>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    onClick={() => set(i, { source: c.source }, `${b.id}-source`)}
+                                    className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-amber-300 bg-white text-[11px] font-semibold text-amber-950 hover:bg-amber-100 shrink-0"
+                                    title="Use this candidate in the draft (does not change the published revision until you publish)"
+                                  >
+                                    <ArrowRight className="w-3 h-3" aria-hidden="true" /> Use in draft
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                            <p className="text-[10px] text-amber-900/80">
+                              Approving a candidate replaces this binding in the <strong>draft only</strong>; the published revision is unchanged until you Publish.
+                            </p>
+                          </>
+                        )}
+                      </div>
                     )}
                     {kindBad && <p className="text-red-700">This widget accepts {def.data.value_kinds.join(', ')} values; this source gives {resolvedKind} values. Publishing is blocked until you replace it.</p>}
                     {kindUnknown && <p className="text-amber-800">The value kind of this source is not known yet; check that it shows what you expect.</p>}

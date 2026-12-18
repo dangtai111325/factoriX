@@ -263,7 +263,10 @@ export const SignalsCatalogPage: React.FC = () => {
 
   // Bulk Selection
   // Bulk selection with Shift+click ranges over the visible (filtered) order; see below.
-  const allSignalIds = useMemo(() => signals.map((s) => s.id), [signals]);
+  const selectableSignalIds = useMemo(
+    () => (isReadOnlyCenter ? [] : signals.filter((s) => !s.readOnly).map((s) => s.id)),
+    [signals, isReadOnlyCenter],
+  );
   const [trendSignals, setTrendSignals] = useState<SignalItem[]>([]);
   // R1-39: sortable table columns (null = source order, the default).
   const [sortKey, setSortKey] = useState<SortKey | null>(null);
@@ -455,12 +458,16 @@ export const SignalsCatalogPage: React.FC = () => {
   };
 
   // Bulk Selection: Shift+click selects a range in the visible order; the header checkbox selects or
-  // clears every visible (filtered) signal and leaves hidden selections alone.
-  const visibleIds = useMemo(() => sortedSignals.map((s) => s.id), [sortedSignals]);
-  const selection = useRangeSelection(visibleIds, allSignalIds);
+  // clears every visible (filtered) signal and leaves hidden selections alone. Mirrored read-only
+  // signals are never selectable (mutations belong to the origin Edge installation).
+  const selectableVisibleIds = useMemo(
+    () => sortedSignals.filter((s) => !s.readOnly && !isReadOnlyCenter).map((s) => s.id),
+    [sortedSignals, isReadOnlyCenter],
+  );
+  const selection = useRangeSelection(selectableVisibleIds, selectableSignalIds);
   const selectedIds = useMemo(() => Array.from(selection.selected), [selection.selected]);
-  const visibleSelectionState = selection.stateOf(visibleIds);
-  const hiddenSelected = selectedIds.length - visibleIds.filter((id) => selection.selected.has(id)).length;
+  const visibleSelectionState = selection.stateOf(selectableVisibleIds);
+  const hiddenSelected = selectedIds.length - selectableVisibleIds.filter((id) => selection.selected.has(id)).length;
   const setSelectedIds = (next: string[] | ((prev: string[]) => string[])) => {
     const list = typeof next === 'function' ? next(selectedIds) : next;
     selection.clear();
@@ -468,10 +475,14 @@ export const SignalsCatalogPage: React.FC = () => {
   };
 
   const handleToggleSelectAll = () => {
-    selection.setMany(visibleIds, visibleSelectionState !== 'all');
+    selection.setMany(selectableVisibleIds, visibleSelectionState !== 'all');
   };
 
-  const handleToggleSelect = (id: string, shift = false) => selection.toggle(id, shift);
+  const handleToggleSelect = (id: string, shift = false) => {
+    const target = signals.find((signal) => signal.id === id);
+    if (isReadOnlyCenter || !target || target.readOnly) return;
+    selection.toggle(id, shift);
+  };
 
   // Bulk enable / disable / delete of the selected signals (POST /signals/bulk-action), confirmed with
   // the data models that use them.
@@ -490,7 +501,11 @@ export const SignalsCatalogPage: React.FC = () => {
   const runBulk = async () => {
     const action = bulkAction;
     if (!action) return;
-    const ids = selectedIds;
+    const ids = selectedIds.filter((id) => signals.some((signal) => signal.id === id && !signal.readOnly));
+    if (!ids.length) {
+      setBulkAction(null);
+      return;
+    }
     try {
       const result = await api<{ affected?: number }>('/api/v1/signals/bulk-action', {
         method: 'POST',
@@ -896,9 +911,9 @@ export const SignalsCatalogPage: React.FC = () => {
                 {selectedIds.length} selected
                 {hiddenSelected > 0 && <span className="font-normal text-[#657794]"> ({hiddenSelected} hidden by filters)</span>}
               </span>
-              {visibleSelectionState !== 'all' && visibleIds.length > 0 && (
-                <Button variant="ghost" size="sm" onClick={() => selection.setMany(visibleIds, true)}>
-                  Select all {visibleIds.length} shown
+              {visibleSelectionState !== 'all' && selectableVisibleIds.length > 0 && (
+                <Button variant="ghost" size="sm" onClick={() => selection.setMany(selectableVisibleIds, true)}>
+                  Select all {selectableVisibleIds.length} shown editable
                 </Button>
               )}
               <Button variant="outline" size="sm" onClick={() => openBulk('enable')}>
@@ -987,9 +1002,24 @@ export const SignalsCatalogPage: React.FC = () => {
                             {res?.name || sig.resourcePath || '—'}
                           </div>
                           {sig.originLabel && (
-                            <span className="inline-block mt-1 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600">
-                              Edge: {sig.originLabel}
-                            </span>
+                            <div className="mt-1 flex flex-wrap items-center gap-1">
+                              <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600">
+                                Edge: {sig.originLabel}
+                              </span>
+                              {sig.linkStatus && (
+                                <span
+                                  className={`inline-block px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                    sig.linkStatus === 'ONLINE'
+                                      ? 'bg-emerald-50 text-emerald-700'
+                                      : sig.linkStatus === 'OFFLINE'
+                                        ? 'bg-slate-100 text-slate-600'
+                                        : 'bg-amber-50 text-amber-700'
+                                  }`}
+                                >
+                                  {sig.linkStatus}
+                                </span>
+                              )}
+                            </div>
                           )}
                         </div>
                         <button
@@ -1057,10 +1087,11 @@ export const SignalsCatalogPage: React.FC = () => {
                             type="checkbox"
                             ref={indeterminateRef(visibleSelectionState === 'some')}
                             checked={visibleSelectionState === 'all'}
+                            disabled={selectableVisibleIds.length === 0}
                             onChange={handleToggleSelectAll}
-                            aria-label={`Select all ${visibleIds.length} shown signals`}
-                            title="Select all shown signals (respects the filters). Shift+click a row checkbox to select a range."
-                            className="rounded border-slate-300 text-blue-600 focus:ring-0"
+                            aria-label={`Select all ${selectableVisibleIds.length} shown editable signals`}
+                            title="Select all shown editable signals (respects the filters; mirrored Edge signals are read-only and excluded). Shift+click a row checkbox to select a range."
+                            className="rounded border-slate-300 text-blue-600 focus:ring-0 disabled:opacity-40"
                           />
                         </th>
                         <SortHeader label="Signal Variable" column="signal" sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} />
@@ -1076,13 +1107,14 @@ export const SignalsCatalogPage: React.FC = () => {
                       {sortedSignals.map((sig) => {
                         const res = resources.find((r) => r.id === sig.resourceId);
                         const isChecked = selection.isSelected(sig.id);
+                        const selectDisabled = Boolean(sig.readOnly) || isReadOnlyCenter;
                         const formattedVal = formatCurrentSignalValue(sig.value, sig.quality, sig.enabled !== false);
 
                         return (
                           <tr
                             key={sig.id}
                             onClick={(e) => {
-                              if (e.shiftKey) {
+                              if (e.shiftKey && !selectDisabled) {
                                 e.preventDefault();
                                 handleToggleSelect(sig.id, true);
                                 return;
@@ -1098,20 +1130,22 @@ export const SignalsCatalogPage: React.FC = () => {
                               onClick={(e) => {
                                 e.stopPropagation();
                                 // A click on the cell padding acts like a click on the checkbox.
-                                if (e.target === e.currentTarget) handleToggleSelect(sig.id, e.shiftKey);
+                                if (!selectDisabled && e.target === e.currentTarget) handleToggleSelect(sig.id, e.shiftKey);
                               }}
                             >
                               <input
                                 type="checkbox"
                                 checked={isChecked}
+                                disabled={selectDisabled}
+                                title={selectDisabled ? 'Mirrored Edge signals are read-only on Center' : undefined}
                                 // Toggled in onClick so Shift (range) is known; Space fires a click too.
                                 onChange={() => undefined}
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  handleToggleSelect(sig.id, e.shiftKey);
+                                  if (!selectDisabled) handleToggleSelect(sig.id, e.shiftKey);
                                 }}
                                 aria-label={`Select ${sig.key || sig.name}`}
-                                className="rounded border-slate-300 text-blue-600 focus:ring-0"
+                                className="rounded border-slate-300 text-blue-600 focus:ring-0 disabled:opacity-40"
                               />
                             </td>
                             {/* Strict variable naming: s.key in font-mono */}
@@ -1119,8 +1153,24 @@ export const SignalsCatalogPage: React.FC = () => {
                               <div className="font-mono font-bold text-xs text-[#0B2545] flex items-center gap-1.5">
                                 <span>{sig.key || sig.tag || sig.name}</span>
                                 {sig.originLabel && (
-                                  <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-sans font-semibold text-slate-600">
+                                  <span
+                                    className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-sans font-semibold text-slate-600"
+                                    title={sig.originInstallationId ? `Origin installation ${sig.originInstallationId}` : undefined}
+                                  >
                                     Edge: {sig.originLabel}
+                                  </span>
+                                )}
+                                {sig.mirrored && sig.linkStatus && (
+                                  <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-sans font-semibold ${
+                                      sig.linkStatus === 'ONLINE'
+                                        ? 'bg-emerald-50 text-emerald-700'
+                                        : sig.linkStatus === 'OFFLINE'
+                                          ? 'bg-slate-100 text-slate-600'
+                                          : 'bg-amber-50 text-amber-700'
+                                    }`}
+                                  >
+                                    {sig.linkStatus}
                                   </span>
                                 )}
                               </div>

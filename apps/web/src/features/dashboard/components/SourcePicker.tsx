@@ -160,6 +160,10 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
     const used = usedTokens?.has(it.token);
     const name = it.kind === 'model_field' ? it.field_path || it.key : it.key || it.label;
     const sub = String(it.value_type || '').toLowerCase();
+    const mirror = Boolean(it.read_only || it.provenance);
+    const origin = it.origin_label || it.provenance?.origin_label || null;
+    const link = it.link_status || it.provenance?.link_status || null;
+    const badgeTitle = mirror ? ` · Read-only Edge mirror${origin ? ` from ${origin}` : ''}${link ? ` (link ${link})` : ''}` : '';
     return (
       <button
         key={it.token}
@@ -167,7 +171,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
         role="option"
         aria-selected={on}
         aria-disabled={!ok}
-        title={ok ? `${it.label}${sub ? ` · ${sub}` : ''} · ${dot.title}` : `Not accepted by this widget (${itemKind} value).`}
+        title={ok ? `${it.label}${sub ? ` · ${sub}` : ''} · ${dot.title}${badgeTitle}` : `Not accepted by this widget (${itemKind} value).`}
         onClick={() => onSelect(on ? null : it)}
         onDoubleClick={() => ok && onPick?.(it)}
         onKeyDown={(e) => {
@@ -186,6 +190,19 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
           <span className="flex items-center gap-1.5 min-w-0">
             <span className="block truncate">{name}</span>
             {it.kind === 'model_field' && <FieldModeBadge mode={fieldMode} />}
+            {mirror && (
+              <span
+                className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-indigo-800 shrink-0"
+                title={badgeTitle.replace(/^ · /, '')}
+              >
+                Edge{origin ? `: ${origin}` : ''}
+              </span>
+            )}
+            {mirror && link && link !== 'ONLINE' && (
+              <span className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-[1px] text-[9px] font-semibold text-amber-900 shrink-0" title={`Origin Edge link is ${link}`}>
+                {link}
+              </span>
+            )}
           </span>
           {sub && <span className="block truncate text-[10px] font-normal text-[#94A3B8] font-mono">{sub}</span>}
         </span>
@@ -199,6 +216,8 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
     const count = counts.get(n.resource.id) || 0;
     const ownItems = byResource.get(n.resource.id) || [];
     const open = expanded?.has(n.resource.id);
+    const resInfo = resources.find((r) => r.id === n.resource.id);
+    const mirrorResource = Boolean(resInfo?.read_only || resInfo?.origin_installation_id);
     return (
       <div key={n.resource.id}>
         <button
@@ -207,11 +226,16 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
           onClick={() => toggle(n.resource.id)}
           style={{ paddingLeft: 4 + depth * 14 }}
           className="w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-md text-left hover:bg-[#F8FAFC]"
-          title={`${n.resource.name} (${n.resource.code})`}
+          title={`${n.resource.name} (${n.resource.code})${mirrorResource ? ` · Read-only Edge mirror${resInfo?.origin_label ? ` from ${resInfo.origin_label}` : ''}` : ''}`}
         >
           {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794] shrink-0" />}
           {resourceTypeGlyph(n.resource.type)}
           <span className="text-[12px] font-semibold text-[#111B37] truncate flex-1">{n.resource.name}</span>
+          {mirrorResource && (
+            <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-indigo-800 shrink-0">
+              Edge{resInfo?.link_status && resInfo.link_status !== 'ONLINE' ? ` · ${resInfo.link_status}` : ''}
+            </span>
+          )}
           <span className={`text-[10px] font-semibold bg-[#F1F5FA] px-1.5 rounded ${count ? 'text-[#657794]' : 'text-[#94A3B8]'}`}>{count}</span>
         </button>
         {open && (
@@ -405,12 +429,19 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
 const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; actions?: (item: SourceItem) => React.ReactNode }> = ({ item, resources, actions }) => {
   const [live, setLive] = useState<{ value: unknown; has: boolean; quality: string | null; freshness: string | null; at: number | null } | null>(null);
   const [now, setNow] = useState(Date.now());
+  const mirror = Boolean(item.read_only || item.provenance);
+  const origin = item.origin_label || item.provenance?.origin_label || null;
+  const link = item.link_status || item.provenance?.link_status || null;
+  const effectiveMode = item.provenance?.effective_mode || null;
   useEffect(() => {
     const t = window.setInterval(() => setNow(Date.now()), 5000);
     return () => window.clearInterval(t);
   }, []);
   useEffect(() => {
     setLive(null);
+    // Mirrored Edge sources are read-only snapshots mirrored by replication; never imply a live push
+    // from the Edge — show the last synchronized catalog value and its timestamp until refreshed.
+    if (mirror) return;
     let alive = true;
     if (item.kind === 'signal') {
       return subscribeSignals([item.token], (msg: LatestMsg) => {
@@ -438,7 +469,7 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; a
     return () => {
       alive = false;
     };
-  }, [item.token, item.kind, item.model_id, item.field_path]);
+  }, [item.token, item.kind, item.model_id, item.field_path, mirror]);
 
   const res = item.resource_id ? resources.find((r) => r.id === item.resource_id) : undefined;
   const value = live ? live.value : item.last_value;
@@ -458,14 +489,28 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; a
             {item.kind === 'model_field' && res ? ` · ${res.name}` : ''}
           </div>
         </div>
-        <CapabilityChip item={item} />
+        <div className="flex flex-col items-end gap-1 shrink-0">
+          <CapabilityChip item={item} />
+          {mirror && (
+            <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-indigo-800 whitespace-nowrap">
+              Read-only{origin ? ` · Edge ${origin}` : ''}
+            </span>
+          )}
+        </div>
       </div>
+      {mirror && (
+        <p className="text-[10px] text-indigo-900/80 leading-snug rounded-md border border-indigo-100 bg-indigo-50/60 px-2 py-1">
+          Read-only Edge mirror{origin ? ` from “${origin}”` : ''}
+          {link ? ` · link ${link}` : ''}
+          {effectiveMode ? ` · replication ${effectiveMode}` : ''}. Showing the last synchronized value; this is not a live push from the Edge.
+        </p>
+      )}
       <div className="flex items-center gap-2 text-[12px]">
         <span className={`w-2 h-2 rounded-full shrink-0 ${dot.cls}`} aria-hidden="true" />
         <span className="font-mono tabular-nums font-semibold text-[#111B37] truncate">{has ? formatValue(value, { unit: null, showUnit: false }) : 'No value yet'}</span>
         <span className="text-[10px] text-[#94A3B8] ml-auto whitespace-nowrap">
           {dot.title}
-          {at ? ` · ${formatAge(at, now)}` : ''}
+          {at ? ` · ${mirror ? 'synced' : 'updated'} ${formatAge(at, now)}` : ''}
         </span>
       </div>
       {caps && caps.notes.length > 0 && <p className="text-[10px] text-[#657794] leading-snug">{caps.notes.join(' ')}</p>}

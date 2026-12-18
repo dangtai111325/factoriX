@@ -6,6 +6,7 @@ import { ResourceTypeIcon, resourceTypeLabel } from '../common/ResourceTypeIcon'
 import { useDialogA11y } from './useDialogA11y';
 import {
   allowedParentTypes,
+  isMirroredResource,
   possibleParents,
 } from '../../utils/resourceHierarchy';
 import { ModalPortal } from './ModalPortal';
@@ -78,8 +79,14 @@ export const MoveResourceModal: React.FC<MoveResourceModalProps> = ({
     : candidateParents;
   const unchanged = selectedTargetId === currentParentId || !selectedTargetId;
 
+  const selectedIsMirrored = isMirroredResource(selectedResource);
+
   const handleConfirm = async () => {
     if (movingRef.current) return;
+    if (selectedIsMirrored) {
+      setErrorMsg('Mirrored Edge resources are read-only and cannot be moved here.');
+      return;
+    }
     if (!selectedTargetId) {
       setErrorMsg('Choose the new parent.');
       return;
@@ -287,7 +294,7 @@ export const MoveResourceModal: React.FC<MoveResourceModalProps> = ({
               type="button"
               variant="primary"
               onClick={() => void handleConfirm()}
-              disabled={unchanged || submitting || candidateParents.length === 0}
+              disabled={unchanged || submitting || selectedIsMirrored || candidateParents.length === 0}
               icon={<CheckCircle2 className="w-4 h-4" aria-hidden="true" />}
             >
               {submitting ? 'Moving…' : 'Move'}

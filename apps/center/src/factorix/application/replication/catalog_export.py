@@ -7,7 +7,7 @@ import json
 import logging
 from typing import Any
 from urllib.parse import urlsplit
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -184,6 +184,8 @@ async def build_catalog_snapshot(
             safe_relations.append(
                 {
                     "origin_id": str(rel["id"]),
+                    "from_kind": "resource",
+                    "to_kind": "resource",
                     "from_origin_id": f_id,
                     "to_origin_id": t_id,
                     "relation_code": str(rel["relation_code"]),
@@ -291,6 +293,86 @@ async def build_catalog_snapshot(
                 "fields": filtered_fields,
                 "safe_spec": {"output_policy": spec.get("output_policy") or "LATEST"},
                 "revision": int(m.get("version") or 1),
+            }
+        )
+
+    # Safe cross-entity relations (origin-attributed, allowlist scoped): signal -> connection and
+    # signal -> model. Stable relation origin IDs let snapshots/deltas refresh the same mapped rows.
+    safe_signal_ids = {str(item["origin_id"]) for item in safe_signals}
+    safe_connection_ids = {str(item["origin_id"]) for item in safe_connections}
+    safe_model_ids = {str(item["origin_id"]) for item in safe_models}
+
+    binding_rows = await fetch_all(
+        session,
+        """
+        SELECT b.id AS origin_id, b.signal_id, aj.connection_id
+        FROM signal_bindings b
+        JOIN signal_definitions sd ON sd.id = b.signal_id
+        JOIN source_fields sf ON sf.id = b.source_field_id
+        JOIN acquisition_jobs aj ON aj.id = sf.acquisition_job_id
+        JOIN connections c ON c.id = aj.connection_id
+        WHERE b.valid_to IS NULL
+          AND sd.tenant_id = :tid
+          AND sd.status <> 'ARCHIVED'
+          AND c.tenant_id = :tid
+          AND c.status <> 'ARCHIVED'
+        ORDER BY b.id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    seen_collected: set[tuple[str, str]] = set()
+    for bind in binding_rows:
+        signal_id = str(bind.get("signal_id") or "")
+        connection_id = str(bind.get("connection_id") or "")
+        if signal_id not in safe_signal_ids or connection_id not in safe_connection_ids:
+            continue
+        pair = (signal_id, connection_id)
+        if pair in seen_collected:
+            continue
+        seen_collected.add(pair)
+        safe_relations.append(
+            {
+                "origin_id": str(bind["origin_id"]),
+                "from_kind": "signal",
+                "to_kind": "connection",
+                "from_origin_id": signal_id,
+                "to_origin_id": connection_id,
+                "relation_code": "COLLECTED_VIA",
+                "valid_from": None,
+                "valid_to": None,
+            }
+        )
+
+    model_ref_rows = await fetch_all(
+        session,
+        """
+        SELECT mr.model_id, mr.ref_id AS signal_id
+        FROM model_refs mr
+        JOIN output_groups og ON og.id = mr.model_id
+        WHERE mr.tenant_id = :tid
+          AND og.tenant_id = :tid
+          AND og.status <> 'ARCHIVED'
+          AND mr.ref_kind = 'signal'
+        ORDER BY mr.model_id ASC, mr.ref_id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    for ref in model_ref_rows:
+        model_id = str(ref.get("model_id") or "")
+        signal_id = str(ref.get("signal_id") or "")
+        if model_id not in safe_model_ids or signal_id not in safe_signal_ids:
+            continue
+        relation_origin_id = str(uuid5(NAMESPACE_URL, f"factorix:model_ref:{model_id}:{signal_id}"))
+        safe_relations.append(
+            {
+                "origin_id": relation_origin_id,
+                "from_kind": "signal",
+                "to_kind": "model",
+                "from_origin_id": signal_id,
+                "to_origin_id": model_id,
+                "relation_code": "USED_IN",
+                "valid_from": None,
+                "valid_to": None,
             }
         )
 

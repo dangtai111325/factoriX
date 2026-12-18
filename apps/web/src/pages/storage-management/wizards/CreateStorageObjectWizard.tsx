@@ -44,7 +44,9 @@ import {
   SubtableRowAssemblyStep,
   SubtableReviewStep,
   SubtableWizardData,
+  bindingColumnOf,
 } from './SubtableWizardSteps';
+import { StoredEventVerificationPanel } from '../StoredEventVerification';
 import { ApiError } from '../../../api/client';
 import { notifyCatalogChanged } from '../../../lib/catalogSync';
 import { descriptionLengthError, nameLengthError, NameCheckResult, useServerNameCheck } from './useServerNameCheck';
@@ -180,7 +182,12 @@ export const CreateStorageObjectWizard: React.FC = () => {
 
   // Operation In-Progress State
   const [activeOperation, setActiveOperation] = useState<StorageOperation | null>(null);
-  const [created, setCreated] = useState<{ kind: string; name: string; objectId: string } | null>(null);
+  const [created, setCreated] = useState<{
+    kind: string;
+    name: string;
+    objectId: string;
+    verification?: { database: string; subtable: string; columns: string[]; startRecording: boolean };
+  } | null>(null);
 
   // Database wizard state
   const dbDraft = useWizardDraft<DatabaseWizardData>('fx_wizard_draft_database', INITIAL_DB_DATA);
@@ -512,7 +519,26 @@ export const CreateStorageObjectWizard: React.FC = () => {
       const objectId = kind === 'database' ? `db:${key}` : `${kind}:${key}`;
       // The object list changed; a subtable also changes the "recorded in …" status of Data Model fields.
       notifyCatalogChanged('storage', ...(kind === 'subtable' ? (['data_models'] as const) : []));
-      setCreated({ kind: kind || 'object', name: key, objectId });
+      let verification: { database: string; subtable: string; columns: string[]; startRecording: boolean } | undefined;
+      if (kind === 'subtable') {
+        const sub = subtableDraft.data;
+        const [stableDb, stableName] = sub.stable_id.includes('.') ? sub.stable_id.split('.', 2) : [sub.database_name || '', sub.stable_id];
+        let db = stableDb || sub.database_name || '';
+        let table = sub.physical_name || '';
+        const opKey = String((op as unknown as { object_key?: string }).object_key || key || '');
+        if (opKey.includes('.')) {
+          const [kdb, ktable] = opKey.split('.', 2);
+          db = db || kdb;
+          table = table || ktable;
+        } else if (!table && opKey) {
+          table = opKey;
+        }
+        const cols = sub.bindings.map((b) => bindingColumnOf(b as unknown as Record<string, unknown>)).filter(Boolean);
+        if (db && table && cols.length > 0) {
+          verification = { database: db, subtable: table, columns: cols, startRecording: !!sub.start_recording };
+        }
+      }
+      setCreated({ kind: kind || 'object', name: key, objectId, verification });
       setServerDraft(null);
       if (draftParam) {
         const next = new URLSearchParams(searchParams);
@@ -721,7 +747,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
   // Subtable Wizard Handlers
   // ==========================================================================
 
-  const SUBTABLE_STEPS = ['Name', 'Tag values', 'Bind field', 'How rows are written', 'Review'];
+  const SUBTABLE_STEPS = ['Name', 'Tag values', 'Bind signal or field', 'How rows are written', 'Review'];
 
   const subtableStepErrors = (step: number): Record<string, string> => {
     const errs: Record<string, string> = {};
@@ -752,7 +778,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
       }
     } else if (step === 2) {
       if (subtableDraft.data.bindings.length === 0 && !subtableDraft.data.no_binding) {
-        errs.bindings = 'Bind a Data Model field, or tick "Create this subtable without a binding".';
+        errs.bindings = 'Bind a Signal or Data Model field, or tick "Create this subtable without a binding".';
       }
     } else if (step === 4) {
       if (!subtableDraft.data.confirmed) {
@@ -906,6 +932,16 @@ export const CreateStorageObjectWizard: React.FC = () => {
             <Button variant="ghost" size="sm" onClick={() => navigate(backTarget)}>Back to Storage Management</Button>
           </div>
         </section>
+        {created.verification && (
+          <StoredEventVerificationPanel
+            className="max-w-3xl"
+            database={created.verification.database}
+            subtable={created.verification.subtable}
+            columns={created.verification.columns}
+            startRecording={created.verification.startRecording}
+            objectId={created.objectId}
+          />
+        )}
       </div>
     );
   }
@@ -1070,7 +1106,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
       <StorageWizardLayout
         wide={currentStep === 2 || currentStep === 4}
         title="Create subtable"
-        subtitle="One subtable of a supertable, bound to a Data Model field."
+        subtitle="One subtable of a supertable, bound directly to a Signal or to a Data Model field."
         currentStep={currentStep}
         steps={SUBTABLE_STEPS}
         onStepClick={(step) => {

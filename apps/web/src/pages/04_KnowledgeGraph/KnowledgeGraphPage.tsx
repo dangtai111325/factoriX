@@ -75,6 +75,17 @@ interface NeighborNode {
   health?: string;
   status?: string;
   archived_at?: string | null;
+  read_only?: boolean;
+  mirrored?: boolean;
+  owner_kind?: string;
+  origin_kind?: string;
+  origin_installation_id?: string | null;
+  origin_label?: string | null;
+  link_status?: string | null;
+  fleet_installation_id?: string | null;
+  mount_id?: string | null;
+  mount_alias?: string | null;
+  is_mount_root?: boolean;
 }
 
 interface NeighborEdge {
@@ -90,11 +101,22 @@ interface Expansion {
   models: number;
 }
 
+type MirrorAttribution = {
+  readOnly?: boolean;
+  mirrored?: boolean;
+  ownerKind?: string;
+  originKind?: string;
+  originInstallationId?: string;
+  originLabel?: string;
+  linkStatus?: string;
+  fleetInstallationId?: string;
+};
+
 type SelectedEntity =
   | { kind: 'resource'; id: string }
   | { kind: 'telemetryGroup'; resourceId: string }
-  | { kind: 'connection'; id: string; name: string; protocol: string; health: string }
-  | { kind: 'model'; id: string; name: string; status: string };
+  | ({ kind: 'connection'; id: string; name: string; protocol: string; health: string } & MirrorAttribution)
+  | ({ kind: 'model'; id: string; name: string; status: string } & MirrorAttribution);
 
 function protocolLabel(value: string): string {
   const key = value.toLowerCase();
@@ -116,6 +138,22 @@ function labeledEdge(id: string, source: string, target: string, relation: strin
     ariaLabel: `${sourceLabel || 'Item'} ${relationVerb(relation)} ${targetLabel || 'item'}`,
     markerEnd: { type: MarkerType.ArrowClosed, color },
     data: { relation_code: relation, sourceLabel, targetLabel },
+  };
+}
+
+function mirrorData(source: NeighborNode | undefined): MirrorAttribution {
+  if (!source) return {};
+  const mirrored = Boolean(source.mirrored ?? source.read_only);
+  if (!mirrored && !source.origin_installation_id && !source.origin_label) return {};
+  return {
+    readOnly: Boolean(source.read_only || mirrored),
+    mirrored,
+    ownerKind: String(source.owner_kind || 'EDGE_MIRROR'),
+    originKind: String(source.origin_kind || 'EDGE'),
+    originInstallationId: source.origin_installation_id ? String(source.origin_installation_id) : undefined,
+    originLabel: source.origin_label ? String(source.origin_label) : undefined,
+    linkStatus: source.link_status ? String(source.link_status) : undefined,
+    fleetInstallationId: source.fleet_installation_id ? String(source.fleet_installation_id) : undefined,
   };
 }
 
@@ -144,6 +182,7 @@ function buildExpansion(
       const isConnection = edge.relation_code === 'COLLECTED_VIA';
       const nodeId = `${isConnection ? 'conn' : 'model'}-${to}`;
       const name = String(target.label || target.name || (isConnection ? 'Connection' : 'Data model'));
+      const attribution = mirrorData(target.origin_installation_id || target.origin_label ? target : nodesById.get(from) || target);
       if (!nodes.has(nodeId)) {
         if (isConnection) connections += 1;
         else models += 1;
@@ -159,8 +198,9 @@ function buildExpansion(
                 protocol: String(target.protocol || ''),
                 protocolLabel: protocolLabel(String(target.protocol || '')),
                 health: String(target.health || ''),
+                ...attribution,
               }
-            : { kind: 'model', id: to, label: name, status: String(target.status || '') },
+            : { kind: 'model', id: to, label: name, status: String(target.status || ''), ...attribution },
         });
       }
       const groupId = `telemetry-${owner}`;
@@ -338,11 +378,11 @@ export const KnowledgeGraphPage: React.FC = () => {
   // Live value updates do not alter it, so the canvas does not re-layout on every sample.
   const topologyFingerprint = useMemo(() => {
     const rPart = viewResources
-      .map((r) => `${r.id}:${r.parentId}:${r.name}:${r.code}:${r.type}`)
+      .map((r) => `${r.id}:${r.parentId}:${r.name}:${r.code}:${r.type}:${r.mirrored ? 'm' : ''}:${r.originInstallationId || ''}:${r.linkStatus || ''}`)
       .sort()
       .join(';');
     const sPart = viewSignals
-      .map((s) => `${s.id}:${s.resourceId}`)
+      .map((s) => `${s.id}:${s.resourceId}:${s.readOnly ? 'r' : ''}:${s.originInstallationId || ''}`)
       .sort()
       .join(';');
     const ePart = visibleExpansions
@@ -365,7 +405,24 @@ export const KnowledgeGraphPage: React.FC = () => {
           id: r.id,
           type: 'resource',
           position: { x: 0, y: 0 },
-          data: { label: r.name, name: r.name, code: r.code, type: r.type, type_key: r.type, isCenter: r.id === focus?.id },
+          data: {
+            label: r.name,
+            name: r.name,
+            code: r.code,
+            type: r.type,
+            type_key: r.type,
+            isCenter: r.id === focus?.id,
+            readOnly: Boolean(r.readOnly || r.mirrored),
+            mirrored: Boolean(r.mirrored),
+            ownerKind: r.ownerKind,
+            originKind: r.originKind,
+            originInstallationId: r.originInstallationId,
+            originLabel: r.originLabel,
+            linkStatus: r.linkStatus,
+            fleetInstallationId: r.fleetInstallationId,
+            mountAlias: r.mountAlias,
+            isMountRoot: r.isMountRoot,
+          },
         }));
         const rawEdges: Edge[] = [];
         for (const r of viewResources) {
@@ -514,9 +571,30 @@ export const KnowledgeGraphPage: React.FC = () => {
         name: String(data.label || ''),
         protocol: String(data.protocolLabel || ''),
         health: String(data.health || ''),
+        readOnly: Boolean(data.readOnly || data.mirrored),
+        mirrored: Boolean(data.mirrored),
+        ownerKind: data.ownerKind ? String(data.ownerKind) : undefined,
+        originKind: data.originKind ? String(data.originKind) : undefined,
+        originInstallationId: data.originInstallationId ? String(data.originInstallationId) : undefined,
+        originLabel: data.originLabel ? String(data.originLabel) : undefined,
+        linkStatus: data.linkStatus ? String(data.linkStatus) : undefined,
+        fleetInstallationId: data.fleetInstallationId ? String(data.fleetInstallationId) : undefined,
       });
     else if (node.type === 'model')
-      setSelected({ kind: 'model', id: String(data.id || ''), name: String(data.label || ''), status: String(data.status || '') });
+      setSelected({
+        kind: 'model',
+        id: String(data.id || ''),
+        name: String(data.label || ''),
+        status: String(data.status || ''),
+        readOnly: Boolean(data.readOnly || data.mirrored),
+        mirrored: Boolean(data.mirrored),
+        ownerKind: data.ownerKind ? String(data.ownerKind) : undefined,
+        originKind: data.originKind ? String(data.originKind) : undefined,
+        originInstallationId: data.originInstallationId ? String(data.originInstallationId) : undefined,
+        originLabel: data.originLabel ? String(data.originLabel) : undefined,
+        linkStatus: data.linkStatus ? String(data.linkStatus) : undefined,
+        fleetInstallationId: data.fleetInstallationId ? String(data.fleetInstallationId) : undefined,
+      });
   };
 
   const expand = useCallback(
@@ -867,6 +945,14 @@ export const KnowledgeGraphPage: React.FC = () => {
               <span className="w-2.5 h-2.5 rounded bg-[#10B981]" />
               Signals (has data)
             </span>
+            {(viewResources.some((r) => r.mirrored) ||
+              viewSignals.some((s) => s.mirrored) ||
+              visibleExpansions.some(([, exp]) => exp.nodes.some((node) => Boolean(node.data?.mirrored)))) && (
+              <span className="flex items-center gap-1.5">
+                <span className="w-2.5 h-2.5 rounded bg-slate-200 border border-dashed border-slate-500" />
+                Edge mirror (read-only)
+              </span>
+            )}
             {visibleExpansions.some(([, exp]) => exp.connections + exp.models > 0) && (
               <>
                 <span className="flex items-center gap-1.5">
@@ -928,6 +1014,37 @@ export const KnowledgeGraphPage: React.FC = () => {
                     <span className="font-semibold text-[#0B2545] capitalize">{selected.health.toLowerCase() || '—'}</span>
                   </div>
                 </div>
+                {selected.mirrored && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-300 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#64748B]">Access</span>
+                      <span className="font-semibold text-[#334568]">Read-only Edge mirror</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#64748B]">Origin Edge</span>
+                      <span className="font-semibold text-[#0B2545]">{selected.originLabel || selected.fleetInstallationId || '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#64748B]">Link status</span>
+                      <span className="font-semibold text-[#0B2545]">{selected.linkStatus || '—'}</span>
+                    </div>
+                    {selected.originInstallationId && (
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[#64748B]">Origin installation</span>
+                        <span className="font-mono text-[10px] text-[#0B2545] break-all text-right">{selected.originInstallationId}</span>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {selected.mirrored && selected.fleetInstallationId && (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/edge/instances/${encodeURIComponent(selected.fleetInstallationId || '')}`)}
+                    className="w-full h-8 rounded-lg border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-[#134074]"
+                  >
+                    Open Origin Edge
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => navigate('/collector/connections')}
@@ -944,6 +1061,31 @@ export const KnowledgeGraphPage: React.FC = () => {
                   <span className="text-[#64748B]">Status</span>
                   <span className="font-semibold text-[#0B2545] capitalize">{selected.status.toLowerCase() || '—'}</span>
                 </div>
+                {selected.mirrored && (
+                  <div className="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-300 space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#64748B]">Access</span>
+                      <span className="font-semibold text-[#334568]">Read-only Edge mirror</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#64748B]">Origin Edge</span>
+                      <span className="font-semibold text-[#0B2545]">{selected.originLabel || selected.fleetInstallationId || '—'}</span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[#64748B]">Link status</span>
+                      <span className="font-semibold text-[#0B2545]">{selected.linkStatus || '—'}</span>
+                    </div>
+                  </div>
+                )}
+                {selected.mirrored && selected.fleetInstallationId && (
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/edge/instances/${encodeURIComponent(selected.fleetInstallationId || '')}`)}
+                    className="w-full h-8 rounded-lg border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-[#134074]"
+                  >
+                    Open Origin Edge
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={() => navigate(selected.id ? `/models?model=${encodeURIComponent(selected.id)}` : '/models')}
@@ -984,6 +1126,38 @@ export const KnowledgeGraphPage: React.FC = () => {
                       <span className="text-[#64748B] block">Path</span>
                       <span className="font-semibold text-[#0B2545] break-words">{drawerPath || '—'}</span>
                     </div>
+                    {drawerResource.mirrored && (
+                      <div className="pt-2 border-t border-dashed border-slate-300 space-y-2">
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-[#64748B]">Access</span>
+                          <span className="font-semibold text-[#334568]">Read-only Edge mirror</span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-[#64748B]">Origin Edge</span>
+                          <span className="font-semibold text-[#0B2545] text-right break-words">
+                            {drawerResource.originLabel || drawerResource.edgeLabel || '—'}
+                          </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-3">
+                          <span className="text-[#64748B]">Link status</span>
+                          <span className="font-semibold text-[#0B2545]">{drawerResource.linkStatus || '—'}</span>
+                        </div>
+                        {drawerResource.originInstallationId && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-[#64748B]">Origin installation</span>
+                            <span className="font-mono text-[10px] text-[#0B2545] break-all text-right">
+                              {drawerResource.originInstallationId}
+                            </span>
+                          </div>
+                        )}
+                        {drawerResource.mountAlias && (
+                          <div className="flex items-center justify-between gap-3">
+                            <span className="text-[#64748B]">Mount alias</span>
+                            <span className="font-semibold text-[#0B2545] text-right break-words">{drawerResource.mountAlias}</span>
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </div>
                 )}
 
@@ -1026,6 +1200,15 @@ export const KnowledgeGraphPage: React.FC = () => {
                     <History className="w-3.5 h-3.5" aria-hidden="true" />
                     Historian
                   </button>
+                  {drawerResource.mirrored && drawerResource.fleetInstallationId && (
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/edge/instances/${encodeURIComponent(drawerResource.fleetInstallationId || '')}`)}
+                      className="col-span-2 h-8 rounded-lg border border-[#CBD5E1] bg-white hover:bg-slate-50 text-xs font-semibold text-[#134074] inline-flex items-center justify-center gap-1.5"
+                    >
+                      Open Origin Edge
+                    </button>
+                  )}
                 </div>
 
                 <div className="p-3 rounded-xl border border-[#E2E8F0] space-y-2">

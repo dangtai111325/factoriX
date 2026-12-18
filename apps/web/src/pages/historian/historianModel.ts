@@ -25,7 +25,7 @@ export const MODES: { id: HistorianMode; label: string; short: string; explain: 
     id: 'operational',
     label: 'Raw',
     short: 'Raw',
-    explain: 'Every value the collector read, exactly as stored in the raw time-series store (kept for the raw retention period).',
+    explain: 'Every value the collector read, exactly as stored in the raw time-series store (kept for the raw retention period). For an Edge-mirrored source, this is whatever the Edge replication policy actually sent (LATEST = latest snapshot only, FULL_HISTORY = raw history).',
   },
   {
     id: 'recorded',
@@ -42,6 +42,22 @@ export const MODES: { id: HistorianMode; label: string; short: string; explain: 
       'The stored rows drawn as a continuous timeline: each value holds until the next stored change. Periods where the source was stale or bad stay empty instead of being filled in.',
   },
 ];
+
+/** Edge replication policy explanation: LATEST mirrors the current snapshot only; history is not replicated. */
+export const LATEST_POLICY_NOTE =
+  'Edge replication policy is LATEST: only the latest snapshot is mirrored to Center, so stored/reconstructed history and raw points over time are not replicated. Latest is the current snapshot, never counted as stored history.';
+
+export interface HistorianProvenance {
+  owner_kind?: string | null;
+  origin_installation_id?: string | null;
+  origin_label?: string | null;
+  link_status?: string | null;
+  effective_mode?: string | null;
+  fidelity?: string | null;
+  read_only?: boolean;
+  note?: string | null;
+  [key: string]: unknown;
+}
 
 export const RANGE_PRESETS: { id: string; label: string; ms: number }[] = [
   { id: '5m', label: '5m', ms: 5 * 60e3 },
@@ -415,6 +431,38 @@ export interface Series {
   /** Change-only data (recorded rows, model fields, subtables): silence is not a gap. */
   changeOnly: boolean;
   compare?: boolean;
+  provenance?: HistorianProvenance | null;
+  readOnly?: boolean;
+  coverage?: Record<string, unknown> | null;
+  sourceKind?: string | null;
+}
+
+export function isReplicatedSeries(s: Pick<Series, 'provenance' | 'readOnly'> | null | undefined): boolean {
+  const p = s?.provenance;
+  return Boolean(p && (p.owner_kind === 'EDGE_MIRROR' || p.origin_installation_id || p.origin_label));
+}
+
+/** True when the Edge replication policy for this series is LATEST (snapshot only, no replicated history). */
+export function isLatestOnlySeries(s: Pick<Series, 'provenance' | 'fidelity'> | null | undefined): boolean {
+  if (!s) return false;
+  const mode = String(s.provenance?.effective_mode || '').toUpperCase();
+  if (mode === 'LATEST') return true;
+  const fid = String(s.fidelity || s.provenance?.fidelity || '').toLowerCase();
+  return fid === 'latest_only';
+}
+
+export function provenanceSummary(s: Pick<Series, 'provenance' | 'readOnly' | 'fidelity'> | null | undefined): string | null {
+  if (!s) return null;
+  const p = s.provenance;
+  if (!isReplicatedSeries(s) && !isLatestOnlySeries(s)) return null;
+  const parts: string[] = [];
+  const origin = p?.origin_label || p?.origin_installation_id;
+  if (origin) parts.push(`Edge ${origin}`);
+  if (p?.link_status) parts.push(`link ${p.link_status}`);
+  if (isLatestOnlySeries(s)) parts.push('replication LATEST (snapshot only; history not replicated)');
+  else if (p?.effective_mode) parts.push(`replication ${p.effective_mode}`);
+  if (s.readOnly || p?.read_only) parts.push('read-only mirror');
+  return parts.join(' · ');
 }
 
 function toNumber(v: unknown): number | null {
@@ -451,6 +499,12 @@ export function normalizeSeries(sr: HistorianSeriesResult, color: string, fallba
     .filter((p) => Number.isFinite(p.t))
     .sort((a, b) => a.t - b.t);
   const changeOnly = !(sr.source_kind === 'signal' && (sr.fidelity === 'operational_full' || sr.fidelity === 'postgres_fallback'));
+  const extra = sr as HistorianSeriesResult & {
+    provenance?: HistorianProvenance | null;
+    read_only?: boolean;
+    coverage?: Record<string, unknown> | null;
+    source_kind?: string | null;
+  };
   return {
     token: sr.series_key,
     label: sr.display_name || fallbackLabel,
@@ -473,6 +527,10 @@ export function normalizeSeries(sr: HistorianSeriesResult, color: string, fallba
     segments: compare ? null : serverSegments(sr, changeOnly),
     changeOnly,
     compare,
+    provenance: extra.provenance ?? null,
+    readOnly: Boolean(extra.read_only || extra.provenance),
+    coverage: extra.coverage ?? null,
+    sourceKind: extra.source_kind ?? null,
   };
 }
 

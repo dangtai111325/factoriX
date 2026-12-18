@@ -669,6 +669,12 @@ class StorageRevisionService:
                     "model_field_path": path, "signal_id": None, "target_column": col,
                     "source_data_type": leaf["value_type"], "model_name": model["name"],
                     "model_revision": model["version"], "column_type": column.td_type,
+                    "source_origin": model.get("origin", "LOCAL"),
+                    **(
+                        {"origin_label": model["origin_label"], "origin_installation_id": model.get("origin_installation_id")}
+                        if model.get("origin") == "REPLICA"
+                        else {}
+                    ),
                 })
             elif kind == "signal":
                 sid = str(b.get("signal_id") or can.replace("sig:", ""))
@@ -679,37 +685,55 @@ class StorageRevisionService:
                     continue
                 sig = await fetch_one(
                     session,
-                    "SELECT id, key, data_type FROM signal_definitions WHERE tenant_id = :tenant_id AND id = :id AND status = 'ACTIVE'",
+                    "SELECT id, key, data_type, unit FROM signal_definitions WHERE tenant_id = :tenant_id AND id = :id AND status = 'ACTIVE'",
                     {"tenant_id": tenant_id, "id": sid_uuid},
                 )
                 source_data_type: str | None = str(sig["data_type"]) if sig else None
+                signal_key: str | None = str(sig["key"]) if sig and sig.get("key") is not None else None
+                signal_unit: str | None = sig.get("unit") if sig else None
+                origin_label: str | None = None
+                origin_installation_id: str | None = None
                 if not sig:
                     # A replicated Edge signal is a first-class source (EDGE-026): resolve it in
                     # replica_signals, keep its mapped Center id as the identity and never fake a local id.
                     rep = await fetch_one(
                         session,
-                        "SELECT center_id, key, data_type, status, accessible FROM replica_signals "
-                        "WHERE tenant_id = :tenant_id AND center_id = :id",
+                        "SELECT rs.center_id, rs.key, rs.data_type, rs.unit, rs.status, rs.accessible, "
+                        "       rs.origin_installation_id, fi.label AS origin_label, fi.enrollment_state "
+                        "FROM replica_signals rs "
+                        "LEFT JOIN fleet_installations fi ON fi.tenant_id = rs.tenant_id "
+                        "  AND fi.origin_installation_id = rs.origin_installation_id "
+                        "WHERE rs.tenant_id = :tenant_id AND rs.center_id = :id",
                         {"tenant_id": tenant_id, "id": sid_uuid},
                     )
                     if rep is None:
                         err(i, "SIGNAL_NOT_FOUND", "The selected signal does not exist or is not active.")
                         continue
-                    if not rep.get("accessible") or str(rep.get("status") or "") != "ACTIVE":
+                    if (not rep.get("accessible") or str(rep.get("status") or "") != "ACTIVE"
+                            or str(rep.get("enrollment_state") or "").upper() == "REVOKED"):
                         err(i, "REPLICA_SIGNAL_UNAVAILABLE",
                             "The replicated Edge signal is archived or no longer shared by its installation.")
                         continue
                     source_data_type = str(rep.get("data_type") or "float64")
+                    signal_key = str(rep.get("key")) if rep.get("key") is not None else None
+                    signal_unit = rep.get("unit")
+                    origin_label = str(rep.get("origin_label") or "") or None
+                    origin_installation_id = str(rep["origin_installation_id"]) if rep.get("origin_installation_id") else None
                 ok, msg = SB.StorageBindingService().validate_binding("signal", str(source_data_type), column.td_type)
                 if not ok:
                     err(i, "TYPE_MISMATCH", msg or "Type mismatch.")
                     continue
-                out.append({
+                binding_out = {
                     "source_kind": "signal", "canonical_id": f"sig:{sid_uuid}", "model_id": None,
                     "model_field_path": None, "signal_id": str(sid_uuid), "target_column": col,
                     "source_data_type": str(source_data_type), "column_type": column.td_type,
                     "source_origin": "LOCAL" if sig else "REPLICA",
-                })
+                    "signal_key": signal_key, "unit": signal_unit,
+                }
+                if origin_installation_id:
+                    binding_out["origin_installation_id"] = origin_installation_id
+                    binding_out["origin_label"] = origin_label or origin_installation_id
+                out.append(binding_out)
             else:
                 err(i, "SOURCE_KIND_REQUIRED", "Choose a Data Model field (or a signal) as the source.")
         if not errors and recording["row_assembly"] == "ATOMIC_EVENT":
@@ -1417,9 +1441,12 @@ async def load_models(session: AsyncSession, tenant_id: UUID, model_ids: list[st
     replica_rows = await fetch_all(
         session,
         """
-        SELECT center_id AS id, name AS display_name, fields_json, mapped_resource_id AS resource_id
-        FROM replica_models
-        WHERE tenant_id = :tenant_id AND accessible = TRUE AND status <> 'ARCHIVED' AND center_id = ANY(:ids)
+        SELECT rm.center_id AS id, rm.name AS display_name, rm.fields_json, rm.mapped_resource_id AS resource_id,
+               rm.origin_installation_id, fi.label AS origin_label
+        FROM replica_models rm
+        LEFT JOIN fleet_installations fi ON fi.tenant_id = rm.tenant_id
+          AND fi.origin_installation_id = rm.origin_installation_id
+        WHERE rm.tenant_id = :tenant_id AND rm.accessible = TRUE AND rm.status <> 'ARCHIVED' AND rm.center_id = ANY(:ids)
         """,
         {"tenant_id": tenant_id, "ids": valid_ids},
     )
@@ -1446,6 +1473,8 @@ async def load_models(session: AsyncSession, tenant_id: UUID, model_ids: list[st
             "name": r["display_name"], "kind": "STATE", "version": 1,
             "leaves": leaves, "spec_json": None, "resource_id": r.get("resource_id"),
             "origin": "REPLICA",
+            "origin_installation_id": str(r["origin_installation_id"]) if r.get("origin_installation_id") else None,
+            "origin_label": str(r.get("origin_label") or r.get("origin_installation_id") or "") or None,
         }
     return models
 

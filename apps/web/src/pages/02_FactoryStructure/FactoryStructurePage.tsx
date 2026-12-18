@@ -15,6 +15,9 @@ import {
   MoreHorizontal,
   RefreshCw,
   X,
+  Link2,
+  Copy,
+  Layers,
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/common/Button';
@@ -41,6 +44,11 @@ import { EditResourceModal } from '../../components/modals/EditResourceModal';
 import { MoveResourceModal } from '../../components/modals/MoveResourceModal';
 import { ImportTopicsModal } from '../../components/modals/ImportTopicsModal';
 import { ArchiveResourceModal } from '../../components/modals/ArchiveResourceModal';
+import {
+  CloneResourceModal,
+  InsertResourceModal,
+  ReferenceResourceModal,
+} from '../../components/modals/ResourceHierarchyModals';
 import { translateApiError } from '../../utils/apiErrors';
 import { AuditRow, describeAudit } from '../../utils/auditText';
 import { formatTimestamp, formatCurrentSignalValue, normalizeQuality, QUALITY_HINT, QUALITY_LABEL, timeAgo } from '../../lib/format';
@@ -57,6 +65,12 @@ import {
   filterResourcesWithAncestors,
   hasChildren,
   HierarchyTreeNode,
+  incomingReferences,
+  isMirroredResource,
+  outgoingReferences,
+  referencePathsFor,
+  ResourceRelationEdge,
+  uniqueResourcesById,
 } from '../../utils/resourceHierarchy';
 
 /**
@@ -341,6 +355,11 @@ export const FactoryStructurePage: React.FC = () => {
   const moveDeepLinkPending = useRef(searchParams.get('modal') === 'move');
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [archiveTarget, setArchiveTarget] = useState<ResourceNode | null>(null);
+  const [insertTargetId, setInsertTargetId] = useState<string | null>(null);
+  const [insertMode, setInsertMode] = useState<'wrap' | 'under'>('wrap');
+  const [referenceAnchorId, setReferenceAnchorId] = useState<string | null>(null);
+  const [cloneSourceId, setCloneSourceId] = useState<string | null>(null);
+  const [referenceEdges, setReferenceEdges] = useState<ResourceRelationEdge[]>([]);
 
   // R3-HS-01: shared toast. An Undo toast stays at least 15 s, pauses on hover / focus, and its
   // action is a keyboard-reachable button (also Ctrl+Z).
@@ -404,9 +423,21 @@ export const FactoryStructurePage: React.FC = () => {
   }, [mountedNodes]);
 
   const resources = useMemo(
-    () => enrichResourceCounts([...rawResources, ...mirroredAsNodes], signals),
+    () => enrichResourceCounts(uniqueResourcesById([...rawResources, ...mirroredAsNodes]), signals),
     [rawResources, mirroredAsNodes, signals],
   );
+
+  const loadReferenceEdges = useCallback(async () => {
+    try {
+      const res = await api<{ items?: ResourceRelationEdge[] }>('/api/v1/resource-relations?relation_code=REFERENCES');
+      setReferenceEdges(res?.items || []);
+    } catch {
+      // Keep the previous list if the relation list is transiently unavailable.
+    }
+  }, []);
+  useEffect(() => {
+    void loadReferenceEdges();
+  }, [loadReferenceEdges]);
 
   const showToast = useCallback((next: ToastSpec) => showToastSpec(next), [showToastSpec]);
 
@@ -414,10 +445,11 @@ export const FactoryStructurePage: React.FC = () => {
     try {
       await refresh();
       await loadCenterMounts();
+      await loadReferenceEdges();
     } catch (caught) {
       setPageError(`The model could not be reloaded: ${translateApiError(caught)}`);
     }
-  }, [refresh, loadCenterMounts]);
+  }, [refresh, loadCenterMounts, loadReferenceEdges]);
 
   // Another tab, another admin or an Edge catalog push changed the model: refetch what this page shows.
   useCatalogSync(['resources', 'signals'], () => {
@@ -481,6 +513,20 @@ export const FactoryStructurePage: React.FC = () => {
     resources.find((r) => r.id === selectedResourceId) || fallbackSelection(resources, lastShownRef.current);
   if (selectedResource) lastShownRef.current = selectedResource;
   const selectedId = selectedResource?.id || '';
+  const selectedMirrorInfo = selectedResource ? mirroredById.get(selectedResource.id) : undefined;
+  const selectedIsMirrored = Boolean(selectedMirrorInfo) || isMirroredResource(selectedResource);
+  const selectedIncomingReferences = useMemo(
+    () => incomingReferences(referenceEdges, selectedId),
+    [referenceEdges, selectedId],
+  );
+  const selectedOutgoingReferences = useMemo(
+    () => outgoingReferences(referenceEdges, selectedId),
+    [referenceEdges, selectedId],
+  );
+  const selectedReferencePaths = useMemo(
+    () => (selectedId ? referencePathsFor(resources, referenceEdges, selectedId) : []),
+    [resources, referenceEdges, selectedId],
+  );
 
   // Apply a deep link (?resourceId=) once per link, not on every data refresh; otherwise commit the
   // fallback so the shared selection names the resource shown.
@@ -593,10 +639,10 @@ export const FactoryStructurePage: React.FC = () => {
     const seen = new Set<string>();
     while (cursor && !seen.has(cursor.id)) {
       seen.add(cursor.id);
-      if (allowedChildTypes(cursor.type).length > 0) return cursor.id;
+      if (!isMirroredResource(cursor) && allowedChildTypes(cursor.type).length > 0) return cursor.id;
       cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
     }
-    return selectedResource.id;
+    return isMirroredResource(selectedResource) ? null : selectedResource.id;
   }, [resources, selectedResource]);
   const defaultAddParentName = resources.find((item) => item.id === defaultAddParentId)?.name || '';
 
@@ -618,7 +664,7 @@ export const FactoryStructurePage: React.FC = () => {
       setDetail(null);
       return;
     }
-    const mirror = mirroredById.get(selectedId);
+    const mirror = mirroredById.get(selectedId) || rawResources.find((row) => row.id === selectedId && isMirroredResource(row));
     if (mirror) {
       setAuditRows([]);
       setAuditState('idle');
@@ -687,6 +733,9 @@ export const FactoryStructurePage: React.FC = () => {
   // Resources the open Edit / Move dialogs act on (pinned by id; data refreshed from the model).
   const editTarget = editTargetId ? resources.find((item) => item.id === editTargetId) || null : null;
   const moveTarget = moveTargetId ? resources.find((item) => item.id === moveTargetId) || null : null;
+  const insertTarget = insertTargetId ? resources.find((item) => item.id === insertTargetId) || null : null;
+  const referenceAnchor = referenceAnchorId ? resources.find((item) => item.id === referenceAnchorId) || null : null;
+  const cloneSource = cloneSourceId ? resources.find((item) => item.id === cloneSourceId) || null : null;
 
   /** Move through the API directly: a failed reload after a successful move is not a failed move. */
   const moveTo = useCallback(
@@ -810,6 +859,117 @@ export const FactoryStructurePage: React.FC = () => {
     return { success: true };
   };
 
+  const handlePromoteResource = async (target: ResourceNode): Promise<{ success: boolean; error?: string }> => {
+    try {
+      await api(`/api/v1/resources/${encodeURIComponent(target.id)}/promote`, {
+        method: 'POST',
+        body: JSON.stringify({ version: Number(target.attributes?.version || 1), preview: false }),
+      });
+    } catch (caught) {
+      return { success: false, error: translateApiError(caught) };
+    }
+    setSelectedResourceId(target.parentId || '');
+    expectModel((list) => !list.some((item) => item.id === target.id));
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources', 'signals');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    setPageError(null);
+    showToast({ message: `Promoted children and removed "${target.name}"`, tone: 'info' });
+    return { success: true };
+  };
+
+  const handleUnlinkReference = async (edge: ResourceRelationEdge) => {
+    if (!selectedId || (edge.from_id !== selectedId && edge.to_id !== selectedId)) return;
+    try {
+      await api(`/api/v1/resources/${encodeURIComponent(selectedId)}/references/${encodeURIComponent(edge.id)}`, {
+        method: 'DELETE',
+      });
+    } catch (caught) {
+      showToast({ message: translateApiError(caught), tone: 'error' });
+      return;
+    }
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message: 'Reference removed; the shared asset and its history are unchanged', tone: 'info' });
+  };
+
+  const handleLinkExisting = async (targetId: string, parentId: string | null) => {
+    if (!parentId) throw new Error('Choose a parent location first to link an existing asset.');
+    await api(`/api/v1/resources/${encodeURIComponent(parentId)}/references`, {
+      method: 'POST',
+      body: JSON.stringify({ target_id: targetId }),
+    });
+    const target = resources.find((item) => item.id === targetId);
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message: `Linked "${target?.name || 'existing asset'}"`, tone: 'info' });
+  };
+
+  const handleCloneExisting = async (sourceId: string, input: NewResourceInput) => {
+    const source = resources.find((item) => item.id === sourceId);
+    if (!source) throw new Error('The source asset is no longer in the model.');
+    const created = await api<{ id: string; name?: string; code?: string }>(
+      `/api/v1/resources/${encodeURIComponent(sourceId)}/clone`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          version: Number(source.attributes?.version || 1),
+          parent_id: input.parent_id,
+          name: input.name,
+          code: input.code,
+          include_descendants: false,
+        }),
+      },
+    );
+    const newId = created?.id;
+    if (newId) {
+      expectModel((list) => list.some((item) => item.id === newId));
+      setSelectedResourceId(newId);
+    }
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message: `Cloned configuration as "${created?.name || input.name}"`, tone: 'info' });
+  };
+
+  const handleInsertSuccess = async ({ message, selectId }: { message: string; selectId?: string }) => {
+    if (selectId) {
+      setSelectedResourceId(selectId);
+      expectModel((list) => list.some((item) => item.id === selectId));
+    }
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message, tone: 'info' });
+  };
+
+  const handleReferenceSuccess = async ({ message }: { message: string }) => {
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message, tone: 'info' });
+  };
+
+  const handleCloneSuccess = async ({ message, newId }: { message: string; newId?: string }) => {
+    if (newId) {
+      setSelectedResourceId(newId);
+      expectModel((list) => list.some((item) => item.id === newId));
+    }
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message, tone: 'info' });
+  };
+
   const handleTreeKeyNavigate = useCallback(
     (event: React.KeyboardEvent, node: HierarchyTreeNode) => {
       const { resource, children } = node;
@@ -871,6 +1031,10 @@ export const FactoryStructurePage: React.FC = () => {
       }
       if (event.key === 'F2') {
         event.preventDefault();
+        if (mirroredById.has(resource.id) || isMirroredResource(resource)) {
+          showToast({ message: 'Mirrored Edge resources are read-only.', tone: 'error' });
+          return;
+        }
         setSelectedResourceId(resource.id);
         setEditTargetId(resource.id);
         return;
@@ -878,6 +1042,10 @@ export const FactoryStructurePage: React.FC = () => {
       if (event.key === 'Delete') {
         // Opens the confirmation dialog; nothing is archived without it.
         event.preventDefault();
+        if (mirroredById.has(resource.id) || isMirroredResource(resource)) {
+          showToast({ message: 'Mirrored Edge resources are read-only.', tone: 'error' });
+          return;
+        }
         setSelectedResourceId(resource.id);
         setArchiveTarget(resource);
         return;
@@ -902,7 +1070,7 @@ export const FactoryStructurePage: React.FC = () => {
         }
       }
     },
-    [expandedNodes, flatVisibleOrder, setSelectedResourceId, toggleExpand, treeSource],
+    [expandedNodes, flatVisibleOrder, mirroredById, setSelectedResourceId, showToast, toggleExpand, treeSource],
   );
 
   const goToAddData = () => {
@@ -955,6 +1123,8 @@ export const FactoryStructurePage: React.FC = () => {
           resources={resources}
           defaultParentId={null}
           onAddResource={handleCreateResource}
+          onLinkExisting={handleLinkExisting}
+          onCloneExisting={handleCloneExisting}
         />
         <ImportTopicsModal
           isOpen={isImportModalOpen}
@@ -1294,22 +1464,29 @@ export const FactoryStructurePage: React.FC = () => {
                   <Badge variant={selectedStatus.variant} dot={selectedSignals.length > 0}>
                     {selectedStatus.label}
                   </Badge>
-                  {mirroredById.has(selectedResource.id) && (
+                  {selectedIsMirrored && (
                     <Badge variant="neutral">
-                      Read-only Edge · {mirroredById.get(selectedResource.id)?.edge_label}
+                      Read-only Edge
+                      {selectedMirrorInfo?.edge_label
+                        ? ` · ${selectedMirrorInfo.edge_label}`
+                        : (selectedResource as Record<string, unknown>).edge_label
+                          ? ` · ${String((selectedResource as Record<string, unknown>).edge_label)}`
+                          : ''}
                     </Badge>
                   )}
                 </div>
               </div>
-              {mirroredById.has(selectedResource.id) ? (
+              {selectedIsMirrored ? (
                 <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => navigate(`/edge/instances/${encodeURIComponent(mirroredById.get(selectedResource.id)!.fleet_installation_id)}`)}
-                  >
-                    Open Origin Edge
-                  </Button>
+                  {selectedMirrorInfo?.fleet_installation_id && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => navigate(`/edge/instances/${encodeURIComponent(selectedMirrorInfo.fleet_installation_id)}`)}
+                    >
+                      Open Origin Edge
+                    </Button>
+                  )}
                 </div>
               ) : (
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -1325,6 +1502,40 @@ export const FactoryStructurePage: React.FC = () => {
                   ariaLabel={`More actions for ${selectedResource.name}`}
                   icon={<MoreHorizontal className="w-3.5 h-3.5" />}
                   items={[
+                    {
+                      key: 'insert-parent',
+                      label: 'Insert parent above…',
+                      icon: <Layers className="w-4 h-4" />,
+                      onSelect: () => {
+                        setInsertMode('wrap');
+                        setInsertTargetId(selectedResource.id);
+                      },
+                    },
+                    ...(childResources.length > 0
+                      ? [
+                          {
+                            key: 'insert-under',
+                            label: 'Insert level for children…',
+                            icon: <Layers className="w-4 h-4" />,
+                            onSelect: () => {
+                              setInsertMode('under');
+                              setInsertTargetId(selectedResource.id);
+                            },
+                          },
+                        ]
+                      : []),
+                    {
+                      key: 'clone',
+                      label: 'Clone configuration…',
+                      icon: <Copy className="w-4 h-4" />,
+                      onSelect: () => setCloneSourceId(selectedResource.id),
+                    },
+                    {
+                      key: 'reference',
+                      label: 'Link existing asset…',
+                      icon: <Link2 className="w-4 h-4" />,
+                      onSelect: () => setReferenceAnchorId(selectedResource.id),
+                    },
                     {
                       key: 'move',
                       label: 'Move…',
@@ -1418,6 +1629,105 @@ export const FactoryStructurePage: React.FC = () => {
             </Card>
           </div>
 
+          <Card title="References" subtitle="Secondary links; primary parent and counts are unchanged">
+            <div className="space-y-2.5 text-[12px]">
+              {selectedIncomingReferences.length === 0 && selectedOutgoingReferences.length === 0 ? (
+                <p className="text-[#94A3B8]">
+                  No secondary references. A shared asset keeps one ID and one primary hierarchy path.
+                </p>
+              ) : (
+                <>
+                  {selectedIncomingReferences.length > 0 && (
+                    <div>
+                      <span className="text-[#94A3B8] block text-[11px] uppercase font-bold mb-1">Linked from</span>
+                      <ul className="divide-y divide-[#F1F5FA]">
+                        {selectedIncomingReferences.map((edge) => (
+                          <li key={edge.id} className="py-1.5 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedResourceId(edge.from_id)}
+                              className="text-left min-w-0 hover:underline"
+                            >
+                              <span className="block truncate font-semibold text-[#111B37]">
+                                {edge.from_name || edge.from_id}
+                              </span>
+                              <span className="block truncate text-[10px] font-mono text-[#657794]" title={edge.from_path || ''}>
+                                {edge.from_path || edge.from_code}
+                              </span>
+                            </button>
+                            {!selectedIsMirrored && (
+                              <button
+                                type="button"
+                                onClick={() => void handleUnlinkReference(edge)}
+                                className="text-[11px] text-[#DB2028] font-semibold hover:underline shrink-0"
+                              >
+                                Unlink
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {selectedOutgoingReferences.length > 0 && (
+                    <div>
+                      <span className="text-[#94A3B8] block text-[11px] uppercase font-bold mb-1">Linked assets</span>
+                      <ul className="divide-y divide-[#F1F5FA]">
+                        {selectedOutgoingReferences.map((edge) => (
+                          <li key={edge.id} className="py-1.5 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedResourceId(edge.to_id)}
+                              className="text-left min-w-0 hover:underline"
+                            >
+                              <span className="block truncate font-semibold text-[#111B37]">
+                                {edge.to_name || edge.to_id}{' '}
+                                <span className="font-mono text-[10px] text-[#657794]">{edge.to_code}</span>
+                              </span>
+                              <span className="block truncate text-[10px] font-mono text-[#657794]" title={edge.to_path || ''}>
+                                {edge.to_path}
+                              </span>
+                            </button>
+                            {!selectedIsMirrored && (
+                              <button
+                                type="button"
+                                onClick={() => void handleUnlinkReference(edge)}
+                                className="text-[11px] text-[#DB2028] font-semibold hover:underline shrink-0"
+                              >
+                                Unlink
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+              {selectedReferencePaths.length > 0 && (
+                <div className="pt-2 border-t border-[#E3EAF3] text-[11px] text-[#657794] space-y-0.5">
+                  <span className="block text-[#94A3B8] text-[10px] uppercase font-bold">All paths for {selectedResource.name}</span>
+                  {selectedReferencePaths.map((item) => (
+                    <p key={item.relationId} className="break-all font-mono" title={item.path}>
+                      {item.path}
+                    </p>
+                  ))}
+                </div>
+              )}
+              {!selectedIsMirrored && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="w-full"
+                  icon={<Link2 className="w-3.5 h-3.5" />}
+                  onClick={() => setReferenceAnchorId(selectedResource.id)}
+                >
+                  Link existing asset
+                </Button>
+              )}
+            </div>
+          </Card>
+
           <Card title="Change history" subtitle={`Changes made to ${selectedResource.name}`}>
             {auditState === 'error' ? (
               <p className="text-[12px] text-[#94A3B8] py-2">
@@ -1459,6 +1769,8 @@ export const FactoryStructurePage: React.FC = () => {
         resources={resources}
         defaultParentId={defaultAddParentId}
         onAddResource={handleCreateResource}
+        onLinkExisting={handleLinkExisting}
+        onCloneExisting={handleCloneExisting}
       />
 
       <ImportTopicsModal
@@ -1509,7 +1821,39 @@ export const FactoryStructurePage: React.FC = () => {
         signalCount={archiveTarget ? signals.filter((s) => s.resourceId === archiveTarget.id).length : 0}
         onClose={() => setArchiveTarget(null)}
         onConfirm={confirmArchive}
+        onPromote={archiveTarget ? () => handlePromoteResource(archiveTarget) : undefined}
       />
+
+      {insertTarget && (
+        <InsertResourceModal
+          isOpen
+          onClose={() => setInsertTargetId(null)}
+          target={insertTarget}
+          allResources={resources}
+          initialMode={insertMode}
+          onSuccess={handleInsertSuccess}
+        />
+      )}
+
+      {referenceAnchor && (
+        <ReferenceResourceModal
+          isOpen
+          onClose={() => setReferenceAnchorId(null)}
+          anchor={referenceAnchor}
+          allResources={resources}
+          onSuccess={handleReferenceSuccess}
+        />
+      )}
+
+      {cloneSource && (
+        <CloneResourceModal
+          isOpen
+          onClose={() => setCloneSourceId(null)}
+          source={cloneSource}
+          allResources={resources}
+          onSuccess={handleCloneSuccess}
+        />
+      )}
 
       {isAttachOpen && (
         <ModalPortal>

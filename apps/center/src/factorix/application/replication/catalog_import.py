@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hmac
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -21,6 +21,20 @@ def _is_postgres(session: AsyncSession) -> bool:
         return getattr(getattr(bind, "dialect", None), "name", "") == "postgresql"
     except Exception:
         return False
+
+
+def _parse_optional_ts(value: Any) -> datetime | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str):
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return None
 
 
 async def _sync_tx(session: AsyncSession, lock_key: int) -> None:
@@ -260,15 +274,20 @@ async def _activate_staged_snapshot(
         )
 
     for rel in merged["relations"]:
-        f_cid = id_cache.get(("resource", str(rel["from_origin_id"])))
-        t_cid = id_cache.get(("resource", str(rel["to_origin_id"])))
+        from_kind = str(rel.get("from_kind") or "resource")
+        to_kind = str(rel.get("to_kind") or "resource")
+        f_cid = id_cache.get((from_kind, str(rel["from_origin_id"])))
+        t_cid = id_cache.get((to_kind, str(rel["to_origin_id"])))
         if f_cid is None or t_cid is None:
-            continue  # drop cross-scope relation safely
+            continue  # drop cross-scope / unavailable-endpoint relation safely
         await execute(
             session,
             """
-            INSERT INTO replica_relations (center_id, tenant_id, origin_installation_id, origin_id, mapped_from_id, mapped_to_id, relation_code)
-            VALUES (:cid, :tid, :oiid, :oid, :fcid, :tcid, :code)
+            INSERT INTO replica_relations (
+                center_id, tenant_id, origin_installation_id, origin_id, mapped_from_id, mapped_to_id,
+                relation_code, valid_from, valid_to
+            )
+            VALUES (:cid, :tid, :oiid, :oid, :fcid, :tcid, :code, :vfrom, :vto)
             """,
             {
                 "cid": id_cache[("relation", str(rel["origin_id"]))],
@@ -278,6 +297,8 @@ async def _activate_staged_snapshot(
                 "fcid": f_cid,
                 "tcid": t_cid,
                 "code": str(rel["relation_code"]),
+                "vfrom": _parse_optional_ts(rel.get("valid_from")),
+                "vto": _parse_optional_ts(rel.get("valid_to")),
             },
         )
 
@@ -285,8 +306,11 @@ async def _activate_staged_snapshot(
         await execute(
             session,
             """
-            INSERT INTO replica_connections (center_id, tenant_id, origin_installation_id, origin_id, name, protocol, status, health, version, accessible)
-            VALUES (:cid, :tid, :oiid, :oid, :name, :proto, :st, :health, :ver, TRUE)
+            INSERT INTO replica_connections (
+                center_id, tenant_id, origin_installation_id, origin_id, name, protocol, status, health,
+                last_success_at, version, accessible
+            )
+            VALUES (:cid, :tid, :oiid, :oid, :name, :proto, :st, :health, :last_success_at, :ver, TRUE)
             """,
             {
                 "cid": id_cache[("connection", str(conn["origin_id"]))],
@@ -297,6 +321,7 @@ async def _activate_staged_snapshot(
                 "proto": str(conn["protocol"]),
                 "st": str(conn["status"]),
                 "health": str(conn.get("health") or "UNKNOWN"),
+                "last_success_at": _parse_optional_ts(conn.get("last_success_at")),
                 "ver": int(conn.get("version") or 1),
             },
         )
@@ -601,8 +626,16 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
         )
         if kind == "resource":
             if op == "TOMBSTONE":
-                await execute(session, "UPDATE replica_resources SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid", {"cid": cid, "now": now})
-                await execute(session, "UPDATE replica_signals SET accessible = FALSE, updated_at = :now WHERE tenant_id = :tid AND mapped_resource_id = :cid", {"tid": tenant_id, "cid": cid, "now": now})
+                await execute(
+                    session,
+                    "UPDATE replica_resources SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid AND tenant_id = :tid",
+                    {"cid": cid, "tid": tenant_id, "now": now},
+                )
+                await execute(
+                    session,
+                    "UPDATE replica_signals SET accessible = FALSE, updated_at = :now WHERE tenant_id = :tid AND mapped_resource_id = :cid",
+                    {"tid": tenant_id, "cid": cid, "now": now},
+                )
             else:
                 parent_oid = payload.get("origin_parent_id")
                 parent_cid = (
@@ -617,16 +650,31 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
                     if parent_oid
                     else None
                 )
+                type_oid = payload.get("origin_type_id")
+                type_cid = (
+                    await resolve_or_create_center_id(
+                        session,
+                        tenant_id=tenant_id,
+                        origin_installation_id=origin_inst_id,
+                        origin_tenant_id=origin_tenant_id,
+                        kind="resource_type",
+                        origin_id=UUID(str(type_oid)),
+                    )
+                    if type_oid
+                    else None
+                )
                 await execute(
                     session,
                     """
                     INSERT INTO replica_resources (
-                        center_id, tenant_id, origin_installation_id, origin_id, mapped_parent_id,
+                        center_id, tenant_id, origin_installation_id, origin_id, mapped_parent_id, mapped_type_id,
                         type_key, code, name, description, status, revision, accessible, updated_at
                     )
-                    VALUES (:cid, :tid, :oiid, :oid, :mpid, :tkey, :code, :name, :desc, :st, :rev, TRUE, :now)
+                    VALUES (:cid, :tid, :oiid, :oid, :mpid, :mtid, :tkey, :code, :name, :desc, :st, :rev, TRUE, :now)
                     ON CONFLICT (center_id) DO UPDATE SET
                         mapped_parent_id = EXCLUDED.mapped_parent_id,
+                        mapped_type_id = COALESCE(EXCLUDED.mapped_type_id, replica_resources.mapped_type_id),
+                        type_key = EXCLUDED.type_key,
                         code = EXCLUDED.code,
                         name = EXCLUDED.name,
                         description = EXCLUDED.description,
@@ -641,6 +689,7 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
                         "oiid": origin_inst_id,
                         "oid": origin_id,
                         "mpid": parent_cid,
+                        "mtid": type_cid,
                         "tkey": str(payload.get("type_key") or "ASSET"),
                         "code": str(payload.get("code") or str(origin_id)[:8]),
                         "name": str(payload.get("name") or "Resource"),
@@ -652,7 +701,11 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
                 )
         elif kind == "signal":
             if op == "TOMBSTONE":
-                await execute(session, "UPDATE replica_signals SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid", {"cid": cid, "now": now})
+                await execute(
+                    session,
+                    "UPDATE replica_signals SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid AND tenant_id = :tid",
+                    {"cid": cid, "tid": tenant_id, "now": now},
+                )
             else:
                 res_oid = payload.get("origin_resource_id") or payload.get("resource_id")
                 res_cid = (
@@ -684,6 +737,7 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
                         expected_interval_ms = EXCLUDED.expected_interval_ms,
                         status = EXCLUDED.status,
                         version = EXCLUDED.version,
+                        history_capable = EXCLUDED.history_capable,
                         accessible = TRUE,
                         updated_at = EXCLUDED.updated_at
                     """,
@@ -706,16 +760,24 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
                 )
         elif kind == "connection":
             if op == "TOMBSTONE":
-                await execute(session, "UPDATE replica_connections SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid", {"cid": cid, "now": now})
+                await execute(
+                    session,
+                    "UPDATE replica_connections SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid AND tenant_id = :tid",
+                    {"cid": cid, "tid": tenant_id, "now": now},
+                )
             else:
                 await execute(
                     session,
                     """
-                    INSERT INTO replica_connections (center_id, tenant_id, origin_installation_id, origin_id, name, protocol, status, health, accessible, updated_at)
-                    VALUES (:cid, :tid, :oiid, :oid, :name, :proto, :st, :health, TRUE, :now)
+                    INSERT INTO replica_connections (
+                        center_id, tenant_id, origin_installation_id, origin_id, name, protocol, status, health,
+                        last_success_at, version, accessible, updated_at
+                    )
+                    VALUES (:cid, :tid, :oiid, :oid, :name, :proto, :st, :health, :last_success_at, :ver, TRUE, :now)
                     ON CONFLICT (center_id) DO UPDATE SET
                         name = EXCLUDED.name, protocol = EXCLUDED.protocol, status = EXCLUDED.status,
-                        health = EXCLUDED.health, accessible = TRUE, updated_at = EXCLUDED.updated_at
+                        health = EXCLUDED.health, last_success_at = EXCLUDED.last_success_at,
+                        version = EXCLUDED.version, accessible = TRUE, updated_at = EXCLUDED.updated_at
                     """,
                     {
                         "cid": cid,
@@ -726,33 +788,122 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
                         "proto": str(payload.get("protocol") or "MODBUS_TCP"),
                         "st": str(payload.get("status") or "ACTIVE"),
                         "health": str(payload.get("health") or "HEALTHY"),
+                        "last_success_at": _parse_optional_ts(payload.get("last_success_at")),
+                        "ver": int(payload.get("version") or 1),
                         "now": now,
                     },
                 )
+        elif kind == "relation":
+            if op == "TOMBSTONE":
+                await execute(
+                    session,
+                    "UPDATE replica_relations SET valid_to = :now WHERE center_id = :cid AND tenant_id = :tid",
+                    {"cid": cid, "tid": tenant_id, "now": now},
+                )
+            else:
+                from_kind = str(payload.get("from_kind") or "resource")
+                to_kind = str(payload.get("to_kind") or "resource")
+                f_oid = payload.get("from_origin_id")
+                t_oid = payload.get("to_origin_id")
+                f_cid = (
+                    await resolve_or_create_center_id(
+                        session,
+                        tenant_id=tenant_id,
+                        origin_installation_id=origin_inst_id,
+                        origin_tenant_id=origin_tenant_id,
+                        kind=from_kind,
+                        origin_id=UUID(str(f_oid)),
+                    )
+                    if f_oid
+                    else None
+                )
+                t_cid = (
+                    await resolve_or_create_center_id(
+                        session,
+                        tenant_id=tenant_id,
+                        origin_installation_id=origin_inst_id,
+                        origin_tenant_id=origin_tenant_id,
+                        kind=to_kind,
+                        origin_id=UUID(str(t_oid)),
+                    )
+                    if t_oid
+                    else None
+                )
+                if f_cid is not None and t_cid is not None and payload.get("relation_code"):
+                    await execute(
+                        session,
+                        """
+                        INSERT INTO replica_relations (
+                            center_id, tenant_id, origin_installation_id, origin_id, mapped_from_id,
+                            mapped_to_id, relation_code, valid_from, valid_to
+                        )
+                        VALUES (:cid, :tid, :oiid, :oid, :fcid, :tcid, :code, :vfrom, :vto)
+                        ON CONFLICT (center_id) DO UPDATE SET
+                            mapped_from_id = EXCLUDED.mapped_from_id,
+                            mapped_to_id = EXCLUDED.mapped_to_id,
+                            relation_code = EXCLUDED.relation_code,
+                            valid_from = EXCLUDED.valid_from,
+                            valid_to = EXCLUDED.valid_to
+                        """,
+                        {
+                            "cid": cid,
+                            "tid": tenant_id,
+                            "oiid": origin_inst_id,
+                            "oid": origin_id,
+                            "fcid": f_cid,
+                            "tcid": t_cid,
+                            "code": str(payload.get("relation_code")),
+                            "vfrom": _parse_optional_ts(payload.get("valid_from")),
+                            "vto": _parse_optional_ts(payload.get("valid_to")),
+                        },
+                    )
         elif kind == "model":
             if op == "TOMBSTONE":
-                await execute(session, "UPDATE replica_models SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid", {"cid": cid, "now": now})
+                await execute(
+                    session,
+                    "UPDATE replica_models SET status = 'ARCHIVED', accessible = FALSE, updated_at = :now WHERE center_id = :cid AND tenant_id = :tid",
+                    {"cid": cid, "tid": tenant_id, "now": now},
+                )
             else:
+                res_oid = payload.get("origin_resource_id") or payload.get("resource_id")
+                res_cid = (
+                    await resolve_or_create_center_id(
+                        session,
+                        tenant_id=tenant_id,
+                        origin_installation_id=origin_inst_id,
+                        origin_tenant_id=origin_tenant_id,
+                        kind="resource",
+                        origin_id=UUID(str(res_oid)),
+                    )
+                    if res_oid
+                    else None
+                )
                 await execute(
                     session,
                     """
-                    INSERT INTO replica_models (center_id, tenant_id, origin_installation_id, origin_id, name, status, schema_version, fields_json, safe_spec_json, revision, accessible, updated_at)
-                    VALUES (:cid, :tid, :oiid, :oid, :name, :st, :sver, CAST(:fields AS jsonb), CAST(:spec AS jsonb), :rev, TRUE, :now)
+                    INSERT INTO replica_models (
+                        center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id,
+                        name, status, schema_version, fields_json, safe_spec_json, revision, accessible, updated_at
+                    )
+                    VALUES (:cid, :tid, :oiid, :oid, :rcid, :name, :st, :sver, CAST(:fields AS jsonb), CAST(:spec AS jsonb), :rev, TRUE, :now)
                     ON CONFLICT (center_id) DO UPDATE SET
-                        name = EXCLUDED.name, status = EXCLUDED.status, fields_json = EXCLUDED.fields_json,
-                        safe_spec_json = EXCLUDED.safe_spec_json, revision = EXCLUDED.revision, accessible = TRUE, updated_at = EXCLUDED.updated_at
+                        mapped_resource_id = COALESCE(EXCLUDED.mapped_resource_id, replica_models.mapped_resource_id),
+                        name = EXCLUDED.name, status = EXCLUDED.status, schema_version = EXCLUDED.schema_version,
+                        fields_json = EXCLUDED.fields_json, safe_spec_json = EXCLUDED.safe_spec_json,
+                        revision = EXCLUDED.revision, accessible = TRUE, updated_at = EXCLUDED.updated_at
                     """,
                     {
                         "cid": cid,
                         "tid": tenant_id,
                         "oiid": origin_inst_id,
                         "oid": origin_id,
+                        "rcid": res_cid,
                         "name": str(payload.get("name") or "Model"),
                         "st": str(payload.get("status") or "RUNNING"),
                         "sver": int(payload.get("schema_version") or 1),
                         "fields": canonical_json(payload.get("fields") or []),
                         "spec": canonical_json(payload.get("safe_spec") or {}),
-                        "rev": int(payload.get("revision") or 1),
+                        "rev": int(payload.get("revision") or ch.get("revision") or 1),
                         "now": now,
                     },
                 )

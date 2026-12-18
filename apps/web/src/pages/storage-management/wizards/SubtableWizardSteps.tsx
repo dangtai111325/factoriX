@@ -10,7 +10,8 @@
  * - No simulated rows are shown anywhere (G-09).
  */
 import React, { useEffect, useMemo, useState } from 'react';
-import { AlertTriangle, Check, ChevronDown, ChevronRight, Info, Link2, Loader2, Search, Unlink } from 'lucide-react';
+import { AlertTriangle, Check, ChevronDown, ChevronRight, Info, Link2, Loader2, Lock, Radio, Search, Unlink } from 'lucide-react';
+import { api } from '../../../api/client';
 import {
   FieldBindingIntent,
   FactoryRef,
@@ -75,28 +76,43 @@ export function valueColumns(stable: TDStable | null | undefined): TDColumn[] {
 }
 
 const TYPE_COMPAT: Record<string, string[]> = {
-  float: ['DOUBLE', 'FLOAT'],
-  int: ['BIGINT', 'INT', 'SMALLINT', 'TINYINT', 'DOUBLE'],
-  bool: ['BOOL', 'TINYINT', 'INT', 'BIGINT'],
+  float64: ['DOUBLE', 'FLOAT', 'INT', 'BIGINT', 'SMALLINT', 'TINYINT', 'VARCHAR', 'NCHAR'],
+  int64: ['BIGINT', 'INT', 'SMALLINT', 'TINYINT', 'DOUBLE', 'FLOAT', 'VARCHAR', 'NCHAR'],
+  bool: ['BOOL', 'TINYINT', 'INT', 'VARCHAR', 'NCHAR'],
   string: ['VARCHAR', 'NCHAR', 'BINARY'],
-  timestamp: ['TIMESTAMP', 'VARCHAR', 'NCHAR'],
-  json: ['VARCHAR', 'NCHAR'],
-  auto: ['DOUBLE', 'FLOAT', 'BIGINT', 'INT', 'SMALLINT', 'TINYINT', 'BOOL', 'VARCHAR', 'NCHAR', 'BINARY'],
+  enum: ['VARCHAR', 'NCHAR', 'BINARY', 'INT', 'TINYINT'],
+  json: ['JSON', 'VARCHAR', 'NCHAR', 'VARBINARY'],
+  timestamp: ['TIMESTAMP', 'BIGINT', 'VARCHAR', 'NCHAR'],
+  auto: ['DOUBLE', 'FLOAT', 'BIGINT', 'INT', 'SMALLINT', 'TINYINT', 'BOOL', 'VARCHAR', 'NCHAR', 'BINARY', 'TIMESTAMP', 'JSON'],
 };
+
+const SOURCE_TYPE_ALIASES: Record<string, string> = {
+  float32: 'float64', double: 'float64', real: 'float64', float: 'float64', number: 'float64',
+  int32: 'int64', int: 'int64', integer: 'int64', bigint: 'int64', smallint: 'int64', short: 'int64', long: 'int64', byte: 'int64',
+  boolean: 'bool', text: 'string', str: 'string', varchar: 'string', char: 'string',
+  datetime: 'timestamp', date: 'timestamp', object: 'json', array: 'json',
+};
+
+export function normalizeSourceType(valueType: string | null | undefined): string {
+  const raw = String(valueType || '').trim().toLowerCase();
+  if (!raw || raw === 'auto') return 'auto';
+  return SOURCE_TYPE_ALIASES[raw] || raw;
+}
 
 export function baseType(tdType: string): string {
   return String(tdType || '').toUpperCase().split('(')[0].trim();
 }
 
 export function typeCompatible(valueType: string | null | undefined, column: TDColumn): boolean {
-  return (TYPE_COMPAT[String(valueType || 'auto').toLowerCase()] || []).includes(baseType(column.td_type));
+  const norm = normalizeSourceType(valueType);
+  return (TYPE_COMPAT[norm] || TYPE_COMPAT.auto).includes(baseType(column.td_type));
 }
 
 /** Guide F3: float -> value_f64, int -> value_i64, string -> value_text. */
 export function suggestColumn(valueType: string | null | undefined, cols: TDColumn[]): string | null {
   const prefs: Record<string, string[]> = {
-    float: ['value_f64', 'value_double', 'value'],
-    int: ['value_i64', 'value_int', 'value_f64', 'value'],
+    float64: ['value_f64', 'value_double', 'value'],
+    int64: ['value_i64', 'value_int', 'value_f64', 'value'],
     bool: ['value_bool', 'value_i64', 'value'],
     string: ['value_text', 'value_str', 'value'],
     timestamp: ['value_text'],
@@ -104,11 +120,44 @@ export function suggestColumn(valueType: string | null | undefined, cols: TDColu
     auto: ['value_f64', 'value_i64', 'value_text', 'value'],
   };
   const names = cols.map((c) => c.name);
-  for (const cand of prefs[String(valueType || 'auto').toLowerCase()] || []) {
+  for (const cand of prefs[normalizeSourceType(valueType)] || []) {
     if (names.includes(cand)) return cand;
   }
   const compatible = cols.find((c) => typeCompatible(valueType, c));
   return compatible ? compatible.name : null;
+}
+
+/** Column of a binding intent regardless of which field name an older/newer payload used. */
+export function bindingColumnOf(b: Record<string, unknown> | null | undefined): string {
+  if (!b) return '';
+  return String(b.column_name || b.target_column || b.destination_column || '');
+}
+
+/** Normalize a binding loaded from a draft/object (column_name / target_column / destination_column). */
+export function normalizeBindingIntent(raw: Record<string, unknown>): FieldBindingIntent {
+  const sourceKind = (String(raw.source_kind || '') as FieldBindingIntent['source_kind']) || 'model_field';
+  const sourceId = String(raw.source_id || raw.canonical_source_id || '');
+  let modelId = raw.model_id ? String(raw.model_id) : null;
+  let fieldPath = raw.field_path ? String(raw.field_path) : raw.model_field_path ? String(raw.model_field_path) : raw.source_path ? String(raw.source_path) : null;
+  let signalId = raw.signal_id ? String(raw.signal_id) : null;
+  if (sourceKind === 'model_field') {
+    const m = /^mod:([^:]+):(.+)$/.exec(sourceId);
+    if (!modelId && m) modelId = m[1];
+    if (!fieldPath && m) fieldPath = m[2];
+  } else if (sourceKind === 'signal') {
+    const sid = sourceId.replace(/^sig:/, '');
+    if (!signalId && /^[0-9a-f-]{36}$/i.test(sid)) signalId = sid;
+    if (!fieldPath) fieldPath = raw.signal_key ? String(raw.signal_key) : null;
+  }
+  return {
+    column_name: bindingColumnOf(raw),
+    source_kind: sourceKind,
+    source_id: sourceId || (sourceKind === 'signal' && signalId ? `sig:${signalId}` : sourceKind === 'model_field' && modelId && fieldPath ? `mod:${modelId}:${fieldPath}` : ''),
+    source_path: String(raw.source_path || fieldPath || raw.signal_key || sourceId || ''),
+    model_id: modelId,
+    field_path: fieldPath,
+    signal_id: signalId,
+  };
 }
 
 /**
@@ -121,7 +170,7 @@ export function suggestColumn(valueType: string | null | undefined, cols: TDColu
 export function autoTagValues(
   tags: { name: string }[],
   current: TagValueAssignment[],
-  group: ModelSourceGroup | null | undefined,
+  group: Pick<ModelSourceGroup, 'resource' | 'ancestors'> | null | undefined,
   leaf: SourceRef | null | undefined,
 ): TagValueAssignment[] {
   const byName = new Map(current.map((t) => [t.tag_name, t.value]));
@@ -397,29 +446,216 @@ export const SubtableTagValuesStep: React.FC<SubtableStepProps> = ({ data, onCha
 // Step 3: Bind sources (Data Model field leaves)
 // ============================================================================
 
+interface HierarchySignal {
+  id: string;
+  signal_id: string;
+  key: string;
+  name: string;
+  display_name: string;
+  data_type: string;
+  unit: string | null;
+  status: string;
+  quality: string | null;
+  freshness: string | null;
+  resource_id: string | null;
+  resource_name?: string | null;
+  bound_to?: { database: string; subtable: string; column: string } | null;
+  read_only?: boolean;
+  provenance?: Record<string, unknown> | null;
+  origin_label?: string | null;
+  link_status?: string | null;
+}
+
+interface HierarchyResource {
+  id: string;
+  name: string;
+  code: string;
+  parent_id: string | null;
+  type_key: string;
+  signals: HierarchySignal[];
+  read_only?: boolean;
+  origin_label?: string | null;
+  link_status?: string | null;
+}
+
+function asHierarchySignal(raw: Record<string, unknown>): HierarchySignal | null {
+  const sigId = String(raw.signal_id || raw.id || '').replace(/^sig:/, '');
+  if (!sigId) return null;
+  const prov = raw.provenance && typeof raw.provenance === 'object' ? (raw.provenance as Record<string, unknown>) : null;
+  return {
+    id: String(raw.id || `sig:${sigId}`),
+    signal_id: sigId,
+    key: String(raw.key || raw.name || sigId),
+    name: String(raw.name || raw.key || sigId),
+    display_name: String(raw.display_name || raw.name || raw.key || sigId),
+    data_type: String(raw.data_type || 'float64'),
+    unit: raw.unit == null ? null : String(raw.unit),
+    status: String(raw.status || 'ACTIVE'),
+    quality: raw.quality == null ? null : String(raw.quality),
+    freshness: raw.freshness == null ? null : String(raw.freshness),
+    resource_id: raw.resource_id == null ? null : String(raw.resource_id),
+    resource_name: raw.resource_name == null ? null : String(raw.resource_name),
+    bound_to: (raw.bound_to as HierarchySignal['bound_to']) || null,
+    read_only: raw.read_only === true || Boolean(prov),
+    provenance: prov,
+    origin_label: raw.origin_label == null ? (prov?.origin_label as string | undefined) ?? null : String(raw.origin_label),
+    link_status: raw.link_status == null ? (prov?.link_status as string | undefined) ?? null : String(raw.link_status),
+  };
+}
+
+function useHierarchySources(): { resources: HierarchyResource[]; signals: HierarchySignal[]; loading: boolean; error: string | null } {
+  const [resources, setResources] = useState<HierarchyResource[]>([]);
+  const [signals, setSignals] = useState<HierarchySignal[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let active = true;
+    api<Record<string, unknown>>('/api/v1/storage/sources?view=hierarchy&limit=500')
+      .then((res) => {
+        if (!active) return;
+        const flatSignals = (Array.isArray(res?.items) ? res.items : [])
+          .filter((x) => x && typeof x === 'object')
+          .map((x) => asHierarchySignal(x as Record<string, unknown>))
+          .filter((x): x is HierarchySignal => Boolean(x));
+        const resRows = Array.isArray(res?.resources) ? (res.resources as Record<string, unknown>[]) : [];
+        const outResources: HierarchyResource[] = [];
+        const seenRes = new Set<string>();
+        const allSignals: HierarchySignal[] = [];
+        for (const rr of resRows) {
+          const rid = String(rr.id || '');
+          if (!rid) continue;
+          const own = (Array.isArray(rr.signals) ? rr.signals : [])
+            .filter((s) => s && typeof s === 'object')
+            .map((s) => asHierarchySignal({ ...(s as Record<string, unknown>), resource_id: rid, resource_name: rr.name }))
+            .filter((s): s is HierarchySignal => Boolean(s));
+          seenRes.add(rid);
+          outResources.push({
+            id: rid,
+            name: String(rr.name || rid),
+            code: String(rr.code || ''),
+            parent_id: rr.parent_id == null ? null : String(rr.parent_id),
+            type_key: String(rr.type_key || 'resource'),
+            signals: own,
+            read_only: rr.read_only === true || Boolean(rr.origin_installation_id),
+            origin_label: rr.origin_label == null ? null : String(rr.origin_label),
+            link_status: rr.link_status == null ? null : String(rr.link_status),
+          });
+          allSignals.push(...own);
+        }
+        // Flat items not nested under a resource (older server shape): group them by resource_id or unassigned.
+        for (const s of flatSignals) {
+          if (seenRes.has(String(s.resource_id || '')) && outResources.some((r) => r.id === s.resource_id && r.signals.some((x) => x.signal_id === s.signal_id))) continue;
+          const rid = s.resource_id || '__unassigned__';
+          let target = outResources.find((r) => r.id === rid);
+          if (!target) {
+            target = {
+              id: rid,
+              name: s.resource_name || 'Unassigned',
+              code: '',
+              parent_id: null,
+              type_key: 'resource',
+              signals: [],
+            };
+            outResources.push(target);
+          }
+          if (!target.signals.some((x) => x.signal_id === s.signal_id)) target.signals.push(s);
+          if (!allSignals.some((x) => x.signal_id === s.signal_id)) allSignals.push(s);
+        }
+        outResources.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+        allSignals.sort((a, b) => a.key.localeCompare(b.key, undefined, { numeric: true }));
+        setResources(outResources);
+        setSignals(allSignals);
+        setError(null);
+      })
+      .catch((err: Error) => {
+        if (!active) return;
+        setError(err.message || 'Signals and resources could not be loaded.');
+      })
+      .finally(() => active && setLoading(false));
+    return () => { active = false; };
+  }, []);
+  return { resources, signals, loading, error };
+}
+
+/** Factory path (root → parent) and ancestor FactoryRefs of a hierarchy resource. */
+function hierarchyContext(resources: HierarchyResource[], resourceId: string | null | undefined): { resource: FactoryRef | null; ancestors: FactoryRef[]; pathNames: string[] } {
+  if (!resourceId) return { resource: null, ancestors: [], pathNames: [] };
+  const byId = new Map(resources.map((r) => [r.id, r]));
+  const cur = byId.get(resourceId);
+  if (!cur) return { resource: null, ancestors: [], pathNames: [] };
+  const ancestors: FactoryRef[] = [];
+  const seen = new Set<string>([cur.id]);
+  let parentId = cur.parent_id;
+  while (parentId && !seen.has(parentId) && ancestors.length < 16) {
+    const p = byId.get(parentId);
+    if (!p) break;
+    seen.add(p.id);
+    ancestors.push({ id: p.id, name: p.name, code: p.code, type_key: p.type_key });
+    parentId = p.parent_id;
+  }
+  return {
+    resource: { id: cur.id, name: cur.name, code: cur.code, type_key: cur.type_key },
+    ancestors, // nearest parent first, same order as ModelSourceGroup.ancestors
+    pathNames: [...ancestors].reverse().map((a) => a.name),
+  };
+}
+
 export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onChange, errors = {}, parentStable }) => {
   const { groups, loading, error } = useModelGroups();
+  const hierarchy = useHierarchySources();
+  const [mode, setMode] = useState<'signal' | 'model_field' | 'none'>(() => {
+    if (data.bindings.some((b) => b.source_kind === 'signal')) return 'signal';
+    if (data.bindings.length > 0) return 'model_field';
+    return data.no_binding ? 'none' : 'signal';
+  });
   const [search, setSearch] = useState('');
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [pending, setPending] = useState<{ group: ModelSourceGroup; leaf: SourceRef } | null>(null);
+  const [pendingSignal, setPendingSignal] = useState<{ resource: HierarchyResource; signal: HierarchySignal } | null>(null);
   const [column, setColumn] = useState('');
   const cols = valueColumns(parentStable);
   const atomic = data.recording_mode === 'ON_NEW_EVENT';
+  const hasSignalBinding = data.bindings.some((b) => b.source_kind === 'signal');
+  const signalsByResource = useMemo(() => {
+    const m = new Map<string, HierarchySignal[]>();
+    for (const r of hierarchy.resources) m.set(r.id, r.signals);
+    return m;
+  }, [hierarchy.resources]);
+  const resById = useMemo(() => new Map(hierarchy.resources.map((r) => [r.id, r])), [hierarchy.resources]);
+  const q = search.trim().toLowerCase();
 
   const filtered = useMemo(() => {
-    const q = search.trim().toLowerCase();
     if (!q) return groups;
     return groups
       .map((g) => ({ ...g, fields: g.fields.filter((f) => `${g.display_name} ${f.field_path} ${g.resource?.code || ''}`.toLowerCase().includes(q)) }))
       .filter((g) => g.fields.length > 0 || g.display_name.toLowerCase().includes(q));
-  }, [groups, search]);
+  }, [groups, q]);
+
+  const filteredHierarchy = useMemo(() => {
+    if (!q) return hierarchy.resources.filter((r) => r.signals.length > 0 || r.name.toLowerCase().includes(q));
+    return hierarchy.resources
+      .map((r) => ({
+        ...r,
+        signals: r.signals.filter((s) => `${r.name} ${r.code} ${s.key} ${s.display_name} ${s.data_type} ${s.unit || ''} ${s.origin_label || ''}`.toLowerCase().includes(q)),
+      }))
+      .filter((r) => r.signals.length > 0 || `${r.name} ${r.code} ${r.origin_label || ''}`.toLowerCase().includes(q));
+  }, [hierarchy.resources, q]);
+
+  const chooseMode = (next: 'signal' | 'model_field' | 'none') => {
+    setMode(next);
+    setPending(null);
+    setPendingSignal(null);
+    if (next === 'none') onChange({ no_binding: true });
+    else if (data.no_binding) onChange({ no_binding: false });
+  };
 
   const choose = (group: ModelSourceGroup, leaf: SourceRef) => {
     setPending({ group, leaf });
-    setColumn(suggestColumn(leaf.value_type, cols.filter((c) => !data.bindings.some((b) => b.column_name === c.name))) || '');
+    setPendingSignal(null);
+    setColumn(suggestColumn(leaf.value_type, cols.filter((c) => !data.bindings.some((b) => bindingColumnOf(b as unknown as Record<string, unknown>) === c.name))) || '');
   };
 
-  const bind = () => {
+  const bindModel = () => {
     if (!pending || !column) return;
     const { group, leaf } = pending;
     const binding: FieldBindingIntent = {
@@ -430,138 +666,369 @@ export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onC
       model_id: group.id,
       field_path: leaf.field_path || null,
     };
-    const others = atomic ? data.bindings.filter((b) => b.column_name !== column) : [];
-    const sameModel = others.filter((b) => b.model_id === group.id);
+    const next = atomic
+      ? [...data.bindings.filter((b) => bindingColumnOf(b as unknown as Record<string, unknown>) !== column && b.source_kind === 'model_field' && b.model_id === group.id), binding]
+      : [...data.bindings.filter((b) => bindingColumnOf(b as unknown as Record<string, unknown>) !== column), binding];
     onChange({
-      bindings: [...sameModel, binding],
+      bindings: next,
       no_binding: false,
       tag_values: autoTagValues(parentStable?.tags || [], data.tag_values, group, leaf),
     });
     setPending(null);
   };
 
-  const remove = (col: string) => onChange({ bindings: data.bindings.filter((b) => b.column_name !== col) });
+  const chooseSignal = (resource: HierarchyResource, signal: HierarchySignal) => {
+    setPendingSignal({ resource, signal });
+    setPending(null);
+    const available = cols.filter((c) => !data.bindings.some((b) => bindingColumnOf(b as unknown as Record<string, unknown>) === c.name));
+    setColumn(suggestColumn(signal.data_type, available.length ? available : cols) || '');
+  };
+
+  const bindSignal = () => {
+    if (!pendingSignal || !column) return;
+    const { resource, signal } = pendingSignal;
+    const binding: FieldBindingIntent = {
+      column_name: column,
+      source_kind: 'signal',
+      source_id: `sig:${signal.signal_id}`,
+      source_path: signal.key,
+      signal_id: signal.signal_id,
+      model_id: null,
+      field_path: null,
+    };
+    const ctx = hierarchyContext(hierarchy.resources, resource.id);
+    const pseudoGroup: Pick<ModelSourceGroup, 'resource' | 'ancestors'> = { resource: ctx.resource, ancestors: ctx.ancestors };
+    const leafRef = {
+      id: `sig:${signal.signal_id}`,
+      kind: 'signal' as const,
+      key: signal.key,
+      name: signal.key,
+      field_path: signal.key,
+      value_type: signal.data_type,
+      status: 'ACTIVE' as const,
+      display_name: signal.display_name,
+      path: [...ctx.pathNames, resource.name, signal.key].join(' / '),
+    } as SourceRef;
+    const next = [...data.bindings.filter((b) => bindingColumnOf(b as unknown as Record<string, unknown>) !== column), binding];
+    const switched = data.recording_mode === 'ON_NEW_EVENT';
+    onChange({
+      bindings: next,
+      no_binding: false,
+      ...(switched ? { recording_mode: 'ON_CHANGE' as RecordingMode, row_assembly_policy: 'INDEPENDENT_EVENTS' as RowAssemblyPolicy } : {}),
+      tag_values: autoTagValues(parentStable?.tags || [], data.tag_values, pseudoGroup, leafRef),
+    });
+    setPendingSignal(null);
+  };
+
+  const remove = (col: string) => onChange({ bindings: data.bindings.filter((b) => bindingColumnOf(b as unknown as Record<string, unknown>) !== col) });
+
+  const modeBtn = (id: 'signal' | 'model_field' | 'none', label: string, hint: string) => (
+    <button
+      key={id}
+      type="button"
+      role="radio"
+      aria-checked={mode === id}
+      onClick={() => chooseMode(id)}
+      title={hint}
+      className={`flex-1 min-w-[150px] text-left px-3 py-2 rounded-lg border text-[12px] transition ${
+        mode === id ? 'border-[#EF1B24] bg-[#FFF7F8] text-[#111B37] font-semibold' : 'border-[#E3EAF3] bg-white text-[#334568] hover:bg-[#F8FAFC]'
+      }`}
+    >
+      {label}
+    </button>
+  );
 
   return (
     <div className="space-y-5">
       <StepHeader title="Bind sources"
-        subtitle={atomic
-          ? 'On new event: bind each business field of ONE Data Model to its column; one row is written per new event.'
-          : 'Pick one Data Model field and the typed value column it is written to.'} />
+        subtitle={
+          mode === 'signal'
+            ? 'Bind a Factory / Machine signal directly to a typed value column (no Data Model required), or switch to a Data Model field.'
+            : mode === 'model_field'
+              ? atomic
+                ? 'On new event: bind each business field of ONE Data Model to its column; one row is written per new event.'
+                : 'Pick one Data Model field and the typed value column it is written to.'
+              : 'Create the subtable without a binding; nothing is recorded until you add one later.'
+        } />
+      <div role="radiogroup" aria-label="Binding source mode" className="flex flex-wrap gap-2">
+        {modeBtn('signal', 'Signal (direct)', 'Bind a Factory / Resource / Signal directly')}
+        {modeBtn('model_field', 'Data Model field', 'Bind a Data Model field leaf')}
+        {modeBtn('none', 'Create without binding', 'Explicitly create without a binding')}
+      </div>
       {errors.bindings && <p className="text-[12px] text-[#F2343B]">{errors.bindings}</p>}
+      {hasSignalBinding && atomic && (
+        <p className="text-[12px] text-amber-800 flex items-center gap-1.5"><AlertTriangle className="w-3.5 h-3.5" />On new event needs Data Model fields; choose On change for direct signal bindings.</p>
+      )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="border border-[#E3EAF3] rounded-xl bg-white flex flex-col max-h-[480px]">
-          <div className="p-3 border-b border-[#E3EAF3]">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search model, resource or field"
-                className="w-full pl-8 pr-2 h-8 rounded-lg border border-[#D4DFEC] text-[12px] focus:outline-none focus:border-blue-500" />
-            </div>
-          </div>
-          <div className="flex-1 overflow-y-auto p-2 space-y-1">
-            {loading && <p className="p-4 text-[12px] text-[#657794] flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />Loading Data Models…</p>}
-            {error && <p className="p-4 text-[12px] text-[#F2343B]">{error}</p>}
-            {!loading && !error && filtered.length === 0 && <p className="p-4 text-[12px] text-[#657794]">No Data Model matches.</p>}
-            {filtered.map((g) => {
-              const open = expanded.has(g.id) || !!search;
-              return (
-                <div key={g.id} className="rounded-lg">
-                  <button type="button" onClick={() => setExpanded((prev) => { const n = new Set(prev); if (n.has(g.id)) n.delete(g.id); else n.add(g.id); return n; })}
-                    className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-[#F6F8FC] text-left">
-                    <span className="flex items-center gap-1.5 min-w-0">
-                      {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794]" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794]" />}
-                      <span className="text-[12px] font-semibold text-[#111B37] truncate">{g.display_name}</span>
-                      {g.resource && <span className="text-[11px] text-[#657794] truncate">· {g.resource.name}</span>}
-                    </span>
-                    <span className="text-[11px] text-[#657794] shrink-0">{g.fields_count} fields</span>
-                  </button>
-                  {open && (
-                    <div className="pl-6 pb-1 space-y-0.5">
-                      {g.fields.map((f) => {
-                        const taken = f.bound_to && !(f.bound_to.subtable === data.physical_name);
-                        const isPending = pending?.leaf.id === f.id;
-                        const isBound = data.bindings.some((b) => b.model_id === g.id && b.field_path === f.field_path);
-                        return (
-                          <button key={f.id} type="button" disabled={!!taken} onClick={() => choose(g, f)}
-                            title={taken ? `Already recorded in ${f.bound_to?.database}.${f.bound_to?.subtable}` : f.display_name}
-                            className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md text-left text-[12px] ${
-                              isPending ? 'bg-[#FFF0F1] text-[#111B37]' : 'hover:bg-[#F6F8FC]'} disabled:opacity-50 disabled:cursor-not-allowed`}>
-                            <span className="font-mono truncate">{f.field_path}</span>
-                            <span className="flex items-center gap-2 shrink-0 text-[11px] text-[#657794]">
-                              <span>{f.value_type}</span>
-                              <span className="max-w-[90px] truncate" title="Last value">{f.has_last_value ? String(f.last_value ?? 'null') : '—'}</span>
-                              {isBound && <Check className="w-3.5 h-3.5 text-[#0DBA67]" />}
-                              {taken && <span>recorded</span>}
-                            </span>
-                          </button>
-                        );
-                      })}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
+      {mode === 'none' ? (
+        <div className="border border-[#E3EAF3] rounded-xl bg-white p-4 max-w-xl space-y-2">
+          {data.bindings.length > 0 ? (
+            <p className="text-[12px] text-amber-800">Remove the existing {data.bindings.length} binding{data.bindings.length === 1 ? '' : 's'} below before creating without a binding.</p>
+          ) : (
+            <label className="flex items-start gap-2 text-[12px] text-[#334568]">
+              <input type="checkbox" checked={!!data.no_binding} onChange={(e) => onChange({ no_binding: e.target.checked })} className="mt-0.5" />
+              <span>Create this subtable without a binding (nothing will be recorded until a binding exists).</span>
+            </label>
+          )}
+          <p className="text-[11px] text-[#657794]">The backend records this explicit choice as <span className="font-mono">no_binding</span>; no rows are simulated.</p>
         </div>
-
-        <div className="space-y-4">
-          <div className="border border-[#E3EAF3] rounded-xl bg-white p-4 space-y-3">
-            <div className="text-[12px] font-semibold text-[#657794] uppercase tracking-wide">Selected field</div>
-            {pending ? (
-              <>
-                <div className="text-[13px] text-[#111B37]">
-                  <span className="font-semibold">{pending.group.display_name}</span> · <span className="font-mono">{pending.leaf.field_path}</span>
-                  <span className="text-[#657794]"> ({pending.leaf.value_type})</span>
-                </div>
-                <Field label="Target column" required hint="Typed value column of the supertable; audit columns are filled by the recorder.">
-                  <select value={column} onChange={(e) => setColumn(e.target.value)} className={inputCls}>
-                    <option value="">Choose a column…</option>
-                    {cols.map((c) => (
-                      <option key={c.name} value={c.name} disabled={!typeCompatible(pending.leaf.value_type, c)}>
-                        {c.name} ({c.td_type}){!typeCompatible(pending.leaf.value_type, c) ? ' — incompatible' : ''}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                <button type="button" onClick={bind} disabled={!column}
-                  className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#EF1B24] text-white text-[13px] font-semibold disabled:bg-[#E3EAF3] disabled:text-[#94A3B8]">
-                  <Link2 className="w-4 h-4" />Bind
-                </button>
-              </>
-            ) : (
-              <p className="text-[12px] text-[#657794]">Expand a Data Model and click one of its fields.</p>
-            )}
-          </div>
-
-          <div className="border border-[#E3EAF3] rounded-xl bg-white p-4">
-            <div className="text-[12px] font-semibold text-[#657794] uppercase tracking-wide mb-2">Bindings ({data.bindings.length})</div>
-            {data.bindings.length === 0 ? (
-              <label className="flex items-start gap-2 text-[12px] text-[#334568]">
-                <input type="checkbox" checked={!!data.no_binding} onChange={(e) => onChange({ no_binding: e.target.checked })} className="mt-0.5" />
-                <span>Create this subtable without a binding (nothing will be recorded until a binding exists).</span>
-              </label>
-            ) : (
-              <table className="w-full text-[12px]">
-                <thead><tr className="text-[#657794] text-left"><th className="py-1">Source field</th><th>Column</th><th /></tr></thead>
-                <tbody>
-                  {data.bindings.map((b) => {
-                    const g = groups.find((x) => x.id === b.model_id);
+      ) : (
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="border border-[#E3EAF3] rounded-xl bg-white flex flex-col max-h-[500px]">
+            <div className="p-3 border-b border-[#E3EAF3]">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#94A3B8] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input value={search} onChange={(e) => setSearch(e.target.value)}
+                  placeholder={mode === 'signal' ? 'Search factory, resource or signal' : 'Search model, resource or field'}
+                  className="w-full pl-8 pr-2 h-8 rounded-lg border border-[#D4DFEC] text-[12px] focus:outline-none focus:border-blue-500" />
+              </div>
+            </div>
+            <div className="flex-1 overflow-y-auto p-2 space-y-1">
+              {mode === 'signal' ? (
+                <>
+                  {(hierarchy.loading || loading) && <p className="p-4 text-[12px] text-[#657794] flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />Loading resources and signals…</p>}
+                  {hierarchy.error && <p className="p-4 text-[12px] text-[#F2343B]">{hierarchy.error}</p>}
+                  {!hierarchy.loading && !hierarchy.error && filteredHierarchy.length === 0 && (
+                    <p className="p-4 text-[12px] text-[#657794]">No signal matches. Create signals in Data Collector / Factory first, or bind a Data Model field.</p>
+                  )}
+                  {filteredHierarchy.map((r) => {
+                    const ctx = hierarchyContext(hierarchy.resources, r.id);
+                    const open = expanded.has(r.id) || !!q;
+                    const sigs = q ? r.signals : (signalsByResource.get(r.id) || []);
                     return (
-                      <tr key={b.column_name} className="border-t border-[#E3EAF3]">
-                        <td className="py-1.5"><span className="font-semibold">{g?.display_name || b.model_id}</span> · <span className="font-mono">{b.field_path}</span>
-                          <div className="text-[11px] text-[#657794]">model_field</div></td>
-                        <td className="font-mono">{b.column_name}</td>
-                        <td className="text-right"><button type="button" onClick={() => remove(b.column_name)} className="text-[#657794] hover:text-[#F2343B]" aria-label="Remove binding"><Unlink className="w-3.5 h-3.5" /></button></td>
-                      </tr>
+                      <div key={r.id} className="rounded-lg">
+                        <button type="button" onClick={() => setExpanded((prev) => { const n = new Set(prev); if (n.has(r.id)) n.delete(r.id); else n.add(r.id); return n; })}
+                          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-[#F6F8FC] text-left">
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794]" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794]" />}
+                            <span className="min-w-0">
+                              <span className="block text-[12px] font-semibold text-[#111B37] truncate">
+                                {r.name} {r.code && <span className="font-mono font-normal text-[11px] text-[#657794]">({r.code})</span>}
+                              </span>
+                              <span className="block text-[10px] text-[#94A3B8] truncate">
+                                {[...ctx.pathNames, r.name].join(' / ')} · {r.type_key}
+                              </span>
+                            </span>
+                          </span>
+                          <span className="flex items-center gap-1.5 shrink-0 text-[11px] text-[#657794]">
+                            {(r.read_only || r.origin_label) && (
+                              <span className="inline-flex items-center gap-0.5 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase text-indigo-800" title={`Read-only Edge mirror${r.origin_label ? ` from ${r.origin_label}` : ''}`}>
+                                <Lock className="w-2.5 h-2.5" /> Edge{r.origin_label ? `: ${r.origin_label}` : ''}
+                              </span>
+                            )}
+                            <span>{sigs.length} signals</span>
+                          </span>
+                        </button>
+                        {open && (
+                          <div className="pl-6 pb-1 space-y-0.5">
+                            {sigs.length === 0 && <p className="px-2 py-1 text-[11px] text-[#94A3B8] italic">No active signals on this resource/descendants.</p>}
+                            {sigs.map((s) => {
+                              const taken = s.bound_to && s.bound_to.subtable !== data.physical_name;
+                              const isPending = pendingSignal?.signal.signal_id === s.signal_id && pendingSignal?.resource.id === r.id;
+                              const isBound = data.bindings.some((b) => b.source_kind === 'signal' && (b.signal_id === s.signal_id || b.source_id === `sig:${s.signal_id}`));
+                              return (
+                                <button key={`${r.id}:${s.signal_id}`} type="button" disabled={!!taken} onClick={() => chooseSignal(r, s)}
+                                  title={taken ? `Already recorded in ${s.bound_to?.database}.${s.bound_to?.subtable}` : `${s.display_name}${s.unit ? ` (${s.unit})` : ''}`}
+                                  className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md text-left text-[12px] ${isPending ? 'bg-[#FFF0F1] text-[#111B37]' : 'hover:bg-[#F6F8FC]'} disabled:opacity-50 disabled:cursor-not-allowed`}>
+                                  <span className="min-w-0 flex items-center gap-1.5">
+                                    <Radio className="w-3 h-3 text-[#2A82E7] shrink-0" />
+                                    <span className="font-mono truncate">{s.key}</span>
+                                    {(s.read_only || s.origin_label) && (
+                                      <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase text-indigo-800 shrink-0" title="Read-only Edge mirror signal">
+                                        Edge{s.origin_label ? `: ${s.origin_label}` : ''}
+                                      </span>
+                                    )}
+                                  </span>
+                                  <span className="flex items-center gap-2 shrink-0 text-[11px] text-[#657794]">
+                                    <span>{s.data_type}{s.unit ? ` · ${s.unit}` : ''}</span>
+                                    {s.quality && <span className="uppercase">{s.quality}</span>}
+                                    {isBound && <Check className="w-3.5 h-3.5 text-[#0DBA67]" />}
+                                    {taken && <span>recorded</span>}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
                     );
                   })}
-                </tbody>
-              </table>
-            )}
+                </>
+              ) : (
+                <>
+                  {loading && <p className="p-4 text-[12px] text-[#657794] flex items-center gap-2"><Loader2 className="w-3.5 h-3.5 animate-spin" />Loading Data Models…</p>}
+                  {error && <p className="p-4 text-[12px] text-[#F2343B]">{error}</p>}
+                  {!loading && !error && filtered.length === 0 && <p className="p-4 text-[12px] text-[#657794]">No Data Model matches.</p>}
+                  {filtered.map((g) => {
+                    const open = expanded.has(g.id) || !!q;
+                    return (
+                      <div key={g.id} className="rounded-lg">
+                        <button type="button" onClick={() => setExpanded((prev) => { const n = new Set(prev); if (n.has(g.id)) n.delete(g.id); else n.add(g.id); return n; })}
+                          className="w-full flex items-center justify-between gap-2 px-2 py-1.5 rounded-md hover:bg-[#F6F8FC] text-left">
+                          <span className="flex items-center gap-1.5 min-w-0">
+                            {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794]" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794]" />}
+                            <span className="text-[12px] font-semibold text-[#111B37] truncate">{g.display_name}</span>
+                            {g.resource && <span className="text-[11px] text-[#657794] truncate">· {g.resource.name}</span>}
+                          </span>
+                          <span className="text-[11px] text-[#657794] shrink-0">{g.fields_count} fields</span>
+                        </button>
+                        {open && (
+                          <div className="pl-6 pb-1 space-y-0.5">
+                            {g.fields.map((f) => {
+                              const taken = f.bound_to && !(f.bound_to.subtable === data.physical_name);
+                              const isPending = pending?.leaf.id === f.id;
+                              const isBound = data.bindings.some((b) => b.source_kind === 'model_field' && b.model_id === g.id && b.field_path === f.field_path);
+                              return (
+                                <button key={f.id} type="button" disabled={!!taken} onClick={() => choose(g, f)}
+                                  title={taken ? `Already recorded in ${f.bound_to?.database}.${f.bound_to?.subtable}` : f.display_name}
+                                  className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded-md text-left text-[12px] ${isPending ? 'bg-[#FFF0F1] text-[#111B37]' : 'hover:bg-[#F6F8FC]'} disabled:opacity-50 disabled:cursor-not-allowed`}>
+                                  <span className="font-mono truncate">{f.field_path}</span>
+                                  <span className="flex items-center gap-2 shrink-0 text-[11px] text-[#657794]">
+                                    <span>{f.value_type}</span>
+                                    <span className="max-w-[90px] truncate" title="Last value">{f.has_last_value ? String(f.last_value ?? 'null') : '—'}</span>
+                                    {isBound && <Check className="w-3.5 h-3.5 text-[#0DBA67]" />}
+                                    {taken && <span>recorded</span>}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-4">
+            <div className="border border-[#E3EAF3] rounded-xl bg-white p-4 space-y-3">
+              <div className="text-[12px] font-semibold text-[#657794] uppercase tracking-wide">
+                {mode === 'signal' ? 'Selected signal' : 'Selected field'}
+              </div>
+              {mode === 'signal' ? (
+                pendingSignal ? (
+                  <>
+                    {(() => {
+                      const ctx = hierarchyContext(hierarchy.resources, pendingSignal.resource.id);
+                      const s = pendingSignal.signal;
+                      const selectedCol = cols.find((c) => c.name === column);
+                      const compatible = Boolean(selectedCol && typeCompatible(s.data_type, selectedCol));
+                      return (
+                        <>
+                          <div className="text-[13px] text-[#111B37]">
+                            <div className="text-[11px] text-[#657794]">{[...ctx.pathNames, pendingSignal.resource.name].join(' / ')}</div>
+                            <span className="font-mono font-semibold">{s.key}</span>
+                            <span className="text-[#657794]"> ({s.data_type}{s.unit ? `, ${s.unit}` : ''})</span>
+                            {(s.read_only || s.origin_label) && (
+                              <span className="ml-1.5 inline-flex items-center gap-0.5 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase text-indigo-800">
+                                <Lock className="w-2.5 h-2.5" /> Read-only Edge mirror{s.origin_label ? `: ${s.origin_label}` : ''}
+                              </span>
+                            )}
+                          </div>
+                          {pendingSignal.signal.resource_id && <div className="text-[11px] text-[#657794] font-mono break-all">signal id {s.signal_id} · resource {s.resource_id}</div>}
+                          <Field label="Target column" required hint="Typed value column of the supertable; incompatible columns are disabled by source type.">
+                            <select value={column} onChange={(e) => setColumn(e.target.value)} className={inputCls}>
+                              <option value="">Choose a column…</option>
+                              {cols.map((c) => (
+                                <option key={c.name} value={c.name} disabled={!typeCompatible(s.data_type, c)}>
+                                  {c.name} ({c.td_type}){!typeCompatible(s.data_type, c) ? ' — incompatible' : ''}
+                                </option>
+                              ))}
+                            </select>
+                          </Field>
+                          {column && !compatible && <p className="text-[11px] text-red-700">Source type {s.data_type} is incompatible with the selected column.</p>}
+                          {atomic && (
+                            <p className="text-[11px] text-amber-800">Binding a Signal switches recording from “On new event” to “On change” (INDEPENDENT_EVENTS); atomic event rows need one Data Model.</p>
+                          )}
+                          <button type="button" onClick={bindSignal} disabled={!column || !compatible}
+                            className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#EF1B24] text-white text-[13px] font-semibold disabled:bg-[#E3EAF3] disabled:text-[#94A3B8]">
+                            <Link2 className="w-4 h-4" />Bind signal
+                          </button>
+                        </>
+                      );
+                    })()}
+                  </>
+                ) : (
+                  <p className="text-[12px] text-[#657794]">Expand a Factory / Resource and click one of its signals to bind it directly.</p>
+                )
+              ) : pending ? (
+                <>
+                  <div className="text-[13px] text-[#111B37]">
+                    <span className="font-semibold">{pending.group.display_name}</span> · <span className="font-mono">{pending.leaf.field_path}</span>
+                    <span className="text-[#657794]"> ({pending.leaf.value_type})</span>
+                  </div>
+                  <Field label="Target column" required hint="Typed value column of the supertable; audit columns are filled by the recorder.">
+                    <select value={column} onChange={(e) => setColumn(e.target.value)} className={inputCls}>
+                      <option value="">Choose a column…</option>
+                      {cols.map((c) => (
+                        <option key={c.name} value={c.name} disabled={!typeCompatible(pending.leaf.value_type, c)}>
+                          {c.name} ({c.td_type}){!typeCompatible(pending.leaf.value_type, c) ? ' — incompatible' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </Field>
+                  <button type="button" onClick={bindModel} disabled={!column}
+                    className="inline-flex items-center gap-1.5 h-9 px-4 rounded-lg bg-[#EF1B24] text-white text-[13px] font-semibold disabled:bg-[#E3EAF3] disabled:text-[#94A3B8]">
+                    <Link2 className="w-4 h-4" />Bind
+                  </button>
+                </>
+              ) : (
+                <p className="text-[12px] text-[#657794]">Expand a Data Model and click one of its fields.</p>
+              )}
+            </div>
+
+            <div className="border border-[#E3EAF3] rounded-xl bg-white p-4">
+              <div className="text-[12px] font-semibold text-[#657794] uppercase tracking-wide mb-2">Bindings ({data.bindings.length})</div>
+              {data.bindings.length === 0 ? (
+                <label className="flex items-start gap-2 text-[12px] text-[#334568]">
+                  <input type="checkbox" checked={!!data.no_binding} onChange={(e) => onChange({ no_binding: e.target.checked })} className="mt-0.5" />
+                  <span>Create this subtable without a binding (nothing will be recorded until a binding exists).</span>
+                </label>
+              ) : (
+                <table className="w-full text-[12px]">
+                  <thead><tr className="text-[#657794] text-left"><th className="py-1">Source</th><th>Column</th><th /></tr></thead>
+                  <tbody>
+                    {data.bindings.map((raw, idx) => {
+                      const b = normalizeBindingIntent(raw as unknown as Record<string, unknown>);
+                      const col = b.column_name || `binding-${idx}`;
+                      const g = groups.find((x) => x.id === b.model_id);
+                      const sig = hierarchy.signals.find((s) => s.signal_id === b.signal_id || `sig:${s.signal_id}` === b.source_id || s.id === b.source_id);
+                      const sigRes = sig?.resource_id ? resById.get(sig.resource_id) : undefined;
+                      return (
+                        <tr key={col} className="border-t border-[#E3EAF3]">
+                          <td className="py-1.5">
+                            {b.source_kind === 'signal' ? (
+                              <>
+                                <span className="font-semibold inline-flex items-center gap-1"><Radio className="w-3 h-3 text-[#2A82E7]" />{sig?.key || b.source_path || b.signal_id || 'Signal'}</span>
+                                {sigRes && <span className="text-[#657794]"> · {sigRes.name}</span>}
+                                {(sig?.read_only || sig?.origin_label) && (
+                                  <span className="ml-1 inline-flex items-center gap-0.5 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase text-indigo-800">
+                                    <Lock className="w-2.5 h-2.5" /> Edge{sig?.origin_label ? `: ${sig.origin_label}` : ''}
+                                  </span>
+                                )}
+                                <div className="text-[11px] text-[#657794]">signal · {sig?.data_type || (raw as FieldBindingIntent & { source_data_type?: string }).source_data_type || '—'}{sig?.unit ? ` · ${sig.unit}` : ''}{sig ? ` · ${sig.key}` : ''}</div>
+                              </>
+                            ) : (
+                              <>
+                                <span className="font-semibold">{g?.display_name || b.model_id || 'Data Model'}</span> · <span className="font-mono">{b.field_path}</span>
+                                <div className="text-[11px] text-[#657794]">model_field</div>
+                              </>
+                            )}
+                          </td>
+                          <td className="font-mono">{col}</td>
+                          <td className="text-right"><button type="button" onClick={() => remove(col)} className="text-[#657794] hover:text-[#F2343B]" aria-label="Remove binding"><Unlink className="w-3.5 h-3.5" /></button></td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              )}
+            </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };
@@ -578,17 +1045,24 @@ const MODES: { id: RecordingMode; label: string; detail: string }[] = [
 
 export const SubtableRowAssemblyStep: React.FC<SubtableStepProps> = ({ data, onChange, parentStable }) => {
   const cols = parentStable?.columns || [];
+  const hasSignalBinding = data.bindings.some((b) => b.source_kind === 'signal');
   return (
     <div className="space-y-6">
       <StepHeader title="Recording" subtitle="How changes of the bound field(s) are written to this subtable." />
       <div className="space-y-2 max-w-2xl">
-        {MODES.map((m) => (
-          <label key={m.id} className={`flex items-start gap-3 p-3 rounded-xl border cursor-pointer ${data.recording_mode === m.id ? 'border-[#EF1B24] bg-[#FFF7F8]' : 'border-[#E3EAF3] bg-white'}`}>
-            <input type="radio" name="recording_mode" checked={data.recording_mode === m.id}
-              onChange={() => onChange({ recording_mode: m.id, row_assembly_policy: m.id === 'ON_NEW_EVENT' ? 'ATOMIC_EVENT' : 'INDEPENDENT_EVENTS' })} className="mt-1" />
-            <span><span className="text-[13px] font-semibold text-[#111B37]">{m.label}</span><span className="block text-[12px] text-[#657794]">{m.detail}</span></span>
-          </label>
-        ))}
+        {MODES.map((m) => {
+          const disabled = m.id === 'ON_NEW_EVENT' && hasSignalBinding;
+          return (
+            <label key={m.id} className={`flex items-start gap-3 p-3 rounded-xl border ${disabled ? 'opacity-60 cursor-not-allowed border-[#E3EAF3] bg-slate-50' : data.recording_mode === m.id ? 'border-[#EF1B24] bg-[#FFF7F8] cursor-pointer' : 'border-[#E3EAF3] bg-white cursor-pointer'}`}>
+              <input type="radio" name="recording_mode" checked={data.recording_mode === m.id} disabled={disabled}
+                onChange={() => onChange({ recording_mode: m.id, row_assembly_policy: m.id === 'ON_NEW_EVENT' ? 'ATOMIC_EVENT' : 'INDEPENDENT_EVENTS' })} className="mt-1" />
+              <span>
+                <span className="text-[13px] font-semibold text-[#111B37]">{m.label}</span>
+                <span className="block text-[12px] text-[#657794]">{disabled ? 'Disabled: a direct Signal binding uses On change (INDEPENDENT_EVENTS); atomic event rows need one Data Model.' : m.detail}</span>
+              </span>
+            </label>
+          );
+        })}
       </div>
       {data.recording_mode === 'ON_NEW_EVENT' && (
         <div className="max-w-2xl p-3 rounded-xl border border-[#FFE2B3] bg-[#FFF6E5] text-[12px] text-[#334568]">
@@ -606,7 +1080,7 @@ export const SubtableRowAssemblyStep: React.FC<SubtableStepProps> = ({ data, onC
           <div className="text-[12px] font-semibold text-[#657794] uppercase tracking-wide mb-1">Columns written per row</div>
           <div className="flex flex-wrap gap-1.5">
             {cols.map((c, i) => {
-              const bound = data.bindings.some((b) => b.column_name === c.name);
+              const bound = data.bindings.some((b) => bindingColumnOf(b as unknown as Record<string, unknown>) === c.name);
               const writer = i === 0 || c.primary_key || WRITER_COLUMNS.has(c.name);
               return (
                 <span key={c.name} className={`px-2 py-0.5 rounded-md text-[11px] font-mono border ${bound ? 'border-[#EF1B24] text-[#111B37]' : writer ? 'border-[#D4DFEC] text-[#334568]' : 'border-[#E3EAF3] text-[#94A3B8]'}`}
@@ -728,10 +1202,27 @@ export const SubtableReviewStep: React.FC<SubtableStepProps> = ({ data, onChange
           )}
           {(plan.bindings || []).length > 0 && (
             <table className="w-full text-[12px] border border-[#E3EAF3] rounded-xl bg-white">
-              <thead><tr className="text-left text-[#657794] bg-[#F6F8FC]"><th className="p-2">Kind</th><th>Model</th><th>Field path</th><th>Column</th></tr></thead>
-              <tbody>{(plan.bindings || []).map((b) => (
-                <tr key={b.target_column} className="border-t border-[#E3EAF3]"><td className="p-2">{b.source_kind}</td><td>{b.model_name || b.model_id}</td><td className="font-mono">{b.model_field_path}</td><td className="font-mono">{b.target_column}</td></tr>
-              ))}</tbody>
+              <thead><tr className="text-left text-[#657794] bg-[#F6F8FC]"><th className="p-2">Kind</th><th>Model / Signal</th><th>Field / Signal key</th><th>Type / Unit</th><th>Origin</th><th>Column</th></tr></thead>
+              <tbody>{(plan.bindings || []).map((raw) => {
+                const b = raw as typeof raw & {
+                  signal_key?: string | null; signal_id?: string | null; unit?: string | null;
+                  source_origin?: string | null; origin_label?: string | null; read_only?: boolean;
+                };
+                const isSignal = b.source_kind === 'signal';
+                const origin = b.source_origin === 'REPLICA' || b.origin_label || b.read_only
+                  ? `Read-only Edge mirror${b.origin_label ? `: ${b.origin_label}` : ''}`
+                  : 'Local';
+                return (
+                  <tr key={b.target_column} className="border-t border-[#E3EAF3]">
+                    <td className="p-2">{b.source_kind}</td>
+                    <td>{isSignal ? (b.signal_id || b.signal_key || 'Signal') : (b.model_name || b.model_id)}</td>
+                    <td className="font-mono">{isSignal ? (b.signal_key || b.signal_id || '—') : b.model_field_path}</td>
+                    <td className="font-mono">{b.source_data_type || '—'}{b.unit ? ` · ${b.unit}` : ''}</td>
+                    <td>{origin}</td>
+                    <td className="font-mono">{b.target_column}</td>
+                  </tr>
+                );
+              })}</tbody>
             </table>
           )}
           <div>

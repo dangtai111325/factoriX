@@ -1,0 +1,174 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+
+import { capabilityBadge } from '../src/features/dashboard/sources';
+import { diagnoseBindings, diagnosticFromResolved, matchRebindCandidates, sourceErrorDetail } from '../src/features/dashboard/diagnostics';
+import { seriesLegendLabel, seriesLegendLabels } from '../src/features/dashboard/widgets/data';
+import { LATEST_POLICY_NOTE, isLatestOnlySeries, provenanceSummary } from '../src/pages/historian/historianModel';
+import type { ResolvedSource, SeriesData, SourceItem } from '../src/features/dashboard/types';
+
+function item(raw: Partial<SourceItem> & { token: string; kind: 'signal' | 'model_field'; key: string }): SourceItem {
+  return {
+    label: raw.key,
+    value_type: 'float64',
+    unit: null,
+    quality: null,
+    freshness: null,
+    last_value: null,
+    has_last_value: false,
+    last_at: null,
+    resource_id: null,
+    source: raw.kind === 'signal' ? { kind: 'signal', signal_id: raw.signal_id || raw.token } : { kind: 'model_field', model_id: raw.model_id || 'm1', field_path: raw.field_path || 'x' },
+    value_kind: 'number',
+    capabilities: null,
+    ...raw,
+  };
+}
+
+test('series legend label includes Factory / Machine / Signal / unit and Edge origin', () => {
+  const local: SeriesData = {
+    binding: { id: 'b1', source: { kind: 'signal', signal_id: 's1' }, label: null, color: null, unit: null, scale: 1, offset: 0 },
+    role: null,
+    resolved: {
+      source: { kind: 'signal', signal_id: 's1' }, ok: true, kind: 'signal', token: 's1', key: 'spindle_speed',
+      label: 'Spindle speed', unit: 'rpm',
+      resource: { id: 'm1', name: 'Machine A', code: 'MA', path: ['Plant 1', 'Line 1'] },
+    },
+    error: null,
+    label: 'Spindle speed',
+    unit: 'rpm',
+    color: '#2563EB',
+    value_kind: 'number',
+    latest: null,
+    history: null,
+  };
+  assert.equal(seriesLegendLabel(local), 'Plant 1 / Line 1 / Machine A / spindle_speed / rpm');
+
+  const mirrored: SeriesData = {
+    ...local,
+    readOnly: true,
+    provenance: { owner_kind: 'EDGE_MIRROR', origin_label: 'Plant A Edge', link_status: 'ONLINE', effective_mode: 'LATEST', read_only: true },
+  };
+  assert.match(seriesLegendLabel(mirrored), /^Edge: Plant A Edge \/ Plant 1 \/ Line 1 \/ Machine A \/ spindle_speed \/ rpm$/);
+
+  const duplicate = seriesLegendLabels([local, { ...local }]);
+  assert.equal(duplicate[0], duplicate[1].replace(/ \(2\)$/, ''));
+  assert.ok(duplicate[1].endsWith(' (2)'));
+});
+
+test('matchRebindCandidates offers explicit old → new candidates without mutating the source', () => {
+  const source = { kind: 'signal' as const, signal_id: 'old-signal' };
+  const items = [
+    item({ token: 'sig-2', kind: 'signal', key: 'speed', signal_id: 'sig-2', resource_id: 'm2' }),
+    item({ token: 'sig-1', kind: 'signal', key: 'speed', signal_id: 'sig-1', resource_id: 'm1', read_only: true, origin_label: 'Edge A' }),
+    item({ token: 'sig-3', kind: 'signal', key: 'other', signal_id: 'sig-3', resource_id: 'm1' }),
+  ];
+  const cands = matchRebindCandidates(source, items, { oldKey: 'speed', resourceId: 'm1', currentToken: 'old-signal' });
+  assert.deepEqual(cands.map((c) => c.token), ['sig-1', 'sig-2']);
+  assert.equal(cands[0].confidence, 'high');
+  assert.equal(cands[0].matchReason, 'same_signal_key_same_resource');
+  assert.equal(cands[0].readOnly, true);
+  assert.equal(cands[0].originLabel, 'Edge A');
+  assert.deepEqual(cands[0].source, { kind: 'signal', signal_id: 'sig-1' });
+  assert.equal(cands[1].confidence, 'medium');
+  assert.deepEqual(source, { kind: 'signal', signal_id: 'old-signal' });
+
+  const fields = [
+    item({ token: 'mod:m2:spindle/load', kind: 'model_field', key: 'load', model_id: 'm2', model_name: 'Other', field_path: 'spindle/load', resource_id: 'm2' }),
+    item({ token: 'mod:m1:spindle/load', kind: 'model_field', key: 'load', model_id: 'm1', model_name: 'Spindle', field_path: 'spindle/load', resource_id: 'm1' }),
+    item({ token: 'mod:m1:status', kind: 'model_field', key: 'status', model_id: 'm1', model_name: 'Spindle', field_path: 'status', resource_id: 'm1' }),
+  ];
+  const fc = matchRebindCandidates({ kind: 'model_field', model_id: 'm1', field_path: 'spindle/load' }, fields, { resourceId: 'm1' });
+  assert.deepEqual(fc.map((c) => c.token), ['mod:m1:spindle/load', 'mod:m2:spindle/load']);
+  assert.equal(fc[0].matchReason, 'same_field_same_model');
+  assert.equal(fc[1].matchReason, 'same_field_same_resource');
+  // A signal without the old key produces no guessed candidates.
+  assert.deepEqual(matchRebindCandidates(source, items, {}), []);
+});
+
+test('diagnoseBindings reports missing binding origin / lifecycle / source ID and candidates', () => {
+  const oldSource = { kind: 'signal' as const, signal_id: 'old-id' };
+  const resolved: ResolvedSource = {
+    source: oldSource,
+    ok: false,
+    error: {
+      code: 'ARCHIVED',
+      message: "Signal 'speed' is archived.",
+      source_kind: 'signal',
+      source_id: 'old-id',
+      origin_kind: 'EDGE_MIRROR',
+      origin_label: 'Plant A Edge',
+      origin_installation_id: 'oiid-1',
+      lifecycle_status: 'ARCHIVED',
+      link_status: 'OFFLINE',
+      key: 'speed',
+      resource_id: 'm1',
+    },
+  };
+  const items = [
+    item({ token: 'new-id', kind: 'signal', key: 'speed', signal_id: 'new-id', resource_id: 'm1', unit: 'rpm' }),
+  ];
+  const okResolved: ResolvedSource = {
+    source: { kind: 'model_field', model_id: 'm1', field_path: 'status' },
+    ok: true,
+    token: 'mod:m1:status',
+    kind: 'model_field',
+  };
+  const diags = diagnoseBindings(
+    [
+      { source: oldSource, resolved },
+      { source: { kind: 'model_field', model_id: 'm1', field_path: 'status' }, resolved: okResolved },
+      { source: { kind: 'role', role: 'main' }, resolved: null },
+    ],
+    items,
+  );
+  assert.equal(diags.length, 1);
+  const d = diags[0];
+  assert.equal(d.status, 'missing');
+  assert.equal(d.code, 'ARCHIVED');
+  assert.equal(d.originKind, 'EDGE_MIRROR');
+  assert.equal(d.originLabel, 'Plant A Edge');
+  assert.equal(d.lifecycleStatus, 'ARCHIVED');
+  assert.equal(d.sourceId, 'old-id');
+  assert.equal(d.candidates[0].token, 'new-id');
+  assert.ok(d.hint && /Edge/i.test(d.hint));
+
+  const detail = sourceErrorDetail(resolved.error);
+  assert.ok(detail.some((l) => l.includes('Edge mirror') && l.includes('Plant A Edge')));
+  assert.ok(detail.some((l) => l.includes('Lifecycle: ARCHIVED')));
+  assert.ok(detail.some((l) => l.includes('Source ID: old-id')));
+
+  const direct = diagnosticFromResolved(oldSource, resolved, items);
+  assert.equal(direct?.candidates.length, 1);
+});
+
+test('capability badge distinguishes Edge LATEST (latest only) from no history', () => {
+  const latestOnly = capabilityBadge({
+    latest: true, live: true, historical: false, history_modes: [],
+    fidelity: 'latest_only', notes: ['Edge replication mode is LATEST; configure FULL_HISTORY for historical series.'],
+  });
+  assert.equal(latestOnly.label, 'Latest only');
+  assert.equal(latestOnly.tone, 'warning');
+  assert.match(latestOnly.title, /LATEST/);
+  const none = capabilityBadge({ latest: true, live: true, historical: false, history_modes: [], fidelity: 'unavailable', notes: [] });
+  assert.equal(none.label, 'No history');
+});
+
+test('historian LATEST policy helpers explain snapshot-only replication', () => {
+  assert.match(LATEST_POLICY_NOTE, /never counted as stored history/i);
+  const s = {
+    provenance: {
+      owner_kind: 'EDGE_MIRROR', origin_label: 'Plant A Edge', link_status: 'ONLINE',
+      effective_mode: 'LATEST', read_only: true,
+    },
+    readOnly: true,
+    fidelity: 'latest_only',
+  };
+  assert.equal(isLatestOnlySeries(s), true);
+  const summary = provenanceSummary(s);
+  assert.ok(summary && summary.includes('Plant A Edge'));
+  assert.match(summary || '', /LATEST/);
+  assert.match(summary || '', /history not replicated/i);
+  assert.match(summary || '', /read-only mirror/i);
+  assert.equal(isLatestOnlySeries({ provenance: { effective_mode: 'FULL_HISTORY' }, fidelity: 'operational_full' }), false);
+});

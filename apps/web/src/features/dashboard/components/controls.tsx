@@ -5,7 +5,6 @@
 import React, { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Calendar, Check, ChevronDown, Clock, RefreshCw, Search, Wifi, WifiOff, X } from 'lucide-react';
 import type { StreamStatus } from '../../../lib/liveStream';
-import { formatAge } from '../format';
 import { resourcePath } from '../sources';
 import {
   RELATIVE_RANGES,
@@ -18,6 +17,7 @@ import {
   toLocalInput,
 } from '../timeRange';
 import type { DashboardVariable, RefreshPolicy, SourceResource, TimeRange } from '../types';
+import type { FreshnessSummary } from '../runtime/store';
 
 // ------------------------------------------------------------------ popover
 
@@ -194,11 +194,11 @@ export const RefreshSelect: React.FC<{ value: RefreshPolicy; onChange: (v: Refre
 
 // ------------------------------------------------------------------ live indicator
 
-export const LiveIndicator: React.FC<{ stream: StreamStatus; lastUpdateAt: number | null; now: number }> = ({ stream, lastUpdateAt, now }) => {
+export const LiveIndicator: React.FC<{ stream: StreamStatus; lastUpdateAt?: number | null; now?: number }> = ({ stream }) => {
   const map = {
     open: { label: 'Live', cls: 'text-emerald-800 bg-emerald-50 border-emerald-200', dot: 'bg-[#0DBA67] animate-pulse', icon: <Wifi className="w-3.5 h-3.5" aria-hidden="true" /> },
-    connecting: { label: 'Reconnecting', cls: 'text-amber-900 bg-amber-50 border-amber-200', dot: 'bg-amber-400', icon: <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> },
-    closed: { label: 'Push unavailable', cls: 'text-slate-700 bg-slate-100 border-slate-200', dot: 'bg-slate-400', icon: <WifiOff className="w-3.5 h-3.5" aria-hidden="true" /> },
+    connecting: { label: 'Live: reconnecting', cls: 'text-amber-900 bg-amber-50 border-amber-200', dot: 'bg-amber-400', icon: <RefreshCw className="w-3.5 h-3.5 animate-spin" aria-hidden="true" /> },
+    closed: { label: 'Live off', cls: 'text-slate-700 bg-slate-100 border-slate-200', dot: 'bg-slate-400', icon: <WifiOff className="w-3.5 h-3.5" aria-hidden="true" /> },
   }[stream];
   return (
     <span
@@ -206,15 +206,46 @@ export const LiveIndicator: React.FC<{ stream: StreamStatus; lastUpdateAt: numbe
       className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[12px] font-semibold whitespace-nowrap ${map.cls}`}
       title={
         stream === 'open'
-          ? 'Live values are pushed by the appliance.'
+          ? 'Live mode: values are pushed by the appliance. Data freshness is shown separately.'
           : stream === 'connecting'
-            ? 'Reconnecting to the live stream; values are read every few seconds meanwhile.'
-            : 'The live stream is not connected; values are read every few seconds.'
+            ? 'Live mode reconnecting to the push stream; values are read every few seconds meanwhile. Data freshness is shown separately.'
+            : 'Live push is not connected; values are read every few seconds. Data freshness is shown separately.'
       }
     >
       {map.icon}
       {map.label}
-      <span className="font-normal opacity-80">· {lastUpdateAt ? `updated ${formatAge(lastUpdateAt, now)}` : 'no data yet'}</span>
+    </span>
+  );
+};
+
+/** Data freshness of the retained values — kept separate from the live stream mode above. */
+export const DataFreshnessIndicator: React.FC<{ freshness: FreshnessSummary | null; className?: string }> = ({ freshness, className = '' }) => {
+  if (!freshness) return null;
+  const counts = `fresh ${freshness.fresh}/${freshness.total}` +
+    (freshness.stale ? `, stale ${freshness.stale}` : '') +
+    (freshness.delayed ? `, delayed ${freshness.delayed}` : '') +
+    (freshness.bad ? `, bad ${freshness.bad}` : '') +
+    (freshness.noData ? `, no data ${freshness.noData}` : '') +
+    (freshness.unknown ? `, unknown ${freshness.unknown}` : '');
+  const map: Record<string, { label: string; cls: string; dot: string; title: string }> = {
+    empty: { label: 'No data yet', cls: 'text-slate-700 bg-slate-50 border-slate-200', dot: 'bg-slate-400', title: 'Data freshness: no retained values yet.' },
+    fresh: { label: 'Data fresh', cls: 'text-emerald-800 bg-emerald-50 border-emerald-200', dot: 'bg-[#0DBA67]', title: `Data freshness: every retained source is fresh (${counts}).` },
+    mixed: { label: 'Data mixed', cls: 'text-amber-900 bg-amber-50 border-amber-200', dot: 'bg-amber-400', title: `Data freshness: some retained sources are not fresh (${counts}).` },
+    stale: { label: 'Data stale', cls: 'text-amber-900 bg-amber-50 border-amber-200', dot: 'bg-amber-500', title: `Data freshness: retained values are stale (${counts}).${freshness.contactLost ? ' The appliance has not answered recently.' : ''}` },
+    bad: { label: 'Data bad', cls: 'text-red-800 bg-red-50 border-red-200', dot: 'bg-red-500', title: `Data freshness/quality: bad values reported (${counts}).` },
+    no_data: { label: 'No data', cls: 'text-slate-700 bg-slate-100 border-slate-200', dot: 'bg-slate-400', title: `Data freshness: no values received (${counts}).` },
+    unknown: { label: 'Freshness unknown', cls: 'text-slate-700 bg-slate-50 border-slate-200', dot: 'bg-slate-400', title: `Data freshness: not reported by the server (${counts}).` },
+  };
+  const m = map[freshness.state] || map.unknown;
+  return (
+    <span
+      role="status"
+      className={`inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-[12px] font-semibold whitespace-nowrap ${m.cls} ${className}`}
+      title={m.title}
+    >
+      <span className={`w-2 h-2 rounded-full ${m.dot}`} aria-hidden="true" />
+      {m.label}
+      {freshness.total > 0 && <span className="font-normal opacity-80">· {freshness.fresh}/{freshness.total}</span>}
     </span>
   );
 };

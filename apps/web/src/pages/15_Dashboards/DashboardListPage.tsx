@@ -9,7 +9,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Copy, Download, EllipsisVertical, Eye, FileStack, LayoutDashboard, Palette, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
+import { Copy, Download, EllipsisVertical, Eye, FileStack, LayoutDashboard, Lock, Palette, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
@@ -22,9 +22,11 @@ import {
   deleteTemplate,
   downloadJson,
   duplicateDashboard,
+  errorInfo,
   errorLine,
   exportDashboard,
   listDashboards,
+  listRemoteDashboards,
   listTemplates,
   safeFileName,
   updateTemplate,
@@ -32,14 +34,14 @@ import {
 import { DashboardStatusChip } from '../../features/dashboard/components/controls';
 import { THEME_PRESET_LABEL } from '../../features/dashboard/theme';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
-import type { DashboardSummary, DashboardTemplate, ThemePresetId } from '../../features/dashboard/types';
+import type { DashboardSummary, DashboardTemplate, RemoteDashboardItem, ThemePresetId } from '../../features/dashboard/types';
 import { NewDashboardDialog } from './NewDashboardDialog';
 import { ImportDashboardDialog } from './ImportDashboardDialog';
 import { SaveTemplateDialog } from './studio/StudioDialogs';
 
 type StatusFilter = 'all' | 'draft' | 'published' | 'changes';
 type SortKey = 'updated' | 'name';
-type ViewTab = 'dashboards' | 'templates';
+type ViewTab = 'dashboards' | 'remote' | 'templates';
 
 const LAYOUT_LABEL: Record<string, string> = { grid: 'Grid', canvas: 'Canvas' };
 
@@ -53,6 +55,11 @@ export const DashboardListPage: React.FC = () => {
   const [status, setStatus] = useState<StatusFilter>('all');
   const [sort, setSort] = useState<SortKey>('updated');
   const [view, setView] = useState<ViewTab>('dashboards');
+  const [remoteItems, setRemoteItems] = useState<RemoteDashboardItem[]>([]);
+  const [remoteLoaded, setRemoteLoaded] = useState(false);
+  const [remoteLoading, setRemoteLoading] = useState(false);
+  const [remoteError, setRemoteError] = useState<unknown>(null);
+  const [remoteUnsupported, setRemoteUnsupported] = useState(false);
   const [newOpen, setNewOpen] = useState(false);
   const [newTemplateId, setNewTemplateId] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -80,6 +87,27 @@ export const DashboardListPage: React.FC = () => {
   useEffect(() => {
     void load();
   }, [load]);
+
+  const loadRemote = useCallback(async () => {
+    setRemoteLoading(true);
+    try {
+      const res = await listRemoteDashboards();
+      setRemoteItems(res.items || []);
+      setRemoteError(null);
+      setRemoteUnsupported(false);
+      setRemoteLoaded(true);
+    } catch (e) {
+      const info = errorInfo(e);
+      if (info.status === 404 || info.status === 405) setRemoteUnsupported(true);
+      else setRemoteError(e);
+    } finally {
+      setRemoteLoading(false);
+    }
+  }, []);
+  useEffect(() => {
+    // Remote (Edge mirror) list is optional: an older server answers 404/405 and the tab stays honest.
+    void loadRemote();
+  }, [loadRemote]);
 
   const needle = q.trim().toLowerCase();
   const filtered = useMemo(() => {
@@ -133,6 +161,7 @@ export const DashboardListPage: React.FC = () => {
         onChange={(id) => setView(id as ViewTab)}
         tabs={[
           { id: 'dashboards', label: 'Dashboards', count: items.length },
+          { id: 'remote', label: 'Remote (Edge)', count: remoteLoaded ? remoteItems.length : undefined },
           { id: 'templates', label: 'Templates' },
         ]}
       />
@@ -211,6 +240,17 @@ export const DashboardListPage: React.FC = () => {
             </div>
           )}
         </>
+      ) : view === 'remote' ? (
+        <RemoteDashboardsPanel
+          items={remoteItems}
+          loading={remoteLoading}
+          loaded={remoteLoaded}
+          error={remoteError}
+          unsupported={remoteUnsupported}
+          now={now}
+          onReload={() => void loadRemote()}
+          onOpen={(id) => navigate(`/dashboards/${id}?remote=1`)}
+        />
       ) : (
         <TemplatesPanel
           dashboards={items}
@@ -304,6 +344,146 @@ export const DashboardListPage: React.FC = () => {
         />
       </ConfirmDialog>
       <ActionToast toast={toast} onDismiss={dismiss} />
+    </div>
+  );
+};
+
+// ------------------------------------------------------------------ remote (Edge mirrors) tab
+
+const RemoteDashboardsPanel: React.FC<{
+  items: RemoteDashboardItem[];
+  loading: boolean;
+  loaded: boolean;
+  error: unknown;
+  unsupported: boolean;
+  now: number;
+  onReload: () => void;
+  onOpen: (id: string) => void;
+}> = ({ items, loading, loaded, error, unsupported, now, onReload, onOpen }) => {
+  const [q, setQ] = useState('');
+  const needle = q.trim().toLowerCase();
+  const filtered = useMemo(
+    () =>
+      items.filter(
+        (d) =>
+          !needle ||
+          `${d.name} ${d.description} ${d.origin_label || ''} ${d.edge_label || ''} ${d.origin_installation_id || ''}`.toLowerCase().includes(needle),
+      ),
+    [items, needle],
+  );
+  const byEdge = useMemo(() => {
+    const map = new Map<string, RemoteDashboardItem[]>();
+    for (const d of filtered) {
+      const key = d.origin_label || d.edge_label || d.origin_installation_id || 'Unknown Edge';
+      const arr = map.get(key);
+      if (arr) arr.push(d);
+      else map.set(key, [d]);
+    }
+    return Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0], undefined, { numeric: true, sensitivity: 'base' }));
+  }, [filtered]);
+
+  if (unsupported) {
+    return (
+      <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 px-6 text-center text-[13px] text-[#657794]">
+        This server does not expose remote Edge dashboards yet. Center dashboards and their published revisions are unaffected.
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-3">
+      <div className="bg-[#F8FAFC] border border-[#E3EAF3] rounded-xl px-3 py-2.5 text-[12px] text-[#334568] flex flex-wrap items-center gap-2">
+        <Lock className="w-4 h-4 text-indigo-700" aria-hidden="true" />
+        <span className="flex-1 min-w-[220px]">
+          Dashboards published on paired Edge installations and mirrored by replication. They are strictly read-only here: Center never edits, rebinds or publishes
+          them and does not keep an editable local copy. Entries marked Metadata only have no renderable document mirrored yet.
+        </span>
+        <Button size="sm" variant="outline" icon={<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />} onClick={onReload}>
+          Reload
+        </Button>
+      </div>
+      {error ? <ErrorBanner error={error} subject="the remote dashboards" onRetry={onReload} /> : null}
+      <FilterBar>
+        <SearchInput value={q} onChange={setQ} placeholder="Search by name or Edge" ariaLabel="Search remote dashboards" className="flex-1 min-w-[220px]" />
+        <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
+          {needle ? `${filtered.length} of ${items.length}` : items.length} remote dashboard{items.length === 1 ? '' : 's'}
+        </span>
+      </FilterBar>
+      {!loaded && loading ? (
+        <div className="space-y-2" aria-busy="true" aria-label="Loading remote dashboards">
+          {Array.from({ length: 3 }).map((_, i) => (
+            <Skeleton key={i} className="h-16 w-full" />
+          ))}
+        </div>
+      ) : !filtered.length ? (
+        <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 px-6 text-center text-[13px] text-[#657794]">
+          {items.length ? 'No remote dashboard matches the search.' : 'No mirrored Edge dashboard is available from paired Edge installations.'}
+        </div>
+      ) : (
+        byEdge.map(([edge, list]) => (
+          <div key={edge} className="space-y-2">
+            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#657794]">
+              <Lock className="w-3 h-3" aria-hidden="true" /> Edge: {edge}
+              <span className="font-normal normal-case tracking-normal text-[#94A3B8]">({list.length})</span>
+            </div>
+            <ul className="space-y-2" aria-label={`Remote dashboards from ${edge}`}>
+              {list.map((d) => {
+                const link = d.link_status || 'UNKNOWN';
+                const linkCls = link === 'ONLINE' ? 'bg-emerald-50 text-emerald-800 border-emerald-200' : 'bg-amber-50 text-amber-900 border-amber-200';
+                return (
+                  <li key={d.id} className="bg-white border border-[#CBD5E1] rounded-xl p-3 flex flex-wrap items-start gap-3">
+                    <span className="w-9 h-9 rounded-lg bg-indigo-50 text-indigo-800 flex items-center justify-center shrink-0" aria-hidden="true">
+                      <LayoutDashboard className="w-4 h-4" />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <h3 className="text-[13px] font-bold text-[#111B37] truncate">{d.name}</h3>
+                        <span className="inline-flex items-center gap-1 rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide text-indigo-800">
+                          <Lock className="w-2.5 h-2.5" aria-hidden="true" /> Read-only · r{d.revision}
+                        </span>
+                        <span className={`inline-flex items-center rounded-full border px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide ${linkCls}`}>
+                          Link {link}
+                        </span>
+                        {d.metadata_only ? (
+                          <span
+                            className="inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide text-amber-900"
+                            title={d.capability_message || 'Only mirrored metadata is available; no renderable document.'}
+                          >
+                            Metadata only{d.capability_reason ? ` · ${d.capability_reason}` : ''}
+                          </span>
+                        ) : (
+                          <span className="inline-flex items-center rounded-full border border-sky-200 bg-sky-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide text-sky-800">
+                            Read-only viewer
+                          </span>
+                        )}
+                      </div>
+                      {d.description && <p className="text-[11px] text-[#657794] line-clamp-2 mt-0.5">{d.description}</p>}
+                      {d.metadata_only && d.capability_message && (
+                        <p className="text-[11px] text-amber-900 mt-0.5">{d.capability_message}</p>
+                      )}
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#657794]">
+                        <span>Revision r{d.published_revision}</span>
+                        <span>Permissions: read-only (no edit/publish/delete/export)</span>
+                        <span
+                          title={d.updated_at ? new Date(d.updated_at).toLocaleString() : undefined}
+                        >
+                          Mirrored {d.updated_at ? timeAgo(d.updated_at, now) : '—'}
+                        </span>
+                        {d.widget_count !== null && <span>{d.widget_count} widget{d.widget_count === 1 ? '' : 's'}</span>}
+                        <span className="font-mono">Origin {d.origin_installation_id || '—'}</span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                      <Button size="sm" variant="outline" icon={<Eye className="w-3.5 h-3.5" />} onClick={() => onOpen(d.id)}>
+                        {d.metadata_only ? 'View metadata' : 'Open read-only'}
+                      </Button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
+        ))
+      )}
     </div>
   );
 };

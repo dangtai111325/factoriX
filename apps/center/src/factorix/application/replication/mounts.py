@@ -2,13 +2,53 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_one, utcnow
+from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_one, iso_ms, utcnow
 from factorix.platform.errors import AppError
+
+_HEARTBEAT_OFFLINE_AFTER_S = 20
+
+
+def _as_datetime(value: Any) -> datetime | None:
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value.strip():
+        try:
+            parsed = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return None
+
+
+def _effective_link(row: dict[str, Any], *, now: datetime | None = None) -> str:
+    """Effective link status for a fleet installation row, using the same heartbeat window as adapters."""
+    st = str(row.get("link_status") or "OFFLINE").upper()
+    if st in {"REVOKED", "AUTH_ERROR", "INCOMPATIBLE", "PAIRING", "UNPAIRED"}:
+        return st
+    if "last_seen_at" in row:
+        last_seen = _as_datetime(row.get("last_seen_at"))
+        if last_seen is None:
+            return "OFFLINE"
+        if ((now or utcnow()) - last_seen).total_seconds() > _HEARTBEAT_OFFLINE_AFTER_S:
+            return "OFFLINE"
+    return st
+
+
+async def _safe_all(session: AsyncSession, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Run an optional mirror-catalog query without breaking callers on a partial/older schema."""
+    try:
+        if hasattr(session, "begin_nested"):
+            async with session.begin_nested():
+                return await fetch_all(session, sql, params)
+        return await fetch_all(session, sql, params)
+    except Exception:  # noqa: BLE001 - mirror hierarchy is additive; never break the local resource list
+        return []
 
 
 async def assert_not_mirrored_id(session: AsyncSession, tenant_id: UUID, entity_id: UUID) -> None:
@@ -30,24 +70,28 @@ async def list_mounts(session: AsyncSession, *, tenant_id: UUID) -> list[dict[st
     rows = await fetch_all(
         session,
         """
-        SELECT em.*, fi.label AS edge_label, fi.link_status,
+        SELECT em.*, fi.label AS edge_label, fi.link_status, fi.last_seen_at,
                r.name AS center_parent_name, rr.name AS origin_root_name
         FROM edge_mounts em
         JOIN fleet_installations fi ON fi.id = em.fleet_installation_id AND fi.tenant_id = em.tenant_id
         LEFT JOIN resources r ON r.id = em.center_parent_id AND r.tenant_id = em.tenant_id
-        LEFT JOIN replica_resources rr ON rr.center_id = em.origin_root_id AND rr.tenant_id = em.tenant_id
+        LEFT JOIN replica_resources rr
+          ON rr.tenant_id = em.tenant_id
+         AND rr.origin_installation_id = em.origin_installation_id
+         AND (rr.center_id = em.origin_root_id OR rr.origin_id = em.origin_root_id)
         WHERE em.tenant_id = :tid
         ORDER BY LOWER(fi.label) ASC
         """,
         {"tid": tenant_id},
     )
+    now = utcnow()
     return [
         {
             "id": str(r["id"]),
             "fleet_installation_id": str(r["fleet_installation_id"]),
             "origin_installation_id": str(r["origin_installation_id"]),
             "edge_label": str(r["edge_label"]),
-            "link_status": str(r["link_status"]),
+            "link_status": _effective_link(r, now=now),
             "origin_root_id": str(r["origin_root_id"]) if r.get("origin_root_id") else None,
             "origin_root_name": r.get("origin_root_name"),
             "center_parent_id": str(r["center_parent_id"]) if r.get("center_parent_id") else None,
@@ -97,8 +141,11 @@ async def attach_or_move_mount(
         root_row = await fetch_one(
             session,
             """
-            SELECT center_id, accessible FROM replica_resources
-            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND center_id = :oid
+            SELECT center_id, origin_id, accessible FROM replica_resources
+            WHERE tenant_id = :tid
+              AND origin_installation_id = :oiid
+              AND (center_id = :oid OR origin_id = :oid)
+            LIMIT 1
             """,
             {"tid": tenant_id, "oiid": fleet["origin_installation_id"], "oid": origin_root_id},
         )
@@ -200,54 +247,258 @@ async def detach_mount(
     return next(m for m in mounts if m["fleet_installation_id"] == str(fleet_id))
 
 
-async def get_mounted_factory_tree(session: AsyncSession, *, tenant_id: UUID) -> dict[str, Any]:
-    """Return active Edge mounts + read-only mirrored resources + relations for Factory Structure & Graph."""
-    mounts = [m for m in await list_mounts(session, tenant_id=tenant_id) if m["status"] == "ACTIVE"]
-    res_rows = await fetch_all(
+async def load_mounted_resource_rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
+    """Return active-mounted, accessible mirrored Edge resources for the unified Center catalog.
+
+    Each row uses the same snake_case shape as `GET /api/v1/resources?view=all` items, with
+    effective parent/site/path resolved across the mount boundary and read-only origin metadata.
+    Rows are sorted by `(code, id)`. Mappings in `replica_identity_map` are never modified.
+    """
+    mounts_rows = await _safe_all(
         session,
         """
-        SELECT rr.*, fi.id AS fleet_installation_id, fi.label AS edge_label, fi.link_status
-        FROM replica_resources rr
+        SELECT em.id AS mount_id, em.fleet_installation_id, em.origin_installation_id,
+               em.origin_root_id, em.center_parent_id, em.alias AS mount_alias,
+               fi.label AS edge_label, fi.link_status, fi.last_seen_at,
+               cp.id AS center_parent_exists,
+               cp.site_id AS center_parent_site_id,
+               cp.path_code AS center_parent_path_code,
+               cp.name AS center_parent_name
+        FROM edge_mounts em
         JOIN fleet_installations fi
-          ON fi.tenant_id = rr.tenant_id AND fi.origin_installation_id = rr.origin_installation_id
-        WHERE rr.tenant_id = :tid AND rr.accessible = TRUE AND rr.status <> 'ARCHIVED'
-        ORDER BY LOWER(rr.name) ASC, rr.center_id ASC
+          ON fi.id = em.fleet_installation_id AND fi.tenant_id = em.tenant_id
+        LEFT JOIN resources cp
+          ON cp.id = em.center_parent_id AND cp.tenant_id = em.tenant_id AND cp.archived_at IS NULL
+        WHERE em.tenant_id = :tid
+          AND em.status = 'ACTIVE'
+          AND fi.enrollment_state <> 'REVOKED'
+        ORDER BY LOWER(fi.label) ASC, em.id ASC
         """,
         {"tid": tenant_id},
     )
-    mounts_by_origin = {m["origin_installation_id"]: m for m in mounts}
-    mounted_resources = []
-    for r in res_rows:
-        oiid = str(r["origin_installation_id"])
-        mount = mounts_by_origin.get(oiid)
-        if mount is None:
+    if not mounts_rows:
+        return []
+
+    resource_rows = await _safe_all(
+        session,
+        """
+        SELECT rr.center_id, rr.origin_id, rr.mapped_parent_id, rr.mapped_type_id,
+               rr.type_key, rr.code, rr.name, rr.description, rr.status, rr.revision,
+               rr.origin_installation_id,
+               fi.id AS fleet_installation_id, fi.label AS edge_label, fi.link_status, fi.last_seen_at
+        FROM replica_resources rr
+        JOIN fleet_installations fi
+          ON fi.tenant_id = rr.tenant_id AND fi.origin_installation_id = rr.origin_installation_id
+        WHERE rr.tenant_id = :tid
+          AND rr.accessible = TRUE
+          AND rr.status <> 'ARCHIVED'
+          AND fi.enrollment_state <> 'REVOKED'
+        ORDER BY LOWER(rr.code) ASC, rr.center_id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    if not resource_rows:
+        return []
+
+    type_rows = await _safe_all(
+        session,
+        """
+        SELECT center_id, origin_id, origin_installation_id, key, name, category
+        FROM replica_types
+        WHERE tenant_id = :tid
+        """,
+        {"tid": tenant_id},
+    )
+    type_by_center: dict[str, dict[str, Any]] = {}
+    type_by_origin_key: dict[tuple[str, str], dict[str, Any]] = {}
+    for rt in type_rows:
+        type_by_center[str(rt.get("center_id") or "").lower()] = rt
+        type_by_origin_key[(str(rt.get("origin_installation_id") or "").lower(), str(rt.get("key") or "").lower())] = rt
+
+    rows_by_origin: dict[str, list[dict[str, Any]]] = {}
+    for row in resource_rows:
+        rows_by_origin.setdefault(str(row["origin_installation_id"]).lower(), []).append(row)
+
+    now = utcnow()
+    out: list[dict[str, Any]] = []
+    for mount in mounts_rows:
+        oiid = str(mount["origin_installation_id"]).lower()
+        origin_rows = rows_by_origin.get(oiid) or []
+        if not origin_rows:
             continue
-        parent_id = str(r["mapped_parent_id"]) if r.get("mapped_parent_id") else mount["center_parent_id"]
-        mounted_resources.append(
-            {
-                "id": str(r["center_id"]),
-                "origin_id": str(r["origin_id"]),
-                "origin_installation_id": oiid,
-                "fleet_installation_id": str(r["fleet_installation_id"]),
-                "edge_label": str(r["edge_label"]),
-                "link_status": str(r["link_status"]),
-                "parent_id": parent_id,
-                "type_key": str(r["type_key"]),
-                "code": str(r["code"]),
-                "name": str(r["name"]),
-                "description": str(r.get("description") or ""),
-                "status": str(r["status"]),
-                "read_only": True,
-                "mirrored": True,
-            }
-        )
-    return {"mounts": mounts, "resources": mounted_resources}
+        mount_id = str(mount["mount_id"])
+        fleet_id = str(mount["fleet_installation_id"])
+        edge_label = str(mount.get("edge_label") or "")
+        link_status = _effective_link(mount, now=now)
+        mount_alias = mount.get("mount_alias")
+        center_parent_id = str(mount["center_parent_id"]) if mount.get("center_parent_id") and mount.get("center_parent_exists") else None
+        center_parent_site_id = mount.get("center_parent_site_id")
+        center_parent_path = str(mount.get("center_parent_path_code") or "") if center_parent_id else ""
+        origin_root_key = str(mount["origin_root_id"]).lower() if mount.get("origin_root_id") else None
+
+        by_center = {str(r["center_id"]).lower(): r for r in origin_rows}
+        children_by_parent: dict[str, list[str]] = {}
+        for r in origin_rows:
+            pid = str(r["mapped_parent_id"]).lower() if r.get("mapped_parent_id") else None
+            if pid:
+                children_by_parent.setdefault(pid, []).append(str(r["center_id"]).lower())
+
+        included: set[str] = set()
+        mount_root_ids: set[str] = set()
+        if origin_root_key:
+            root_key = None
+            if origin_root_key in by_center:
+                root_key = origin_root_key
+            else:
+                for key, r in by_center.items():
+                    if str(r["origin_id"]).lower() == origin_root_key:
+                        root_key = key
+                        break
+            if root_key is None:
+                continue
+            stack = [root_key]
+            while stack:
+                current = stack.pop()
+                if current in included or current not in by_center:
+                    continue
+                included.add(current)
+                stack.extend(children_by_parent.get(current, []))
+            mount_root_ids.add(root_key)
+        else:
+            included = set(by_center)
+            for key, r in by_center.items():
+                pid = str(r["mapped_parent_id"]).lower() if r.get("mapped_parent_id") else None
+                if not pid or pid not in included or pid == key:
+                    mount_root_ids.add(key)
+
+        effective_parent: dict[str, str | None] = {}
+        for key in included:
+            if key in mount_root_ids:
+                effective_parent[key] = center_parent_id
+            else:
+                pid = str(by_center[key]["mapped_parent_id"]).lower() if by_center[key].get("mapped_parent_id") else None
+                effective_parent[key] = pid if pid in included else center_parent_id
+                if pid not in included:
+                    mount_root_ids.add(key)
+
+        path_cache: dict[str, str] = {}
+        site_cache: dict[str, str | None] = {}
+
+        def effective_path(key: str, guard: int = 0) -> str:
+            if key in path_cache:
+                return path_cache[key]
+            row = by_center.get(key)
+            if row is None:
+                return ""
+            code = str(row.get("code") or "")
+            if guard > 64 or key in mount_root_ids:
+                path = f"{center_parent_path}/{code}" if center_parent_path else code
+            else:
+                parent_key = effective_parent.get(key)
+                if parent_key and parent_key in by_center:
+                    parent_path = effective_path(parent_key, guard + 1)
+                    path = f"{parent_path}/{code}" if parent_path else code
+                else:
+                    path = f"{center_parent_path}/{code}" if center_parent_path else code
+            path_cache[key] = path
+            return path
+
+        def effective_site(key: str, guard: int = 0) -> str | None:
+            if key in site_cache:
+                return site_cache[key]
+            parent_key = effective_parent.get(key)
+            if not parent_key or parent_key not in by_center or guard > 64:
+                site = str(center_parent_site_id) if center_parent_site_id else None
+            else:
+                site = effective_site(parent_key, guard + 1)
+            site_cache[key] = site
+            return site
+
+        for key in included:
+            row = by_center[key]
+            type_key = str(row.get("type_key") or "machine").lower()
+            type_meta = type_by_center.get(str(row.get("mapped_type_id") or "").lower()) or type_by_origin_key.get((oiid, type_key))
+            is_root = key in mount_root_ids
+            parent_id = effective_parent.get(key)
+            path_code = effective_path(key)
+            site_id = effective_site(key)
+            out.append(
+                {
+                    "id": str(row["center_id"]),
+                    "name": str(row.get("name") or ""),
+                    "code": str(row.get("code") or ""),
+                    "type_key": type_key,
+                    "type_category": str((type_meta or {}).get("category") or ""),
+                    "type_name": str((type_meta or {}).get("name") or ""),
+                    "parent_id": parent_id,
+                    "site_id": site_id,
+                    "status": "ACTIVE",
+                    "version": int(row.get("revision") or 1),
+                    "archived_at": None,
+                    "description": str(row.get("description") or ""),
+                    "properties_json": {},
+                    "tags_json": [],
+                    "path_code": path_code,
+                    "read_only": True,
+                    "mirrored": True,
+                    "owner_kind": "EDGE_MIRROR",
+                    "origin_kind": "EDGE",
+                    "origin_id": str(row["origin_id"]),
+                    "origin_installation_id": str(row["origin_installation_id"]),
+                    "fleet_installation_id": fleet_id,
+                    "edge_label": edge_label,
+                    "origin_label": edge_label,
+                    "link_status": link_status,
+                    "mount_id": mount_id,
+                    "mount_alias": mount_alias,
+                    "is_mount_root": is_root,
+                    "readonly_reason": "MIRROR_READ_ONLY",
+                }
+            )
+
+    out.sort(key=lambda item: (str(item.get("code") or ""), str(item.get("id") or "")))
+    return out
+
+
+async def get_mounted_factory_tree(session: AsyncSession, *, tenant_id: UUID) -> dict[str, Any]:
+    """Return active Edge mounts + read-only mounted resources for Factory Structure & Graph."""
+    all_mounts = await list_mounts(session, tenant_id=tenant_id)
+    mounts = [m for m in all_mounts if m["status"] == "ACTIVE"]
+    rows = await load_mounted_resource_rows(session, tenant_id)
+    resources = [
+        {
+            "id": r["id"],
+            "origin_id": r["origin_id"],
+            "origin_installation_id": r["origin_installation_id"],
+            "fleet_installation_id": r["fleet_installation_id"],
+            "edge_label": r["edge_label"],
+            "link_status": r["link_status"],
+            "parent_id": r["parent_id"],
+            "type_key": r["type_key"],
+            "code": r["code"],
+            "name": r["name"],
+            "description": r["description"],
+            "status": r["status"],
+            "read_only": True,
+            "mirrored": True,
+            "owner_kind": r["owner_kind"],
+            "origin_kind": r["origin_kind"],
+            "mount_id": r["mount_id"],
+            "mount_alias": r["mount_alias"],
+            "is_mount_root": r["is_mount_root"],
+            "site_id": r["site_id"],
+            "path_code": r["path_code"],
+            "readonly_reason": r["readonly_reason"],
+        }
+        for r in rows
+    ]
+    return {"mounts": mounts, "resources": resources}
 
 
 async def get_edge_mirror_tabs(session: AsyncSession, *, tenant_id: UUID, fleet_id: UUID) -> dict[str, Any]:
     fleet = await fetch_one(
         session,
-        "SELECT origin_installation_id, label, link_status FROM fleet_installations WHERE id = :fid AND tenant_id = :tid",
+        "SELECT origin_installation_id, label, link_status, last_seen_at FROM fleet_installations WHERE id = :fid AND tenant_id = :tid",
         {"fid": fleet_id, "tid": tenant_id},
     )
     if fleet is None:
@@ -291,7 +542,7 @@ async def get_edge_mirror_tabs(session: AsyncSession, *, tenant_id: UUID, fleet_
     return {
         "origin_installation_id": str(oiid),
         "label": str(fleet["label"]),
-        "link_status": str(fleet["link_status"]),
+        "link_status": _effective_link(fleet),
         "catalog_revision": int((cat_state or {}).get("applied_revision") or 0),
         "last_catalog_sync_at": (cat_state or {}).get("last_applied_at"),
         "resources": [{**r, "center_id": str(r["center_id"]), "origin_id": str(r["origin_id"]), "mapped_parent_id": str(r["mapped_parent_id"]) if r.get("mapped_parent_id") else None} for r in resources],

@@ -25,6 +25,7 @@ RELATION_TYPES: tuple[tuple[str, str, bool, bool], ...] = (
     ("FEEDS", "Feeds", False, False),
     ("CONNECTED_TO", "Connected to", False, False),
     ("MONITORED_BY", "Monitored by", False, False),
+    ("REFERENCES", "Referenced by", True, False),
 )
 
 CONTAINS_PAIRS: tuple[tuple[str, str], ...] = (

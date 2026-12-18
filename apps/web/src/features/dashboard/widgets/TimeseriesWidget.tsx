@@ -20,7 +20,7 @@ import type { ThemeTokens, WidgetRendererProps } from '../types';
 import { formatValue, isNumber } from '../format';
 import { useOptionalRuntime } from '../runtime/RuntimeProvider';
 import { sampleAtTime } from '../runtime/timeSync';
-import { formatDuration, historyNotes, isNumericSeries, numericPoints, stats, timeFull, timeTick, uniqueNotes, unitOf, withGaps } from './data';
+import { formatDuration, historyNotes, isNumericSeries, numericPoints, seriesLegendLabels, seriesProvenance, stats, timeFull, timeTick, uniqueNotes, unitOf, withGaps } from './data';
 import { dotHtml, EChart, esc, timeAxis, tooltipBase, valueAxisStyle, type ChartOption, type EChartsInstance } from './EChart';
 import { BodyMessage, clamp, decimalsOf, fontScale, FOOTNOTE_H, Footnote, hexAlpha, optBool, optEnum, optInt, optNum, optNumOrNull, optStr, optThresholds, seriesColor } from './shared';
 
@@ -100,16 +100,24 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
   const prepared = useMemo(() => {
     const notes: string[] = [];
     const list: Prepared[] = [];
+    const legendNames = seriesLegendLabels(data.series);
     data.series.forEach((s, i) => {
+      const legend = legendNames[i] || s.label;
       if (s.error) {
-        notes.push(`${s.label}: ${s.error.message}`);
+        notes.push(`${legend}: ${s.error.message}`);
         return;
       }
       if (!isNumericSeries(s)) {
-        notes.push(`${s.label} is not numeric (use a State timeline)`);
+        notes.push(`${legend} is not numeric (use a State timeline)`);
         return;
       }
-      notes.push(...historyNotes(s.history, data.series.length > 1 ? s.label : undefined));
+      const prov = seriesProvenance(s);
+      if (prov.mirror) {
+        const origin = prov.originLabel ? ` of Edge ${prov.originLabel}` : '';
+        const link = prov.linkStatus ? ` · link ${prov.linkStatus}` : '';
+        notes.push(`Read-only mirror${origin}${link}`);
+      }
+      notes.push(...historyNotes(s.history, data.series.length > 1 ? legend : undefined));
       const allPts = numericPoints(s.history?.points);
       const pts = playback && playRatio < 1 ? allPts.filter((p) => p.t <= effectiveEnd) : allPts;
       const { data: d, qs } = withGaps(pts, s.history?.bucket_ms);
@@ -121,7 +129,7 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
       const st = stats(pts);
       list.push({
         id: s.binding?.id || `s${i}`,
-        name: s.label,
+        name: legend,
         color: seriesColor(s, i, theme),
         unit: unitOf(s) || '',
         axis: 0,

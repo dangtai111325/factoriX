@@ -26,7 +26,7 @@ import type {
   WidgetData,
   WidgetTypeDef,
 } from '../types';
-import { DashboardRuntimeStore, entryKeyOf, type HistoryParams, type RawHistory, type RawLatest } from './store';
+import { DashboardRuntimeStore, entryKeyOf, type FreshnessSummary, type HistoryParams, type RawHistory, type RawLatest } from './store';
 import { TimeSyncStore } from './timeSync';
 import { parseModelToken } from './modelPath';
 
@@ -108,6 +108,13 @@ export function useRuntimeStatus(): { stream: ReturnType<typeof useStreamStatus>
   return { stream, lastUpdateAt: store.lastUpdateAt, pending: store.pendingRequests(), resolveError: store.resolveError, refresh };
 }
 
+/** Distinct from live stream mode: what data freshness the retained values have right now. */
+export function useRuntimeFreshness(): FreshnessSummary {
+  const { store } = useRuntime();
+  useSyncExternalStore(store.subscribe, () => store.freshnessSignature());
+  return store.freshnessSummary();
+}
+
 // ------------------------------------------------------------------ widget data
 
 function clampInt(v: unknown, lo: number, hi: number, dflt: number): number {
@@ -127,6 +134,7 @@ export function historyParamsOf(widget: DashboardWidget, merged: Record<string, 
 
 function toLatestValue(raw: RawLatest | null, b: Binding, contactLost = false): LatestValue | null {
   if (!raw) return null;
+  const meta = { unit: raw.unit ?? null, provenance: raw.provenance ?? null, readOnly: Boolean(raw.read_only || raw.provenance) };
   if (contactLost && raw.found) {
     // The appliance has not answered for a while: the value is the last known one, never "Good/Fresh".
     return {
@@ -138,6 +146,7 @@ function toLatestValue(raw: RawLatest | null, b: Binding, contactLost = false): 
       effective_status: 'STALE',
       reason_code: 'NO_CONNECTION',
       state: 'stale',
+      ...meta,
     };
   }
   return {
@@ -149,13 +158,14 @@ function toLatestValue(raw: RawLatest | null, b: Binding, contactLost = false): 
     effective_status: raw.effective_status,
     reason_code: raw.reason_code,
     state: dataState({ quality: raw.quality, freshness: raw.freshness, effective_status: raw.effective_status, hasValue: raw.found }),
+    ...meta,
   };
 }
 
 function toHistory(raw: RawHistory | null, error: string | null, b: Binding): HistoryData | null {
   if (!raw) {
     if (!error) return null;
-    return { status: 'ERROR', points: [], downsampled: false, truncated: false, fidelity: '', notes: [error], bucket_ms: null, next_cursor: null };
+    return { status: 'ERROR', points: [], downsampled: false, truncated: false, fidelity: '', notes: [error], bucket_ms: null, next_cursor: null, provenance: null, readOnly: false, coverage: null };
   }
   const transform = b.scale !== 1 || b.offset !== 0;
   return {
@@ -167,6 +177,9 @@ function toHistory(raw: RawHistory | null, error: string | null, b: Binding): Hi
     notes: error ? [...raw.notes, `Last refresh failed: ${error}`] : raw.notes,
     bucket_ms: raw.bucket_ms,
     next_cursor: raw.next_cursor,
+    provenance: raw.provenance ?? null,
+    readOnly: Boolean(raw.read_only || raw.provenance),
+    coverage: raw.coverage ?? null,
   };
 }
 
@@ -322,6 +335,8 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
         value_kind: valueKindOf(resolved?.value_type, resolved?.value_kind),
         latest: null,
         history: null,
+        provenance: resolved?.provenance ?? null,
+        readOnly: Boolean(resolved?.read_only || resolved?.provenance),
       };
       if (!resolved) {
         if (store.resolveStatus === 'error') base.error = { code: 'RESOLVE_FAILED', message: store.resolveError || 'The data sources could not be resolved.' };
@@ -334,13 +349,29 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
       }
       const raw = resolved.kind === 'model_field' || token.startsWith('mod:') ? store.modelLatest(token) : store.getLatestSignal(token);
       base.latest = toLatestValue(raw, b, store.contactLost);
+      if (base.latest) {
+        base.latest.provenance = base.latest.provenance ?? base.provenance ?? null;
+        base.latest.readOnly = Boolean(base.latest.readOnly || base.readOnly);
+        base.provenance = base.provenance ?? base.latest.provenance ?? null;
+        base.readOnly = Boolean(base.readOnly || base.latest.readOnly);
+      }
       if (!raw && !store.isSettled(token)) waiting = true;
       const modelErr = token.startsWith('mod:') ? store.modelError(token) : null;
       if (modelErr) warnings.push(`${label}: ${modelErr}`);
       if (needsHistory) {
         if (resolved.capabilities && resolved.capabilities.historical === false) {
-          base.history = { status: 'UNAVAILABLE', points: [], downsampled: false, truncated: false, fidelity: resolved.capabilities.fidelity, notes: resolved.capabilities.notes.length ? resolved.capabilities.notes : ['This source has no history.'], bucket_ms: null, next_cursor: null };
+          base.history = {
+            status: 'UNAVAILABLE', points: [], downsampled: false, truncated: false, fidelity: resolved.capabilities.fidelity,
+            notes: resolved.capabilities.notes.length ? resolved.capabilities.notes : ['This source has no history.'],
+            bucket_ms: null, next_cursor: null,
+            provenance: resolved.provenance ?? null,
+            readOnly: Boolean(resolved.read_only || resolved.provenance),
+            coverage: null,
+          };
           warnings.push(`${label}: no history is available for this source.`);
+          if (resolved.capabilities.fidelity === 'latest_only') {
+            notes.push(`${label}: Edge replication policy is LATEST; only the latest mirrored value is available (history is not replicated).`);
+          }
         } else {
           const h = store.getHistory(entryKeyOf(token, params));
           base.history = toHistory(h?.data ?? null, h?.error ?? null, b);
@@ -456,6 +487,8 @@ export function useCanvasObjectData(obj: CanvasObject): SeriesData[] {
         value_kind: valueKindOf(resolved?.value_type, resolved?.value_kind),
         latest: null,
         history: null,
+        provenance: resolved?.provenance ?? null,
+        readOnly: Boolean(resolved?.read_only || resolved?.provenance),
       };
       if (!resolved) return base;
       if (!resolved.ok || !token) {
@@ -464,6 +497,12 @@ export function useCanvasObjectData(obj: CanvasObject): SeriesData[] {
       }
       const raw = resolved.kind === 'model_field' || token.startsWith('mod:') ? store.modelLatest(token) : store.getLatestSignal(token);
       base.latest = toLatestValue(raw, b, store.contactLost);
+      if (base.latest) {
+        base.latest.provenance = base.latest.provenance ?? base.provenance ?? null;
+        base.latest.readOnly = Boolean(base.latest.readOnly || base.readOnly);
+        base.provenance = base.provenance ?? base.latest.provenance ?? null;
+        base.readOnly = Boolean(base.readOnly || base.latest.readOnly);
+      }
       return base;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps

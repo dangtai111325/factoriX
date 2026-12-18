@@ -1372,3 +1372,25 @@ async def test_stream_denial_audit_uses_safe_principal(monkeypatch: pytest.Monke
     assert event["event_type"] == "STREAM_ACCESS_DENIED"
     assert event["actor_id"] == ACTOR and event["tenant_id"] == TENANT
     assert event["after"] == {"reason": "op_denied:subscribe", "role": P.AUDITOR}
+
+
+async def test_remote_dashboard_scope_is_explicit_and_read_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    route = "/api/v1/dashboards/remote/{remote_dashboard_id}"
+    assert P.authorize_request(_principal(P.VIEWER), "GET", route) == P.DASHBOARD_READ
+    assert P.authorize_request(_principal(P.VIEWER), "GET", "/api/v1/dashboards/remote") == P.DASHBOARD_READ
+    assert P.permission_for_route("PATCH", route) is None
+    target = uuid4()
+    allowed = True
+    async def scoped_fetch(_session, sql, params):
+        assert "FROM replica_dashboards" in sql
+        assert "rd.center_id = :id" in sql and "rd.tenant_id = :tenant_id" in sql
+        assert "rd.accessible = TRUE" in sql and "fi.enrollment_state = 'CONFIRMED'" in sql
+        assert "rd.published_revision > 0" in sql
+        assert params == {"id": target, "tenant_id": TENANT}
+        return {"found": 1} if allowed else None
+    monkeypatch.setattr(deps_mod, "fetch_one", scoped_fetch)
+    await deps_mod._enforce_path_object_scope(None, _principal(P.VIEWER), {"remote_dashboard_id": str(target)})
+    allowed = False
+    with pytest.raises(AppError) as exc:
+        await deps_mod._enforce_path_object_scope(None, _principal(P.ADMINISTRATOR), {"remote_dashboard_id": str(target)})
+    assert exc.value.status == 404

@@ -42,6 +42,10 @@ export interface PickItem {
   physical?: string;
   /** Data Model field: `mapping` = reads a mapped signal, `calculated` = computed by the model. */
   fieldMode?: 'mapping' | 'calculated' | null;
+  originLabel?: string | null;
+  readOnly?: boolean;
+  linkStatus?: string | null;
+  latestOnly?: boolean;
 }
 
 type PickerTab = 'signal' | 'model' | 'database';
@@ -132,7 +136,11 @@ export const SeriesPicker: React.FC<{
         const res = rid ? resById.get(rid) : undefined;
         const key = s.key || s.name || s.tag;
         const vt = String(s.data_type || s.dataType || '');
-        const origin = s.originLabel ? `Edge: ${s.originLabel}` : '';
+        const extra = s as typeof s & { originLabel?: string | null; origin_label?: string | null; readOnly?: boolean; read_only?: boolean; linkStatus?: string | null; link_status?: string | null; effectiveMode?: string | null };
+        const originLabel = extra.originLabel || extra.origin_label || null;
+        const readOnly = Boolean(extra.readOnly || extra.read_only || originLabel);
+        const linkStatus = extra.linkStatus || extra.link_status || null;
+        const origin = originLabel ? `Edge: ${originLabel}${readOnly ? ' (read-only)' : ''}` : '';
         return {
           token: s.id,
           kind: 'signal' as const,
@@ -145,6 +153,10 @@ export const SeriesPicker: React.FC<{
           quality: String(s.quality || ''),
           freshness: s.freshness || null,
           group: origin || 'Unassigned signals',
+          originLabel,
+          readOnly,
+          linkStatus,
+          latestOnly: String(extra.effectiveMode || '').toUpperCase() === 'LATEST',
         };
       }),
     [signals, resById],
@@ -199,22 +211,38 @@ export const SeriesPicker: React.FC<{
           name: m.display_name,
           description: m.description || '',
           state: m.state || null,
-          fields: m.fields.map((f) => ({
-            token: f.id,
-            kind: 'model_field' as const,
-            label: `${m.display_name} · ${f.field_path}`,
-            name: f.field_path || f.label,
-            sub: [String(f.value_type || '').toLowerCase(), f.unit, f.field_mode === 'calculated' ? 'formula' : f.field_mode === 'mapping' ? 'mapped' : '']
-              .filter(Boolean)
-              .join(' · '),
-            unit: f.unit || '',
-            valueType: String(f.value_type || ''),
-            resourceId: null,
-            quality: f.quality || null,
-            freshness: null,
-            group: m.display_name,
-            fieldMode: f.field_mode,
-          })),
+          fields: m.fields.map((f) => {
+            const originLabel = f.origin_label || f.provenance?.origin_label || null;
+            const readOnly = Boolean(f.read_only || f.provenance);
+            const linkStatus = f.link_status || f.provenance?.link_status || null;
+            const latestOnly = String(f.provenance?.effective_mode || '').toUpperCase() === 'LATEST';
+            return {
+              token: f.id,
+              kind: 'model_field' as const,
+              label: `${m.display_name} · ${f.field_path}`,
+              name: f.field_path || f.label,
+              sub: [
+                String(f.value_type || '').toLowerCase(),
+                f.unit,
+                f.field_mode === 'calculated' ? 'formula' : f.field_mode === 'mapping' ? 'mapped' : '',
+                readOnly ? `read-only Edge mirror${originLabel ? `: ${originLabel}` : ''}` : '',
+                latestOnly ? 'replication LATEST (snapshot only)' : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
+              unit: f.unit || '',
+              valueType: String(f.value_type || ''),
+              resourceId: null,
+              quality: f.quality || null,
+              freshness: null,
+              group: m.display_name,
+              fieldMode: f.field_mode,
+              originLabel,
+              readOnly,
+              linkStatus,
+              latestOnly,
+            };
+          }),
         }))
         .filter((m) => m.fields.length > 0),
     [models],
@@ -243,7 +271,16 @@ export const SeriesPicker: React.FC<{
               kind: 'subtable',
               label: `${sub.display_name}.${col.column}`,
               name: col.column,
-              sub: [db.database, stable.stable, String(col.value_type || '').toLowerCase(), col.unit, col.source_label || ''].filter(Boolean).join(' · '),
+              sub: [
+                db.database,
+                stable.stable,
+                String(col.value_type || '').toLowerCase(),
+                col.unit,
+                col.source_label || '',
+                col.read_only ? `read-only Edge mirror${col.origin_label ? `: ${col.origin_label}` : ''}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
               unit: col.unit || '',
               valueType: col.value_type || '',
               resourceId: null,
@@ -253,6 +290,8 @@ export const SeriesPicker: React.FC<{
               source: null,
               physical: `${db.database}.${sub.subtable}`,
               group: db.display_name,
+              originLabel: col.origin_label || null,
+              readOnly: Boolean(col.read_only || col.origin_label),
             });
           }
         }
@@ -321,6 +360,22 @@ export const SeriesPicker: React.FC<{
           <span className="flex items-center gap-1.5 min-w-0">
             <span className="block truncate">{it.name}</span>
             {it.fieldMode && <FieldModeChip mode={it.fieldMode} />}
+            {(it.readOnly || it.originLabel) && (
+              <span
+                className="shrink-0 inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide text-indigo-800"
+                title={`Read-only Edge mirror${it.originLabel ? ` from ${it.originLabel}` : ''}${it.linkStatus ? ` · link ${it.linkStatus}` : ''}`}
+              >
+                Edge{it.originLabel ? `: ${it.originLabel}` : ''}
+              </span>
+            )}
+            {it.latestOnly && (
+              <span
+                className="shrink-0 inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide text-amber-900"
+                title="Edge replication policy LATEST: snapshot only; history is not replicated."
+              >
+                Latest only
+              </span>
+            )}
           </span>
           {it.sub && <span className="block truncate text-[10px] font-normal text-[#94A3B8] font-mono">{it.sub}</span>}
         </span>

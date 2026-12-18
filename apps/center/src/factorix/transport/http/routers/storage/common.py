@@ -66,10 +66,21 @@ async def _bindings_of(sess: AsyncSession, tenant_id: UUID, db: str, sub: str) -
         """
         SELECT b.id, b.source_kind, b.canonical_source_id, b.target_column, b.signal_id, b.model_id,
                b.model_field_path, b.row_assembly_policy, b.policy_config_json, b.status, b.source_data_type,
-               m.display_name AS model_name, s.key AS signal_key
+               COALESCE(m.display_name, rm.name) AS model_name,
+               COALESCE(s.key, rs.key) AS signal_key,
+               COALESCE(s.unit, rs.unit) AS unit,
+               rm.center_id AS replica_model_id, rs.center_id AS replica_signal_id,
+               COALESCE(rm.origin_installation_id, rs.origin_installation_id) AS origin_installation_id,
+               COALESCE(fim.label, fis.label) AS origin_label
         FROM storage_bindings b
         LEFT JOIN output_groups m ON m.id = b.model_id
         LEFT JOIN signal_definitions s ON s.id = b.signal_id
+        LEFT JOIN replica_models rm ON rm.tenant_id = b.tenant_id AND rm.center_id = b.model_id
+        LEFT JOIN replica_signals rs ON rs.tenant_id = b.tenant_id AND rs.center_id = b.signal_id
+        LEFT JOIN fleet_installations fim ON fim.tenant_id = b.tenant_id
+         AND fim.origin_installation_id = rm.origin_installation_id
+        LEFT JOIN fleet_installations fis ON fis.tenant_id = b.tenant_id
+         AND fis.origin_installation_id = rs.origin_installation_id
         WHERE b.tenant_id = :tenant_id AND b.physical_db = :db AND b.physical_subtable = :sub
         ORDER BY b.target_column
         """,
@@ -83,7 +94,10 @@ async def _bindings_of(sess: AsyncSession, tenant_id: UUID, db: str, sub: str) -
                 cfg = json.loads(cfg)
             except ValueError:
                 cfg = {}
-        out.append({
+        replica = bool(r.get("replica_model_id") or r.get("replica_signal_id"))
+        origin_id = str(r["origin_installation_id"]) if r.get("origin_installation_id") else None
+        origin_label = (str(r.get("origin_label") or "") or origin_id) if (origin_id or r.get("origin_label")) else None
+        item = {
             "id": str(r["id"]),
             "source_kind": r["source_kind"],
             "source_id": r["canonical_source_id"],
@@ -94,10 +108,24 @@ async def _bindings_of(sess: AsyncSession, tenant_id: UUID, db: str, sub: str) -
             "model_id": str(r["model_id"]) if r.get("model_id") else None,
             "model_name": r.get("model_name"),
             "model_field_path": r.get("model_field_path"),
-            "source_path": r.get("model_field_path") or r.get("signal_key"),
+            "source_path": r.get("model_field_path") or r.get("signal_key") or r.get("canonical_source_id"),
             "row_assembly_policy": r["row_assembly_policy"],
             "recording_mode": (cfg or {}).get("mode", "ON_CHANGE"),
             "source_data_type": r.get("source_data_type"),
+            "unit": r.get("unit"),
             "status": r["status"],
-        })
+        }
+        if origin_id or origin_label or replica:
+            item["source_origin"] = "REPLICA" if replica else "LOCAL"
+            item["read_only"] = bool(replica)
+            item["origin_installation_id"] = origin_id
+            item["origin_label"] = origin_label
+            if replica:
+                item["provenance"] = {
+                    "owner_kind": "EDGE_MIRROR",
+                    "origin_installation_id": origin_id,
+                    "origin_label": origin_label,
+                    "effective_mode": "LATEST",
+                }
+        out.append(item)
     return out

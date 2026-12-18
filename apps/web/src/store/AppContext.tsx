@@ -44,12 +44,13 @@ const EMPTY_PLANT: PlantScope = {
 const SITE_TYPE_KEYS = new Set(['site', 'plant'])
 /** Page size of the list endpoints (``/signals`` caps one page at 1000). */
 const RESOURCE_PAGE_SIZE = 200
-const SIGNAL_PAGE_SIZE = 1000
-/** Parallel requests used when a signals page comes back full (the endpoint has no cursor). */
+const CONNECTION_PAGE_SIZE = 500
+const SIGNAL_PAGE_SIZE = 500
+/** Parallel requests used when a signals page comes back full (legacy endpoint without cursor). */
 const SIGNAL_BACKFILL_CONCURRENCY = 8
 
-/** Server cap for one `/observations/latest` request. */
-const LATEST_CHUNK = 200
+/** Server cap for one `/observations/latest` request; smaller chunks stay well below proxy URL limits. */
+const LATEST_CHUNK = 100
 /** Metadata (lists) refresh period while the push stream is open / closed. */
 const META_REFRESH_OPEN_MS = 30000
 const META_REFRESH_CLOSED_MS = 10000
@@ -253,8 +254,9 @@ async function fetchEveryResource(): Promise<Array<Record<string, unknown>>> {
 }
 
 /**
- * Every signal. ``/api/v1/signals`` has no cursor, only a page size: a full page means the list may
- * be truncated, so the remainder is read per resource (bounded concurrency) and merged by id.
+ * Every signal (local Center + mirrored Edge), following cursor pagination when the server
+ * provides it. A legacy server without cursor metadata is backfilled per resource when the
+ * first page fills up, preserving old installations.
  */
 async function fetchEverySignal(resourceIds: string[]): Promise<Array<Record<string, unknown>>> {
   const rows: Array<Record<string, unknown>> = []
@@ -267,9 +269,26 @@ async function fetchEverySignal(resourceIds: string[]): Promise<Array<Record<str
       rows.push(row)
     }
   }
-  const first = await api<ListPage>(`/api/v1/signals?limit=${SIGNAL_PAGE_SIZE}`)
-  push(first.items || [])
-  if ((first.items || []).length < SIGNAL_PAGE_SIZE) return rows
+  let cursor = ''
+  let needsLegacyBackfill = false
+  for (let page = 0; page < 500; page += 1) {
+    const query = new URLSearchParams({ limit: String(SIGNAL_PAGE_SIZE) })
+    if (cursor) query.set('cursor', cursor)
+    const result = await api<ListPage>(`/api/v1/signals?${query.toString()}`)
+    const items = result.items || []
+    push(items)
+    const hasCursorContract = 'next_cursor' in result || 'total' in result
+    const next = text(result.next_cursor)
+    if (next && next !== cursor) {
+      cursor = next
+      continue
+    }
+    if (hasCursorContract) break
+    if (items.length < SIGNAL_PAGE_SIZE) break
+    needsLegacyBackfill = true
+    break
+  }
+  if (!needsLegacyBackfill) return rows
   for (let index = 0; index < resourceIds.length; index += SIGNAL_BACKFILL_CONCURRENCY) {
     const chunk = resourceIds.slice(index, index + SIGNAL_BACKFILL_CONCURRENCY)
     const pages = await Promise.all(
@@ -287,18 +306,43 @@ async function fetchEverySignal(resourceIds: string[]): Promise<Array<Record<str
   return rows
 }
 
+/** Every connection (local Center + readable mirrored Edge), following cursor pagination. */
+async function fetchEveryConnection(): Promise<Array<Record<string, unknown>>> {
+  const rows: Array<Record<string, unknown>> = []
+  const seen = new Set<string>()
+  let cursor = ''
+  for (let page = 0; page < 500; page += 1) {
+    const query = new URLSearchParams({ limit: String(CONNECTION_PAGE_SIZE) })
+    if (cursor) query.set('cursor', cursor)
+    const result = await api<ListPage>(`/api/v1/connections?${query.toString()}`)
+    for (const row of result.items || []) {
+      const id = text(row.id)
+      if (!id || seen.has(id)) continue
+      seen.add(id)
+      rows.push(row)
+    }
+    const next = text(result.next_cursor)
+    if (!next || next === cursor) break
+    cursor = next
+  }
+  return rows
+}
+
 /** Derive the connection display state from lifecycle status and the server-computed effective health. */
 export function connectionDisplayState(input: {
   lifecycleStatus?: string
   effectiveHealth?: string
   health?: string
   signalsCount?: number
+  mirrored?: boolean
 }): ConnectionDisplayState {
   const lifecycle = text(input.lifecycleStatus).toUpperCase()
   if (lifecycle === 'PAUSED') return 'paused'
   const eff = text(input.effectiveHealth || input.health).toUpperCase()
   if (eff === 'PAUSED') return 'paused'
-  if (eff === 'IDLE' || (input.signalsCount ?? 0) === 0) return 'idle'
+  // Mirrored connections may predate signal->connection catalog relations: an unknown 0 count
+  // must not downgrade an otherwise healthy Edge connection to "idle".
+  if (eff === 'IDLE' || (!input.mirrored && (input.signalsCount ?? 0) === 0)) return 'idle'
   if (eff === 'HEALTHY' || eff === 'ONLINE' || eff === 'UP' || eff === 'RATE_LIMITED') return 'connected'
   if (eff === 'DEGRADED' || eff === 'OFFLINE' || eff === 'DOWN' || eff === 'AUTH_FAILED' || eff === 'ERROR') return 'degraded'
   return 'unknown'
@@ -317,18 +361,22 @@ function addressSummary(kind: string, address: Record<string, unknown> | undefin
 }
 
 function mapConnection(row: Record<string, unknown>): ConnectionItem {
-  const signalsCount = Number(row.signal_count ?? 0) || 0
+  const signalsCount = Number(row.signal_count ?? row.signals_count ?? 0) || 0
   const lifecycleStatus = text(row.status).toUpperCase()
   const health = text(row.health).toUpperCase()
   const effectiveHealth = text(row.effective_health || row.health).toUpperCase()
   const config = (row.config_json as Record<string, unknown>) || (row.config as Record<string, unknown>) || {}
   const protocol = protocolOf(text(row.protocol))
+  const mirrored = Boolean(row.mirrored)
+  const readOnly = Boolean(row.read_only || mirrored)
+  const originInstallationId = text(row.origin_installation_id) || undefined
+  const fleetInstallationId = text(row.fleet_installation_id) || undefined
   return {
     id: text(row.id),
     name: text(row.name),
     protocol,
-    endpoint: endpointWithScheme(protocol, text(row.endpoint_redacted)),
-    status: connectionDisplayState({ lifecycleStatus, effectiveHealth, health, signalsCount }),
+    endpoint: endpointWithScheme(protocol, text(row.endpoint_redacted || row.endpoint)),
+    status: connectionDisplayState({ lifecycleStatus, effectiveHealth, health, signalsCount, mirrored }),
     lifecycleStatus,
     health,
     effectiveHealth,
@@ -336,11 +384,16 @@ function mapConnection(row: Record<string, unknown>): ConnectionItem {
     lastError: text(row.last_error),
     plantId: text(row.site_id),
     siteId: text(row.site_id),
-    edgeId: text(row.edge_id),
-    edgeName: text(row.edge_name) || undefined,
-    readOnly: Boolean(row.read_only),
+    edgeId: text(row.edge_id || row.fleet_installation_id || row.origin_installation_id),
+    edgeName: text(row.edge_name || row.origin_label) || undefined,
+    readOnly,
+    mirrored,
+    ownerKind: text(row.owner_kind) || undefined,
+    originKind: text(row.origin_kind) || undefined,
+    originId: text(row.origin_id) || undefined,
+    fleetInstallationId,
     originLabel: text(row.origin_label) || undefined,
-    originInstallationId: text(row.origin_installation_id) || undefined,
+    originInstallationId,
     linkStatus: text(row.link_status) || undefined,
     latencyMs: 0,
     lastConnected: text(row.last_success_at),
@@ -423,8 +476,11 @@ function mapSignal(row: Record<string, unknown>, connectionName: Map<string, str
   const dataType = text(row.data_type)
   const addressJson = (row.address_json as Record<string, unknown>) || undefined
   const addressKind = text(row.address_kind)
-  const connectionId = text(row.connection_id)
+  const source = (row.source as Record<string, unknown> | undefined) || undefined
+  const connectionId = text(row.connection_id || source?.connection_id)
   const summary = addressSummary(addressKind, addressJson)
+  const mirrored = Boolean(row.mirrored)
+  const readOnly = Boolean(row.read_only || mirrored)
   return {
     id: text(row.id),
     key: text(row.key),
@@ -434,10 +490,16 @@ function mapSignal(row: Record<string, unknown>, connectionName: Map<string, str
     data_type: dataType,
     connectionId,
     sourceConnectionId: connectionId,
-    sourceConnectionName: text(row.connection_name) || connectionName.get(connectionId) || '',
-    connectionProtocol: text(row.connection_protocol),
-    edgeName: text(row.edge_name || row.origin_label) || undefined,
-    readOnly: Boolean(row.read_only),
+    sourceConnectionName:
+      text(row.connection_name || source?.connection_name) || connectionName.get(connectionId) || '',
+    connectionProtocol: text(row.connection_protocol || source?.protocol),
+    edgeName: text(row.edge_name || source?.edge_name || row.origin_label) || undefined,
+    readOnly,
+    mirrored,
+    ownerKind: text(row.owner_kind) || undefined,
+    originKind: text(row.origin_kind) || undefined,
+    originId: text(row.origin_id) || undefined,
+    fleetInstallationId: text(row.fleet_installation_id) || undefined,
     originLabel: text(row.origin_label) || undefined,
     originInstallationId: text(row.origin_installation_id) || undefined,
     linkStatus: text(row.link_status) || undefined,
@@ -707,8 +769,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // rest in parallel. Nothing is capped at one page any more.
     const resourceRows = await fetchEveryResource()
     const signalResourceIds = resourceRows.map((row) => text(row.id)).filter(Boolean)
-    const [connectionPage, signalRows, modelList, auditPage, edgePage] = await Promise.all([
-      api<Page>('/api/v1/connections'),
+    const [connectionRows, signalRows, modelList, auditPage, edgePage] = await Promise.all([
+      fetchEveryConnection(),
       fetchEverySignal(signalResourceIds),
       optional('/api/v1/data-models'),
       optional('/api/v1/audit-events?limit=50'),
@@ -716,18 +778,99 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     ])
     if (seq < metaAppliedRef.current) return
     metaAppliedRef.current = seq
-    const mappedResources: ResourceNode[] = resourceRows.map((row) => ({
-      id: text(row.id),
-      name: text(row.name),
-      type: text(row.type_key) as ResourceNode['type'],
-      code: text(row.code),
-      status: 'idle',
-      parentId: row.parent_id ? text(row.parent_id) : undefined,
-      attributes: {
-        siteId: text(row.site_id),
-        version: text(row.version || 1),
-      },
-    }))
+    const mappedResources: ResourceNode[] = resourceRows.map((row) => {
+      const pathCode = text(row.path_code)
+      const readOnly = Boolean(row.read_only)
+      const mirrored = Boolean(row.mirrored)
+      const ownerKind = text(row.owner_kind)
+      const originKind = text(row.origin_kind)
+      const originId = text(row.origin_id)
+      const originInstallationId = text(row.origin_installation_id)
+      const originLabel = text(row.origin_label || row.edge_label)
+      const fleetInstallationId = text(row.fleet_installation_id)
+      const linkStatus = text(row.link_status)
+      const mountId = text(row.mount_id)
+      const mountAlias = text(row.mount_alias)
+      const readonlyReason = text(row.readonly_reason)
+      return {
+        id: text(row.id),
+        name: text(row.name),
+        type: text(row.type_key) as ResourceNode['type'],
+        code: text(row.code),
+        status: 'idle',
+        parentId: row.parent_id ? text(row.parent_id) : undefined,
+        parent_id: row.parent_id ? text(row.parent_id) : undefined,
+        pathCode: pathCode || undefined,
+        path_code: pathCode || undefined,
+        siteId: text(row.site_id) || undefined,
+        site_id: text(row.site_id) || undefined,
+        typeKey: text(row.type_key) || undefined,
+        type_key: text(row.type_key) || undefined,
+        description: text(row.description) || undefined,
+        readOnly,
+        read_only: readOnly,
+        mirrored,
+        ownerKind: ownerKind || undefined,
+        owner_kind: ownerKind || undefined,
+        originKind: originKind || undefined,
+        origin_kind: originKind || undefined,
+        originId: originId || undefined,
+        origin_id: originId || undefined,
+        originInstallationId: originInstallationId || undefined,
+        origin_installation_id: originInstallationId || undefined,
+        originLabel: originLabel || undefined,
+        origin_label: originLabel || undefined,
+        edgeLabel: text(row.edge_label) || undefined,
+        edge_label: text(row.edge_label) || undefined,
+        fleetInstallationId: fleetInstallationId || undefined,
+        fleet_installation_id: fleetInstallationId || undefined,
+        linkStatus: linkStatus || undefined,
+        link_status: linkStatus || undefined,
+        mountId: mountId || undefined,
+        mount_id: mountId || undefined,
+        mountAlias: mountAlias || null,
+        mount_alias: mountAlias || null,
+        isMountRoot: Boolean(row.is_mount_root),
+        is_mount_root: Boolean(row.is_mount_root),
+        readonlyReason: readonlyReason || undefined,
+        readonly_reason: readonlyReason || undefined,
+        attributes: {
+          siteId: text(row.site_id),
+          version: text(row.version || 1),
+          site_id: text(row.site_id),
+          path_code: pathCode,
+          pathCode,
+          type_key: text(row.type_key),
+          typeKey: text(row.type_key),
+          description: text(row.description),
+          read_only: readOnly,
+          readOnly,
+          mirrored,
+          owner_kind: ownerKind,
+          ownerKind,
+          origin_kind: originKind,
+          originKind,
+          origin_id: originId,
+          originId,
+          origin_installation_id: originInstallationId,
+          originInstallationId,
+          origin_label: originLabel,
+          originLabel,
+          fleet_installation_id: fleetInstallationId,
+          fleetInstallationId,
+          link_status: linkStatus,
+          linkStatus,
+          mount_id: mountId,
+          mountId,
+          mount_alias: mountAlias,
+          mountAlias,
+          is_mount_root: Boolean(row.is_mount_root),
+          isMountRoot: Boolean(row.is_mount_root),
+          readonly_reason: readonlyReason,
+          readonlyReason,
+        },
+      }
+    })
     // Site scopes: any resource typed site (or legacy plant). The current site stays selected; for a
     // fresh load it comes from the nearest site ancestor of the selected resource.
     const siteRows = mappedResources.filter((item) => SITE_TYPE_KEYS.has(item.type))
@@ -750,7 +893,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     })
     setAllResources(mappedResources)
 
-    const connectionRows = connectionPage.items || []
     const connectionName = new Map(connectionRows.map((row) => [text(row.id), text(row.name)]))
     setConnections(connectionRows.map(mapConnection))
 

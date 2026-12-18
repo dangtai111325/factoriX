@@ -454,13 +454,44 @@ export type Mapping =
 // Sources and resolution
 // ---------------------------------------------------------------------------------------------
 
+export interface SourceProvenance {
+  owner_kind?: string;
+  origin_installation_id?: string | null;
+  origin_label?: string | null;
+  fleet_installation_id?: string | null;
+  link_status?: string | null;
+  effective_mode?: string | null;
+  fidelity?: string | null;
+  read_only?: boolean;
+  sync_mode?: string | null;
+  note?: string | null;
+  [key: string]: unknown;
+}
+
 export interface SourceCapabilities {
   latest: boolean;
   live: boolean;
   historical: boolean;
   history_modes: Array<'operational' | 'recorded'>;
-  fidelity: 'operational_full' | 'managed_recorded' | 'model_snapshots' | 'postgres_fallback' | 'unavailable';
+  fidelity: 'operational_full' | 'managed_recorded' | 'model_snapshots' | 'postgres_fallback' | 'unavailable' | 'latest_only';
   notes: string[];
+}
+
+export interface SourceErrorDiagnostics {
+  code: string;
+  message: string;
+  source_kind?: string | null;
+  source_id?: string | null;
+  origin_kind?: string | null;
+  origin_installation_id?: string | null;
+  origin_label?: string | null;
+  link_status?: string | null;
+  effective_mode?: string | null;
+  lifecycle_status?: string | null;
+  resource_id?: string | null;
+  variable?: string | null;
+  key?: string | null;
+  provenance?: SourceProvenance | null;
 }
 
 export interface ResolvedSource {
@@ -469,7 +500,18 @@ export interface ResolvedSource {
   token?: string;
   kind?: 'signal' | 'model_field';
   label?: string;
-  resource?: { id: string | null; name: string; code?: string } | null;
+  resource?: {
+    id: string | null;
+    name: string;
+    code?: string;
+    type_key?: string;
+    parent_id?: string | null;
+    path?: string[];
+    read_only?: boolean;
+    origin_label?: string | null;
+    origin_installation_id?: string | null;
+    link_status?: string | null;
+  } | null;
   value_type?: string | null;
   /** number | boolean | string | json | unknown (server verdict). */
   value_kind?: string | null;
@@ -480,7 +522,9 @@ export interface ResolvedSource {
   field_path?: string;
   is_timestamp?: boolean;
   capabilities?: SourceCapabilities;
-  error?: { code: string; message: string };
+  provenance?: SourceProvenance | null;
+  read_only?: boolean;
+  error?: SourceErrorDiagnostics;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -499,6 +543,9 @@ export interface LatestValue {
   effective_status: string | null;
   reason_code: string | null;
   state: DataState;
+  unit?: string | null;
+  provenance?: SourceProvenance | null;
+  readOnly?: boolean;
 }
 
 export interface HistoryPoint { t: number; v: unknown; q: string | null }
@@ -512,19 +559,24 @@ export interface HistoryData {
   notes: string[];
   bucket_ms: number | null;
   next_cursor: string | null;
+  provenance?: SourceProvenance | null;
+  readOnly?: boolean;
+  coverage?: Record<string, unknown> | null;
 }
 
 export interface SeriesData {
   binding: Binding;
   role: string | null;
   resolved: ResolvedSource | null;
-  error: { code: string; message: string } | null;
+  error: SourceErrorDiagnostics | null;
   label: string;
   unit: string | null;
   color: string;
   value_kind: 'number' | 'boolean' | 'string' | 'json' | 'unknown';
   latest: LatestValue | null;
   history: HistoryData | null;
+  provenance?: SourceProvenance | null;
+  readOnly?: boolean;
 }
 
 export interface WidgetData {
@@ -615,6 +667,10 @@ export interface SourceResource {
   type_key: string;
   path: string[] | string | null;
   parent_id: string | null;
+  read_only?: boolean;
+  origin_installation_id?: string | null;
+  origin_label?: string | null;
+  link_status?: string | null;
 }
 
 /** One selectable source of the catalog (signal or Data Model field), normalised by the client. */
@@ -640,6 +696,11 @@ export interface SourceItem {
   /** number | boolean | string | json | unknown (server verdict). */
   value_kind: string | null;
   capabilities: SourceCapabilities | null;
+  provenance?: SourceProvenance | null;
+  read_only?: boolean;
+  origin_label?: string | null;
+  origin_installation_id?: string | null;
+  link_status?: string | null;
 }
 
 /**
@@ -658,6 +719,10 @@ export interface ModelCatalogField {
   last_value: unknown;
   quality: string | null;
   state: string | null;
+  provenance?: SourceProvenance | null;
+  read_only?: boolean;
+  origin_label?: string | null;
+  link_status?: string | null;
 }
 
 export interface ModelCatalogEntry {
@@ -667,6 +732,10 @@ export interface ModelCatalogEntry {
   state?: string | null;
   sample_ms?: number | null;
   fields: ModelCatalogField[];
+  provenance?: SourceProvenance | null;
+  read_only?: boolean;
+  origin_label?: string | null;
+  link_status?: string | null;
 }
 
 export interface SourceCatalog {
@@ -717,6 +786,9 @@ export interface HistorianSeriesRaw {
   unit?: string | null;
   value_type?: string | null;
   display_name?: string;
+  provenance?: SourceProvenance | null;
+  read_only?: boolean;
+  coverage?: Record<string, unknown> | null;
 }
 
 export interface HistorianQueryResponseRaw {
@@ -727,4 +799,44 @@ export interface HistorianQueryResponseRaw {
   next_cursor?: string | null;
   start?: string;
   end?: string;
+}
+
+/** `GET /api/v1/dashboards/remote` item: a mirrored Edge dashboard, always read-only. */
+export interface RemoteDashboardItem {
+  id: string;
+  remote: true;
+  read_only: true;
+  metadata_only: boolean;
+  capability: 'read_only_viewer' | 'metadata_only';
+  capability_reason: string | null;
+  capability_message: string | null;
+  name: string;
+  description: string;
+  status: 'PUBLISHED';
+  published_revision: number;
+  revision: number;
+  published_at: string | null;
+  updated_at: string | null;
+  widget_count: number | null;
+  origin_id: string | null;
+  origin_installation_id: string | null;
+  origin_label: string | null;
+  edge_label: string | null;
+  fleet_installation_id: string | null;
+  link_status: string | null;
+  last_seen_at: string | null;
+  permissions: Record<string, unknown>;
+  provenance: SourceProvenance | null;
+}
+
+export interface RemoteDashboardDetail extends RemoteDashboardItem {
+  document: DashboardDocument | null;
+  issues?: ValidationIssue[];
+  upgrade_notes?: string[];
+}
+
+export interface RemoteDashboardListResponse {
+  items: RemoteDashboardItem[];
+  total?: number;
+  observed_at?: string;
 }

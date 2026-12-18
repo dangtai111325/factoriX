@@ -227,8 +227,13 @@ def resource_ref(index: dict[str, dict[str, Any]], resource_id: Any) -> dict[str
     res = index.get(rid) if rid else None
     if res is None:
         return None
-    return {"id": res["id"], "name": res["name"], "code": res["code"], "type_key": res["type_key"],
-            "parent_id": res["parent_id"], "path": resource_path(index, rid)}
+    ref = {"id": res["id"], "name": res["name"], "code": res["code"], "type_key": res["type_key"],
+           "parent_id": res["parent_id"], "path": resource_path(index, rid)}
+    # Mirrored Edge resources are read-only and carry their origin; local resources keep the exact shape.
+    for key in ("read_only", "origin_installation_id", "origin_label", "link_status"):
+        if res.get(key) is not None and (key != "read_only" or res.get(key)):
+            ref[key] = res[key]
+    return ref
 
 
 def resources_payload(index: dict[str, dict[str, Any]]) -> list[dict[str, Any]]:
@@ -330,8 +335,48 @@ async def catalog(session: AsyncSession, tenant_id: UUID, *, q: str | None = Non
 # ---------------------------------------------------------------------------------------------------------
 
 
-def _error(source: Any, code: str, message: str) -> dict[str, Any]:
-    return {"source": source, "ok": False, "error": {"code": code, "message": message}}
+def _error(source: Any, code: str, message: str, diagnostics: dict[str, Any] | None = None) -> dict[str, Any]:
+    error: dict[str, Any] = {"code": code, "message": message}
+    if diagnostics:
+        for key, value in diagnostics.items():
+            if value is not None:
+                error[key] = value
+    return {"source": source, "ok": False, "error": error}
+
+
+def _row_diagnostics(kind: str, source_id: Any, row: dict[str, Any] | None = None, *,
+                     lifecycle_status: Any = None, resource_id: Any = None,
+                     extra: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Safe, query-free diagnostics attached to a resolve error (origin / lifecycle / source identity)."""
+    diag: dict[str, Any] = {"source_kind": kind}
+    if source_id is not None:
+        diag["source_id"] = str(source_id)
+    if row:
+        prov = row.get("provenance") if isinstance(row.get("provenance"), dict) else None
+        if prov:
+            diag["origin_kind"] = "EDGE_MIRROR"
+            diag["origin_installation_id"] = prov.get("origin_installation_id") or prov.get("origin_id")
+            diag["origin_label"] = prov.get("origin_label") or prov.get("edge_label")
+            diag["link_status"] = prov.get("link_status")
+            diag["effective_mode"] = prov.get("effective_mode")
+            diag["provenance"] = prov
+        elif row.get("origin_installation_id") or row.get("origin_label"):
+            diag["origin_kind"] = "EDGE_MIRROR"
+            diag["origin_installation_id"] = row.get("origin_installation_id")
+            diag["origin_label"] = row.get("origin_label")
+        else:
+            diag["origin_kind"] = "LOCAL"
+        if lifecycle_status is None:
+            lifecycle_status = row.get("status")
+        if resource_id is None:
+            resource_id = row.get("resource_id") or row.get("mapped_resource_id")
+    if lifecycle_status is not None:
+        diag["lifecycle_status"] = str(lifecycle_status)
+    if resource_id is not None:
+        diag["resource_id"] = str(resource_id)
+    if extra:
+        diag.update({k: v for k, v in extra.items() if v is not None})
+    return diag
 
 
 def _variable_resource(variables: dict[str, Any], variable: str, index: dict[str, dict[str, Any]]
@@ -432,29 +477,43 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
     for k, src in unique.items():
         kind = src["kind"]
         if kind == "role":
-            results[k] = ("UNBOUND", f"Template role '{src['role']}' is not mapped to a source.")
+            results[k] = ("UNBOUND", f"Template role '{src['role']}' is not mapped to a source.",
+                          _row_diagnostics("role", src.get("role"), lifecycle_status="UNBOUND"))
         elif kind == "signal":
             row = by_id.get(src["signal_id"])
             if row is None:
-                results[k] = ("NOT_FOUND", "Signal not found in this tenant.")
+                results[k] = ("NOT_FOUND", "Signal not found in this tenant.",
+                              _row_diagnostics("signal", src["signal_id"], lifecycle_status="NOT_FOUND"))
             elif row.get("status") != "ACTIVE":
-                results[k] = ("ARCHIVED", f"Signal '{row['key']}' is archived.")
+                results[k] = ("ARCHIVED", f"Signal '{row['key']}' is archived.",
+                              _row_diagnostics("signal", src["signal_id"], row, lifecycle_status=row.get("status"),
+                                               extra={"key": row.get("key")}))
             else:
                 results[k] = row
         elif kind == "signal_key":
             if k in key_errors:
-                results[k] = key_errors[k]
+                code, message = key_errors[k]
+                results[k] = (code, message, _row_diagnostics(
+                    "signal_key", src.get("key"), lifecycle_status=code,
+                    extra={"variable": src.get("variable"), "key": src.get("key")}))
             else:
                 rid, key = key_targets[k]
                 row = by_key.get((rid, key))
                 results[k] = row if row is not None else (
-                    "KEY_NOT_ON_RESOURCE", f"No active signal with key '{key}' on resource '{index[rid]['name']}'.")
+                    "KEY_NOT_ON_RESOURCE", f"No active signal with key '{key}' on resource '{index[rid]['name']}'.",
+                    _row_diagnostics("signal_key", key, lifecycle_status="NOT_FOUND", resource_id=rid,
+                                     extra={"variable": src.get("variable"), "key": key}))
         else:  # model_field
             m = models.get(src["model_id"])
             if m is None:
-                results[k] = ("NOT_FOUND", "Data Model not found in this tenant.")
+                results[k] = ("NOT_FOUND", "Data Model not found in this tenant.",
+                              _row_diagnostics("model_field", f"mod:{src['model_id']}:{src.get('field_path') or ''}",
+                                               lifecycle_status="NOT_FOUND"))
             elif str(m.get("status") or "") == "ARCHIVED":
-                results[k] = ("ARCHIVED", f"Data Model '{m['display_name']}' is archived.")
+                results[k] = ("ARCHIVED", f"Data Model '{m['display_name']}' is archived.",
+                              _row_diagnostics("model_field", f"mod:{src['model_id']}:{src.get('field_path') or ''}", m,
+                                               lifecycle_status=m.get("status"),
+                                               extra={"key": src.get("field_path")}))
             else:
                 raw_leaves = SB.model_leaf_fields(m.get("spec_json"))
                 if not raw_leaves and m.get("fields_json"):
@@ -464,7 +523,10 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
                 leaves = {leaf["path"]: leaf for leaf in raw_leaves}
                 leaf = leaves.get(src["field_path"])
                 results[k] = ("FIELD_NOT_FOUND", f"Field '{src['field_path']}' is not a field of Data Model "
-                              f"'{m['display_name']}'.") if leaf is None else (m, leaf)
+                              f"'{m['display_name']}'.",
+                              _row_diagnostics("model_field", f"mod:{src['model_id']}:{src.get('field_path') or ''}", m,
+                                               lifecycle_status=m.get("status") or "ACTIVE",
+                                               extra={"key": src.get("field_path")})) if leaf is None else (m, leaf)
 
     out: list[dict[str, Any]] = []
     for raw, norm, _code, message in parsed:
@@ -472,8 +534,8 @@ async def resolve_sources(session: AsyncSession, tenant_id: UUID, variables: dic
             out.append(_error(raw, "INVALID_REF", message))
             continue
         res = results[source_key(norm)]
-        if isinstance(res, tuple) and len(res) == 2 and isinstance(res[0], str):
-            out.append(_error(raw, res[0], res[1]))
+        if isinstance(res, tuple) and len(res) >= 2 and isinstance(res[0], str):
+            out.append(_error(raw, res[0], res[1], res[2] if len(res) > 2 else None))
         elif norm["kind"] in ("signal", "signal_key"):
             out.append(signal_result(raw, res))
         else:

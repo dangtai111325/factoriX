@@ -265,6 +265,77 @@ export function unitsOf(list: SeriesData[]): string[] {
   return Array.from(new Set(list.map(unitOf).map((u) => u || '')));
 }
 
+/** Provenance note of a series: mirrored Edge sources are read-only and name their origin. */
+export function seriesProvenance(s: SeriesData): {
+  mirror: boolean;
+  originLabel: string | null;
+  linkStatus: string | null;
+  effectiveMode: string | null;
+  note: string | null;
+} {
+  const prov = s.provenance ?? s.resolved?.provenance ?? s.latest?.provenance ?? s.history?.provenance ?? null;
+  const res = s.resolved?.resource as { origin_label?: string | null; origin_installation_id?: string | null; link_status?: string | null } | null | undefined;
+  const origin = prov?.origin_label || res?.origin_label || null;
+  const link = prov?.link_status || res?.link_status || null;
+  const mode = prov?.effective_mode || null;
+  const mirror = Boolean(s.readOnly || s.resolved?.read_only || prov || res?.origin_installation_id);
+  return {
+    mirror,
+    originLabel: origin ?? prov?.origin_installation_id ?? res?.origin_installation_id ?? null,
+    linkStatus: link,
+    effectiveMode: mode,
+    note: prov?.note ?? null,
+  };
+}
+
+/**
+ * Legend/tooltip label of a series: Factory / Machine / Signal path (from the resolved resource and
+ * source key) plus unit, and the Edge origin when the source is a read-only mirror.
+ */
+export function seriesLegendParts(s: SeriesData): string[] {
+  const parts: string[] = [];
+  const prov = seriesProvenance(s);
+  if (prov.mirror) parts.push(prov.originLabel ? `Edge: ${prov.originLabel}` : 'Edge mirror');
+  const custom = (s.binding?.label || '').trim();
+  if (custom) parts.push(custom);
+  const res = s.resolved;
+  const src = s.binding?.source;
+  const path = Array.isArray(res?.resource?.path) ? res!.resource!.path! : [];
+  const resourceParts = [...path, res?.resource?.name || ''].map((p) => String(p || '').trim()).filter(Boolean);
+  if (resourceParts.length) parts.push(...resourceParts);
+  if (res?.kind === 'signal' || src?.kind === 'signal' || src?.kind === 'signal_key') {
+    const key = res?.key || (src?.kind === 'signal_key' ? src.key : '') || res?.label || s.label;
+    if (key && key !== custom && !resourceParts.includes(key)) parts.push(key);
+  } else if (res?.kind === 'model_field' || src?.kind === 'model_field') {
+    const fieldPath = res?.field_path || (src?.kind === 'model_field' ? src.field_path : '');
+    const fallback = res?.label || s.label;
+    const modelField = fieldPath || fallback;
+    if (modelField && modelField !== custom) parts.push(modelField);
+  } else if (!custom && !resourceParts.length) {
+    if (s.label) parts.push(s.label);
+  }
+  if (!parts.length && s.label) parts.push(s.label);
+  const unit = unitOf(s);
+  if (unit) parts.push(unit);
+  return parts.filter(Boolean);
+}
+
+/** Unique legend label of one series: "Edge: Plant A / Line 1 / Machine A / speed_1 (rpm)". */
+export function seriesLegendLabel(s: SeriesData): string {
+  return seriesLegendParts(s).join(' / ');
+}
+
+/** Unique labels for a list of series (duplicate names get a deterministic ordinal suffix). */
+export function seriesLegendLabels(list: SeriesData[]): string[] {
+  const counts = new Map<string, number>();
+  return list.map((s) => {
+    const base = seriesLegendLabel(s);
+    const n = (counts.get(base) ?? 0) + 1;
+    counts.set(base, n);
+    return n === 1 ? base : `${base} (${n})`;
+  });
+}
+
 export function isNumericSeries(s: SeriesData): boolean {
   if (s.value_kind === 'number') return true;
   if (s.value_kind === 'boolean' || s.value_kind === 'string' || s.value_kind === 'json') return false;

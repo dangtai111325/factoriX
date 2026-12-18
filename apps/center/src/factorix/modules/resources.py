@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
@@ -11,8 +12,26 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.domain.catalog import HIERARCHY_PRESETS
-from factorix.domain.resources import ResourceInvariantError, assert_no_cycle, validate_code
+from factorix.domain.catalog import HIERARCHY_PRESETS, RELATION_TYPES
+from factorix.domain.resources import (
+    ATTRIBUTE_TYPES,
+    REFERENCE_RELATION,
+    ResourceInvariantError,
+    assert_no_cycle,
+    extract_local_attributes,
+    infer_attribute_type,
+    is_sensitive_attribute_key,
+    join_path_code,
+    normalize_attribute_options,
+    normalize_attribute_record,
+    normalize_attribute_type,
+    normalize_attribute_unit,
+    resolve_effective_attributes,
+    rewrite_descendant_path,
+    validate_attribute_key,
+    validate_attribute_value,
+    validate_code,
+)
 from factorix.modules.common import as_uuid, audit, execute, execute_rowcount, fetch_all, fetch_one, jsonb, parse_uuid, utcnow
 from factorix.modules import usage
 from factorix.platform.errors import AppError
@@ -20,6 +39,16 @@ from factorix.platform.errors import AppError
 MAX_PAGE = 200
 
 FORBIDDEN_NAME = re.compile(r"[/#+$\x00-\x1f]")
+
+
+class TypedAttributeIn(BaseModel):
+    key: str
+    type: str = "text"
+    value: Any = None
+    inherit: bool = True
+    unit: str | None = None
+    options: list[str] | None = None
+    reset_to_inherited: bool = False
 
 
 class ResourceIn(BaseModel):
@@ -33,6 +62,7 @@ class ResourceIn(BaseModel):
     description: str = ""
     tags: list[str] = Field(default_factory=list)
     properties: dict[str, Any] = Field(default_factory=dict)
+    attributes: list[TypedAttributeIn] | None = None
     valid_from: datetime | None = None
 
 
@@ -42,7 +72,49 @@ class ResourcePatch(BaseModel):
     description: str | None = None
     code: str | None = None
     properties: dict[str, Any] | None = None
+    attributes: list[TypedAttributeIn] | None = None
     tags: list[str] | None = None
+
+
+class ReferenceIn(BaseModel):
+    target_id: str
+    valid_from: datetime | None = None
+
+
+class ResetAttributeIn(BaseModel):
+    version: int
+    key: str
+
+
+class InsertResourceIn(BaseModel):
+    preview: bool = False
+    version: int
+    anchor_version: int | None = None
+    type_key: str
+    code: str
+    name: str = Field(min_length=1, max_length=200)
+    display_name: str | None = Field(default=None, max_length=200)
+    description: str = ""
+    tags: list[str] = Field(default_factory=list)
+    properties: dict[str, Any] = Field(default_factory=dict)
+    attributes: list[TypedAttributeIn] | None = None
+    child_ids: list[str] | None = None
+    child_versions: dict[str, int] | None = None
+    at: datetime | None = None
+
+
+class PromoteIn(BaseModel):
+    version: int
+    preview: bool = False
+    at: datetime | None = None
+
+
+class CloneResourceIn(BaseModel):
+    version: int
+    parent_id: str | None = None
+    name: str | None = Field(default=None, max_length=200)
+    code: str | None = None
+    include_descendants: bool = False
 
 
 # Fields of a resource edit recorded in the change history: audit key -> resources column.
@@ -124,6 +196,413 @@ def _aware(value: datetime | None) -> datetime:
     if value.tzinfo is None:
         raise AppError(422, "TIMEZONE", "Timestamps must include a timezone.")
     return value.astimezone(timezone.utc)
+
+
+def _as_app_error(exc: ResourceInvariantError, path: str = "attributes") -> AppError:
+    return AppError(422, exc.code, str(exc), field_errors=[{"path": path, "code": exc.code}])
+
+
+def _normalize_typed_attributes(items: Sequence[TypedAttributeIn] | None) -> dict[str, dict[str, Any]] | None:
+    if items is None:
+        return None
+    result: dict[str, dict[str, Any]] = {}
+    for index, item in enumerate(items):
+        try:
+            key = validate_attribute_key(item.key)
+            if key in result:
+                raise AppError(422, "DUPLICATE_ATTRIBUTE", f'The attribute "{key}" is listed twice.', field_errors=[{"path": f"attributes.{index}.key", "code": "DUPLICATE_ATTRIBUTE"}])
+            result[key] = normalize_attribute_record(
+                key,
+                item.type,
+                value=item.value,
+                inherit=item.inherit,
+                unit=item.unit,
+                options=item.options,
+                reset_to_inherited=item.reset_to_inherited,
+            )
+        except ResourceInvariantError as exc:
+            raise _as_app_error(exc, f"attributes.{index}") from exc
+    return result
+
+
+def _normalize_properties_for_write(
+    properties: Mapping[str, Any] | None,
+    attributes: Sequence[TypedAttributeIn] | None,
+) -> dict[str, Any]:
+    props = dict(properties or {})
+    if attributes is None:
+        return props
+    typed = _normalize_typed_attributes(attributes) or {}
+    managed = set(typed)
+    for key in list(props):
+        name = str(key)
+        if name == "_attributes" or name in managed:
+            props.pop(key, None)
+    if typed:
+        props["_attributes"] = typed
+    else:
+        props.pop("_attributes", None)
+    return props
+
+
+def _typed_attributes_payload(resource: Mapping[str, Any]) -> list[dict[str, Any]]:
+    local = extract_local_attributes(resource)
+    out: list[dict[str, Any]] = []
+    for key in sorted(local):
+        entry = local[key]
+        row: dict[str, Any] = {
+            "key": key,
+            "type": entry.get("type") or "text",
+            "inherit": bool(entry.get("inherit", False)),
+            "defined_locally": True,
+            "has_local_value": bool(entry.get("has_value")),
+            "legacy": bool(entry.get("legacy")),
+        }
+        if entry.get("has_value"):
+            row["value"] = entry.get("value")
+        if entry.get("unit") is not None:
+            row["unit"] = entry.get("unit")
+        if entry.get("options") is not None:
+            row["options"] = entry.get("options")
+        out.append(row)
+    return out
+
+
+async def _ancestor_chain(session: AsyncSession, tenant_id: UUID, resource: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """Primary-parent chain nearest-first: [resource, parent, grandparent, ...]."""
+    chain: list[dict[str, Any]] = [dict(resource)]
+    seen: set[str] = {str(resource.get("id"))}
+    parent_raw = resource.get("parent_id")
+    while parent_raw and len(chain) < 64:
+        try:
+            parent_id = as_uuid(parent_raw)
+        except AppError:
+            break
+        if str(parent_id) in seen:
+            break
+        seen.add(str(parent_id))
+        row = await fetch_one(
+            session,
+            """
+            SELECT id, name, code, path_code, parent_id, status, archived_at, properties_json
+            FROM resources
+            WHERE id = :id AND tenant_id = :tenant_id
+            """,
+            {"id": parent_id, "tenant_id": tenant_id},
+        )
+        if row is None:
+            break
+        chain.append(row)
+        parent_raw = row.get("parent_id")
+    return chain
+
+
+async def _assert_not_mirrored(session: AsyncSession, tenant_id: UUID, resource_id: UUID) -> None:
+    from factorix.application.replication import assert_not_mirrored_id
+
+    await assert_not_mirrored_id(session, tenant_id, resource_id)
+
+
+async def _notify_tree_changed(session: AsyncSession, tenant_id: UUID) -> None:
+    from factorix.modules import collect
+
+    await collect._notify_config_changed(session, tenant_id)
+
+
+def _catalog_payload(resource: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "name": resource.get("name"),
+        "code": resource.get("code"),
+        "origin_parent_id": resource.get("parent_id"),
+        "status": resource.get("status") or "ACTIVE",
+        "type_key": resource.get("type_key"),
+        "description": resource.get("description") or "",
+    }
+
+
+async def _relation_type_row(
+    session: AsyncSession,
+    tenant_id: UUID,
+    relation_code: str,
+    *,
+    ensure_reference: bool = False,
+) -> dict[str, Any] | None:
+    row = await fetch_one(
+        session,
+        "SELECT id, acyclic FROM relation_types WHERE tenant_id = :tenant_id AND code = :code",
+        {"tenant_id": tenant_id, "code": relation_code},
+    )
+    if row is None and ensure_reference and relation_code == REFERENCE_RELATION:
+        # Existing tenants predate REFERENCES in the seeded catalog; add the row on demand in
+        # the active transaction (no schema migration).
+        catalog_entry = next((entry for entry in RELATION_TYPES if entry[0] == REFERENCE_RELATION), (REFERENCE_RELATION, "Referenced by", True, False))
+        rel_id = uuid4()
+        await execute(
+            session,
+            """
+            INSERT INTO relation_types (
+                id, tenant_id, code, inverse_label, from_categories, to_categories, acyclic, temporal
+            ) VALUES (
+                :id, :tenant_id, :code, :inverse, '[]'::jsonb, '[]'::jsonb, TRUE, FALSE
+            )
+            ON CONFLICT (tenant_id, code) DO NOTHING
+            """,
+            {"id": rel_id, "tenant_id": tenant_id, "code": relation_code, "inverse": str(catalog_entry[1])},
+        )
+        row = await fetch_one(
+            session,
+            "SELECT id, acyclic FROM relation_types WHERE tenant_id = :tenant_id AND code = :code",
+            {"tenant_id": tenant_id, "code": relation_code},
+        )
+    return row
+
+
+async def _close_incoming_contains(
+    session: AsyncSession,
+    tenant_id: UUID,
+    child_id: UUID,
+    relation_type_id: UUID,
+    moment: datetime,
+) -> None:
+    await execute(
+        session,
+        """
+        UPDATE resource_relations
+        SET valid_to = :moment, revision = revision + 1
+        WHERE tenant_id = :tenant_id AND to_id = :child AND relation_type_id = :relation_type_id AND valid_to IS NULL
+        """,
+        {"moment": moment, "tenant_id": tenant_id, "child": child_id, "relation_type_id": relation_type_id},
+    )
+
+
+async def _rewrite_subtree_paths(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    old_path_code: str,
+    new_path_code: str,
+    site_id: UUID | None,
+    now: datetime,
+    bump_version: bool = False,
+) -> int:
+    """Rewrite `path_code` (and site) for descendants under old_path_code using an exact prefix."""
+    sql = (
+        "UPDATE resources "
+        "SET path_code = CAST(:new_prefix AS text) || SUBSTRING(path_code FROM CAST(:pos AS integer))"
+        + (", version = version + 1" if bump_version else "")
+        + ", updated_at = :now "
+        + (", site_id = :site_id " if site_id is not None else "")
+        + "WHERE tenant_id = :tenant_id AND left(path_code, CAST(:prefix_len AS integer)) = CAST(:old_prefix AS text)"
+    )
+    params: dict[str, Any] = {
+        "new_prefix": new_path_code,
+        "pos": len(old_path_code) + 1,
+        "tenant_id": tenant_id,
+        "prefix_len": len(old_path_code) + 1,
+        "old_prefix": f"{old_path_code}/",
+        "now": now,
+    }
+    if site_id is not None:
+        params["site_id"] = site_id
+    return await execute_rowcount(session, sql, params)
+
+
+async def _assert_no_cross_site_bindings(
+    session: AsyncSession,
+    tenant_id: UUID,
+    resource_id: UUID,
+    old_path_code: str,
+) -> None:
+    active_bindings = await fetch_all(
+        session,
+        """
+        SELECT sb.id, sd.id AS signal_id, sd.key, c.id AS connection_id, c.name AS connection_name
+        FROM signal_bindings sb
+        JOIN signal_definitions sd ON sd.id = sb.signal_id
+        JOIN resources r ON r.id = sd.resource_id
+        JOIN source_fields sf ON sf.id = sb.source_field_id
+        JOIN acquisition_jobs aj ON aj.id = sf.acquisition_job_id
+        JOIN connections c ON c.id = aj.connection_id
+        WHERE r.tenant_id = :tenant_id
+          AND (r.id = :resource_id OR left(r.path_code, CAST(:prefix_len AS integer)) = CAST(:old_prefix AS text))
+          AND sb.enabled = TRUE AND sb.valid_to IS NULL
+        """,
+        {"tenant_id": tenant_id, "resource_id": resource_id, "prefix_len": len(old_path_code) + 1, "old_prefix": f"{old_path_code}/"},
+    )
+    if active_bindings:
+        raise AppError(
+            409,
+            "CROSS_SITE_BINDINGS",
+            f"Cannot move resource across sites because {len(active_bindings)} active signal binding(s) exist. Disconnect or remap signals first.",
+        )
+
+
+def _normalize_mounted_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    type_key = str(row.get("type_key") or "machine").strip().lower()
+    return {
+        "id": str(row.get("id") or row.get("center_id") or ""),
+        "name": str(row.get("name") or ""),
+        "code": str(row.get("code") or ""),
+        "type_key": type_key,
+        "type_category": str(row.get("type_category") or ""),
+        "parent_id": str(row["parent_id"]) if row.get("parent_id") else None,
+        "site_id": str(row["site_id"]) if row.get("site_id") else None,
+        "status": str(row.get("status") or "ACTIVE"),
+        "version": int(row.get("version") or row.get("revision") or 1),
+        "archived_at": row.get("archived_at"),
+        "description": str(row.get("description") or ""),
+        "properties_json": dict(row.get("properties_json") or {}),
+        "tags_json": list(row.get("tags_json") or []),
+        "path_code": str(row.get("path_code") or ""),
+        "read_only": True,
+        "mirrored": True,
+        "owner_kind": str(row.get("owner_kind") or "EDGE_MIRROR"),
+        "origin_id": str(row["origin_id"]) if row.get("origin_id") else None,
+        "origin_installation_id": str(row["origin_installation_id"]) if row.get("origin_installation_id") else None,
+        "fleet_installation_id": str(row["fleet_installation_id"]) if row.get("fleet_installation_id") else None,
+        "edge_label": str(row.get("edge_label") or ""),
+        "link_status": str(row.get("link_status") or ""),
+        "mount_id": str(row["mount_id"]) if row.get("mount_id") else None,
+        "mount_alias": row.get("mount_alias"),
+        "is_mount_root": bool(row.get("is_mount_root")),
+        "readonly_reason": str(row.get("readonly_reason") or "MIRROR_READ_ONLY"),
+    }
+
+
+async def _load_mounted_rows_safe(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
+    """Read active mounted Edge mirror rows through the replication mount helper when available."""
+    try:
+        from factorix.application.replication.mounts import load_mounted_resource_rows
+    except (ImportError, AttributeError):
+        return []
+    raw_rows = await load_mounted_resource_rows(session, tenant_id)
+    return [_normalize_mounted_row(row) for row in (raw_rows or []) if row.get("id") or row.get("center_id")]
+
+
+async def _fill_mounted_paths(
+    session: AsyncSession,
+    tenant_id: UUID,
+    local_rows: list[dict[str, Any]],
+    mounted_rows: list[dict[str, Any]],
+) -> None:
+    if not mounted_rows:
+        return
+    mounted_by_id = {str(row["id"]): row for row in mounted_rows}
+    local_by_id = {str(row["id"]): row for row in local_rows if row.get("id")}
+    needed: list[UUID] = []
+    for row in mounted_rows:
+        parent_id = row.get("parent_id")
+        if parent_id and str(parent_id) not in mounted_by_id and str(parent_id) not in local_by_id:
+            try:
+                needed.append(as_uuid(parent_id))
+            except AppError:
+                pass
+    if needed:
+        parents = await fetch_all(
+            session,
+            "SELECT id, code, path_code FROM resources WHERE tenant_id = :tenant_id AND id = ANY(:ids)",
+            {"tenant_id": tenant_id, "ids": needed},
+        )
+        for parent in parents:
+            local_by_id[str(parent["id"])] = parent
+    memo: dict[str, str] = {}
+    visiting: set[str] = set()
+
+    def resolve(resource_id: str) -> str:
+        if resource_id in memo:
+            return memo[resource_id]
+        row = mounted_by_id.get(resource_id)
+        if row is None:
+            local = local_by_id.get(resource_id)
+            if local:
+                return str(local.get("path_code") or local.get("code") or "")
+            return ""
+        if row.get("path_code"):
+            memo[resource_id] = str(row["path_code"])
+            return memo[resource_id]
+        if resource_id in visiting:
+            return str(row.get("code") or "")
+        visiting.add(resource_id)
+        parent_id = row.get("parent_id")
+        parent_path = resolve(str(parent_id)) if parent_id else ""
+        path = join_path_code(parent_path, str(row.get("code") or ""))
+        visiting.discard(resource_id)
+        row["path_code"] = path
+        memo[resource_id] = path
+        return path
+
+    for row in mounted_rows:
+        resolve(str(row["id"]))
+
+
+def _resource_cursor(cursor: str | None) -> tuple[str, str] | None:
+    if not cursor:
+        return None
+    code, sep, ident = cursor.partition(":")
+    if not sep:
+        return code, "~"
+    try:
+        if not code:
+            raise ValueError("missing code")
+        return code, str(UUID(ident))
+    except ValueError as exc:
+        raise AppError(422, "INVALID_CURSOR", "Invalid resource cursor.") from exc
+
+
+def _resource_order(row: dict[str, Any]) -> tuple[str, str]:
+    return str(row.get("code") or ""), str(row.get("id") or "")
+
+
+def _filter_mounted_rows(
+    rows: list[dict[str, Any]],
+    *,
+    parent_id: str | None,
+    type_key: str | None,
+    query: str | None,
+    include_archived: bool,
+    cursor: tuple[str, str] | None,
+    view: str | None,
+) -> list[dict[str, Any]]:
+    parent_wanted = str(parse_uuid(parent_id)) if parent_id else None
+    type_wanted = type_key.strip().lower() if type_key else None
+    needle = query.strip().lower() if query else None
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        if not include_archived and (row.get("archived_at") is not None or str(row.get("status")) == "ARCHIVED"):
+            continue
+        if type_wanted and str(row.get("type_key") or "").lower() != type_wanted:
+            continue
+        if needle and needle not in str(row.get("name") or "").lower() and needle not in str(row.get("code") or "").lower():
+            continue
+        if parent_wanted:
+            if str(row.get("parent_id") or "").lower() != parent_wanted.lower():
+                continue
+        elif view != "all" and not query and not type_key and row.get("parent_id"):
+            continue
+        if cursor and _resource_order(row) <= cursor:
+            continue
+        out.append(row)
+    out.sort(key=_resource_order)
+    return out
+
+
+def _merge_resource_rows(local_rows: list[dict[str, Any]], mounted_rows: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
+    merged: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for row in local_rows:
+        key = str(row.get("id") or "")
+        if key and key in seen:
+            continue
+        seen.add(key)
+        merged.append(row)
+    for row in mounted_rows:
+        key = str(row.get("id") or "")
+        if key and key in seen:
+            continue
+        seen.add(key)
+        merged.append(row)
+    merged.sort(key=_resource_order)
+    return merged[: limit + 1]
 
 
 async def create_site(session: AsyncSession, tenant_id: UUID, actor: UUID, body: SiteIn, correlation_id: str) -> dict[str, Any]:
@@ -228,6 +707,10 @@ async def create_resource(
         code = validate_code(body.code)
     except ResourceInvariantError as exc:
         raise AppError(422, exc.code, str(exc), field_errors=[{"path": "code", "code": exc.code}]) from exc
+    try:
+        properties_payload = _normalize_properties_for_write(body.properties, body.attributes)
+    except ResourceInvariantError as exc:
+        raise _as_app_error(exc) from exc
     type_row = await _type_by_key(session, tenant_id, body.type_key)
     if type_row["key"] == "enterprise" and body.parent_id:
         raise AppError(422, "ROOT_ONLY", "Enterprise cannot have a parent.", field_errors=[{"path": "parent_id", "code": "ROOT_ONLY"}])
@@ -323,7 +806,7 @@ async def create_resource(
             "code": code,
             "name": body.name.strip(),
             "description": body.description,
-            "properties": jsonb(body.properties),
+            "properties": jsonb(properties_payload),
             "tags": jsonb(body.tags[:32]),
             "now": now,
         },
@@ -404,11 +887,12 @@ async def _assert_contains(
         raise AppError(422, "ADJACENCY", "This resource type cannot be placed under the selected parent in strict mode.")
 
 
-async def _link(session: AsyncSession, tenant_id: UUID, parent_id: UUID, child_id: UUID, relation_code: str, valid_from: datetime) -> None:
-    relation = await fetch_one(
+async def _link(session: AsyncSession, tenant_id: UUID, parent_id: UUID, child_id: UUID, relation_code: str, valid_from: datetime) -> UUID:
+    relation = await _relation_type_row(
         session,
-        "SELECT id, acyclic FROM relation_types WHERE tenant_id = :tenant_id AND code = :code",
-        {"tenant_id": tenant_id, "code": relation_code},
+        tenant_id,
+        relation_code,
+        ensure_reference=(relation_code == REFERENCE_RELATION),
     )
     if relation is None:
         raise AppError(422, "RELATION", "Relation type does not exist.")
@@ -427,6 +911,7 @@ async def _link(session: AsyncSession, tenant_id: UUID, parent_id: UUID, child_i
             assert_no_cycle(pairs, child_id, parent_id)
         except ResourceInvariantError as exc:
             raise AppError(422, exc.code, str(exc)) from exc
+    relation_id = uuid4()
     await execute(
         session,
         """
@@ -437,7 +922,7 @@ async def _link(session: AsyncSession, tenant_id: UUID, parent_id: UUID, child_i
         )
         """,
         {
-            "id": uuid4(),
+            "id": relation_id,
             "tenant_id": tenant_id,
             "from_id": parent_id,
             "to_id": child_id,
@@ -446,6 +931,7 @@ async def _link(session: AsyncSession, tenant_id: UUID, parent_id: UUID, child_i
             "now": utcnow(),
         },
     )
+    return relation_id
 
 
 async def _resource(session: AsyncSession, tenant_id: UUID, resource_id: UUID) -> dict[str, Any]:
@@ -482,6 +968,13 @@ async def get_resource(session: AsyncSession, tenant_id: UUID, resource_id: UUID
     row["child_count"] = int(children["count"]) if children else 0
     row["signal_count"] = int(signals["count"]) if signals else 0
     row["breadcrumb"] = await breadcrumb(session, tenant_id, resource_id)
+    chain = await _ancestor_chain(session, tenant_id, row)
+    row["typed_attributes"] = _typed_attributes_payload(row)
+    row["effective_attributes"] = resolve_effective_attributes(chain)
+    references = await _resource_references_summary(session, tenant_id, resource_id)
+    row["references"] = references
+    row["primary_path"] = row.get("path_code") or row["code"]
+    row["reference_paths"] = [item.get("reference_path") for item in references.get("incoming", []) if item.get("reference_path")]
     return row
 
 
@@ -557,9 +1050,14 @@ async def list_resources(
             )
             """
         )
-    if cursor:
-        params["cursor"] = cursor
-        where.append("r.code > :cursor")
+    cursor_key = _resource_cursor(cursor)
+    if cursor_key:
+        params["cursor_code"] = cursor_key[0]
+        if cursor_key[1] == "~":
+            where.append('r.code COLLATE "C" > :cursor_code')
+        else:
+            params["cursor_id"] = cursor_key[1]
+            where.append('(r.code COLLATE "C", r.id) > (:cursor_code, CAST(:cursor_id AS uuid))')
     sql = f"""
         SELECT r.id, r.code, r.name, r.status, r.version, r.site_id, r.archived_at, t.key AS type_key, t.category AS type_category,
                r.description, r.properties_json, r.tags_json, r.path_code,
@@ -572,15 +1070,28 @@ async def list_resources(
                ) AS parent_id
         FROM resources r JOIN resource_types t ON t.id = r.type_id
         WHERE {' AND '.join(where)}
-        ORDER BY r.code
+        ORDER BY r.code COLLATE "C", r.id
         LIMIT :limit
     """
-    items = await fetch_all(session, sql, params)
+    local_items = await fetch_all(session, sql, params)
+    mounted_all = await _load_mounted_rows_safe(session, tenant_id)
+    mounted_filtered = _filter_mounted_rows(
+        mounted_all,
+        parent_id=parent_id,
+        type_key=type_key,
+        query=query,
+        include_archived=include_archived,
+        cursor=cursor_key,
+        view=view,
+    )
+    if mounted_filtered:
+        await _fill_mounted_paths(session, tenant_id, local_items, mounted_filtered)
+    merged = _merge_resource_rows(local_items, mounted_filtered, limit)
     next_cursor = None
-    if len(items) > limit:
-        next_cursor = items[limit - 1]["code"]
-        items = items[:limit]
-    return {"items": items, "next_cursor": next_cursor}
+    if len(merged) > limit:
+        next_cursor = ":".join(_resource_order(merged[limit - 1]))
+        merged = merged[:limit]
+    return {"items": merged, "next_cursor": next_cursor}
 
 
 async def patch_resource(
@@ -635,7 +1146,26 @@ async def patch_resource(
         else:
             new_path_code = code
 
-    properties = body.properties if body.properties is not None else current["properties_json"]
+    current_props = dict(current.get("properties_json") or {})
+    if body.attributes is not None:
+        try:
+            normalized_attrs = _normalize_typed_attributes(body.attributes) or {}
+        except ResourceInvariantError as exc:
+            raise _as_app_error(exc) from exc
+        properties = {k: v for k, v in current_props.items() if str(k).startswith("_") and k != "_attributes"}
+        if body.properties is not None:
+            for key, value in body.properties.items():
+                if not str(key).startswith("_"):
+                    properties[key] = value
+        if normalized_attrs:
+            properties["_attributes"] = normalized_attrs
+    elif body.properties is not None:
+        properties = dict(body.properties)
+        for key, value in current_props.items():
+            if str(key).startswith("_") and key not in properties:
+                properties[key] = value
+    else:
+        properties = current_props
     tags = body.tags if body.tags is not None else current["tags_json"]
     updated_rows = await execute_rowcount(
         session,
@@ -694,9 +1224,13 @@ async def move_resource(session: AsyncSession, tenant_id: UUID, actor: UUID, res
     current = await _resource(session, tenant_id, resource_id)
     if int(current["version"]) != body.version:
         raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere.")
+    if current.get("archived_at") is not None or str(current.get("status") or "ACTIVE") == "ARCHIVED":
+        raise AppError(409, "ARCHIVED", "Archived resources are read-only.")
     if str(body.parent_id) == str(resource_id):
         raise AppError(422, "CYCLE", "Cannot move a resource into itself.")
     parent = await _resource(session, tenant_id, parse_uuid(body.parent_id))
+    if parent.get("archived_at") is not None or str(parent.get("status") or "ACTIVE") == "ARCHIVED":
+        raise AppError(409, "ARCHIVED_PARENT", "Cannot move a resource under an archived parent.")
     
     curr_path = current.get("path_code") or current["code"]
     parent_path = parent.get("path_code") or parent["code"]
@@ -1169,7 +1703,7 @@ async def neighbors(
     root["kind"] = "resource"
     root["label"] = root.get("display_name") or root.get("name") or root.get("code") or ""
     moment = _aware(as_of) if as_of else utcnow()
-    codes = relation_codes or ["CONTAINS", "INSTALLED_AT", "FEEDS", "CONNECTED_TO", "MONITORED_BY", "PART_OF"]
+    codes = relation_codes or ["CONTAINS", "INSTALLED_AT", "FEEDS", "CONNECTED_TO", "MONITORED_BY", "PART_OF", REFERENCE_RELATION]
     seen = {str(resource_id)}
     frontier = [resource_id]
     nodes = [root]
@@ -1562,3 +2096,1576 @@ def sanitize_svg(payload: str) -> str:
     if any(token in lowered for token in banned) or not payload.strip().lower().startswith("<svg"):
         raise AppError(422, "UPLOAD", "SVG failed the safety check.")
     return payload
+
+# ================================================================================================
+# Cross-cutting references, typed attribute reset and duplicate discovery
+# ================================================================================================
+
+
+async def _active_relation_rows(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    resource_id: UUID | None = None,
+    relation_code: str | None = None,
+    relation_id: UUID | None = None,
+    exclude_contains: bool = False,
+) -> list[dict[str, Any]]:
+    where = ["rr.tenant_id = :tenant_id", "rr.valid_to IS NULL"]
+    params: dict[str, Any] = {"tenant_id": tenant_id}
+    if relation_code:
+        where.append("rt.code = :relation_code")
+        params["relation_code"] = relation_code
+    elif exclude_contains:
+        where.append("rt.code <> 'CONTAINS'")
+    if resource_id is not None:
+        where.append("(rr.from_id = :resource_id OR rr.to_id = :resource_id)")
+        params["resource_id"] = resource_id
+    if relation_id is not None:
+        where.append("rr.id = :relation_id")
+        params["relation_id"] = relation_id
+    sql = f"""
+        SELECT rr.id, rr.from_id, rr.to_id, rr.valid_from, rr.valid_to, rr.revision,
+               rt.code AS relation_code,
+               rf.name AS from_name, rf.code AS from_code, rf.path_code AS from_path, rf.parent_id AS from_parent_id,
+               rtgt.name AS to_name, rtgt.code AS to_code, rtgt.path_code AS to_path, rtgt.parent_id AS to_parent_id,
+               rtfk.key AS from_type_key, rttk.key AS to_type_key
+        FROM resource_relations rr
+        JOIN relation_types rt ON rt.id = rr.relation_type_id
+        JOIN resources rf ON rf.id = rr.from_id AND rf.tenant_id = rr.tenant_id
+        JOIN resources rtgt ON rtgt.id = rr.to_id AND rtgt.tenant_id = rr.tenant_id
+        JOIN resource_types rtfk ON rtfk.id = rf.type_id
+        JOIN resource_types rttk ON rttk.id = rtgt.type_id
+        WHERE {' AND '.join(where)}
+        ORDER BY rr.valid_from DESC, rr.id
+    """
+    rows = await fetch_all(session, sql, params)
+    return [_enrich_relation_row(row) for row in rows]
+
+
+def _enrich_relation_row(row: Mapping[str, Any]) -> dict[str, Any]:
+    from_path = str(row.get("from_path") or row.get("from_code") or "")
+    to_path = str(row.get("to_path") or row.get("to_code") or "")
+    from_id = str(row.get("from_id") or "")
+    to_id = str(row.get("to_id") or "")
+    valid_from = row.get("valid_from")
+    valid_to = row.get("valid_to")
+    return {
+        "id": str(row.get("id") or ""),
+        "from_id": from_id,
+        "to_id": to_id,
+        "relation_code": str(row.get("relation_code") or ""),
+        "valid_from": valid_from.isoformat() if hasattr(valid_from, "isoformat") else valid_from,
+        "valid_to": valid_to.isoformat() if hasattr(valid_to, "isoformat") else valid_to,
+        "revision": int(row.get("revision") or 1),
+        "from_name": str(row.get("from_name") or ""),
+        "from_code": str(row.get("from_code") or ""),
+        "from_path": from_path,
+        "from_parent_id": str(row["from_parent_id"]) if row.get("from_parent_id") else None,
+        "from_type_key": str(row.get("from_type_key") or ""),
+        "to_name": str(row.get("to_name") or ""),
+        "to_code": str(row.get("to_code") or ""),
+        "to_path": to_path,
+        "to_parent_id": str(row["to_parent_id"]) if row.get("to_parent_id") else None,
+        "to_type_key": str(row.get("to_type_key") or ""),
+        "reference_path": f"{from_path} -> {row.get('to_code') or to_id}" if from_path else "",
+    }
+
+
+async def _resource_references_summary(session: AsyncSession, tenant_id: UUID, resource_id: UUID) -> dict[str, Any]:
+    rows = await _active_relation_rows(session, tenant_id, resource_id=resource_id, relation_code=REFERENCE_RELATION)
+    incoming: list[dict[str, Any]] = []
+    outgoing: list[dict[str, Any]] = []
+    rid = str(resource_id)
+    for row in rows:
+        if str(row.get("to_id")) == rid:
+            incoming.append(
+                {
+                    **row,
+                    "direction": "incoming",
+                    "anchor_id": row["from_id"],
+                    "anchor_name": row["from_name"],
+                    "anchor_code": row["from_code"],
+                    "anchor_path": row["from_path"],
+                    "target_id": row["to_id"],
+                    "target_name": row["to_name"],
+                    "target_code": row["to_code"],
+                    "target_path": row["to_path"],
+                }
+            )
+        if str(row.get("from_id")) == rid:
+            outgoing.append(
+                {
+                    **row,
+                    "direction": "outgoing",
+                    "anchor_id": row["from_id"],
+                    "anchor_name": row["from_name"],
+                    "anchor_code": row["from_code"],
+                    "anchor_path": row["from_path"],
+                    "target_id": row["to_id"],
+                    "target_name": row["to_name"],
+                    "target_code": row["to_code"],
+                    "target_path": row["to_path"],
+                }
+            )
+    return {"resource_id": rid, "incoming": incoming, "outgoing": outgoing, "items": incoming + outgoing}
+
+
+async def list_relations(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    relation_code: str | None = None,
+    resource_id: str | None = None,
+) -> dict[str, Any]:
+    rid = parse_uuid(resource_id) if resource_id else None
+    rows = await _active_relation_rows(session, tenant_id, relation_code=relation_code, resource_id=rid)
+    return {"items": rows}
+
+
+async def list_references(session: AsyncSession, tenant_id: UUID, resource_id: UUID) -> dict[str, Any]:
+    return await _resource_references_summary(session, tenant_id, resource_id)
+
+
+async def assert_no_active_references(session: AsyncSession, tenant_id: UUID, resource_id: UUID) -> None:
+    rows = await _active_relation_rows(session, tenant_id, resource_id=resource_id, relation_code=REFERENCE_RELATION)
+    if rows:
+        raise AppError(
+            409,
+            "HAS_REFERENCES",
+            f"Cannot archive this resource because {len(rows)} active reference(s) still point to or from it. Remove those references first.",
+            extra={"references": rows},
+        )
+
+
+async def assert_no_active_mounts(session: AsyncSession, tenant_id: UUID, resource_id: UUID) -> None:
+    rows = await fetch_all(
+        session,
+        """
+        SELECT em.id, fi.label AS edge_label
+        FROM edge_mounts em
+        JOIN fleet_installations fi ON fi.id = em.fleet_installation_id AND fi.tenant_id = em.tenant_id
+        WHERE em.tenant_id = :tenant_id AND em.center_parent_id = :resource_id AND em.status <> 'DETACHED'
+        ORDER BY fi.label
+        """,
+        {"tenant_id": tenant_id, "resource_id": resource_id},
+    )
+    if rows:
+        raise AppError(
+            409,
+            "HAS_MOUNTS",
+            f"Cannot archive this resource because {len(rows)} Edge mount(s) still attach mirrored subtrees under it. Detach or move them first.",
+            extra={"mounts": [{"id": str(row["id"]), "edge_label": row.get("edge_label")} for row in rows]},
+        )
+
+
+async def create_reference(
+    session: AsyncSession,
+    tenant_id: UUID,
+    actor: UUID,
+    anchor_id: UUID,
+    body: ReferenceIn,
+    correlation_id: str,
+) -> dict[str, Any]:
+    anchor = await _resource(session, tenant_id, anchor_id)
+    if anchor.get("archived_at") is not None or str(anchor.get("status") or "ACTIVE") == "ARCHIVED":
+        raise AppError(409, "ARCHIVED", "Archived resources are read-only.")
+    await _assert_not_mirrored(session, tenant_id, anchor_id)
+
+    target_id = parse_uuid(body.target_id)
+    if target_id == anchor_id:
+        raise AppError(422, "CYCLE", "A resource cannot reference itself.")
+    target = await _resource(session, tenant_id, target_id)
+    if target.get("archived_at") is not None or str(target.get("status") or "ACTIVE") == "ARCHIVED":
+        raise AppError(409, "ARCHIVED", "Archived resources cannot be referenced.")
+    await _assert_not_mirrored(session, tenant_id, target_id)
+
+    relation = await _relation_type_row(session, tenant_id, REFERENCE_RELATION, ensure_reference=True)
+    if relation is None:
+        raise AppError(422, "RELATION", "Relation type does not exist.")
+    duplicate = await fetch_one(
+        session,
+        """
+        SELECT id FROM resource_relations
+        WHERE tenant_id = :tenant_id AND from_id = :from_id AND to_id = :to_id
+          AND relation_type_id = :relation_type_id AND valid_to IS NULL
+        LIMIT 1
+        """,
+        {"tenant_id": tenant_id, "from_id": anchor_id, "to_id": target_id, "relation_type_id": as_uuid(relation["id"])},
+    )
+    if duplicate:
+        raise AppError(409, "REFERENCE_EXISTS", f'"{anchor["name"]}" already references "{target["name"]}".')
+
+    moment = _aware(body.valid_from)
+    relation_id = await _link(session, tenant_id, anchor_id, target_id, REFERENCE_RELATION, moment)
+    await audit(
+        session,
+        tenant_id=tenant_id,
+        event_type="RESOURCE_REFERENCE_ADD",
+        actor_id=actor,
+        entity_type="resource",
+        entity_id=anchor_id,
+        before=None,
+        after={
+            "relation_id": str(relation_id),
+            "anchor_id": str(anchor_id),
+            "anchor_name": anchor["name"],
+            "target_id": str(target_id),
+            "target_name": target["name"],
+            "relation_code": REFERENCE_RELATION,
+        },
+        correlation_id=correlation_id,
+    )
+    return {
+        "status": "created",
+        "relation_id": str(relation_id),
+        "from_id": str(anchor_id),
+        "to_id": str(target_id),
+        "anchor_id": str(anchor_id),
+        "target_id": str(target_id),
+        "anchor_name": anchor["name"],
+        "target_name": target["name"],
+        "relation_code": REFERENCE_RELATION,
+        "valid_from": moment.isoformat(),
+    }
+
+
+async def unlink_reference(
+    session: AsyncSession,
+    tenant_id: UUID,
+    actor: UUID,
+    resource_id: UUID,
+    reference_id: UUID,
+    correlation_id: str,
+) -> dict[str, Any]:
+    relation = await fetch_one(
+        session,
+        """
+        SELECT rr.id, rr.from_id, rr.to_id, rr.valid_from
+        FROM resource_relations rr
+        JOIN relation_types rt ON rt.id = rr.relation_type_id
+        WHERE rr.tenant_id = :tenant_id AND rr.id = :id AND rt.code = :code AND rr.valid_to IS NULL
+          AND (rr.from_id = :resource_id OR rr.to_id = :resource_id)
+        LIMIT 1
+        """,
+        {"tenant_id": tenant_id, "id": reference_id, "code": REFERENCE_RELATION, "resource_id": resource_id},
+    )
+    if relation is None:
+        raise AppError(404, "NOT_FOUND", "Reference not found.")
+    if str(relation["from_id"]) != str(resource_id):
+        await _assert_not_mirrored(session, tenant_id, as_uuid(relation["from_id"]))
+    if str(relation["to_id"]) != str(resource_id):
+        await _assert_not_mirrored(session, tenant_id, as_uuid(relation["to_id"]))
+    now = utcnow()
+    await execute(
+        session,
+        """
+        UPDATE resource_relations
+        SET valid_to = :now, revision = revision + 1
+        WHERE id = :id AND tenant_id = :tenant_id AND valid_to IS NULL
+        """,
+        {"now": now, "id": reference_id, "tenant_id": tenant_id},
+    )
+    await audit(
+        session,
+        tenant_id=tenant_id,
+        event_type="RESOURCE_REFERENCE_REMOVE",
+        actor_id=actor,
+        entity_type="resource",
+        entity_id=resource_id,
+        before={"relation_id": str(reference_id), "from_id": str(relation["from_id"]), "to_id": str(relation["to_id"])},
+        after=None,
+        correlation_id=correlation_id,
+    )
+    return {
+        "status": "removed",
+        "relation_id": str(reference_id),
+        "from_id": str(relation["from_id"]),
+        "to_id": str(relation["to_id"]),
+    }
+
+
+async def reset_attribute(
+    session: AsyncSession,
+    tenant_id: UUID,
+    actor: UUID,
+    resource_id: UUID,
+    body: ResetAttributeIn,
+    correlation_id: str,
+) -> dict[str, Any]:
+    current = await _resource(session, tenant_id, resource_id)
+    if int(current["version"]) != body.version:
+        raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere.")
+    if current.get("archived_at") is not None or str(current.get("status") or "ACTIVE") == "ARCHIVED":
+        raise AppError(409, "ARCHIVED", "Archived resources are read-only.")
+    await _assert_not_mirrored(session, tenant_id, resource_id)
+    try:
+        key = validate_attribute_key(body.key)
+    except ResourceInvariantError as exc:
+        raise _as_app_error(exc) from exc
+    props = dict(current.get("properties_json") or {})
+    local = extract_local_attributes(current)
+    if key not in local:
+        raise AppError(404, "ATTRIBUTE_NOT_FOUND", f'The attribute "{key}" is not set on this resource.')
+    old_value = local[key].get("value") if local[key].get("has_value") else None
+    changed = False
+    if key in props and not key.startswith("_"):
+        props.pop(key, None)
+        changed = True
+    typed = props.get("_attributes")
+    if isinstance(typed, dict) and key in typed and isinstance(typed[key], dict):
+        record = dict(typed[key])
+        if "value" in record:
+            record.pop("value", None)
+            props["_attributes"] = {**{k: v for k, v in typed.items() if k != key}, key: record}
+            changed = True
+    if not changed:
+        return await get_resource(session, tenant_id, resource_id)
+    now = utcnow()
+    updated = await execute_rowcount(
+        session,
+        """
+        UPDATE resources
+        SET properties_json = CAST(:props AS jsonb), version = version + 1, updated_at = :now
+        WHERE id = :id AND tenant_id = :tenant_id AND version = :version
+        """,
+        {"props": jsonb(props), "now": now, "id": resource_id, "tenant_id": tenant_id, "version": body.version},
+    )
+    if updated != 1:
+        raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere. Reload it and try again.")
+    await audit(
+        session,
+        tenant_id=tenant_id,
+        event_type="RESOURCE_ATTRIBUTE_RESET",
+        actor_id=actor,
+        entity_type="resource",
+        entity_id=resource_id,
+        before={"attribute": key, "value": old_value},
+        after={"attribute": key, "reset_to_inherited": True},
+        correlation_id=correlation_id,
+    )
+    return await get_resource(session, tenant_id, resource_id)
+
+
+async def find_duplicate_candidates(
+    session: AsyncSession,
+    tenant_id: UUID,
+    *,
+    name: str | None = None,
+    code: str | None = None,
+    parent_id: str | None = None,
+    exclude_id: str | None = None,
+) -> list[dict[str, Any]]:
+    name_key = sibling_name_key(name) if name and name.strip() else ""
+    code_key = code.strip().lower() if code and code.strip() else ""
+    if not name_key and not code_key:
+        return []
+    conditions: list[str] = []
+    params: dict[str, Any] = {"tenant_id": tenant_id}
+    if name_key:
+        conditions.append("lower(btrim(r.name)) = :name_key")
+        params["name_key"] = name_key
+    if code_key:
+        conditions.append("lower(r.code) = :code_key")
+        params["code_key"] = code_key
+    if exclude_id:
+        params["exclude_id"] = parse_uuid(exclude_id)
+        exclude_sql = " AND r.id <> :exclude_id"
+    else:
+        exclude_sql = ""
+    rows = await fetch_all(
+        session,
+        f"""
+        SELECT r.id, r.name, r.code, r.parent_id, r.path_code, r.site_id, r.description, r.version,
+               t.key AS type_key, t.name AS type_name, p.name AS parent_name,
+               (SELECT count(*) FROM signal_definitions sd WHERE sd.resource_id = r.id AND sd.status = 'ACTIVE') AS signal_count,
+               (SELECT count(*) FROM output_groups og WHERE og.resource_id = r.id AND og.status = 'ACTIVE') AS model_count
+        FROM resources r
+        JOIN resource_types t ON t.id = r.type_id
+        LEFT JOIN resources p ON p.id = r.parent_id
+        WHERE r.tenant_id = :tenant_id AND r.archived_at IS NULL AND ({' OR '.join(conditions)}){exclude_sql}
+        ORDER BY r.name, r.code
+        LIMIT 20
+        """,
+        params,
+    )
+    target_parent = str(parse_uuid(parent_id)) if parent_id else None
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        row_parent = str(row["parent_id"]) if row.get("parent_id") else None
+        out.append(
+            {
+                "id": str(row["id"]),
+                "name": row["name"],
+                "code": row["code"],
+                "type_key": str(row.get("type_key") or ""),
+                "type_name": str(row.get("type_name") or ""),
+                "parent_id": row_parent,
+                "parent_name": row.get("parent_name"),
+                "path_code": row.get("path_code") or row["code"],
+                "same_parent": row_parent == target_parent,
+                "signal_count": int(row.get("signal_count") or 0),
+                "model_count": int(row.get("model_count") or 0),
+                "mirrored": False,
+                "read_only": False,
+                "can_link": True,
+                "can_clone": True,
+            }
+        )
+    for mounted in await _load_mounted_rows_safe(session, tenant_id):
+        if exclude_id and str(mounted.get("id")) == str(parse_uuid(exclude_id)):
+            continue
+        name_match = bool(name_key) and sibling_name_key(mounted.get("name") or "") == name_key
+        code_match = bool(code_key) and str(mounted.get("code") or "").strip().lower() == code_key
+        if not (name_match or code_match):
+            continue
+        row_parent = str(mounted["parent_id"]) if mounted.get("parent_id") else None
+        out.append(
+            {
+                "id": str(mounted["id"]),
+                "name": mounted.get("name") or "",
+                "code": mounted.get("code") or "",
+                "type_key": mounted.get("type_key") or "",
+                "type_name": mounted.get("type_key") or "",
+                "parent_id": row_parent,
+                "parent_name": None,
+                "path_code": mounted.get("path_code") or mounted.get("code") or "",
+                "same_parent": row_parent == target_parent,
+                "signal_count": 0,
+                "model_count": 0,
+                "mirrored": True,
+                "read_only": True,
+                "can_link": False,
+                "can_clone": False,
+                "origin_id": mounted.get("origin_id"),
+                "origin_installation_id": mounted.get("origin_installation_id"),
+                "fleet_installation_id": mounted.get("fleet_installation_id"),
+                "edge_label": mounted.get("edge_label"),
+                "link_status": mounted.get("link_status"),
+            }
+        )
+    return out
+
+# ================================================================================================
+# Atomic hierarchy mutations: insert level, promote children (+ soft archive), clone config
+# ================================================================================================
+
+
+async def _active_child_rows(session: AsyncSession, tenant_id: UUID, parent_id: UUID) -> list[dict[str, Any]]:
+    return await fetch_all(
+        session,
+        """
+        SELECT r.*, t.key AS type_key, t.name AS type_name, t.category AS type_category
+        FROM resources r JOIN resource_types t ON t.id = r.type_id
+        WHERE r.tenant_id = :tenant_id AND r.parent_id = :parent_id AND r.archived_at IS NULL
+        ORDER BY r.code
+        """,
+        {"tenant_id": tenant_id, "parent_id": parent_id},
+    )
+
+
+async def _hierarchy_mode(session: AsyncSession, tenant_id: UUID) -> str:
+    row = await fetch_one(session, "SELECT hierarchy_mode FROM tenants WHERE id = :id", {"id": tenant_id})
+    return str((row or {}).get("hierarchy_mode") or "guided").lower()
+
+
+async def _resolve_new_resource_site(
+    session: AsyncSession,
+    tenant_id: UUID,
+    type_key: str,
+    parent: Mapping[str, Any] | None,
+    fallback_site: Any = None,
+) -> UUID | None:
+    if str(type_key) == "enterprise":
+        return None
+    if parent is not None:
+        if parent.get("site_id"):
+            return as_uuid(parent["site_id"])
+        if str(parent.get("type_key") or "") == "site":
+            site_row = await fetch_one(
+                session,
+                "SELECT id FROM sites WHERE tenant_id = :tenant_id AND (code = :code OR id = :id)",
+                {"tenant_id": tenant_id, "code": parent["code"], "id": as_uuid(parent["id"])},
+            )
+            if site_row:
+                return as_uuid(site_row["id"])
+    if fallback_site:
+        try:
+            return as_uuid(fallback_site)
+        except AppError:
+            pass
+    first = await fetch_one(
+        session,
+        "SELECT id FROM sites WHERE tenant_id = :tenant_id ORDER BY created_at ASC LIMIT 1",
+        {"tenant_id": tenant_id},
+    )
+    return as_uuid(first["id"]) if first else None
+
+
+async def _promote_dependency_blockers(
+    session: AsyncSession,
+    tenant_id: UUID,
+    resource: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    bid = as_uuid(resource["id"])
+    blockers: list[dict[str, Any]] = []
+
+    signal_rows = await fetch_all(
+        session,
+        """
+        SELECT sd.id, sd.key, sd.display_name, sd.status,
+               EXISTS (
+                 SELECT 1 FROM signal_bindings sb
+                 WHERE sb.signal_id = sd.id AND sb.enabled = TRUE AND sb.valid_to IS NULL
+               ) AS active_binding
+        FROM signal_definitions sd
+        WHERE sd.tenant_id = :tenant_id AND sd.resource_id = :resource_id
+        ORDER BY sd.key
+        """,
+        {"tenant_id": tenant_id, "resource_id": bid},
+    )
+    signal_ids = [as_uuid(row["id"]) for row in signal_rows]
+    if signal_rows:
+        blockers.append(
+            {
+                "code": "HAS_SIGNALS",
+                "message": f"{len(signal_rows)} signal(s) belong directly to this resource. Archive or move them first.",
+                "count": len(signal_rows),
+                "items": [
+                    {"id": str(row["id"]), "label": row.get("display_name") or row.get("key"), "status": row.get("status")}
+                    for row in signal_rows[:20]
+                ],
+            }
+        )
+    active_bindings = [row for row in signal_rows if row.get("active_binding")]
+    if active_bindings:
+        blockers.append(
+            {
+                "code": "HAS_ACTIVE_BINDINGS",
+                "message": f"{len(active_bindings)} active signal binding(s) still point to this resource. Disconnect them first.",
+                "count": len(active_bindings),
+                "items": [
+                    {"id": str(row["id"]), "label": row.get("display_name") or row.get("key")}
+                    for row in active_bindings[:20]
+                ],
+            }
+        )
+
+    model_rows = await fetch_all(
+        session,
+        """
+        SELECT DISTINCT g.id, g.display_name, g.state, g.status
+        FROM output_groups g
+        WHERE g.tenant_id = :tenant_id AND g.status <> 'ARCHIVED'
+          AND (
+            g.resource_id = :resource_id
+            OR g.id IN (
+              SELECT mr.model_id FROM model_refs mr
+              WHERE mr.tenant_id = :tenant_id AND mr.ref_kind = 'resource' AND mr.ref_id = :resource_id
+              UNION
+              SELECT mr.model_id FROM model_refs mr
+              JOIN signal_definitions sd ON sd.id = mr.ref_id AND sd.tenant_id = mr.tenant_id
+              WHERE mr.tenant_id = :tenant_id AND mr.ref_kind = 'signal' AND sd.resource_id = :resource_id
+            )
+          )
+        ORDER BY g.display_name
+        """,
+        {"tenant_id": tenant_id, "resource_id": bid},
+    )
+    if model_rows:
+        blockers.append(
+            {
+                "code": "HAS_MODELS",
+                "message": f"{len(model_rows)} data model(s) use this resource directly. Update or archive them first.",
+                "count": len(model_rows),
+                "items": [
+                    {"id": str(row["id"]), "label": row.get("display_name"), "status": row.get("state") or row.get("status")}
+                    for row in model_rows[:20]
+                ],
+            }
+        )
+
+    needles = [str(bid).lower()] + [str(sid).lower() for sid in signal_ids]
+    patterns = [f"%{needle}%" for needle in needles if needle]
+    dashboard_rows = await fetch_all(
+        session,
+        """
+        SELECT DISTINCT d.id, d.name
+        FROM dashboards d
+        WHERE d.tenant_id = :tenant_id AND d.archived_at IS NULL
+          AND (
+            LOWER(COALESCE(d.draft_json::text, '')) LIKE ANY(CAST(:patterns AS text[]))
+            OR EXISTS (
+              SELECT 1 FROM dashboard_revisions r
+              WHERE r.dashboard_id = d.id
+                AND LOWER(COALESCE(r.document_json::text, r.widget_configs_json::text, '')) LIKE ANY(CAST(:patterns AS text[]))
+            )
+          )
+        ORDER BY d.name
+        """,
+        {"tenant_id": tenant_id, "patterns": patterns},
+    )
+    if dashboard_rows:
+        blockers.append(
+            {
+                "code": "HAS_DASHBOARD_DEPENDENCY",
+                "message": f"{len(dashboard_rows)} dashboard(s) reference this resource or its signals. Update them first.",
+                "count": len(dashboard_rows),
+                "items": [{"id": str(row["id"]), "label": row.get("name")} for row in dashboard_rows[:20]],
+            }
+        )
+
+    if signal_ids:
+        storage_rows = await fetch_all(
+            session,
+            """
+            SELECT DISTINCT sfb.id, sfb.field_key, sfb.dataset_id
+            FROM storage_field_bindings sfb
+            WHERE sfb.tenant_id = :tenant_id
+              AND (sfb.resource_id = :resource_id OR sfb.signal_id = ANY(:signal_ids))
+            ORDER BY sfb.field_key
+            """,
+            {"tenant_id": tenant_id, "resource_id": bid, "signal_ids": signal_ids},
+        )
+    else:
+        storage_rows = await fetch_all(
+            session,
+            """
+            SELECT DISTINCT sfb.id, sfb.field_key, sfb.dataset_id
+            FROM storage_field_bindings sfb
+            WHERE sfb.tenant_id = :tenant_id AND sfb.resource_id = :resource_id
+            ORDER BY sfb.field_key
+            """,
+            {"tenant_id": tenant_id, "resource_id": bid},
+        )
+    if storage_rows:
+        blockers.append(
+            {
+                "code": "HAS_STORAGE_DEPENDENCY",
+                "message": f"{len(storage_rows)} storage field binding(s) read this resource or its signals. Update them first.",
+                "count": len(storage_rows),
+                "items": [{"id": str(row["id"]), "label": row.get("field_key")} for row in storage_rows[:20]],
+            }
+        )
+
+    mount_rows = await fetch_all(
+        session,
+        """
+        SELECT em.id, fi.label AS edge_label
+        FROM edge_mounts em
+        JOIN fleet_installations fi ON fi.id = em.fleet_installation_id AND fi.tenant_id = em.tenant_id
+        WHERE em.tenant_id = :tenant_id AND em.center_parent_id = :resource_id AND em.status <> 'DETACHED'
+        ORDER BY fi.label
+        """,
+        {"tenant_id": tenant_id, "resource_id": bid},
+    )
+    if mount_rows:
+        blockers.append(
+            {
+                "code": "HAS_MOUNTS",
+                "message": f"{len(mount_rows)} Edge mount(s) attach mirrored subtrees under this resource. Detach or move them first.",
+                "count": len(mount_rows),
+                "items": [{"id": str(row["id"]), "label": row.get("edge_label")} for row in mount_rows[:20]],
+            }
+        )
+
+    relation_rows = await _active_relation_rows(session, tenant_id, resource_id=bid, exclude_contains=True)
+    if relation_rows:
+        blockers.append(
+            {
+                "code": "HAS_REFERENCES",
+                "message": f"{len(relation_rows)} active reference/relation(s) touch this resource. Remove them first.",
+                "count": len(relation_rows),
+                "items": [
+                    {
+                        "id": row["id"],
+                        "label": f"{row.get('relation_code')}: {row.get('from_name')} -> {row.get('to_name')}",
+                    }
+                    for row in relation_rows[:20]
+                ],
+            }
+        )
+    return blockers
+
+
+async def _promotion_conflicts(
+    session: AsyncSession,
+    tenant_id: UUID,
+    current: Mapping[str, Any],
+    children: list[dict[str, Any]],
+    parent: Mapping[str, Any] | None,
+) -> list[dict[str, Any]]:
+    bid = as_uuid(current["id"])
+    if parent is None:
+        existing = await fetch_all(
+            session,
+            """
+            SELECT id, name, code FROM resources
+            WHERE tenant_id = :tenant_id AND parent_id IS NULL AND archived_at IS NULL AND id <> :resource_id
+            ORDER BY code
+            """,
+            {"tenant_id": tenant_id, "resource_id": bid},
+        )
+    else:
+        existing = await fetch_all(
+            session,
+            """
+            SELECT id, name, code FROM resources
+            WHERE tenant_id = :tenant_id AND parent_id = :parent_id AND archived_at IS NULL AND id <> :resource_id
+            ORDER BY code
+            """,
+            {"tenant_id": tenant_id, "parent_id": as_uuid(parent["id"]), "resource_id": bid},
+        )
+    codes = {str(row["code"]).lower(): row for row in existing}
+    names = {sibling_name_key(str(row["name"])): row for row in existing}
+    conflicts: list[dict[str, Any]] = []
+    child_codes: dict[str, dict[str, Any]] = {}
+    child_names: dict[str, dict[str, Any]] = {}
+    for child in children:
+        code_key = str(child["code"]).lower()
+        name_key = sibling_name_key(str(child["name"]))
+        if code_key in codes:
+            other = codes[code_key]
+            conflicts.append(
+                {
+                    "kind": "code",
+                    "code": "DUPLICATE",
+                    "child_id": str(child["id"]),
+                    "child_name": child["name"],
+                    "child_code": child["code"],
+                    "existing_id": str(other["id"]),
+                    "existing_name": other["name"],
+                    "existing_code": other["code"],
+                    "message": f'Code "{child["code"]}" is already used under the target parent by "{other["name"]}".',
+                }
+            )
+        elif code_key in child_codes:
+            other = child_codes[code_key]
+            conflicts.append(
+                {
+                    "kind": "code",
+                    "code": "DUPLICATE",
+                    "child_id": str(child["id"]),
+                    "child_name": child["name"],
+                    "child_code": child["code"],
+                    "existing_id": str(other["id"]),
+                    "existing_name": other["name"],
+                    "existing_code": other["code"],
+                    "message": f'Two promoted children use code "{child["code"]}".',
+                }
+            )
+        if name_key in names:
+            other = names[name_key]
+            conflicts.append(
+                {
+                    "kind": "name",
+                    "code": "DUPLICATE_NAME",
+                    "child_id": str(child["id"]),
+                    "child_name": child["name"],
+                    "child_code": child["code"],
+                    "existing_id": str(other["id"]),
+                    "existing_name": other["name"],
+                    "existing_code": other["code"],
+                    "message": f'Another resource under the target parent is already named "{child["name"]}".',
+                }
+            )
+        elif name_key in child_names:
+            other = child_names[name_key]
+            conflicts.append(
+                {
+                    "kind": "name",
+                    "code": "DUPLICATE_NAME",
+                    "child_id": str(child["id"]),
+                    "child_name": child["name"],
+                    "child_code": child["code"],
+                    "existing_id": str(other["id"]),
+                    "existing_name": other["name"],
+                    "existing_code": other["code"],
+                    "message": f'Two promoted children are named "{child["name"]}".',
+                }
+            )
+        if parent is not None and str(child.get("type_key") or "") == "enterprise":
+            conflicts.append(
+                {
+                    "kind": "root_only",
+                    "code": "ROOT_ONLY",
+                    "child_id": str(child["id"]),
+                    "child_name": child["name"],
+                    "child_code": child["code"],
+                    "existing_id": None,
+                    "existing_name": None,
+                    "existing_code": None,
+                    "message": "Enterprise resources can only exist at the top level.",
+                }
+            )
+        child_codes[code_key] = child
+        child_names[name_key] = child
+    return conflicts
+
+
+async def _promotion_strict_violations(
+    session: AsyncSession,
+    tenant_id: UUID,
+    parent: Mapping[str, Any] | None,
+    children: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    if parent is None:
+        return []
+    if await _hierarchy_mode(session, tenant_id) != "strict":
+        return []
+    out: list[dict[str, Any]] = []
+    parent_type = str(parent.get("type_key") or "")
+    for child in children:
+        child_type = str(child.get("type_key") or "")
+        ok = await _is_standard_containment(session, tenant_id, parent_type, child_type, "CONTAINS")
+        if not ok:
+            out.append(
+                {
+                    "child_id": str(child["id"]),
+                    "child_name": child["name"],
+                    "child_code": child["code"],
+                    "child_type_key": child_type,
+                    "parent_type_key": parent_type,
+                    "message": f"{child_type} cannot be placed under {parent_type} in strict hierarchy mode.",
+                }
+            )
+    return out
+
+
+async def _compute_promote_plan(
+    session: AsyncSession,
+    tenant_id: UUID,
+    current: Mapping[str, Any],
+) -> tuple[dict[str, Any], Mapping[str, Any] | None, list[dict[str, Any]]]:
+    bid = as_uuid(current["id"])
+    parent = await _resource(session, tenant_id, as_uuid(current["parent_id"])) if current.get("parent_id") else None
+    children = await _active_child_rows(session, tenant_id, bid)
+    blockers = await _promote_dependency_blockers(session, tenant_id, current)
+    if parent is not None and (parent.get("archived_at") is not None or str(parent.get("status") or "ACTIVE") == "ARCHIVED"):
+        blockers.append(
+            {
+                "code": "ARCHIVED_PARENT",
+                "message": "The parent resource is archived; restore it or move the parent before promoting children.",
+                "count": 1,
+                "items": [{"id": str(parent["id"]), "label": parent.get("name")}],
+            }
+        )
+    conflicts = await _promotion_conflicts(session, tenant_id, current, children, parent)
+    strict_violations = await _promotion_strict_violations(session, tenant_id, parent, children)
+    parent_path = (parent.get("path_code") or parent["code"]) if parent is not None else None
+    moves: list[dict[str, Any]] = []
+    for child in children:
+        old_path = child.get("path_code") or child["code"]
+        new_path = join_path_code(parent_path, child["code"])
+        moves.append(
+            {
+                "id": str(child["id"]),
+                "name": child["name"],
+                "code": child["code"],
+                "type_key": child.get("type_key"),
+                "old_parent_id": str(bid),
+                "new_parent_id": str(parent["id"]) if parent is not None else None,
+                "old_path_code": old_path,
+                "new_path_code": new_path,
+                "version": int(child["version"]),
+            }
+        )
+    can_promote = not blockers and not conflicts and not strict_violations
+    plan = {
+        "resource_id": str(bid),
+        "resource_name": current.get("name"),
+        "resource_code": current.get("code"),
+        "parent_id": str(parent["id"]) if parent is not None else None,
+        "parent_name": parent.get("name") if parent is not None else None,
+        "direct_children": [
+            {"id": str(child["id"]), "name": child["name"], "code": child["code"], "type_key": child.get("type_key")}
+            for child in children
+        ],
+        "child_count": len(children),
+        "moves": moves,
+        "blockers": blockers,
+        "conflicts": conflicts,
+        "strict_violations": strict_violations,
+        "can_promote": can_promote,
+    }
+    return plan, parent, children
+
+
+async def promote_impact(session: AsyncSession, tenant_id: UUID, resource_id: UUID) -> dict[str, Any]:
+    current = await _resource(session, tenant_id, resource_id)
+    plan, _parent, _children = await _compute_promote_plan(session, tenant_id, current)
+    return plan
+
+
+async def promote_resource(
+    session: AsyncSession,
+    tenant_id: UUID,
+    actor: UUID,
+    resource_id: UUID,
+    body: PromoteIn,
+    correlation_id: str,
+) -> dict[str, Any]:
+    current = await _resource(session, tenant_id, resource_id)
+    if int(current["version"]) != body.version:
+        raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere.")
+    if current.get("archived_at") is not None or str(current.get("status") or "ACTIVE") == "ARCHIVED":
+        raise AppError(409, "ARCHIVED", "This resource is already archived.")
+    await _assert_not_mirrored(session, tenant_id, resource_id)
+
+    plan, parent, children = await _compute_promote_plan(session, tenant_id, current)
+    if body.preview:
+        return {"preview": True, "valid": plan["can_promote"], **plan}
+    if not plan["can_promote"]:
+        details = plan["blockers"] + plan["conflicts"] + plan["strict_violations"]
+        first_message = next((str(item.get("message")) for item in details if item.get("message")), "Resource cannot be removed because dependencies or conflicts remain.")
+        raise AppError(409, "PROMOTE_BLOCKED", first_message, extra={"promote_impact": plan})
+
+    contains = await _relation_type_row(session, tenant_id, "CONTAINS")
+    if contains is None:
+        raise AppError(422, "RELATION", "CONTAINS relation type does not exist.")
+    contains_id = as_uuid(contains["id"])
+    moment = _aware(body.at)
+    now = utcnow()
+    parent_id = as_uuid(parent["id"]) if parent is not None else None
+    parent_path = (parent.get("path_code") or parent["code"]) if parent is not None else None
+    parent_site = as_uuid(parent["site_id"]) if parent is not None and parent.get("site_id") else None
+    moved: list[dict[str, Any]] = []
+    catalog_children: list[dict[str, Any]] = []
+
+    for child in children:
+        child_id = as_uuid(child["id"])
+        old_path = child.get("path_code") or child["code"]
+        new_path = join_path_code(parent_path, child["code"])
+        child_site = as_uuid(child["site_id"]) if child.get("site_id") else None
+        new_site = parent_site or child_site
+        if child_site and new_site and child_site != new_site:
+            await _assert_no_cross_site_bindings(session, tenant_id, child_id, old_path)
+        await _close_incoming_contains(session, tenant_id, child_id, contains_id, moment)
+        if parent is not None and parent_id is not None:
+            await _link(session, tenant_id, parent_id, child_id, "CONTAINS", moment)
+        updated_rows = await execute_rowcount(
+            session,
+            """
+            UPDATE resources
+            SET parent_id = :parent_id, path_code = :path_code, site_id = :site_id,
+                version = version + 1, updated_at = :now
+            WHERE id = :id AND tenant_id = :tenant_id AND version = :expected_version AND archived_at IS NULL
+            """,
+            {
+                "parent_id": parent_id,
+                "path_code": new_path,
+                "site_id": new_site,
+                "now": now,
+                "id": child_id,
+                "tenant_id": tenant_id,
+                "expected_version": int(child["version"]),
+            },
+        )
+        if updated_rows != 1:
+            raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere. Reload it and try again.")
+        await _rewrite_subtree_paths(
+            session,
+            tenant_id,
+            old_path_code=old_path,
+            new_path_code=new_path,
+            site_id=new_site,
+            now=now,
+        )
+        moved.append(
+            {
+                "id": str(child_id),
+                "name": child["name"],
+                "code": child["code"],
+                "type_key": child.get("type_key"),
+                "old_parent_id": str(resource_id),
+                "new_parent_id": str(parent_id) if parent_id else None,
+                "old_path_code": old_path,
+                "new_path_code": new_path,
+                "version": int(child["version"]) + 1,
+            }
+        )
+        catalog_children.append(
+            {
+                "id": str(child_id),
+                "name": child["name"],
+                "code": child["code"],
+                "description": child.get("description") or "",
+                "status": "ACTIVE",
+                "type_key": child.get("type_key"),
+                "parent_id": str(parent_id) if parent_id else None,
+            }
+        )
+
+    await execute(
+        session,
+        """
+        UPDATE resource_relations
+        SET valid_to = :moment, revision = revision + 1
+        WHERE tenant_id = :tenant_id AND relation_type_id = :relation_type_id AND valid_to IS NULL
+          AND (from_id = :resource_id OR to_id = :resource_id)
+        """,
+        {"moment": moment, "tenant_id": tenant_id, "relation_type_id": contains_id, "resource_id": resource_id},
+    )
+    archived_rows = await execute_rowcount(
+        session,
+        """
+        UPDATE resources
+        SET status = 'ARCHIVED', archived_at = :now, parent_id = NULL, path_code = code,
+            version = version + 1, updated_at = :now
+        WHERE id = :id AND tenant_id = :tenant_id AND version = :expected_version AND archived_at IS NULL
+        """,
+        {"now": now, "id": resource_id, "tenant_id": tenant_id, "expected_version": int(current["version"])},
+    )
+    if archived_rows != 1:
+        raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere. Reload it and try again.")
+    await _notify_tree_changed(session, tenant_id)
+    await audit(
+        session,
+        tenant_id=tenant_id,
+        event_type="RESOURCE_PROMOTE",
+        actor_id=actor,
+        entity_type="resource",
+        entity_id=resource_id,
+        before={"status": current.get("status") or "ACTIVE", "parent_id": str(parent_id) if parent_id else None, "children": [str(child["id"]) for child in children]},
+        after={"status": "ARCHIVED", "parent_id": None, "promoted_children": moved},
+        correlation_id=correlation_id,
+    )
+    result = await get_resource(session, tenant_id, resource_id)
+    result["preview"] = False
+    result["valid"] = True
+    result["previous_parent_id"] = str(parent_id) if parent_id else None
+    result["promoted_children"] = moved
+    result["new_parent"] = {"id": str(parent_id), "name": parent.get("name")} if parent is not None and parent_id else None
+    result["catalog_events"] = [
+        {"entity_id": str(resource_id), "operation": "TOMBSTONE", "payload": {"status": "ARCHIVED"}},
+        *[
+            {"entity_id": child["id"], "operation": "UPSERT", "payload": _catalog_payload(child)}
+            for child in catalog_children
+        ],
+    ]
+    return result
+
+
+async def insert_resource(
+    session: AsyncSession,
+    tenant_id: UUID,
+    actor: UUID,
+    resource_id: UUID,
+    body: InsertResourceIn,
+    correlation_id: str,
+) -> dict[str, Any]:
+    target = await _resource(session, tenant_id, resource_id)
+    if int(target["version"]) != body.version:
+        raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere.")
+    if target.get("archived_at") is not None or str(target.get("status") or "ACTIVE") == "ARCHIVED":
+        raise AppError(409, "ARCHIVED", "Archived resources are read-only.")
+    await _assert_not_mirrored(session, tenant_id, resource_id)
+
+    name = str(body.name or "").strip()
+    if len(name) > 200:
+        raise AppError(422, "NAME_LENGTH", "Name must be at most 200 characters.", field_errors=[{"path": "name", "code": "NAME_LENGTH"}])
+    if FORBIDDEN_NAME.search(name):
+        raise AppError(422, "NAME_CHARS", "Names cannot contain / # + $ or control characters.", field_errors=[{"path": "name", "code": "NAME_CHARS"}])
+    try:
+        code = validate_code(body.code)
+    except ResourceInvariantError as exc:
+        raise AppError(422, exc.code, str(exc), field_errors=[{"path": "code", "code": exc.code}]) from exc
+    type_row = await _type_by_key(session, tenant_id, body.type_key)
+    type_key = str(type_row["key"])
+
+    if body.child_ids is not None:
+        if not body.child_ids:
+            raise AppError(422, "NO_CHILDREN_SELECTED", "Select at least one sub-unit to move under the inserted level.")
+        mode = "under_parent"
+        anchor = target
+        if body.anchor_version is not None and int(anchor["version"]) != body.anchor_version:
+            raise AppError(409, "RESOURCE_VERSION_CONFLICT", "The target resource was modified elsewhere.")
+        children: list[dict[str, Any]] = []
+        seen_children: set[str] = set()
+        for raw_child_id in body.child_ids:
+            child_id = parse_uuid(raw_child_id)
+            key = str(child_id)
+            if key in seen_children:
+                continue
+            seen_children.add(key)
+            if child_id == resource_id:
+                raise AppError(422, "CYCLE", "A resource cannot be inserted around itself.")
+            child = await _resource(session, tenant_id, child_id)
+            await _assert_not_mirrored(session, tenant_id, child_id)
+            if child.get("archived_at") is not None or str(child.get("status") or "ACTIVE") == "ARCHIVED":
+                raise AppError(409, "ARCHIVED", "Archived resources cannot be moved.")
+            if str(child.get("parent_id") or "") != str(resource_id):
+                raise AppError(422, "NOT_DIRECT_CHILD", "Selected resources must be direct children of the target resource.")
+            if body.child_versions is not None and key in body.child_versions:
+                if int(child["version"]) != int(body.child_versions[key]):
+                    raise AppError(409, "RESOURCE_VERSION_CONFLICT", "A selected sub-unit was modified elsewhere.")
+            children.append(child)
+        target_parent = anchor
+        old_parent = anchor
+    else:
+        mode = "wrap_resource"
+        child = target
+        old_parent_valid = child.get("parent_id")
+        old_parent = await _resource(session, tenant_id, as_uuid(old_parent_valid)) if old_parent_valid else None
+        if old_parent is not None:
+            await _assert_not_mirrored(session, tenant_id, as_uuid(old_parent["id"]))
+            if old_parent.get("archived_at") is not None or str(old_parent.get("status") or "ACTIVE") == "ARCHIVED":
+                raise AppError(409, "ARCHIVED_PARENT", "Cannot insert a level under an archived parent.")
+            if body.anchor_version is not None and int(old_parent["version"]) != body.anchor_version:
+                raise AppError(409, "RESOURCE_VERSION_CONFLICT", "The parent resource was modified elsewhere.")
+        children = [child]
+        target_parent = old_parent
+        anchor = old_parent
+    if type_key == "enterprise" and target_parent is not None:
+        raise AppError(422, "ROOT_ONLY", "Enterprise cannot have a parent.", field_errors=[{"path": "parent_id", "code": "ROOT_ONLY"}])
+
+    parent_type_key = str(target_parent.get("type_key") or await _type_key(session, target_parent)) if target_parent is not None else None
+    placement = "recommended"
+    hierarchy_mode = await _hierarchy_mode(session, tenant_id)
+    if target_parent is not None and parent_type_key is not None:
+        is_std = await _is_standard_containment(session, tenant_id, parent_type_key, type_key, "CONTAINS")
+        if is_std:
+            placement = "recommended"
+        elif hierarchy_mode == "strict":
+            raise AppError(422, "ADJACENCY", "This resource type cannot be placed under the selected parent in strict mode.")
+        else:
+            placement = "non_standard"
+    for child in children:
+        child_type = str(child.get("type_key") or await _type_key(session, child))
+        if child_type == "enterprise":
+            raise AppError(422, "ROOT_ONLY", "Enterprise cannot be placed inside another resource.")
+        if hierarchy_mode == "strict":
+            is_std_child = await _is_standard_containment(session, tenant_id, type_key, child_type, "CONTAINS")
+            if not is_std_child:
+                raise AppError(422, "ADJACENCY", "This resource type cannot contain the selected sub-units in strict mode.")
+
+    target_parent_id = as_uuid(target_parent["id"]) if target_parent is not None else None
+    siblings = await fetch_all(
+        session,
+        """
+        SELECT id, name, code FROM resources
+        WHERE tenant_id = :tenant_id AND archived_at IS NULL
+          AND parent_id IS NOT DISTINCT FROM CAST(:parent_id AS uuid)
+        ORDER BY code
+        """,
+        {"tenant_id": tenant_id, "parent_id": target_parent_id},
+    )
+    for sibling in siblings:
+        if str(sibling["code"]).lower() == code.lower():
+            parent_name = target_parent.get("name") if target_parent is not None else "root"
+            raise AppError(409, "DUPLICATE", f'Another resource under {parent_name} already uses the code "{code}".', field_errors=[{"path": "code", "code": "DUPLICATE"}])
+        if sibling_name_key(str(sibling["name"])) == sibling_name_key(name):
+            parent_label = f"under {target_parent['name']}" if target_parent is not None else "at the top level"
+            raise AppError(
+                409,
+                "DUPLICATE_NAME",
+                f'Another resource {parent_label} is already named "{name}". Use a different name.',
+                field_errors=[{"path": "name", "code": "DUPLICATE_NAME"}],
+            )
+
+    fallback_site = children[0].get("site_id") if children else None
+    resolved_site_id = await _resolve_new_resource_site(session, tenant_id, type_key, target_parent, fallback_site)
+    if type_key != "enterprise" and resolved_site_id is None and str(type_row.get("category") or "").upper() != "CUSTOM":
+        raise AppError(422, "SITE_REQUIRED", "This resource requires a site.")
+    parent_path = (target_parent.get("path_code") or target_parent["code"]) if target_parent is not None else None
+    b_path = join_path_code(parent_path, code)
+    moved_preview: list[dict[str, Any]] = []
+    for child in children:
+        old_path = child.get("path_code") or child["code"]
+        new_path = join_path_code(b_path, child["code"])
+        child_site = as_uuid(child["site_id"]) if child.get("site_id") else None
+        if child_site and resolved_site_id and child_site != resolved_site_id:
+            await _assert_no_cross_site_bindings(session, tenant_id, as_uuid(child["id"]), old_path)
+        moved_preview.append(
+            {
+                "id": str(child["id"]),
+                "name": child["name"],
+                "code": child["code"],
+                "type_key": child.get("type_key"),
+                "old_parent_id": str(child.get("parent_id")) if child.get("parent_id") else None,
+                "new_parent_id": None,
+                "old_path_code": old_path,
+                "new_path_code": new_path,
+                "version": int(child["version"]),
+            }
+        )
+    unchanged_children: list[dict[str, Any]] = []
+    if mode == "under_parent" and anchor is not None:
+        selected_ids = {str(child["id"]) for child in children}
+        siblings = await _active_child_rows(session, tenant_id, as_uuid(anchor["id"]))
+        unchanged_children = [
+            {"id": str(row["id"]), "name": row["name"], "code": row["code"], "type_key": row.get("type_key")}
+            for row in siblings
+            if str(row["id"]) not in selected_ids
+        ]
+    new_preview = {
+        "id": None,
+        "type_key": type_key,
+        "code": code,
+        "name": name,
+        "path_code": b_path,
+        "parent_id": str(target_parent_id) if target_parent_id else None,
+        "parent_name": target_parent.get("name") if target_parent is not None else None,
+        "site_id": str(resolved_site_id) if resolved_site_id else None,
+        "placement": placement,
+    }
+    if body.preview:
+        return {
+            "preview": True,
+            "valid": True,
+            "mode": mode,
+            "placement": placement,
+            "new_resource": new_preview,
+            "moved": moved_preview,
+            "unchanged_children": unchanged_children,
+            "before": [{"id": item["id"], "name": item["name"], "path_code": item["old_path_code"]} for item in moved_preview],
+            "after": [{"id": None, "name": name, "path_code": b_path}] + [{"id": item["id"], "name": item["name"], "path_code": item["new_path_code"]} for item in moved_preview],
+        }
+
+    create_body = ResourceIn(
+        type_key=type_key,
+        code=code,
+        name=name,
+        site_id=str(resolved_site_id) if resolved_site_id else None,
+        parent_id=str(target_parent_id) if target_parent_id else None,
+        relation_code="CONTAINS",
+        description=body.description,
+        tags=body.tags,
+        properties=body.properties,
+        attributes=body.attributes,
+    )
+    created = await create_resource(session, tenant_id, actor, create_body, correlation_id)
+    new_id = as_uuid(created["id"])
+    actual_b_path = created.get("path_code") or b_path
+    contains = await _relation_type_row(session, tenant_id, "CONTAINS")
+    if contains is None:
+        raise AppError(422, "RELATION", "CONTAINS relation type does not exist.")
+    contains_id = as_uuid(contains["id"])
+    moment = _aware(body.at)
+    now = utcnow()
+    moved_actual: list[dict[str, Any]] = []
+    catalog_children: list[dict[str, Any]] = []
+    for child in children:
+        child_id = as_uuid(child["id"])
+        old_path = child.get("path_code") or child["code"]
+        new_path = join_path_code(actual_b_path, child["code"])
+        child_site = as_uuid(child["site_id"]) if child.get("site_id") else None
+        new_site = resolved_site_id or child_site
+        await _close_incoming_contains(session, tenant_id, child_id, contains_id, moment)
+        await _link(session, tenant_id, new_id, child_id, "CONTAINS", moment)
+        updated_rows = await execute_rowcount(
+            session,
+            """
+            UPDATE resources
+            SET parent_id = :parent_id, path_code = :path_code, site_id = :site_id,
+                version = version + 1, updated_at = :now
+            WHERE id = :id AND tenant_id = :tenant_id AND version = :expected_version AND archived_at IS NULL
+            """,
+            {
+                "parent_id": new_id,
+                "path_code": new_path,
+                "site_id": new_site,
+                "now": now,
+                "id": child_id,
+                "tenant_id": tenant_id,
+                "expected_version": int(child["version"]),
+            },
+        )
+        if updated_rows != 1:
+            raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere. Reload it and try again.")
+        await _rewrite_subtree_paths(
+            session,
+            tenant_id,
+            old_path_code=old_path,
+            new_path_code=new_path,
+            site_id=new_site,
+            now=now,
+        )
+        moved_actual.append(
+            {
+                "id": str(child_id),
+                "name": child["name"],
+                "code": child["code"],
+                "type_key": child.get("type_key"),
+                "old_parent_id": str(child.get("parent_id")) if child.get("parent_id") else None,
+                "new_parent_id": str(new_id),
+                "old_path_code": old_path,
+                "new_path_code": new_path,
+                "version": int(child["version"]) + 1,
+            }
+        )
+        catalog_children.append(
+            {
+                "id": str(child_id),
+                "name": child["name"],
+                "code": child["code"],
+                "description": child.get("description") or "",
+                "status": "ACTIVE",
+                "type_key": child.get("type_key"),
+                "parent_id": str(new_id),
+            }
+        )
+    await _notify_tree_changed(session, tenant_id)
+    await audit(
+        session,
+        tenant_id=tenant_id,
+        event_type="RESOURCE_INSERT",
+        actor_id=actor,
+        entity_type="resource",
+        entity_id=resource_id,
+        before={"mode": mode, "parent_id": str(old_parent["id"]) if old_parent is not None else None, "moved": moved_preview},
+        after={"new_resource_id": str(new_id), "new_resource_name": name, "new_resource_code": code, "path_code": actual_b_path, "moved": moved_actual},
+        correlation_id=correlation_id,
+    )
+    refreshed = await get_resource(session, tenant_id, new_id)
+    result = {
+        **refreshed,
+        "preview": False,
+        "valid": True,
+        "mode": mode,
+        "placement": placement,
+        "new_resource": new_preview | {
+            "id": str(new_id),
+            "path_code": actual_b_path,
+            "version": int(created.get("version") or 1),
+        },
+        "moved": moved_actual,
+        "unchanged_children": unchanged_children,
+        "catalog_events": [
+            {"entity_id": str(new_id), "operation": "UPSERT", "payload": _catalog_payload(created)},
+            *[
+                {"entity_id": child["id"], "operation": "UPSERT", "payload": _catalog_payload(child)}
+                for child in catalog_children
+            ],
+        ],
+    }
+    return result
+
+
+def _filtered_clone_properties(raw: Mapping[str, Any]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    typed = raw.get("_attributes")
+    if isinstance(typed, Mapping):
+        clean_attrs: dict[str, Any] = {}
+        for key, record in typed.items():
+            name = str(key)
+            if is_sensitive_attribute_key(name) or not isinstance(record, Mapping):
+                continue
+            cleaned = {k: record[k] for k in ("type", "inherit", "unit", "options", "value") if k in record}
+            if cleaned:
+                clean_attrs[name] = cleaned
+        if clean_attrs:
+            out["_attributes"] = clean_attrs
+    for key, value in raw.items():
+        name = str(key)
+        if name.startswith("_") or is_sensitive_attribute_key(name):
+            continue
+        out[name] = value
+    return out
+
+
+async def _sibling_name_taken(session: AsyncSession, tenant_id: UUID, parent_id: UUID | None, name: str) -> bool:
+    row = await fetch_one(
+        session,
+        """
+        SELECT id FROM resources
+        WHERE tenant_id = :tenant_id AND archived_at IS NULL
+          AND parent_id IS NOT DISTINCT FROM CAST(:parent_id AS uuid)
+          AND lower(btrim(name)) = :name_key
+        LIMIT 1
+        """,
+        {"tenant_id": tenant_id, "parent_id": parent_id, "name_key": sibling_name_key(name)},
+    )
+    return row is not None
+
+
+async def _sibling_code_taken(session: AsyncSession, tenant_id: UUID, parent_id: UUID | None, code: str) -> bool:
+    row = await fetch_one(
+        session,
+        """
+        SELECT id FROM resources
+        WHERE tenant_id = :tenant_id AND archived_at IS NULL
+          AND parent_id IS NOT DISTINCT FROM CAST(:parent_id AS uuid)
+          AND lower(code) = lower(:code)
+        LIMIT 1
+        """,
+        {"tenant_id": tenant_id, "parent_id": parent_id, "code": code},
+    )
+    return row is not None
+
+
+async def _unique_clone_name(session: AsyncSession, tenant_id: UUID, parent_id: UUID | None, source_name: str) -> str:
+    base = f"{source_name} copy"
+    if len(base) > 200:
+        base = f"{source_name[:194]} copy"
+    candidate = base
+    index = 2
+    while await _sibling_name_taken(session, tenant_id, parent_id, candidate):
+        suffix = f" {index}"
+        candidate = f"{base[: 200 - len(suffix)]}{suffix}"
+        index += 1
+        if index > 1000:
+            return f"{base[:190]}-{uuid4().hex[:8]}"
+    return candidate
+
+
+async def _unique_clone_code(session: AsyncSession, tenant_id: UUID, parent_id: UUID | None, source_code: str) -> str:
+    base = re.sub(r"(?:-copy\d*)+$", "", source_code, flags=re.I) or source_code
+    base = base[:56]
+    candidate = validate_code(f"{base}-copy")
+    index = 2
+    while await _sibling_code_taken(session, tenant_id, parent_id, candidate):
+        suffix = f"-copy{index}"
+        trimmed = base[: max(1, 64 - len(suffix))]
+        candidate = validate_code(f"{trimmed}{suffix}")
+        index += 1
+        if index > 1000:
+            tail = uuid4().hex[:8]
+            return validate_code(f"{base[: 64 - 1 - len(tail)]}-{tail}")
+    return candidate
+
+
+async def clone_resource(
+    session: AsyncSession,
+    tenant_id: UUID,
+    actor: UUID,
+    resource_id: UUID,
+    body: CloneResourceIn,
+    correlation_id: str,
+) -> dict[str, Any]:
+    source = await _resource(session, tenant_id, resource_id)
+    if int(source["version"]) != body.version:
+        raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere.")
+    if source.get("archived_at") is not None or str(source.get("status") or "ACTIVE") == "ARCHIVED":
+        raise AppError(409, "ARCHIVED", "Archived resources cannot be cloned.")
+    await _assert_not_mirrored(session, tenant_id, resource_id)
+
+    fields_set = getattr(body, "model_fields_set", set())
+    if "parent_id" in fields_set:
+        target_parent_id = parse_uuid(body.parent_id) if body.parent_id else None
+    else:
+        target_parent_id = as_uuid(source["parent_id"]) if source.get("parent_id") else None
+    target_parent = await _resource(session, tenant_id, target_parent_id) if target_parent_id else None
+    if target_parent is not None:
+        await _assert_not_mirrored(session, tenant_id, target_parent_id)
+        if target_parent.get("archived_at") is not None or str(target_parent.get("status") or "ACTIVE") == "ARCHIVED":
+            raise AppError(409, "ARCHIVED_PARENT", "Cannot clone into an archived parent.")
+    if str(source.get("type_key") or "") == "enterprise" and target_parent is not None:
+        raise AppError(422, "ROOT_ONLY", "Enterprise cannot have a parent.")
+    if not str(source.get("type_key") or "").strip():
+        source = {**source, "type_key": await _type_key(session, source)}
+
+    if body.name is not None and str(body.name).strip():
+        clone_name = str(body.name).strip()
+        if len(clone_name) > 200:
+            raise AppError(422, "NAME_LENGTH", "Name must be at most 200 characters.", field_errors=[{"path": "name", "code": "NAME_LENGTH"}])
+        if FORBIDDEN_NAME.search(clone_name):
+            raise AppError(422, "NAME_CHARS", "Names cannot contain / # + $ or control characters.", field_errors=[{"path": "name", "code": "NAME_CHARS"}])
+    else:
+        clone_name = await _unique_clone_name(session, tenant_id, target_parent_id, str(source["name"]))
+    if body.code is not None and str(body.code).strip():
+        try:
+            clone_code = validate_code(str(body.code))
+        except ResourceInvariantError as exc:
+            raise AppError(422, exc.code, str(exc), field_errors=[{"path": "code", "code": exc.code}]) from exc
+    else:
+        clone_code = await _unique_clone_code(session, tenant_id, target_parent_id, str(source["code"]))
+
+    descendant_specs: list[tuple[dict[str, Any], str]] = []
+    if body.include_descendants:
+        visited: set[str] = {str(source["id"])}
+        depth_by_id: dict[str, int] = {str(source["id"]): 0}
+        frontier: list[dict[str, Any]] = [source]
+        while frontier:
+            parent_node = frontier.pop(0)
+            depth = depth_by_id[str(parent_node["id"])]
+            children_rows = await _active_child_rows(session, tenant_id, as_uuid(parent_node["id"]))
+            if children_rows and depth >= 10:
+                raise AppError(422, "CLONE_LIMIT", "Subtree is too deep to clone (max 10 levels).")
+            for child in children_rows:
+                child_key = str(child["id"])
+                if child_key in visited:
+                    continue
+                visited.add(child_key)
+                if len(descendant_specs) >= 200:
+                    raise AppError(422, "CLONE_LIMIT", "Subtree is too large to clone (max 200 resources).")
+                descendant_specs.append((child, str(parent_node["id"])))
+                depth_by_id[child_key] = depth + 1
+                frontier.append(child)
+
+    fallback_site = target_parent.get("site_id") if target_parent is not None and target_parent.get("site_id") else (source.get("site_id") if target_parent is None else None)
+    root_body = ResourceIn(
+        type_key=str(source["type_key"]),
+        code=clone_code,
+        name=clone_name,
+        site_id=str(fallback_site) if fallback_site and str(source["type_key"]) != "enterprise" else None,
+        parent_id=str(target_parent_id) if target_parent_id else None,
+        relation_code="CONTAINS",
+        description=str(source.get("description") or ""),
+        tags=[str(tag) for tag in (source.get("tags_json") or source.get("tags") or [])][:32],
+        properties=_filtered_clone_properties(source.get("properties_json") or source.get("properties") or {}),
+        attributes=None,
+    )
+    created_root = await create_resource(session, tenant_id, actor, root_body, correlation_id)
+    root_id = as_uuid(created_root["id"])
+    created_map: dict[str, UUID] = {str(source["id"]): root_id}
+    cloned_snapshots: list[dict[str, Any]] = [
+        {
+            "id": str(root_id),
+            "name": clone_name,
+            "code": clone_code,
+            "description": str(source.get("description") or ""),
+            "status": "ACTIVE",
+            "type_key": str(source["type_key"]),
+            "parent_id": str(target_parent_id) if target_parent_id else None,
+        }
+    ]
+    for child, parent_source_key in descendant_specs:
+        new_parent_id = created_map[parent_source_key]
+        child_body = ResourceIn(
+            type_key=str(child["type_key"]),
+            code=str(child["code"]),
+            name=str(child["name"]),
+            parent_id=str(new_parent_id),
+            relation_code="CONTAINS",
+            description=str(child.get("description") or ""),
+            tags=[str(tag) for tag in (child.get("tags_json") or [])][:32],
+            properties=_filtered_clone_properties(child.get("properties_json") or {}),
+            attributes=None,
+        )
+        created_child = await create_resource(session, tenant_id, actor, child_body, correlation_id)
+        created_map[str(child["id"])] = as_uuid(created_child["id"])
+        cloned_snapshots.append(
+            {
+                "id": str(created_child["id"]),
+                "name": str(child["name"]),
+                "code": str(child["code"]),
+                "description": str(child.get("description") or ""),
+                "status": "ACTIVE",
+                "type_key": str(child["type_key"]),
+                "parent_id": str(new_parent_id),
+            }
+        )
+    await _notify_tree_changed(session, tenant_id)
+    cloned_ids = [item["id"] for item in cloned_snapshots]
+    await audit(
+        session,
+        tenant_id=tenant_id,
+        event_type="RESOURCE_CLONE",
+        actor_id=actor,
+        entity_type="resource",
+        entity_id=root_id,
+        before={"source_id": str(source["id"]), "source_version": int(source["version"])},
+        after={"source_id": str(source["id"]), "cloned_ids": cloned_ids, "include_descendants": bool(body.include_descendants)},
+        correlation_id=correlation_id,
+    )
+    result = dict(created_root)
+    result["source_id"] = str(source["id"])
+    result["include_descendants"] = bool(body.include_descendants)
+    result["cloned_ids"] = cloned_ids
+    result["cloned_resources"] = cloned_snapshots
+    result["catalog_events"] = [
+        {"entity_id": item["id"], "operation": "UPSERT", "payload": _catalog_payload(item)}
+        for item in cloned_snapshots
+    ]
+    return result

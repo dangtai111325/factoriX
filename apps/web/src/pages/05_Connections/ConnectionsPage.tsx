@@ -180,7 +180,20 @@ export const ConnectionsPage: React.FC = () => {
       if (kpiFilter === 'paused' && conn.status !== 'paused') return false;
       if (kpiFilter === 'degraded' && (conn.noConnection || !(conn.status === 'degraded' || conn.status === 'unknown'))) return false;
       if (q) {
-        return conn.name.toLowerCase().includes(q) || conn.endpoint.toLowerCase().includes(q) || conn.protocol.toLowerCase().includes(q);
+        const hay = [
+          conn.name,
+          conn.endpoint,
+          conn.protocol,
+          conn.originLabel,
+          conn.originInstallationId,
+          conn.edgeName,
+          conn.edgeId,
+          conn.linkStatus,
+        ]
+          .filter(Boolean)
+          .join(' ')
+          .toLowerCase();
+        return hay.includes(q);
       }
       return true;
     });
@@ -241,7 +254,8 @@ export const ConnectionsPage: React.FC = () => {
       setTestAllProgress(null);
     }
   });
-  const testedShown = filteredConnections.filter((c) => testResults[c.id] && !testing[c.id]);
+  const testableConnections = useMemo(() => filteredConnections.filter((c) => !c.readOnly), [filteredConnections]);
+  const testedShown = testableConnections.filter((c) => testResults[c.id] && !testing[c.id]);
   const failedShown = testedShown.filter((c) => !testResults[c.id].passed);
 
   /**
@@ -429,9 +443,13 @@ export const ConnectionsPage: React.FC = () => {
         {!isCenterReadOnly && (
           <button
             type="button"
-            disabled={testAll.pending || filteredConnections.length === 0}
-            onClick={() => void testAll.run(filteredConnections.map((c) => c.id))}
-            title="Test reachability and authentication of every connection shown"
+            disabled={testAll.pending || testableConnections.length === 0}
+            onClick={() => void testAll.run(testableConnections.map((c) => c.id))}
+            title={
+              testableConnections.length
+                ? 'Test reachability and authentication of every editable connection shown'
+                : 'Mirrored Edge connections are read-only and cannot be tested from Center'
+            }
             className="sm:order-last sm:ml-auto py-1.5 px-3 rounded-xl border border-[#CBD5E1] bg-white text-xs font-bold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm hover:border-[#134074] disabled:opacity-50"
           >
             <Activity className="w-3.5 h-3.5" />
@@ -439,7 +457,7 @@ export const ConnectionsPage: React.FC = () => {
               ? testAllProgress
                 ? `Testing… ${testAllProgress.done} of ${testAllProgress.total} done`
                 : 'Testing…'
-              : `Test all shown (${filteredConnections.length})`}
+              : `Test all shown (${testableConnections.length})`}
           </button>
         )}
         <select
@@ -540,11 +558,29 @@ export const ConnectionsPage: React.FC = () => {
                       <div className="flex items-center gap-2.5">
                         <div className="p-1.5 rounded-lg bg-[#F1F5F9]">{getProtocolIcon(conn.protocol)}</div>
                         <div>
-                          <div className="font-bold text-[#0B2545] group-hover:text-[#134074] transition-colors flex items-center gap-1.5">
+                          <div className="font-bold text-[#0B2545] group-hover:text-[#134074] transition-colors flex flex-wrap items-center gap-1.5">
                             <span>{conn.name}</span>
                             {conn.originLabel && (
-                              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600">
+                              <span
+                                className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600"
+                                title={[conn.originInstallationId ? `Origin installation ${conn.originInstallationId}` : '', conn.fleetInstallationId ? `Fleet ${conn.fleetInstallationId}` : '']
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              >
                                 Edge: {conn.originLabel}
+                              </span>
+                            )}
+                            {conn.mirrored && conn.linkStatus && (
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-semibold ${
+                                  conn.linkStatus === 'ONLINE'
+                                    ? 'bg-emerald-50 text-emerald-700'
+                                    : conn.linkStatus === 'OFFLINE'
+                                      ? 'bg-slate-100 text-slate-600'
+                                      : 'bg-amber-50 text-amber-700'
+                                }`}
+                              >
+                                {conn.linkStatus}
                               </span>
                             )}
                           </div>
@@ -556,7 +592,9 @@ export const ConnectionsPage: React.FC = () => {
                       {conn.endpoint}
                     </td>
                     <td className="py-3.5 px-4 text-xs font-semibold text-[#0B2545]" title={edgeName(conn)}>{collectorSiteLabel(edgeName(conn))}</td>
-                    <td className="py-3.5 px-4 font-mono font-bold text-xs text-[#0B2545]">{conn.signalsCount}</td>
+                    <td className="py-3.5 px-4 font-mono font-bold text-xs text-[#0B2545]" title={conn.readOnly && conn.signalsCount === 0 ? 'No signal-to-connection catalog links replicated yet' : undefined}>
+                      {conn.readOnly && conn.signalsCount === 0 ? '—' : conn.signalsCount}
+                    </td>
                     <td className="py-3.5 px-4 text-xs text-[#64748B]" title={conn.lastSuccessAt || ''}>
                       {conn.lastSuccessAt ? timeAgo(conn.lastSuccessAt) : '—'}
                     </td>
@@ -578,7 +616,21 @@ export const ConnectionsPage: React.FC = () => {
                     </td>
                     <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
                       {conn.readOnly || isCenterReadOnly ? (
-                        <span className="text-[11px] font-semibold text-[#64748B]">Read-only</span>
+                        <span className="inline-flex flex-wrap items-center justify-end gap-2">
+                          <span className="text-[11px] font-semibold text-[#64748B]">Read-only</span>
+                          {conn.mirrored && conn.edgeId && (
+                            <button
+                              type="button"
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                navigate(`/edge/instances/${encodeURIComponent(conn.edgeId)}`);
+                              }}
+                              className="text-[11px] font-semibold text-blue-600 hover:text-blue-700 hover:underline"
+                            >
+                              Open Edge
+                            </button>
+                          )}
+                        </span>
                       ) : (
                       <div className="relative inline-block">
                         <button

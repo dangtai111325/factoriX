@@ -185,6 +185,20 @@ async def get_dashboard(session: AsyncSession, tenant_id: UUID, dashboard_id: UU
     return await _detail(session, tenant_id, dashboard_id)
 
 
+async def list_remote_dashboards(session: AsyncSession, tenant_id: UUID, *, q: str | None = None) -> dict[str, Any]:
+    """Read-only list of mirrored Edge dashboards (capability / metadata-only diagnostics included)."""
+    from factorix.application.dashboards import remote
+
+    return await remote.list_remote_dashboards(session, tenant_id, q=(q or "")[:160] or None)
+
+
+async def get_remote_dashboard(session: AsyncSession, tenant_id: UUID, dashboard_id: UUID) -> dict[str, Any]:
+    """Read-only viewer of one mirrored Edge dashboard; metadata-only fallback when unrenderable."""
+    from factorix.application.dashboards import remote
+
+    return await remote.get_remote_dashboard(session, tenant_id, dashboard_id)
+
+
 async def get_published(session: AsyncSession, tenant_id: UUID, dashboard_id: UUID) -> dict[str, Any]:
     row = await _load(session, tenant_id, dashboard_id)
     if row.get("published_revision") is None:

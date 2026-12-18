@@ -8,6 +8,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, CircleAlert, Database, Info, RotateCcw } from 'lucide-react';
 import { STATE_LABEL, stateColor } from '../format';
 import { resolveFrameOverrides } from '../properties';
+import { sourceErrorDetail, sourceErrorSummary } from '../diagnostics';
 import { useOptionalRuntime } from '../runtime/RuntimeProvider';
 import { isHexColor, readableOn } from '../theme';
 import { resolveTimeRange } from '../timeRange';
@@ -190,6 +191,8 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
   );
   const showQuality = options.show_quality !== false;
   const badge = showQuality && data.status === 'ready' ? worstState(data) : null;
+  const mirrorSeries = data.series.filter((s) => s.readOnly || s.provenance || s.resolved?.read_only || s.resolved?.provenance);
+  const mirrorOrigins = Array.from(new Set(mirrorSeries.map((s) => s.provenance?.origin_label || s.latest?.provenance?.origin_label || (s.resolved?.resource as { origin_label?: string | null } | null | undefined)?.origin_label || '').filter(Boolean)));
   // Relative windows follow the clock; data changes re-render, so live charts move with their data.
   const timeRange = useMemo(() => resolveTimeRange(range, Math.floor(serverNowMs() / 1000) * 1000), [range, data]);
   const rendererProps = useMemo<WidgetRendererProps>(
@@ -238,13 +241,25 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
         <p className="text-[12px] font-semibold" style={{ color: widgetTheme.text }}>
           {data.error || 'The data could not be loaded.'}
         </p>
-        {errors.length > 1 && (
-          <ul className="text-[11px] text-left space-y-0.5 max-w-full" style={{ color: theme.text_muted }}>
-            {errors.slice(0, 6).map((s) => (
-              <li key={s.binding.id} className="truncate" title={`${s.label}: ${s.error!.message}`}>
-                <span className="font-semibold">{s.label}</span>: {s.error!.message}
-              </li>
-            ))}
+        {errors.length > 0 && (
+          <ul className="text-[11px] text-left space-y-1 max-w-full" style={{ color: theme.text_muted }}>
+            {errors.slice(0, 6).map((s) => {
+              const detail = sourceErrorDetail(s.error);
+              const summary = sourceErrorSummary(s.error);
+              return (
+                <li key={s.binding.id} className="min-w-0">
+                  <div className="truncate" title={`${s.label}: ${s.error!.message}${detail.length ? `\n${detail.join('\n')}` : ''}`}>
+                    <span className="font-semibold" style={{ color: theme.text }}>{s.label}</span>: {s.error!.message}
+                    {s.error?.code ? <span className="opacity-70"> ({s.error.code})</span> : null}
+                  </div>
+                  {(summary || detail.length > 0) && (
+                    <div className="text-[10px] opacity-80 break-words">
+                      {summary || detail.join(' · ')}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
             {errors.length > 6 && <li>+{errors.length - 6} more</li>}
           </ul>
         )}
@@ -261,7 +276,7 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
       ) : null;
   }
 
-  const headerWanted = showTitle || mode === 'edit' || Boolean(badge) || data.warnings.length > 0;
+  const headerWanted = showTitle || mode === 'edit' || Boolean(badge) || mirrorSeries.length > 0 || data.warnings.length > 0;
   // In view mode the header row exists for the title / state badge / notes; the actions menu alone floats
   // in the corner (so "Show title" off really gives the space back to the body).
   const showHeader = !tiny && headerWanted;
@@ -318,6 +333,16 @@ export const WidgetFrame: React.FC<WidgetFrameProps> = ({
             >
               <span className="w-1.5 h-1.5 rounded-full" style={{ background: stateColor(badge.state, theme) }} aria-hidden="true" />
               {data.series.length > 1 && badge.count > 1 ? `${badge.count} ${STATE_LABEL[badge.state].toLowerCase()}` : STATE_LABEL[badge.state]}
+            </span>
+          )}
+          {mirrorSeries.length > 0 && (
+            <span
+              className="dash-no-drag shrink-0 inline-flex items-center rounded-full px-1.5 py-[1px] text-[10px] font-semibold border whitespace-nowrap"
+              style={{ borderColor: theme.border, color: theme.text_muted }}
+              title={`Read-only Edge mirror${mirrorOrigins.length ? ` from ${mirrorOrigins.join(', ')}` : ''}: values are mirrored snapshots, not editable at Center.`}
+              role="status"
+            >
+              Read-only mirror{mirrorOrigins.length === 1 ? ` · ${mirrorOrigins[0]}` : ''}
             </span>
           )}
           {data.warnings.length > 0 && data.status !== 'error' && (

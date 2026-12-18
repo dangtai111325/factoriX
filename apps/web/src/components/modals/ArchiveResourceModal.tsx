@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertCircle, Archive, Layers, X } from 'lucide-react';
+import { api } from '../../api/client';
 import { ResourceNode } from '../../types';
 import { translateApiError } from '../../utils/apiErrors';
 import { resourceTypeLabel } from '../common/ResourceTypeIcon';
@@ -7,6 +8,29 @@ import { useDialogA11y } from './useDialogA11y';
 import { ModalPortal } from './ModalPortal';
 import { ArchiveImpact, ImpactModel, fetchArchiveImpact, modelStatusLabel } from '../../lib/impactApi';
 import { useSubmit } from '../../lib/useSubmit';
+
+export interface PromoteImpact {
+  resource_id: string;
+  resource_name?: string;
+  resource_code?: string;
+  parent_id?: string | null;
+  parent_name?: string | null;
+  direct_children?: Array<{ id: string; name: string; code: string; type_key?: string }>;
+  child_count?: number;
+  moves?: Array<{ id: string; name: string; code?: string; old_path_code: string; new_path_code: string }>;
+  blockers?: Array<{ code: string; message: string; count?: number; items?: Array<{ id?: string; label?: string }> }>;
+  conflicts?: Array<{ message?: string; child_name?: string; child_code?: string; kind?: string; existing_name?: string; existing_code?: string }>;
+  strict_violations?: Array<{ message?: string; child_name?: string }>;
+  can_promote: boolean;
+}
+
+interface ReferenceItem {
+  id: string;
+  from_id: string;
+  to_id: string;
+  from_name?: string;
+  to_name?: string;
+}
 
 export interface ArchiveResourceModalProps {
   isOpen: boolean;
@@ -21,6 +45,8 @@ export interface ArchiveResourceModalProps {
    * affected models listed in the dialog.
    */
   onConfirm: (options: { archiveModels: boolean; models: ImpactModel[] }) => Promise<{ success: boolean; error?: string }>;
+  /** Soft-remove this resource while promoting its direct children to its parent (plan 6.4). */
+  onPromote?: () => Promise<{ success: boolean; error?: string }>;
 }
 
 function plural(count: number, one: string, many: string): string {
@@ -39,19 +65,27 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
   signalCount,
   onClose,
   onConfirm,
+  onPromote,
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
   const [error, setError] = useState<string | null>(null);
   const [impact, setImpact] = useState<ImpactState>({ status: 'loading' });
   const [archiveModels, setArchiveModels] = useState(false);
   const impactPromiseRef = useRef<Promise<ArchiveImpact | null> | null>(null);
+  const [promoteImpact, setPromoteImpact] = useState<PromoteImpact | null>(null);
+  const [promoteLoading, setPromoteLoading] = useState(false);
+  const [promoteError, setPromoteError] = useState<string | null>(null);
+  const [references, setReferences] = useState<ReferenceItem[]>([]);
   // In-flight guard: one archive request however often the button is pressed.
   const archive = useSubmit((options: { archiveModels: boolean; models: ImpactModel[] }) => onConfirm(options));
-  const submitting = archive.pending;
+  const promote = useSubmit(() =>
+    onPromote ? onPromote() : Promise.resolve({ success: false, error: 'Promotion is not available.' }),
+  );
+  const submitting = archive.pending || promote.pending;
   const resourceId = resource?.id || '';
 
   useDialogA11y(isOpen && Boolean(resource), dialogRef, () => {
-    if (!archive.isRunning()) onClose();
+    if (!submitting) onClose();
   });
 
   const loadImpact = useCallback(async (id: string, isActive: () => boolean = () => true) => {
@@ -69,15 +103,43 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
     return p;
   }, []);
 
+  const loadPromoteImpact = useCallback(async (id: string, isActive: () => boolean = () => true) => {
+    setPromoteLoading(true);
+    setPromoteError(null);
+    try {
+      const next = await api<PromoteImpact>(`/api/v1/resources/${encodeURIComponent(id)}/promote-impact`);
+      if (isActive()) setPromoteImpact(next);
+    } catch (caught) {
+      if (isActive()) {
+        setPromoteImpact(null);
+        setPromoteError(translateApiError(caught));
+      }
+    } finally {
+      if (isActive()) setPromoteLoading(false);
+    }
+  }, []);
+
   useEffect(() => {
     if (!isOpen || !resourceId) return;
     setError(null);
     setArchiveModels(false);
+    setPromoteImpact(null);
+    setPromoteError(null);
+    setReferences([]);
     let active = true;
-    // Nothing to look up while archiving is blocked by child resources.
+    // References block archiving and promotion; show them explicitly.
+    api<{ items?: ReferenceItem[] }>(`/api/v1/resources/${encodeURIComponent(resourceId)}/references`)
+      .then((res) => {
+        if (active) setReferences(res?.items || []);
+      })
+      .catch(() => {
+        if (active) setReferences([]);
+      });
     if (childCount > 0) {
       setImpact({ status: 'ready', impact: { models: [], signalCount: null } });
+      void loadPromoteImpact(resourceId, () => active);
     } else {
+      setPromoteLoading(false);
       void loadImpact(resourceId, () => active);
     }
     return () => {
@@ -94,6 +156,21 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
   const models = impact.status === 'ready' ? impact.impact.models : [];
   const runningCount = models.filter((model) => model.status === 'RUNNING').length;
   const signalsStopping = impact.status === 'ready' && impact.impact.signalCount != null ? impact.impact.signalCount : signalCount;
+  const hasReferences = references.length > 0;
+  const canPromote =
+    blocked &&
+    !hasReferences &&
+    Boolean(onPromote) &&
+    promoteImpact?.can_promote === true &&
+    !promoteLoading &&
+    !promoteError;
+  const promoteDetails = promoteImpact
+    ? [
+        ...(promoteImpact.blockers || []).map((item) => item.message),
+        ...(promoteImpact.conflicts || []).map((item) => item.message || `${item.child_name || 'Child'}: conflict with ${item.existing_name || item.existing_code || 'sibling'}`),
+        ...(promoteImpact.strict_violations || []).map((item) => item.message || `${item.child_name || 'Child'} is not allowed here in strict mode`),
+      ].filter(Boolean)
+    : [];
 
   const handleConfirm = async () => {
     if (archive.isRunning()) return;
@@ -116,12 +193,28 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
     }
   };
 
+  const handlePromote = async () => {
+    if (promote.isRunning()) return;
+    setError(null);
+    try {
+      const result = await promote.run();
+      if (!result) return;
+      if (!result.success) {
+        setError(translateApiError(result.error || 'The resource could not be removed.'));
+        return;
+      }
+      onClose();
+    } catch (caught) {
+      setError(translateApiError(caught));
+    }
+  };
+
   return (
     <ModalPortal>
       <div
         className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 backdrop-blur-sm p-4 animate-fadeIn"
         onMouseDown={(event) => {
-          if (event.target === event.currentTarget && !archive.isRunning()) onClose();
+          if (event.target === event.currentTarget && !submitting) onClose();
         }}
       >
         <div
@@ -179,11 +272,81 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
                 <span>{error}</span>
               </div>
             )}
+            {hasReferences && (
+              <div role="alert" className="p-2.5 bg-amber-50 border border-amber-200 rounded-lg text-amber-900 text-xs space-y-1">
+                <p className="font-semibold">This resource is linked by {plural(references.length, 'reference', 'references')}.</p>
+                <p>Remove the secondary reference(s) first so no path is left pointing at a removed asset.</p>
+              </div>
+            )}
             {blocked ? (
-              <p>
-                This {typeLabel} still contains {plural(childCount, 'resource', 'resources')}. Archive or move them first,
-                then archive this {typeLabel}.
-              </p>
+              <div className="space-y-3">
+                <p>
+                  This {typeLabel} still contains {plural(childCount, 'direct sub-unit', 'direct sub-units')}. You can archive
+                  them first, or remove this {typeLabel} while promoting its direct children to{' '}
+                  <span className="font-semibold text-slate-800">{promoteImpact?.parent_name || 'the top level'}</span>.
+                </p>
+                {promoteLoading && <p className="text-xs text-slate-500">Checking dependencies, hierarchy rules and conflicts…</p>}
+                {promoteError && (
+                  <p className="text-xs text-red-700">
+                    Promotion impact could not be checked: {promoteError}{' '}
+                    <button
+                      type="button"
+                      className="font-semibold underline hover:no-underline"
+                      onClick={() => void loadPromoteImpact(resource.id)}
+                    >
+                      Try again
+                    </button>
+                  </p>
+                )}
+                {promoteImpact && (
+                  <>
+                    {promoteImpact.direct_children && promoteImpact.direct_children.length > 0 && (
+                      <section aria-labelledby="promote-children-list" className="rounded-lg border border-slate-200 bg-slate-50/60">
+                        <h3 id="promote-children-list" className="px-3 py-2 text-[12px] font-semibold text-slate-800 border-b border-slate-200">
+                          Direct children to promote ({promoteImpact.direct_children.length})
+                        </h3>
+                        <ul className="px-3 py-2 space-y-1 text-[12px] text-slate-700 max-h-36 overflow-y-auto">
+                          {promoteImpact.direct_children.slice(0, 12).map((child) => (
+                            <li key={child.id} className="flex items-center justify-between gap-2">
+                              <span className="truncate" title={child.name}>{child.name}</span>
+                              <span className="font-mono text-[11px] text-slate-500 shrink-0">{child.code}</span>
+                            </li>
+                          ))}
+                          {promoteImpact.direct_children.length > 12 && (
+                            <li className="text-[11px] text-slate-500">+ {promoteImpact.direct_children.length - 12} more…</li>
+                          )}
+                        </ul>
+                      </section>
+                    )}
+                    {promoteImpact.moves && promoteImpact.moves.length > 0 && (
+                      <p className="text-xs text-slate-600">
+                        Paths update automatically (e.g. <span className="font-mono break-all">{promoteImpact.moves[0].old_path_code}</span>{' '}
+                        → <span className="font-mono break-all">{promoteImpact.moves[0].new_path_code}</span>). IDs, signals, history and
+                        internal relations are preserved.
+                      </p>
+                    )}
+                    {!promoteImpact.can_promote && promoteDetails.length > 0 && (
+                      <section aria-labelledby="promote-blockers" className="rounded-lg border border-red-200 bg-red-50/60 p-3 text-xs text-red-800 space-y-1.5">
+                        <h3 id="promote-blockers" className="font-semibold flex items-center gap-1.5">
+                          <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                          Cannot remove and promote children yet
+                        </h3>
+                        <ul className="list-disc pl-5 space-y-1">
+                          {promoteDetails.map((message, index) => (
+                            <li key={index}>{message}</li>
+                          ))}
+                        </ul>
+                      </section>
+                    )}
+                    {promoteImpact.can_promote && (
+                      <p className="text-xs text-slate-600">
+                        {resource.name} is archived (no hard delete). Its signals and models are not archived automatically; any
+                        dependency would have blocked this action.
+                      </p>
+                    )}
+                  </>
+                )}
+              </div>
             ) : (
               <>
                 <p>What happens when you archive it:</p>
@@ -280,17 +443,29 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
               disabled={submitting}
               className="h-8 px-3 border border-slate-200 bg-white text-slate-700 rounded-lg text-[12px] font-semibold hover:bg-slate-100 transition-colors"
             >
-              {blocked ? 'Close' : 'Cancel'}
+              {blocked && !canPromote ? 'Close' : 'Cancel'}
             </button>
             {!blocked && (
               <button
                 type="button"
                 onClick={() => void handleConfirm()}
-                disabled={submitting}
+                disabled={submitting || hasReferences}
+                title={hasReferences ? 'Remove active references first' : undefined}
                 className="h-8 px-3 bg-[#DB2028] hover:bg-[#C21A21] text-white rounded-lg text-[12px] font-semibold transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
               >
                 <Archive className="w-3.5 h-3.5" aria-hidden="true" />
                 {submitting ? 'Archiving…' : archiveModels && models.length > 0 ? `Archive with ${plural(models.length, 'model', 'models')}` : 'Archive'}
+              </button>
+            )}
+            {canPromote && (
+              <button
+                type="button"
+                onClick={() => void handlePromote()}
+                disabled={submitting}
+                className="h-8 px-3 bg-[#DB2028] hover:bg-[#C21A21] text-white rounded-lg text-[12px] font-semibold transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
+              >
+                <Archive className="w-3.5 h-3.5" aria-hidden="true" />
+                {submitting ? 'Promoting…' : `Promote ${plural(childCount, 'child', 'children')} & remove`}
               </button>
             )}
           </div>

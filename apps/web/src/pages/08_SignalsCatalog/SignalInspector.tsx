@@ -72,11 +72,16 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
       {/* Top Header */}
       <div>
         <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Radio className="w-4 h-4 text-blue-600" />
+          <div className="flex items-center gap-2 min-w-0">
+            <Radio className="w-4 h-4 text-blue-600 shrink-0" />
             <h3 className="text-[14px] font-bold text-[#111B37] truncate max-w-[240px]">
               {signal.displayName || signal.name || signal.key}
             </h3>
+            {signal.readOnly && (
+              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600 whitespace-nowrap">
+                Read-only
+              </span>
+            )}
           </div>
           <button
             onClick={onClose}
@@ -176,10 +181,26 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
             </div>
             <div className="flex justify-between py-1 border-b border-slate-100">
               <span className="text-[#657794]">Collected by:</span>
-              <span className="font-medium text-[#111B37]">
-                {edgeName ? `Built-in collector · ${collectorSiteLabel(edgeName)}` : '—'}
+              <span className="font-medium text-[#111B37] text-right">
+                {signal.readOnly
+                  ? `Edge collector · ${signal.originLabel || edgeName || 'Edge installation'}`
+                  : edgeName
+                    ? `Built-in collector · ${collectorSiteLabel(edgeName)}`
+                    : '—'}
               </span>
             </div>
+            {signal.readOnly && signal.originInstallationId && (
+              <div className="flex justify-between py-1 border-b border-slate-100 gap-2">
+                <span className="text-[#657794] shrink-0">Origin installation:</span>
+                <span className="font-mono text-[11px] text-[#111B37] break-all text-right">{signal.originInstallationId}</span>
+              </div>
+            )}
+            {signal.readOnly && signal.linkStatus && (
+              <div className="flex justify-between py-1 border-b border-slate-100">
+                <span className="text-[#657794]">Edge link:</span>
+                <span className="font-semibold text-[#111B37]">{signal.linkStatus}</span>
+              </div>
+            )}
           </div>
 
           {/* Configuration */}
@@ -249,7 +270,9 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
         </div>
       ) : (
         <div className="p-4 border-t border-slate-200 bg-slate-50 text-[11px] text-[#64748B]">
-          Read-only mirrored Edge signal. Manage signal definitions on the origin Edge installation.
+          {signal.readOnly
+            ? `Read-only mirrored Edge signal${signal.originLabel || edgeName ? ` from ${signal.originLabel || edgeName}` : ''}${signal.linkStatus ? ` (${signal.linkStatus})` : ''}. Manage signal definitions on the origin Edge installation.`
+            : 'Read-only installation mode. Signal definitions are managed on the Edge/collector installation.'}
         </div>
       )}
     </aside>

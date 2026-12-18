@@ -70,13 +70,17 @@ import {
   HistorianTab,
   indexResponse,
   isDiscreteType,
+  isLatestOnlySeries,
+  isReplicatedSeries,
   kindOfToken,
+  LATEST_POLICY_NOTE,
   MAX_RANGE_MS,
   MAX_SERIES,
   MODES,
   modelTokenOf,
   normalizeSeries,
   paramsFromState,
+  provenanceSummary,
   rangeIssueFromParams,
   Pt,
   RANGE_PRESETS,
@@ -487,6 +491,10 @@ export const HistorianExplorerPage: React.FC = () => {
             serverStats: null,
             segments: null,
             changeOnly: false,
+            provenance: null,
+            readOnly: false,
+            coverage: null,
+            sourceKind: null,
           } as Series;
         return normalizeSeries(sr, colorOf(tok), labelOf(tok));
       }),
@@ -511,6 +519,8 @@ export const HistorianExplorerPage: React.FC = () => {
     });
   }, [baseSeries, livePoints, win.startMs]);
   const visible = allSeries.filter((s) => !state.hidden.includes(s.token) && s.status !== 'LOADING');
+  const latestOnlySeries = allSeries.filter((s) => isLatestOnlySeries(s));
+  const latestOnlyNames = latestOnlySeries.map((s) => s.label);
   const compareSeries: Series[] = useMemo(() => {
     if (!result?.compare) return [];
     const idx = indexResponse(result.compare);
@@ -1003,6 +1013,9 @@ export const HistorianExplorerPage: React.FC = () => {
       <p className="text-[12px] text-[#657794] px-0.5">
         <span className="font-semibold text-[#334568]">{modeDef.label}:</span> {modeDef.explain}
       </p>
+      <p className="text-[11px] text-[#94A3B8] px-0.5">
+        Latest = current snapshot only (never stored history) · Raw = every reading · Stored = recorded rows · Reconstructed = stored rows as a continuous timeline.
+      </p>
       {explainOpen && (
         <Banner tone="info" onClose={() => setExplainOpen(false)}>
           <ul className="space-y-1">
@@ -1015,6 +1028,9 @@ export const HistorianExplorerPage: React.FC = () => {
               Example: a machine status read every second that changes twice in an hour shows ~3,600 raw readings, 2–3 recorded rows, and a reconstructed line that
               looks like the raw one but is drawn from those few rows.
             </li>
+            <li>
+              <span className="font-semibold">Latest / Edge LATEST</span> — {LATEST_POLICY_NOTE}
+            </li>
           </ul>
         </Banner>
       )}
@@ -1026,20 +1042,34 @@ export const HistorianExplorerPage: React.FC = () => {
       {allSeries.map((s) => {
         const hidden = state.hidden.includes(s.token);
         const st = statusText(s.status);
+        const prov = provenanceSummary(s);
+        const latestOnly = isLatestOnlySeries(s);
+        const replicated = isReplicatedSeries(s);
+        const legendName = `${replicated && s.provenance?.origin_label && !s.label.includes(s.provenance.origin_label) ? `Edge: ${s.provenance.origin_label} · ` : ''}${s.resourceName && !s.label.includes(s.resourceName) ? `${s.resourceName} / ` : ''}${s.label}`;
         return (
           <span
             key={s.token}
             role="listitem"
             className={`inline-flex items-center gap-1.5 h-7 pl-2 pr-1 rounded-full border text-[12px] max-w-full ${hidden ? 'bg-white border-dashed border-[#CBD5E1] text-[#94A3B8]' : 'bg-white border-[#D4DFEC] text-[#334568]'}`}
-            title={`${s.label}${s.unit ? ` (${s.unit})` : ''}${st ? ` — ${st}` : ''}`}
+            title={`${legendName}${s.unit ? ` (${s.unit})` : ''}${st ? ` — ${st}` : ''}${prov ? ` — ${prov}` : ''}`}
           >
             <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: hidden ? '#CBD5E1' : s.color }} aria-hidden="true" />
             {s.status === 'LOADING' && s.label === s.token.slice(0, 8) ? (
               <span className="inline-block w-28 h-3 rounded bg-slate-200/80 animate-pulse" aria-label="Loading series name" />
             ) : (
-              <span className="truncate max-w-[220px] font-semibold">{s.label}</span>
+              <span className="truncate max-w-[240px] font-semibold">{legendName}</span>
             )}
             {s.unit && <span className="text-[11px] text-[#94A3B8]">{s.unit}</span>}
+            {(replicated || latestOnly) && (
+              <span
+                className={`shrink-0 inline-flex items-center rounded-full border px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide ${
+                  latestOnly ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+                }`}
+                title={prov || 'Edge mirrored series'}
+              >
+                {latestOnly ? 'Latest only' : 'Edge'}
+              </span>
+            )}
             {s.status === 'LOADING' && <RefreshCw className="w-3 h-3 animate-spin text-[#94A3B8]" aria-label="loading" />}
             {st && <span className="text-[10px] font-semibold text-amber-700">{st}</span>}
             <button type="button" onClick={() => toggleHidden(s.token)} aria-label={hidden ? `Show ${s.label}` : `Hide ${s.label}`} className="p-0.5 rounded-full hover:bg-slate-100">
@@ -1131,6 +1161,7 @@ export const HistorianExplorerPage: React.FC = () => {
           >
             No stored rows for the selected series in this window.
             {state.mode !== 'operational' && ' Stored and Reconstructed views only show what your recording rules kept — try Raw to see every reading.'}
+            {latestOnlySeries.length > 0 && state.mode !== 'operational' && ' Edge replication policy is LATEST for the selected mirrored series: history is not replicated to Center.'}
           </Banner>
         )}
         <HistorianTrendChart
@@ -1186,6 +1217,17 @@ export const HistorianExplorerPage: React.FC = () => {
       {rangeNotice && (
         <Banner tone="warning" onClose={() => setRangeNotice(null)}>
           {rangeNotice.message}
+        </Banner>
+      )}
+      {latestOnlySeries.length > 0 && (
+        <Banner tone="warning">
+          <div className="space-y-1">
+            <div>
+              <span className="font-semibold">Edge replication policy is LATEST for {latestOnlyNames.slice(0, 4).join(', ')}{latestOnlyNames.length > 4 ? ` +${latestOnlyNames.length - 4}` : ''}:</span>{' '}
+              Center only mirrors the latest snapshot from that Edge, so Stored/Reconstructed history and historical Raw points are not replicated and stay empty.
+            </div>
+            <div>Latest is the current snapshot, never stored history. Configure FULL_HISTORY replication on the Edge for historical series.</div>
+          </div>
         </Banner>
       )}
       {recordedHints.length > 0 && (

@@ -1,5 +1,5 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { X, Edit2, AlertCircle, AlertTriangle, Plus, Trash2, Loader2 } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { X, Edit2, AlertCircle, AlertTriangle, Plus, Trash2, Loader2, RotateCcw } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { Button } from '../common/Button';
 import { translateApiError } from '../../utils/apiErrors';
@@ -16,6 +16,16 @@ import {
 } from './AddResourceModal';
 import { ModalPortal } from './ModalPortal';
 import { useSubmit } from '../../lib/useSubmit';
+import {
+  ATTRIBUTE_TYPES,
+  AttributeEditorRow,
+  AttributeType,
+  EffectiveAttributeDto,
+  buildAttributesPayload,
+  formatAttributeValue,
+  inferAttributeType,
+  isMirroredResource,
+} from '../../utils/resourceHierarchy';
 
 export interface EditResourceModalProps {
   isOpen: boolean;
@@ -40,11 +50,66 @@ interface ResourceDetail {
   description?: string | null;
   properties_json?: Record<string, unknown> | null;
   version?: number;
+  effective_attributes?: EffectiveAttributeDto[] | null;
+  typed_attributes?: Array<Record<string, unknown>> | null;
 }
 
-/** Keys starting with "_" are maintained by the server (e.g. archive bookkeeping) and are never edited here. */
-function isInternalKey(key: string): boolean {
-  return key.startsWith('_');
+function normalizeAttributeType(raw: unknown): AttributeType {
+  const value = String(raw || 'text').toLowerCase();
+  if (value === 'number' || value === 'boolean' || value === 'date' || value === 'enum') return value;
+  return 'text';
+}
+
+function optionsList(optionsText: string): string[] {
+  return optionsText
+    .split(',')
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+function rowsFromDetail(detail: ResourceDetail): AttributeEditorRow[] {
+  if (Array.isArray(detail.effective_attributes)) {
+    return detail.effective_attributes
+      .slice()
+      .sort((a, b) => String(a.key).localeCompare(String(b.key)))
+      .map((attr) => {
+        const type = normalizeAttributeType(attr.type);
+        const hasLocal = Boolean(attr.local);
+        const inheritedValueText =
+          attr.inherited_value !== undefined && attr.inherited_value !== null ? formatAttributeValue(attr.inherited_value) : '';
+        const localValueText =
+          hasLocal && attr.value !== undefined && attr.value !== null ? formatAttributeValue(attr.value) : inheritedValueText;
+        return {
+          key: String(attr.key || ''),
+          type,
+          valueText: localValueText,
+          inherit: attr.inherit !== false,
+          unit: attr.unit ? String(attr.unit) : '',
+          optionsText: Array.isArray(attr.options) ? attr.options.join(', ') : '',
+          hasLocal,
+          definedLocally: Boolean(attr.defined_locally),
+          resetToInherited: false,
+          inheritedValueText,
+          inheritedFromName: attr.inherited_from_name || (attr.inherited ? attr.source_resource_name : null) || null,
+        };
+      });
+  }
+  // Backward-compatible fallback when the server did not return typed attributes.
+  return Object.entries(detail.properties_json || {})
+    .filter(([key]) => !key.startsWith('_'))
+    .map(([key, value]) => ({
+      key,
+      type: inferAttributeType(value),
+      valueText: formatAttributeValue(value),
+      inherit: false,
+      unit: '',
+      optionsText: '',
+      hasLocal: true,
+      definedLocally: true,
+      resetToInherited: false,
+      inheritedValueText: '',
+      inheritedFromName: null,
+    }));
 }
 
 export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, onClose, resource, resources = [], onSuccess }) => {
@@ -54,10 +119,11 @@ export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, on
   const [name, setName] = useState('');
   const [code, setCode] = useState('');
   const [description, setDescription] = useState('');
-  const [properties, setProperties] = useState<Array<{ key: string; value: string }>>([]);
+  const [attributes, setAttributes] = useState<AttributeEditorRow[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [nameError, setNameError] = useState<string | null>(null);
   const [codeError, setCodeError] = useState<string | null>(null);
+  const localResources = useMemo(() => resources.filter((item) => !isMirroredResource(item)), [resources]);
   // In-flight guard (R3-DM-04): one PATCH per Save, however often it is clicked.
   const save = useSubmit((id: string, body: Record<string, unknown>) =>
     api(`/api/v1/resources/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -70,7 +136,6 @@ export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, on
 
   // Initialise once per opening (and per resource). The parent refreshes its data every few
   // seconds and passes a new object each time; that must never overwrite what the user typed.
-  // The effect therefore depends on the id only, not on the `resource` object.
   const resourceId = resource?.id || '';
   useEffect(() => {
     if (!isOpen || !resource) return;
@@ -79,7 +144,7 @@ export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, on
     setName(resource.name || '');
     setCode(resource.code || '');
     setDescription('');
-    setProperties([]);
+    setAttributes([]);
     setError(null);
     setNameError(null);
     setCodeError(null);
@@ -95,14 +160,7 @@ export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, on
         setName(row.name || '');
         setCode(row.code || '');
         setDescription(row.description || '');
-        setProperties(
-          Object.entries(row.properties_json || {})
-            .filter(([key]) => !isInternalKey(key))
-            .map(([key, value]) => ({
-              key,
-              value: typeof value === 'string' ? value : JSON.stringify(value),
-            })),
-        );
+        setAttributes(rowsFromDetail(row));
       })
       .catch((caught) => {
         if (active) setError(`Could not load the resource details: ${translateApiError(caught)}`);
@@ -126,7 +184,27 @@ export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, on
   const isCodeChanged = code.trim().toLowerCase() !== originalCode.toLowerCase();
 
   const nameDuplicate = (value: string) =>
-    resource ? duplicateSiblingName(resources, resource.parentId, value, resource.id) : '';
+    resource ? duplicateSiblingName(localResources, resource.parentId, value, resource.id) : '';
+
+  const updateAttribute = (index: number, patch: Partial<AttributeEditorRow>) => {
+    setAttributes((prev) => prev.map((item, i) => (i === index ? { ...item, ...patch } : item)));
+    if (error) setError(null);
+  };
+
+  const resetAttributeToInherited = (index: number) => {
+    setAttributes((prev) =>
+      prev.map((item, i) =>
+        i === index
+          ? {
+              ...item,
+              valueText: item.inheritedValueText,
+              hasLocal: false,
+              resetToInherited: true,
+            }
+          : item,
+      ),
+    );
+  };
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -150,31 +228,19 @@ export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, on
       return;
     }
 
-    const seen = new Set<string>();
-    const nextProperties: Record<string, unknown> = {};
-    // Carry server-maintained keys over unchanged.
-    for (const [key, value] of Object.entries(detail.properties_json || {})) {
-      if (isInternalKey(key)) nextProperties[key] = value;
+    const unfinished = attributes.find(
+      (row) =>
+        !row.key.trim() &&
+        (row.hasLocal || row.definedLocally || row.resetToInherited || row.valueText.trim() !== '' || row.unit.trim() !== ''),
+    );
+    if (unfinished) {
+      setError('Every attribute needs a name.');
+      return;
     }
-    for (const item of properties) {
-      const key = item.key.trim();
-      if (!key) continue;
-      if (isInternalKey(key)) {
-        setError(`Property names cannot start with "_" (${key}).`);
-        return;
-      }
-      if (seen.has(key)) {
-        setError(`The property "${key}" is listed twice.`);
-        return;
-      }
-      seen.add(key);
-      const original = detail.properties_json?.[key];
-      const unchanged =
-        original !== undefined &&
-        typeof original !== 'string' &&
-        JSON.stringify(original) === item.value.trim();
-      // Keep numbers, booleans and objects typed when the user did not change them.
-      nextProperties[key] = unchanged ? original : item.value.trim();
+    const built = buildAttributesPayload(attributes);
+    if (!built.ok) {
+      setError(built.error);
+      return;
     }
 
     // R1-20: save to the record this dialog loaded, never to another resource the caller might pass
@@ -189,7 +255,7 @@ export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, on
         name: trimmedName,
         code: trimmedCode,
         description: description.trim(),
-        properties: nextProperties,
+        attributes: built.attributes,
       });
     } catch (caught) {
       const errCode = caught instanceof ApiError ? caught.code : '';
@@ -229,7 +295,7 @@ export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, on
           aria-modal="true"
           aria-labelledby="edit-resource-title"
           tabIndex={-1}
-          className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-xl overflow-hidden flex flex-col max-h-[90vh] outline-none"
+          className="bg-white rounded-xl shadow-2xl border border-slate-200 w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh] outline-none"
         >
           <div className="px-6 py-4 border-b border-slate-100 flex items-center justify-between gap-3 bg-slate-50">
             <div className="flex items-center gap-3 min-w-0">
@@ -358,57 +424,248 @@ export const EditResourceModal: React.FC<EditResourceModalProps> = ({ isOpen, on
             </div>
 
             <div>
-              <div className="flex items-center justify-between mb-2">
-                <span className="text-xs font-semibold text-slate-700">Properties</span>
+              <div className="flex items-center justify-between mb-1">
+                <div>
+                  <span className="text-xs font-semibold text-slate-700">Attributes</span>
+                  <p className="text-[11px] text-slate-500 mt-0.5">
+                    Typed values keep numbers and Booleans. Inherit passes a value down the primary hierarchy unless a child overrides it.
+                  </p>
+                </div>
                 <button
                   type="button"
                   disabled={locked}
-                  onClick={() => setProperties((prev) => [...prev, { key: '', value: '' }])}
-                  className="inline-flex items-center gap-1 text-xs text-[#EF1B24] font-medium hover:underline disabled:opacity-50"
+                  onClick={() =>
+                    setAttributes((prev) => [
+                      ...prev,
+                      {
+                        key: '',
+                        type: 'text',
+                        valueText: '',
+                        inherit: true,
+                        unit: '',
+                        optionsText: '',
+                        hasLocal: true,
+                        definedLocally: true,
+                        resetToInherited: false,
+                        inheritedValueText: '',
+                        inheritedFromName: null,
+                      },
+                    ])
+                  }
+                  className="inline-flex items-center gap-1 text-xs text-[#EF1B24] font-medium hover:underline disabled:opacity-50 shrink-0"
                 >
                   <Plus className="w-3.5 h-3.5" aria-hidden="true" />
-                  Add property
+                  Add attribute
                 </button>
               </div>
               {loading ? (
-                <p className="text-xs text-slate-400">Loading properties…</p>
-              ) : properties.length === 0 ? (
-                <p className="text-xs text-slate-400">No properties yet.</p>
+                <p className="text-xs text-slate-400">Loading attributes…</p>
+              ) : attributes.length === 0 ? (
+                <p className="text-xs text-slate-400">No attributes yet.</p>
               ) : (
                 <div className="space-y-2">
-                  {properties.map((prop, idx) => (
-                    <div key={idx} className="flex items-center gap-2">
-                      <input
-                        type="text"
-                        aria-label={`Property ${idx + 1} name`}
-                        placeholder="Name"
-                        value={prop.key}
-                        onChange={(event) =>
-                          setProperties((prev) => prev.map((item, i) => (i === idx ? { ...item, key: event.target.value } : item)))
-                        }
-                        className="w-1/2 px-2.5 py-1.5 border border-slate-200 rounded-md text-xs font-mono"
-                      />
-                      <input
-                        type="text"
-                        aria-label={`Property ${idx + 1} value`}
-                        placeholder="Value"
-                        value={prop.value}
-                        onChange={(event) =>
-                          setProperties((prev) => prev.map((item, i) => (i === idx ? { ...item, value: event.target.value } : item)))
-                        }
-                        className="w-1/2 px-2.5 py-1.5 border border-slate-200 rounded-md text-xs"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setProperties((prev) => prev.filter((_, i) => i !== idx))}
-                        className="p-1 text-slate-400 hover:text-red-500 rounded"
-                        aria-label={`Remove property ${prop.key || idx + 1}`}
-                        title="Remove property"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
+                  {attributes.map((row, idx) => {
+                    const hasInheritedSource = Boolean(row.inheritedFromName);
+                    const inheritedOnly = !row.hasLocal && !row.definedLocally;
+                    const booleanValue = row.valueText === 'true' ? 'true' : row.valueText === 'false' ? 'false' : '';
+                    const enumOptions = optionsList(row.optionsText);
+                    const enumValue = row.valueText && enumOptions.includes(row.valueText) ? row.valueText : '';
+                    return (
+                      <div key={idx} className="rounded-lg border border-slate-200 bg-slate-50/50 p-2.5 space-y-2">
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2 items-start">
+                          <div className="sm:col-span-3">
+                            <label htmlFor={`edit-attr-key-${idx}`} className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                              Name
+                            </label>
+                            <input
+                              id={`edit-attr-key-${idx}`}
+                              type="text"
+                              maxLength={64}
+                              disabled={locked || inheritedOnly}
+                              aria-label={`Attribute ${idx + 1} name`}
+                              placeholder="Name"
+                              value={row.key}
+                              onChange={(event) => updateAttribute(idx, { key: event.target.value })}
+                              className="w-full h-8 px-2 border border-slate-200 rounded-md text-xs font-mono bg-white focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7] disabled:bg-slate-100"
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label htmlFor={`edit-attr-type-${idx}`} className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                              Type
+                            </label>
+                            <select
+                              id={`edit-attr-type-${idx}`}
+                              disabled={locked || inheritedOnly}
+                              aria-label={`Attribute ${idx + 1} type`}
+                              value={row.type}
+                              onChange={(event) =>
+                                updateAttribute(idx, {
+                                  type: event.target.value as AttributeType,
+                                  valueText: '',
+                                  hasLocal: true,
+                                  resetToInherited: false,
+                                })
+                              }
+                              className="w-full h-8 px-2 border border-slate-200 rounded-md text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7] disabled:bg-slate-100"
+                            >
+                              {ATTRIBUTE_TYPES.map((item) => (
+                                <option key={item.value} value={item.value}>
+                                  {item.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="sm:col-span-3">
+                            <label htmlFor={`edit-attr-value-${idx}`} className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                              Value {hasInheritedSource && !row.hasLocal && !row.resetToInherited ? '(inherited)' : ''}
+                            </label>
+                            {row.type === 'boolean' ? (
+                              <select
+                                id={`edit-attr-value-${idx}`}
+                                disabled={locked}
+                                aria-label={`Attribute ${idx + 1} value`}
+                                value={booleanValue}
+                                onChange={(event) =>
+                                  updateAttribute(idx, {
+                                    valueText: event.target.value,
+                                    hasLocal: true,
+                                    resetToInherited: false,
+                                  })
+                                }
+                                className="w-full h-8 px-2 border border-slate-200 rounded-md text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7] disabled:bg-slate-100"
+                              >
+                                {booleanValue === '' && (
+                                  <option value="">
+                                    {hasInheritedSource ? `Inherited (${row.inheritedValueText || 'unset'})` : 'Not set'}
+                                  </option>
+                                )}
+                                <option value="true">true</option>
+                                <option value="false">false</option>
+                              </select>
+                            ) : row.type === 'enum' ? (
+                              <select
+                                id={`edit-attr-value-${idx}`}
+                                disabled={locked}
+                                aria-label={`Attribute ${idx + 1} value`}
+                                value={enumValue}
+                                onChange={(event) =>
+                                  updateAttribute(idx, {
+                                    valueText: event.target.value,
+                                    hasLocal: true,
+                                    resetToInherited: false,
+                                  })
+                                }
+                                className="w-full h-8 px-2 border border-slate-200 rounded-md text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7] disabled:bg-slate-100"
+                              >
+                                {enumValue === '' && (
+                                  <option value="">
+                                    {hasInheritedSource ? `Inherited (${row.inheritedValueText || 'unset'})` : 'Not set'}
+                                  </option>
+                                )}
+                                {enumOptions.map((option) => (
+                                  <option key={option} value={option}>
+                                    {option}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <input
+                                id={`edit-attr-value-${idx}`}
+                                type={row.type === 'number' ? 'number' : row.type === 'date' ? 'date' : 'text'}
+                                step={row.type === 'number' ? 'any' : undefined}
+                                disabled={locked}
+                                aria-label={`Attribute ${idx + 1} value`}
+                                placeholder={hasInheritedSource ? `Inherited: ${row.inheritedValueText || 'unset'}` : 'Value'}
+                                value={row.valueText}
+                                onChange={(event) =>
+                                  updateAttribute(idx, {
+                                    valueText: event.target.value,
+                                    hasLocal: true,
+                                    resetToInherited: false,
+                                  })
+                                }
+                                className="w-full h-8 px-2 border border-slate-200 rounded-md text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7] disabled:bg-slate-100"
+                              />
+                            )}
+                          </div>
+                          <div className="sm:col-span-1">
+                            <label htmlFor={`edit-attr-unit-${idx}`} className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                              Unit
+                            </label>
+                            <input
+                              id={`edit-attr-unit-${idx}`}
+                              type="text"
+                              maxLength={32}
+                              disabled={locked || inheritedOnly}
+                              aria-label={`Attribute ${idx + 1} unit`}
+                              placeholder="—"
+                              value={row.unit}
+                              onChange={(event) => updateAttribute(idx, { unit: event.target.value })}
+                              className="w-full h-8 px-2 border border-slate-200 rounded-md text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7] disabled:bg-slate-100"
+                            />
+                          </div>
+                          <div className="sm:col-span-3 flex items-center justify-end gap-1.5 pt-4">
+                            <label className="inline-flex items-center gap-1 text-[11px] text-slate-600 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={row.inherit}
+                                disabled={locked || inheritedOnly}
+                                onChange={(event) => updateAttribute(idx, { inherit: event.target.checked })}
+                                className="rounded border-slate-300 text-[#EF1B24] focus:ring-[#EF1B24]/30"
+                              />
+                              Inherit
+                            </label>
+                            {hasInheritedSource && row.hasLocal && (
+                              <button
+                                type="button"
+                                disabled={locked}
+                                onClick={() => resetAttributeToInherited(idx)}
+                                title={`Use inherited value from ${row.inheritedFromName}`}
+                                className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[#2A82E7] hover:underline disabled:opacity-50 px-1"
+                              >
+                                <RotateCcw className="w-3 h-3" aria-hidden="true" />
+                                Reset
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              disabled={locked || inheritedOnly}
+                              onClick={() => setAttributes((prev) => prev.filter((_, i) => i !== idx))}
+                              className="p-1 text-slate-400 hover:text-red-500 rounded disabled:opacity-30"
+                              aria-label={`Remove attribute ${row.key || idx + 1}`}
+                              title={inheritedOnly ? 'Inherited attributes are edited at their source' : 'Remove attribute'}
+                            >
+                              <Trash2 className="w-4 h-4" />
+                            </button>
+                          </div>
+                        </div>
+                        {row.type === 'enum' && (
+                          <div>
+                            <label htmlFor={`edit-attr-options-${idx}`} className="block text-[11px] font-semibold text-slate-600 mb-0.5">
+                              Options (comma-separated)
+                            </label>
+                            <input
+                              id={`edit-attr-options-${idx}`}
+                              type="text"
+                              disabled={locked || inheritedOnly}
+                              aria-label={`Attribute ${idx + 1} enum options`}
+                              placeholder="e.g. grinding, milling"
+                              value={row.optionsText}
+                              onChange={(event) => updateAttribute(idx, { optionsText: event.target.value })}
+                              className="w-full h-8 px-2 border border-slate-200 rounded-md text-xs bg-white focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7] disabled:bg-slate-100"
+                            />
+                          </div>
+                        )}
+                        {hasInheritedSource && (
+                          <p className="text-[11px] text-slate-500">
+                            {row.hasLocal
+                              ? `Overrides inherited value from ${row.inheritedFromName}: ${row.inheritedValueText || 'unset'}.`
+                              : `Inherited from ${row.inheritedFromName}: ${row.inheritedValueText || 'unset'}.`}
+                          </p>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>

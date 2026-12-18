@@ -67,12 +67,20 @@ async def sources_by_machine(session: AsyncSession, tenant_id: UUID, *, search: 
         g = groups.get(rid)
         if g is None:
             ctx = SB.resource_context(resources, rid if rid != UNASSIGNED else None)
+            res_obj = ctx["resource"] or {"id": None, "name": "Unassigned", "code": "", "type_key": ""}
             g = groups[rid] = {
-                "resource": ctx["resource"] or {"id": None, "name": "Unassigned", "code": "", "type_key": ""},
+                "resource": res_obj,
                 "path": [a["name"] for a in reversed(ctx["ancestors"])],
                 "ancestors": ctx["ancestors"],
                 "signals": [], "models": [], "subtables": [],
             }
+            res_meta = resources.get(rid) if rid != UNASSIGNED else None
+            if isinstance(res_meta, dict) and (res_meta.get("read_only") or res_meta.get("origin_installation_id")):
+                for key in ("read_only", "origin_installation_id", "origin_label", "link_status"):
+                    if key in res_meta:
+                        g[key] = res_meta[key]
+                        if g["resource"].get("id"):
+                            g["resource"] = {**g["resource"], key: res_meta[key]}
         return g
 
     def match(*texts: Any) -> bool:
@@ -203,7 +211,55 @@ async def sources_by_machine(session: AsyncSession, tenant_id: UUID, *, search: 
         now=now,
         base_resources=resources,
     )
-    items.extend(replica_groups)
+    by_rid: dict[str, dict[str, Any]] = {}
+    for g in items:
+        rid = g["resource"].get("id")
+        if rid:
+            by_rid[str(rid).lower()] = g
+    for rep in replica_groups:
+        rid = rep["resource"].get("id")
+        existing = by_rid.get(str(rid).lower()) if rid else None
+        if existing is None:
+            items.append(rep)
+            if rid:
+                by_rid[str(rid).lower()] = rep
+            continue
+        # A local subtable may be bound to a mirrored Edge signal/model on the same resource id:
+        # merge the replica signals/models into that group instead of listing the resource twice.
+        seen_signals = {str(s.get("token")).lower() for s in existing["signals"]}
+        for s in rep.get("signals") or []:
+            if str(s.get("token")).lower() not in seen_signals:
+                existing["signals"].append(s)
+                seen_signals.add(str(s.get("token")).lower())
+        seen_models = {str(m.get("model_id") or m.get("id") or "").lower() for m in existing["models"]}
+        for m in rep.get("models") or []:
+            mid = str(m.get("model_id") or m.get("id") or "").lower()
+            if mid and mid not in seen_models:
+                existing["models"].append(m)
+                seen_models.add(mid)
+            elif mid:
+                for old in existing["models"]:
+                    if str(old.get("model_id") or old.get("id") or "").lower() == mid:
+                        seen_fields = {str(f.get("field_path") or f.get("path") or "").lower() for f in old.get("fields") or []}
+                        for f in m.get("fields") or []:
+                            fp = str(f.get("field_path") or f.get("path") or "").lower()
+                            if fp not in seen_fields:
+                                old.setdefault("fields", []).append(f)
+                                seen_fields.add(fp)
+                        break
+        seen_subtables = {str(s.get("token")).lower() for s in existing["subtables"]}
+        for st in rep.get("subtables") or []:
+            if str(st.get("token")).lower() not in seen_subtables:
+                existing["subtables"].append(st)
+                seen_subtables.add(str(st.get("token")).lower())
+        if rep.get("read_only"):
+            existing["read_only"] = True
+            existing["resource"] = {**existing["resource"], **{
+                k: rep[k] for k in ("read_only", "origin_installation_id", "origin_label", "link_status") if k in rep
+            }}
+            for k in ("origin_installation_id", "origin_label", "link_status"):
+                if k in rep and k not in existing:
+                    existing[k] = rep[k]
     items.sort(key=lambda g: (g["resource"]["id"] is None, " / ".join(g["path"]), g["resource"]["name"]))
     return {
         "items": items,

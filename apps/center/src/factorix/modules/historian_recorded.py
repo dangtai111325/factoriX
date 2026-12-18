@@ -49,13 +49,26 @@ async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
         SELECT b.id AS binding_id, b.source_kind, b.model_id, b.model_field_path, b.signal_id, b.target_column,
                b.status AS binding_status, b.source_data_type,
                o.physical_db, o.physical_name, o.parent_name, o.display_name, o.status AS object_status, o.tags_json,
-               m.display_name AS model_name, m.resource_id AS model_resource_id, m.spec_json,
-               s.key AS signal_key, s.resource_id AS signal_resource_id, s.unit
+               COALESCE(m.display_name, rm.name) AS model_name,
+               COALESCE(m.resource_id, rm.mapped_resource_id) AS model_resource_id,
+               COALESCE(m.spec_json, rm.safe_spec_json) AS spec_json,
+               COALESCE(s.key, rs.key) AS signal_key,
+               COALESCE(s.resource_id, rs.mapped_resource_id) AS signal_resource_id,
+               COALESCE(s.unit, rs.unit) AS unit,
+               rm.center_id AS replica_model_id, rs.center_id AS replica_signal_id,
+               COALESCE(rm.origin_installation_id, rs.origin_installation_id) AS origin_installation_id,
+               COALESCE(fim.label, fis.label) AS origin_label
         FROM storage_bindings b
         JOIN storage_objects o ON o.tenant_id = b.tenant_id AND o.object_type = 'subtable'
          AND o.physical_db = b.physical_db AND o.physical_name = b.physical_subtable AND o.status <> 'PURGED'
         LEFT JOIN output_groups m ON m.id = b.model_id
         LEFT JOIN signal_definitions s ON s.id = b.signal_id
+        LEFT JOIN replica_models rm ON rm.tenant_id = b.tenant_id AND rm.center_id = b.model_id
+        LEFT JOIN replica_signals rs ON rs.tenant_id = b.tenant_id AND rs.center_id = b.signal_id
+        LEFT JOIN fleet_installations fim ON fim.tenant_id = b.tenant_id
+         AND fim.origin_installation_id = rm.origin_installation_id
+        LEFT JOIN fleet_installations fis ON fis.tenant_id = b.tenant_id
+         AND fis.origin_installation_id = rs.origin_installation_id
         WHERE b.tenant_id = :tenant_id AND b.status <> 'RETIRED'
         ORDER BY o.physical_name, b.target_column
         """,
@@ -84,12 +97,34 @@ def _machine_of(r: dict[str, Any], resources: dict[str, dict[str, Any]], signal_
     return None
 
 
+def _origin_fields(r: dict[str, Any]) -> dict[str, Any]:
+    replica = bool(r.get("replica_model_id") or r.get("replica_signal_id"))
+    if not replica and not r.get("origin_installation_id") and not r.get("origin_label"):
+        return {}
+    origin_id = str(r["origin_installation_id"]) if r.get("origin_installation_id") else None
+    origin_label = str(r.get("origin_label") or "") or origin_id
+    return {
+        "source_origin": "REPLICA" if replica else "LOCAL",
+        "read_only": bool(replica),
+        "origin_installation_id": origin_id,
+        "origin_label": origin_label,
+        "provenance": {
+            "owner_kind": "EDGE_MIRROR" if replica else "LOCAL",
+            "origin_installation_id": origin_id,
+            "origin_label": origin_label,
+            "effective_mode": "LATEST",
+            "note": ("Recorded on Center from a mirrored Edge source. Replicated history follows the "
+                     "Edge replication policy (LATEST = latest snapshot only)." if replica else None),
+        } if replica else None,
+    }
+
+
 def _item(r: dict[str, Any], machine: dict[str, Any] | None) -> dict[str, Any]:
     db, name, col = r["physical_db"], r["physical_name"], r["target_column"]
     source = (f"mod:{r['model_id']}:{SB.normalize_field_path(r.get('model_field_path'))}" if r.get("model_id")
               else (str(r["signal_id"]) if r.get("signal_id") else None))
     label = r.get("display_name") or name
-    return {
+    item = {
         "kind": "subtable",
         "token": f"subtable:{db}.{name}:{col}",
         "label": label,
@@ -110,6 +145,10 @@ def _item(r: dict[str, Any], machine: dict[str, Any] | None) -> dict[str, Any]:
         "signal_key": r.get("signal_key"),
         "machine": machine,
     }
+    origin = _origin_fields(r)
+    if origin:
+        item.update(origin)
+    return item
 
 
 async def recorded_items(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
@@ -161,7 +200,7 @@ def _source_label(row: dict[str, Any]) -> str:
 def _column_entry(row: dict[str, Any]) -> dict[str, Any]:
     """One recorded value column, with the Historian series token the browser plots."""
     db, name, col = str(row["physical_db"]), str(row["physical_name"]), str(row["target_column"])
-    return {
+    entry = {
         "column": col,
         "token": f"subtable:{db}.{name}:{col}",
         "value_type": row.get("source_data_type"),
@@ -169,6 +208,10 @@ def _column_entry(row: dict[str, Any]) -> dict[str, Any]:
         "source_label": _source_label(row),
         "binding_status": row.get("binding_status"),
     }
+    origin = _origin_fields(row)
+    if origin:
+        entry.update(origin)
+    return entry
 
 
 async def database_tree(session: AsyncSession, tenant_id: UUID, *, include_system: bool = False) -> dict[str, Any]:

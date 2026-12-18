@@ -17,6 +17,8 @@ import logging
 from typing import Any, Literal
 from uuid import UUID
 
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules.common import fetch_all, fetch_one, utcnow
@@ -39,8 +41,34 @@ TYPE_COMPATIBILITY_MAP: dict[str, set[str]] = {
     "string": {"VARCHAR", "NCHAR", "BINARY"},
     "enum": {"VARCHAR", "NCHAR", "BINARY", "INT", "TINYINT"},
     "json": {"JSON", "VARCHAR", "NCHAR", "VARBINARY"},
-    "timestamp": {"TIMESTAMP", "BIGINT"},
+    "timestamp": {"TIMESTAMP", "BIGINT", "VARCHAR", "NCHAR"},
 }
+
+# Data type aliases reported by collectors, Data Models and Edge mirrors -> canonical source type.
+SOURCE_TYPE_ALIASES: dict[str, str] = {
+    "float32": "float64", "double": "float64", "real": "float64", "float": "float64", "number": "float64",
+    "int32": "int64", "int": "int64", "integer": "int64", "bigint": "int64", "smallint": "int64",
+    "boolean": "bool", "text": "string", "str": "string", "varchar": "string", "char": "string",
+    "datetime": "timestamp", "date": "timestamp", "object": "json", "array": "json",
+}
+
+
+def normalize_source_type(source_type: Any) -> str:
+    """Canonical lower-case source type (aliases such as float32/double/boolean/text resolved)."""
+    raw = str(source_type or "").strip().lower()
+    return SOURCE_TYPE_ALIASES.get(raw, raw)
+
+
+async def _safe_fetch_all(session: AsyncSession, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read mirrored/replica tables without aborting an active transaction on partial schemas."""
+    if not isinstance(session, AsyncSession):
+        return []
+    try:
+        async with session.begin_nested():
+            res = await session.execute(text(sql), params)
+            return [dict(r) for r in res.mappings().all()]
+    except SQLAlchemyError:
+        return []
 
 
 @dataclass
@@ -110,6 +138,25 @@ class StorageBindingService:
         )
 
         res_name_map = {str(r["id"]): str(r["name"]) for r in res_rows}
+        bound_rows = await _safe_fetch_all(
+            session,
+            """
+            SELECT signal_id, physical_db, physical_subtable, target_column
+            FROM storage_bindings
+            WHERE tenant_id = :tenant_id AND status = 'ACTIVE' AND source_kind = 'signal'
+              AND signal_id IS NOT NULL
+            """,
+            {"tenant_id": tenant_id},
+        )
+        bound_by_signal = {
+            str(r["signal_id"]).lower(): {
+                "database": r["physical_db"],
+                "subtable": r["physical_subtable"],
+                "column": r["target_column"],
+            }
+            for r in bound_rows
+            if r.get("signal_id")
+        }
 
         sig_rows = await fetch_all(
             session,
@@ -160,6 +207,7 @@ class StorageBindingService:
                 "resource_id": rid if rid != "unassigned" else None,
                 "resource_name": r_name,
                 "expected_interval_ms": s.get("expected_interval_ms"),
+                "bound_to": bound_by_signal.get(sig_id.lower()),
             }
             if not search or search.lower() in item["name"].lower() or search.lower() in r_name.lower():
                 sigs_by_resource.setdefault(rid, []).append(item)
@@ -184,31 +232,34 @@ class StorageBindingService:
 
         # Merge replicated Edge resources & signals for Central Storage Bindings (EDGE-014)
         try:
-            rep_res = await fetch_all(
+            rep_res = await _safe_fetch_all(
                 session,
                 """
                 SELECT r.center_id AS id, r.name, r.code, r.mapped_parent_id AS parent_id, r.type_key,
-                       fi.label AS origin_label
+                       r.origin_installation_id, fi.label AS origin_label, fi.link_status
                 FROM replica_resources r
                 JOIN fleet_installations fi
                   ON fi.tenant_id = r.tenant_id AND fi.origin_installation_id = r.origin_installation_id
                 WHERE r.tenant_id = :tid AND r.accessible = TRUE AND r.status = 'ACTIVE'
+                  AND fi.enrollment_state <> 'REVOKED'
                 ORDER BY r.name LIMIT 500
                 """,
                 {"tid": tenant_id},
             )
-            rep_sigs = await fetch_all(
+            rep_sigs = await _safe_fetch_all(
                 session,
                 """
                 SELECT rs.center_id AS id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name,
                        rs.data_type, rs.unit, rs.status, rs.expected_interval_ms,
-                       fi.label AS origin_label, fi.link_status, rl.source_quality, rl.event_time
+                       rs.origin_installation_id, fi.label AS origin_label, fi.link_status,
+                       rl.source_quality, rl.event_time
                 FROM replica_signals rs
                 JOIN fleet_installations fi
                   ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
                 LEFT JOIN replica_latest rl
                   ON rl.tenant_id = rs.tenant_id AND rl.mapped_source_id = rs.center_id AND rl.representation = 'signal'
                 WHERE rs.tenant_id = :tid AND rs.accessible = TRUE AND rs.status = 'ACTIVE'
+                  AND fi.enrollment_state <> 'REVOKED'
                 ORDER BY rs.key LIMIT 1000
                 """,
                 {"tid": tenant_id},
@@ -221,6 +272,13 @@ class StorageBindingService:
                 can_id = f"sig:{sig_id}"
                 online = str(s.get("link_status") or "").upper() == "ONLINE"
                 qual = str(s.get("source_quality") or "UNKNOWN").upper() if online else "STALE"
+                prov = {
+                    "owner_kind": "EDGE_MIRROR",
+                    "origin_installation_id": str(s.get("origin_installation_id")) if s.get("origin_installation_id") else None,
+                    "origin_label": s.get("origin_label") or "",
+                    "link_status": str(s.get("link_status") or "OFFLINE").upper(),
+                    "effective_mode": "LATEST",
+                }
                 item = {
                     "kind": "signal",
                     "id": can_id,
@@ -241,7 +299,12 @@ class StorageBindingService:
                     "resource_name": r_name,
                     "expected_interval_ms": s.get("expected_interval_ms"),
                     "origin_label": s.get("origin_label"),
+                    "origin_installation_id": str(s.get("origin_installation_id")) if s.get("origin_installation_id") else None,
+                    "link_status": str(s.get("link_status") or "OFFLINE").upper(),
                     "replicated": True,
+                    "read_only": True,
+                    "provenance": prov,
+                    "bound_to": bound_by_signal.get(sig_id.lower()),
                 }
                 if not search or search.lower() in item["display_name"].lower():
                     sigs_by_resource.setdefault(rid, []).append(item)
@@ -261,6 +324,9 @@ class StorageBindingService:
                     "signals": attached,
                     "signals_count": len(attached),
                     "replicated": True,
+                    "read_only": True,
+                    "origin_label": rr.get("origin_label"),
+                    "origin_installation_id": str(rr.get("origin_installation_id")) if rr.get("origin_installation_id") else None,
                 })
         except Exception:
             pass
@@ -565,7 +631,7 @@ class StorageBindingService:
         target_column_type: str,
     ) -> tuple[bool, str | None]:
         """Validate if a source data type can be cleanly written to target TDengine type."""
-        s_norm = source_type.lower()
+        s_norm = normalize_source_type(source_type)
         t_norm = target_column_type.upper().split("(")[0].strip()
 
         compat_targets = TYPE_COMPATIBILITY_MAP.get(s_norm, {"VARCHAR", "NCHAR"})
@@ -732,7 +798,7 @@ async def load_resource_index(session: AsyncSession, tenant_id: UUID) -> dict[st
         """,
         {"tenant_id": tenant_id},
     )
-    return {
+    out = {
         str(r["id"]): {
             "id": str(r["id"]),
             "parent_id": str(r["parent_id"]) if r.get("parent_id") else None,
@@ -742,6 +808,43 @@ async def load_resource_index(session: AsyncSession, tenant_id: UUID) -> dict[st
         }
         for r in rows
     }
+    replica_rows = await _safe_fetch_all(
+        session,
+        """
+        SELECT rr.center_id AS id, rr.mapped_parent_id AS parent_id, rr.name, rr.code, rr.type_key,
+               rr.origin_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at
+        FROM replica_resources rr
+        JOIN fleet_installations fi
+          ON fi.tenant_id = rr.tenant_id AND fi.origin_installation_id = rr.origin_installation_id
+        WHERE rr.tenant_id = :tenant_id AND rr.accessible = TRUE AND rr.status = 'ACTIVE'
+          AND fi.enrollment_state <> 'REVOKED'
+        """,
+        {"tenant_id": tenant_id},
+    )
+    for r in replica_rows:
+        rid = str(r["id"])
+        if rid in out:
+            continue
+        link = str(r.get("link_status") or "OFFLINE").upper()
+        last = r.get("last_seen_at")
+        if link not in {"REVOKED", "AUTH_ERROR", "INCOMPATIBLE", "PAIRING", "UNPAIRED"} and last is not None:
+            try:
+                if (utcnow() - last).total_seconds() > 20:
+                    link = "OFFLINE"
+            except TypeError:
+                pass
+        out[rid] = {
+            "id": rid,
+            "parent_id": str(r["parent_id"]) if r.get("parent_id") else None,
+            "name": str(r.get("name") or ""),
+            "code": str(r.get("code") or ""),
+            "type_key": str(r.get("type_key") or ""),
+            "read_only": True,
+            "origin_installation_id": str(r["origin_installation_id"]) if r.get("origin_installation_id") else None,
+            "origin_label": str(r.get("origin_label") or ""),
+            "link_status": link,
+        }
+    return out
 
 
 def resource_context(index: dict[str, dict[str, Any]], resource_id: Any) -> dict[str, Any]:
@@ -868,13 +971,22 @@ def infer_value_type(declared: str, signal_type: str | None, has_value: bool, va
 
 
 async def signal_resource_map(session: AsyncSession, tenant_id: UUID) -> dict[str, str]:
-    """signal id (lower-case) -> resource id, for every signal of the tenant."""
+    """signal id (lower-case) -> resource id, for every signal of the tenant (local + mirrored Edge)."""
     rows = await fetch_all(
         session,
         "SELECT id, resource_id FROM signal_definitions WHERE tenant_id = :tenant_id AND resource_id IS NOT NULL",
         {"tenant_id": tenant_id},
     )
-    return {str(r["id"]).lower(): str(r["resource_id"]) for r in rows}
+    out = {str(r["id"]).lower(): str(r["resource_id"]) for r in rows}
+    replica_rows = await _safe_fetch_all(
+        session,
+        "SELECT center_id, mapped_resource_id FROM replica_signals "
+        "WHERE tenant_id = :tenant_id AND mapped_resource_id IS NOT NULL AND accessible = TRUE",
+        {"tenant_id": tenant_id},
+    )
+    for r in replica_rows:
+        out.setdefault(str(r["center_id"]).lower(), str(r["mapped_resource_id"]))
+    return out
 
 
 def model_resource_id(

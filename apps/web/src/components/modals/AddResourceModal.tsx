@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { X, FolderPlus, AlertCircle, CheckCircle2, Plus, Loader2 } from 'lucide-react';
+import { X, FolderPlus, AlertCircle, CheckCircle2, Plus, Loader2, Link2, Copy } from 'lucide-react';
 import { ApiError, api } from '../../api/client';
 import { ResourceNode } from '../../types';
 import { translateApiError } from '../../utils/apiErrors';
 import { slugifyResourceCode } from '../../utils/slugify';
-import { allowedChildTypes, buildResourceTree, HierarchyTreeNode } from '../../utils/resourceHierarchy';
+import { allowedChildTypes, buildResourceTree, HierarchyTreeNode, isMirroredResource } from '../../utils/resourceHierarchy';
 import { resourceTypeLabel } from '../common/ResourceTypeIcon';
 import { useDialogA11y } from './useDialogA11y';
 import { ModalPortal } from './ModalPortal';
@@ -19,6 +19,24 @@ export interface NewResourceInput {
   description: string;
 }
 
+export interface DuplicateCandidate {
+  id: string;
+  name: string;
+  code: string;
+  type_key: string;
+  type_name?: string;
+  parent_id?: string | null;
+  parent_name?: string | null;
+  path_code?: string;
+  same_parent?: boolean;
+  signal_count?: number;
+  model_count?: number;
+  mirrored?: boolean;
+  can_link?: boolean;
+  can_clone?: boolean;
+  edge_label?: string | null;
+}
+
 export interface AddResourceModalProps {
   isOpen: boolean;
   onClose: () => void;
@@ -27,6 +45,10 @@ export interface AddResourceModalProps {
   /** Parent preselected when the dialog opens; `null` means top level. */
   defaultParentId?: string | null;
   onAddResource: (input: NewResourceInput) => Promise<void>;
+  /** Create a secondary REFERENCES edge from the chosen parent to an existing asset. */
+  onLinkExisting?: (targetId: string, parentId: string | null) => Promise<void>;
+  /** Clone the configuration of an existing asset as a new local resource. */
+  onCloneExisting?: (sourceId: string, input: NewResourceInput) => Promise<void>;
 }
 
 interface ResourceTypeOption {
@@ -163,6 +185,8 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
   resources,
   defaultParentId = null,
   onAddResource,
+  onLinkExisting,
+  onCloneExisting,
 }) => {
   const dialogRef = useRef<HTMLDivElement>(null);
   const [parentId, setParentId] = useState<string>(TOP_LEVEL);
@@ -185,6 +209,11 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
   // Bulk entry: keep the dialog open after a create, with the same parent and type.
   const [addAnother, setAddAnother] = useState<boolean>(readAddAnother);
   const [addedNames, setAddedNames] = useState<string[]>([]);
+  const [duplicates, setDuplicates] = useState<DuplicateCandidate[]>([]);
+  const [duplicateDismissed, setDuplicateDismissed] = useState(false);
+  const [duplicateBusy, setDuplicateBusy] = useState<'link' | 'clone' | null>(null);
+  const [duplicateError, setDuplicateError] = useState('');
+  const duplicateRequestRef = useRef(0);
   // In-flight guard (R3-DM-04): a double Enter / double click creates the resource once.
   const create = useSubmit((input: NewResourceInput) => onAddResource(input));
   const submitting = create.pending;
@@ -209,6 +238,11 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
     setNameError('');
     setCodeError('');
     setAddedNames([]);
+    setDuplicates([]);
+    setDuplicateDismissed(false);
+    setDuplicateBusy(null);
+    setDuplicateError('');
+    duplicateRequestRef.current += 1;
     setNewTypeOpen(false);
     setNewTypeName('');
     setNewTypeKey('');
@@ -232,11 +266,12 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
     };
   }, [isOpen]);
 
-  const parentOptions = useMemo(() => flattenTree(buildResourceTree(resources)), [resources]);
-  const parent = parentId ? resources.find((item) => item.id === parentId) : undefined;
+  const localResources = useMemo(() => resources.filter((item) => !isMirroredResource(item)), [resources]);
+  const parentOptions = useMemo(() => flattenTree(buildResourceTree(localResources)), [localResources]);
+  const parent = parentId ? localResources.find((item) => item.id === parentId) : undefined;
   const parentPath = useMemo(() => {
     if (!parent) return '';
-    const byId = new Map(resources.map((item) => [item.id, item]));
+    const byId = new Map(localResources.map((item) => [item.id, item]));
     const names: string[] = [];
     const seen = new Set<string>();
     let cursor: ResourceNode | undefined = parent;
@@ -246,7 +281,40 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
       cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
     }
     return names.join(' › ');
-  }, [parent, resources]);
+  }, [parent, localResources]);
+
+  // Advisory duplicate discovery: identical name/code elsewhere shows the three safe choices
+  // (rename, link existing by reference, or clone configuration) without ever auto-merging.
+  useEffect(() => {
+    if (!isOpen) return;
+    const n = name.trim();
+    const c = code.trim();
+    if (n.length < 2 && c.length < 2) {
+      setDuplicates([]);
+      return;
+    }
+    const requestId = ++duplicateRequestRef.current;
+    const timer = window.setTimeout(() => {
+      const params = new URLSearchParams();
+      if (n) params.set('name', n);
+      if (c) params.set('code', c);
+      if (parent?.id) params.set('parent_id', parent.id);
+      api<{ items?: DuplicateCandidate[] }>(`/api/v1/resources/duplicates?${params.toString()}`)
+        .then((res) => {
+          if (duplicateRequestRef.current !== requestId) return;
+          setDuplicates(res?.items || []);
+          setDuplicateDismissed(false);
+          setDuplicateError('');
+        })
+        .catch(() => {
+          if (duplicateRequestRef.current === requestId) {
+            // Advisory lookup failure never blocks creating a resource.
+            setDuplicates([]);
+          }
+        });
+    }, 350);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, name, code, parent?.id]);
 
   // Any type may be created at any level: the ISA-95 matrix only suggests, the Center validates.
   const { recommended, others } = useMemo(() => {
@@ -317,6 +385,60 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
 
   if (!isOpen) return null;
 
+  const handleLinkExisting = async (candidate: DuplicateCandidate) => {
+    if (!parent) {
+      setDuplicateError('Choose a parent location first to link an existing asset.');
+      return;
+    }
+    if (!onLinkExisting) {
+      setDuplicateError('Linking an existing asset is not available here.');
+      return;
+    }
+    setDuplicateBusy('link');
+    setDuplicateError('');
+    try {
+      await onLinkExisting(candidate.id, parent.id);
+      onClose();
+    } catch (caught) {
+      setDuplicateError(translateApiError(caught));
+    } finally {
+      setDuplicateBusy(null);
+    }
+  };
+
+  const handleCloneExisting = async (candidate: DuplicateCandidate) => {
+    if (!onCloneExisting) {
+      setDuplicateError('Cloning configuration is not available here.');
+      return;
+    }
+    const trimmedName = name.trim();
+    const trimmedCode = code.trim();
+    const nameIssue = resourceNameProblem(name) || duplicateSiblingName(localResources, parent?.id, name);
+    const codeIssue = resourceCodeProblem(code);
+    setNameError(nameIssue);
+    setCodeError(codeIssue);
+    if (nameIssue || codeIssue) {
+      setDuplicateError(nameIssue || codeIssue);
+      return;
+    }
+    setDuplicateBusy('clone');
+    setDuplicateError('');
+    try {
+      await onCloneExisting(candidate.id, {
+        name: trimmedName,
+        code: trimmedCode,
+        type: candidate.type_key || type,
+        parent_id: parent ? parent.id : null,
+        description: description.trim(),
+      });
+      onClose();
+    } catch (caught) {
+      setDuplicateError(translateApiError(caught));
+    } finally {
+      setDuplicateBusy(null);
+    }
+  };
+
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
     setError('');
@@ -326,7 +448,7 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
     const trimmedName = name.trim();
     const trimmedCode = code.trim();
     if (create.isRunning()) return;
-    const nameIssue = resourceNameProblem(name) || duplicateSiblingName(resources, parent?.id, name);
+    const nameIssue = resourceNameProblem(name) || duplicateSiblingName(localResources, parent?.id, name);
     const codeIssue = resourceCodeProblem(code);
     setNameError(nameIssue);
     setCodeError(codeIssue);
@@ -438,6 +560,85 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
               <div role="alert" className="p-3 bg-red-50 border border-red-200 rounded-lg flex items-center gap-2 text-red-700 text-xs">
                 <AlertCircle className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>{error}</span>
+              </div>
+            )}
+
+            {duplicates.length > 0 && !duplicateDismissed && (
+              <div className="p-3 bg-amber-50 border border-amber-200 rounded-lg space-y-2.5 text-xs" role="region" aria-label="Possible existing resources">
+                <div className="flex items-start gap-2">
+                  <AlertCircle className="w-4 h-4 text-amber-600 mt-0.5 shrink-0" aria-hidden="true" />
+                  <div>
+                    <p className="font-semibold text-amber-900">Possible existing asset found</p>
+                    <p className="text-amber-800 mt-0.5">
+                      A resource with this name or code already exists. A duplicate name does not mean it is the same device. Choose one of the options below, or keep editing to create a separate resource.
+                    </p>
+                  </div>
+                </div>
+                {duplicateError && (
+                  <p role="alert" className="text-red-700 bg-red-50 border border-red-200 rounded px-2 py-1">{duplicateError}</p>
+                )}
+                <ul className="space-y-2">
+                  {duplicates.slice(0, 3).map((cand) => (
+                    <li key={cand.id} className="bg-white border border-amber-200 rounded-lg p-2.5 space-y-1.5">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="font-semibold text-slate-800">
+                          {cand.name}{' '}
+                          <span className="font-mono text-[11px] text-slate-500">{cand.code}</span>
+                        </span>
+                        <span className="text-[10px] text-slate-500">
+                          {resourceTypeLabel(cand.type_key)}
+                          {cand.mirrored
+                            ? ` · Mirrored from ${cand.edge_label || 'Edge'}`
+                            : ` · ${cand.signal_count || 0} signals · ${cand.model_count || 0} models`}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-slate-500 truncate" title={cand.path_code || ''}>
+                        {cand.path_code || cand.parent_name || 'Top level'}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          disabled={Boolean(duplicateBusy) || submitting}
+                          onClick={() => {
+                            setDuplicateDismissed(true);
+                            document.getElementById('add-resource-name')?.focus();
+                          }}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          Rename or change code
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(duplicateBusy) || submitting || !parent || !onLinkExisting || Boolean(cand.mirrored) || Boolean(cand.same_parent)}
+                          title={
+                            !parent
+                              ? 'Choose a parent first to link an existing asset'
+                              : cand.mirrored
+                                ? 'Mirrored Edge assets are read-only'
+                                : cand.same_parent
+                                  ? 'This asset is already under the selected parent'
+                                  : 'Add a secondary reference from the selected parent to this asset'
+                          }
+                          onClick={() => void handleLinkExisting(cand)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-[#2A82E7] font-semibold hover:bg-blue-50 disabled:opacity-50"
+                        >
+                          <Link2 className="w-3 h-3" aria-hidden="true" />
+                          {duplicateBusy === 'link' ? 'Linking…' : 'Link existing asset'}
+                        </button>
+                        <button
+                          type="button"
+                          disabled={Boolean(duplicateBusy) || submitting || !onCloneExisting || Boolean(cand.mirrored)}
+                          title={cand.mirrored ? 'Mirrored Edge assets are read-only' : 'Create a new local resource with this configuration (no signals or bindings)'}
+                          onClick={() => void handleCloneExisting(cand)}
+                          className="inline-flex items-center gap-1 px-2 py-1 rounded-md border border-slate-200 bg-white text-slate-700 font-semibold hover:bg-slate-50 disabled:opacity-50"
+                        >
+                          <Copy className="w-3 h-3" aria-hidden="true" />
+                          {duplicateBusy === 'clone' ? 'Cloning…' : 'Clone configuration'}
+                        </button>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
               </div>
             )}
 
@@ -597,7 +798,7 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
                   }}
                   onBlur={() => {
                     // Validate what was typed; an untouched empty field is only reported on submit.
-                    if (name) setNameError(resourceNameProblem(name) || duplicateSiblingName(resources, parent?.id, name));
+                    if (name) setNameError(resourceNameProblem(name) || duplicateSiblingName(localResources, parent?.id, name));
                   }}
                   placeholder={examples.name}
                   className={`${FIELD_BASE} ${nameError ? FIELD_ERROR : FIELD_OK}`}
@@ -690,7 +891,7 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
               <Button type="button" variant="outline" onClick={onClose} disabled={submitting}>
                 {addedNames.length ? 'Done' : 'Cancel'}
               </Button>
-              <Button type="submit" variant="primary" disabled={submitting || !type}>
+              <Button type="submit" variant="primary" disabled={submitting || Boolean(duplicateBusy) || !type}>
                 {submitting ? 'Creating…' : 'Create resource'}
               </Button>
             </div>

@@ -65,7 +65,8 @@ import {
 import { DashboardCanvas, type CanvasEditProps } from '../../../features/dashboard/components/DashboardCanvas';
 import { type CanvasModeEditProps } from '../../../features/dashboard/canvas/CoordinateCanvas';
 import { PopupTrendDialog } from '../../../features/dashboard/components/PopupTrendDialog';
-import { DashboardStatusChip, LiveIndicator, RefreshSelect, TimeRangePicker, VariableBar } from '../../../features/dashboard/components/controls';
+import { DataFreshnessIndicator, DashboardStatusChip, LiveIndicator, RefreshSelect, TimeRangePicker, VariableBar } from '../../../features/dashboard/components/controls';
+import { MissingBindingsBanner } from '../../../features/dashboard/components/MissingBindingsBanner';
 import { WidgetDataDialog, WidgetFullscreenDialog } from '../../../features/dashboard/components/WidgetDialogs';
 import {
   applyGridLayout,
@@ -83,10 +84,11 @@ import {
   normalizeDocument,
   removeCanvasObjects,
   sourceFromToken,
+  sourceKey,
   structuredCloneSafe,
 } from '../../../features/dashboard/document';
 import { useSymbolTypes, useThemePresets, useWidgetRegistry } from '../../../features/dashboard/registry';
-import { DashboardRuntimeProvider, useRuntimeStatus } from '../../../features/dashboard/runtime/RuntimeProvider';
+import { DashboardRuntimeProvider, useRuntimeFreshness, useRuntimeStatus } from '../../../features/dashboard/runtime/RuntimeProvider';
 import { isUuid } from '../../../features/dashboard/nav';
 import { useSourceCatalog } from '../../../features/dashboard/sources';
 import { resolveTheme } from '../../../features/dashboard/theme';
@@ -338,6 +340,27 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   // ---------------------------------------------------------------- mutations
 
   const updateDoc = useCallback((fn: (d: DashboardDocument) => DashboardDocument, coalesce?: string) => history.apply((s) => ({ document: fn(s.document) }), coalesce), [history]);
+  const approveBindingCandidate = useCallback(
+    (oldSource: import('../../../features/dashboard/types').SourceRef, newSource: import('../../../features/dashboard/types').SourceRef) => {
+      const oldKey = sourceKey(oldSource);
+      updateDoc(
+        (d) => ({
+          ...d,
+          widgets: d.widgets.map((w) => ({
+            ...w,
+            bindings: (w.bindings || []).map((b) => (sourceKey(b.source) === oldKey ? { ...b, source: newSource } : b)),
+          })),
+          objects: (d.objects || []).map((o) => ({
+            ...o,
+            bindings: (o.bindings || []).map((b) => (sourceKey(b.source) === oldKey ? { ...b, source: newSource } : b)),
+          })),
+        }),
+        `rebind:${oldKey}`,
+      );
+      show({ message: 'Replaced the missing source in the draft. The published revision is unchanged until you Publish.', tone: 'success' });
+    },
+    [updateDoc, show],
+  );
   const updateWidget = useCallback(
     (id: string, fn: (w: DashboardWidget) => DashboardWidget, coalesce?: string) =>
       updateDoc((d) => ({ ...d, widgets: d.widgets.map((w) => (w.id === id ? fn(w) : w)) }), coalesce),
@@ -1024,6 +1047,8 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
               refresh={runRefresh || doc.settings.refresh}
               setRefresh={setRunRefresh}
               resources={catalog.catalog?.resources || []}
+              catalogItems={catalog.catalog?.items || []}
+              onApproveSelected={approveBindingCandidate}
               atCap={atCap}
               maxWidgets={maxWidgets}
               tooBig={tooBig}
@@ -1113,6 +1138,21 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                       }
                       propertySpecs={registry?.property_specs}
                       pidFeatures={customSymbolCap > 0}
+                      catalogItems={catalog.catalog?.items || []}
+                      onChangeSource={(bindingId, source) => {
+                        updateDoc(
+                          (d) => ({
+                            ...d,
+                            objects: (d.objects || []).map((o) =>
+                              o.id === selectedObject.id
+                                ? { ...o, bindings: (o.bindings || []).map((b) => (b.id === bindingId ? { ...b, source } : b)) }
+                                : o,
+                            ),
+                          }),
+                          `obj-src:${bindingId}`,
+                        );
+                        show({ message: 'Replaced the object source in the draft. The published revision is unchanged until you Publish.', tone: 'success' });
+                      }}
                       onChangeObject={(patch, coalesce) =>
                         updateDoc(
                           (d) => ({ ...d, objects: (d.objects || []).map((o) => (o.id === selectedObject.id ? patch(o) : o)) }),
@@ -1277,13 +1317,16 @@ const CanvasHeader: React.FC<{
   refresh: RefreshPolicy;
   setRefresh: (r: RefreshPolicy) => void;
   resources: import('../../../features/dashboard/types').SourceResource[];
+  catalogItems?: import('../../../features/dashboard/types').SourceItem[];
+  onApproveSelected?: (oldSource: import('../../../features/dashboard/types').SourceRef, newSource: import('../../../features/dashboard/types').SourceRef) => void;
   atCap: boolean;
   maxWidgets: number;
   tooBig: boolean;
-}> = ({ preview, doc, hidden, defs, onShow, runVars, setRunVar, range, setRange, refresh, setRefresh, resources, atCap, maxWidgets, tooBig }) => {
+}> = ({ preview, doc, hidden, defs, onShow, runVars, setRunVar, range, setRange, refresh, setRefresh, resources, catalogItems, onApproveSelected, atCap, maxWidgets, tooBig }) => {
   const status = useRuntimeStatus();
+  const freshness = useRuntimeFreshness();
   const now = useNow(5000);
-  const hasDataBindings = doc.widgets.some((w) => w.bindings.length > 0);
+  const hasDataBindings = doc.widgets.some((w) => w.bindings.length > 0) || (doc.objects || []).some((o) => (o.bindings || []).length > 0);
   const denseTimeseries = doc.widgets.filter((w) => w.type === 'timeseries').length > 12;
   return (
     <div className="shrink-0 px-3 pt-2.5 space-y-2">
@@ -1295,6 +1338,7 @@ const CanvasHeader: React.FC<{
               <TimeRangePicker value={range} onChange={setRange} ariaLabel="Preview time range" />
               <RefreshSelect value={refresh} onChange={setRefresh} onRefreshNow={status.refresh} busy={status.pending > 0} />
               <LiveIndicator stream={status.stream} lastUpdateAt={status.lastUpdateAt} now={now} />
+              <DataFreshnessIndicator freshness={freshness} />
             </>
           ) : (
             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-[#475569] border border-[#D4DFEC]">
@@ -1332,6 +1376,12 @@ const CanvasHeader: React.FC<{
       )}
       {preview && <p className="text-[11px] text-[#657794]">Preview: as viewers see it (with your unsaved changes). Variable and time choices here are not saved.</p>}
       {status.resolveError && <p className="text-[11px] text-red-700">Data sources could not be resolved: {status.resolveError}</p>}
+      <MissingBindingsBanner
+        catalogItems={catalogItems || []}
+        readOnly={preview}
+        onApprove={preview ? undefined : (d, c) => onApproveSelected?.(d.source, c.source)}
+        className="mb-1"
+      />
     </div>
   );
 };

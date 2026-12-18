@@ -77,10 +77,19 @@ async def _enforce_path_object_scope(
     if not refs:
         return
     tenant_id = as_uuid(principal["tenant_id"])
-    for _parameter, table, object_id in refs:
+    for parameter, table, object_id in refs:
+        if parameter == "remote_dashboard_id":
+            sql = """SELECT 1 AS found FROM replica_dashboards rd
+                JOIN fleet_installations fi ON fi.tenant_id = rd.tenant_id
+                  AND fi.origin_installation_id = rd.origin_installation_id
+                WHERE rd.center_id = :id AND rd.tenant_id = :tenant_id
+                  AND rd.accessible = TRUE AND fi.enrollment_state = 'CONFIRMED'
+                  AND rd.published_revision > 0 LIMIT 1"""
+        else:
+            sql = f"SELECT 1 AS found FROM {table} WHERE id = :id AND tenant_id = :tenant_id LIMIT 1"
         found = await fetch_one(
             session,
-            f"SELECT 1 AS found FROM {table} WHERE id = :id AND tenant_id = :tenant_id LIMIT 1",
+            sql,
             {"id": object_id, "tenant_id": tenant_id},
         )
         if found is None:
