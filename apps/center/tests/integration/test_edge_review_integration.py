@@ -2831,3 +2831,42 @@ async def test_real_pg_receiver_two_batches_sparse_and_replay_cost():
         sa_event.remove(engine.sync_engine, "before_cursor_execute", count_sql)
         await _purge_committed_tenant(engine, tid)
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_real_pg_nested_mount_scope_two_origins():
+    from factorix.application.replication import mounts, adapters
+    from factorix.application.fleet.service import get_fleet_edge
+    from factorix.platform.errors import AppError
+    async with _pg() as session:
+        tid, parent, typ = uuid4(), uuid4(), uuid4()
+        await _seed_tenant(session, tid)
+        await _sql(session, "INSERT INTO resource_types (id,tenant_id,key,name,category) VALUES (:id,:tid,'site','Site','ASSET')", id=typ,tid=tid)
+        await _sql(session, "INSERT INTO resources (id,tenant_id,type_id,code,name,created_at,updated_at) VALUES (:id,:tid,:typ,'BD','Binh Duong',now(),now())", id=parent,tid=tid,typ=typ)
+        peers=[]
+        for _ in range(2):
+            origin,otid=uuid4(),uuid4()
+            fleet=await _seed_replica_peer(session,tid=tid,origin=origin,origin_tenant=otid)
+            nodes=[]
+            for code,parent_id in [('origin',None),('FACTORY',0),('KF-301',1),('sibling',0)]:
+                oid,cid=uuid4(),uuid4(); mapped_parent=nodes[parent_id][1] if parent_id is not None else None
+                await _sql(session,"INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES (:id,:tid,:oi,:ot,'resource',:oid,:cid)",id=uuid4(),tid=tid,oi=origin,ot=otid,oid=oid,cid=cid)
+                await _sql(session,"INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,mapped_parent_id,type_key,code,name) VALUES (:cid,:tid,:oi,:oid,:pid,'machine',:code,:code)",cid=cid,tid=tid,oi=origin,oid=oid,pid=mapped_parent,code=code)
+                nodes.append((oid,cid))
+            await _sql(session,"INSERT INTO replica_catalog_state (tenant_id,origin_installation_id,origin_tenant_id,applied_revision,scope_revision) VALUES (:tid,:oi,:ot,3,2)",tid=tid,oi=origin,ot=otid)
+            opts=dict(tenant_id=tid,actor_id=uuid4(),fleet_id=fleet,center_parent_id=parent,origin_root_id=nodes[1][0],expected_catalog_revision=3)
+            with pytest.raises(AppError) as stale:
+                await mounts.attach_or_move_mount(session,**opts,expected_scope_revision=1)
+            assert stale.value.code=='SCOPE_CONFLICT'
+            result=await mounts.attach_or_move_mount(session,**opts,expected_scope_revision=2)
+            assert result['status']=='ACTIVE'
+            peers.append((fleet,nodes))
+        rows=await mounts.load_mounted_resource_rows(session,tid)
+        assert {r['id'] for r in rows}=={str(n[i][1]) for _,n in peers for i in (1,2)}
+        index=await adapters.load_replica_resource_index(session,tid)
+        assert all(index[str(n[1][1])]['parent_id']==str(parent) for _,n in peers)
+        assert all(not index[str(n[3][1])]['business_mounted'] for _,n in peers)
+        fleet,nodes=peers[0]
+        await _sql(session,'UPDATE replica_resources SET accessible=false WHERE center_id=:id',id=nodes[1][1])
+        assert (await get_fleet_edge(session,tenant_id=tid,fleet_id=fleet))['mount_status']=='SCOPE_CONFLICT'
+        assert {r['id'] for r in await mounts.load_mounted_resource_rows(session,tid)}=={str(peers[1][1][i][1]) for i in (1,2)}
