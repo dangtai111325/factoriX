@@ -7,8 +7,9 @@ auth, or session-tracking state machine is exercised here.
 from __future__ import annotations
 
 import json
+from dataclasses import FrozenInstanceError
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, get_args
 
 import pytest
 
@@ -20,6 +21,7 @@ from factorix_core.contracts.replication_live import (
     ErrorCode,
     Hello,
     LiveAck,
+    LiveMessage,
     LiveMessageType,
     LiveOrderEvidence,
     LiveProtocolError,
@@ -30,6 +32,7 @@ from factorix_core.contracts.replication_live import (
     Ping,
     Pong,
     ResyncRequired,
+    SnapshotAck,
     SnapshotBegin,
     SnapshotChunk,
     SnapshotEnd,
@@ -786,3 +789,140 @@ def test_snapshot_begin_scope_and_resync_scope_bounds() -> None:
             }
         )
     assert exc2.value.code == ErrorCode.INVALID_FIELD
+
+
+# --------------------------------------------------------------------------- SnapshotAck discriminated LIVE_ACK
+
+
+def _snapshot_ack_dict(**overrides: Any) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "version": 1,
+        "type": "LIVE_ACK",
+        "session": SESSION,
+        "snapshot_id": SNAPSHOT_ID,
+        "generation": GENERATION,
+        "ack_kind": AckKind.APPLIED.value,
+        "credit_items": 250,
+        "credit_bytes": 256 * 1024,
+    }
+    payload.update(overrides)
+    return payload
+
+
+def test_snapshot_ack_strict_union_roundtrip_and_immutability() -> None:
+    ack = SnapshotAck(
+        session=SESSION,
+        snapshot_id=SNAPSHOT_ID,
+        generation=GENERATION,
+        credit_items=12,
+        credit_bytes=4096,
+    )
+    assert ack.ack_kind == AckKind.APPLIED.value
+    encoded = encode_live_message(ack)
+    decoded = decode_live_message(encoded)
+    assert isinstance(decoded, SnapshotAck)
+    assert not isinstance(decoded, LiveAck)
+    assert decoded == ack
+    assert encode_live_message(decoded) == encoded
+    wire = json.loads(encoded)
+    assert set(wire) == {
+        "version", "type", "session", "snapshot_id", "generation",
+        "ack_kind", "credit_items", "credit_bytes",
+    }
+    assert wire["type"] == "LIVE_ACK"
+    assert wire["ack_kind"] == "APPLIED"
+    assert "frame_seq" not in wire
+
+    with pytest.raises(FrozenInstanceError):
+        ack.session = "other-session"  # type: ignore[misc]
+
+    frame_ack = decode_live_message(
+        _wire({
+            "version": 1,
+            "type": "LIVE_ACK",
+            "session": SESSION,
+            "frame_seq": 7,
+            "ack_kind": AckKind.APPLIED.value,
+            "credit_items": 1,
+            "credit_bytes": 64,
+        })
+    )
+    assert isinstance(frame_ack, LiveAck)
+    assert not isinstance(frame_ack, SnapshotAck)
+    assert "snapshot_id" not in json.loads(encode_live_message(frame_ack))
+
+    union_args = get_args(LiveMessage)
+    assert SnapshotAck in union_args and LiveAck in union_args
+
+
+def test_snapshot_ack_strict_wire_errors_and_credit_bounds() -> None:
+    valid = decode_live_message(_wire(_snapshot_ack_dict()))
+    assert isinstance(valid, SnapshotAck)
+    assert valid.ack_kind == AckKind.APPLIED.value
+
+    for bad_kind in ("STAGED", "DUPLICATE", "REJECTED", "applied", 1):
+        with pytest.raises(LiveProtocolError) as kind_exc:
+            decode_live_message(_wire(_snapshot_ack_dict(ack_kind=bad_kind)))
+        assert kind_exc.value.code == ErrorCode.INVALID_FIELD
+
+    missing_kind = _snapshot_ack_dict()
+    missing_kind.pop("ack_kind")
+    with pytest.raises(LiveProtocolError) as miss_kind_exc:
+        decode_live_message(_wire(missing_kind))
+    assert miss_kind_exc.value.code == ErrorCode.MISSING_FIELD
+
+    for field in ("snapshot_id", "generation"):
+        missing = _snapshot_ack_dict()
+        missing.pop(field)
+        with pytest.raises(LiveProtocolError) as missing_exc:
+            decode_live_message(_wire(missing))
+        assert missing_exc.value.code == ErrorCode.MISSING_FIELD
+
+    with pytest.raises(LiveProtocolError) as mixed_exc:
+        decode_live_message(_wire(_snapshot_ack_dict(frame_seq=3)))
+    assert mixed_exc.value.code == ErrorCode.INVALID_FIELD
+
+    frame_with_snapshot = {
+        "version": 1,
+        "type": "LIVE_ACK",
+        "session": SESSION,
+        "frame_seq": 3,
+        "snapshot_id": SNAPSHOT_ID,
+        "ack_kind": AckKind.APPLIED.value,
+        "credit_items": 1,
+        "credit_bytes": 64,
+    }
+    with pytest.raises(LiveProtocolError) as frame_mix_exc:
+        decode_live_message(_wire(frame_with_snapshot))
+    assert frame_mix_exc.value.code == ErrorCode.INVALID_FIELD
+
+    for bad_credits in (
+        {"credit_items": -1},
+        {"credit_bytes": -1},
+        {"credit_items": LiveSessionLimits().max_credit_items + 1},
+        {"credit_bytes": LiveSessionLimits().max_credit_bytes + 1},
+    ):
+        with pytest.raises(LiveProtocolError) as credit_exc:
+            decode_live_message(_wire(_snapshot_ack_dict(**bad_credits)))
+        assert credit_exc.value.code == ErrorCode.VALUE_OUT_OF_RANGE
+
+    for bad_type in ({"credit_items": True}, {"credit_bytes": 1.0}):
+        with pytest.raises(LiveProtocolError) as type_exc:
+            decode_live_message(_wire(_snapshot_ack_dict(**bad_type)))
+        assert type_exc.value.code == ErrorCode.INVALID_FIELD
+
+    for field in ("session", "snapshot_id", "generation"):
+        with pytest.raises(LiveProtocolError) as id_exc:
+            decode_live_message(_wire(_snapshot_ack_dict(**{field: "bad id"})))
+        assert id_exc.value.code == ErrorCode.INVALID_ID
+
+    with pytest.raises(LiveProtocolError) as direct_exc:
+        SnapshotAck(
+            session=SESSION,
+            snapshot_id=SNAPSHOT_ID,
+            generation=GENERATION,
+            credit_items=1,
+            credit_bytes=64,
+            ack_kind="STAGED",  # type: ignore[arg-type]
+        )
+    assert direct_exc.value.code == ErrorCode.INVALID_FIELD

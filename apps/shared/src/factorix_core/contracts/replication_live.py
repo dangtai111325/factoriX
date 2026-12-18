@@ -23,7 +23,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 
 PROTOCOL_VERSION = 1
 
@@ -97,6 +97,15 @@ class ErrorCode(StrEnum):
     INVALID_QUALITY = "INVALID_QUALITY"
     CHUNK_HASH_MISMATCH = "CHUNK_HASH_MISMATCH"
     MANIFEST_MISMATCH = "MANIFEST_MISMATCH"
+    SNAPSHOT_NOT_ACTIVE = "SNAPSHOT_NOT_ACTIVE"
+    SNAPSHOT_EXPIRED = "SNAPSHOT_EXPIRED"
+    SNAPSHOT_MISMATCH = "SNAPSHOT_MISMATCH"
+    SNAPSHOT_INCOMPLETE = "SNAPSHOT_INCOMPLETE"
+    SNAPSHOT_LIMIT_EXCEEDED = "SNAPSHOT_LIMIT_EXCEEDED"
+    SNAPSHOT_SCOPE_MISMATCH = "SNAPSHOT_SCOPE_MISMATCH"
+    CHUNK_INDEX_OUT_OF_RANGE = "CHUNK_INDEX_OUT_OF_RANGE"
+    CHUNK_HASH_CONFLICT = "CHUNK_HASH_CONFLICT"
+    REVISION_MISMATCH = "REVISION_MISMATCH"
 
 
 class LiveProtocolError(ValueError):
@@ -477,6 +486,36 @@ class LiveAck:
 
 
 @dataclass(frozen=True, slots=True)
+class SnapshotAck:
+    """LIVE_ACK discriminated by snapshot_id+generation (no frame_seq); snapshot commits only."""
+
+    session: str
+    snapshot_id: str
+    generation: str
+    credit_items: int
+    credit_bytes: int
+    ack_kind: Literal["APPLIED"] = AckKind.APPLIED.value
+    version: int = PROTOCOL_VERSION
+    type: str = LiveMessageType.LIVE_ACK.value
+
+    def __post_init__(self) -> None:
+        if self.ack_kind != AckKind.APPLIED.value:
+            raise _fail(ErrorCode.INVALID_FIELD, "SnapshotAck ack_kind must be APPLIED.", "ack_kind")
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "version": self.version,
+            "type": self.type,
+            "session": self.session,
+            "snapshot_id": self.snapshot_id,
+            "generation": self.generation,
+            "ack_kind": self.ack_kind,
+            "credit_items": self.credit_items,
+            "credit_bytes": self.credit_bytes,
+        }
+
+
+@dataclass(frozen=True, slots=True)
 class Credit:
     session: str
     credit_items: int
@@ -552,6 +591,7 @@ LiveMessage = (
     | Delta
     | Observed
     | LiveAck
+    | SnapshotAck
     | Credit
     | ResyncRequired
     | Ping
@@ -1173,6 +1213,40 @@ def decode_live_message(
         return cls(session=session, frame_seq=frame_seq, catalog_rev=catalog_rev, policy_rev=policy_rev, items=items)
 
     if message_type is LiveMessageType.LIVE_ACK:
+        has_snapshot_fields = "snapshot_id" in data or "generation" in data
+        if has_snapshot_fields and "frame_seq" in data:
+            raise _fail(ErrorCode.INVALID_FIELD, "LIVE_ACK cannot mix frame_seq and snapshot fields.", "frame_seq")
+        if has_snapshot_fields:
+            allowed = frozenset({
+                "version", "type", "session", "snapshot_id", "generation",
+                "ack_kind", "credit_items", "credit_bytes",
+            })
+            _reject_unknown_fields(data, allowed, field_name="LIVE_ACK")
+            session = _parse_token_field(data, "session", field_name="session", max_bytes=active_limits.max_id_bytes)
+            snapshot_id = _parse_token_field(
+                data, "snapshot_id", field_name="snapshot_id", max_bytes=active_limits.max_id_bytes
+            )
+            generation = _parse_token_field(
+                data, "generation", field_name="generation", max_bytes=active_limits.max_id_bytes
+            )
+            assert session is not None and snapshot_id is not None and generation is not None
+            ack_kind = _require(data, "ack_kind", field_name="ack_kind")
+            if ack_kind != AckKind.APPLIED.value:
+                raise _fail(ErrorCode.INVALID_FIELD, "Snapshot LIVE_ACK requires ack_kind APPLIED.", "ack_kind")
+            return SnapshotAck(
+                session=session,
+                snapshot_id=snapshot_id,
+                generation=generation,
+                ack_kind=ack_kind,
+                credit_items=_parse_int_field(
+                    data, "credit_items", field_name="credit_items", minimum=0,
+                    maximum=active_limits.session.max_credit_items,
+                ),
+                credit_bytes=_parse_int_field(
+                    data, "credit_bytes", field_name="credit_bytes", minimum=0,
+                    maximum=active_limits.session.max_credit_bytes,
+                ),
+            )
         allowed = frozenset({"version", "type", "session", "frame_seq", "ack_kind", "credit_items", "credit_bytes"})
         _reject_unknown_fields(data, allowed, field_name="LIVE_ACK")
         session = _parse_token_field(data, "session", field_name="session", max_bytes=active_limits.max_id_bytes)
@@ -1250,7 +1324,7 @@ def encode_live_message(message: LiveMessage, *, limits: LiveProtocolLimits | No
     """Serialize one message to canonical UTF-8 JSON and enforce the frame byte bound."""
     active_limits = _validate_limits(DEFAULT_LIMITS if limits is None else limits)
     if not isinstance(message, (Hello, Accept, SnapshotBegin, SnapshotChunk, SnapshotEnd, Delta,
-                                Observed, LiveAck, Credit, ResyncRequired, Ping, Pong)):
+                                Observed, LiveAck, SnapshotAck, Credit, ResyncRequired, Ping, Pong)):
         raise _fail(ErrorCode.INVALID_FRAME_TYPE, "Unsupported protocol message type.")
     try:
         encoded = _canonical_bytes(message.to_dict())
