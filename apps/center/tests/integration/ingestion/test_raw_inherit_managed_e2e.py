@@ -717,6 +717,19 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
             assert [float(point['value']) for point in series['points']]==[10.,20.]
             assert all(point['record_kind']=='MANAGED_RECORDED' for point in series['points'])
             assert series['recorded_in'][0]['token']==f'subtable:{db}.{sigsub}:value_f64'
+            payload={'sources':[f'subtable:{db}.{sigsub}:value_f64'],'start':(base-timedelta(seconds=1)).isoformat(),'end':(base+timedelta(seconds=15)).isoformat(),'mode':'recorded','resolution':'raw'}
+            explicit=await query_historian(session,tid,payload,history_provider=TDengineHistoryRepository(td))
+            assert [float(point['value']) for point in explicit['series_list'][0]['points']]==[10.,20.]
+        await pg.execute("UPDATE fleet_installations SET enrollment_state='REVOKED' WHERE id=$1",fleet)
+        from factorix.platform.errors import AppError
+        async with maker() as session:
+            with pytest.raises(AppError) as denied:
+                await query_historian(session,tid,payload,history_provider=TDengineHistoryRepository(td))
+            assert denied.value.code=='NOT_FOUND'
+            payload['sources']=[str(sig_mapped)]
+            revoked=await query_historian(session,tid,payload,history_provider=TDengineHistoryRepository(td))
+            assert revoked['series_list'][0]['points']==[]
+            assert not revoked['series_list'][0].get('recorded_in')
     finally:
         if seeded is not None:
             tid=seeded['tenant_id']; REC.invalidate_bindings(tid)
