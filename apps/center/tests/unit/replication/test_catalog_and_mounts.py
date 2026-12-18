@@ -267,7 +267,7 @@ async def test_snapshot_activation_dual_origins_duplicate_codes_and_delta_gaps(m
 async def test_mount_move_and_detach_preserve_ids_and_reject_mirror_parent(monkeypatch: pytest.MonkeyPatch) -> None:
     tenant_id = uuid4()
     fleet_id = uuid4()
-    origin_inst = uuid4()
+    origin_inst, origin_tenant = uuid4(), uuid4()
     center_parent = uuid4()
     mirrored_parent = uuid4()
 
@@ -275,7 +275,7 @@ async def test_mount_move_and_detach_preserve_ids_and_reject_mirror_parent(monke
 
     async def fake_fetch_one(_s: Any, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
         if "FROM fleet_installations" in sql:
-            return {"id": fleet_id, "origin_installation_id": origin_inst, "enrollment_state": "CONFIRMED", "label": "Edge 1", "link_status": "ONLINE"}
+            return {"id": fleet_id, "origin_installation_id": origin_inst, "origin_tenant_id": origin_tenant, "enrollment_state": "CONFIRMED", "label": "Edge 1", "link_status": "ONLINE"}
         if "FROM replica_identity_map" in sql:
             if str(params["cid"]) == str(mirrored_parent):
                 return {"kind": "resource", "origin_installation_id": origin_inst}
