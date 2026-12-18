@@ -458,6 +458,13 @@ async def delete_dashboard(session: AsyncSession, tenant_id: UUID, actor: UUID, 
     (409 ``NOT_ARCHIVED``). ``force=True`` (``DELETE ...?force=true``) deletes a dashboard in any state.
     """
     current = await _load(session, tenant_id, dashboard_id)
+    if current.get("archived_at") is None and not force:
+        raise AppError(409,"NOT_ARCHIVED","Only an archived dashboard can be deleted permanently. Archive it first.")
+    refs = await store.external_delete_references(session,tenant_id,dashboard_id)
+    if refs:
+        raise AppError(409,"DELETE_BLOCKED","Dashboard is referenced by: "+", ".join(refs))
+    from factorix.application.replication.catalog_export import record_catalog_change
+    await record_catalog_change(session,tenant_id=tenant_id,entity_kind="dashboard",entity_id=dashboard_id,operation="TOMBSTONE",payload={"status":"DELETED"})
     if current.get("archived_at") is not None:
         revisions = await store.delete_archived_dashboard(session, tenant_id, dashboard_id)
     elif force:
@@ -467,12 +474,6 @@ async def delete_dashboard(session: AsyncSession, tenant_id: UUID, actor: UUID, 
     if revisions is None:  # unarchived (or deleted) concurrently
         raise AppError(409, "NOT_ARCHIVED", "Only an archived dashboard can be deleted permanently. Archive it first.")
     document, _notes = draft_document(current)
-    from factorix.application.replication.catalog_export import emit_catalog_change_safely
-
-    await emit_catalog_change_safely(
-        session, tenant_id=tenant_id, entity_kind="dashboard", entity_id=dashboard_id,
-        operation="TOMBSTONE", payload={"status": "DELETED"},
-    )
     await _audit(session, tenant_id, actor, "DASHBOARD_DELETE", dashboard_id, correlation_id,
                  before={"name": current["name"], "version": int(current["version"]),
                          "published_revision": current.get("published_revision"), "widget_count": len(document["widgets"]),

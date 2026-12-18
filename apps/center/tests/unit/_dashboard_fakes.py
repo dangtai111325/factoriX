@@ -263,6 +263,11 @@ def install_store(monkeypatch: Any, store_fake: DashboardStore) -> None:
                  "list_templates", "get_template", "insert_template", "delete_template", "update_template"):
         monkeypatch.setattr(store, name, getattr(store_fake, name))
     monkeypatch.setattr(service, "audit", store_fake.audit)
+    from factorix.application.replication import catalog_export
+    async def journal(_s,**kwargs): return 1
+    async def no_external_refs(_s,_tenant,_id): return []
+    monkeypatch.setattr(catalog_export,"record_catalog_change",journal)
+    monkeypatch.setattr(store,"external_delete_references",no_external_refs)
 
 
 def new_id() -> str:

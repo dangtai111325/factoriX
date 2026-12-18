@@ -165,6 +165,16 @@ async def get_revision(session: AsyncSession, dashboard_id: UUID, revision: int)
     )
 
 
+async def external_delete_references(session: AsyncSession, tenant_id: UUID, dashboard_id: UUID) -> list[str]:
+    params = {"tenant_id":tenant_id,"id":dashboard_id,"needle":f"%{dashboard_id}%"}
+    checks = (
+        ("Other dashboards", "SELECT 1 FROM dashboards WHERE tenant_id=:tenant_id AND id<>:id AND draft_json::text ILIKE :needle"),
+        ("Published revisions", "SELECT 1 FROM dashboard_revisions r JOIN dashboards d ON d.id=r.dashboard_id WHERE d.tenant_id=:tenant_id AND d.id<>:id AND COALESCE(r.document_json::text,r.widget_configs_json::text) ILIKE :needle"),
+        ("Templates", "SELECT 1 FROM dashboard_templates WHERE tenant_id=:tenant_id AND document_json::text ILIKE :needle"),
+    )
+    return [label for label, sql in checks if await fetch_one(session,sql+" LIMIT 1",params)]
+
+
 async def delete_archived_dashboard(session: AsyncSession, tenant_id: UUID, dashboard_id: UUID) -> int | None:
     """Permanently delete an *archived* dashboard and its revisions (same transaction as the caller).
 
