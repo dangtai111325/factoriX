@@ -76,12 +76,17 @@ test('matchRebindCandidates offers explicit old → new candidates without mutat
   const fields = [
     item({ token: 'mod:m2:spindle/load', kind: 'model_field', key: 'load', model_id: 'm2', model_name: 'Other', field_path: 'spindle/load', resource_id: 'm2' }),
     item({ token: 'mod:m1:spindle/load', kind: 'model_field', key: 'load', model_id: 'm1', model_name: 'Spindle', field_path: 'spindle/load', resource_id: 'm1' }),
+    item({ token: 'mod:m3:spindle/load', kind: 'model_field', key: 'load', model_id: 'm3', model_name: 'Replacement', field_path: 'spindle/load', resource_id: 'm1' }),
     item({ token: 'mod:m1:status', kind: 'model_field', key: 'status', model_id: 'm1', model_name: 'Spindle', field_path: 'status', resource_id: 'm1' }),
   ];
   const fc = matchRebindCandidates({ kind: 'model_field', model_id: 'm1', field_path: 'spindle/load' }, fields, { resourceId: 'm1' });
-  assert.deepEqual(fc.map((c) => c.token), ['mod:m1:spindle/load', 'mod:m2:spindle/load']);
+  assert.deepEqual(fc.map((c) => c.token), ['mod:m1:spindle/load', 'mod:m3:spindle/load', 'mod:m2:spindle/load']);
   assert.equal(fc[0].matchReason, 'same_field_same_model');
+  assert.equal(fc[0].confidence, 'high');
   assert.equal(fc[1].matchReason, 'same_field_same_resource');
+  assert.equal(fc[1].confidence, 'medium');
+  assert.equal(fc[2].matchReason, 'same_field_path');
+  assert.equal(fc[2].confidence, 'low');
   // A signal without the old key produces no guessed candidates.
   assert.deepEqual(matchRebindCandidates(source, items, {}), []);
 });
