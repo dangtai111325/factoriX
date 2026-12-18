@@ -158,7 +158,7 @@ async def test_snapshot_activation_dual_origins_duplicate_codes_and_delta_gaps(m
             scope = (str(params["tid"]), str(params["oiid"]), str(params["sid"]))
             state["payload_reads"].append(scope)
             rows = [
-                {"chunk_index": k[3], "payload_json": json.loads(v["payload_json"])}
+                {"chunk_index": k[3], "manifest_json": json.loads(v["manifest_json"]), "payload_json": json.loads(v["payload_json"])}
                 for k, v in state["staging"].items()
                 if k[:3] == scope
             ]
@@ -169,7 +169,7 @@ async def test_snapshot_activation_dual_origins_duplicate_codes_and_delta_gaps(m
         if "INSERT INTO replica_catalog_staging" in sql:
             k = (str(params["tid"]), str(params["oiid"]), str(params["sid"]), params["cidx"])
             state["staging"][k] = {
-                "chunk_hash": params["chash"], "chunk_count": params["ccount"], "payload_json": params["payload"]
+                "chunk_hash": params["chash"], "chunk_count": params["ccount"], "manifest_json": params["manifest"], "payload_json": params["payload"]
             }
         elif "INSERT INTO replica_identity_map" in sql:
             state["id_map"][(str(params["oiid"]), params["kind"], str(params["oid"]))] = params["cid"]

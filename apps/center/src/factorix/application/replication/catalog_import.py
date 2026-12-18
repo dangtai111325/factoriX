@@ -623,12 +623,17 @@ async def ingest_catalog_snapshot_chunk(session: AsyncSession, *, peer: dict[str
     staged = await fetch_all(
         session,
         """
-        SELECT chunk_index, payload_json FROM replica_catalog_staging
+        SELECT chunk_index, manifest_json, payload_json FROM replica_catalog_staging
         WHERE tenant_id = :tid AND origin_installation_id = :oiid AND snapshot_id = :sid
         ORDER BY chunk_index ASC
         """,
         scope,
     )
+
+    if [int(row["chunk_index"]) for row in staged] != list(range(chunk_count)) or any(
+        canonical_hash(row["manifest_json"]) != canonical_hash(manifest) for row in staged
+    ):
+        raise AppError(409,"MANIFEST_MISMATCH","Snapshot chunks disagree on the declared manifest.")
 
     return await _activate_staged_snapshot(
         session,
