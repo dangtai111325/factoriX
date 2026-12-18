@@ -279,3 +279,15 @@ test('adapted signal leaves produce a compatible signal binding spec', () => {
     column_name: 'value_f64',
   }]);
 });
+
+test('truncated hierarchy retains explicit ancestor context without inventing a signal', () => {
+  const parsed = adaptHierarchySources({
+    view: 'hierarchy', truncated: true,
+    items: [resourceGroup({ parent_id: KF_RES, signals: [signalLeaf()] })],
+    ancestors: [resourceGroup({ id: KF_RES, name: 'Bình Dương', code: 'BD', type_key: 'site' })],
+    leaves: [signalLeaf()],
+  });
+  assert.equal(parsed.resources.find((r) => r.id === KD_RES)?.parent_id, KF_RES);
+  assert.equal(parsed.resources.find((r) => r.id === KF_RES)?.signals.length, 0);
+  assert.deepEqual(parsed.signals.map((s) => s.signal_id), [KD_SIG]);
+});
