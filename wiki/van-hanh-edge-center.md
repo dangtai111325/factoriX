@@ -112,3 +112,9 @@ Dùng Ctrl+K, nhập mã và tên Edge, ví dụ **SL-401 Edge 02**. Kết quả
 ### Đối chiếu trong Historian
 
 Dải Live stream (Raw) và danh sách đã chọn hiển thị cùng nhãn nguồn. Khi hai nhà máy có cùng mã máy, kiểm tra tên Edge trước khi so giá trị. Số trên tab Records là số hàng có trong bảng trước khi lọc. Mỗi khoảng tổng hợp là một hàng. Khi xuất, số lần đọc gốc trong các khoảng có thể lớn hơn số hàng trên tab. Luồng Live không cộng mẫu vào số hàng lịch sử.
+
+### Mốc kiểm tra ngày 22/12/2026
+
+Bản ứng dụng 634c2fc chạy trên cùng VPS trong hai giờ, mỗi nhà máy có 450 tín hiệu hoạt động. Mỗi Edge chia sẻ 448 nguồn ở Latest và hai nguồn RM-201 ở Full history. Việc cấp lịch sử là lựa chọn riêng trong demo. Center không tự nhận lịch sử của toàn bộ 900 tín hiệu.
+
+Trong lần đo này, 28.790 sự kiện lịch sử ở Edge khớp cả sổ nhận và kho vật lý Center. Mốc lý tưởng một mẫu mỗi giây là 28.800. Khi thấy thiếu mẫu, cần so sự kiện thật ở Edge, giờ nguồn và giờ thu trước khi yêu cầu backfill. Không tự tạo số liệu để lấp khoảng trống. P95 hiển thị tại hai Edge vẫn có lượt trên 2 giây. Đọc [phạm vi và giới hạn phép đo](../harness/runbooks/edge-center-acceptance.md#reference-run-on-the-two-plant-demo) trước khi dùng kết quả.
