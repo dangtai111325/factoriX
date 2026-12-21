@@ -1516,6 +1516,106 @@ async def _mark_inbox_excluded(session: AsyncSession, ids: list[Any], *, state: 
             )
 
 
+async def _write_history_batch(
+    session: AsyncSession, items: list[dict[str, Any]], *, now: datetime, td_applied: bool
+) -> None:
+    """Publish only confirmed records, their coverage and inbox state in one transaction.
+
+    Keep the peer row lock short during catch-up. Pipeline history inserts, merge
+    bounds per source and acknowledge exactly the successful inbox IDs together.
+    """
+    records = []
+    coverage: dict[tuple[UUID, UUID], dict[str, Any]] = {}
+    for item in items:
+        r = item["row"]
+        records.append(
+            {
+                "tid": item["tid"],
+                "msid": item["mapped_id"],
+                "oiid": item["oiid"],
+                "epoch": item["src_epoch"],
+                "skind": item["skind"],
+                "ek": r["event_key"],
+                "et": item["et"],
+                "st": item["st_time"],
+                "vt": item["val_type"],
+                "vj": item["val_json"],
+                "unit": item["unit"],
+                "qual": item["quality"],
+                "qreason": (str(item["quality_reason"])[:128] if item.get("quality_reason") else None),
+                "isnull": item.get("is_null"),
+                "chash": r["content_hash"],
+                "now": now,
+            }
+        )
+        key = (item["tid"], item["mapped_id"])
+        bounds = coverage.setdefault(key, {
+            "tid": item["tid"], "msid": item["mapped_id"], "prev": item["policy_revision"],
+            "hmodes": canonical_json([item["skind"]]), "start": item["et"], "end": item["et"], "now": now,
+        })
+        bounds["start"] = min(bounds["start"], item["et"])
+        bounds["end"] = max(bounds["end"], item["et"])
+        bounds["prev"] = max(bounds["prev"], item["policy_revision"])
+
+    history_sql = """
+    INSERT INTO replica_history_records (
+        tenant_id, mapped_source_id, origin_installation_id, origin_epoch,
+        stream_kind, event_key, event_time, source_time, value_type, value_json,
+        unit, source_quality, quality_reason, is_null, content_hash, applied_at
+    )
+    VALUES (
+        :tid, :msid, :oiid, :epoch,
+        :skind, :ek, :et, :st, :vt, CAST(:vj AS jsonb),
+        :unit, :qual, :qreason, :isnull, :chash, :now
+    )
+    ON CONFLICT (tenant_id, mapped_source_id, stream_kind, event_key) DO NOTHING
+    """
+    coverage_sql = """
+    INSERT INTO replica_source_capabilities (
+        tenant_id, mapped_source_id, policy_revision, effective_mode, history_modes_json,
+        fidelity, coverage_start, coverage_end, replicated_from, replicated_to, updated_at
+    )
+    VALUES (:tid, :msid, :prev, 'FULL_HISTORY', CAST(:hmodes AS jsonb), 'operational_full', :start, :end, :start, :end, :now)
+    ON CONFLICT (tenant_id, mapped_source_id) DO UPDATE SET
+        policy_revision = GREATEST(replica_source_capabilities.policy_revision, EXCLUDED.policy_revision),
+        effective_mode = CASE WHEN replica_source_capabilities.policy_revision > EXCLUDED.policy_revision
+                              THEN replica_source_capabilities.effective_mode ELSE 'FULL_HISTORY' END,
+        fidelity = EXCLUDED.fidelity,
+        coverage_start = LEAST(COALESCE(replica_source_capabilities.coverage_start, EXCLUDED.coverage_start), EXCLUDED.coverage_start),
+        coverage_end = GREATEST(COALESCE(replica_source_capabilities.coverage_end, EXCLUDED.coverage_end), EXCLUDED.coverage_end),
+        replicated_from = LEAST(COALESCE(replica_source_capabilities.replicated_from, EXCLUDED.replicated_from), EXCLUDED.replicated_from),
+        replicated_to = GREATEST(COALESCE(replica_source_capabilities.replicated_to, EXCLUDED.replicated_to), EXCLUDED.replicated_to),
+        updated_at = EXCLUDED.updated_at
+    """
+    postgres = _is_postgres(session)
+    for statement, params in ((history_sql, records), (coverage_sql, list(coverage.values()))):
+        if postgres and len(params) > 1:
+            await session.execute(text(statement), params)
+        else:
+            for row in params:
+                await execute(session, statement, row)
+
+    for item in items:
+        if item["skind"] == "model_snapshot":
+            await _record_replica_model_snapshot(
+                session,
+                tenant_id=item["tid"],
+                mapped_id=item["mapped_id"],
+                origin_installation_id=item["oiid"],
+                payload=dict(item["row"].get("payload_json") or {}),
+                epoch=int(item["src_epoch"]),
+            )
+
+    mark = """UPDATE replication_inbox SET state = 'APPLIED', td_applied = :tda,
+              reason_code = NULL, applied_at = :now WHERE """
+    ids = [item["row"]["id"] for item in items]
+    if postgres and len(ids) > 1:
+        await execute(session, mark + "id = ANY(CAST(:ids AS uuid[]))", {"ids": ids, "tda": td_applied, "now": now})
+    else:
+        for inbox_id in ids:
+            await execute(session, mark + "id = :id", {"id": inbox_id, "tda": td_applied, "now": now})
+
+
 async def _materialize_peer_rows(
     session: AsyncSession, rows: list[dict[str, Any]], *, td_client: Any = None
 ) -> dict[str, int]:
@@ -2183,91 +2283,23 @@ async def _materialize_peer_rows(
                     {"id": inbox_id},
                 )
 
-    # Strict TDengine materialization for HISTORY_STREAMS (EDGE-003, EDGE-005)
-    if pending_history:
-        for item in pending_history:
-            r = item["row"]
-            rid_str = str(r["id"])
-            if rid_str in td_perm_failed_ids:
-                await execute(
-                    session,
-                    "UPDATE replication_inbox SET state = 'QUARANTINED', reason_code = :rc, applied_at = :now WHERE id = :id",
-                    {"id": r["id"], "rc": td_perm_failed_ids[rid_str][:120], "now": now},
-                )
-                continue
-            if rid_str not in td_succeeded_inbox_ids:
-                continue
-
+    # Only confirmed writes may advance the checkpoint. Retryable failures remain pending.
+    confirmed = []
+    for item in pending_history:
+        inbox_id = item["row"]["id"]
+        failure = td_perm_failed_ids.get(str(inbox_id))
+        if failure:
             await execute(
                 session,
-                """
-                INSERT INTO replica_history_records (
-                    tenant_id, mapped_source_id, origin_installation_id, origin_epoch,
-                    stream_kind, event_key, event_time, source_time, value_type, value_json,
-                    unit, source_quality, quality_reason, is_null, content_hash, applied_at
-                )
-                VALUES (
-                    :tid, :msid, :oiid, :epoch,
-                    :skind, :ek, :et, :st, :vt, CAST(:vj AS jsonb),
-                    :unit, :qual, :qreason, :isnull, :chash, :now
-                )
-                ON CONFLICT (tenant_id, mapped_source_id, stream_kind, event_key) DO NOTHING
-                """,
-                {
-                    "tid": item["tid"],
-                    "msid": item["mapped_id"],
-                    "oiid": item["oiid"],
-                    "epoch": item["src_epoch"],
-                    "skind": item["skind"],
-                    "ek": r["event_key"],
-                    "et": item["et"],
-                    "st": item["st_time"],
-                    "vt": item["val_type"],
-                    "vj": item["val_json"],
-                    "unit": item["unit"],
-                    "qual": item["quality"],
-                    "qreason": (str(item["quality_reason"])[:128] if item.get("quality_reason") else None),
-                    "isnull": item.get("is_null"),
-                    "chash": r["content_hash"],
-                    "now": now,
-                },
+                "UPDATE replication_inbox SET state = 'QUARANTINED', reason_code = :rc, applied_at = :now WHERE id = :id",
+                {"id": inbox_id, "rc": failure[:120], "now": now},
             )
-            await execute(
-                session,
-                """
-                INSERT INTO replica_source_capabilities (
-                    tenant_id, mapped_source_id, policy_revision, effective_mode, history_modes_json,
-                    fidelity, coverage_start, coverage_end, replicated_from, replicated_to, updated_at
-                )
-                VALUES (:tid, :msid, :prev, 'FULL_HISTORY', CAST(:hmodes AS jsonb), 'operational_full', :et, :et, :et, :et, :now)
-                ON CONFLICT (tenant_id, mapped_source_id) DO UPDATE SET
-                    policy_revision = GREATEST(replica_source_capabilities.policy_revision, EXCLUDED.policy_revision),
-                    effective_mode = CASE WHEN replica_source_capabilities.policy_revision > EXCLUDED.policy_revision
-                                          THEN replica_source_capabilities.effective_mode ELSE 'FULL_HISTORY' END,
-                    fidelity = EXCLUDED.fidelity,
-                    coverage_start = LEAST(COALESCE(replica_source_capabilities.coverage_start, EXCLUDED.coverage_start), EXCLUDED.coverage_start),
-                    coverage_end = GREATEST(COALESCE(replica_source_capabilities.coverage_end, EXCLUDED.coverage_end), EXCLUDED.coverage_end),
-                    replicated_from = LEAST(COALESCE(replica_source_capabilities.replicated_from, EXCLUDED.replicated_from), EXCLUDED.replicated_from),
-                    replicated_to = GREATEST(COALESCE(replica_source_capabilities.replicated_to, EXCLUDED.replicated_to), EXCLUDED.replicated_to),
-                    updated_at = EXCLUDED.updated_at
-                """,
-                {"tid": item["tid"], "msid": item["mapped_id"], "prev": item["policy_revision"], "hmodes": canonical_json([item["skind"]]), "et": item["et"], "now": now},
-            )
-            if item["skind"] == "model_snapshot":
-                await _record_replica_model_snapshot(
-                    session,
-                    tenant_id=item["tid"],
-                    mapped_id=item["mapped_id"],
-                    origin_installation_id=item["oiid"],
-                    payload=dict(r.get("payload_json") or {}),
-                    epoch=int(item["src_epoch"]),
-                )
-            await execute(
-                session,
-                "UPDATE replication_inbox SET state = 'APPLIED', td_applied = :tda, reason_code = NULL, applied_at = :now WHERE id = :id",
-                {"id": r["id"], "tda": td_client is not None, "now": now},
-            )
-            applied += 1
+        elif str(inbox_id) in td_succeeded_inbox_ids:
+            confirmed.append(item)
+    if confirmed:
+        await _write_history_batch(session, confirmed, now=now, td_applied=td_client is not None)
+        applied += len(confirmed)
+        for item in confirmed:
             touched_seqs.setdefault(item["stream_key"], []).append(item["seq"])
             touched_edges.add((item["tid"], item["oiid"]))
 

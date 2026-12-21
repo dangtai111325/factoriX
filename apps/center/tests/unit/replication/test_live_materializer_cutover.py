@@ -1118,3 +1118,38 @@ async def test_duplicate_center_identity_mapping_is_quarantined_without_ack(monk
     quarantined = [event for event in harness.log if event["kind"] == "execute" and "MAPPING_ORIGIN_CONFLICT" in event["sql"]]
     assert len(quarantined) == 1
     assert set(quarantined[0]["params"]["ids"]) == {row_a["id"], row_b["id"]}
+
+
+@pytest.mark.asyncio
+async def test_history_catchup_batches_only_confirmed_rows_and_preserves_gaps(monkeypatch):
+    scope = (uuid4(), uuid4(), uuid4())
+    source, mapped = uuid4(), uuid4()
+    rows = [
+        _inbox_row(scope, stream_kind="signal_operational", event_key=f"h-{seq}", source_id=source,
+                   seq=seq, event_time=NOW - timedelta(seconds=offset))
+        for seq, offset in enumerate((5, 30, 1, 12), 1)
+    ]
+    for row in rows:
+        row["stream_generation"] = rows[0]["stream_generation"]
+    harness = _Harness(rows, {(*scope, "signal", source): mapped}, {scope: "WSS_V1"})
+    session = _install(monkeypatch, harness)
+    confirmed = [str(row["id"]) for row in rows if row["seq"] != 2]
+    client = _TDClient(harness.log, _TDResult(
+        succeeded_ids=confirmed, failures=[SimpleNamespace(item_id=str(rows[1]["id"]), retryable=True)]
+    ))
+    summary = await delivery.run_center_materializer_cycle(session, td_client=client)
+    assert summary["applied"] == 3 and summary["td_failed"] == 1
+
+    def writes(fragment):
+        return [event["params"] for event in harness.log if fragment in event.get("sql", "")]
+
+    batch, = writes("INSERT INTO replica_history_records")
+    assert {record["ek"] for record in batch} == {"h-1", "h-3", "h-4"}
+    bounds, = writes("INSERT INTO replica_source_capabilities")
+    assert bounds["start"] == NOW - timedelta(seconds=12)
+    assert bounds["end"] == NOW - timedelta(seconds=1)
+    ack, = writes("td_applied = :tda")
+    assert ack["tda"] is True and {str(rid) for rid in ack["ids"]} == set(confirmed)
+    checkpoint, = writes("UPDATE replication_checkpoints")
+    assert checkpoint["ca"] == 1
+    assert json.loads(checkpoint["ar"]) == [[3, 4]]
