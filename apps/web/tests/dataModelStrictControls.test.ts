@@ -482,3 +482,8 @@ test('same-named power inputs show their asset paths and keep Center signal IDs'
   assert.deepEqual(mirror.signals.map(strictSignalLabel), ['RM-201 · power · kW · 55555555…', 'CM-401 · power · kW · 77777777…']);
   assert.equal(mirror.signals[0].id, A_POWER);
 });
+
+test('new strict drafts leave all units for the operator', () => {
+  const draft = draftFromStrict();
+  assert.deepEqual([draft.productionUnit, draft.powerUnit, draft.specificEnergyUnit], ['', '', '']);
+});

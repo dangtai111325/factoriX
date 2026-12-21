@@ -9,9 +9,6 @@ import { newField, newRule } from '../spec';
 import type { BodyNode, ContainerNode, FieldNode, StrictFactorySpec, StrictSpec, ValueType } from '../types';
 import { isContainer } from '../types';
 
-export const STRICT_DEFAULT_PRODUCTION_UNIT = 't/h';
-export const STRICT_DEFAULT_POWER_UNIT = 'kW';
-export const STRICT_DEFAULT_SPECIFIC_ENERGY_UNIT = 'kWh/t';
 export const STRICT_FACTORY_KEY_RE = /^[A-Za-z0-9_.-]{1,64}$/;
 const STRICT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -125,9 +122,9 @@ export function draftFromStrict(strict?: StrictSpec): StrictDraft {
   if (!strict) {
     return {
       enabled: false,
-      productionUnit: STRICT_DEFAULT_PRODUCTION_UNIT,
-      powerUnit: STRICT_DEFAULT_POWER_UNIT,
-      specificEnergyUnit: STRICT_DEFAULT_SPECIFIC_ENERGY_UNIT,
+      productionUnit: '',
+      powerUnit: '',
+      specificEnergyUnit: '',
       factories: [emptyFactoryDraft(), emptyFactoryDraft()],
     };
   }

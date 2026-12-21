@@ -179,7 +179,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
             )}
             {structured && <><th className={cell}>Source address</th><th className={cell}>Native type</th></>}
             <th className={cell}>Type</th>
-            <th className={cell}>Unit</th>
+            <th className={cell}>Unit (optional)</th>
             <th className={cell} title="A null value from a successful read is Good">Nullable</th>
             <th className={cell} title="Round numeric values when they are collected (decimal digits)">Round</th>
             <th className={cell}>Sample / test value</th>
@@ -317,7 +317,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                   </select>
                 </td>
                 <td className={cell}>
-                  <input aria-label="Unit" value={row.unit} placeholder="—" onChange={(e) => update(row.id, { unit: e.target.value })} className={`${input} w-16`} />
+                  <input aria-label="Unit" value={row.unit} placeholder="—" title="Leave blank for no unit. This label does not convert the value." onChange={(e) => update(row.id, { unit: e.target.value })} className={`${input} w-16`} />
                 </td>
                 <td className={`${cell} text-center`}>
                   <input aria-label="Nullable" type="checkbox" checked={row.nullable} onChange={(e) => update(row.id, { nullable: e.target.checked })} />

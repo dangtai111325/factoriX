@@ -123,9 +123,9 @@ export function normalizeStrictSpec(raw: unknown): StrictSpec | undefined {
   if (!raw || typeof raw !== 'object') return undefined;
   const r = raw as Record<string, unknown>;
   if (r.mode !== 'multi_edge_summary') return undefined;
-  const unit = (v: unknown, fallback: string): string => {
+  const unit = (v: unknown): string => {
     const text = typeof v === 'string' ? v.trim() : '';
-    return text && text.length <= 32 ? text : fallback;
+    return text.length <= 32 ? text : '';
   };
   const rawFactories = Array.isArray(r.factories) ? r.factories : [];
   if (rawFactories.length !== 2) return undefined;
@@ -157,9 +157,9 @@ export function normalizeStrictSpec(raw: unknown): StrictSpec | undefined {
   }
   return {
     mode: 'multi_edge_summary',
-    production_unit: unit(r.production_unit, 't/h'),
-    power_unit: unit(r.power_unit, 'kW'),
-    specific_energy_unit: unit(r.specific_energy_unit, 'kWh/t'),
+    production_unit: unit(r.production_unit),
+    power_unit: unit(r.power_unit),
+    specific_energy_unit: unit(r.specific_energy_unit),
     factories: facts,
   };
 }

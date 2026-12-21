@@ -60,3 +60,9 @@ Khi dùng mô hình tổng hợp hai nhà máy, xem đồng thời độ phủ, 
 | Lịch sử bị đứt đoạn | Kiểm tra mode và tiến độ bù. Khi Center ngừng chạy, mô hình tính tại Center không tạo mẫu dù Edge vẫn thu. Giữ khoảng trống này |
 
 Xem thêm [hướng dẫn sử dụng](README.md), [thao tác trên Web Console](thao-tac-web-console.md) và [cấu hình vận hành](cau-hinh-va-van-hanh.md).
+
+## Đơn vị do người cấu hình chọn
+
+- Trong **Add Data**, nhập đơn vị ở cột **Unit (optional)** của từng tín hiệu. Để trống nếu không có đơn vị. Tên, địa chỉ PLC và hậu tố của mã tín hiệu không quyết định đơn vị. **Unit ID** của Modbus là địa chỉ thiết bị.
+- Tại Edge sở hữu tín hiệu, dùng **Signals** để sửa đơn vị. Khi sửa hàng loạt, đánh dấu thay đổi đơn vị và xóa nội dung nếu muốn bỏ nhãn. Kiểm tra đồng bộ catalog ở Center và các widget có nhãn riêng. Thay nhãn không đổi giá trị số hay tự quy đổi lịch sử.
+- Khi tạo mô hình tổng hợp hai Edge, nhập ba đơn vị cho lưu lượng, công suất và suất tiêu hao. Chọn tín hiệu có đơn vị khớp chính xác. Người cấu hình chịu trách nhiệm về tính tương thích của phép chia. Các chữ mờ trong ô nhập chỉ là ví dụ. Không chọn đơn vị thay cho dữ liệu đầu vào còn thiếu.

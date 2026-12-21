@@ -116,15 +116,11 @@ def _normalize_strict(raw: Any) -> tuple[dict[str, Any] | None, list[dict[str, A
     if mode != STRICT_MODE_MULTI_EDGE_SUMMARY:
         issues.append(_issue("/strict/mode", None, "INVALID_STRICT_MODE", f"Unsupported strict mode {mode!r}."))
     units: dict[str, str] = {}
-    for field_name, default in (
-        ("production_unit", "t/h"),
-        ("power_unit", "kW"),
-        ("specific_energy_unit", "kWh/t"),
-    ):
-        unit = raw.get(field_name, default)
+    for field_name in ("production_unit", "power_unit", "specific_energy_unit"):
+        unit = raw.get(field_name)
         if not isinstance(unit, str) or not unit.strip() or len(unit.strip()) > 32:
-            issues.append(_issue(f"/strict/{field_name}", None, "INVALID_STRICT_UNIT", "Each strict unit must be a short text unit."))
-            unit = default
+            issues.append(_issue(f"/strict/{field_name}", None, "INVALID_STRICT_UNIT", "Enter the exact unit (1 to 32 characters)."))
+            continue
         units[field_name] = unit.strip()
     raw_factories = raw.get("factories")
     factories: list[dict[str, Any]] = []

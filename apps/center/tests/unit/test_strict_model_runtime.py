@@ -35,6 +35,14 @@ def strict_config(**overrides: object) -> dict[str, object]:
     return cfg
 
 
+def test_strict_units_must_be_explicit() -> None:
+    for key in ("production_unit", "power_unit", "specific_energy_unit"):
+        config = strict_config()
+        del config[key]
+        _, issues = B.normalize_spec({"version": 2, "root": {"type": "object", "children": []}, "strict": config})
+        assert any(item["path"] == f"/strict/{key}" and item["code"] == "INVALID_STRICT_UNIT" for item in issues)
+
+
 def compiled_spec():
     root = {
         "type": "object",
