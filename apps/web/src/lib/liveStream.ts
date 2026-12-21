@@ -1,3 +1,6 @@
+import { noteServerTime } from './serverClock'
+export { getServerOffsetMs, serverNowMs } from './serverClock'
+
 /**
  * Shared live stream client (one WebSocket per browser tab) for the Center `/stream` endpoint.
  *
@@ -138,8 +141,6 @@ let lastFrameAt = 0
 let heartbeatSeen = false
 let heartbeatMs = 5000
 let livenessTimer: number | null = null
-/** server_time - Date.now(), from heartbeats and pongs. */
-let serverOffsetMs = 0
 let pipeline: Record<string, PipelineEntry> = {}
 /** Model / subtable subscription state, so an unsubscribe is actually sent when the last one goes away. */
 let modelsSubscribed = false
@@ -230,12 +231,6 @@ function clearTimers(): void {
     window.clearInterval(livenessTimer)
     livenessTimer = null
   }
-}
-
-function noteServerTime(value: unknown): void {
-  if (typeof value !== 'string') return
-  const ms = Date.parse(value)
-  if (Number.isFinite(ms)) serverOffsetMs = ms - Date.now()
 }
 
 /** Drop a socket that looks open but delivers nothing (half-open TCP, stuck server sender). */
@@ -520,16 +515,6 @@ export function getPushedSignalIds(): Set<string> {
   // The server reports what it refused (unknown ids): coverage is the accepted ids, capped at its count.
   const accepted = rejectedIds.size > 0 ? lastRequestedSignalIds.filter((id) => !rejectedIds.has(id)) : lastRequestedSignalIds
   return new Set(accepted.slice(0, acknowledgedCount))
-}
-
-/** Server clock minus browser clock (ms), learned from heartbeats/pongs. 0 until known. */
-export function getServerOffsetMs(): number {
-  return serverOffsetMs
-}
-
-/** Server "now" in epoch ms (browser clock corrected by the heartbeat offset). */
-export function serverNowMs(): number {
-  return Date.now() + serverOffsetMs
 }
 
 /** Per-connection delivery evidence from the latest heartbeat (source read time, newest delivered data). */

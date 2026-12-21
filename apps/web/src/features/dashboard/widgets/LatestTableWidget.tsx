@@ -10,7 +10,6 @@
  * - `sort` none/label (A→Z)/value (high→low, non-numeric and empty last), `density`, sticky header, scroll.
  */
 import { useApp } from '../../../store/AppContext';
-import { serverNowMs } from '../../../lib/liveStream';
 import { summarizeEdges } from './edgeHealth';
 import React, { useMemo } from 'react';
 import type { SeriesData, WidgetRendererProps } from '../types';
@@ -24,7 +23,7 @@ function freshnessLabel(f: string | null | undefined): string {
   return u === 'NO_DATA' ? 'No data' : u.charAt(0) + u.slice(1).toLowerCase();
 }
 
-function EdgeHealthRows({ rows, theme, columns }: { rows: SeriesData[]; theme: WidgetRendererProps['theme']; columns: number }) {
+function EdgeHealthRows({ rows, theme, columns, now }: { now: number; rows: SeriesData[]; theme: WidgetRendererProps['theme']; columns: number }) {
   const { installationSignalStates } = useApp();
   const ids = rows.flatMap(({ error, resolved }) => {
     if (error || !resolved?.ok) return [];
@@ -33,7 +32,6 @@ function EdgeHealthRows({ rows, theme, columns }: { rows: SeriesData[]; theme: W
   });
   const edges = summarizeEdges(installationSignalStates, ids);
   if (!edges.length) return <tr><td colSpan={columns}>Waiting for a shared Edge signal</td></tr>;
-  const now = serverNowMs();
   return <>{edges.map(edge => (
     <tr key={edge.id}>
       <td colSpan={columns} style={{ padding: '6px 10px', borderBottom: `1px solid ${theme.border}` }}>
@@ -155,7 +153,7 @@ export function LatestTableWidget({ options: o, data, theme, size, mode }: Widge
         </tr>
       </thead>
       <tbody>
-        {showEdges && <EdgeHealthRows rows={rows} theme={theme} columns={cols.length} />}
+        {showEdges && <EdgeHealthRows now={now} rows={rows} theme={theme} columns={cols.length} />}
         {rows.map((s, i) => (
           <tr key={s.binding?.id ?? i}>
             {cols.map((c) => (
