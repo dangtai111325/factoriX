@@ -25,6 +25,7 @@ import {
   isStrictUuid,
   normalizeMirrorResponse,
   normalizeStrictId,
+  strictSignalLabel,
   withStrictOrigin,
   withStrictSignal,
 } from './strictModel';
@@ -316,7 +317,8 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
   ) => {
     const id = `dm-strict-${role}-${index}`;
     const selectedId = normalizeStrictId(value);
-    const inOptions = options.some((s) => s.id === selectedId);
+    const choice = options.find((s) => s.id === selectedId);
+    const inOptions = Boolean(choice);
     const extra = !inOptions && selectedId ? findMirrorSignal(mirror, selectedId) : undefined;
     const used = usedSignalsFor(index, role);
     const hasChoice = options.length > 0;
@@ -339,7 +341,7 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
           </option>
           {options.map((s) => (
             <option key={s.id} value={s.id} disabled={used.has(s.id) && s.id !== selectedId}>
-              {s.name || s.key} ({s.key}) · {s.unit} · {s.id.slice(0, 8)}…
+              {strictSignalLabel(s)}
             </option>
           ))}
           {selectedId && !inOptions && (
@@ -350,6 +352,7 @@ export const StrictModelSection: React.FC<StrictModelSectionProps> = ({ controls
             </option>
           )}
         </select>
+        {choice?.resourcePath && <p className="mt-1 break-words text-xs text-slate-600">{choice.resourcePath}</p>}
         {selectedId && <p className="mt-1 break-all font-mono text-[10px] text-[#657794]">Signal ID: {selectedId}</p>}
         <IssueList issues={issueFor(index, role)} />
       </div>

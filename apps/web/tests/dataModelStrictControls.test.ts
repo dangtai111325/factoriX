@@ -12,6 +12,7 @@ import {
   normalizeMirrorResponse,
   suggestedFactoryKey,
   strictOutputKeys,
+  strictSignalLabel,
   syncStrictOutputFields,
   withStrictOrigin,
 } from '../src/pages/13_DataModels/wizard/strictModel';
@@ -467,4 +468,17 @@ test('draftFromStrict round-trips saved strict config with arbitrary factory key
       spec.factories[1],
     ],
   });
+});
+
+test('same-named power inputs show their asset paths and keep Center signal IDs', () => {
+  const mirror = normalizeMirrorResponse({
+    origin_installation_id: ORIGIN_A,
+    resources: ['RM-201', 'CM-401'].map((code) => ({ center_id: code, name: code, code })),
+    signals: ['RM-201', 'CM-401'].map((code, i) => ({
+      center_id: i ? B_POWER : A_POWER, mapped_resource_id: code, status: 'ACTIVE',
+      key: 'power', display_name: 'power', unit: 'kW',
+    })),
+  } as unknown as Parameters<typeof normalizeMirrorResponse>[0]);
+  assert.deepEqual(mirror.signals.map(strictSignalLabel), ['RM-201 · power · kW · 55555555…', 'CM-401 · power · kW · 77777777…']);
+  assert.equal(mirror.signals[0].id, A_POWER);
 });

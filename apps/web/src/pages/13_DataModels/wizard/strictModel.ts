@@ -2,6 +2,7 @@
 // The strict config stores stable installation/signal UUIDs and exact units; output fields follow
 // the keys produced by the strict model evaluator (per-factory fields use the user-supplied keys).
 import type { EdgeMirrorTabsResponse, FleetEdgeItem } from '../../../features/edge/types';
+import { resourcePaths } from '../../../features/edge/sourceLabels';
 import { signalRef } from '../rules';
 import type { CatalogIndex } from '../rules';
 import { newField, newRule } from '../spec';
@@ -67,6 +68,7 @@ export interface StrictMirrorSignal {
   unit: string | null;
   status: string;
   resourceId: string;
+  resourcePath?: string;
 }
 
 export interface StrictMirrorSnapshot {
@@ -172,6 +174,9 @@ export function confirmedOriginOptions(edges: FleetEdgeItem[]): StrictOriginOpti
 }
 
 export function normalizeMirrorResponse(raw: EdgeMirrorTabsResponse): StrictMirrorSnapshot {
+  const paths = resourcePaths((raw?.resources || []).map((r) => ({
+    ...r, id: r.center_id, parent_id: r.mapped_parent_id,
+  })));
   return {
     originInstallationId: normalizeStrictId(raw?.origin_installation_id),
     label: String(raw?.label || ''),
@@ -183,8 +188,14 @@ export function normalizeMirrorResponse(raw: EdgeMirrorTabsResponse): StrictMirr
       unit: typeof s.unit === 'string' ? s.unit : null,
       status: String(s.status || ''),
       resourceId: String(s.mapped_resource_id || ''),
+      resourcePath: paths.get(s.mapped_resource_id),
     })),
   };
+}
+
+export function strictSignalLabel(signal: StrictMirrorSignal) {
+  const name = signal.name && signal.name !== signal.key ? `${signal.name} (${signal.key})` : signal.key;
+  return [signal.resourcePath || signal.resourceId, name, signal.unit, `${signal.id.slice(0, 8)}…`].filter(Boolean).join(' · ');
 }
 
 export function isActiveStrictSignal(signal: StrictMirrorSignal): boolean {
