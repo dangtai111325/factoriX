@@ -88,3 +88,9 @@ Trong Studio, tìm theo mã máy, tín hiệu, tên Edge hoặc đường dẫn 
 **Last signal read** là thời điểm thu mới nhất trong các tín hiệu đang được phép xem của đúng kết nối và đúng Edge. Giá trị đứng yên vẫn có thể được đọc mới. Dấu gạch ngang xuất hiện khi chưa có thời điểm đọc hợp lệ. Một tín hiệu mới không bảo đảm các tín hiệu còn lại đều mới. Vào Live để xem tuổi và chất lượng từng điểm.
 
 Trong chi tiết kết nối, **Last reported success** là mốc thành công mà dịch vụ kết nối báo lần gần nhất. Mốc này có thể cập nhật chậm theo chu kỳ làm mới cấu hình. Dùng trạng thái kết nối, thời gian thu và thời gian sự kiện riêng khi điều tra trễ.
+
+### Lọc và xuất tín hiệu
+
+Trên Signals, tìm theo mã hoặc tên tín hiệu, máy, Edge hay kết nối. Với máy trùng tên, kiểm tra cả nhãn Edge trên danh sách chọn. Bộ lọc cây áp dụng cho nhánh, còn danh sách Resource giới hạn đúng tài nguyên.
+
+**Export CSV** hiển thị số dòng sẽ xuất theo thứ tự sắp xếp đang chọn trên mọi trang. Nếu đã đánh dấu một số dòng ở Edge, chỉ các dòng được đánh dấu và còn khớp bộ lọc mới được xuất. Khi không còn dòng phù hợp, nút xuất bị khóa. Các cột cuối tách tên Edge, kết nối, mã thiết bị, ID tín hiệu tại nơi xuất, ID hệ thống nguồn và ID tín hiệu gốc khi có. Đơn vị bỏ trống vẫn để trống.

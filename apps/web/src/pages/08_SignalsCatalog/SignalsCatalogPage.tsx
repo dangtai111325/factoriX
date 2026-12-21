@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useMemo, useCallback } from 'react';
+import { exportSelection, indexResources, matchesSignal, signalCsv, sortSignals, type SortKey } from './signalCatalog';
+import React, { useEffect, useState, useMemo } from 'react';
 import {
   Search,
   ChevronRight,
@@ -309,44 +310,20 @@ export const SignalsCatalogPage: React.FC = () => {
     setSearchParams(nextParams);
   };
 
-  // Subtree resolver for hierarchy filtering
-  const getResourceSubtree = useCallback(
-    (rootId: string) => {
-      const resSet = new Set<string>([rootId]);
-      const queue = [rootId];
-      while (queue.length > 0) {
-        const parentId = queue.shift()!;
-        for (const r of resources) {
-          if (r.parentId === parentId && !resSet.has(r.id)) {
-            resSet.add(r.id);
-            queue.push(r.id);
-          }
-        }
-      }
-      return resSet;
-    },
-    [resources]
-  );
-
-  // Counts: Direct signals and Rollup subtree signals
+  const resourceIndex = useMemo(() => indexResources(resources), [resources]);
   const { directCounts, rollupCounts } = useMemo(() => {
-    const direct = new Map<string, number>();
-    signals.forEach((s) => {
-      if (s.resourceId) direct.set(s.resourceId, (direct.get(s.resourceId) || 0) + 1);
-    });
-
-    const rollup = new Map<string, number>();
-    resources.forEach((r) => {
-      let count = 0;
-      const sub = getResourceSubtree(r.id);
-      sub.forEach((id) => {
-        count += direct.get(id) || 0;
-      });
-      rollup.set(r.id, count);
-    });
-
-    return { directCounts: direct, rollupCounts: rollup };
-  }, [resources, signals, getResourceSubtree]);
+    const directCounts = new Map<string, number>();
+    const rollupCounts = new Map<string, number>();
+    for (const { resourceId } of signals) {
+      directCounts.set(resourceId, (directCounts.get(resourceId) ?? 0) + 1);
+    }
+    for (const [resourceId, count] of directCounts) {
+      for (const id of resourceIndex.ancestors.get(resourceId) ?? []) {
+        rollupCounts.set(id, (rollupCounts.get(id) ?? 0) + count);
+      }
+    }
+    return { directCounts, rollupCounts };
+  }, [signals, resourceIndex]);
 
   const toggleTreeNodeExpand = (id: string, e: React.MouseEvent) => {
     e.stopPropagation();
@@ -375,6 +352,7 @@ export const SignalsCatalogPage: React.FC = () => {
   // Filtered Signals, in source order (R2-SG-02).
   const orderedSignals = useMemo(() => sortBySourceOrder(signals, resources), [signals, resources]);
   const filteredSignals = useMemo(() => {
+    const query = searchTerm.trim().toLowerCase();
     return orderedSignals.filter((s) => {
       // 1. Hierarchy Tree Filter
       if (selectedFilter !== 'all') {
@@ -382,8 +360,7 @@ export const SignalsCatalogPage: React.FC = () => {
           const targetResId = selectedFilter.replace('data:', '');
           if (s.resourceId !== targetResId) return false;
         } else {
-          const subtree = getResourceSubtree(selectedFilter);
-          if (!subtree.has(s.resourceId)) return false;
+          if (!resourceIndex.ancestors.get(s.resourceId)?.has(selectedFilter)) return false;
         }
       }
 
@@ -401,14 +378,7 @@ export const SignalsCatalogPage: React.FC = () => {
         return false;
       }
 
-      // 4. Search Query (matches key, displayName, or tag)
-      if (searchTerm.trim()) {
-        const q = searchTerm.toLowerCase();
-        const matchesKey = (s.key || '').toLowerCase().includes(q);
-        const matchesTag = (s.tag || '').toLowerCase().includes(q);
-        const matchesDisplay = (s.displayName || s.name || '').toLowerCase().includes(q);
-        if (!matchesKey && !matchesTag && !matchesDisplay) return false;
-      }
+      if (!matchesSignal(s, resourceIndex.byId.get(s.resourceId), query)) return false;
 
       // 5. Type Filter
       if (typeFilter !== 'all' && classifyType(s.dataType) !== typeFilter) {
@@ -431,39 +401,13 @@ export const SignalsCatalogPage: React.FC = () => {
     searchTerm,
     typeFilter,
     qualityFilter,
-    getResourceSubtree,
+    resourceIndex,
   ]);
 
   const sortedSignals = useMemo(() => {
     if (!sortKey) return filteredSignals;
-    const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
-    const resName = new Map(resources.map((r) => [r.id, r.name || r.code || '']));
-    const keyOf = (sig: SignalItem): string | number => {
-      switch (sortKey) {
-        case 'signal':
-          return sig.key || sig.tag || sig.name || '';
-        case 'resource':
-          return resName.get(sig.resourceId) || sig.resourcePath || '';
-        case 'value':
-          return typeof sig.value === 'number' ? sig.value : String(sig.value ?? '');
-        case 'quality':
-          return QUALITY_ORDER.indexOf(normalizeQuality(sig.quality));
-        case 'read':
-          return Date.parse(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated || '') || 0;
-        case 'change':
-          return Date.parse(sig.lastValueChangedAt || sig.sourceTime || '') || 0;
-        default:
-          return '';
-      }
-    };
-    const factor = sortDir === 'asc' ? 1 : -1;
-    return [...filteredSignals].sort((a, b) => {
-      const ka = keyOf(a);
-      const kb = keyOf(b);
-      const cmp = typeof ka === 'number' && typeof kb === 'number' ? ka - kb : collator.compare(String(ka), String(kb));
-      return cmp * factor;
-    });
-  }, [filteredSignals, sortKey, sortDir, resources]);
+    return sortSignals(filteredSignals, resourceIndex.byId, sortKey, sortDir);
+  }, [filteredSignals, sortKey, sortDir, resourceIndex]);
 
   // Bound rendering in both views. Filtering, export and trend selection still see the full catalog.
   const [fleetPage, setFleetPage] = useState(0);
@@ -645,34 +589,13 @@ export const SignalsCatalogPage: React.FC = () => {
   const usageModels = usage.status === 'ready' ? usage.models : [];
   const runningUsage = usageModels.filter((m) => m.status === 'RUNNING').length;
 
+  const exportRows = useMemo(
+    () => exportSelection(sortedSignals, selection.selected),
+    [sortedSignals, selection.selected],
+  );
   const handleExportCsv = () => {
-    const listToExport =
-      selectedIds.length > 0
-        ? filteredSignals.filter((s) => selectedIds.includes(s.id))
-        : filteredSignals;
-    // Quote every cell; neutralise spreadsheet formulas (=, +, -, @, tab, CR) like the Center CSV export.
-    const cell = (value: unknown) => {
-      let text = value === null || value === undefined ? '' : typeof value === 'object' ? JSON.stringify(value) : String(value);
-      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
-      return `"${text.replace(/"/g, '""')}"`;
-    };
-    const rows = [
-      ['signal_key', 'display_name', 'resource', 'value', 'unit', 'quality', 'last_read', 'last_change'],
-      ...listToExport.map((s) => {
-        const res = resources.find((r) => r.id === s.resourceId);
-        return [
-          s.key || s.tag || '',
-          s.displayName || s.name || '',
-          res?.name || s.resourcePath || '',
-          s.value,
-          s.unit || '',
-          normalizeQuality(s.quality),
-          s.lastAcquiredAt || s.receivedTime || s.lastUpdated || '',
-          s.lastValueChangedAt || s.sourceTime || '',
-        ].map(cell);
-      }),
-    ];
-    const blob = new Blob([rows.map((e) => e.join(',')).join('\n')], { type: 'text/csv;charset=utf-8' });
+    if (!exportRows.length) return;
+    const blob = new Blob([signalCsv(exportRows, resourceIndex.byId)], { type: 'text/csv;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
@@ -873,7 +796,8 @@ export const SignalsCatalogPage: React.FC = () => {
                 <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
                 <input
                   type="text"
-                  placeholder="Search variable name or key…"
+                  aria-label="Search signals"
+                  placeholder="Search signal, asset, Edge or connection…"
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   className="w-full pl-9 pr-3 py-1.5 border border-slate-300 rounded text-[12px] focus:outline-none focus:border-blue-500 font-mono"
@@ -883,6 +807,7 @@ export const SignalsCatalogPage: React.FC = () => {
               {/* Resource & Connection Pickers */}
               <div className="flex flex-wrap items-center gap-2">
                 <select
+                  aria-label="Filter by resource"
                   value={resourceFilter}
                   onChange={(e) => {
                     const next = new URLSearchParams(searchParams);
@@ -895,12 +820,13 @@ export const SignalsCatalogPage: React.FC = () => {
                   <option value="all">All Resources</option>
                   {resources.map((r) => (
                     <option key={r.id} value={r.id}>
-                      {r.name} ({r.type})
+                      {r.originLabel ? r.originLabel + " · " : ""}{r.name} ({r.type})
                     </option>
                   ))}
                 </select>
 
                 <select
+                  aria-label="Filter by connection"
                   value={connectionFilter}
                   onChange={(e) => {
                     const next = new URLSearchParams(searchParams);
@@ -911,12 +837,14 @@ export const SignalsCatalogPage: React.FC = () => {
                   className="px-2.5 py-1.5 border border-slate-300 rounded text-[12px] bg-white text-[#111B37] focus:outline-none"
                 >
                   <option value="all">All Connections</option>
-                  {connections.map((c) => <option key={c.id} value={c.id}>{c.name} ({PROTOCOL_LABEL[c.protocol]})</option>)}
+                  {connections.map((c) => <option key={c.id} value={c.id}>{c.originLabel ? c.originLabel + " · " : ""}{c.name} ({PROTOCOL_LABEL[c.protocol]})</option>)}
                 </select>
 
-                <Button variant="outline" size="sm" onClick={handleExportCsv} className="h-8 text-[11px]">
+                <Button variant="outline" size="sm" disabled={!exportRows.length}
+                  title={selectedIds.length ? 'Export selected signals matching the filters on all pages' : 'Export all results in the current sort order'}
+                  onClick={handleExportCsv} className="h-8 text-[11px]">
                   <Download className="w-3 h-3 mr-1" />
-                  Export CSV
+                  Export CSV ({exportRows.length})
                 </Button>
               </div>
             </div>
@@ -1042,7 +970,7 @@ export const SignalsCatalogPage: React.FC = () => {
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
                 {displayedSignals.map((sig) => {
-                  const res = resources.find((r) => r.id === sig.resourceId);
+                  const res = resourceIndex.byId.get(sig.resourceId);
                   const isSelectedForTrend = trendSignals.some((s) => s.id === sig.id);
                   const formattedVal = formatCurrentSignalValue(sig.value, sig.quality, sig.enabled !== false);
 
@@ -1173,7 +1101,7 @@ export const SignalsCatalogPage: React.FC = () => {
                     </thead>
                     <tbody className="divide-y divide-slate-100">
                       {displayedSignals.map((sig) => {
-                        const res = resources.find((r) => r.id === sig.resourceId);
+                        const res = resourceIndex.byId.get(sig.resourceId);
                         const isChecked = selection.isSelected(sig.id);
                         const selectDisabled = Boolean(sig.readOnly) || isReadOnlyCenter;
                         const formattedVal = formatCurrentSignalValue(sig.value, sig.quality, sig.enabled !== false);
@@ -1442,11 +1370,6 @@ export const SignalsCatalogPage: React.FC = () => {
     </div>
   );
 };
-
-type SortKey = 'signal' | 'resource' | 'value' | 'quality' | 'read' | 'change';
-
-/** Sort order of the Quality column: problems first when descending. */
-const QUALITY_ORDER = ['GOOD', 'UNCERTAIN', 'PAUSED', 'DISABLED', 'NO_DATA', 'STALE', 'BAD', 'NO_CONNECTION'];
 
 const SortHeader: React.FC<{
   label: string;
