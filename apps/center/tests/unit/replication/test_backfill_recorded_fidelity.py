@@ -119,4 +119,4 @@ async def test_backfill_progress_separates_scanned_and_produced(monkeypatch, kno
     _, sql, params = query.await_args.args
     assert "COALESCE(:known, known_count)" in sql
     assert params["known"] == known and params["pcount"] == produced
-    assert params["oid"] == peer["origin_installation_id"]
+    assert params["oiid"] == peer["origin_installation_id"]

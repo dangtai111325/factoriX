@@ -3223,7 +3223,7 @@ async def poll_and_run_backfill_jobs_on_edge(session: AsyncSession) -> int:
                 "status": updated["status"],
                 "cursor": updated.get("cursor_json") or {},
                 "produced_count": int(updated.get("produced_count") or 0),
-                "known_count": updated.get("known_count"),
+                **({"known_count": updated["known_count"]} if updated.get("known_count") is not None else {}),
                 "error_message": updated.get("error_message"),
             },
             headers={"Authorization": f"Bearer {token}"},
