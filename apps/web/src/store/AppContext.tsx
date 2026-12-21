@@ -688,6 +688,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...meta,
           value: live?.value == null ? null : (live.value as SignalItem['value']),
           currentValue: live?.value == null ? '—' : (live.value as SignalItem['currentValue']),
+          linkStatus: meta.originInstallationId ? 'UNKNOWN' : meta.linkStatus,
           quality: 'NO_CONNECTION',
           reasonCode: 'NO_CONNECTION',
           qualityReason: 'NO_CONNECTION',

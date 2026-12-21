@@ -27,3 +27,11 @@ test('KPI displays units once and avoids giving sample counts a physical dimensi
   assert.equal(edgeDisplayName('Edge 02'), 'Edge 02');
   assert.equal(edgeDisplayName('West'), 'Edge West');
 });
+
+test('loss of contact with Center overrides the last known Edge link', () => {
+  const offline = { ...signal, quality: 'NO_CONNECTION' };
+  const [summary] = summarizeEdges([offline], [signal.id]);
+  assert.equal(summary.link, 'UNKNOWN');
+  assert.equal(summary.fresh, 0);
+  assert.equal(summarizeEdges([signal], [signal.id])[0].link, 'ONLINE');
+});

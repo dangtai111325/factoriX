@@ -4,7 +4,8 @@
  * to renderers (scale/offset applied, data states from server verdicts only, history only when needed).
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { useStreamStatus } from '../../../lib/liveStream';
+import { onStreamResync, useStreamStatus } from '../../../lib/liveStream';
+import { useCatalogSync } from '../../../lib/catalogSync';
 import { applyTransform, dataState } from '../format';
 import { mergeOptions, widgetLiveAppend, widgetNeedsHistory } from '../registry';
 import { resourcePath, valueKindOf } from '../sources';
@@ -74,7 +75,18 @@ export const DashboardRuntimeProvider: React.FC<{
   onPopupTrend?: (series: SeriesData[], title?: string) => void;
   children: React.ReactNode;
 }> = ({ document: doc, timeRange, variables, defs, limits, theme, resources, mode, onPopupTrend, children }) => {
-  const [store] = useState(() => new DashboardRuntimeStore());
+  const [store, setStore] = useState(() => new DashboardRuntimeStore());
+  // Treat each catalog grant as a cache boundary. Old requests may still finish,
+  // but cannot repopulate the current store after an Edge revokes a binding.
+  const resetSources = useCallback(() => setStore(new DashboardRuntimeStore()), []);
+  useCatalogSync(['resources', 'signals', 'data_models', 'storage'], resetSources);
+  const status = useStreamStatus();
+  const previousStatus = React.useRef(status);
+  useEffect(() => {
+    if (status === 'open' && previousStatus.current !== 'open') resetSources();
+    previousStatus.current = status;
+  }, [status, resetSources]);
+  useEffect(() => onStreamResync(resetSources), [resetSources]);
   const [timeSync] = useState(() => new TimeSyncStore());
   useEffect(() => {
     store.start();
@@ -410,7 +422,7 @@ export function useWidgetData(widget: DashboardWidget, gate?: VisibilityGate): W
     return { status: waiting ? 'loading' : 'ready', error: null, series, warnings: Array.from(new Set(warnings)), notes: Array.from(new Set(notes)), resource };
     // signature captures every store value read above
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, def, widget, merged, theme, variables, resources, needsHistory, params]);
+  }, [store, signature, def, widget, merged, theme, variables, resources, needsHistory, params]);
 }
 
 function equipmentResource(
@@ -506,5 +518,5 @@ export function useCanvasObjectData(obj: CanvasObject): SeriesData[] {
       return base;
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [signature, bindings, theme]);
+  }, [store, signature, bindings, theme]);
 }

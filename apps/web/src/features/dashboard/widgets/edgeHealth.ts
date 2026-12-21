@@ -28,6 +28,7 @@ export function summarizeEdges(states: readonly EdgeSignalState[], selected: rea
     const group = groups.get(state.originInstallationId || '');
     if (!group) continue;
     group.total++;
+    if (state.quality === 'NO_CONNECTION') group.link = 'UNKNOWN';
     if (state.quality === 'GOOD' && state.freshness === 'FRESH') group.fresh++;
     const time = Date.parse(state.lastAcquiredAt || state.receivedTime || '');
     if (Number.isFinite(time)) group.oldest = Math.min(group.oldest ?? time, time);
