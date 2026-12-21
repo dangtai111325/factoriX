@@ -110,6 +110,7 @@ import type {
 import { DuplicateDialog } from '../DashboardListPage';
 import { CanvasObjectInspector } from './CanvasObjectInspector';
 import { EmptyInspector, Inspector, type InspectorTab } from './Inspector';
+import { useSourceNavigation } from '../../../features/dashboard/components/SourcePicker';
 import { DataPanel, LayersPanel, SettingsPanel, ShapesPanel, SymbolsPanel, VariablesPanel, WidgetsPanel } from './LeftPanels';
 import { ConflictDialog, CustomSymbolDialog, PublishDialog, RevisionsDialog, SaveTemplateDialog, ValidateDialog } from './StudioDialogs';
 import { useEditorHistory } from './useEditorHistory';
@@ -289,6 +290,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   }, []);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const sourceNavigation = useSourceNavigation();
   const [leftTab, setLeftTab] = useState<LeftTab>('widgets');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('general');
   const bp: Breakpoint = 'lg';
@@ -975,6 +977,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                     )}
                     {leftTab === 'data' && (
                       <DataPanel
+                        navigation={sourceNavigation}
                         selected={
                           selected ||
                           (dataHostObject

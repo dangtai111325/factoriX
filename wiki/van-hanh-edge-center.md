@@ -66,3 +66,7 @@ Xem thêm [hướng dẫn sử dụng](README.md), [thao tác trên Web Console]
 - Trong **Add Data**, nhập đơn vị ở cột **Unit (optional)** của từng tín hiệu. Để trống nếu không có đơn vị. Tên, địa chỉ PLC và hậu tố của mã tín hiệu không quyết định đơn vị. **Unit ID** của Modbus là địa chỉ thiết bị.
 - Tại Edge sở hữu tín hiệu, dùng **Signals** để sửa đơn vị. Khi sửa hàng loạt, đánh dấu thay đổi đơn vị và xóa nội dung nếu muốn bỏ nhãn. Kiểm tra đồng bộ catalog ở Center và các widget có nhãn riêng. Thay nhãn không đổi giá trị số hay tự quy đổi lịch sử.
 - Khi tạo mô hình tổng hợp hai Edge, nhập ba đơn vị cho lưu lượng, công suất và suất tiêu hao. Chọn tín hiệu có đơn vị khớp chính xác. Người cấu hình chịu trách nhiệm về tính tương thích của phép chia. Các chữ mờ trong ô nhập chỉ là ví dụ. Không chọn đơn vị thay cho dữ liệu đầu vào còn thiếu.
+
+## Chọn nhiều nguồn trong Dashboard Studio
+
+Trong cùng phiên sửa dashboard, mở **Data**, mở tới máy cần dùng rồi chọn nguồn. Khi đổi widget hoặc quay lại từ bảng công cụ khác, Studio giữ loại nguồn, nhánh tài sản và mô hình đã mở cùng vị trí cuộn riêng của mỗi danh sách. Xóa từ khóa tìm kiếm để trở về cây. Bộ lọc kiểu dữ liệu vẫn theo widget đang chọn. Đóng trình sửa sẽ kết thúc phiên này. Việc ghi nhớ vị trí không lưu giá trị đo hay cấp lại quyền cho nguồn đã bị thu hồi.

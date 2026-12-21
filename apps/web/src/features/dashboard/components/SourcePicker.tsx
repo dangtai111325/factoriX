@@ -6,7 +6,7 @@
  *
  * Data Models are never grouped under a resource here: a model belongs to the tenant, not to a machine.
  */
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, Database, Layers, RefreshCw } from 'lucide-react';
 import { buildResourceTree, resourceTypeGlyph, type ResourceTreeNode } from '../../../components/tree/resourceTree';
 import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, visibleEdgeBranch, EdgeBranchBadge, type EdgeBranchPresentation } from '../../../components/tree/edgeBranchPresentation';
@@ -67,7 +67,19 @@ const FieldModeBadge: React.FC<{ mode: 'mapping' | 'calculated' | null | undefin
   );
 };
 
+/** Scope navigation to one editor. Never retain source objects, readings or permissions. */
+export function useSourceNavigation() {
+  const [tab, setTab] = useState<Tab>('signal');
+  const [expanded, setExpanded] = useState<Set<string> | null>(null);
+  const [openModels, setOpenModels] = useState<Set<string>>(new Set());
+  const positions = useRef({ signal: 0, model: 0 });
+  return { tab, setTab, expanded, setExpanded, openModels, setOpenModels, positions };
+}
+
+export type SourceNavigation = ReturnType<typeof useSourceNavigation>;
+
 export interface SourcePickerProps {
+  navigation?: SourceNavigation;
   /** Value kinds the target accepts (registry `value_kinds`); other items are shown but disabled. */
   acceptKinds?: string[];
   selectedToken: string | null;
@@ -82,11 +94,13 @@ export interface SourcePickerProps {
   compact?: boolean;
 }
 
-export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], selectedToken, onSelect, onPick, actions, usedTokens, className = '', compact }) => {
+export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKinds = [], selectedToken, onSelect, onPick, actions, usedTokens, className = '', compact }) => {
   const { catalog, loading, error, reload, byToken, models } = useSourceCatalog();
   const { profile } = useInstallation();
   const { resources: sharedResources } = useApp();
-  const [tab, setTab] = useState<Tab>('signal');
+  const localNavigation = useSourceNavigation();
+  const { tab, setTab, expanded, setExpanded, openModels, setOpenModels, positions } = navigation ?? localNavigation;
+  const listRef = useRef<HTMLDivElement>(null);
   const [query, setQuery] = useState('');
   // The first accepted kind of the target is the preferred filter (contract §4).
   const acceptKey = acceptKinds.join(',');
@@ -94,8 +108,13 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
   useEffect(() => {
     setKind(preferredKind(acceptKey ? acceptKey.split(',') : []));
   }, [acceptKey]);
-  const [expanded, setExpanded] = useState<Set<string> | null>(null);
-  const [openModels, setOpenModels] = useState<Set<string>>(new Set());
+  // Search results have a different layout and must not replace the tree position.
+  const ready = Boolean(catalog) && (tab === 'model' || expanded !== null);
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!list || !ready) return;
+    list.scrollTop = query ? 0 : positions.current[tab];
+  }, [positions, ready, tab, query]);
 
   const resources = catalog?.resources || [];
   const resourceById = useMemo(() => new Map(resources.map((resource) => [resource.id, resource])), [resources]);
@@ -133,7 +152,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
     return memo;
   }, [tree, byResource]);
 
-  // Default expansion: every branch that leads to sources, plus the branch of the selection.
+  // Reveal the first two levels on large trees, even when signals live only on machines.
   useEffect(() => {
     if (expanded || !tree.length || !catalog) return;
     const open = new Set<string>();
@@ -141,16 +160,17 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
     // Small catalogs open down to the owners of the sources; large ones only the first levels.
     const small = items.length <= 60;
     const walk = (n: ResourceTreeNode, path: string[]) => {
-      if (byResource.has(n.resource.id) && (small || path.length < 3)) {
+      if (!small && path.length < 2 && n.children.length && counts.get(n.resource.id)) open.add(n.resource.id);
+      if (byResource.has(n.resource.id) && small) {
         path.forEach((p) => open.add(p));
-        if (small) open.add(n.resource.id);
+        open.add(n.resource.id);
       }
       if (sel && sel.resource_id === n.resource.id) [...path, n.resource.id].forEach((p) => open.add(p));
       n.children.forEach((c) => walk(c, [...path, n.resource.id]));
     };
     tree.forEach((n) => walk(n, []));
     setExpanded(open);
-  }, [tree, catalog, byResource, expanded, selectedToken, byToken, items.length]);
+  }, [tree, catalog, byResource, expanded, selectedToken, byToken, items.length, counts, setExpanded]);
 
   const toggle = (id: string) =>
     setExpanded((prev) => {
@@ -388,7 +408,12 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
           ]}
         />
       </div>
-      <div className={`flex-1 min-h-0 overflow-y-auto p-1.5 ${compact ? 'max-h-[320px]' : ''}`} role="listbox" aria-label="Sources">
+      <div
+        ref={listRef}
+        onScroll={(event) => {
+          if (!query && ready) positions.current[tab] = event.currentTarget.scrollTop;
+        }}
+        className={`flex-1 min-h-0 overflow-y-auto p-1.5 ${compact ? 'max-h-[320px]' : ''}`} role="listbox" aria-label="Sources">
         {error && !catalog ? (
           <div className="p-3 text-[12px] text-red-700">
             Could not load the sources.{' '}

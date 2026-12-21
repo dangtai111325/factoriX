@@ -11,7 +11,7 @@ import { SearchInput } from '../../historian/hsUi';
 import { RegistryIcon } from '../../../features/dashboard/icons';
 import { setDraggingWidgetType } from '../../../features/dashboard/components/DashboardCanvas';
 import { RefreshSelect, ResourceSelect, TimeRangePicker } from '../../../features/dashboard/components/controls';
-import { SourcePicker } from '../../../features/dashboard/components/SourcePicker';
+import { SourcePicker, type SourceNavigation } from '../../../features/dashboard/components/SourcePicker';
 import { VARIABLE_ID_RE } from '../../../features/dashboard/document';
 import { CATEGORY_LABEL, CATEGORY_ORDER, useSymbolTypes } from '../../../features/dashboard/registry';
 import type { CatalogState } from '../../../features/dashboard/sources';
@@ -105,10 +105,11 @@ export const WidgetsPanel: React.FC<{
 // ------------------------------------------------------------------ data
 
 export const DataPanel: React.FC<{
+  navigation: SourceNavigation;
   selected: DashboardWidget | null;
   selectedDef: WidgetTypeDef | undefined;
   onAdd: (item: SourceItem, role?: string) => void;
-}> = ({ selected, selectedDef, onAdd }) => {
+}> = ({ navigation, selected, selectedDef, onAdd }) => {
   const [sel, setSel] = useState<SourceItem | null>(null);
   const max = selectedDef?.data.max_bindings ?? 0;
   const full = selected ? selected.bindings.length >= max : true;
@@ -139,6 +140,7 @@ export const DataPanel: React.FC<{
         )}
       </div>
       <SourcePicker
+        navigation={navigation}
         className="flex-1"
         acceptKinds={selectedDef?.data.value_kinds || []}
         selectedToken={sel?.token ?? null}
