@@ -18,7 +18,6 @@ import { Card } from '../../components/common/Card';
 import { Badge } from '../../components/common/Badge';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { ModalPortal } from '../../components/modals/ModalPortal';
-import { useApp } from '../../store/AppContext';
 import { useInstallation } from '../../features/installation';
 import {
   connectToCenter,
@@ -37,6 +36,8 @@ import {
 } from '../../features/edge';
 import { translateApiError } from '../../utils/apiErrors';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
+import { SharingScopePicker, useSharingCatalog } from './SharingScopePicker';
+import { toggleDeny, type DenyKey } from './sharingScopeCatalog';
 
 const DEFAULT_SCOPE: ExportScope = {
   mode: 'ALL',
@@ -48,7 +49,6 @@ const DEFAULT_SCOPE: ExportScope = {
 
 export const CenterConnectionPage: React.FC = () => {
   const navigate = useNavigate();
-  const { resources, signals } = useApp();
   const { profile, saveSettings, capabilities } = useInstallation();
 
   const [status, setStatus] = useState<SyncStatusResponse | null>(null);
@@ -79,6 +79,8 @@ export const CenterConnectionPage: React.FC = () => {
   // Edit Sharing modal
   const [sharingOpen, setSharingOpen] = useState(false);
   const [sharingPending, setSharingPending] = useState(false);
+  const sharingCatalog = useSharingCatalog(capabilities.can_pair_as_edge && (sharingOpen || connectOpen || (allowOpen && !invite)));
+  const scopeReady = sharingCatalog.state.status === 'ready';
 
   // Disconnect confirm
   const [disconnectOpen, setDisconnectOpen] = useState(false);
@@ -146,6 +148,7 @@ export const CenterConnectionPage: React.FC = () => {
   };
 
   const handleGenerateInvite = async () => {
+    if (!scopeReady) return;
     setInvitePending(true);
     setError(null);
     try {
@@ -176,6 +179,7 @@ export const CenterConnectionPage: React.FC = () => {
 
   const handleConnect = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!scopeReady) return;
     setConnectPending(true);
     setError(null);
     try {
@@ -198,6 +202,7 @@ export const CenterConnectionPage: React.FC = () => {
   };
 
   const handleSaveSharing = async () => {
+    if (!scopeReady) return;
     setSharingPending(true);
     setError(null);
     try {
@@ -278,22 +283,23 @@ export const CenterConnectionPage: React.FC = () => {
     }
   };
 
-  const toggleDeniedResource = (rid: string) => {
-    setScopeDraft((prev) => {
-      const set = new Set(prev.denied_resource_ids);
-      if (set.has(rid)) set.delete(rid);
-      else set.add(rid);
-      return { ...prev, denied_resource_ids: Array.from(set) };
-    });
+  const toggleDenied = (key: DenyKey, id: string) => {
+    setScopeDraft((prev) => toggleDeny(prev, key, id));
   };
 
-  const toggleDeniedSignal = (sid: string) => {
-    setScopeDraft((prev) => {
-      const set = new Set(prev.denied_signal_ids);
-      if (set.has(sid)) set.delete(sid);
-      else set.add(sid);
-      return { ...prev, denied_signal_ids: Array.from(set) };
-    });
+  const preparePairingScope = () => {
+    setScopeDraft(status?.export_scope ?? DEFAULT_SCOPE);
+    sharingCatalog.reload();
+  };
+
+  const openSharing = () => {
+    if (!status?.export_scope) {
+      setError('Current sharing rules are unavailable. Refresh the connection state before editing.');
+      return;
+    }
+    setScopeDraft(status.export_scope);
+    sharingCatalog.reload();
+    setSharingOpen(true);
   };
 
   return (
@@ -400,6 +406,7 @@ export const CenterConnectionPage: React.FC = () => {
               variant="primary"
               icon={<KeyRound className="w-4 h-4" />}
               onClick={() => {
+                preparePairingScope();
                 setInvite(null);
                 setAllowOpen(true);
               }}
@@ -409,7 +416,7 @@ export const CenterConnectionPage: React.FC = () => {
             <Button
               variant="secondary"
               icon={<Link2 className="w-4 h-4" />}
-              onClick={() => setConnectOpen(true)}
+              onClick={() => { preparePairingScope(); setConnectOpen(true); }}
             >
               Connect to Center
             </Button>
@@ -437,7 +444,7 @@ export const CenterConnectionPage: React.FC = () => {
               <Button variant="secondary" size="sm" onClick={() => void handlePushCatalog()} disabled={actionPending}>
                 Sync Catalog Now
               </Button>
-              <Button variant="secondary" size="sm" onClick={() => setSharingOpen(true)}>
+              <Button variant="secondary" size="sm" onClick={openSharing}>
                 Edit sharing
               </Button>
               <Button
@@ -516,34 +523,19 @@ export const CenterConnectionPage: React.FC = () => {
       {/* Allow Pairing Dialog (Edge LAN Invite) */}
       {allowOpen && (
         <ModalPortal>
-          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="allow-scope-title">
           <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-xl shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
-            <h2 className="text-[17px] font-bold text-[#111B37]">Allow Center Pairing</h2>
+            <h2 id="allow-scope-title" className="text-[17px] font-bold text-[#111B37]">Allow Center Pairing</h2>
             {!invite ? (
               <div className="space-y-4">
                 <p className="text-[13px] text-[#657794]">
                   Choose optional resource or signal exclusions before issuing a one-time pairing code.
                 </p>
-                <div className="max-h-48 overflow-y-auto rounded-xl border border-[#E3EAF3] p-3 space-y-1.5 text-[12px]">
-                  <div className="font-semibold text-[#334568] mb-1">Exclude local resources (optional deny list):</div>
-                  {resources.length === 0 ? (
-                    <div className="text-[#94A3B8]">No local resources created yet — all future authorized resources share unless restricted.</div>
-                  ) : (
-                    resources.map((r) => (
-                      <label key={r.id} className="flex items-center gap-2 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={scopeDraft.denied_resource_ids.includes(r.id)}
-                          onChange={() => toggleDeniedResource(r.id)}
-                        />
-                        <span className="text-[#111B37]">Deny: {r.name} ({r.code})</span>
-                      </label>
-                    ))
-                  )}
-                </div>
+                <SharingScopePicker state={sharingCatalog.state} reload={sharingCatalog.reload}
+                  scope={scopeDraft} onToggle={toggleDenied} disabled={invitePending} />
                 <div className="flex justify-end gap-2">
                   <Button variant="secondary" onClick={() => setAllowOpen(false)}>Cancel</Button>
-                  <Button variant="primary" onClick={() => void handleGenerateInvite()} disabled={invitePending}>
+                  <Button variant="primary" onClick={() => void handleGenerateInvite()} disabled={invitePending || !scopeReady}>
                     {invitePending ? 'Generating…' : 'Generate pairing code'}
                   </Button>
                 </div>
@@ -586,9 +578,9 @@ export const CenterConnectionPage: React.FC = () => {
       {/* Connect to Center Dialog (Alternate Flow) */}
       {connectOpen && (
         <ModalPortal>
-          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
-          <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-lg shadow-xl space-y-4">
-            <h2 className="text-[17px] font-bold text-[#111B37]">Connect to Center</h2>
+          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="connect-scope-title">
+          <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-xl shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
+            <h2 className="text-[17px] font-bold text-[#111B37]" id="connect-scope-title">Connect to Center</h2>
             <form onSubmit={(e) => void handleConnect(e)} className="space-y-3">
               <div>
                 <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center HTTPS URL</label>
@@ -620,9 +612,12 @@ export const CenterConnectionPage: React.FC = () => {
                   required
                 />
               </div>
+              <p className="text-[12px] text-[#657794]">Choose optional exclusions before pairing.</p>
+              <SharingScopePicker state={sharingCatalog.state} reload={sharingCatalog.reload}
+                scope={scopeDraft} onToggle={toggleDenied} disabled={connectPending} />
               <div className="flex justify-end gap-2 pt-2">
                 <Button variant="secondary" type="button" onClick={() => setConnectOpen(false)}>Cancel</Button>
-                <Button variant="primary" type="submit" disabled={connectPending}>
+                <Button variant="primary" type="submit" disabled={connectPending || !scopeReady}>
                   {connectPending ? 'Connecting…' : 'Connect'}
                 </Button>
               </div>
@@ -635,43 +630,17 @@ export const CenterConnectionPage: React.FC = () => {
       {/* Edit Sharing Scope Modal */}
       {sharingOpen && (
         <ModalPortal>
-          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="edit-scope-title">
           <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-xl shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
-            <h2 className="text-[17px] font-bold text-[#111B37]">Edit Sharing Scope</h2>
+            <h2 id="edit-scope-title" className="text-[17px] font-bold text-[#111B37]">Edit Sharing Scope</h2>
             <p className="text-[12px] text-[#657794]">
               Local exclusions immediately stop exporting denied resources or signals. Previously synchronized data at Center is governed by Center retention.
             </p>
-            <div className="space-y-3 text-[12px]">
-              <div className="font-semibold text-[#334568]">Resources ({resources.length})</div>
-              <div className="max-h-36 overflow-y-auto border border-[#E3EAF3] rounded-lg p-2.5 space-y-1">
-                {resources.map((r) => (
-                  <label key={r.id} className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={scopeDraft.denied_resource_ids.includes(r.id)}
-                      onChange={() => toggleDeniedResource(r.id)}
-                    />
-                    <span>Deny: {r.name}</span>
-                  </label>
-                ))}
-              </div>
-              <div className="font-semibold text-[#334568]">Signals ({signals.length})</div>
-              <div className="max-h-36 overflow-y-auto border border-[#E3EAF3] rounded-lg p-2.5 space-y-1">
-                {signals.slice(0, 100).map((s) => (
-                  <label key={s.id} className="flex items-center gap-2 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={scopeDraft.denied_signal_ids.includes(s.id)}
-                      onChange={() => toggleDeniedSignal(s.id)}
-                    />
-                    <span>Deny: {s.displayName || s.key} ({s.key})</span>
-                  </label>
-                ))}
-              </div>
-            </div>
+            <SharingScopePicker state={sharingCatalog.state} reload={sharingCatalog.reload}
+              scope={scopeDraft} onToggle={toggleDenied} disabled={sharingPending} />
             <div className="flex justify-end gap-2">
               <Button variant="secondary" onClick={() => setSharingOpen(false)}>Cancel</Button>
-              <Button variant="primary" onClick={() => void handleSaveSharing()} disabled={sharingPending}>
+              <Button variant="primary" onClick={() => void handleSaveSharing()} disabled={sharingPending || !scopeReady}>
                 {sharingPending ? 'Saving…' : 'Save sharing rules'}
               </Button>
             </div>
