@@ -1768,7 +1768,7 @@ null = auto, display), `show_quality` (boolean, true, display).
 | `pie` | compare | 1..12, number | optional | `value_mode`=latest · `doughnut`=true · `inner_radius`=55 (0..90) · `label`=percent (percent value name none) · `legend`=right (right bottom hidden) · `show_total`=true |
 | `histogram` | distribution | 1, number | required | `bin_count`=0 (0 = auto, 0..100) · `show_mean`=true · `show_median`=false · `history_mode`=operational · `max_points`=1500 |
 | `scatter` | distribution | roles x (req) + y (req), number | required | `variant`=scatter (scatter line line_points trajectory) · `order`=time (time x_ascending) · `connect_gaps`=false · `x_scale`=linear (linear log) · `y_scale`=linear (linear log) · `show_direction`=false · `pair_tolerance_ms`=1000 (0..600000) · `point_size`=6 (2..20) · `x_min` `x_max` `y_min` `y_max`=null · `history_mode`=operational · `max_points`=1500 |
-| `latest_table` | table | 1..50, any | none | `show_resource`=true · `show_unit`=true · `show_quality`=true (common) · `show_freshness`=true · `show_time`=true · `sort`=none (none label value) · `density`=normal (compact normal) · `thresholds`=[] · `mappings`=[] |
+| `latest_table` | table | 1..50, any | none | `show_edge_health`=false · `show_resource`=true · `show_unit`=true · `show_quality`=true (common) · `show_freshness`=true · `show_time`=true · `sort`=none (none label value) · `density`=normal (compact normal) · `thresholds`=[] · `mappings`=[] |
 | `history_table` | table | 1..10, any | required | `page_size`=25 (10..200) · `order`=newest (newest oldest) · `history_mode`=operational · `max_points`=1500 |
 | `equipment` | industrial | roles status (opt) + value ×0..6, any | none | `resource_source`=fixed (fixed variable) · `resource_id`=null (resource_ref) · `variable`=null (variable_ref) · `mappings`=[] · `show_time`=true · `layout`=standard (compact standard) · `link_dashboard_id`=null (dashboard_ref) |
 | `text` | content | 0 | none | `content`="" (text ≤ 10000, Markdown subset: headings, bold, italic, lists, `code`, links to http(s) or internal paths) · `font_size`=md (sm md lg xl) · `align`=left (left center right) · `text_color`=null |
@@ -1807,6 +1807,12 @@ null = auto, display), `show_quality` (boolean, true, display).
 | `spc` | distribution | 1, number | required | `chart_type`=individuals_mr (individuals_mr xbar_r xbar_s p np c u) · `limit_mode`=supplied (supplied baseline_compute) · `subgroup_size`=5 (2..25) · `center_line`=null · `ucl`=null · `lcl`=null · `usl`=null · `lsl`=null · `show_mr`=true · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
 | `frequency_spectrum` | distribution | 1..4, number | required | `input_kind`=spectrum (spectrum waveform) · `view`=spectrum (spectrum spectrogram) · `frequency_unit`=hz (hz khz) · `window`=hann (hann rectangular) · `fft_size`=1024 (128..16384) · `sample_rate_hz`=null · `frequency_min`=0 · `frequency_max`=null · `axis_scale`=linear (linear log) · `show_peaks`=true · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
 | `capability_distribution` | distribution | 1, number | required | `show_histogram`=true · `lsl`=null · `usl`=null · `sigma_kind`=within (within overall) · `show_indices`=false · `min_samples`=30 (2..1000) · `bin_count`=20 (2..100) · `show_assumptions`=true · `history_mode`=operational (operational recorded) · `max_points`=1500 (100..5000) |
+
+With `show_edge_health` enabled, Latest values groups the bound mirror signals by their current Edge installation ID.
+Each row shows link status and the number of GOOD and FRESH readings among all visible signals from that installation.
+The oldest timestamp measures reading age across those signals. It includes time at the source and in transit.
+Missing timestamps are counted separately. The widget reads the current catalog, so an inaccessible binding cannot
+supply a cached origin. Numeric readings include their unit when `show_unit` is enabled.
 
 Sizes (lg grid units, row height 40 px): kpi 3×3 (min 2×2) · gauge 3×4 (2×3) · progress 3×2 (2×2) ·
 status 3×2 (2×2) · timeseries 6×6 (3×4) · state_timeline 6×4 (3×3) · bar 4×5 (3×3) · pie 4×5 (3×4) ·
