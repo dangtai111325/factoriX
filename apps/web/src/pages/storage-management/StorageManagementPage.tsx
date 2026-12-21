@@ -368,7 +368,7 @@ export const StorageManagementPage: React.FC = () => {
   const newItems: NewItem[] = [
     { key: 'db', label: 'Database', hint: 'Precision and retention', icon: <Database className="w-4 h-4 text-[#111B37]" />, to: '/historian/storage/create?kind=database' },
     { key: 'st', label: 'Supertable', hint: 'Columns and tags for a family of tables', icon: <Layers className="w-4 h-4 text-[#2A82E7]" />, to: '/historian/storage/create?kind=stable' },
-    { key: 'sub', label: 'Subtable', hint: 'One table bound to a Data Model field', icon: <Table className="w-4 h-4 text-[#8858EA]" />, to: '/historian/storage/create?kind=subtable' },
+    { key: 'sub', label: 'Subtable', hint: 'Record Signals or Data Model fields', icon: <Table className="w-4 h-4 text-[#8858EA]" />, to: '/historian/storage/create?kind=subtable' },
     { key: 'bulk', label: 'Subtables from Data Models', hint: 'Resources × fields in one go', icon: <Rows3 className="w-4 h-4 text-[#657794]" />, to: '/historian/storage/bulk' },
   ];
   const draftCount = localDrafts.length + serverDrafts.length;

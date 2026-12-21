@@ -1910,8 +1910,7 @@ export const FactoryStructurePage: React.FC = () => {
                   inline
                   submitLabel="Attach Edge"
                   onClose={() => setIsAttachOpen(false)}
-                  onSaved={async () => {
-                    await loadCenterMounts();
+                  onSaved={() => {
                     showToast({ message: 'Edge attached to the asset hierarchy.', tone: 'info' });
                   }}
                 />

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
+import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { Button } from '../../components/common/Button';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import type { ResourceNode } from '../../types';
@@ -133,6 +134,7 @@ export const EdgeMountPreview: React.FC<EdgeMountPreviewProps> = ({
       return;
     }
     setSaving(false);
+    notifyCatalogChanged('resources', 'signals');
     onClose();
     try { await onSaved?.(); } catch { /* caller owns refresh errors */ }
   };

@@ -263,19 +263,29 @@ const inputCls =
 
 const Field: React.FC<{ label: string; required?: boolean; error?: string; hint?: string; children: React.ReactNode }> = ({
   label, required, error, hint, children,
-}) => (
-  <div>
-    <label className="block text-[12px] font-semibold text-[#334568] mb-1">
-      {label} {required && <span className="text-[#EF1B24]">*</span>}
-    </label>
-    {children}
-    {error ? (
-      <p className="text-[12px] text-[#F2343B] mt-1 flex items-center gap-1"><AlertTriangle className="w-3.5 h-3.5" />{error}</p>
-    ) : hint ? (
-      <p className="text-[11px] text-[#657794] mt-1">{hint}</p>
-    ) : null}
-  </div>
-);
+}) => {
+  const id = React.useId();
+  const control = React.isValidElement<React.HTMLAttributes<HTMLElement>>(children)
+    && typeof children.type === 'string' && ['input', 'select', 'textarea'].includes(children.type);
+  return (
+    <div>
+      <label htmlFor={control ? id : undefined} className="block text-[12px] font-semibold text-[#334568] mb-1">
+        {label} {required && <span aria-hidden="true" className="text-[#EF1B24]">*</span>}
+      </label>
+      {control ? React.cloneElement(children, {
+        id, 'aria-required': required, 'aria-invalid': Boolean(error),
+        'aria-describedby': error || hint ? `${id}-help` : undefined,
+      }) : children}
+      {error ? (
+        <p role="alert" id={`${id}-help`} className="text-[12px] text-[#F2343B] mt-1 flex items-center gap-1">
+          <AlertTriangle className="w-3.5 h-3.5" />{error}
+        </p>
+      ) : hint ? (
+        <p id={`${id}-help`} className="text-[11px] text-[#657794] mt-1">{hint}</p>
+      ) : null}
+    </div>
+  );
+};
 
 const StepHeader: React.FC<{ title: string; subtitle: string }> = ({ title, subtitle }) => (
   <div>
@@ -1190,7 +1200,7 @@ export const SubtableBindSourcesStep: React.FC<SubtableStepProps> = ({ data, onC
 const MODES: { id: RecordingMode; label: string; detail: string }[] = [
   { id: 'ON_CHANGE', label: 'On change', detail: 'First value is the baseline; afterwards a row only when the value, null-state or quality changes. Re-publishing the same value writes nothing.' },
   { id: 'ON_NEW_EVENT', label: 'On new event', detail: 'One row holding all bound fields per new event (for example a completion). A repeated identical event is not written again.' },
-  { id: 'EVERY_ACQUISITION', label: 'Every model sample', detail: 'A row for every model sample, even when nothing changed. Use only when every sample is needed.' },
+  { id: 'EVERY_ACQUISITION', label: 'Every sample', detail: 'A row for every sample, even when nothing changed. Use only when every sample is needed.' },
   { id: 'INTERVAL', label: 'Periodic interval', detail: 'One row per fixed time interval (for example every 5 seconds). Direct Signal bindings or Data Model fields from one model (one atomic row per bucket).' },
 ];
 
@@ -1210,7 +1220,7 @@ export const SubtableRowAssemblyStep: React.FC<SubtableStepProps> = ({ data, onC
         {MODES.map((m) => {
           const disabled = (m.id === 'ON_NEW_EVENT' && hasSignalBinding) || (m.id === 'INTERVAL' && !intervalAllowed);
           const disabledDetail = m.id === 'ON_NEW_EVENT'
-            ? 'Disabled: a direct Signal binding uses On change (INDEPENDENT_EVENTS); atomic event rows need one Data Model.'
+            ? 'Atomic event rows require fields from one Data Model.'
             : 'Disabled: periodic interval recording needs direct Signal bindings or Data Model fields from one model (atomic row).';
           return (
             <label key={m.id} className={`flex items-start gap-3 p-3 rounded-xl border ${disabled ? 'opacity-60 cursor-not-allowed border-[#E3EAF3] bg-slate-50' : data.recording_mode === m.id ? 'border-[#EF1B24] bg-[#FFF7F8] cursor-pointer' : 'border-[#E3EAF3] bg-white cursor-pointer'}`}>
@@ -1236,7 +1246,7 @@ export const SubtableRowAssemblyStep: React.FC<SubtableStepProps> = ({ data, onC
             label="Interval (ms)"
             required
             error={intervalError}
-            hint="Whole milliseconds from 100 ms (0.1 s) to 86,400,000 ms (24 h). For example, 5000 records every 5 seconds."
+            hint="Whole milliseconds from 100 ms (0.1 s) to 86,400,000 ms (24 h). Enter 5000 to record once every 5 seconds."
           >
             <input
               type="number"

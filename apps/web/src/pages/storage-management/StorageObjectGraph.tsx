@@ -103,6 +103,11 @@ const DatabaseNode: React.FC<{ data: NodeDataProps }> = ({ data }) => {
         <div className="flex items-center gap-2">
           <StorageTypeIcon kind="database" />
           <span className="text-[11px] font-bold tracking-wider text-[#657794] uppercase">Database</span>
+          {data.isSystem && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-600" title="FactoriX system storage">
+              <Shield className="h-3 w-3" /> System
+            </span>
+          )}
           <div className="ml-auto">
             <StorageStatusBadge status={data.status} />
           </div>
@@ -660,12 +665,14 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
     const moreIds: string[] = [];
 
     dbs.forEach((db) => {
-      const dbStables = stables.filter((s) => {
+      const allStables = stables.filter((s) => {
         const belongs =
           s.parent_id === db.node_id ||
           (s.metadata?.database_name as string) === db.physical_name ||
           s.node_id.startsWith(`stable:${db.physical_name}.`);
-        if (!belongs) return false;
+        return belongs;
+      });
+      const dbStables = allStables.filter((s) => {
         const isSys = Boolean(s.metadata?.is_system) || isSystemStorageName(s.physical_name);
         return showSystem || !isSys;
       });
@@ -678,10 +685,10 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
 
       const dbLabel = displayLabelOf(db, db.physical_name);
       nodeLabels.set(db.node_id, dbLabel);
-      const stableCount = (db.metadata?.stable_count as number | undefined) ?? dbStables.length;
+      const stableCount = (db.metadata?.stable_count as number | undefined) ?? allStables.length;
       const subtableCount =
         (db.metadata?.subtable_count as number | undefined) ??
-        dbStables.reduce((acc, st) => acc + ((st.metadata?.subtable_count as number | undefined) ?? snapshotChildrenOf(st).length), 0);
+        allStables.reduce((acc, st) => acc + ((st.metadata?.subtable_count as number | undefined) ?? snapshotChildrenOf(st).length), 0);
       const keepStr =
         (db.metadata?.keep as string | undefined) ||
         (db.metadata?.keep_days != null ? `${db.metadata.keep_days}d` : undefined);
@@ -692,6 +699,7 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
         position: { x: 0, y: 0 },
         data: {
           label: dbLabel,
+          isSystem: Boolean(db.metadata?.is_system),
           physicalName: db.physical_name,
           status: db.status,
           stableCount,
