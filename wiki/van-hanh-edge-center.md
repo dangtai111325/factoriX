@@ -74,3 +74,11 @@ Trong cùng phiên sửa dashboard, mở **Data**, mở tới máy cần dùng r
 ## Khi bộ lọc kết nối không tìm thấy tín hiệu
 
 Nếu lọc theo nhà máy có dữ liệu nhưng lọc theo kết nối lại trống, kiểm tra bộ lọc còn lại và phạm vi chia sẻ. Tại Edge đang hoạt động, mở **Center Connection → Sync Catalog Now**. Đợi Center xác nhận, rồi kiểm lại tên kết nối và số tín hiệu ở đúng nhà máy. Việc gửi lại danh mục không sửa giá trị đo, quyền chia sẻ hay chính sách lịch sử. Edge tự gửi lại danh mục khi tiến trình đồng bộ khởi động để đối chiếu cả các liên kết có thể thiếu sau khi nâng cấp.
+
+## So sánh tín hiệu giữa hai nhà máy
+
+Trong **Signals → Live**, chọn **Trend** trên tối đa bốn thẻ. Có thể đổi trang để chọn tín hiệu khác. Mỗi nhãn cho biết nguồn và máy khi có thông tin. Bấm vào nhãn để bỏ một đường, hoặc **Clear all** để bỏ toàn bộ. Chọn **15m**, **1h** hay **6h**. Kéo một khoảng trên biểu đồ để phóng to, dùng **Reset zoom** để trở về cửa sổ trượt. Khi chọn một điểm, kiểm tra cả thời gian, đơn vị và chất lượng.
+
+Biểu đồ truy vấn lịch sử vận hành qua Historian. Điểm hiện tại trên thẻ không đảm bảo có lịch sử. Nếu thấy **Latest only**, kiểm tra chính sách của đúng nguồn. Khoảng thiếu, tín hiệu trạng thái và các đơn vị khác nhau dùng cách thể hiện của Historian. Nếu truy vấn thất bại, giao diện báo lỗi riêng với trường hợp không có mẫu.
+
+Trong Studio, tìm theo mã máy, tín hiệu, tên Edge hoặc đường dẫn tài sản. Các máy trùng tên thuộc các nguồn khác nhau hiển thị thành nhóm riêng. Cây chỉ hiện các nhánh có nguồn phù hợp với bộ lọc kiểu giá trị.

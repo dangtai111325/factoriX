@@ -38,3 +38,7 @@ None of the twelve catalogued flows runs through this domain directly.
 - Changing a signal address is not a rename: it changes what the Edge polls, so commissioning must follow.
 - A compatibility shim still re-exports the older module path. New code should import the application modules directly.
 - Pausing a signal stops recording but keeps its history readable.
+
+## Comparing live cards
+
+The Live comparison keeps up to four selected signal IDs across pages. Remove revoked sources when the current catalog changes. Use Historian operational queries with explicit time bounds and automatic resolution. The chart shares the Historian gap and quality model. Preserve the distinction between Latest only, unavailable history, empty data and an actual request failure. The user can remove a selected signal without navigating back to its page.
