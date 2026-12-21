@@ -62,7 +62,7 @@ const META_REFRESH_CLOSED_MS = 10000
 const POLL_STREAM_DOWN_MS = 1500
 const POLL_PARTIAL_MS = 2000
 /** Coalescing window for applying live updates to React state. */
-const LIVE_FLUSH_MS = 200
+const LIVE_FLUSH_MS = 80
 
 export interface AcquisitionField {
   name: string

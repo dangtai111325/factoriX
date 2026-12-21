@@ -466,13 +466,17 @@ export const SignalsCatalogPage: React.FC = () => {
     });
   }, [filteredSignals, sortKey, sortDir, resources]);
 
-  // Keep the Edge interaction unchanged; bound the fleet DOM while retaining the full catalog.
+  // Bound rendering in both views. Filtering, export and trend selection still see the full catalog.
   const [fleetPage, setFleetPage] = useState(0);
   const fleetPageSize = 100;
   const fleetPages = Math.max(1, Math.ceil(sortedSignals.length / fleetPageSize));
   const fleetCurrentPage = Math.min(fleetPage, fleetPages - 1);
   useEffect(() => setFleetPage(0), [searchTerm, typeFilter, qualityFilter, selectedFilter, resourceFilter, connectionFilter, sortKey, sortDir, viewMode, currentPlant]);
-  const displayedSignals = isReadOnlyCenter ? sortedSignals.slice(fleetCurrentPage * fleetPageSize, (fleetCurrentPage + 1) * fleetPageSize) : sortedSignals;
+  const pageStart = fleetCurrentPage * fleetPageSize;
+  const displayedSignals = useMemo(
+    () => sortedSignals.slice(pageStart, pageStart + fleetPageSize),
+    [sortedSignals, pageStart],
+  );
 
   const toggleSort = (key: SortKey) => {
     if (sortKey !== key) {
@@ -486,11 +490,15 @@ export const SignalsCatalogPage: React.FC = () => {
   };
 
   // Bulk Selection: Shift+click selects a range in the visible order; the header checkbox selects or
-  // clears every visible (filtered) signal and leaves hidden selections alone. Mirrored read-only
+  // clears the current page and leaves other selections alone. Mirrored read-only
   // signals are never selectable (mutations belong to the origin Edge installation).
-  const selectableVisibleIds = useMemo(
+  const filteredEditableIds = useMemo(
     () => sortedSignals.filter((s) => !s.readOnly && !isReadOnlyCenter).map((s) => s.id),
     [sortedSignals, isReadOnlyCenter],
+  );
+  const selectableVisibleIds = useMemo(
+    () => displayedSignals.filter((s) => !s.readOnly && !isReadOnlyCenter).map((s) => s.id),
+    [displayedSignals, isReadOnlyCenter],
   );
   const selection = useRangeSelection(selectableVisibleIds, selectableSignalIds);
   const selectedIds = useMemo(() => Array.from(selection.selected), [selection.selected]);
@@ -941,16 +949,43 @@ export const SignalsCatalogPage: React.FC = () => {
             </div>
           </Card>
 
+          {loadState === 'ready' && fleetPages > 1 && (
+            <nav aria-label="Signal pages" className="flex flex-wrap items-center justify-between gap-2 px-1 text-xs text-slate-600">
+              <span>{pageStart + 1}–{pageStart + displayedSignals.length} of {sortedSignals.length} signals</span>
+              <div className="flex items-center gap-2">
+                <Button size="sm" variant="outline" disabled={fleetCurrentPage === 0} onClick={() => setFleetPage(fleetCurrentPage - 1)}>Previous</Button>
+                <label>
+                  Page{' '}
+                  <select
+                    aria-label="Signal page"
+                    className="rounded border border-slate-300 bg-white px-2 py-1"
+                    value={fleetCurrentPage}
+                    onChange={(event) => setFleetPage(Number(event.target.value))}
+                  >
+                    {Array.from({ length: fleetPages }, (_, page) => <option key={page} value={page}>{page + 1}</option>)}
+                  </select>
+                  {' '}of {fleetPages}
+                </label>
+                <Button size="sm" variant="outline" disabled={fleetCurrentPage + 1 === fleetPages} onClick={() => setFleetPage(fleetCurrentPage + 1)}>Next</Button>
+              </div>
+            </nav>
+          )}
+
           {/* Bulk actions for the selected signals */}
           {!isReadOnlyCenter && selectedIds.length > 0 && (
             <div role="toolbar" aria-label="Selected signals" className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl border border-blue-200 bg-blue-50/70 text-[12px] text-[#0B2545]">
               <span className="font-bold">
                 {selectedIds.length} selected
-                {hiddenSelected > 0 && <span className="font-normal text-[#657794]"> ({hiddenSelected} hidden by filters)</span>}
+                {hiddenSelected > 0 && <span className="font-normal text-[#657794]"> ({hiddenSelected} outside this page)</span>}
               </span>
               {visibleSelectionState !== 'all' && selectableVisibleIds.length > 0 && (
                 <Button variant="ghost" size="sm" onClick={() => selection.setMany(selectableVisibleIds, true)}>
-                  Select all {selectableVisibleIds.length} shown editable
+                  Select {selectableVisibleIds.length} on this page
+                </Button>
+              )}
+              {fleetPages > 1 && visibleSelectionState === 'all' && selection.stateOf(filteredEditableIds) !== 'all' && (
+                <Button variant="ghost" size="sm" onClick={() => selection.setMany(filteredEditableIds, true)}>
+                  Select all {filteredEditableIds.length} matching across pages
                 </Button>
               )}
               <Button variant="outline" size="sm" onClick={() => openBulk('enable')}>
@@ -1014,7 +1049,7 @@ export const SignalsCatalogPage: React.FC = () => {
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
-                {filteredSignals.map((sig) => {
+                {displayedSignals.map((sig) => {
                   const res = resources.find((r) => r.id === sig.resourceId);
                   const isSelectedForTrend = trendSignals.some((s) => s.id === sig.id);
                   const formattedVal = formatCurrentSignalValue(sig.value, sig.quality, sig.enabled !== false);
@@ -1128,7 +1163,7 @@ export const SignalsCatalogPage: React.FC = () => {
                               disabled={selectableVisibleIds.length === 0}
                               onChange={handleToggleSelectAll}
                               aria-label={`Select all ${selectableVisibleIds.length} shown editable signals`}
-                              title="Select all shown editable signals (respects the filters; mirrored Edge signals are read-only and excluded). Shift+click a row checkbox to select a range."
+                              title="Select editable signals on this page only. Shift+click a row checkbox to select a range."
                               className="rounded border-slate-300 text-blue-600 focus:ring-0 disabled:opacity-40"
                             />
                           </th>
@@ -1257,13 +1292,6 @@ export const SignalsCatalogPage: React.FC = () => {
                       })}
                     </tbody>
                   </table>
-                  {isReadOnlyCenter && fleetPages > 1 && <div className="flex items-center justify-between gap-3 px-3 py-2 border-t border-slate-200 text-xs text-slate-600">
-                    <span>{fleetCurrentPage * fleetPageSize + 1}–{Math.min(sortedSignals.length, (fleetCurrentPage + 1) * fleetPageSize)} of {sortedSignals.length} signals</span>
-                    <div className="flex items-center gap-2">
-                      <Button size="sm" variant="outline" disabled={fleetCurrentPage === 0} onClick={() => setFleetPage(fleetCurrentPage - 1)}>Previous</Button>
-                      <Button size="sm" variant="outline" disabled={fleetCurrentPage === fleetPages - 1} onClick={() => setFleetPage(fleetCurrentPage + 1)}>Next</Button>
-                    </div>
-                  </div>}
                 </div>
               )}
             </Card>
