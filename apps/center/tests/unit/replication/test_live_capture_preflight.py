@@ -51,3 +51,34 @@ async def test_capture_preflight_preserves_locked_authority(paired, state, expec
         owner_id='fixture', owner_lock_key=None, intents=rows)
     assert [kind for kind, _ in inserted] == expected
     assert events == (['preflight','transaction','lock'] if paired else ['preflight'])
+
+
+@pytest.mark.asyncio
+async def test_wss_latest_only_avoids_history_index_reads(monkeypatch):
+    from factorix.application.replication import capture
+
+    class Connection:
+        async def execute(self, sql, *args):
+            assert "advisory_xact_lock" in sql or "synchronous_commit" in sql
+
+        async def fetchrow(self, sql, *args):
+            if "installation_profile" in sql:
+                return {"role": "EDGE", "installation_id": uuid4()}
+            if "peer_trust" in sql:
+                return {"id": uuid4(), "live_transport": "WSS_V1", "export_scope_json": {}}
+            assert "sync_policies" in sql
+            return {"default_mode": "LATEST", "rules_json": []}
+
+        async def fetch(self, sql, *args):
+            assert "FROM resources" in sql
+            return []
+
+    records = [
+        dict(stream_kind=kind, source_kind="signal", source_id=uuid4(), event_key=kind)
+        for kind in ("latest_signal", "signal_operational")
+    ]
+    monkeypatch.setattr(capture, "_build_ingestion_capture_records", lambda *a, **kw: records)
+    result = await capture.capture_ingestion_batch_in_conn(
+        Connection(), tenant_id=uuid4(), latest_rows=[], td_records=[]
+    )
+    assert result == {"skipped_policy": 1, "captured": 0, "quota_gaps": 0}

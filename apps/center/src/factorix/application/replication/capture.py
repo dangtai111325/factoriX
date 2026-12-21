@@ -993,16 +993,10 @@ async def capture_ingestion_batch_in_conn(
     overflow: list[dict[str, Any]] = []
     quota = sync_quota_bytes()
     now = utcnow()
-    keys = sorted({(r["stream_kind"], r["event_key"]) for r in records})
-    existing = await conn.fetch("""
-        SELECT o.id, o.state, o.stream_kind, o.event_key FROM
-        unnest($3::text[], $4::text[]) AS k(stream_kind,event_key)
-        JOIN replication_outbox o ON o.tenant_id=$1 AND o.peer_trust_id=$2
-          AND o.stream_kind=k.stream_kind AND o.event_key=k.event_key
-    """, tenant_id, trust["id"], [k[0] for k in keys], [k[1] for k in keys])
-    duplicates = {(r["stream_kind"], r["event_key"]): r for r in existing}
-    pending = {}
-    promote = []
+    # Authorize first. A LATEST-only WSS peer has no history to dispatch;
+    # looking up hundreds of rejected event keys would hold the capture lock
+    # across random reads of the entire legacy outbox index.
+    authorized = []
     for record in records:
         kind, source_kind = record["stream_kind"], record["source_kind"]
         source_id = as_uuid(record["source_id"])
@@ -1022,6 +1016,25 @@ async def capture_ingestion_batch_in_conn(
         ):
             skipped += 1
             continue
+        authorized.append(record)
+    if not authorized:
+        return {**zero, "skipped_policy": skipped}
+
+    keys = sorted({(r["stream_kind"], r["event_key"]) for r in authorized})
+    existing = await conn.fetch("""
+        SELECT o.id, o.state, o.stream_kind, o.event_key FROM
+        unnest($3::text[], $4::text[]) AS k(stream_kind,event_key)
+        JOIN replication_outbox o ON o.tenant_id=$1 AND o.peer_trust_id=$2
+          AND o.stream_kind=k.stream_kind AND o.event_key=k.event_key
+    """, tenant_id, trust["id"], [k[0] for k in keys], [k[1] for k in keys])
+    duplicates = {(r["stream_kind"], r["event_key"]): r for r in existing}
+    pending = {}
+    promote = []
+    for record in authorized:
+        kind, source_kind = record["stream_kind"], record["source_kind"]
+        source_id = as_uuid(record["source_id"])
+        resource = record.get("resource_id")
+        path = record.get("field_path")
         key = record["event_key"]
         identity = (kind, key)
         if identity in duplicates:
