@@ -105,6 +105,7 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
   const [type, setType] = useState('');
   const [description, setDescription] = useState('');
   const [availableTypes, setAvailableTypes] = useState<Array<{ key: string; name: string }>>(FALLBACK_TYPES);
+  const [convertSite, setConvertSite] = useState(false);
   const [selectedChildIds, setSelectedChildIds] = useState<string[]>([]);
   const [preview, setPreview] = useState<InsertPreviewResult | null>(null);
   const [previewError, setPreviewError] = useState<string | null>(null);
@@ -155,6 +156,7 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
 
   useEffect(() => {
     if (!isOpen || !target) return;
+    setConvertSite(false);
     setMode(initialMode === 'under' && directChildren.length > 0 ? 'under' : 'wrap');
     setName('');
     setCode('');
@@ -200,7 +202,9 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
     setCodeError('');
   }, [name, codeEdited]);
 
-  if (!isOpen || !target) return null;
+  const canConvertSite = mode === 'wrap' && type === 'area'
+    && targetParent?.type.toLowerCase() === 'enterprise' && target?.type.toLowerCase() === 'site';
+  const convertToPlant = canConvertSite && convertSite;
 
   const trimmedName = name.trim();
   const trimmedCode = code.trim();
@@ -220,12 +224,14 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
       return;
     }
     const seq = ++previewSeqRef.current;
+    setPreview(null);
     setPreviewLoading(true);
     const timer = window.setTimeout(() => {
       const body: Record<string, unknown> = {
         preview: true,
         version: Number(target.attributes?.version || 1),
         type_key: type,
+        ...(convertToPlant && { child_type_key: 'plant' }),
         code: trimmedCode,
         name: trimmedName,
         description: description.trim(),
@@ -260,7 +266,9 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
     }, 350);
     return () => window.clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, target?.id, mode, type, trimmedName, trimmedCode, description, selectedChildIds.join(','), target?.attributes?.version, targetParent?.attributes?.version]);
+  }, [isOpen, target?.id, mode, type, convertToPlant, trimmedName, trimmedCode, description, selectedChildIds.join(','), target?.attributes?.version, targetParent?.attributes?.version]);
+
+  if (!isOpen || !target) return null;
 
   const handleSubmit = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -276,7 +284,7 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
       setError('Select at least one direct sub-unit to move under the new level.');
       return;
     }
-    if (!preview || previewError) {
+    if (previewLoading || !preview?.valid || previewError) {
       setError(previewError || 'Wait for the preview to finish before applying.');
       return;
     }
@@ -284,6 +292,7 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
       preview: false,
       version: Number(target.attributes?.version || 1),
       type_key: type,
+      ...(convertToPlant && { child_type_key: 'plant' }),
       code: trimmedCode,
       name: trimmedName,
       description: description.trim(),
@@ -399,7 +408,7 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
                     type="radio"
                     name="insert-mode"
                     checked={mode === 'under'}
-                    onChange={() => setMode('under')}
+                    onChange={() => { setConvertSite(false); setMode('under'); }}
                     className="mt-0.5 text-[#2A82E7]"
                   />
                   <span>
@@ -442,7 +451,7 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
                 <select
                   id="insert-resource-type"
                   value={type}
-                  onChange={(event) => setType(event.target.value)}
+                  onChange={(event) => { setConvertSite(false); setType(event.target.value); }}
                   className={`${FIELD_BASE} ${FIELD_OK}`}
                 >
                   {recommended.length > 0 && (
@@ -464,6 +473,16 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
                     </optgroup>
                   )}
                 </select>
+                {canConvertSite && (
+                  <label className="mt-2 flex items-start gap-2 text-xs text-slate-700">
+                    <input
+                      type="checkbox"
+                      checked={convertSite}
+                      onChange={(event) => setConvertSite(event.target.checked)}
+                    />
+                    <span>Change {target.name} from Site to Plant and keep its ID and signal bindings</span>
+                  </label>
+                )}
                 <p className="mt-1 text-[11px] text-slate-500">
                   Parent will be {newParent ? newParent.name : 'Top level'}.
                 </p>
@@ -578,7 +597,8 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
                   </div>
                   {preview.moved.length > 0 && (
                     <p className="text-[11px] text-slate-500">
-                      IDs, signals, bindings and descendants under moved sub-units stay attached; only paths and parent links change.
+                      IDs, signal bindings and descendants stay attached.
+                      {convertToPlant && <strong> {target.name} will change from Site to Plant.</strong>}
                     </p>
                   )}
                   {preview.placement === 'non_standard' && (
@@ -602,7 +622,7 @@ export const InsertResourceModal: React.FC<InsertResourceModalProps> = ({
               <Button
                 type="submit"
                 variant="primary"
-                disabled={submitting || previewLoading || !preview || Boolean(previewError) || !basicValid}
+                disabled={submitting || previewLoading || !preview?.valid || Boolean(previewError) || !basicValid}
               >
                 {submitting ? 'Inserting…' : 'Insert resource'}
               </Button>

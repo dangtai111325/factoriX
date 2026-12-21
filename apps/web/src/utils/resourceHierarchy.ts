@@ -6,6 +6,8 @@ import { ResourceNode } from '../types'
  */
 export const CONTAINS_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['enterprise', 'site'],
+  ['enterprise', 'area'],
+  ['area', 'plant'],
   ['site', 'plant'],
   ['site', 'area'],
   ['area', 'zone'],

@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   activeReferenceEdges,
+  allowedChildTypes,
   buildAttributesPayload,
   formatAttributeValue,
   incomingReferences,
@@ -177,4 +178,10 @@ test('buildAttributesPayload rejects duplicates, bad names and missing enum opti
   assert.equal(buildAttributesPayload([row({ key: 'dup', valueText: 'a', hasLocal: true }), row({ key: 'dup', valueText: 'b', hasLocal: true })]).ok, false);
   assert.equal(buildAttributesPayload([row({ key: '_secret', valueText: 'x', hasLocal: true })]).ok, false);
   assert.equal(buildAttributesPayload([row({ key: 'mode', type: 'enum', optionsText: '', valueText: 'x', hasLocal: true })]).ok, false);
+});
+
+test('the insertion picker suggests Area under Enterprise and Plant under Area', () => {
+  assert.ok(allowedChildTypes('enterprise').includes('area'));
+  assert.ok(allowedChildTypes('area').includes('plant'));
+  assert.ok(allowedChildTypes('enterprise').includes('site'));
 });
