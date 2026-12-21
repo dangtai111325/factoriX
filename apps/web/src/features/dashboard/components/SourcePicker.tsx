@@ -245,6 +245,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
 
   const renderNode = (n: ResourceTreeNode, depth: number): React.ReactNode => {
     const count = counts.get(n.resource.id) || 0;
+    if (!count) return null;
     const ownItems = byResource.get(n.resource.id) || [];
     const open = expanded?.has(n.resource.id);
     const resInfo = resourceById.get(n.resource.id);
@@ -281,11 +282,6 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
         {open && (
           <div>
             {ownItems.map((s) => leaf(s, depth + 1, undefined, branch))}
-            {!ownItems.length && !n.children.length && (
-              <div className="py-1 text-[11px] italic text-[#94A3B8]" style={{ paddingLeft: 26 + depth * 14 }}>
-                No matching signals
-              </div>
-            )}
             {n.children.map((c) => renderNode(c, depth + 1))}
           </div>
         )}
@@ -431,23 +427,29 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
         ) : words.length ? (
           (() => {
             const hits = items.filter((it) => {
-              const res = it.resource_id ? resources.find((r) => r.id === it.resource_id) : undefined;
-              const hay = `${it.label} ${it.key} ${res?.name || ''} ${res?.code || ''}`.toLowerCase();
+              const res = it.resource_id ? resourceById.get(it.resource_id) : undefined;
+              const hay = `${it.label} ${it.key} ${res?.name || ''} ${res?.code || ''} ${it.origin_label || res?.origin_label || ''} ${res?.path || ''}`.toLowerCase();
               return words.every((w) => hay.includes(w));
             });
             if (!hits.length) return <p className="py-8 text-center text-[12px] text-[#657794]">Nothing matches “{query}”.</p>;
             const groups = new Map<string, SourceItem[]>();
-            for (const h of hits) {
-              const res = h.resource_id ? resources.find((r) => r.id === h.resource_id) : undefined;
-              const g = res ? res.name : 'Not assigned to a resource';
-              groups.set(g, [...(groups.get(g) || []), h]);
+            for (const hit of hits) {
+              const id = hit.resource_id || '';
+              const group = groups.get(id);
+              if (group) group.push(hit);
+              else groups.set(id, [hit]);
             }
-            return Array.from(groups.entries()).map(([g, list]) => (
-              <div key={g} className="mb-1">
-                <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">{g}</div>
-                {list.slice(0, 300).map((it) => leaf(it, 0))}
-              </div>
-            ));
+            return Array.from(groups.entries()).map(([id, list]) => {
+              const resource = resourceById.get(id);
+              const origin = resource?.origin_label || list[0]?.origin_label;
+              const label = [origin, resource?.name || 'Not assigned to a resource'].filter(Boolean).join(' · ');
+              return (
+                <div key={id} className="mb-1">
+                  <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#657794]">{label}</div>
+                  {list.map((it) => leaf(it, 0))}
+                </div>
+              );
+            });
           })()
         ) : items.length === 0 ? (
           <p className="px-3 py-8 text-center text-[12px] text-[#657794] leading-relaxed">
