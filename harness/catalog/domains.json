@@ -178,6 +178,7 @@
     "title": "Signal quality, freshness, effective status and live push",
     "paths": [
       "apps/center/src/factorix/domain/signal_state.py",
+      "apps/center/src/factorix/application/live_trace.py",
       "apps/center/src/factorix/domain/quality.py",
       "apps/center/src/factorix/application/live/*.py",
       "apps/center/src/factorix/transport/hub.py",
@@ -336,6 +337,7 @@
     "title": "Data Model v2: spec body, Custom Rules and sampling engine",
     "paths": [
       "apps/center/src/factorix/domain/body.py",
+      "apps/center/src/factorix/domain/strict_model.py",
       "apps/center/src/factorix/domain/rules.py",
       "apps/center/src/factorix/domain/formula.py",
       "apps/center/src/factorix/modules/data_models.py",
