@@ -117,6 +117,6 @@ async def test_backfill_progress_separates_scanned_and_produced(monkeypatch, kno
         body["known_count"] = known
     await delivery.report_backfill_progress_from_edge(object(), peer=peer, job_id=job, body=body)
     _, sql, params = query.await_args.args
-    assert "COALESCE(:known, known_count)" in sql
+    assert "COALESCE(CAST(:known AS bigint), known_count)" in sql
     assert params["known"] == known and params["pcount"] == produced
     assert params["oiid"] == peer["origin_installation_id"]

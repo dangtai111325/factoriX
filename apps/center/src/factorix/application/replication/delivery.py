@@ -3135,7 +3135,7 @@ async def report_backfill_progress_from_edge(
         SET status = :st,
             cursor_json = CAST(:cjson AS jsonb),
             produced_count = :pcount,
-            known_count = COALESCE(:known, known_count),
+            known_count = COALESCE(CAST(:known AS bigint), known_count),
             error_message = :err,
             updated_at = :now
         WHERE id = :id AND tenant_id = :tid AND origin_installation_id = :oiid
