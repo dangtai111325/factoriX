@@ -33,6 +33,8 @@ except ImportError:
 from factorix.application.history.query_service import pg_fallback_enabled
 from factorix.application.live.freshness_service import freshness_service
 from factorix.application.replication.adapters import enrich_replica_historian_sources, query_replica_history
+from factorix.application.replication.read_access import replica_grants
+from factorix_core.tdengine.naming import REPLICA_STABLES, is_replica_subtable
 from factorix.domain.signal_state import canonical_stale_after_ms  # noqa: F401
 from factorix.modules.common import (
     as_uuid,
@@ -631,12 +633,34 @@ _WRITER_COLUMNS = frozenset({
 TD_PARALLEL = 4
 
 
+async def _authorize_subtable(session: AsyncSession, tenant_id: UUID, src: HSRC.SeriesSource) -> set[str]:
+    """Only canonical sources may address internal replica storage, never a raw model body."""
+    if (is_replica_subtable(src.table) or src.table.lower() in REPLICA_STABLES.values()
+            or not await _tenant_owns_database(session, tenant_id, src.database)):
+        raise AppError(404, "NOT_FOUND", "Recorded table not found.")
+    bindings = await fetch_all(session, """
+        SELECT canonical_source_id, target_column FROM storage_bindings
+        WHERE tenant_id=:tid AND lower(physical_db)=lower(:db) AND lower(physical_subtable)=lower(:sub)
+          AND policy_config_json->>'source_origin'='REPLICA'
+          AND (CAST(:column AS text) IS NULL OR lower(target_column)=lower(:column))
+    """, {"tid": tenant_id, "db": src.database, "sub": src.table, "column": src.column})
+    refs = {row["canonical_source_id"] for row in bindings}
+    if refs:
+        allowed = await SB.replica_recorded_targets(session, tenant_id, list(refs))
+        for row in bindings:
+            if not any(t["database"] == src.database and t["subtable"] == src.table and t["column"] == row["target_column"]
+                       for t in allowed.get(row["canonical_source_id"], [])):
+                raise AppError(404, "NOT_FOUND", "Recorded mirror source is no longer shared.")
+    return refs
+
+
 async def query_historian(
     session: AsyncSession,
     tenant_id: UUID,
     payload: Mapping[str, Any],
     *,
     history_provider: TDengineHistoryRepository | None = None,
+    _export_refs: set[str] | None = None,
 ) -> dict[str, Any]:
     """Multi-series Historian query over signals, Data Model fields and user subtables.
 
@@ -679,25 +703,16 @@ async def query_historian(
     replica_meta = await enrich_replica_historian_sources(session, tenant_id, sources)
     canonical = {src.key: (f"sig:{src.signal_id}" if src.kind == "signal" else f"mod:{src.model_id}:{src.field_path}")
                  for src in sources if src.key in replica_meta}
+    if _export_refs is not None:
+        _export_refs.update(canonical.values())
     recorded_targets = await SB.replica_recorded_targets(session, tenant_id, list(canonical.values())) if mode == "recorded" else {}
     center_targets = {key: recorded_targets.get(can, []) for key, can in canonical.items()}
     for src in sources:
         if src.kind != "subtable" or not src.database or not src.table:
             continue
-        if not await _tenant_owns_database(session, tenant_id, src.database):
-            raise AppError(404, "NOT_FOUND", f"Subtable '{src.database}.{src.table}' not found")
-        mirror_bindings = await fetch_all(session, """
-            SELECT canonical_source_id,target_column FROM storage_bindings
-            WHERE tenant_id=:tid AND physical_db=:db AND physical_subtable=:sub
-              AND policy_config_json->>'source_origin'='REPLICA'
-              AND (CAST(:column AS text) IS NULL OR target_column=:column)
-        """, {"tid":tenant_id,"db":src.database,"sub":src.table,"column":src.column})
-        if mirror_bindings:
-            allowed = await SB.replica_recorded_targets(session,tenant_id,[row['canonical_source_id'] for row in mirror_bindings])
-            for binding in mirror_bindings:
-                if not any(t['database']==src.database and t['subtable']==src.table and t['column']==binding['target_column']
-                           for t in allowed.get(binding['canonical_source_id'], [])):
-                    raise AppError(404,"NOT_FOUND","Recorded mirror source is no longer shared.")
+        refs = await _authorize_subtable(session, tenant_id, src)
+        if _export_refs is not None:
+            _export_refs.update(refs)
         src.subtable_units = await HR.subtable_column_units(session, tenant_id, src.database, src.table, src.column)
     active_epoch_num = await _active_epoch(session, tenant_id)
     provider = history_provider or get_history_provider()
@@ -857,6 +872,8 @@ async def _series_info(ctx: _SeriesContext, src: HSRC.SeriesSource, start_dt: da
                 ctx.reader, src, db=ctx.tenant_db, table=op_subtable_name(src.signal_id, src.value_type), value_col="val",
                 record_kind="RAW_OPERATIONAL", schema=HSRC.operational_schema(src.value_type), **kw))
         elif src.kind == "model_field" and src.model_id:
+            if not src.value_type:
+                return {**info, "status": "NO_DATA"}
             if ctx.reader is None:
                 info["notes"].append("TDengine history is not configured.")
                 return {**info, "status": "UNAVAILABLE"}
@@ -1312,7 +1329,8 @@ async def create_export_job(
     export_payload = {**payload_dict, "resolution": "raw", "max_points": EXPORT_MAX_ROWS_PER_SERIES,
                       "_max_points_cap": EXPORT_MAX_ROWS_PER_SERIES}
     export_payload.pop("cursor", None)
-    query_res = await query_historian(session, tenant_id, export_payload, history_provider=history_provider)
+    refs: set[str] = set()
+    query_res = await query_historian(session, tenant_id, export_payload, history_provider=history_provider, _export_refs=refs)
     labels = payload_dict.get("labels") if isinstance(payload_dict.get("labels"), dict) else {}
     pts = []
     for sr in query_res.get("series_list", []):
@@ -1386,6 +1404,7 @@ async def create_export_job(
             "tenant_id": tenant_id,
             "actor_id": actor_id,
             "query_json": _dump_json({**payload_dict, "_result": {
+                "mirrors": sorted(refs),
                 "series": [sr["display_name"] for sr in query_res.get("series_list", [])],
                 "truncated_series": truncated_series, "start": query_res.get("start"), "end": query_res.get("end"),
             }}),
@@ -1471,6 +1490,50 @@ def _export_item(r: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     }
 
 
+async def _shared_exports(
+    session: AsyncSession, tenant_id: UUID, jobs: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Reauthorize saved requests, including pre-manifest jobs and mixed local/mirror exports."""
+    requests = []
+    ids: set[UUID] = set()
+    for job in jobs:
+        spec = _safe_json_dict(job.get("query_json"))
+        sources = _collect_sources(spec)
+        # New jobs retain canonical mirror references even if a physical binding disappears.
+        refs = (spec.get("_result") or {}).get("mirrors", [])
+        saved = _collect_sources({"sources": refs})
+        if not sources and job.get("row_count") != 0:
+            continue
+        requests.append((job, sources, saved))
+        ids.update(src.signal_id or src.model_id for src in sources + saved if src.signal_id or src.model_id)
+    grants = await replica_grants(session, tenant_id, list(ids))
+    shared = []
+    tables: dict[str, bool] = {}
+    for job, sources, saved in requests:
+        for src in sources + saved:
+            if src.kind == "subtable":
+                if src.key not in tables:
+                    try:
+                        await _authorize_subtable(session, tenant_id, src)
+                        tables[src.key] = True
+                    except AppError as error:
+                        if error.status != 404:
+                            raise
+                        tables[src.key] = False
+                if not tables[src.key]:
+                    break
+                continue
+            sid = src.signal_id or src.model_id
+            if sid not in grants and src not in saved:
+                continue  # Local definition, no mirror identity.
+            grant = grants.get(sid)
+            if not grant or not grant.allows(src.field_path):
+                break
+        else:
+            shared.append(job)
+    return shared
+
+
 async def list_export_jobs(
     session: AsyncSession,
     tenant_id: UUID,
@@ -1490,7 +1553,7 @@ async def list_export_jobs(
          "status": str(status).strip().upper() if status else None},
     )
     now = utcnow()
-    return [_export_item(r, now) for r in rows]
+    return [_export_item(r, now) for r in await _shared_exports(session, tenant_id, rows)]
 
 
 async def get_export_job(
@@ -1502,7 +1565,7 @@ async def get_export_job(
 ) -> dict[str, Any]:
     r = await fetch_one(session, _EXPORT_COLUMNS + " WHERE tenant_id = :tenant_id AND id = :id",
                         {"tenant_id": tenant_id, "id": export_id})
-    if not r:
+    if not r or not await _shared_exports(session, tenant_id, [r]):
         raise AppError(404, "NOT_FOUND", f"Export job {export_id} not found.")
     return _export_item(r, utcnow())
 
@@ -1567,7 +1630,7 @@ async def download_export_csv(
     r = await fetch_one(
         session,
         """
-        SELECT id, file_name, csv_text, status, expires_at
+        SELECT id, file_name, csv_text, status, expires_at, query_json, row_count
         FROM export_jobs
         WHERE tenant_id = :tenant_id AND id = :id
         """,
@@ -1583,6 +1646,9 @@ async def download_export_csv(
 
     if status_val not in {"COMPLETED", "READY"}:
         raise AppError(409, "EXPORT_NOT_READY", f"Export job is in status {status_val}.")
+
+    if not await _shared_exports(session, tenant_id, [r]):
+        raise AppError(404, "NOT_FOUND", f"Export job {export_id} not found.")
 
     csv_text = str(r.get("csv_text") or r.get("csv_content") or "")
     file_name = str(r.get("file_name") or f"export-{str(export_id)[:8]}.csv")

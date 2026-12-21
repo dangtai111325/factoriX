@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 from factorix.application.replication import adapters as A
@@ -165,6 +166,7 @@ def test_strict_origin_issues_requires_confirmed_replica_membership(monkeypatch)
         ]
 
     monkeypatch.setattr(A, "_safe_all", fake_safe_all)
+    monkeypatch.setattr(A, "replica_grants", AsyncMock(return_value={UUID(sid): True for sid in IDS}))
     assert asyncio.run(A.strict_origin_issues(None, uuid4(), strict_config())) == []
 
     local = strict_config(

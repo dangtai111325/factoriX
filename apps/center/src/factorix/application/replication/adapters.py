@@ -17,6 +17,7 @@ from factorix.application.fleet.progress import (
     fleet_sync_state as _fallback_fleet_sync_state,
 )
 from factorix.application.live.freshness_service import freshness_service
+from factorix.application.replication.read_access import replica_grants
 from factorix.modules import storage_bindings as SB
 from factorix.modules.common import as_uuid, audit, fetch_all, fetch_one, iso_ms, parse_uuid, utcnow
 from factorix.platform.errors import AppError
@@ -193,6 +194,29 @@ async def load_replica_resource_index(session: AsyncSession, tenant_id: UUID) ->
     return out
 
 
+async def _shared_rows(
+    session: AsyncSession, tenant_id: UUID, rows: list[dict[str, Any]], key: str,
+) -> list[dict[str, Any]]:
+    grants = await replica_grants(session, tenant_id, [as_uuid(row[key]) for row in rows])
+    shared = []
+    for row in rows:
+        grant = grants.get(as_uuid(row[key]))
+        if not grant or grant.origin != row["origin_installation_id"]:
+            continue
+        if grant.kind == "model":
+            # A legacy safe spec can contain a second, unfiltered copy of the field tree.
+            row = {**row, "fields_json": [
+                field for field in _json_val(row.get("fields_json"), [])
+                if isinstance(field, dict) and field.get("path") in grant.fields
+            ]}
+            row.pop("spec_json", None)
+            row.pop("safe_spec_json", None)
+            if not row["fields_json"]:
+                continue
+        shared.append(row)
+    return shared
+
+
 async def load_replica_catalog_groups(
     session: AsyncSession,
     tenant_id: UUID,
@@ -266,6 +290,7 @@ async def load_replica_catalog_groups(
             LEFT JOIN replica_latest rl
               ON rl.tenant_id = rs.tenant_id AND rl.mapped_source_id = rs.center_id
              AND rl.representation = 'signal' AND rl.origin_installation_id = rs.origin_installation_id
+             AND rl.origin_tenant_id=fi.origin_tenant_id
             LEFT JOIN replica_source_capabilities rc
               ON rc.tenant_id = rs.tenant_id AND rc.mapped_source_id = rs.center_id
             WHERE rs.tenant_id = :tid
@@ -276,7 +301,7 @@ async def load_replica_catalog_groups(
             """,
             {"tid": tenant_id},
         )
-        for r in sig_rows:
+        for r in await _shared_rows(session, tenant_id, sig_rows, "center_id"):
             rid = str(r["mapped_resource_id"]).lower() if r.get("mapped_resource_id") else None
             origin_id = str(r["origin_installation_id"])
             if rid and (rid not in replica_res or replica_res[rid]["origin_installation_id"] != origin_id):
@@ -330,6 +355,7 @@ async def load_replica_catalog_groups(
               ON fi.tenant_id = rm.tenant_id AND fi.origin_installation_id = rm.origin_installation_id
             LEFT JOIN replica_latest rl
               ON rl.tenant_id = rm.tenant_id AND rl.mapped_source_id = rm.center_id AND rl.representation = 'model'
+             AND rl.origin_installation_id=rm.origin_installation_id AND rl.origin_tenant_id=fi.origin_tenant_id
             LEFT JOIN replica_source_capabilities rc
               ON rc.tenant_id = rm.tenant_id AND rc.mapped_source_id = rm.center_id
             WHERE rm.tenant_id = :tid
@@ -340,7 +366,7 @@ async def load_replica_catalog_groups(
             """,
             {"tid": tenant_id},
         )
-        for m in mod_rows:
+        for m in await _shared_rows(session, tenant_id, mod_rows, "center_id"):
             rid = str(m["mapped_resource_id"]).lower() if m.get("mapped_resource_id") else None
             origin_id = str(m["origin_installation_id"])
             if rid and (rid not in replica_res or replica_res[rid]["origin_installation_id"] != origin_id):
@@ -429,7 +455,7 @@ async def resolve_replica_signals_by_id(
         {"tid": tenant_id, "ids": ids},
     )
     out: dict[str, dict[str, Any]] = {}
-    for r in rows:
+    for r in await _shared_rows(session, tenant_id, rows, "id"):
         prov = _provenance(r, effective_mode=r.get("effective_mode") or "LATEST")
         caps = replica_capabilities_for(
             effective_mode=prov["effective_mode"],
@@ -476,7 +502,7 @@ async def resolve_replica_signals_by_key(
         {"tid": tenant_id, "rids": resource_ids, "keys": keys},
     )
     out: dict[tuple[str, str], dict[str, Any]] = {}
-    for r in rows:
+    for r in await _shared_rows(session, tenant_id, rows, "id"):
         prov = _provenance(r, effective_mode=r.get("effective_mode") or "LATEST")
         r["read_only"] = True
         r["provenance"] = prov
@@ -519,7 +545,7 @@ async def resolve_replica_models(
         {"tid": tenant_id, "ids": ids},
     )
     out: dict[str, dict[str, Any]] = {}
-    for r in rows:
+    for r in await _shared_rows(session, tenant_id, rows, "id"):
         prov = _provenance(r, effective_mode=r.get("effective_mode") or "LATEST")
         r["read_only"] = True
         r["provenance"] = prov
@@ -576,7 +602,7 @@ async def load_replica_latest_states(
     )
     now_dt = now or utcnow()
     out: list[dict[str, Any]] = []
-    for r in rows:
+    for r in await _shared_rows(session, tenant_id, rows, "signal_id"):
         has_obs = r.get("event_time") is not None
         val = _unwrap_v(r.get("value_json")) if has_obs else None
         raw_quality = str(r.get("source_quality") or "UNKNOWN").upper() if has_obs else None
@@ -697,6 +723,8 @@ async def load_replica_strict_inputs(
         active = str(row.get("signal_status") or "").upper() == "ACTIVE"
         origin_id = str(row.get("origin_installation_id") or "").lower() or None
         latest = latest_by_id.get(sid)
+        if active and latest is None:
+            authorized = False
         if authorized and active and latest is not None:
             out.append(
                 {
@@ -767,6 +795,7 @@ async def strict_origin_issues(
         """,
         {"tid": tenant_id, "ids": signal_ids},
     ) if signal_ids else []
+    grants = await replica_grants(session, tenant_id, signal_ids)
     by_id = {str(row["signal_id"]).lower(): row for row in rows}
     for index, factory in enumerate(factories):
         if not isinstance(factory, Mapping):
@@ -788,7 +817,7 @@ async def strict_origin_issues(
             if str(row.get("enrollment_state") or "").upper() != "CONFIRMED":
                 issues.append({"path": path, "severity": "error", "code": "STRICT_ORIGIN_UNCONFIRMED", "message": "Edge origin must be CONFIRMED."})
                 continue
-            if not bool(row.get("accessible")) or str(row.get("signal_status") or "").upper() != "ACTIVE":
+            if not bool(row.get("accessible")) or str(row.get("signal_status") or "").upper() != "ACTIVE" or not grants.get(as_uuid(row["signal_id"])):
                 issues.append({"path": path, "severity": "error", "code": "STRICT_SOURCE_UNAVAILABLE", "message": "Strict source must be active and accessible."})
     return issues
 
@@ -862,6 +891,13 @@ async def enrich_replica_historian_sources(
     return replica_meta
 
 
+def _unavailable_history() -> dict[str, Any]:
+    return {
+        "status": "NO_DATA", "points": [], "times": [], "total": 0, "truncated": False,
+        "coverage": "UNAVAILABLE", "gap_ranges": [], "notes": ["Source is not currently shared."],
+    }
+
+
 async def query_replica_history(
     session: AsyncSession,
     tenant_id: UUID,
@@ -885,6 +921,11 @@ async def query_replica_history(
     src_kind = str(meta.get("kind") or "signal")
     value_type = getattr(src, "value_type", None) or meta.get("value_type")
 
+    grant = (await replica_grants(session, tenant_id, [mapped_id])).get(mapped_id)
+    if (not grant or grant.origin != oiid or not grant.allows(meta.get("field_path"))
+            or grant.kind != ("model" if src_kind == "model_field" else "signal")):
+        return _unavailable_history()
+
     epoch_row = await _safe_one(
         session,
         """
@@ -906,6 +947,10 @@ async def query_replica_history(
         """,
         {"tid": tenant_id, "msid": mapped_id},
     )
+
+    eff_mode = str((cap_row or {}).get("effective_mode") or prov.get("effective_mode") or "LATEST").upper()
+    if (cap_row or {}).get("policy_excluded") or eff_mode == "LOCAL_ONLY":
+        return _unavailable_history()
 
     requested = str(mode or "").lower()
     recorded_only = requested in {"recorded", "reconstructed"}
@@ -1018,7 +1063,9 @@ async def query_replica_history(
                     raw_val = parsed_body
             except Exception:
                 pass
-        if field_path and isinstance(raw_val, dict):
+        if field_path:
+            if not isinstance(raw_val, dict):
+                continue
             found, extracted = SB.extract_field(raw_val, field_path)
             val = extracted if found else None
         else:
@@ -1053,17 +1100,12 @@ async def query_replica_history(
         for g in gaps
     ]
 
-    eff_mode = str((cap_row or {}).get("effective_mode") or prov.get("effective_mode") or "LATEST").upper()
-    policy_excluded = bool((cap_row or {}).get("policy_excluded")) or eff_mode == "LOCAL_ONLY"
     rep_from = (cap_row or {}).get("replicated_from") or (cap_row or {}).get("coverage_start")
     rep_to = (cap_row or {}).get("replicated_to") or (cap_row or {}).get("coverage_end")
     ret_from = (cap_row or {}).get("edge_retained_from")
 
     notes: list[str] = []
-    if policy_excluded:
-        coverage = "UNAVAILABLE"
-        notes.append("Source is excluded by Edge export policy (LOCAL_ONLY).")
-    elif eff_mode != "FULL_HISTORY" and not points:
+    if eff_mode != "FULL_HISTORY" and not points:
         coverage = "UNAVAILABLE"
         notes.append("Edge replication mode is LATEST; historical series is not replicated to Center.")
     elif gap_items:
@@ -1379,6 +1421,9 @@ async def _query_replica_signals_page(
     )
     if where is None:
         return [], 0
+    grants = await replica_grants(session, tenant_id, None)
+    params["shared"] = [sid for sid, grant in grants.items() if grant]
+    where += " AND rs.center_id=ANY(CAST(:shared AS uuid[]))"
     count_row = await _safe_one(
         session,
         f"""
@@ -2097,6 +2142,7 @@ async def _append_replica_graph_data(
               ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
             LEFT JOIN replica_latest rl
               ON rl.tenant_id = rs.tenant_id AND rl.mapped_source_id = rs.center_id AND rl.representation = 'signal'
+             AND rl.origin_installation_id=rs.origin_installation_id AND rl.origin_tenant_id=fi.origin_tenant_id
             WHERE rs.tenant_id = :tid
               AND rs.status = 'ACTIVE'
               AND rs.accessible = TRUE
@@ -2106,7 +2152,7 @@ async def _append_replica_graph_data(
             """,
             {"tid": tenant_id, "rids": res_ids},
         )
-        for sig in sig_rows:
+        for sig in await _shared_rows(session, tenant_id, sig_rows, "center_id"):
             sid = str(sig["center_id"])
             if sid in seen or len(nodes) >= 200:
                 continue

@@ -7,12 +7,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from factorix.application.fleet import service as fleet_svc
 from factorix.application.fleet.endpoint_policy import set_test_requester
+from factorix.application.replication.read_access import ReadGrant
 from factorix.application.replication import adapters, catalog_export, delivery, policy
 from factorix.platform.tdengine import (
     REPLICA_STABLE_COL_TYPES,
@@ -272,6 +274,7 @@ async def test_r15_partial_coverage_when_window_exceeds_replicated_range(monkeyp
     from factorix.modules import history_repository as hrep
     monkeypatch.setattr(hrep, "get_history_provider", lambda: None)
 
+    monkeypatch.setattr(adapters, "replica_grants", AsyncMock(return_value={msid: ReadGrant(oiid, "signal")}))
     out = await adapters.query_replica_history(
         None,  # type: ignore[arg-type]
         uuid4(),

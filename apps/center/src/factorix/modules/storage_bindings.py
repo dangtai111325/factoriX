@@ -21,6 +21,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.replication.read_access import replica_grants
 from factorix.modules.common import fetch_all, fetch_one, utcnow
 
 logger = logging.getLogger(__name__)
@@ -163,6 +164,8 @@ class StorageBindingService:
               AND strpos(lower(concat_ws(' ',rs.key,rs.display_name,rs.data_type,rs.unit,rr.name,rr.code,fi.label)),:needle)>0
             """
         mirrors = await fetch_all(session, mirror_query + " ORDER BY rs.key,rs.center_id LIMIT :n", params)
+        grants = await replica_grants(session, tenant_id, [row["id"] for row in mirrors])
+        mirrors = [row for row in mirrors if grants.get(row["id"])]
         selected = sorted([*local, *mirrors], key=lambda r: (str(r["key"]), str(r["id"])))
         truncated = len(selected) > leaf_limit
         selected = selected[:leaf_limit]
@@ -861,7 +864,7 @@ async def replica_recorded_targets(session: AsyncSession, tenant_id: UUID, canon
     if not canonical_ids:
         return {}
     rows = await fetch_all(session, """
-        SELECT sb.canonical_source_id, sb.physical_db, sb.physical_subtable, sb.target_column,
+        SELECT im.center_id, sb.model_field_path, sb.canonical_source_id, sb.physical_db, sb.physical_subtable, sb.target_column,
                so.display_name, so.status AS object_status, sb.policy_config_json
         FROM storage_bindings sb
         JOIN storage_objects so ON so.tenant_id=sb.tenant_id AND so.object_type='subtable'
@@ -883,8 +886,12 @@ async def replica_recorded_targets(session: AsyncSession, tenant_id: UUID, canon
                   AND EXISTS(SELECT 1 FROM jsonb_array_elements(rm.fields_json) f WHERE f->>'path'=sb.model_field_path))))
         ORDER BY sb.physical_db,sb.physical_subtable,sb.target_column
     """, {"tid":tenant_id,"keys":canonical_ids})
+    grants = await replica_grants(session, tenant_id, [row["center_id"] for row in rows])
     out: dict[str,list[dict[str,Any]]] = {}
     for row in rows:
+        grant = grants.get(row["center_id"])
+        if not grant or not grant.allows(row["model_field_path"] or None):
+            continue
         db,table,column=row['physical_db'],row['physical_subtable'],row['target_column']
         out.setdefault(row['canonical_source_id'],[]).append({
             "token":f"subtable:{db}.{table}:{column}","database":db,"subtable":table,"column":column,
@@ -898,12 +905,12 @@ async def bound_model_fields(session: AsyncSession, tenant_id: UUID) -> dict[tup
     rows = await fetch_all(
         session,
         """
-        SELECT model_id, model_field_path, physical_db, physical_subtable, target_column
+        SELECT model_id, model_field_path, physical_db, physical_subtable, target_column, false AS mirror
         FROM storage_bindings
         WHERE tenant_id = :tenant_id AND status = 'ACTIVE' AND source_kind = 'model_field'
           AND model_id IS NOT NULL
         UNION ALL
-        SELECT rm.center_id, sb.model_field_path, sb.physical_db, sb.physical_subtable, sb.target_column
+        SELECT rm.center_id, sb.model_field_path, sb.physical_db, sb.physical_subtable, sb.target_column, true AS mirror
         FROM storage_bindings sb JOIN replica_models rm ON rm.tenant_id=sb.tenant_id
           AND sb.canonical_source_id=concat('mod:', rm.center_id::text, chr(58), sb.model_field_path)
           AND sb.policy_config_json->>'origin_installation_id'=rm.origin_installation_id::text
@@ -918,7 +925,12 @@ async def bound_model_fields(session: AsyncSession, tenant_id: UUID) -> dict[tup
         {"tenant_id": tenant_id},
     )
     out: dict[tuple[str, str], dict[str, Any]] = {}
+    grants = await replica_grants(session, tenant_id, [r["model_id"] for r in rows if r.get("mirror")])
     for r in rows:
+        if r.get("mirror"):
+            grant = grants.get(r["model_id"])
+            if not grant or not grant.allows(r["model_field_path"]):
+                continue
         out[(str(r["model_id"]), normalize_field_path(r.get("model_field_path")))] = {
             "database": r["physical_db"],
             "subtable": r["physical_subtable"],
@@ -1027,7 +1039,10 @@ async def signal_resource_map(session: AsyncSession, tenant_id: UUID) -> dict[st
         "WHERE tenant_id = :tenant_id AND mapped_resource_id IS NOT NULL AND accessible = TRUE",
         {"tenant_id": tenant_id},
     )
+    grants = await replica_grants(session, tenant_id, [r["center_id"] for r in replica_rows])
     for r in replica_rows:
+        if not grants.get(r["center_id"]):
+            continue
         out.setdefault(str(r["center_id"]).lower(), str(r["mapped_resource_id"]))
     return out
 

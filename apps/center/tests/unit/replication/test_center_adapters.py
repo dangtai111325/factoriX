@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from factorix.application.dashboards import sources as dash_sources
+from factorix.application.replication.read_access import ReadGrant
 from factorix.application.replication import adapters
 
 
@@ -136,6 +138,7 @@ async def test_replica_latest_preserves_good_quality_and_last_value_during_wan_o
         ]
 
     monkeypatch.setattr(adapters, "_safe_all", fake_safe_all)
+    monkeypatch.setattr(adapters, "replica_grants", AsyncMock(return_value={sig_id: ReadGrant(edge_id, "signal")}))
     rows = await adapters.load_replica_latest_states(_DummySession(), tenant_id, [sig_id], now=now)
     assert len(rows) == 1
     row = rows[0]
@@ -186,6 +189,7 @@ async def test_query_replica_history_surfaces_gaps_without_interpolation(monkeyp
         "provenance": {"owner_kind": "EDGE_MIRROR", "effective_mode": "FULL_HISTORY", "fidelity": "operational_full"},
         "field_path": None,
     }
+    monkeypatch.setattr(adapters, "replica_grants", AsyncMock(return_value={sig_id: ReadGrant(edge_id, "signal")}))
     res = await adapters.query_replica_history(_DummySession(), tenant_id, object(), meta, start_dt, end_dt, 500)
     assert len(res["points"]) == 2  # Never interpolates fake points inside the 25-minute gap
     assert res["coverage"] == "PARTIAL"
