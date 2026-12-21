@@ -49,7 +49,7 @@ import { ActionToast, useActionToast } from '../../components/common/ActionToast
 import { translateApiError } from '../../utils/apiErrors';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { useInstallation } from '../../features/installation';
-import { edgeBranchPresentation, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
+import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
 import { ModelUsageList, useModelUsage } from './ModelUsageList';
 
 interface CatalogTreeNodeProps {
@@ -89,7 +89,7 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
   const isDataSelected = selectedFilter === dataFilterKey;
 
   return (
-    <div className="text-[12px] select-none" role="none">
+    <div className="text-[12px] select-none" role="none" style={edgeBranchContainerStyle(branch)}>
       {/* Asset Structure Row */}
       <div
         role="treeitem"
@@ -98,7 +98,7 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
         aria-expanded={hasExpandable ? isExpanded : undefined}
         aria-label={`${node.resource.name || node.resource.code}, ${rollupCount} signal${rollupCount === 1 ? '' : 's'}${originDescription}`}
         tabIndex={0}
-        title={node.resource.name}
+        title={`${node.resource.name}${originDescription}`}
         onClick={() => onSelect(node.resource.id)}
         onKeyDown={(e) => {
           if (e.key === 'Enter' || e.key === ' ') {
@@ -136,8 +136,8 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
           <span className={`mt-0.5 shrink-0 ${isSelected && !branch ? 'text-white' : 'text-slate-600'}`}>
             <ResourceTypeIcon type={node.resource.type} size={14} />
           </span>
-          {branch ? (
-            <span className="min-w-0 flex-1 flex flex-col items-start gap-0.5">
+          {branch?.isRoot ? (
+            <span className="min-w-0 flex-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
               <span className="break-words leading-snug">{node.resource.name}</span>
               <EdgeBranchBadge branch={branch} />
             </span>
@@ -168,7 +168,7 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
               aria-selected={isDataSelected}
               aria-label={`Signals of ${node.resource.name} (${directCount})${originDescription}`}
               tabIndex={0}
-              title={`Signals bound directly to ${node.resource.name}`}
+              title={`Signals bound directly to ${node.resource.name}${originDescription}`}
               onClick={() => onSelect(dataFilterKey)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' || e.key === ' ') {

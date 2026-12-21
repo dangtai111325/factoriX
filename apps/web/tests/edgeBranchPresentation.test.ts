@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { edgeBranchPresentation, edgeBranchRowStyle } from '../src/components/tree/edgeBranchPresentation';
+import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, mountedResourceType, visibleEdgeBranch } from '../src/components/tree/edgeBranchPresentation';
 
 const rows = [
   { id: 'enterprise' },
@@ -23,7 +23,8 @@ test('Center branch follows real origin identity and verified parent links, neve
   }
   assert.equal(branches.get('plant-b')?.label, 'Edge 02');
   assert.equal(branches.get('machine-b')?.originId, 'origin-b');
-  assert.notDeepEqual(branches.get('plant-a')?.colors, branches.get('plant-b')?.colors);
+  assert.equal(branches.get('plant-a')?.colors.accent, '#1D4ED8');
+  assert.equal(branches.get('plant-b')?.colors.accent, '#C2410C');
   assert.equal(branches.get('plant-a')?.isRoot, true);
   assert.equal(branches.get('plant-b')?.isRoot, true);
   assert.equal(branches.get('machine-a')?.isRoot, false);
@@ -94,6 +95,30 @@ test('branch labels and accents remain readable on normal and selected backgroun
     assert.ok(contrast(colors.accent, colors.background) >= 3, colors.accent);
     assert.ok(contrast(colors.accent, colors.selectedBackground) >= 3, colors.accent);
     assert.notEqual(edgeBranchRowStyle(branch, false).backgroundColor, edgeBranchRowStyle(branch, true).backgroundColor);
-    assert.equal(edgeBranchRowStyle(branch).borderInlineStart, edgeBranchRowStyle(branch, true).borderInlineStart);
+    assert.equal(edgeBranchRowStyle(branch).borderInlineStart, undefined);
+    assert.equal(edgeBranchRowStyle(branch, true).borderRadius, 0);
+    assert.equal(edgeBranchContainerStyle(branch).borderInlineStart, `3px solid ${colors.accent}`);
   }
+});
+
+
+test('only the mounted branch wrapper draws the continuous stripe', () => {
+  const branches = edgeBranchPresentation(rows, true);
+  const root = branches.get('plant-a')!;
+  const child = branches.get('machine-a')!;
+  assert.equal(edgeBranchContainerStyle(root).borderInlineStart, '3px solid #1D4ED8');
+  assert.deepEqual(edgeBranchContainerStyle(child), {});
+  assert.equal(edgeBranchRowStyle(root).borderInlineStart, undefined);
+  assert.equal(edgeBranchRowStyle(child).borderInlineStart, undefined);
+  assert.equal(visibleEdgeBranch(child, true)?.isRoot, false);
+  assert.equal(visibleEdgeBranch(child, false)?.isRoot, true);
+  assert.deepEqual(edgeBranchContainerStyle(undefined), {});
+});
+
+test('mounted placeholder resources retain their real type before the full catalog arrives', () => {
+  assert.equal(mountedResourceType('plant'), 'plant');
+  assert.equal(mountedResourceType(' PLANT '), 'plant');
+  assert.equal(mountedResourceType('functional_position'), 'functional_position');
+  assert.equal(mountedResourceType('custom_pressure_station'), 'custom_pressure_station');
+  assert.equal(mountedResourceType(''), '');
 });

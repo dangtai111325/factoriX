@@ -1,4 +1,5 @@
 import React from 'react';
+import type { ResourceNode } from '../../types';
 
 interface OriginResource {
   id: string;
@@ -34,9 +35,9 @@ export interface EdgeBranchPresentation {
 // These palettes use pale row backgrounds, dark labels, and independently readable accents.
 const PALETTE: BranchColors[] = [
   { accent: '#1D4ED8', background: '#EFF6FF', selectedBackground: '#DBEAFE', label: '#1E3A8A' },
+  { accent: '#C2410C', background: '#FFF7ED', selectedBackground: '#FFEDD5', label: '#7C2D12' },
   { accent: '#0F766E', background: '#F0FDFA', selectedBackground: '#CCFBF1', label: '#134E4A' },
   { accent: '#7C3AED', background: '#F5F3FF', selectedBackground: '#EDE9FE', label: '#4C1D95' },
-  { accent: '#C2410C', background: '#FFF7ED', selectedBackground: '#FFEDD5', label: '#7C2D12' },
   { accent: '#BE185D', background: '#FDF2F8', selectedBackground: '#FCE7F3', label: '#831843' },
   { accent: '#0E7490', background: '#ECFEFF', selectedBackground: '#CFFAFE', label: '#164E63' },
   { accent: '#15803D', background: '#F0FDF4', selectedBackground: '#DCFCE7', label: '#14532D' },
@@ -56,36 +57,18 @@ function isMirror(resource: OriginResource): boolean {
   return Boolean(resource.mirrored || resource.readOnly || resource.read_only);
 }
 
-function idHash(id: string): number {
-  let hash = 2166136261;
-  for (let i = 0; i < id.length; i++) hash = Math.imul(hash ^ id.charCodeAt(i), 16777619);
-  return hash >>> 0;
-}
-
-/** Stable assignment from the complete origin set, independent of tree order or search. */
+/** Stable assignment from sorted origin IDs ensures the first two branches are blue and orange. */
 function assignColors(ids: string[]): Map<string, BranchColors> {
-  const colors = new Map<string, BranchColors>();
-  const used = new Set<number>();
-  let overflow = 0;
-  for (const id of ids) {
-    const start = idHash(id) % PALETTE.length;
-    const choices = PALETTE.map((_, offset) => (start + offset) % PALETTE.length);
-    const slot = choices.find((choice) => !used.has(choice));
-    if (slot !== undefined) {
-      used.add(slot);
-      colors.set(id, PALETTE[slot]);
-    } else {
-      // Keep exact colors distinct even after the fixed palette is exhausted.
-      const hue = ((overflow++ * 137.507764 + 22.5) % 360).toFixed(6);
-      colors.set(id, {
-        accent: `hsl(${hue} 65% 32%)`,
-        background: `hsl(${hue} 68% 96%)`,
-        selectedBackground: `hsl(${hue} 65% 88%)`,
-        label: `hsl(${hue} 65% 23%)`,
-      });
-    }
-  }
-  return colors;
+  return new Map(ids.map((id, index) => {
+    if (index < PALETTE.length) return [id, PALETTE[index]];
+    const hue = (((index - PALETTE.length) * 137.507764 + 22.5) % 360).toFixed(6);
+    return [id, {
+      accent: `hsl(${hue} 65% 32%)`,
+      background: `hsl(${hue} 68% 96%)`,
+      selectedBackground: `hsl(${hue} 65% 88%)`,
+      label: `hsl(${hue} 65% 23%)`,
+    }];
+  }));
 }
 
 /** Derive origin from the server's installation ID, or a verified mirrored ancestor via parent ID. */
@@ -145,13 +128,33 @@ export function edgeBranchPresentation(resources: readonly OriginResource[], cen
   return result;
 }
 
-/** Row accent and selected fill; independent of expansion and keyboard focus. */
-export function edgeBranchRowStyle(branch: EdgeBranchPresentation | undefined, selected = false): React.CSSProperties {
-  if (!branch) return {};
-  return {
-    backgroundColor: selected ? branch.colors.selectedBackground : branch.colors.background,
+/** One straight accent for the entire mounted subtree, with no repeating rounded row borders. */
+export function edgeBranchContainerStyle(branch: EdgeBranchPresentation | undefined): React.CSSProperties {
+  return branch?.isRoot ? {
+    backgroundColor: branch.colors.background,
     borderInlineStart: `3px solid ${branch.colors.accent}`,
-  };
+  } : {};
+}
+
+/** Selected fill remains distinct while branch rows share a continuous rectangular background. */
+export function edgeBranchRowStyle(branch: EdgeBranchPresentation | undefined, selected = false): React.CSSProperties {
+  return branch ? {
+    backgroundColor: selected ? branch.colors.selectedBackground : branch.colors.background,
+    borderRadius: 0,
+  } : {};
+}
+
+/** A picker may contain only a subset of the displayed origin's resources. */
+export function visibleEdgeBranch(
+  branch: EdgeBranchPresentation | undefined,
+  parentVisible: boolean,
+): EdgeBranchPresentation | undefined {
+  return branch && !branch.isRoot && !parentVisible ? { ...branch, isRoot: true } : branch;
+}
+
+/** Keep authoritative mount type keys during the initial catalog load, including custom types. */
+export function mountedResourceType(typeKey: string): ResourceNode['type'] {
+  return (typeKey || '').trim().toLowerCase() as ResourceNode['type'];
 }
 
 export function EdgeBranchBadge({ branch }: { branch: EdgeBranchPresentation }) {

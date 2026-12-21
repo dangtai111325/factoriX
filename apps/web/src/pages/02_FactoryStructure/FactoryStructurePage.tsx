@@ -60,7 +60,7 @@ import { ImpactModel, archiveResourceWithModels } from '../../lib/impactApi';
 import { useConnectivity } from '../../lib/connectivity';
 import { notifyModelChanged } from '../../components/shell/modelSync';
 import { notifyCatalogChanged, useCatalogSync } from '../../lib/catalogSync';
-import { edgeBranchPresentation, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
+import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, EdgeBranchBadge, mountedResourceType, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
 import {
   allowedChildTypes,
   ancestorPath,
@@ -207,11 +207,12 @@ const TreeRow: React.FC<TreeRowProps> = ({
   const isExpanded = expandedNodes[resource.id] ?? true;
   const typeLabel = resourceTypeLabel(resource.type);
 
-  return (
+  const content = (
     <>
       <div
         role="treeitem"
         aria-label={`${resource.name}, ${typeLabel}${signalCount ? `, ${signalCount} signals` : ''}${originDescription}`}
+        title={branch ? `${resource.name} · Origin Edge: ${branch.label}` : undefined}
         aria-level={depth + 1}
         aria-expanded={hasKids ? isExpanded : undefined}
         aria-selected={isSelected}
@@ -246,13 +247,13 @@ const TreeRow: React.FC<TreeRowProps> = ({
             <ResourceTypeIcon type={resource.type} />
           </span>
           {/* A long name wraps instead of being cut: the tree never shows a clipped resource name. */}
-          {branch ? (
-            <span className="min-w-0 flex flex-col items-start gap-0.5">
-              <span className="whitespace-normal break-words leading-snug" title={resource.name}>{resource.name}</span>
+          {branch?.isRoot ? (
+            <span className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="whitespace-normal break-words leading-snug">{resource.name}</span>
               <EdgeBranchBadge branch={branch} />
             </span>
           ) : (
-            <span className="min-w-0 whitespace-normal break-words leading-snug" title={resource.name}>
+            <span className="min-w-0 whitespace-normal break-words leading-snug" title={branch ? `${resource.name} · Origin Edge: ${branch.label}` : resource.name}>
               {resource.name}
             </span>
           )}
@@ -278,7 +279,7 @@ const TreeRow: React.FC<TreeRowProps> = ({
               tabIndex={-1}
               style={{ paddingLeft: `${(depth + 1) * 14 + 8 - (branch ? 3 : 0)}px`, ...edgeBranchRowStyle(branch) }}
               className="flex items-center justify-between py-1 pr-2 rounded-lg cursor-pointer text-[12px] transition-colors text-emerald-700 hover:bg-emerald-50/70 outline-none focus-visible:ring-2 focus-visible:ring-[#EF1B24]/40"
-              title={`Signals of ${resource.name}`}
+              title={`Signals of ${resource.name}${originDescription}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectData(resource.id);
@@ -317,6 +318,9 @@ const TreeRow: React.FC<TreeRowProps> = ({
       )}
     </>
   );
+  return branch?.isRoot ? (
+    <div role="none" style={edgeBranchContainerStyle(branch)}>{content}</div>
+  ) : content;
 };
 
 export const FactoryStructurePage: React.FC = () => {
@@ -420,19 +424,22 @@ export const FactoryStructurePage: React.FC = () => {
 
   const mirroredAsNodes = useMemo<ResourceNode[]>(() => {
     return mountedNodes.map((m) => {
-      const k = m.type_key.toLowerCase();
-      const mappedType: ResourceNode['type'] =
-        k === 'site' || k === 'area' || k === 'work_center' || k === 'asset' || k === 'position' || k === 'machine' || k === 'line' || k === 'zone'
-          ? (k as ResourceNode['type'])
-          : 'machine';
       return {
         id: m.id,
         name: m.name,
         code: m.code,
-        type: mappedType,
+        type: mountedResourceType(m.type_key),
+        type_key: m.type_key,
         status: m.link_status === 'ONLINE' ? ('running' as const) : ('offline' as const),
         parentId: m.parent_id || undefined,
         description: m.description,
+        origin_installation_id: m.origin_installation_id,
+        origin_id: m.origin_id,
+        edge_label: m.edge_label,
+        fleet_installation_id: m.fleet_installation_id,
+        link_status: m.link_status,
+        read_only: m.read_only,
+        mirrored: m.mirrored,
         attributes: { origin_edge: m.edge_label, read_only: 'true' },
       };
     });

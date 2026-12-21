@@ -9,7 +9,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Database, Layers, RefreshCw } from 'lucide-react';
 import { buildResourceTree, resourceTypeGlyph, type ResourceTreeNode } from '../../../components/tree/resourceTree';
-import { edgeBranchPresentation, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../../components/tree/edgeBranchPresentation';
+import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, visibleEdgeBranch, EdgeBranchBadge, type EdgeBranchPresentation } from '../../../components/tree/edgeBranchPresentation';
 import { useInstallation } from '../../installation';
 import { useApp } from '../../../store/AppContext';
 import { subscribeSignals, type LatestMsg } from '../../../lib/liveStream';
@@ -98,6 +98,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
   const [openModels, setOpenModels] = useState<Set<string>>(new Set());
 
   const resources = catalog?.resources || [];
+  const resourceById = useMemo(() => new Map(resources.map((resource) => [resource.id, resource])), [resources]);
   const edgeBranches = useMemo(
     () => edgeBranchPresentation([...sharedResources, ...resources], profile?.role === 'CENTER'),
     [sharedResources, resources, profile?.role],
@@ -181,7 +182,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
         aria-selected={on}
         aria-disabled={!ok}
         aria-label={branch ? `${name}, origin Edge: ${branch.label}` : undefined}
-        title={ok ? `${it.label}${sub ? ` · ${sub}` : ''} · ${dot.title}${badgeTitle}` : `Not accepted by this widget (${itemKind} value).`}
+        title={`${ok ? `${it.label}${sub ? ` · ${sub}` : ''} · ${dot.title}${badgeTitle}` : `Not accepted by this widget (${itemKind} value).`}${branch ? ` · Origin Edge: ${branch.label}` : ''}`}
         onClick={() => onSelect(on ? null : it)}
         onDoubleClick={() => ok && onPick?.(it)}
         onKeyDown={(e) => {
@@ -200,7 +201,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
           <span className="flex items-center gap-1.5 min-w-0">
             <span className="block truncate">{name}</span>
             {it.kind === 'model_field' && <FieldModeBadge mode={fieldMode} />}
-            {branch ? <EdgeBranchBadge branch={branch} /> : mirror && (
+            {!branch && mirror && (
               <span
                 className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-indigo-800 shrink-0"
                 title={badgeTitle.replace(/^ · /, '')}
@@ -226,11 +227,14 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
     const count = counts.get(n.resource.id) || 0;
     const ownItems = byResource.get(n.resource.id) || [];
     const open = expanded?.has(n.resource.id);
-    const resInfo = resources.find((r) => r.id === n.resource.id);
+    const resInfo = resourceById.get(n.resource.id);
     const mirrorResource = Boolean(resInfo?.read_only || resInfo?.origin_installation_id);
-    const branch = edgeBranches.get(n.resource.id);
+    const branch = visibleEdgeBranch(
+      edgeBranches.get(n.resource.id),
+      Boolean(resInfo?.parent_id && resourceById.has(resInfo.parent_id)),
+    );
     return (
-      <div key={n.resource.id}>
+      <div key={n.resource.id} style={edgeBranchContainerStyle(branch)}>
         <button
           type="button"
           aria-expanded={!!open}
@@ -238,12 +242,13 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
           onClick={() => toggle(n.resource.id)}
           style={{ paddingLeft: 4 + depth * 14 - (branch ? 3 : 0), ...edgeBranchRowStyle(branch) }}
           className={`w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-md text-left hover:bg-[#F8FAFC] ${branch ? 'focus-visible:ring-2 focus-visible:ring-[#111B37]/70' : ''}`}
-          title={`${n.resource.name} (${n.resource.code})${mirrorResource ? ` · Read-only Edge mirror${resInfo?.origin_label ? ` from ${resInfo.origin_label}` : ''}` : ''}`}
+          title={`${n.resource.name} (${n.resource.code})${mirrorResource ? ` · Read-only Edge mirror${resInfo?.origin_label ? ` from ${resInfo.origin_label}` : ''}` : ''}${branch ? ` · Origin Edge: ${branch.label}` : ''}`}
         >
           {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794] shrink-0" />}
           {resourceTypeGlyph(n.resource.type)}
           <span className="text-[12px] font-semibold text-[#111B37] truncate flex-1">{n.resource.name}</span>
-          {branch ? <EdgeBranchBadge branch={branch} /> : mirrorResource && (
+          {branch?.isRoot && <EdgeBranchBadge branch={branch} />}
+          {!branch && mirrorResource && (
             <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-indigo-800 shrink-0">
               Edge{resInfo?.link_status && resInfo.link_status !== 'ONLINE' ? ` · ${resInfo.link_status}` : ''}
             </span>

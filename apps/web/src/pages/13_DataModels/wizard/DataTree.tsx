@@ -4,7 +4,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, GripVertical, RefreshCw, Search, Wand2 } from 'lucide-react';
 import { buildResourceTree, resourceTreeMatches, resourceTypeGlyph, ResourceTreeNode } from '../../../components/tree/resourceTree';
-import { edgeBranchPresentation, edgeBranchRowStyle, EdgeBranchBadge } from '../../../components/tree/edgeBranchPresentation';
+import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, visibleEdgeBranch, EdgeBranchBadge } from '../../../components/tree/edgeBranchPresentation';
 import { useApp } from '../../../store/AppContext';
 import { useInstallation } from '../../../features/installation';
 import { formatCurrentSignalValue, normalizeQuality } from '../../../lib/format';
@@ -43,6 +43,7 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
   const treeRef = useRef<HTMLDivElement>(null);
 
   const forest = useMemo(() => buildResourceTree(index.catalog.resources), [index]);
+  const catalogResourceIds = useMemo(() => new Set(index.catalog.resources.map((resource) => resource.id)), [index]);
   const totals = useMemo(() => new Map(index.catalog.resources.map((r) => [r.id, signalsUnder(index, r.id).length])), [index]);
   const q = query.trim().toLowerCase();
 
@@ -145,7 +146,7 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
             onPickSignal(s);
           }
         }}
-        title={`${signalTooltip(index, s.id)}${used ? '\nAlready used in the body' : ''}\nClick to add · drag onto the body`}
+        title={`${signalTooltip(index, s.id)}${branch ? ` · Origin Edge: ${branch.label}` : ''}${used ? '\nAlready used in the body' : ''}\nClick to add · drag onto the body`}
         style={{ paddingLeft: depth * 12 + 8 - (branch ? 3 : 0), ...edgeBranchRowStyle(branch, used) }}
         className="group py-1 pr-2 flex items-center gap-1.5 cursor-pointer rounded-md hover:bg-white focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 text-[12px]"
       >
@@ -153,7 +154,6 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
         <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${qualityDot(quality)}`} aria-hidden="true" />
         {/* R4-DM-07: full key, wrapped (machine_temp_1 … _7 stay distinguishable at any pane width). */}
         <span className={`flex-1 min-w-0 font-mono break-all leading-snug ${used ? 'text-blue-800 font-semibold' : 'text-[#111B37]'}`}>{s.key}</span>
-        {branch && <EdgeBranchBadge branch={branch} />}
         {used && <span className="sr-only">(used in the body)</span>}
         <span className="font-mono text-[11px] text-[#657794] truncate max-w-[38%] shrink-0 text-right" title={formatCurrentSignalValue(value, quality)}>
           {formatCurrentSignalValue(value, quality)}
@@ -165,12 +165,15 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
   const renderNode = (node: ResourceTreeNode<CatalogResource>, depth: number): React.ReactNode => {
     if (!visibleNode(node)) return null;
     const r = node.resource;
-    const branch = edgeBranches.get(r.id);
+    const branch = visibleEdgeBranch(
+      edgeBranches.get(r.id),
+      Boolean(r.parentId && catalogResourceIds.has(r.parentId)),
+    );
     const sigs = (index.signalsOf.get(r.id) || []).filter(signalMatches);
     const hasContent = node.children.length > 0 || sigs.length > 0;
     const open = !isCollapsed(r.id);
     const total = totals.get(r.id) || 0;
-    return (
+    const content = (
       <React.Fragment key={r.id}>
         <div
           role="treeitem"
@@ -197,10 +200,10 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
             <span className="w-3.5" />
           )}
           {resourceTypeGlyph(r.type)}
-          <span className="flex-1 min-w-0 text-[12px] font-semibold text-[#111B37] break-words leading-snug" title={`${r.name || r.code} (${index.catalog.typeNames[r.type] || r.type})`}>
+          <span className="flex-1 min-w-0 text-[12px] font-semibold text-[#111B37] break-words leading-snug" title={`${r.name || r.code} (${index.catalog.typeNames[r.type] || r.type})${branch ? ` · Origin Edge: ${branch.label}` : ''}`}>
             {r.name || r.code}
           </span>
-          {branch && <EdgeBranchBadge branch={branch} />}
+          {branch?.isRoot && <EdgeBranchBadge branch={branch} />}
           <span className="hidden 2xl:inline text-[9px] uppercase font-bold px-1 py-0.5 bg-slate-100 text-slate-600 rounded shrink-0">{index.catalog.typeNames[r.type] || r.type}</span>
           {total > 0 && (
             <button
@@ -226,6 +229,9 @@ export const DataTree: React.FC<Props> = ({ index, loading, error, onReload, tar
         )}
       </React.Fragment>
     );
+    return branch?.isRoot ? (
+      <div key={r.id} role="none" style={edgeBranchContainerStyle(branch)}>{content}</div>
+    ) : content;
   };
 
   return (

@@ -16,7 +16,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Database as DatabaseIcon, HardDrive, Layers, RefreshCw, Table2 } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { buildResourceTree, ResourceTreeNode, resourceTypeGlyph } from '../../components/tree/resourceTree';
-import { edgeBranchPresentation, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
+import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
 import { useInstallation } from '../../features/installation';
 import { useCatalogSync } from '../../lib/catalogSync';
 import type { ModelCatalogEntry } from '../../features/dashboard/types';
@@ -349,7 +349,7 @@ export const SeriesPicker: React.FC<{
         role="checkbox"
         aria-checked={on}
         aria-label={`${it.label}${it.sub ? ` (${it.sub})` : ''}${branch ? `, origin Edge: ${branch.label}` : ''}`}
-        title={full ? `At most ${MAX_SERIES} series. Remove one first.` : `${it.label}${it.sub ? ` · ${it.sub}` : ''} · ${dot.title}`}
+        title={`${full ? `At most ${MAX_SERIES} series. Remove one first.` : `${it.label}${it.sub ? ` · ${it.sub}` : ''} · ${dot.title}`}${branch ? ` · Origin Edge: ${branch.label}` : ''}`}
         onClick={() => onToggle(it)}
         style={{ paddingLeft: 8 + depth * 14 - (branch ? 3 : 0), ...edgeBranchRowStyle(branch, on) }}
         className={`w-full flex items-center gap-2 pr-2 py-1 rounded-md text-left text-[12px] transition-colors ${
@@ -371,7 +371,7 @@ export const SeriesPicker: React.FC<{
           <span className="flex items-center gap-1.5 min-w-0">
             <span className="block truncate">{it.name}</span>
             {it.fieldMode && <FieldModeChip mode={it.fieldMode} />}
-            {branch ? <EdgeBranchBadge branch={branch} /> : (it.readOnly || it.originLabel) && (
+            {!branch && (it.readOnly || it.originLabel) && (
               <span
                 className="shrink-0 inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide text-indigo-800"
                 title={`Read-only Edge mirror${it.originLabel ? ` from ${it.originLabel}` : ''}${it.linkStatus ? ` · link ${it.linkStatus}` : ''}`}
@@ -437,7 +437,7 @@ export const SeriesPicker: React.FC<{
     const selectedHere = signalItems.filter((i) => i.resourceId === n.resource.id && selected.includes(i.token)).length;
     const branch = edgeBranches.get(n.resource.id);
     return (
-      <div key={n.resource.id}>
+      <div key={n.resource.id} style={edgeBranchContainerStyle(branch)}>
         <button
           type="button"
           aria-expanded={open}
@@ -452,12 +452,12 @@ export const SeriesPicker: React.FC<{
           }
           style={{ paddingLeft: 4 + depth * 14 - (branch ? 3 : 0), ...edgeBranchRowStyle(branch) }}
           className={`w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-md text-left hover:bg-[#F8FAFC] ${branch ? 'focus-visible:ring-2 focus-visible:ring-[#111B37]/70' : ''}`}
-          title={`${n.resource.name} (${n.resource.code})`}
+          title={`${n.resource.name} (${n.resource.code})${branch ? ` · Origin Edge: ${branch.label}` : ''}`}
         >
           {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794] shrink-0" />}
           {resourceTypeGlyph(n.resource.type)}
           <span className="text-[12px] font-semibold text-[#111B37] truncate flex-1">{n.resource.name}</span>
-          {branch && <EdgeBranchBadge branch={branch} />}
+          {branch?.isRoot && <EdgeBranchBadge branch={branch} />}
           {selectedHere > 0 && <span className="text-[10px] font-bold text-[#2A82E7]">{selectedHere}✓</span>}
           <span className={`text-[10px] font-semibold bg-[#F1F5FA] px-1.5 rounded ${count ? 'text-[#657794]' : 'text-[#94A3B8]'}`}>{count}</span>
         </button>
