@@ -153,6 +153,7 @@ interface ConnectionCounts {
   idle: number;
   paused: number;
   degraded: number;
+  unknown: number;
   /** Connections expected to deliver data: not idle, not paused. */
   working: number;
   /** Same verdict as the Center's `data_collection_status`. */
@@ -172,11 +173,12 @@ function connectionCounts(stats: OverviewStats | null, connections: Array<{ stat
     const paused = byHealth.get('PAUSED') ?? 0;
     const archived = byHealth.get('ARCHIVED') ?? 0;
     const degraded = stats.connections_degraded ?? byHealth.get('DEGRADED') ?? 0;
+    const unknown = byHealth.get('UNKNOWN') ?? 0;
     const working = Math.max(0, total - idle - paused - archived);
     const status =
       stats.data_collection_status ||
       (total - archived === 0 ? 'NOT_CONFIGURED' : working === 0 ? (paused ? 'PAUSED' : 'IDLE') : degraded ? 'DEGRADED' : stats.connections_online >= working ? 'HEALTHY' : 'PENDING');
-    return { total, online: stats.connections_online, idle, paused, degraded, working, status: status.toUpperCase() };
+    return { total, online: stats.connections_online, idle, paused, degraded, unknown, working, status: status.toUpperCase() };
   }
   const states = connections.map((c) => String(c.status || '').toLowerCase());
   const total = states.length;
@@ -185,6 +187,7 @@ function connectionCounts(stats: OverviewStats | null, connections: Array<{ stat
   const paused = states.filter((s) => s === 'paused').length;
   const degraded = states.filter((s) => s === 'degraded').length;
   const working = total - idle - paused;
+  const unknown = Math.max(0, working - online - degraded);
   const status =
     total === 0
       ? 'NOT_CONFIGURED'
@@ -197,7 +200,7 @@ function connectionCounts(stats: OverviewStats | null, connections: Array<{ stat
             : online < working
               ? 'PENDING'
               : 'HEALTHY';
-  return { total, online, idle, paused, degraded, working, status };
+  return { total, online, idle, paused, degraded, unknown, working, status };
 }
 
 function countText(count: number, one: string, many: string): string {
@@ -476,6 +479,9 @@ export const OverviewPage: React.FC = () => {
       const unknownProgress = fleet.unknown_progress ?? 0;
       const transmitting = fleet.transmitting ?? 0;
       if (fleet.offline > 0) return { tone: 'warning', label: 'Edge offline', hint: `${fleet.offline} Edge offline` };
+      if (conn.degraded > 0) {
+        return { tone: 'warning', label: 'Connection attention needed', hint: `${countText(conn.degraded, 'connection', 'connections')} reported degraded.` };
+      }
       if (fleet.catching_up > 0 || installationFreshness.stale > 0 || installationFreshness.delayed > 0) {
         const syncHints = [
           fleet.catching_up > 0 ? `${fleet.catching_up} Edge${fleet.catching_up === 1 ? '' : 's'} catching up` : '',
@@ -484,6 +490,9 @@ export const OverviewPage: React.FC = () => {
           installationFreshness.delayed > 0 ? `${installationFreshness.delayed} delayed signal${installationFreshness.delayed === 1 ? '' : 's'}` : '',
         ].filter(Boolean);
         return { tone: 'warning', label: 'Synchronization delayed', hint: syncHints.join(' · ') || 'Edge synchronization delayed' };
+      }
+      if (conn.unknown > 0) {
+        return { tone: 'neutral', label: 'Connection health unknown', hint: `${countText(conn.unknown, 'connection', 'connections')} without current health evidence.` };
       }
       if (unknownProgress > 0) {
         return {
@@ -820,6 +829,7 @@ export const OverviewPage: React.FC = () => {
                   {conn.idle ? ` · ${conn.idle} idle` : ''}
                   {conn.paused ? ` · ${conn.paused} paused` : ''}
                   {conn.degraded ? ` · ${conn.degraded} degraded` : ''}
+                  {conn.unknown ? ` · ${conn.unknown} unknown` : ''}
                 </span>
                 <span className="text-blue-600 text-[11px] font-medium flex items-center shrink-0">
                   Manage <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
@@ -893,7 +903,8 @@ export const OverviewPage: React.FC = () => {
                 <Metric
                   label="Connections online"
                   value={totalConnections === 0 || connectionLost ? '—' : conn.working === 0 ? '0/0' : `${onlineConnections}/${conn.working}`}
-                  hint={[conn.idle ? `${conn.idle} idle` : '', conn.paused ? `${conn.paused} paused` : ''].filter(Boolean).join(' · ') || undefined}
+                  hint={[conn.idle ? `${conn.idle} idle` : '', conn.paused ? `${conn.paused} paused` : '',
+                    conn.degraded ? `${conn.degraded} degraded` : '', conn.unknown ? `${conn.unknown} unknown` : ''].filter(Boolean).join(' · ') || undefined}
                 />
               </div>
 
@@ -1151,14 +1162,20 @@ export const OverviewPage: React.FC = () => {
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] text-[#657794] uppercase font-semibold">Degraded connections</span>
                   <span className="text-[11px] text-[#657794] tabular-nums">
-                    {reliability?.degraded_connections?.length ?? 0}
+                    {stats ? conn.degraded : '—'}
                   </span>
                 </div>
                 {(reliability?.degraded_connections?.length ?? 0) === 0 ? (
-                  <div className="flex items-center gap-2 text-[12px] text-[#0DBA67] py-3">
-                    <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>No degraded connections.</span>
-                  </div>
+                  conn.degraded > 0 || conn.unknown > 0 || connectionLost || !stats ? (
+                    <p className="text-[12px] text-[#657794] py-3">
+                      {conn.degraded > 0 ? 'Degraded connections reported; individual details unavailable.' : 'Current connection health is incomplete.'}
+                    </p>
+                  ) : (
+                    <div className="flex items-center gap-2 text-[12px] text-[#0DBA67] py-3">
+                      <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>No degraded connections.</span>
+                    </div>
+                  )
                 ) : (
                   <ul className="divide-y divide-slate-100 mt-1">
                     {(reliability?.degraded_connections || []).map((item) => (

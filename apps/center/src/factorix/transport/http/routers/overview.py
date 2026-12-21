@@ -8,6 +8,7 @@ partial or older schema never breaks the endpoint.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import math
 from datetime import datetime, timedelta, timezone
@@ -21,6 +22,7 @@ from factorix.application.health import broker_depth
 from factorix.application.installation import get_profile
 from factorix.application.replication.adapters import center_fleet_overview, list_replica_connections
 from factorix.modules import collect, telemetry
+from factorix.modules.history_repository import get_history_provider
 from factorix.modules.live_state import extract_runtime_health
 from factorix.domain.health import collector_status, data_collection_status, heartbeat_fresh
 from factorix.modules.common import fetch_all, fetch_one, iso_ms, utcnow
@@ -646,6 +648,10 @@ async def _recording_counts(session: AsyncSession, tenant_id: Any) -> dict[str, 
 def _degraded_connections(connection_items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     degraded: list[dict[str, Any]] = []
     for item in connection_items:
+        # The current heartbeat can report a degraded count for the whole origin, but cannot
+        # identify an individual mirrored connection. Do not show stale catalog names as live failures.
+        if item.get("mirrored"):
+            continue
         if str(item.get("effective_health") or item.get("health") or "").upper() != "DEGRADED":
             continue
         degraded.append(
@@ -749,6 +755,75 @@ async def _reliability_summary(
     return summary
 
 
+async def _center_storage_health(tdengine_configured: bool) -> bool | None:
+    # Center has no local ingestion worker. Probe its actual local historian on the read-only
+    # probe pool, instead of assuming worker absence means TDengine failed.
+    if not tdengine_configured:
+        return None
+    try:
+        provider = get_history_provider()
+        client = getattr(provider, "client", None)
+        return bool(await asyncio.wait_for(client.ping(), timeout=2.0)) if client else False
+    except Exception:  # noqa: BLE001 - storage status must not fail the entire overview
+        return False
+
+
+def _overview_connection_states(
+    connection_items: list[dict[str, Any]], fleet_summary: dict[str, Any] | None,
+) -> list[str]:
+    """Local effective states plus measured per-origin OT health for fully visible mirrors."""
+    states: list[str] = []
+    mirrors: dict[str, list[dict[str, Any]]] = {}
+    for item in connection_items:
+        if item.get("mirrored"):
+            mirrors.setdefault(str(item.get("origin_installation_id") or ""), []).append(item)
+        else:
+            states.append(str(item["effective_health"]))
+    edges = {
+        str(edge["origin_installation_id"]): edge
+        for edge in (fleet_summary or {}).get("edges", [])
+        if edge.get("origin_installation_id")
+    }
+    for origin, items in mirrors.items():
+        inactive = []
+        working = 0
+        for item in items:
+            status = str(item.get("status") or "").upper()
+            health = str(item.get("effective_health") or "").upper()
+            if status in {"PAUSED", "ARCHIVED"}:
+                inactive.append(status)
+            elif health == "IDLE":
+                inactive.append("IDLE")
+            else:
+                working += 1
+        states.extend(inactive)
+        edge = edges.get(origin) or {}
+        summary = edge.get("health_summary") or {}
+        axes = summary.get("axes") if isinstance(summary, dict) else None
+        ot = axes.get("ot_connection_health") if isinstance(axes, dict) else None
+        counts = tuple(ot.get(key) for key in ("total", "healthy", "degraded")) if isinstance(ot, dict) else ()
+        visible = len(items) - inactive.count("ARCHIVED")
+        # The heartbeat describes the entire origin, so only use that aggregate when its
+        # non-archived catalog count exactly matches the readable mirror set. Never assign
+        # aggregate health to individual connections or include hidden connections.
+        if (
+            edge.get("link_status") == "ONLINE"
+            and len(counts) == 3
+            and all(type(n) is int and n >= 0 for n in counts)
+            and counts[0] == visible
+            and counts[1] + counts[2] <= working
+        ):
+            _, healthy, degraded = counts
+            states.extend(["HEALTHY"] * healthy)
+            states.extend(["DEGRADED"] * degraded)
+            states.extend(["UNKNOWN"] * (working - healthy - degraded))
+        else:
+            # A mirror's catalog health is a historical snapshot, not a current OT report.
+            # If the origin is offline or only partly visible, its working count is unknown.
+            states.extend(["UNKNOWN"] * working)
+    return states
+
+
 @router.get("/api/v1/overview")
 async def overview(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
@@ -762,10 +837,6 @@ async def overview(principal: dict[str, Any] = Depends(admin), session: AsyncSes
         connection_items = list(connection_items) + list(await list_replica_connections(session, tenant_id))
     except Exception:  # noqa: BLE001 - replica tables are optional on base/older databases
         connection_items = list(connection_items)
-    connection_states = [str(item["effective_health"]) for item in connection_items]
-    health_counts: dict[str, int] = {}
-    for state in connection_states:
-        health_counts[state] = health_counts.get(state, 0) + 1
     online_edges = 0
     overall_collector_status = "IDLE"
     runtime_rows: list[dict[str, Any]] = []
@@ -834,6 +905,14 @@ async def overview(principal: dict[str, Any] = Depends(admin), session: AsyncSes
             online_edges = summary["online"]
             if summary["mirrored_resources"] > 0:
                 local_resources += summary["mirrored_resources"]
+
+    if is_center:
+        overall_collector_status = "NONE"
+        ov_storage_ok = await _center_storage_health(bool(cfg.tdengine_dsn))
+    connection_states = _overview_connection_states(connection_items, fleet_summary)
+    health_counts: dict[str, int] = {}
+    for state in connection_states:
+        health_counts[state] = health_counts.get(state, 0) + 1
 
     broker_health = "HEALTHY" if ov_broker_ok is True else ("DEGRADED" if ov_broker_ok is False else "UNKNOWN")
     storage_health = "HEALTHY" if ov_storage_ok is True else ("DEGRADED" if ov_storage_ok is False else "UNKNOWN")
