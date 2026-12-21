@@ -1,39 +1,43 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { signalFreshnessNotice } from '../src/pages/01_Overview/collectionFreshness';
-import { summarizeQualities, type QualitySummary } from '../src/pages/01_Overview/signalSummary';
+import { signalFreshnessNotice, summarizeSignalFreshness } from '../src/pages/01_Overview/collectionFreshness';
 
-function summary(overrides: Partial<QualitySummary> = {}): QualitySummary {
-  return { total: 450, active: 450, good: 450, stale: 0, delayed: 0, nodata: 0,
-    bad: 0, uncertain: 0, paused: 0, disabled: 0, noConnection: 0, ...overrides };
+function notice(signals: Array<{ quality: string; freshness?: string }>, ready = true) {
+  return signalFreshnessNotice(summarizeSignalFreshness(signals), ready);
 }
 
 test('online connections do not make 450 stale signals look normal', () => {
-  const status = signalFreshnessNotice(summary({ good: 0, stale: 450 }), true);
+  const status = notice(Array.from({ length: 450 }, () => ({ quality: 'STALE', freshness: 'STALE' })));
   assert.equal(status?.label, 'Data stale');
   assert.equal(status?.tone, 'warning');
   assert.match(status?.hint ?? '', /connections are online.*450 stale/);
 });
 
-test('mixed stale, delayed and absent values remain visible', () => {
-  const status = signalFreshnessNotice(summary({ good: 300, stale: 100, delayed: 7, nodata: 50 }), true);
-  assert.match(status?.hint ?? '', /100 stale.*7 delayed.*50 without data/);
-  assert.equal(signalFreshnessNotice(summary({ delayed: 7 }), true)?.label, 'Data delayed');
-  assert.equal(signalFreshnessNotice(summary({ good: 0, nodata: 450 }), true)?.label, 'Waiting for signal data');
+test('mixed stale, delayed and absent values remain visible independently of quality', () => {
+  const status = notice([
+    { quality: 'BAD', freshness: 'STALE' }, { quality: 'UNCERTAIN', freshness: 'DELAYED' },
+    { quality: 'NO_DATA', freshness: 'NO_DATA' }, { quality: 'GOOD', freshness: 'FRESH' },
+  ]);
+  assert.match(status?.hint ?? '', /1 stale.*1 delayed.*1 without data/);
+  assert.equal(notice([{ quality: 'GOOD', freshness: 'DELAYED' }])?.label, 'Data delayed');
+  assert.equal(notice([{ quality: 'NO_DATA' }])?.label, 'Waiting for signal data');
 });
 
 test('normal current signals and inactive signals are distinct from unknown values', () => {
-  assert.equal(signalFreshnessNotice(summary(), true), null);
-  assert.equal(signalFreshnessNotice(summary(), false)?.label, 'Checking signal freshness');
-  assert.equal(signalFreshnessNotice(summary({ active: 0, good: 0, paused: 300, disabled: 150 }), true)?.label, 'No active signals');
-  assert.equal(signalFreshnessNotice(summary({ good: 0, noConnection: 450 }), true)?.label, 'Signal freshness unknown');
+  const fresh = [{ quality: 'GOOD', freshness: 'FRESH' }];
+  assert.equal(notice(fresh), null);
+  assert.equal(notice(fresh, false)?.label, 'Checking signal freshness');
+  assert.equal(notice([{ quality: 'DISABLED' }, { quality: 'PAUSED' }])?.label, 'No active signals');
+  assert.equal(notice([{ quality: 'NO_CONNECTION' }])?.label, 'Signal freshness unknown');
+  assert.equal(notice([{ quality: 'UNCERTAIN', freshness: 'UNKNOWN' }])?.label, 'Signal freshness unknown');
+  assert.equal(notice([{ quality: 'BAD', freshness: 'FRESH' }]), null);
 });
 
 test('installation freshness includes signals outside the selected plant', () => {
   const selectedPlant = [{ quality: 'GOOD', freshness: 'FRESH' }];
   const otherPlant = [{ quality: 'STALE', freshness: 'STALE' }];
-  assert.equal(signalFreshnessNotice(summarizeQualities(selectedPlant), true), null);
-  const installation = summarizeQualities([...selectedPlant, ...otherPlant]);
+  assert.equal(notice(selectedPlant), null);
+  const installation = summarizeSignalFreshness([...selectedPlant, ...otherPlant]);
   assert.equal(installation.active, 2);
   assert.equal(signalFreshnessNotice(installation, true)?.label, 'Data stale');
 });
