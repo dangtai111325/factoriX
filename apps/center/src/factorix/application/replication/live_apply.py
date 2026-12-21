@@ -11,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.ingestion.notify import NOTIFY_CHANNEL_STREAM, _latest_ids_payloads
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
-from factorix.application.replication.policy import filter_model_body, is_record_authorized
+from factorix.application.replication.policy import filter_model_body, is_record_authorized, resolve_effective_mode
 from factorix.modules.common import execute, fetch_all, fetch_one, utcnow
 from factorix.platform.errors import AppError
 from factorix_core.contracts.replication_live import LiveOrderEvidence, LiveSample, live_ordering_key, sample_ordering_key
@@ -189,7 +189,7 @@ async def authorize_live_samples(
         raise AppError(409, "LIVE_CATALOG_POLICY_CHANGED", "Live needs an authorized current catalog and policy revision.")
     if not samples and checkpoint is None:
         return []
-    policy = await fetch_one(session, """SELECT revision, default_mode, rules_json FROM sync_policies
+    policy = await fetch_one(session, """SELECT revision, default_mode, rules_json, origin_installation_id FROM sync_policies
         WHERE tenant_id=:tid AND origin_installation_id=:oiid FOR SHARE""", params)
     if int(policy["revision"] if policy else 1) != policy_rev:
         raise AppError(409, "LIVE_CATALOG_POLICY_CHANGED", "The active Live policy revision changed.")
@@ -222,7 +222,7 @@ async def authorize_live_samples(
         grouped[sample.source_kind].append(source)
     sources: dict[tuple[str, UUID], dict[str, Any]] = {}
     for kind, table, columns in (
-        ("signal", "replica_signals", "r.data_type, r.unit"),
+        ("signal", "replica_signals", "r.data_type, r.unit, r.history_capable"),
         ("model", "replica_models", "'json' AS data_type, NULL AS unit"),
     ):
         if not grouped[kind] and checkpoint is None:
@@ -248,6 +248,7 @@ async def authorize_live_samples(
     if len(resources) > 5000:
         raise AppError(413, "LIVE_RESOURCE_SCOPE_TOO_LARGE", "Live resource scope exceeds the bounded catalog budget.")
     resource_by_id = {row["center_id"]: row for row in resources}
+    capabilities = []
     allowed_roots = set(resource_ids)
     if checkpoint is not None:
         # A peer cannot narrow the snapshot solely by claiming a smaller scope.
@@ -259,10 +260,16 @@ async def authorize_live_samples(
         expected: dict[str, set[str]] = {"signal": set(), "model": set()}
         for (kind, source), row in sources.items():
             chain = _origin_resource_chain(row["mapped_resource_id"], resource_by_id)
-            if is_record_authorized(stream_kind=f"latest_{kind}", source_kind=kind, source_id=str(source),
-                resource_id=chain[0] if chain else None, ancestor_resource_ids=chain[1:],
-                export_scope=state["export_scope_json"], policy=policy):
+            mode, history = resolve_effective_mode(
+                source_kind=kind, source_id=str(source), resource_id=chain[0] if chain else None,
+                ancestor_resource_ids=chain[1:], export_scope=state["export_scope_json"], policy=policy,
+            )
+            if mode != "LOCAL_ONLY":
                 expected[kind].add(str(source))
+            streams = [h for h in history if h.startswith(kind + "_")] if mode == "FULL_HISTORY" else []
+            if mode == "FULL_HISTORY" and (not streams or not row.get("history_capable", True)):
+                mode, streams = "LATEST", []
+            capabilities.append({"id": str(row["center_id"]), "mode": mode, "streams": streams})
         verify_snapshot_coverage(checkpoint, samples, expected)
     authorized: list[tuple[UUID, LiveSample, str, str | None]] = []
     for sample in samples:
@@ -285,6 +292,22 @@ async def authorize_live_samples(
             if denied:
                 raise AppError(403, "LIVE_MODEL_FIELD_NOT_AUTHORIZED", "Live model body contains denied fields.")
         authorized.append((row["center_id"], sample, str(row["data_type"]), row["unit"]))
+    if capabilities:
+        # Publish only the policy of a fully verified, fenced snapshot. History
+        # coverage remains evidence from the materializer, including on downgrade.
+        await execute(session, """
+            INSERT INTO replica_source_capabilities (
+                tenant_id, mapped_source_id, policy_revision, effective_mode, history_modes_json, policy_excluded
+            )
+            SELECT :tid, c.id, :rev, c.mode, c.streams, c.mode='LOCAL_ONLY'
+            FROM jsonb_to_recordset(CAST(:caps AS jsonb)) AS c(id uuid, mode text, streams jsonb)
+            ORDER BY c.id
+            ON CONFLICT (tenant_id, mapped_source_id) DO UPDATE SET
+                policy_revision=EXCLUDED.policy_revision, effective_mode=EXCLUDED.effective_mode,
+                history_modes_json=EXCLUDED.history_modes_json, policy_excluded=EXCLUDED.policy_excluded,
+                updated_at=now()
+            WHERE replica_source_capabilities.policy_revision <= EXCLUDED.policy_revision
+        """, {"tid": peer["tenant_id"], "rev": policy_rev, "caps": canonical_json(capabilities)})
     return authorized
 
 

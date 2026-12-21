@@ -1856,7 +1856,9 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
             health_summary_json = CAST(:summary AS jsonb),
             updated_at = :now
         WHERE id = :fid AND tenant_id = :tid AND enrollment_state <> 'REVOKED'
-        RETURNING desired_paused, desired_policy_revision, applied_policy_revision
+        RETURNING desired_paused, desired_policy_revision, applied_policy_revision,
+                  (SELECT p.policy_hash FROM sync_policies p WHERE p.tenant_id=:tid
+                    AND p.origin_installation_id=fleet_installations.origin_installation_id) AS desired_policy_hash
         """,
         {"now": now, "rh": runtime_health, "summary": json.dumps(summary), "fid": fleet_id, "tid": peer["tenant_id"]},
     )
@@ -1902,8 +1904,78 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
         "protocol_max": PROTOCOL_MAX,
         "desired_paused": bool(row["desired_paused"]),
         "desired_policy_revision": int(row["desired_policy_revision"]),
+        "applied_policy_revision": int(row["applied_policy_revision"]),
+        "desired_policy_hash": row.get("desired_policy_hash") or "",
         "pending_rotation": pending_rot,
     }
+
+
+async def _sync_heartbeat_policy(
+    session: AsyncSession, *, local_tenant: UUID, origin: UUID, trust: dict[str, Any],
+    token: str, heartbeat: dict[str, Any],
+) -> None:
+    """Apply monotonically and acknowledge only committed policy data."""
+    from factorix.application.replication.catalog_export import canonical_hash
+    from factorix.application.replication.policy import VALID_MODES, validate_policy_payload
+
+    desired = int(heartbeat.get("desired_policy_revision") or 0)
+    if desired < 1:
+        return
+    local = await fetch_one(session, """
+        SELECT revision, policy_hash FROM sync_policies
+        WHERE tenant_id=:tid AND origin_installation_id=:oid
+    """, {"tid": local_tenant, "oid": origin})
+    revision = int((local or {}).get("revision") or 0)
+    digest = (local or {}).get("policy_hash") or ""
+    # Legacy Centers could replace the implicit R1 without incrementing it.
+    repair_r1 = desired == revision == 1 and not digest and bool(heartbeat.get("desired_policy_hash"))
+    peer = dict(headers={"Authorization": f"Bearer {token}"},
+                expected_fingerprint=str(trust["peer_tls_fingerprint"]), timeout_s=5.0)
+    endpoint = str(trust["peer_endpoint"])
+    if desired > revision or repair_r1:
+        status, body, _ = await fetch_peer_json(endpoint, "/api/v1/replication/policy", method="GET", **peer)
+        if status != 200 or not isinstance(body, dict):
+            return
+        revision = body.get("revision")
+        mode = body.get("default_mode")
+        rules = body.get("rules")
+        digest = body.get("policy_hash") or ""
+        if (type(revision) is not int or revision < desired or body.get("origin_installation_id") != str(origin)
+                or mode not in VALID_MODES or not isinstance(rules, list)
+                or not all(isinstance(rule, dict) for rule in rules)):
+            raise AppError(409, "INVALID_PEER_POLICY", "Policy identity or revision does not match this Edge.")
+        validate_policy_payload(default_mode=mode, rules=rules)
+        if digest and digest != canonical_hash({"default_mode": mode, "rules": rules}):
+            raise AppError(409, "INVALID_PEER_POLICY", "Policy content does not match its hash.")
+        if not digest and (revision != 1 or mode != "LATEST" or rules):
+            raise AppError(409, "INVALID_PEER_POLICY", "An explicit policy requires a content hash.")
+        await _sync_tx(session)
+        installed = await fetch_one(session, """
+            INSERT INTO sync_policies (
+                id, tenant_id, fleet_installation_id, origin_installation_id, revision, scope_revision,
+                default_mode, rules_json, policy_hash, created_at, updated_at
+            ) VALUES (:id, :tid, NULL, :oid, :rev, 1, :mode, CAST(:rules AS jsonb), :phash, :now, :now)
+            ON CONFLICT (tenant_id, origin_installation_id) DO UPDATE SET
+                revision=EXCLUDED.revision, default_mode=EXCLUDED.default_mode, rules_json=EXCLUDED.rules_json,
+                policy_hash=EXCLUDED.policy_hash, updated_at=EXCLUDED.updated_at
+            WHERE sync_policies.revision < EXCLUDED.revision
+               OR (sync_policies.revision=1 AND EXCLUDED.revision=1 AND sync_policies.policy_hash=''
+                   AND EXCLUDED.policy_hash <> '')
+            RETURNING revision
+        """, {"id": uuid4(), "tid": local_tenant, "oid": origin, "rev": revision, "mode": mode,
+              "rules": json.dumps(rules), "phash": digest, "now": utcnow()})
+        if not installed:
+            return
+    elif (desired != revision or "applied_policy_revision" not in heartbeat
+          or int(heartbeat["applied_policy_revision"]) >= revision):
+        return
+
+    # A failed/missing ACK is retried on the next heartbeat, even when the
+    # Edge has already installed the desired revision. Do not hold PG locks
+    # while waiting for Center to record the ACK.
+    await session.commit()
+    await fetch_peer_json(endpoint, "/api/v1/replication/policy/ack", method="POST",
+                          json_body={"applied_revision": revision, "rejected_rules": [], "policy_hash": digest}, **peer)
 
 
 async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
@@ -2098,60 +2170,10 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
                 if changed is None:
                     raise _rotation_invalid("Edge credential changed during delivery.")
 
-        desired_rev = int(hb_body.get("desired_policy_revision") or 0)
-        local_pol = await fetch_one(
-            session,
-            "SELECT revision FROM sync_policies WHERE tenant_id = :tid AND origin_installation_id = :oid",
-            {"tid": local_tenant, "oid": as_uuid(profile["installation_id"])},
+        await _sync_heartbeat_policy(
+            session, local_tenant=local_tenant, origin=as_uuid(profile["installation_id"]),
+            trust=trust, token=token, heartbeat=hb_body,
         )
-        local_rev = int((local_pol or {}).get("revision") or 0)
-        if desired_rev > local_rev:
-            pst, pbody, _ = await fetch_peer_json(
-                str(trust["peer_endpoint"]),
-                "/api/v1/replication/policy",
-                method="GET",
-                headers={"Authorization": f"Bearer {token}"},
-                expected_fingerprint=str(trust["peer_tls_fingerprint"]),
-                timeout_s=5.0,
-            )
-            if pst == 200 and isinstance(pbody, dict):
-                prev = int(pbody.get("revision") or desired_rev)
-                pmode = str(pbody.get("default_mode") or "LATEST").upper()
-                prules = list(pbody.get("rules") or [])
-                phash = str(pbody.get("policy_hash") or "")
-                oiid = as_uuid(profile["installation_id"])
-                if local_pol is None:
-                    await execute(
-                        session,
-                        """
-                        INSERT INTO sync_policies (
-                            id, tenant_id, fleet_installation_id, origin_installation_id,
-                            revision, scope_revision, default_mode, rules_json, policy_hash, created_at, updated_at
-                        )
-                        VALUES (:id, :tid, NULL, :oid, :rev, 1, :mode, CAST(:rules AS jsonb), :phash, :now, :now)
-                        """,
-                        {"id": uuid4(), "tid": local_tenant, "oid": oiid, "rev": prev, "mode": pmode, "rules": json.dumps(prules), "phash": phash, "now": now},
-                    )
-                else:
-                    await execute(
-                        session,
-                        """
-                        UPDATE sync_policies
-                        SET revision = :rev, default_mode = :mode, rules_json = CAST(:rules AS jsonb),
-                            policy_hash = :phash, updated_at = :now
-                        WHERE tenant_id = :tid AND origin_installation_id = :oid
-                        """,
-                        {"tid": local_tenant, "oid": oiid, "rev": prev, "mode": pmode, "rules": json.dumps(prules), "phash": phash, "now": now},
-                    )
-                await fetch_peer_json(
-                    str(trust["peer_endpoint"]),
-                    "/api/v1/replication/policy/ack",
-                    method="POST",
-                    json_body={"applied_revision": prev, "rejected_rules": []},
-                    headers={"Authorization": f"Bearer {token}"},
-                    expected_fingerprint=str(trust["peer_tls_fingerprint"]),
-                    timeout_s=5.0,
-                )
         return True
     return False
 

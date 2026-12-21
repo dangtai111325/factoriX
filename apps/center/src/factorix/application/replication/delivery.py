@@ -2239,8 +2239,10 @@ async def _materialize_peer_rows(
                 )
                 VALUES (:tid, :msid, :prev, 'FULL_HISTORY', CAST(:hmodes AS jsonb), 'operational_full', :et, :et, :et, :et, :now)
                 ON CONFLICT (tenant_id, mapped_source_id) DO UPDATE SET
-                    policy_revision = EXCLUDED.policy_revision,
-                    effective_mode = 'FULL_HISTORY',
+                    policy_revision = GREATEST(replica_source_capabilities.policy_revision, EXCLUDED.policy_revision),
+                    effective_mode = CASE WHEN replica_source_capabilities.policy_revision > EXCLUDED.policy_revision
+                                          THEN replica_source_capabilities.effective_mode ELSE 'FULL_HISTORY' END,
+                    fidelity = EXCLUDED.fidelity,
                     coverage_start = LEAST(COALESCE(replica_source_capabilities.coverage_start, EXCLUDED.coverage_start), EXCLUDED.coverage_start),
                     coverage_end = GREATEST(COALESCE(replica_source_capabilities.coverage_end, EXCLUDED.coverage_end), EXCLUDED.coverage_end),
                     replicated_from = LEAST(COALESCE(replica_source_capabilities.replicated_from, EXCLUDED.replicated_from), EXCLUDED.replicated_from),

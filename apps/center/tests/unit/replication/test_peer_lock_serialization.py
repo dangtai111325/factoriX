@@ -95,7 +95,10 @@ async def test_policy_mutations_take_peer_lock(monkeypatch):
     monkeypatch.setattr(
         policy,
         "fetch_one",
-        AsyncMock(side_effect=[{"id": fleet, "origin_installation_id": str(origin), "desired_policy_revision": 1}, None]),
+        AsyncMock(side_effect=[{"id": fleet, "origin_installation_id": str(origin), "desired_policy_revision": 1},
+                               {"origin_tenant_id": uuid4(), "id": None, "revision": None, "rules_json": None,
+                                "desired_policy_revision": 1, "applied_policy_revision": 0},
+                               {"desired_policy_revision": 1, "applied_policy_revision": 0}]),
     )
     monkeypatch.setattr(policy, "execute", AsyncMock())
     monkeypatch.setattr(policy, "audit", AsyncMock())

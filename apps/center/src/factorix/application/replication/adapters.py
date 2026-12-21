@@ -68,13 +68,15 @@ def replica_capabilities_for(
     link = str(link_status or "OFFLINE").upper()
     historical = mode == "FULL_HISTORY"
     notes: list[str] = []
-    if not historical:
+    if mode == "LOCAL_ONLY":
+        notes.append("This source is excluded by the current Edge policy.")
+    elif not historical:
         notes.append("Edge replication mode is LATEST; configure FULL_HISTORY for historical series.")
     if link != "ONLINE":
         notes.append(f"Origin Edge link is {link}; showing last synchronized value.")
     return {
-        "latest": True,
-        "live": link == "ONLINE",
+        "latest": mode != "LOCAL_ONLY",
+        "live": mode != "LOCAL_ONLY" and link == "ONLINE",
         "historical": historical,
         "history_modes": ["operational"] if historical else [],
         "fidelity": fidelity or ("operational_full" if historical else "latest_only"),
@@ -284,7 +286,7 @@ async def load_replica_catalog_groups(
             g = group_of(rid, origin_label, origin_id, link_status)
             if not match(r["key"], r.get("display_name"), g["resource"]["name"], g["resource"]["code"], origin_label):
                 continue
-            eff_mode = r.get("effective_mode") or ("FULL_HISTORY" if r.get("history_capable") else "LATEST")
+            eff_mode = r.get("effective_mode") or "LATEST"
             if r.get("event_time") is None:
                 fresh = "NO_DATA"
             elif link_status.upper() != "ONLINE":
