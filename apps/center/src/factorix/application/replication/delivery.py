@@ -3122,6 +3122,12 @@ async def report_backfill_progress_from_edge(
     st = str(body.get("status") or "RUNNING").upper()
     if st not in {"RUNNING", "COMPLETE", "PARTIAL", "FAILED"}:
         st = "RUNNING"
+    # Older Edges do not report the number of rows examined. Preserve unknown
+    # separately from a verified empty window or from the number enqueued.
+    produced = body.get("produced_count", 0)
+    known = body.get("known_count")
+    if type(produced) is not int or produced < 0 or (known is not None and (type(known) is not int or known < 0)):
+        raise AppError(422, "INVALID_BACKFILL_COUNTS", "Backfill counts must be nonnegative integers.")
     row = await fetch_one(
         session,
         """
@@ -3129,6 +3135,7 @@ async def report_backfill_progress_from_edge(
         SET status = :st,
             cursor_json = CAST(:cjson AS jsonb),
             produced_count = :pcount,
+            known_count = COALESCE(:known, known_count),
             error_message = :err,
             updated_at = :now
         WHERE id = :id AND tenant_id = :tid AND origin_installation_id = :oiid
@@ -3137,7 +3144,8 @@ async def report_backfill_progress_from_edge(
         {
             "st": st,
             "cjson": canonical_json(body.get("cursor") or {}),
-            "pcount": int(body.get("produced_count") or 0),
+            "pcount": produced,
+            "known": known,
             "err": body.get("error_message"),
             "now": utcnow(),
             "id": job_id,
@@ -3215,6 +3223,7 @@ async def poll_and_run_backfill_jobs_on_edge(session: AsyncSession) -> int:
                 "status": updated["status"],
                 "cursor": updated.get("cursor_json") or {},
                 "produced_count": int(updated.get("produced_count") or 0),
+                "known_count": updated.get("known_count"),
                 "error_message": updated.get("error_message"),
             },
             headers={"Authorization": f"Bearer {token}"},

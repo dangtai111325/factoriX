@@ -222,6 +222,7 @@ export const SynchronizationPage: React.FC = () => {
 
   const selectTab = (next: SyncTab) => {
     clearPreview();
+    setNotice(null);
     setSearchParams(next === 'policies' ? {} : { tab: next }, { replace: true });
   };
 
@@ -273,7 +274,7 @@ export const SynchronizationPage: React.FC = () => {
     setError(null);
     try {
       await createBackfillJob(backfillRequest());
-      setNotice(`Created ${bfHistoryMode} backfill job.`);
+      setNotice(`Created ${bfHistoryMode} backfill job${isCenter ? ' for ' + bfEdge?.label : ''}.`);
       notifyCatalogChanged('edge');
       await load();
     } catch (err) {
@@ -369,6 +370,7 @@ export const SynchronizationPage: React.FC = () => {
                   <Button
                     variant="secondary"
                     size="sm"
+                    aria-label={status.local_paused ? 'Resume' : 'Pause'}
                     icon={status.local_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
                     onClick={() => void handleEdgePauseToggle()}
                     disabled={busy}
@@ -542,7 +544,7 @@ export const SynchronizationPage: React.FC = () => {
                 {isCenter && (
                   <div>
                     <label htmlFor="bf-origin" className="block text-[12px] font-semibold text-[#465772] mb-1">Origin Edge</label>
-                    <select id="bf-origin" value={bfOriginId} onChange={(e) => { resetBackfillSources(); setBfScope(''); setBfOriginChoice(e.target.value); }} className="fx-input w-full" disabled={busy || !status?.edges?.length}>
+                    <select id="bf-origin" value={bfOriginId} onChange={(e) => { setNotice(null); resetBackfillSources(); setBfScope(''); setBfOriginChoice(e.target.value); }} className="fx-input w-full" disabled={busy || !status?.edges?.length}>
                       {!bfEdge && <option value="">{status?.edges?.length ? 'Choose an available Edge' : 'No paired Edge'}</option>}
                       {(status?.edges || []).map((ed) => (
                         <option key={ed.origin_installation_id} value={ed.origin_installation_id}>{ed.label}</option>
@@ -694,21 +696,30 @@ export const SynchronizationPage: React.FC = () => {
           <Card className="overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#E3EAF3]">
               <h2 className="text-[15px] font-bold text-[#111B37]">Backfill Jobs</h2>
+              <p className="mt-1 text-xs text-slate-600">Produced counts rows queued by the Edge. Scanned counts source rows examined. Verify stored rows in Historian.</p>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[12px]">
                 <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase text-[#657794]">
                   <tr>
+                    <th className="px-4 py-2.5">Origin Edge</th>
                     <th className="px-4 py-2.5">Mode</th>
                     <th className="px-4 py-2.5">Window</th>
                     <th className="px-4 py-2.5">Status</th>
-                    <th className="px-4 py-2.5">Produced / Known</th>
+                    <th className="px-4 py-2.5">Produced / Scanned</th>
                     <th className="px-4 py-2.5 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EEF2F7]">
                   {backfills.map((j) => (
                     <tr key={j.id}>
+                      <td className="px-4 py-2.5">
+                        {status?.edges?.find((edge) => edge.origin_installation_id === j.origin_installation_id)?.label
+                          || (!isCenter ? profile?.display_name : null) || 'Unavailable'}
+                        <span className="block font-mono text-xs text-slate-500" title={j.origin_installation_id}>
+                          {j.origin_installation_id.slice(0, 8)}
+                        </span>
+                      </td>
                       <td className="px-4 py-2.5 font-mono">{j.history_mode}</td>
                       <td className="px-4 py-2.5">{new Date(j.from_ts).toLocaleString()} {'->'} {new Date(j.to_ts).toLocaleString()}</td>
                       <td className="px-4 py-2.5"><Badge variant={j.status === 'COMPLETE' ? 'good' : j.status === 'FAILED' ? 'error' : 'info'}>{j.status}</Badge></td>
@@ -721,7 +732,7 @@ export const SynchronizationPage: React.FC = () => {
                     </tr>
                   ))}
                   {backfills.length === 0 && (
-                    <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">No backfill jobs created yet.</td></tr>
+                    <tr><td colSpan={6} className="px-4 py-6 text-center text-[#94A3B8]">No backfill jobs created yet.</td></tr>
                   )}
                 </tbody>
               </table>
