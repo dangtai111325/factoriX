@@ -190,6 +190,21 @@ async def _retire_projection(session: AsyncSession, *, tenant_id: UUID, origin_i
     await execute(session,f"DELETE FROM {_RETIRE_TABLES[kind]} WHERE tenant_id=:tid AND origin_installation_id=:oiid AND center_id=:cid",params)
 
 
+def _received_sharing(manifest: dict[str, Any]) -> dict[str, Any]:
+    sharing = manifest.get("sharing")
+    if isinstance(sharing, dict) and sharing.get("mode") in ("ALL", "SELECTED"):
+        ids = sharing.get("resource_ids")
+        revision = manifest.get("scope_revision")
+        restricted = sharing.get("restricted")
+        if isinstance(ids, list) and all(isinstance(value, str) for value in ids) and (
+            type(revision) is int and revision > 0 and type(restricted) is bool
+            and (restricted or sharing["mode"] == "ALL")
+        ):
+            return {"mode": sharing["mode"], "resource_ids": ids, "restricted": restricted,
+                    "scope_revision": revision}
+    raise AppError(409, "INVALID_CATALOG_SCOPE", "A valid sharing mode and revision are required.")
+
+
 async def _activate_staged_snapshot(
     session: AsyncSession,
     *,
@@ -488,6 +503,20 @@ async def _activate_staged_snapshot(
             },
         )
 
+    # Scope is activated with the projection. Never copy local denial lists into
+    # the peer manifest. Missing identities are inaccessible by construction.
+    if "sharing" in manifest:
+        sharing = _received_sharing(manifest)
+        await execute(
+            session,
+            """UPDATE peer_trust SET export_scope_json=CAST(:scope AS jsonb), updated_at=:now
+               WHERE tenant_id=:tid AND peer_installation_id=:oiid AND peer_tenant_id=:otid
+                 AND direction='CENTER_TO_EDGE' AND peer_role='EDGE'
+                 AND state IN ('ACTIVE','ROTATING') AND revoked_at IS NULL""",
+            {"scope": canonical_json(sharing), "now": now, "tid": tenant_id,
+             "oiid": origin_installation_id, "otid": origin_tenant_id},
+        )
+
     cat_rev = int(manifest["catalog_revision"])
     await execute(
         session,
@@ -660,7 +689,12 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
     await _sync_tx(session, lock_key=74200302)
     state = await fetch_one(
         session,
-        "SELECT applied_revision FROM replica_catalog_state WHERE tenant_id = :tid AND origin_installation_id = :oiid",
+        """SELECT applied_revision, scope_revision,
+                  EXISTS (SELECT 1 FROM peer_trust pt WHERE pt.tenant_id=:tid
+                      AND pt.peer_installation_id=:oiid AND pt.direction='CENTER_TO_EDGE'
+                      AND pt.state IN ('ACTIVE','ROTATING') AND pt.revoked_at IS NULL
+                      AND pt.export_scope_json->>'restricted'='true') AS restricted
+            FROM replica_catalog_state WHERE tenant_id = :tid AND origin_installation_id = :oiid""",
         {"tid": tenant_id, "oiid": origin_inst_id},
     )
     if state is None:
@@ -668,6 +702,8 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
     applied = int(state["applied_revision"])
     if to_rev <= applied:
         return {"status": "DUPLICATE_APPLIED", "applied_revision": applied}
+    if state.get("restricted") or int(body.get("scope_revision") or 1) != int(state.get("scope_revision") or 1):
+        raise AppError(409, "CATALOG_SNAPSHOT_REQUIRED", "Sharing changes require a complete scoped catalog.")
     if from_rev != applied + 1:
         raise AppError(
             409,

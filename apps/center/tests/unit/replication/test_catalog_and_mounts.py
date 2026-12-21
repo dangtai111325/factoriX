@@ -667,3 +667,28 @@ async def test_list_mounts_reports_catalog_version_and_root_scope_conflict(monke
     assert mounts[0]["status"] == "ACTIVE" and mounts[0]["origin_root_center_id"] == str(rows[0]["origin_root_center_id"])
     assert mounts[0]["catalog_revision"] == 5 and mounts[0]["scope_revision"] == 2
     assert mounts[1]["status"] == "SCOPE_CONFLICT" and mounts[1]["catalog_revision"] == 5
+
+
+def test_scope_deny_beats_selected_descendants_even_without_relation_rows():
+    from factorix.application.replication.catalog_export import _allowed_resource_set, _requires_snapshot
+
+    resources = [{"id": "root"}, {"id": "plant", "parent_id": "root"}, {"id": "mill", "parent_id": "plant"}]
+    scope = {"mode": "SELECTED", "resource_ids": ["mill", "plant"], "denied_resource_ids": ["root"]}
+    assert _allowed_resource_set(resources, [], scope) == set()
+    assert _allowed_resource_set(resources, [], {**scope, "denied_resource_ids": []}) == {"plant", "mill"}
+    assert _allowed_resource_set(resources, [], {"mode": "SELECTED"}) == set()
+    assert _requires_snapshot(scope, [{"entity_kind": "resource"}])
+    assert _requires_snapshot({"mode": "ALL", "denied_signal_ids": ["private"]}, [{"entity_kind": "signal"}])
+    assert _requires_snapshot({"mode": "ALL"}, [{"entity_kind": "catalog_snapshot"}])
+    assert not _requires_snapshot({"mode": "ALL"}, [{"entity_kind": "resource"}])
+
+
+def test_center_installs_only_declared_sharing_metadata():
+    from factorix.application.replication.catalog_import import _received_sharing
+
+    scope = {"mode": "SELECTED", "resource_ids": ["mill"], "restricted": True}
+    assert _received_sharing({"scope_revision": 2, "sharing": {**scope, "extra": "ignored"}}) == {
+        **scope, "scope_revision": 2
+    }
+    with pytest.raises(AppError):
+        _received_sharing({"scope_revision": 2, "sharing": {**scope, "restricted": False}})

@@ -57,34 +57,45 @@ def _allowed_resource_set(
     denied = {str(x) for x in (export_scope.get("denied_resource_ids") or [])}
     mode = str(export_scope.get("mode") or "ALL").upper()
 
-    # Build CONTAINS parent->children adjacency to propagate subtree inclusion/denial cleanly
-    children_of: dict[str, list[str]] = {}
+    children: dict[str, set[str]] = {}
+    for row in resources_rows:
+        if row.get("parent_id"):
+            children.setdefault(str(row["parent_id"]), set()).add(str(row["id"]))
     for rel in relations_rows:
-        if str(rel.get("relation_code")) == "CONTAINS":
-            children_of.setdefault(str(rel["from_id"]), []).append(str(rel["to_id"]))
+        if rel.get("relation_code") == "CONTAINS":
+            children.setdefault(str(rel["from_id"]), set()).add(str(rel["to_id"]))
 
-    if mode == "SELECTED":
-        roots = {str(x) for x in (export_scope.get("resource_ids") or [])} & all_ids
-        allowed: set[str] = set()
-        stack = list(roots)
+    def descendants(roots: set[str]) -> set[str]:
+        seen: set[str] = set()
+        stack = list(roots & all_ids)
         while stack:
-            cur = stack.pop()
-            if cur in allowed or cur in denied:
+            current = stack.pop()
+            if current in seen or current not in all_ids:
                 continue
-            allowed.add(cur)
-            stack.extend(children_of.get(cur, []))
-        return allowed
+            seen.add(current)
+            stack.extend(children.get(current, ()))
+        return seen
 
-    # Mode ALL minus denied subtrees
-    blocked: set[str] = set()
-    stack = [d for d in denied if d in all_ids]
-    while stack:
-        cur = stack.pop()
-        if cur in blocked:
-            continue
-        blocked.add(cur)
-        stack.extend(children_of.get(cur, []))
-    return all_ids - blocked
+    roots = set(_scope_ids(export_scope))
+    included = descendants(roots) if mode == "SELECTED" else all_ids
+    # A selected child cannot override an explicit deny on its parent.
+    return included - descendants(denied)
+
+
+def _scope_ids(scope: dict[str, Any]) -> list[str]:
+    return sorted({str(x) for x in (scope.get("resource_ids") or [])})
+
+
+def _restricted(scope: dict[str, Any]) -> bool:
+    return scope.get("mode") == "SELECTED" or any(
+        scope.get(key) for key in ("denied_resource_ids", "denied_signal_ids", "denied_field_paths")
+    )
+
+
+def _requires_snapshot(scope: dict[str, Any], changes: list[dict[str, Any]]) -> bool:
+    # A redacted snapshot reconciles additions AND removals after a scope change,
+    # subtree operation or restore. Never post unfiltered journal events in a restricted scope.
+    return _restricted(scope) or any(change["entity_kind"] == "catalog_snapshot" for change in changes)
 
 
 async def build_catalog_snapshot(
@@ -376,6 +387,11 @@ async def build_catalog_snapshot(
             }
         )
 
+    if _restricted(scope):
+        # Show connection metadata only for connections used by permitted signals.
+        visible_connections = {connection_id for _, connection_id in seen_collected}
+        safe_connections = [row for row in safe_connections if row["origin_id"] in visible_connections]
+
     # Published dashboards ONLY (drafts are never mirrored)
     dashboards = await fetch_all(
         session,
@@ -438,6 +454,12 @@ async def build_catalog_snapshot(
                 "recorded_sources_count": binding_counts.get((str(st.get("physical_db") or ""), str(st.get("physical_name") or "")), 0),
             }
         )
+
+    if _restricted(scope):
+        # Whole documents and storage schemas can embed labels, IDs and expressions
+        # from outside the selected branch. They have no independent allowlist.
+        safe_dashboards = []
+        safe_storage = []
 
     safe_types = [
         {
@@ -520,7 +542,12 @@ async def build_catalog_snapshot(
         "snapshot_id": str(snapshot_id),
         "origin_installation_id": str(origin_installation_id),
         "origin_tenant_id": str(tenant_id),
-        "scope_revision": 1,
+        "scope_revision": int(scope.get("scope_revision") or 1),
+        "sharing": {
+            "mode": scope.get("mode", "ALL"),
+            "resource_ids": _scope_ids(scope) if scope.get("mode") == "SELECTED" else [],
+            "restricted": _restricted(scope),
+        },
         "catalog_revision": catalog_revision,
         "high_water_seq": high_water,
         "schema_version": 1,
@@ -703,6 +730,11 @@ async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
     )
     if not changes:
         return 0
+    scope = dict(trust.get("export_scope_json") or {})
+    if _requires_snapshot(scope, changes):
+        await push_catalog_snapshot_from_edge(session)
+        await session.commit()
+        return len(changes)
     cfg = get_settings()
     token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
     expected = last_rev + 1
@@ -729,7 +761,7 @@ async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
         str(trust["peer_endpoint"]),
         "/api/v1/replication/catalog/deltas",
         method="POST",
-        json_body={"from_revision": from_rev, "to_revision": to_rev, "changes": deltas},
+        json_body={"from_revision": from_rev, "to_revision": to_rev, "scope_revision": int(scope.get("scope_revision") or 1), "changes": deltas},
         headers={"Authorization": f"Bearer {token}"},
         expected_fingerprint=str(trust["peer_tls_fingerprint"]),
         timeout_s=10.0,

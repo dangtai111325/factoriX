@@ -1764,11 +1764,27 @@ async def update_edge_sharing_scope(
     actor_id: UUID,
     export_scope: dict[str, Any],
 ) -> dict[str, Any]:
-    trust = await fetch_one(session, "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1", {})
-    if trust is None:
-        raise AppError(409, "NOT_PAIRED", "Edge must be paired before updating sharing scope.")
+    from factorix.application.replication.catalog_export import record_catalog_change
+
     cleaned = _validate_export_scope(export_scope)
     await _sync_tx(session)
+    trust = await fetch_one(
+        session,
+        """SELECT * FROM peer_trust WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER'
+           AND state IN ('ACTIVE', 'ROTATING') ORDER BY key_version DESC LIMIT 1 FOR UPDATE""",
+        {"tid": tenant_id},
+    )
+    if trust is None:
+        raise AppError(409, "NOT_PAIRED", "Edge must be paired before updating sharing scope.")
+    previous = dict(trust.get("export_scope_json") or {})
+    if cleaned == _validate_export_scope(previous):
+        return await get_sync_status(session, tenant_id=tenant_id)
+    cleaned["scope_revision"] = int(previous.get("scope_revision") or 1) + 1
+    # The journal and the local permission change commit together even while offline.
+    await record_catalog_change(
+        session, tenant_id=tenant_id, entity_kind="catalog_snapshot", entity_id=as_uuid(trust["id"]),
+        operation="UPSERT", payload={"scope_revision": cleaned["scope_revision"]},
+    )
     await execute(
         session,
         "UPDATE peer_trust SET export_scope_json = CAST(:scope AS jsonb), updated_at = :now WHERE id = :id",
