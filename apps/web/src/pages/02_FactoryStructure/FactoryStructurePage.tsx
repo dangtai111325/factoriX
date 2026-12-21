@@ -1052,31 +1052,19 @@ export const FactoryStructurePage: React.FC = () => {
         });
         return;
       }
-      if (event.key === 'F2') {
+      const add = event.key === 'Insert' || (event.key.toLowerCase() === 'n' && event.altKey);
+      if (event.key === 'F2' || event.key === 'Delete' || add) {
         event.preventDefault();
         if (mirroredById.has(resource.id) || isMirroredResource(resource)) {
-          showToast({ message: 'Mirrored Edge resources are read-only.', tone: 'error' });
+          showToast({ message: add
+            ? 'Choose a local parent before adding a resource. Edge branches are read-only.'
+            : 'Mirrored Edge resources are read-only.', tone: 'error' });
           return;
         }
         setSelectedResourceId(resource.id);
-        setEditTargetId(resource.id);
-        return;
-      }
-      if (event.key === 'Delete') {
-        // Opens the confirmation dialog; nothing is archived without it.
-        event.preventDefault();
-        if (mirroredById.has(resource.id) || isMirroredResource(resource)) {
-          showToast({ message: 'Mirrored Edge resources are read-only.', tone: 'error' });
-          return;
-        }
-        setSelectedResourceId(resource.id);
-        setArchiveTarget(resource);
-        return;
-      }
-      if (event.key === 'Insert' || (event.key.toLowerCase() === 'n' && event.altKey)) {
-        event.preventDefault();
-        setSelectedResourceId(resource.id);
-        setIsAddModalOpen(true);
+        if (add) setIsAddModalOpen(true);
+        else if (event.key === 'F2') setEditTargetId(resource.id);
+        else setArchiveTarget(resource); // Confirmation is required before archiving.
         return;
       }
       // Type-ahead: a letter or digit moves to the next visible resource whose name starts with it.
@@ -1341,9 +1329,9 @@ export const FactoryStructurePage: React.FC = () => {
             <p
               id="hierarchy-tree-keys"
               className="px-3 py-1.5 text-[10px] leading-snug text-[#94A3B8] border-t border-[#E3EAF3] bg-[#F9FAFD]"
-              title="Keyboard: arrows move and expand, Home / End jump, * expands the level, a letter jumps to a name, F2 edits, Insert adds under it, Delete asks to archive."
+              title="Keyboard: arrows move and expand, Home / End jump, * expands the level, a letter jumps to a name, For local resources, F2 edits, Insert adds at the nearest available parent and Delete asks to archive."
             >
-              Keys: ↑↓←→ · * expand level · F2 edit · Ins add · Del archive
+              ↑↓←→ · * expand level · {selectedIsMirrored ? 'Read-only Edge branch' : 'F2 edit · Ins add · Del archive'}
             </p>
           </Card>
         </div>
