@@ -19,7 +19,7 @@ import { buildResourceTree, ResourceTreeNode, resourceTypeGlyph } from '../../co
 import { useCatalogSync } from '../../lib/catalogSync';
 import type { ModelCatalogEntry } from '../../features/dashboard/types';
 import { getHistorianDatabaseSources, getModelSources, type HistorianSourceDatabase } from './historianSources';
-import { MAX_SERIES, SeriesKind } from './historianModel';
+import { MAX_SERIES, onlySubtableSources, subtableKeyOfToken, SeriesKind } from './historianModel';
 import { SearchInput, Segmented } from './hsUi';
 
 export interface PickItem {
@@ -90,7 +90,7 @@ export const SeriesPicker: React.FC<{
 }> = ({ selected, colorOf, onToggle, onClear, onCatalog, className = '' }) => {
   const { resources, signals, loadState, refresh } = useApp();
   const [query, setQuery] = useState('');
-  const [tab, setTab] = useState<PickerTab>('signal');
+  const [tab, setTab] = useState<PickerTab>(() => onlySubtableSources(selected) ? 'database' : 'signal');
   const [models, setModels] = useState<ModelCatalogEntry[] | null>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [databases, setDatabases] = useState<HistorianSourceDatabase[] | null>(null);
@@ -300,22 +300,29 @@ export const SeriesPicker: React.FC<{
     return out;
   }, [databases]);
 
-  // Open the databases/supertables that hold a selected column.
+  // A physical deep link keeps its original token; expand its actual database/table hierarchy.
+  useEffect(() => {
+    if (onlySubtableSources(selected)) setTab('database');
+  }, [selected]);
+
   useEffect(() => {
     if (!databases) return;
+    const selectedTables = new Set(selected.map((token) => subtableKeyOfToken(token)?.key).filter(Boolean));
+    if (!selectedTables.size) return;
     setOpenNodes((prev) => {
-      if (prev.size) return prev;
-      const open = new Set<string>();
-      for (const token of selected) {
-        if (!token.startsWith('subtable:')) continue;
-        const key = token.slice('subtable:'.length).replace(/:[^:]*$/, '');
-        const dot = key.lastIndexOf('.');
-        if (dot > 0) {
-          open.add(`db:${key.slice(0, key.indexOf('.'))}`);
-          open.add(`st:${key.slice(0, dot)}`);
+      const open = new Set(prev);
+      for (const db of databases) {
+        for (const stable of db.stables) {
+          for (const sub of stable.subtables) {
+            const table = `${db.database}.${sub.subtable}`;
+            if (!selectedTables.has(table)) continue;
+            open.add(`db:${db.database}`);
+            open.add(`st:${db.database}.${stable.stable}`);
+            open.add(`sub:${table}`);
+          }
         }
       }
-      return open;
+      return open.size === prev.size ? prev : open;
     });
   }, [databases, selected]);
 

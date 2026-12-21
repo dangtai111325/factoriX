@@ -698,6 +698,7 @@ async def query_historian(
                 if not any(t['database']==src.database and t['subtable']==src.table and t['column']==binding['target_column']
                            for t in allowed.get(binding['canonical_source_id'], [])):
                     raise AppError(404,"NOT_FOUND","Recorded mirror source is no longer shared.")
+        src.subtable_units = await HR.subtable_column_units(session, tenant_id, src.database, src.table, src.column)
     active_epoch_num = await _active_epoch(session, tenant_id)
     provider = history_provider or get_history_provider()
     ctx = _SeriesContext(
@@ -873,10 +874,10 @@ async def _series_info(ctx: _SeriesContext, src: HSRC.SeriesSource, start_dt: da
                                      f"({len(records)} available); record it in Storage Management for full history.")
                 info.update(points=[_point(src, p["ts"], p["value"], p["quality"], "MODEL_SAMPLE") for p in pts], total=len(pts))
         elif src.kind == "subtable" and src.database and src.table:
+            info["fidelity"] = "managed_recorded"
             if ctx.reader is None:
                 info["notes"].append("TDengine history is not configured.")
                 return {**info, "status": "UNAVAILABLE"}
-            info["fidelity"] = "managed_recorded"
             info.update(await _read_table_series(ctx.reader, src, db=src.database, table=src.table,
                                                  value_col=src.column, record_kind="MANAGED_RECORDED", **kw))
         else:
@@ -932,9 +933,20 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
         gap_threshold = None
     gaps = HSRC.gap_stats([t for t in times if t is not None], start_dt, end_dt, gap_threshold) if status != "ERROR" else {}
     total = info.get("total")
+    label = src.label or src.key
+    unit = src.unit
+    value_type = src.value_type
+    series_mode = mode
+    if src.kind == "subtable":
+        series_mode = "recorded"
+        actual_column = info.get("column")
+        unit = src.subtable_units.get(actual_column) if actual_column else None
+        value_type = info.get("column_type")
+        if actual_column or src.column:
+            label = f"{label}.{actual_column or src.column}"
     stats = {
-        "signal_id": src.key, "series_key": src.key, "key": src.label or src.key, "display_name": src.label or src.key,
-        "unit": src.unit, "value_type": src.value_type, "min": min_val, "max": max_val, "avg": avg_val,
+        "signal_id": src.key, "series_key": src.key, "key": label, "display_name": label,
+        "unit": unit, "value_type": value_type, "min": min_val, "max": max_val, "avg": avg_val,
         "last": points[-1]["value"] if points else None, "last_ts": points[-1]["ts"] if points else None,
         "count": count, "total": total if total is not None else count, "good_count": good_count, "good_pct": good_pct,
         "fidelity": info.get("fidelity"), "first": points[0]["value"] if points else None,
@@ -945,9 +957,9 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
     notes = list(info.get("notes") or [])
     info.pop("times", None)
     out = {
-        "signal_id": src.key, "series_key": src.key, "source_kind": src.kind, "key": src.label or src.key,
-        "display_name": src.label or src.key, "resource_id": src.resource_id, "resource_name": src.resource_name,
-        "value_type": src.value_type, "unit": src.unit, "mode": mode, "fidelity": info.get("fidelity"),
+        "signal_id": src.key, "series_key": src.key, "source_kind": src.kind, "key": label,
+        "display_name": label, "resource_id": src.resource_id, "resource_name": src.resource_name,
+        "value_type": value_type, "unit": unit, "mode": series_mode, "fidelity": info.get("fidelity"),
         "status": status, "points": points, "total": total if total is not None else len(points),
         "downsampled": downsampled, "bucket_ms": info.get("bucket_ms"), "truncated": bool(info.get("truncated")),
         "next_cursor": info.get("next_cursor"), "column": info.get("column"), "stats": stats,

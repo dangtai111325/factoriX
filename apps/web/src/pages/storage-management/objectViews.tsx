@@ -106,11 +106,7 @@ export const StorageStatusBadge: React.FC<{ status?: string | null }> = ({ statu
   return <StatusBadge status={s} />;
 };
 
-/** "Historian" deep link of a subtable (token `subtable:<db>.<table>`). */
-export function historianLinkFor(objectId: string, range = '24h'): string {
-  const token = objectId.startsWith('subtable:') ? objectId : `subtable:${objectId}`;
-  return `/historian/historian?sources=${encodeURIComponent(token)}&range=${range}`;
-}
+export { historianLinkForSubtable as historianLinkFor } from '../historian/historianModel';
 
 const SIZED = ['VARCHAR', 'NCHAR', 'BINARY', 'VARBINARY'];
 const sized = (type: string, length?: number | null) =>

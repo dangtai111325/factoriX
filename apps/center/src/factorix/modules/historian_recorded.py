@@ -17,6 +17,7 @@ import json
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules import storage_bindings as SB
@@ -74,6 +75,57 @@ async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
         """,
         {"tenant_id": tenant_id},
     )
+
+
+async def subtable_column_units(
+    session: AsyncSession, tenant_id: UUID, database: str, subtable: str, column: str | None,
+) -> dict[str, str]:
+    """Unit metadata of exact registered bindings, by physical target column.
+
+    Call only after the normal database and mirror-target authorization. In particular a
+    table-only Historian token must use the unit of the column actually resolved by DESCRIBE,
+    not the first registered binding or a same-named signal.
+    """
+    sql = """
+        SELECT b.target_column,
+               CASE WHEN b.source_kind='signal' THEN COALESCE(s.unit, rs.unit) ELSE NULL END AS unit
+        FROM storage_bindings b
+        JOIN storage_objects o ON o.tenant_id=b.tenant_id AND o.id=b.subtable_id
+          AND o.object_type='subtable' AND o.physical_db=b.physical_db
+          AND o.physical_name=b.physical_subtable AND o.status <> 'PURGED'
+        LEFT JOIN signal_definitions s ON s.tenant_id=b.tenant_id AND s.id=b.signal_id
+          AND b.canonical_source_id=concat('sig:',s.id::text)
+          AND COALESCE(b.policy_config_json->>'source_origin','LOCAL')='LOCAL'
+        LEFT JOIN replica_signals rs ON rs.tenant_id=b.tenant_id AND b.signal_id IS NULL
+          AND b.canonical_source_id=concat('sig:',rs.center_id::text)
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND b.policy_config_json->>'origin_installation_id'=rs.origin_installation_id::text
+          AND rs.accessible AND rs.status='ACTIVE'
+        WHERE b.tenant_id=:tid AND b.physical_db=:db AND b.physical_subtable=:sub
+          AND b.status IN ('ACTIVE','PAUSED')
+          AND (CAST(:column AS text) IS NULL OR b.target_column=:column)
+    """
+    params = {"tid": tenant_id, "db": database, "sub": subtable, "column": column}
+    try:
+        if hasattr(session, "begin_nested"):
+            async with session.begin_nested():
+                rows = await fetch_all(session, sql, params)
+        else:
+            rows = await fetch_all(session, sql, params)
+    except SQLAlchemyError:
+        # Optional unit metadata must not block reads of the physical history itself.
+        return {}
+
+    seen: set[str] = set()
+    units: dict[str, str] = {}
+    for row in rows:
+        target = str(row["target_column"])
+        if target in seen:
+            units.pop(target, None)
+        elif isinstance(row.get("unit"), str) and row["unit"].strip():
+            units[target] = row["unit"].strip()
+        seen.add(target)
+    return units
 
 
 def _machine_of(r: dict[str, Any], resources: dict[str, dict[str, Any]], signal_res: dict[str, str],

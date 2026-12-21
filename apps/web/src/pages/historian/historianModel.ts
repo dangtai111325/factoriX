@@ -89,6 +89,22 @@ export function kindOfToken(token: string): SeriesKind {
   return 'signal';
 }
 
+export function onlySubtableSources(sources: readonly string[]): boolean {
+  return sources.length > 0 && sources.every((token) => kindOfToken(token) === 'subtable');
+}
+
+/** Physical tables expose stored rows only; a mixed selection keeps its chosen mode. */
+export function modeForSources(sources: readonly string[], mode: HistorianMode): HistorianMode {
+  return onlySubtableSources(sources) ? 'recorded' : mode;
+}
+
+/** Storage detail/drawer/table links preserve the physical token, including any explicit column. */
+export function historianLinkForSubtable(objectId: string, range = '24h'): string {
+  const token = objectId.startsWith('subtable:') ? objectId : `subtable:${objectId}`;
+  const params = new URLSearchParams({ sources: token, mode: 'recorded', range });
+  return `/historian/historian?${params.toString()}`;
+}
+
 export function normalizeToken(raw: string, kindHint?: string | null): string | null {
   const t = (raw || '').trim();
   if (!t) return null;
@@ -174,7 +190,8 @@ export function stateFromParams(p: URLSearchParams): ViewState {
     .map((t) => normalizeToken(t, many ? null : kind))
     .filter((t): t is string => Boolean(t));
   const sources = Array.from(new Set(tokens)).slice(0, MAX_SERIES);
-  const mode = (['operational', 'recorded', 'reconstructed'] as const).find((m) => m === p.get('mode')) || 'operational';
+  const requestedMode = (['operational', 'recorded', 'reconstructed'] as const).find((m) => m === p.get('mode')) || 'operational';
+  const mode = modeForSources(sources, requestedMode);
   const from = parseTime(p.get('from'));
   const to = parseTime(p.get('to'));
   let range: RangeState;
@@ -226,7 +243,7 @@ export function paramsFromState(s: ViewState): URLSearchParams {
     p.set('from', new Date(s.range.startMs).toISOString());
     p.set('to', new Date(s.range.endMs).toISOString());
   }
-  p.set('mode', s.mode);
+  p.set('mode', modeForSources(s.sources, s.mode));
   if (s.live && s.range.kind === 'preset') p.set('live', '1');
   else if (s.range.kind === 'preset' && !s.live) p.set('live', '0');
   if (s.compare) p.set('cmp', s.compare);
@@ -246,7 +263,7 @@ export function specFromState(s: ViewState, labels: Record<string, string>): His
     v: 1,
     sources: s.sources,
     labels: lab,
-    mode: s.mode,
+    mode: modeForSources(s.sources, s.mode),
     // Relative ranges stay relative, absolute ranges stay exact (plan §8.3 Saved Views).
     range: s.range.kind === 'preset' ? s.range.preset : null,
     start: s.range.kind === 'abs' ? new Date(s.range.startMs).toISOString() : null,
@@ -305,7 +322,7 @@ export function historianFollowOn(s: Pick<ViewState, 'sources' | 'range' | 'live
  * refresh so LATEST / model samples are never mixed into stored history.
  */
 export function historianStreamOn(s: Pick<ViewState, 'sources' | 'mode' | 'range' | 'live'>): boolean {
-  return historianFollowOn(s) && s.mode === 'operational';
+  return historianFollowOn(s) && s.mode === 'operational' && !onlySubtableSources(s.sources);
 }
 
 /** Event query for one representation: raw quality transitions are Raw-only; timestamps are fixed UTC. */

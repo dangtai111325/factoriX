@@ -35,7 +35,7 @@ import { MenuButton } from '../../components/common/MenuButton';
 import { Tabs } from '../../components/common/Tabs';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { useApp } from '../../store/AppContext';
-import { subscribeModels, subscribeSignals, subscribeSubtables, serverNowMs } from '../../lib/liveStream';
+import { subscribeModels, subscribeSignals, serverNowMs } from '../../lib/liveStream';
 import { extractField } from '../../features/dashboard/runtime/modelPath';
 import {
   createExportJob,
@@ -84,6 +84,8 @@ import {
   MODES,
   modelTokenOf,
   normalizeSeries,
+  modeForSources,
+  onlySubtableSources,
   paramsFromState,
   provenanceSummary,
   rangeIssueFromParams,
@@ -99,7 +101,6 @@ import {
   stateFromParams,
   stateFromSpec,
   statusText,
-  subtableKeyOfToken,
   toLocalInput,
   TZ_LABEL,
   ViewState,
@@ -167,7 +168,10 @@ export const HistorianExplorerPage: React.FC = () => {
     setState((prev) => (sameState(prev, next) ? prev : next));
     setRangeNotice(rangeIssueFromParams(params));
   }, [params]);
-  const patch = useCallback((p: Partial<ViewState>) => setState((prev) => ({ ...prev, ...p })), []);
+  const patch = useCallback((p: Partial<ViewState>) => setState((prev) => {
+    const next = { ...prev, ...p };
+    return { ...next, mode: modeForSources(next.sources, next.mode) };
+  }), []);
 
   useEffect(() => {
     if (!state.sources.length) return;
@@ -369,23 +373,18 @@ export const HistorianExplorerPage: React.FC = () => {
   const liveTokens = useMemo(() => {
     const signalsOut: string[] = [];
     const modelsOut: string[] = [];
-    const tablesOut: string[] = [];
     for (const token of state.sources) {
       const kind = kindOfToken(token);
       if (kind === 'signal') signalsOut.push(token);
       else if (kind === 'model_field') {
         const m = modelTokenOf(token);
         if (m) modelsOut.push(m.modelId);
-      } else {
-        const s = subtableKeyOfToken(token);
-        if (s) tablesOut.push(s.key);
       }
     }
-    return { signals: signalsOut, models: Array.from(new Set(modelsOut)), tables: Array.from(new Set(tablesOut)) };
+    return { signals: signalsOut, models: Array.from(new Set(modelsOut)) };
   }, [state.sources.join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
   const liveSignalsKey = liveTokens.signals.join(',');
   const liveModelsKey = liveTokens.models.join(',');
-  const liveTablesKey = liveTokens.tables.join(',');
 
   const numOf = (v: unknown): number | null => {
     if (typeof v === 'number') return Number.isFinite(v) ? v : null;
@@ -439,21 +438,6 @@ export const HistorianExplorerPage: React.FC = () => {
         }),
       );
     }
-    if (liveTokens.tables.length > 0) {
-      off.push(
-        subscribeSubtables(liveTokens.tables, (msg) => {
-          const at = Date.parse(String(msg.ts || ''));
-          const t = Number.isFinite(at) ? at : serverNowMs();
-          for (const token of state.sources) {
-            const s = subtableKeyOfToken(token);
-            if (!s || s.key !== msg.subtable_key) continue;
-            if (!s.column || !(s.column in (msg.values || {}))) continue;
-            const value = msg.values[s.column];
-            queueLive(token, pushedPoint(token, t, value, '', 'MANAGED_RECORDED'));
-          }
-        }),
-      );
-    }
     return () => {
       off.forEach((fn) => fn());
       pendingLive.current.clear();
@@ -462,7 +446,7 @@ export const HistorianExplorerPage: React.FC = () => {
         flushTimer.current = null;
       }
     };
-  }, [streamOn, liveSignalsKey, liveModelsKey, liveTablesKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [streamOn, liveSignalsKey, liveModelsKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (streamOn) {
@@ -921,6 +905,8 @@ export const HistorianExplorerPage: React.FC = () => {
   const lastSelection = useMemo(() => (state.sources.length ? [] : readLastSelection()), [state.sources.length]);
 
   const modeDef = MODES.find((m) => m.id === state.mode)!;
+  const physicalOnly = onlySubtableSources(state.sources);
+  const hasPhysical = state.sources.some((token) => kindOfToken(token) === 'subtable');
   const [explainOpen, setExplainOpen] = useState(false);
 
   const exportSummary = state.sources.length
@@ -980,7 +966,7 @@ export const HistorianExplorerPage: React.FC = () => {
           ariaLabel="History mode"
           value={state.mode}
           onChange={(m) => patch({ mode: m })}
-          options={MODES.map((m) => ({ id: m.id, label: m.label, title: m.explain }))}
+          options={MODES.filter((m) => !physicalOnly || m.id === 'recorded').map((m) => ({ id: m.id, label: m.label, title: m.explain }))}
         />
         <button
           type="button"
@@ -1064,6 +1050,11 @@ export const HistorianExplorerPage: React.FC = () => {
       <p className="text-[12px] text-[#657794] px-0.5">
         <span className="font-semibold text-[#334568]">{modeDef.label}:</span> {modeDef.explain}
       </p>
+      {hasPhysical && (
+        <p className="text-[12px] text-[#334568] px-0.5">
+          {physicalOnly ? 'Physical storage columns show Stored history.' : 'Physical storage columns always show Stored rows. The selected history mode applies to the other series.'}
+        </p>
+      )}
       <p className="text-[11px] text-[#94A3B8] px-0.5">
         Latest = current snapshot only (never stored history) · Raw = every reading · Stored = recorded rows · Reconstructed = stored rows as a continuous timeline.
       </p>

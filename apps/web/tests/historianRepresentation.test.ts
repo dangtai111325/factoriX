@@ -3,6 +3,10 @@ import assert from 'node:assert/strict';
 import {
   historianEventQuery,
   historianFollowOn,
+  historianLinkForSubtable,
+  modeForSources,
+  paramsFromState,
+  stateFromParams,
   historianQueryKey,
   historianStreamOn,
   type ViewState,
@@ -51,6 +55,8 @@ test('live stream is Raw-only while Stored and Reconstructed follow use bounded 
   assert.equal(historianStreamOn(view({ range: { kind: 'abs', startMs: 1, endMs: 2 } })), false);
   assert.equal(historianFollowOn(view({ range: { kind: 'abs', startMs: 1, endMs: 2 } })), false);
   assert.equal(historianStreamOn(view({ sources: [] })), false);
+  assert.equal(historianStreamOn(view({ sources: [TABLE] })), false);
+  assert.equal(historianStreamOn(view({ sources: [TABLE, SIGNAL] })), true);
   assert.equal(historianFollowOn(view({ sources: [] })), false);
 });
 
@@ -76,4 +82,36 @@ test('historian events are scoped by representation and fixed UTC window', () =>
   const nonSignalRaw = historianEventQuery('operational', [MODEL, TABLE], startMs, endMs);
   assert.deepEqual(nonSignalRaw.types, ['EPOCH_RESET', 'STORAGE_OPERATION']);
   assert.deepEqual(nonSignalRaw.signal_ids, []);
+});
+
+
+test('storage deep links and older physical-only URLs open Stored and preserve the exact physical token', () => {
+  const table = 'subtable:cement.rm201_fresh_inlet_tph';
+  const url = new URL(historianLinkForSubtable(table), 'http://localhost');
+  assert.equal(url.searchParams.get('mode'), 'recorded');
+  assert.equal(url.searchParams.get('sources'), table);
+  assert.equal(stateFromParams(url.searchParams).mode, 'recorded');
+  const legacy = stateFromParams(new URLSearchParams({ sources: table, range: '24h' }));
+  assert.deepEqual(legacy.sources, [table]);
+  assert.equal(legacy.mode, 'recorded');
+  assert.equal(paramsFromState(legacy).get('mode'), 'recorded');
+  const column = stateFromParams(new URL(historianLinkForSubtable(TABLE), 'http://localhost').searchParams);
+  assert.deepEqual(column.sources, [TABLE]);
+  assert.equal(column.mode, 'recorded');
+  const oldRawLink = stateFromParams(new URLSearchParams({ source_id: 'cement.state_samples:value', kind: 'subtable', mode: 'operational' }));
+  assert.equal(oldRawLink.mode, 'recorded');
+  assert.deepEqual(oldRawLink.sources, [TABLE]);
+});
+
+test('mixed series preserve explicitly selected modes and never rewrite tokens', () => {
+  const sources = [SIGNAL, TABLE, MODEL];
+  for (const mode of ['operational', 'recorded', 'reconstructed'] as const) {
+    const selected = stateFromParams(new URLSearchParams({ sources: sources.join(','), mode }));
+    assert.equal(selected.mode, mode);
+    assert.equal(modeForSources(sources, mode), mode);
+    assert.deepEqual(selected.sources, sources);
+    assert.equal(paramsFromState(selected).get('mode'), mode);
+  }
+  assert.equal(modeForSources([TABLE], 'reconstructed'), 'recorded');
+  assert.equal(modeForSources([SIGNAL], 'reconstructed'), 'reconstructed');
 });
