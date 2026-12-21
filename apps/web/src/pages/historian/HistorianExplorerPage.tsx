@@ -76,6 +76,8 @@ import {
   indexResponse,
   isDiscreteType,
   isLatestOnlySeries,
+  historianRecordCount,
+  historianSeriesLabel,
   isReplicatedSeries,
   kindOfToken,
   LATEST_POLICY_NOTE,
@@ -541,13 +543,15 @@ export const HistorianExplorerPage: React.FC = () => {
   const liveLatest = useMemo(() => {
     if (!streamOn || livePoints.size === 0) return [];
     const out: { token: string; label: string; unit: string; point: Pt }[] = [];
-    for (const tok of state.sources) {
-      const pts = livePoints.get(tok);
-      if (!pts || !pts.length) continue;
-      out.push({ token: tok, label: labelOf(tok), unit: catalog.current.get(tok)?.unit || '', point: pts[pts.length - 1] });
+    for (const series of allSeries) {
+      const { token, unit } = series;
+      const pts = livePoints.get(token);
+      if (!pts?.length) continue;
+      const label = historianSeriesLabel(series, catalog.current.get(token)?.originLabel);
+      out.push({ token, label, unit, point: pts[pts.length - 1] });
     }
     return out;
-  }, [streamOn, livePoints, state.sources, labelOf, catalogVersion]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [streamOn, livePoints, allSeries]);
   const visible = allSeries.filter((s) => !state.hidden.includes(s.token) && s.status !== 'LOADING');
   const latestOnlySeries = allSeries.filter((s) => isLatestOnlySeries(s));
   const latestOnlyNames = latestOnlySeries.map((s) => s.label);
@@ -655,6 +659,7 @@ export const HistorianExplorerPage: React.FC = () => {
     return out;
   }, [state.mode, state.sources, labelOf, catalogVersion, byToken]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  const recordCount = historianRecordCount(allSeries);
   const totalRows = allSeries.reduce((a, s) => a + (s.total || 0), 0);
   const allNoData = activeResult && allSeries.length > 0 && allSeries.every((s) => s.status !== 'OK' && s.status !== 'LOADING');
   const notes = [
@@ -1088,7 +1093,7 @@ export const HistorianExplorerPage: React.FC = () => {
         const prov = provenanceSummary(s);
         const latestOnly = isLatestOnlySeries(s);
         const replicated = isReplicatedSeries(s);
-        const legendName = `${replicated && s.provenance?.origin_label && !s.label.includes(s.provenance.origin_label) ? `Edge: ${s.provenance.origin_label} · ` : ''}${s.resourceName && !s.label.includes(s.resourceName) ? `${s.resourceName} / ` : ''}${s.label}`;
+        const legendName = historianSeriesLabel(s, catalog.current.get(s.token)?.originLabel);
         return (
           <span
             key={s.token}
@@ -1115,10 +1120,10 @@ export const HistorianExplorerPage: React.FC = () => {
             )}
             {s.status === 'LOADING' && <RefreshCw className="w-3 h-3 animate-spin text-[#94A3B8]" aria-label="loading" />}
             {st && <span className="text-[10px] font-semibold text-amber-700">{st}</span>}
-            <button type="button" onClick={() => toggleHidden(s.token)} aria-label={hidden ? `Show ${s.label}` : `Hide ${s.label}`} className="p-0.5 rounded-full hover:bg-slate-100">
+            <button type="button" onClick={() => toggleHidden(s.token)} aria-label={hidden ? `Show ${legendName}` : `Hide ${legendName}`} className="p-0.5 rounded-full hover:bg-slate-100">
               {hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
             </button>
-            <button type="button" onClick={() => removeSource(s.token)} aria-label={`Remove ${s.label}`} className="p-0.5 rounded-full hover:bg-slate-100">
+            <button type="button" onClick={() => removeSource(s.token)} aria-label={`Remove ${legendName}`} className="p-0.5 rounded-full hover:bg-slate-100">
               <X className="w-3.5 h-3.5" />
             </button>
           </span>
@@ -1384,7 +1389,7 @@ export const HistorianExplorerPage: React.FC = () => {
                     liveLatest.map((x) => (
                       <span key={x.token} className="inline-flex items-center gap-1.5 min-w-0">
                         <span className="w-2 h-2 rounded-sm shrink-0" style={{ background: colorOf(x.token) }} aria-hidden="true" />
-                        <span className="truncate max-w-[180px] font-semibold">{x.label}</span>
+                        <span className="truncate max-w-[280px] font-semibold" title={x.label}>{x.label}</span>
                         <span className="tabular-nums">{formatValue(x.point.raw, x.unit)}</span>
                         <span className="text-[11px] text-[#657794]">
                           {formatClock(x.point.t)}
@@ -1402,7 +1407,7 @@ export const HistorianExplorerPage: React.FC = () => {
                 onChange={(id) => patch({ tab: id as HistorianTab })}
                 tabs={[
                   { id: 'trend', label: 'Trend' },
-                  { id: 'records', label: downsampled ? 'Records (buckets)' : 'Records', count: totalRows ? totalRows.toLocaleString() : undefined },
+                  { id: 'records', label: downsampled ? 'Records (buckets)' : 'Records', count: recordCount ? recordCount.toLocaleString() : undefined },
                   { id: 'events', label: 'Events', count: eventRows.filter((e) => e.kind !== 'storage').length },
                   { id: 'exports', label: 'Exports', count: jobs ? jobs.length : undefined },
                 ]}

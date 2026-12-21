@@ -108,3 +108,7 @@ Edge Instances, chi tiết Edge, Center Connection, tiến độ đồng bộ, d
 ### Tìm đúng máy khi nhiều nhà máy dùng chung mã
 
 Dùng Ctrl+K, nhập mã và tên Edge, ví dụ **SL-401 Edge 02**. Kết quả hiển thị nguồn trước khi mở máy hoặc tín hiệu. Trong Knowledge Graph, Enter đưa máy và nhóm tín hiệu vào tầm đọc. Nhấn tiếp để tới kết quả kế tiếp. Shift+Enter quay lại. Dùng hai nút mũi tên nếu thao tác bằng chuột. Fit the graph trở về toàn cảnh. Màu và tên Edge trên thẻ máy tương ứng với nhánh trong cây tài sản.
+
+### Đối chiếu trong Historian
+
+Dải Live stream (Raw) và danh sách đã chọn hiển thị cùng nhãn nguồn. Khi hai nhà máy có cùng mã máy, kiểm tra tên Edge trước khi so giá trị. Số trên tab Records là số hàng có trong bảng trước khi lọc. Mỗi khoảng tổng hợp là một hàng. Khi xuất, số lần đọc gốc trong các khoảng có thể lớn hơn số hàng trên tab. Luồng Live không cộng mẫu vào số hàng lịch sử.

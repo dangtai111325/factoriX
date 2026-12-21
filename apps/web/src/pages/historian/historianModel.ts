@@ -492,6 +492,24 @@ export interface Series {
   sourceKind?: string | null;
 }
 
+/** Keep the origin readable even before the history query has completed. */
+export function historianSeriesLabel(
+  series: Pick<Series, 'label' | 'resourceName' | 'provenance'>,
+  fallbackOrigin?: string | null,
+): string {
+  const { label, resourceName, provenance } = series;
+  const origin = provenance?.origin_label || fallbackOrigin || provenance?.origin_installation_id;
+  const prefix = origin && !label.startsWith(`${origin} · `) && !label.startsWith(`Edge: ${origin} · `)
+    ? `${origin} · ` : '';
+  const resource = resourceName && !label.includes(resourceName) ? `${resourceName} / ` : '';
+  return `${prefix}${resource}${label}`;
+}
+
+/** Count the points available in Records before table filters, not the underlying raw readings. */
+export function historianRecordCount(series: readonly Pick<Series, 'points'>[]): number {
+  return series.reduce((count, s) => count + s.points.length, 0);
+}
+
 export function isReplicatedSeries(s: Pick<Series, 'provenance' | 'readOnly'> | null | undefined): boolean {
   const p = s?.provenance;
   return Boolean(p && (p.owner_kind === 'EDGE_MIRROR' || p.origin_installation_id || p.origin_label));

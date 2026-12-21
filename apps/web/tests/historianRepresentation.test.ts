@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   historianEventQuery,
+  historianRecordCount,
+  historianSeriesLabel,
   historianFollowOn,
   historianLinkForSubtable,
   modeForSources,
@@ -117,4 +119,21 @@ test('mixed series preserve explicitly selected modes and never rewrite tokens',
   }
   assert.equal(modeForSources([TABLE], 'reconstructed'), 'recorded');
   assert.equal(modeForSources([SIGNAL], 'reconstructed'), 'reconstructed');
+});
+
+test('Historian live and selected labels identify the same source during and after loading', () => {
+  const local = { label: 'RM-201 · fresh_inlet_tph' };
+  assert.equal(historianSeriesLabel(local), local.label);
+  assert.equal(historianSeriesLabel(local, 'Edge 01'), `Edge 01 · ${local.label}`);
+  const mirror = { ...local, provenance: { origin_label: 'Edge 02' } };
+  const expected = `Edge 02 · ${local.label}`;
+  assert.equal(historianSeriesLabel(mirror, 'Edge 01'), expected);
+  assert.equal(historianSeriesLabel({ ...mirror, label: expected }), expected);
+  assert.equal(historianSeriesLabel({ label: 'flow', resourceName: 'RM-201' }), 'RM-201 / flow');
+});
+
+test('Records counts displayed buckets and raw points separately from the number of stored readings', () => {
+  const series = [{ total: 7200, points: Array(1440) }, { total: 3, points: Array(3) }];
+  assert.equal(historianRecordCount(series), 1443);
+  assert.equal(historianRecordCount([]), 0);
 });
