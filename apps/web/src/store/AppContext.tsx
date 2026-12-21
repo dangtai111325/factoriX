@@ -145,7 +145,7 @@ interface AppContextType {
   setSearchQuery: (query: string) => void
   collectorLabel: string
   resetToReference: () => void
-  addResource: (resource: Partial<ResourceNode>) => Promise<{ edgeCreated?: boolean; edgeId?: string; edgeName?: string }>
+  addResource: (resource: Partial<ResourceNode>, siteOptions?: { site_id?: string; create_site_timezone?: string }) => Promise<{ edgeCreated?: boolean; edgeId?: string; edgeName?: string }>
   moveResource: (resourceId: string, newParentId: string) => Promise<{ success: boolean; error?: string }>
   archiveResource: (resourceId: string) => Promise<{ success: boolean; error?: string }>
   updateLayoutNode: (id: string, updates: Partial<LayoutMachineNode>) => void
@@ -1189,33 +1189,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [fetchLatest, isStreaming])
 
-  const addResource = async (resource: Partial<ResourceNode>) => {
+  const addResource = async (resource: Partial<ResourceNode>, siteOptions?: { site_id?: string; create_site_timezone?: string }) => {
     const typeKey = (resource.type || 'machine').toLowerCase()
     const name = resource.name || 'Resource'
     const code = codeFrom(resource.code || name)
     const parent = allResources.find((item) => item.id === resource.parentId)
-    let siteId = parent?.attributes?.siteId || ''
-    // A custom/non-site resource created at the root (or under Enterprise) has no parent to inherit
-    // from: fall back to any site already in the workspace so the server accepts it.
-    if (!siteId && typeKey !== 'enterprise' && typeKey !== 'site') {
-      siteId = allResources.find((item) => item.attributes?.siteId)?.attributes?.siteId || ''
-    }
-
-    if (typeKey === 'site') {
-      const timezone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC'
-      const site = await api<{ id: string }>('/api/v1/sites', {
-        method: 'POST',
-        body: JSON.stringify({ code, name, timezone }),
-      })
-      siteId = site.id
-    }
+    const createSiteTimezone = siteOptions?.create_site_timezone || (typeKey === 'site' ? Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC' : undefined)
+    const siteId = createSiteTimezone ? '' : siteOptions?.site_id || parent?.attributes?.siteId || ''
     const created = await api<{ id: string; code?: string; name?: string; site_id?: string | null; parent_id?: string | null; version?: number }>('/api/v1/resources', {
       method: 'POST',
       body: JSON.stringify({
         type_key: typeKey,
         code,
         name,
-        site_id: typeKey === 'enterprise' ? null : siteId,
+        site_id: typeKey === 'enterprise' || createSiteTimezone ? null : siteId || null,
+        create_site_timezone: createSiteTimezone,
         parent_id: parent?.id || null,
         relation_code: 'CONTAINS',
         description: resource.description || '',

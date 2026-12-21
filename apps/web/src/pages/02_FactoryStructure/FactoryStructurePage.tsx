@@ -725,7 +725,7 @@ export const FactoryStructurePage: React.FC = () => {
       parentId: input.parent_id || undefined,
       type: input.type.toLowerCase() as ResourceNode['type'],
       description: input.description,
-    });
+    }, { site_id: input.site_id, create_site_timezone: input.create_site_timezone });
     if (input.parent_id) setExpandedNodes((prev) => ({ ...prev, [input.parent_id as string]: true }));
     notifyModelChanged('resource');
     notifyCatalogChanged('resources');

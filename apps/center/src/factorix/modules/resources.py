@@ -8,6 +8,7 @@ from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 from typing import Any
 from uuid import UUID, uuid4
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -57,6 +58,7 @@ class ResourceIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     display_name: str | None = Field(default=None, max_length=200)
     site_id: str | None = None
+    create_site_timezone: str | None = None
     parent_id: str | None = None
     relation_code: str = "CONTAINS"
     description: str = ""
@@ -606,10 +608,27 @@ def _merge_resource_rows(local_rows: list[dict[str, Any]], mounted_rows: list[di
     return merged[: limit + 1]
 
 
-async def create_site(session: AsyncSession, tenant_id: UUID, actor: UUID, body: SiteIn, correlation_id: str) -> dict[str, Any]:
+async def create_site(
+    session: AsyncSession,
+    tenant_id: UUID,
+    actor: UUID,
+    body: SiteIn,
+    correlation_id: str,
+    *,
+    first_only: bool = False,
+) -> dict[str, Any]:
     code = validate_code(body.code)
     if not body.timezone or len(body.timezone) > 64:
         raise AppError(422, "TIMEZONE", "Invalid timezone.")
+    try:
+        ZoneInfo(body.timezone)
+    except (ZoneInfoNotFoundError, ValueError) as exc:
+        raise AppError(422, "TIMEZONE", "Choose a valid IANA timezone.") from exc
+    # The ordinary Site endpoint and the first Area operation serialize site creation
+    # within this tenant, while preserving key-share access for unrelated FK inserts.
+    await fetch_one(session, "SELECT id FROM tenants WHERE id = :tenant_id FOR NO KEY UPDATE", {"tenant_id": tenant_id})
+    if first_only and await fetch_one(session, "SELECT id FROM sites WHERE tenant_id = :tenant_id LIMIT 1", {"tenant_id": tenant_id}):
+        raise AppError(409, "SITE_EXISTS", "An operational site already exists. Reload and choose it.")
     row_id = uuid4()
     now = utcnow()
     # Check first: only a real duplicate is a 409; any other database error stays a server error.
@@ -734,10 +753,18 @@ async def create_resource(
                 raise AppError(422, "ADJACENCY", "This resource type cannot be placed under the selected parent in strict mode.")
             placement = "non_standard"
 
+    creating_site = body.create_site_timezone is not None
+    if creating_site:
+        first_area = type_row["key"] == "area" and parent is not None and parent.get("type_key") == "enterprise"
+        if body.site_id or body.relation_code != "CONTAINS" or not (type_row["key"] == "site" or first_area):
+            raise AppError(422, "INVALID_SITE_CREATION", "A new operational site may accompany a Site or the first Area under an Enterprise.")
+        if parent is not None:
+            await _assert_not_mirrored(session, tenant_id, as_uuid(parent["id"]))
+
     site_id = parse_uuid(body.site_id) if body.site_id else None
     if site_id is not None:
         await get_site(session, tenant_id, site_id)
-    elif parent is not None:
+    elif parent is not None and not creating_site:
         if parent.get("site_id"):
             site_id = as_uuid(parent["site_id"])
         elif parent.get("type_key") == "site":
@@ -745,7 +772,7 @@ async def create_resource(
             if site_row:
                 site_id = as_uuid(site_row["id"])
 
-    if type_row["key"] != "enterprise" and site_id is None:
+    if type_row["key"] != "enterprise" and site_id is None and not creating_site:
         # Domain-neutral: a workspace can model assets before it has created any site. Prefer the
         # tenant's first site so the resource still belongs to a physical location; when the tenant
         # has no site at all, only a custom resource type may exist on its own (the same allowance
@@ -777,6 +804,13 @@ async def create_resource(
         parent_name = parent["name"] if parent else "root"
         raise AppError(409, "DUPLICATE", f'Another resource under {parent_name} already uses the code "{code}".', field_errors=[{"path": "code", "code": "DUPLICATE"}])
     await assert_unique_sibling_name(session, tenant_id, parent_id_val, body.name, parent_name=parent["name"] if parent else None)
+
+    if creating_site:
+        site = await create_site(
+            session, tenant_id, actor, SiteIn(code=code, name=body.name.strip(), timezone=body.create_site_timezone),
+            correlation_id, first_only=type_row["key"] == "area",
+        )
+        site_id = as_uuid(site["id"])
 
     if parent is not None:
         parent_path = parent.get("path_code") or parent["code"]
@@ -820,7 +854,7 @@ async def create_resource(
             await _link(session, tenant_id, resource_id, as_uuid(parent["id"]), "INSTALLED_AT", moment)
         else:
             await _link(session, tenant_id, as_uuid(parent["id"]), resource_id, body.relation_code, moment)
-    if type_row["key"] == "site":
+    if type_row["key"] == "site" and not creating_site:
         existing_site = await fetch_one(session, "SELECT id FROM sites WHERE id = :id OR (tenant_id = :tenant_id AND lower(code) = lower(:code))", {"id": resource_id, "tenant_id": tenant_id, "code": code})
         target_site_id = resource_id
         if not existing_site:
