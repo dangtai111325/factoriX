@@ -25,6 +25,8 @@ Chọn một nút cha trong **Asset Hierarchy** rồi bấm **Add resource**. X�
 
 ## Center, Edge và backfill
 
+Xem [vận hành nhiều Edge trên một Center](van-hanh-edge-center.md) để đối chiếu quyền từng thao tác, gỡ và khôi phục tài sản, kiểm tra phạm vi chia sẻ và đọc Dashboard khi gián đoạn.
+
 Kiểm fingerprint qua kênh tin cậy và làm đúng chiều ghép cặp ở [quy trình Edge/Center](README.md#7-edge-và-center). **Cancel / Back** đóng hoặc lùi bước chưa xác nhận; không coi là lệnh gỡ ghép đã thành công. Khi Center có quyền, chọn Edge và cha phù hợp trước khi **Save mount**. Không sửa/copy một cây mirror như cây nguồn thật.
 
 Trong **Synchronization → Backfill**, chọn loại lịch sử (operational signal, managed signal, model snapshot hoặc recorded model field), nguồn/phạm vi và **From (local time) / To (local time)**. Kiểm timezone máy đang thao tác, đầu nhỏ hơn cuối và đúng Edge/Center. Preview phạm vi còn giữ, phạm vi đã nhận và số bản ghi ước tính còn thiếu; không coi ước lượng là kết quả đồng bộ. Chỉ gửi job khi đúng scope; theo dõi **Backfill Jobs**, **Progress** và **Sync Health**. **Cancel** ở dòng job là yêu cầu dừng job đó; không xóa phần đã được đồng bộ. Không dùng **Run Sync Now** như nút xem thử.

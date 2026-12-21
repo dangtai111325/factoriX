@@ -42,6 +42,8 @@
 
 ## Edge, đồng bộ và mục chưa khả dụng
 
+Xem [vận hành nhiều Edge trên một Center](van-hanh-edge-center.md) để đối chiếu quyền từng thao tác, gỡ và khôi phục tài sản, kiểm tra phạm vi chia sẻ và đọc Dashboard khi gián đoạn.
+
 - **Center Connection**: **Refresh** cập nhật trạng thái; **Rename** sửa tên workspace, không thay installation ID. **Copy TLS fingerprint** sao chép dấu vân tay để xác minh trên Center, không sao chép khóa riêng. Khi **Unpaired**, Edge vẫn thu/lưu độc lập; không coi là lỗi nếu triển khai standalone. [Quy trình ghép cặp và chọn phạm vi](README.md#7-edge-và-center).
 - **Synchronization**: **Policies** xem phạm vi, **Open Center Connection** về màn hình ghép; **Progress** xem Stream Queues và checkpoint Received/Applied/Next Send; **Backfill** yêu cầu chỉ rõ biểu diễn lịch sử và phạm vi nguồn, cân nhắc tải/trùng thời gian; **Sync Health** dùng để chẩn đoán. **Run Sync Now** điều phối gửi dữ liệu theo cấu hình hiện tại, không phải nút xem thử; kiểm đúng peer/phạm vi và quyền trước khi dùng. **Refresh** chỉ đọc lại tiến độ.
 - **Software Updates** trong Demo 1.0.0 báo tự động cập nhật không khả dụng. Các mục có nhãn **Soon** (General Settings, Users & Roles, Integrations, Audit Log, nhóm Alarms & Events, Analytics, Reports) là trang giới thiệu dự kiến trong giao diện đã khảo sát; không làm theo mô tả dự kiến như thể có nút vận hành. Quyền và menu thực tế có thể khác ở bản khác.
