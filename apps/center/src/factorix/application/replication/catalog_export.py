@@ -619,6 +619,19 @@ async def emit_catalog_change_safely(
         return None
 
 
+def _require_catalog_ack(response: Any, revision: int) -> None:
+    """A staged chunk or an unrelated successful response is not an applied revision."""
+    if isinstance(response, dict):
+        applied = response.get("applied_revision")
+        status = response.get("status")
+        if type(applied) is int and (
+            (status == "APPLIED" and applied == revision)
+            or (status == "DUPLICATE_APPLIED" and applied >= revision)
+        ):
+            return
+    raise AppError(502, "CATALOG_ACK_MISMATCH", "Center did not confirm the requested catalog revision.")
+
+
 async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, Any]:
     """Export permitted catalog snapshot from local Edge and push over pinned HTTPS to Center."""
     profile = await get_profile(session)
@@ -656,6 +669,7 @@ async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, An
             raise AppError(502, str(err.get("code") or "CATALOG_PUSH_FAILED"), str(err.get("message") or f"Center returned {status}"))
         last_resp = body
     cat_rev = int(snapshot["manifest"]["catalog_revision"])
+    _require_catalog_ack(last_resp, cat_rev)
     await execute(
         session,
         "UPDATE peer_trust SET last_pushed_catalog_rev = GREATEST(COALESCE(last_pushed_catalog_rev, 0), :rev) WHERE id = :id",
@@ -721,6 +735,7 @@ async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
         timeout_s=10.0,
     )
     if code == 200:
+        _require_catalog_ack(_body, to_rev)
         max_rev = to_rev
         await execute(
             session,

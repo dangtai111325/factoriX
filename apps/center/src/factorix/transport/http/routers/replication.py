@@ -9,6 +9,7 @@ from typing import Any
 from fastapi import Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.collector.config_notify import notify_config_changed
 from factorix.application.fleet import (
     confirm_credential_rotation,
     get_machine_identity,
@@ -93,6 +94,8 @@ async def replication_catalog_snapshot(
     session: AsyncSession = Depends(db_session),
 ) -> dict[str, Any]:
     res = await ingest_catalog_snapshot_chunk(session, peer=peer, body=body)
+    if res["status"] == "APPLIED":
+        await notify_config_changed(session, peer["tenant_id"])
     await _commit_now(session)
     return res
 
@@ -104,6 +107,8 @@ async def replication_catalog_deltas(
     session: AsyncSession = Depends(db_session),
 ) -> dict[str, Any]:
     res = await ingest_catalog_deltas(session, peer=peer, body=body)
+    if res["status"] == "APPLIED":
+        await notify_config_changed(session, peer["tenant_id"])
     await _commit_now(session)
     return res
 

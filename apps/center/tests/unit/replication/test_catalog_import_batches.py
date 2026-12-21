@@ -125,3 +125,25 @@ async def test_retirement_matches_kind_and_related_resource(monkeypatch):
     with pytest.raises(ci.AppError) as exc:
         await ci._assert_not_retired(None,tenant,installation,origin,refs)
     assert exc.value.code == "RETIRED_IDENTITY"
+
+
+async def test_delta_requires_snapshot_even_when_starting_at_revision_one(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(ci, "fetch_one", AsyncMock(return_value=None))
+    peer = {"tenant_id": uuid4(), "origin_installation_id": uuid4(), "origin_tenant_id": uuid4()}
+    with pytest.raises(ci.AppError) as exc:
+        await ci.ingest_catalog_deltas(None, peer=peer, body={"from_revision": 1, "to_revision": 1})
+    assert exc.value.code == "CATALOG_SNAPSHOT_REQUIRED"
+
+
+async def test_catalog_ack_matches_applied_revision():
+    from factorix.application.replication.catalog_export import _require_catalog_ack
+
+    _require_catalog_ack({"status": "APPLIED", "applied_revision": 5}, 5)
+    _require_catalog_ack({"status": "DUPLICATE_APPLIED", "applied_revision": 6}, 5)
+    for reply in (None, {}, {"status": "APPLIED"}, {"status": "STAGED", "applied_revision": 5},
+                  {"status": "APPLIED", "applied_revision": 4}):
+        with pytest.raises(ci.AppError) as exc:
+            _require_catalog_ack(reply, 5)
+        assert exc.value.code == "CATALOG_ACK_MISMATCH"

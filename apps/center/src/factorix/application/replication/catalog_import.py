@@ -663,7 +663,9 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
         "SELECT applied_revision FROM replica_catalog_state WHERE tenant_id = :tid AND origin_installation_id = :oiid",
         {"tid": tenant_id, "oiid": origin_inst_id},
     )
-    applied = int((state or {}).get("applied_revision") or 0)
+    if state is None:
+        raise AppError(409, "CATALOG_SNAPSHOT_REQUIRED", "Apply a complete catalog before sending changes.")
+    applied = int(state["applied_revision"])
     if to_rev <= applied:
         return {"status": "DUPLICATE_APPLIED", "applied_revision": applied}
     if from_rev != applied + 1:

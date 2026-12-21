@@ -1862,7 +1862,7 @@ async def test_real_pg_catalog_revision_zero_and_contiguous_prefix_r30(monkeypat
 
         async def accept(base, path, *, method, json_body, **_kwargs):
             sent.append(json_body)
-            return 200, {"status": "APPLIED"}, None
+            return 200, {"status": "APPLIED", "applied_revision": json_body["to_revision"]}, None
 
         monkeypatch.setattr(catalog_export, "fetch_peer_json", accept)
         assert await catalog_export.run_edge_catalog_sync_cycle(edge) == 1
