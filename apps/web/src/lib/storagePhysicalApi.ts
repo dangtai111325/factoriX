@@ -846,11 +846,14 @@ export async function purgeStorageObject(objectId: string, confirmName: string):
   );
 }
 
-/** FactoriX-owned objects (operational history / snapshots): read-only in the Storage UI. */
-export const SYSTEM_STABLES = new Set(['op_bool', 'op_float64', 'op_int64', 'op_string', 'op_json', 'model_snapshots']);
+/** FactoriX-owned objects (operational history, snapshots, replica history): read-only in the Storage UI. */
+export const SYSTEM_STABLES = new Set(['op_bool', 'op_float64', 'op_int64', 'op_string', 'op_json', 'model_snapshots',
+  'rep_bool', 'rep_float64', 'rep_int64', 'rep_string', 'rep_json']);
 export function isSystemStorageName(name: string | null | undefined): boolean {
   if (!name) return false;
-  return SYSTEM_STABLES.has(name) || name.startsWith('op_') || name.startsWith('ms_');
+  const key = name.toLowerCase();
+  return SYSTEM_STABLES.has(key) || key.startsWith('op_') || key.startsWith('ms_') ||
+    /^rep_[a-z0-9_]+_(?:bool|float64|int64|string|json)_[0-9a-f]{32}$/.test(key);
 }
 
 // --- Generic object lookup (by objectId which may be db/stable/subtable) ---

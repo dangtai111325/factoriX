@@ -55,11 +55,11 @@ export const DatabaseBasicsStep: React.FC<StepProps> = ({ data, onChange, errors
       <div className="space-y-4 max-w-xl">
         {/* Physical Name */}
         <div>
-          <label className="block text-[12px] font-semibold text-[#334568] mb-1">
+          <label htmlFor="db-physical_name" className="block text-[12px] font-semibold text-[#334568] mb-1">
             Database Name <span className="text-[#EF1B24]">*</span>
           </label>
           <div className="relative">
-            <input
+            <input id="db-physical_name"
               type="text"
               value={data.physical_name}
               onChange={(e) => onChange({ physical_name: e.target.value.toLowerCase().trim() })}
@@ -85,10 +85,10 @@ export const DatabaseBasicsStep: React.FC<StepProps> = ({ data, onChange, errors
 
         {/* Display Name */}
         <div>
-          <label className="block text-[12px] font-semibold text-[#334568] mb-1">
+          <label htmlFor="db-display_name" className="block text-[12px] font-semibold text-[#334568] mb-1">
             Display Name
           </label>
-          <input
+          <input id="db-display_name"
             type="text"
             value={data.display_name}
             onChange={(e) => onChange({ display_name: e.target.value })}
@@ -102,10 +102,10 @@ export const DatabaseBasicsStep: React.FC<StepProps> = ({ data, onChange, errors
 
         {/* Description */}
         <div>
-          <label className="block text-[12px] font-semibold text-[#334568] mb-1">
+          <label htmlFor="db-description" className="block text-[12px] font-semibold text-[#334568] mb-1">
             Description
           </label>
-          <textarea
+          <textarea id="db-description"
             value={data.description}
             maxLength={DESCRIPTION_MAX_LENGTH}
             onChange={(e) => onChange({ description: e.target.value })}
@@ -161,17 +161,16 @@ export const DatabaseSettingsStep: React.FC<StepProps> = ({ data, onChange, erro
 
       <div className="space-y-6 max-w-2xl">
         {/* Precision Selector */}
-        <div>
-          <label className="block text-[13px] font-semibold text-[#111B37] mb-2">
+        <fieldset>
+          <legend className="block text-[13px] font-semibold text-[#111B37] mb-2">
             Timestamp Precision <span className="text-[#EF1B24]">*</span>
-          </label>
+          </legend>
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             {[
               {
                 id: 'ms',
                 label: 'Milliseconds (ms)',
                 desc: 'Standard for operations and equipment telemetry (1,000 pts/sec)',
-                recommended: true,
               },
               {
                 id: 'us',
@@ -186,40 +185,41 @@ export const DatabaseSettingsStep: React.FC<StepProps> = ({ data, onChange, erro
             ].map((p) => {
               const selected = data.precision === p.id;
               return (
-                <div
+                <label
                   key={p.id}
-                  onClick={() => onChange({ precision: p.id as 'ms' | 'us' | 'ns' })}
-                  className={`p-3.5 rounded-xl border-2 cursor-pointer transition-all ${
+                  className={`p-3.5 rounded-xl border-2 cursor-pointer focus-within:ring-2 focus-within:ring-blue-400 transition-all ${
                     selected
                       ? 'border-[#EF1B24] bg-[#FFF5F5] shadow-xs'
                       : 'border-[#E3EAF3] bg-white hover:border-[#D4DFEC] hover:bg-[#F9FAFD]'
                   }`}
                 >
-                  <div className="flex items-center justify-between mb-1">
+                  <input type="radio" name="db-precision" className="sr-only" value={p.id}
+                    checked={selected} onChange={() => onChange({ precision: p.id as DatabaseWizardData['precision'] })} />
+                  <span className="flex items-center justify-between mb-1">
                     <span className="text-[13px] font-bold text-[#111B37]">{p.label}</span>
-                    {p.recommended && (
+                    {p.id === 'us' && (
                       <span className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#E8FAF0] text-[#0DBA67]">
                         Default
                       </span>
                     )}
-                  </div>
-                  <p className="text-[11px] text-[#657794] leading-relaxed">{p.desc}</p>
-                </div>
+                  </span>
+                  <span className="text-[11px] text-[#657794] leading-relaxed">{p.desc}</span>
+                </label>
               );
             })}
           </div>
           <p className="text-[11px] text-[#657794] mt-1.5">
             Important: Precision cannot be altered after database creation in TDengine.
           </p>
-        </div>
+        </fieldset>
 
         {/* Retention Days */}
         <div>
-          <label className="block text-[12px] font-semibold text-[#334568] mb-1">
+          <label htmlFor="db-retention_days" className="block text-[12px] font-semibold text-[#334568] mb-1">
             Data Retention (Days)
           </label>
           <div className="relative max-w-xs">
-            <input
+            <input id="db-retention_days"
               type="number"
               min="30"
               max="365000"
@@ -258,10 +258,10 @@ export const DatabaseSettingsStep: React.FC<StepProps> = ({ data, onChange, erro
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div>
-              <label className="block text-[12px] font-semibold text-[#334568] mb-1">
+              <label htmlFor="db-vgroups" className="block text-[12px] font-semibold text-[#334568] mb-1">
                 Virtual Groups (VGROUPS)
               </label>
-              <input
+              <input id="db-vgroups"
                 type="number"
                 min="1"
                 max="1024"
@@ -280,10 +280,10 @@ export const DatabaseSettingsStep: React.FC<StepProps> = ({ data, onChange, erro
             </div>
 
             <div>
-              <label className="block text-[12px] font-semibold text-[#334568] mb-1">
+              <label htmlFor="db-cache_mb" className="block text-[12px] font-semibold text-[#334568] mb-1">
                 Cache Size (MB)
               </label>
-              <input
+              <input id="db-cache_mb"
                 type="number"
                 min="1"
                 max="8192"

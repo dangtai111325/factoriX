@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from functools import partial
 from typing import Any, Literal
 
-from factorix_core.tdengine.naming import DB_PREFIX_RE
+from factorix_core.tdengine.naming import DB_PREFIX_RE, REPLICA_STABLES, is_replica_subtable
 from factorix_core.tdengine.sql import IDENT_RE
 from factorix_core.tdengine.naming import TENANT_DB_PREFIX
 from factorix_core.tdengine.sql import quote_ident
@@ -31,9 +31,9 @@ MAX_DESCRIPTION_LEN = 1000
 MAX_DISPLAY_NAME_LEN = 200
 #: Database names starting with ``TENANT_DB_PREFIX`` (``fx_t_``, shared kernel, R2-E B7) are reserved for the
 #: canonical per-tenant database that FactoriX creates itself (``fx_t_<tenant hex>``); users cannot create another one.
-#: Physical objects FactoriX owns (operational history + model snapshots). They are read-only in
+#: Physical objects FactoriX owns (operational history, model snapshots and Center replicas). They are read-only in
 #: the Storage UI: never a parent of a user subtable, never altered, retired or dropped by a user.
-SYSTEM_STABLES = frozenset({"op_bool", "op_float64", "op_int64", "op_string", "op_json", "model_snapshots"})
+SYSTEM_STABLES = frozenset({"op_bool", "op_float64", "op_int64", "op_string", "op_json", "model_snapshots", *REPLICA_STABLES.values()})
 SYSTEM_SUBTABLE_PREFIXES = ("op_", "ms_")
 TENANT_DB_DISPLAY_NAME = "factorix_telemetry_main"
 TENANT_DB_DESCRIPTION = "Primary tenant time-series database"
@@ -210,11 +210,11 @@ class TDengineCapabilities:
 # ---------------------------------------------------------------------------
 
 def is_system_stable(name: str | None) -> bool:
-    return bool(name) and str(name) in SYSTEM_STABLES
+    return bool(name) and str(name).lower() in SYSTEM_STABLES
 
 
 def is_system_subtable(name: str | None) -> bool:
-    return bool(name) and str(name).startswith(SYSTEM_SUBTABLE_PREFIXES)
+    return bool(name) and (str(name).lower().startswith(SYSTEM_SUBTABLE_PREFIXES) or is_replica_subtable(str(name)))
 
 
 def validate_identifier(name: str, kind: str = "identifier") -> None:
@@ -500,7 +500,7 @@ def validate_subtable_spec(spec: SubtableSpec, stable_tags: list[TagSpec]) -> Va
     if is_system_subtable(spec.name):
         errors.append({
             "field": "name", "code": "RESERVED_PREFIX",
-            "message": "Subtable names starting with 'op_' or 'ms_' are reserved for FactoriX.",
+            "message": "FactoriX reserves op_ and ms_ prefixes and generated replica subtable names.",
         })
     if len(spec.description or "") > MAX_DESCRIPTION_LEN:
         errors.append({

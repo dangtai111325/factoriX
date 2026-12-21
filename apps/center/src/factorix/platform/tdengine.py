@@ -59,15 +59,7 @@ OP_STABLE_COL_TYPES: dict[str, str] = {
     "op_json": "VARCHAR(32768)",
 }
 
-REPLICA_STABLES: dict[str, str] = {
-    "float64": "rep_float64",
-    "int64": "rep_int64",
-    "bool": "rep_bool",
-    "string": "rep_string",
-    "enum": "rep_string",
-    "json": "rep_json",
-    "timestamp": "rep_int64",
-}
+REPLICA_STABLES = _td_naming.REPLICA_STABLES
 
 REPLICA_STABLE_COL_TYPES: dict[str, str] = {
     "rep_float64": "DOUBLE",
@@ -80,13 +72,7 @@ REPLICA_STABLE_COL_TYPES: dict[str, str] = {
 MODEL_SNAPSHOTS_STABLE = "model_snapshots"
 
 
-def replica_subtable_name(stream_kind: str, value_type: str, mapped_id: UUID | str) -> str:
-    """Deterministic, stream-kind and value-type isolated subtable name for Central TDengine replicas."""
-    sk_clean = re.sub(r"[^a-z0-9_]", "_", str(stream_kind or "signal_operational").lower())
-    st = REPLICA_STABLES.get(str(value_type or "float64").lower(), "rep_string")
-    vt_short = st.removeprefix("rep_")
-    mid = UUID(str(mapped_id)).hex
-    return f"rep_{sk_clean}_{vt_short}_{mid}"
+replica_subtable_name = _td_naming.replica_subtable_name
 
 
 class TDEngineError(RuntimeError):

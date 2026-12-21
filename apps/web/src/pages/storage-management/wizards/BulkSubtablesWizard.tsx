@@ -162,7 +162,7 @@ export const BulkSubtablesWizard: React.FC = () => {
   const loadSources = (initial: boolean) =>
     Promise.all([listStables(), getSources({ view: 'models' })])
       .then(([st, src]) => {
-        setStables((st.items || []).filter((s) => !isSystemStorageName(s.physical_name)));
+        setStables((st.items || []).filter((s) => !s.is_system && !isSystemStorageName(s.physical_name)));
         setGroups(((src.groups || src.items || []) as unknown) as ModelSourceGroup[]);
       })
       .catch((err: Error) => {
