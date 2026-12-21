@@ -13,6 +13,7 @@ import { useOptionalRuntime } from '../runtime/RuntimeProvider';
 import { isHexColor, readableOn } from '../theme';
 import { resolveTimeRange } from '../timeRange';
 import { serverNowMs } from '../../../lib/liveStream';
+import { isLazyModuleLoadError } from '../../../lib/lazyModuleLoad';
 import type { DashboardWidget, DataState, NavTarget, ThemeTokens, TimeRange, WidgetData, WidgetRendererProps, WidgetTypeDef } from '../types';
 
 // ------------------------------------------------------------------ error boundary
@@ -30,10 +31,6 @@ class WidgetErrorBoundary extends React.Component<BoundaryProps, { error: Error 
     return { error };
   }
 
-  componentDidCatch(error: Error) {
-    console.warn('Dashboard widget failed to render', error);
-  }
-
   componentDidUpdate(prev: BoundaryProps) {
     if (prev.resetKey !== this.props.resetKey && this.state.error) this.setState({ error: null });
   }
@@ -41,20 +38,28 @@ class WidgetErrorBoundary extends React.Component<BoundaryProps, { error: Error 
   render() {
     if (!this.state.error) return this.props.children;
     const t = this.props.theme;
+    const moduleFailed = isLazyModuleLoadError(this.state.error);
     return (
       <div role="alert" className="h-full w-full flex flex-col items-center justify-center gap-2 text-center px-3" style={{ color: t.text_muted }}>
         <AlertTriangle className="w-5 h-5" style={{ color: t.bad }} aria-hidden="true" />
         <p className="text-[12px] font-semibold" style={{ color: t.text }}>
-          This widget could not be drawn
+          {moduleFailed ? 'This widget could not load' : 'This widget could not be drawn'}
         </p>
-        <p className="text-[11px] max-w-[260px] break-words">{this.state.error.message || 'Unexpected rendering error.'}</p>
+        <p className="text-[11px] max-w-[260px] break-words">
+          {moduleFailed
+            ? 'The application files could not be loaded. Save any unsaved changes before refreshing the page.'
+            : this.state.error.message || 'Unexpected rendering error.'}
+        </p>
         <button
           type="button"
-          onClick={() => this.setState({ error: null })}
+          onClick={() => {
+            if (moduleFailed) window.location.reload();
+            else this.setState({ error: null });
+          }}
           className="dash-no-drag inline-flex items-center gap-1 text-[11px] font-semibold px-2 py-1 rounded-md border"
           style={{ borderColor: t.border, color: t.text }}
         >
-          <RotateCcw className="w-3 h-3" aria-hidden="true" /> Try again
+          <RotateCcw className="w-3 h-3" aria-hidden="true" /> {moduleFailed ? 'Refresh page' : 'Try again'}
         </button>
       </div>
     );

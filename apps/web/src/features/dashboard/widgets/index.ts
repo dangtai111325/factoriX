@@ -10,6 +10,7 @@
 import { createElement, lazy, Suspense, type ComponentType } from 'react';
 import type { WidgetRendererProps } from '../types';
 import { ChartPlaceholder } from './shared';
+import { loadLazyModule } from '../../../lib/lazyModuleLoad';
 import { KpiWidget } from './KpiWidget';
 import { GaugeWidget } from './GaugeWidget';
 import { ProgressWidget } from './ProgressWidget';
@@ -38,7 +39,7 @@ import {
 type Renderer = ComponentType<WidgetRendererProps>;
 
 function lazyChart(name: string, load: () => Promise<Renderer>): Renderer {
-  const Lazy = lazy(async () => ({ default: await load() }));
+  const Lazy = lazy(async () => ({ default: await loadLazyModule(load) }));
   const Chart = (props: WidgetRendererProps) => createElement(Suspense, { fallback: createElement(ChartPlaceholder, { theme: props.theme, size: props.size }) }, createElement(Lazy, props));
   Chart.displayName = name;
   return Chart;
