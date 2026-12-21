@@ -18,7 +18,6 @@ import {
   CheckSquare,
   AlertCircle,
   Activity,
-  BarChart2,
   Pencil,
   X,
 } from 'lucide-react';
@@ -562,6 +561,19 @@ export const SignalsCatalogPage: React.FC = () => {
     }
   };
 
+  // Never leave a retired or revoked source selected on an open comparison.
+  useEffect(() => {
+    if (loadState !== 'ready' || !trendSignals.length) return;
+    const current = new Map(signals.map((signal) => [signal.id, signal]));
+    const next = trendSignals.flatMap((signal) => {
+      const live = current.get(signal.id);
+      if (!live) return [];
+      return [live.displayName !== signal.displayName || live.key !== signal.key || live.unit !== signal.unit ||
+        live.resourcePath !== signal.resourcePath || live.originLabel !== signal.originLabel ? live : signal];
+    });
+    if (next.length !== trendSignals.length || next.some((item, i) => item !== trendSignals[i])) setTrendSignals(next);
+  }, [loadState, signals, trendSignals]);
+
   // Trend Chart Toggle
   const handleToggleTrend = (sig: SignalItem) => {
     setTrendSignals((prev) => {
@@ -1018,34 +1030,14 @@ export const SignalsCatalogPage: React.FC = () => {
           {viewMode === 'live' && loadState === 'ready' && (
             <div className="space-y-4">
               {trendSignals.length > 0 && (
-                <Card className="p-4 border border-[#CBD5E1] bg-white">
-                  <div className="flex items-center justify-between mb-3">
-                    <div className="text-[13px] font-bold text-[#111B37] flex items-center gap-2">
-                      <BarChart2 className="w-4 h-4 text-blue-600" />
-                      <span>Comparative Trend ({trendSignals.length}/4)</span>
-                    </div>
-                    <div className="flex items-center gap-2">
-                      {(['15m', '1h', '6h'] as const).map((tf) => (
-                        <button
-                          key={tf}
-                          onClick={() => setTimeframe(tf)}
-                          className={`px-2 py-0.5 text-[11px] rounded transition ${
-                            timeframe === tf
-                              ? 'bg-slate-800 text-white font-bold'
-                              : 'text-slate-600 hover:bg-slate-100'
-                          }`}
-                        >
-                          {tf}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <TrendChart
-                    selectedSignals={trendSignals}
-                    timeframe={timeframe}
-                    onTimeframeChange={(tf) => setTimeframe(tf)}
-                  />
-                </Card>
+                <TrendChart
+                  key={trendSignals.map((s) => s.id).join(',')}
+                  selectedSignals={trendSignals}
+                  timeframe={timeframe}
+                  onTimeframeChange={setTimeframe}
+                  onRemove={handleToggleTrend}
+                  onClear={() => setTrendSignals([])}
+                />
               )}
 
               <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -1104,7 +1096,9 @@ export const SignalsCatalogPage: React.FC = () => {
                               ? 'bg-blue-600 text-white'
                               : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                           }`}
-                          title="Plot on trend chart"
+                          aria-pressed={isSelectedForTrend}
+                          aria-label={`${isSelectedForTrend ? 'Remove from' : 'Add to'} trend · ${[sig.originLabel, res?.name, sig.key].filter(Boolean).join(' · ')}`}
+                          title={isSelectedForTrend ? 'Remove from trend chart' : 'Plot on trend chart'}
                         >
                           Trend
                         </button>
