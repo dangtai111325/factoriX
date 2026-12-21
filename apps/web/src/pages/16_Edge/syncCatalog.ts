@@ -1,6 +1,6 @@
 import type { EdgeMirrorTabsResponse, SyncPolicyRule } from '../../features/edge/types';
 
-export type SourceOption = { id: string; label: string; fieldPath?: string };
+export type SourceOption = { id: string; label: string; fieldPath?: string; canHistory?: boolean };
 export type RuleKind = 'signal' | 'resource' | 'model';
 export type SourceKind = RuleKind | 'field';
 export type ResourceRow = { id: string; parent_id?: string | null; code: string; name: string; status?: string };
@@ -43,7 +43,7 @@ export function mirrorOptions(catalog: EdgeMirrorTabsResponse, origin: string): 
   return {
     resource: resources.map((r) => ({ id: r.origin_id, label: paths.get(r.center_id) || r.name })),
     signal: catalog.signals.filter(active).map((s) => ({
-      id: s.origin_id, label: signalLabel(paths, { ...s, resource_id: s.mapped_resource_id }),
+      id: s.origin_id, canHistory: s.history_capable, label: signalLabel(paths, { ...s, resource_id: s.mapped_resource_id }),
     })),
     model: models.map((m) => ({ id: m.origin_id, label: modelLabel(m) })),
     field: models.flatMap((m) => m.fields_json.filter((f) => f.path).map((f) => ({
