@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import random
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID
 
@@ -726,6 +728,64 @@ def test_450_samples_do_not_reencode_growing_prefixes(monkeypatch: pytest.Monkey
         state.frame_seq += 1
     assert not len(sender.dirty)
     assert visits == len(samples)
+
+
+def test_two_bursts_keep_latest_when_one_sender_has_no_credit() -> None:
+    # Reuse source IDs across installations. Stop credit on the second sender only.
+    base = [_sample(str(UUID(int=i))) for i in range(1, 501)]
+    ctx = _pack_context(base)
+    senders = [LS.EdgeLiveSender(_callbacks(ctx)) for _ in range(2)]
+    states = [_pack_state(), _pack_state()]
+    states[1].credits_items = 0
+    for seq in (1, 2):
+        for origin, sender in enumerate(senders):
+            for item in base:
+                sender.mark_dirty(replace(item, sample_seq=seq, value=origin, event_uid=f"{origin}-{seq}-{item.source_id}"))
+            assert len(sender.dirty) == 500
+        assert senders[1]._build_next_data_frame(ctx, states[1]) is None
+        for origin, sender in enumerate(senders):
+            if origin == 1 and seq == 1:
+                continue
+            state = states[origin]
+            state.credits_items = 500
+            received = set()
+            while len(sender.dirty):
+                frame = sender._build_next_data_frame(ctx, state)
+                assert frame is not None
+                message = decode_live_message(frame[1])
+                assert 0 < len(message.items) <= min(250, state.credits_items)
+                assert len(frame[1]) <= state.credits_bytes
+                for item in message.items:
+                    assert (item.sample_seq, item.value) == (seq, origin)
+                    assert item.source_id not in received
+                    received.add(item.source_id)
+                state.credits_items -= len(message.items)
+                sender.dirty.ack_applied(frame[3])
+                state.frame_seq += 1
+            assert received == set(ctx.signal_resources)
+
+
+@pytest.mark.skipif(os.getenv("FACTORIX_LIVE_HOUR_TEST") != "1", reason="opt-in 3.24M update capacity check")
+def test_hour_disconnected_keeps_one_latest_version_per_source_and_origin() -> None:
+    base = [_sample(str(UUID(int=i))) for i in range(1, 451)]
+    buffers = [LS.BoundedDirtyBuffer(max_keys=450) for _ in range(2)]
+    start = _dt("2026-12-18T00:00:00.000Z")
+    for second in range(1, 3601):
+        now = start + timedelta(seconds=second)
+        for origin, buffer in enumerate(buffers):
+            for item in base:
+                updated = replace(
+                    item, sample_seq=second, source_time=now, received_time=now, acquired_at=now,
+                    value=origin, event_uid=f"{origin}-{second}-{item.source_id}",
+                )
+                assert buffer.mark(updated)
+            assert len(buffer) == 450 and not buffer.overflow
+    for origin, buffer in enumerate(buffers):
+        latest = {entry.sample.source_id: entry.sample for entry in buffer.entries()}
+        assert set(latest) == {item.source_id for item in base}
+        for item in latest.values():
+            assert (item.sample_seq, item.value, item.received_time) == (3600, origin, start + timedelta(hours=1))
+            assert item.event_uid == f"{origin}-3600-{item.source_id}"
 
 
 def test_worker_wakes_only_for_valid_ids_and_coalesces_repeats(monkeypatch) -> None:
