@@ -25,3 +25,4 @@ Read the [operator guide](../../wiki/van-hanh-edge-center.md), [replication cont
 
 - In two-origin Live comparisons, test numeric FULL_HISTORY at 15 minutes, 1 hour and 6 hours. If the raw result exceeds the point limit, auto resolution must query the whole window with no interpolation. Check that the last bucket reaches the most recent available interval. Keep operational and recorded streams distinct. Raw export must retain event identity and quality.
 - Leave fleet status open for two refresh periods. Switch filters rapidly and return from a hidden tab. Check status and notices without resetting a sharing, policy or backfill draft.
+- Search for two identical asset codes, including a code containing the digits of one origin label. Check Ctrl+K and Signals with and without that label. In Knowledge Graph check Enter, Shift+Enter, next, previous, branch colors and fit. Focus should bring the selected node into reading range even if the full graph is scaled down.

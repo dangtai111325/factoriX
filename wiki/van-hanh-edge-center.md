@@ -104,3 +104,7 @@ So thời điểm đọc tại Edge với thời điểm nhận ở Center trên
 Edge Instances, chi tiết Edge, Center Connection, tiến độ đồng bộ, danh sách backfill và Sync Health tự đọc lại trạng thái sau mỗi 10 giây khi tab đang hiển thị. Khi quay lại tab, ứng dụng đọc ngay. Lỗi làm mới có cảnh báo vì số liệu trên màn hình có thể cũ. Các thao tác cấu hình dùng nút lưu riêng. Khi chỉnh chính sách, dùng Refresh có chủ đích để nạp lại cấu hình.
 
 Đường xu hướng số có nhãn **Aggregated** dùng trung bình theo khoảng, kèm số mẫu, cực tiểu, cực đại và giá trị cuối. Đầu vào gồm các mẫu GOOD và UNCERTAIN có giá trị. Khoảng trống không được nội suy. **Partial history** cho biết phạm vi xác nhận chưa đầy đủ hoặc có khoảng thiếu. **Point limit reached** báo đã chạm giới hạn điểm trả về. Thu hẹp vùng thời gian khi cần xem từng mẫu. Tệp xuất Raw giữ dạng sự kiện riêng lẻ.
+
+### Tìm đúng máy khi nhiều nhà máy dùng chung mã
+
+Dùng Ctrl+K, nhập mã và tên Edge, ví dụ **SL-401 Edge 02**. Kết quả hiển thị nguồn trước khi mở máy hoặc tín hiệu. Trong Knowledge Graph, Enter đưa máy và nhóm tín hiệu vào tầm đọc. Nhấn tiếp để tới kết quả kế tiếp. Shift+Enter quay lại. Dùng hai nút mũi tên nếu thao tác bằng chuột. Fit the graph trở về toàn cảnh. Màu và tên Edge trên thẻ máy tương ứng với nhánh trong cây tài sản.

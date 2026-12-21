@@ -1,3 +1,4 @@
+import { catalogSearch } from '../src/lib/catalogSearch';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import type { SignalItem } from '../src/types';
@@ -23,10 +24,11 @@ test('1,029 signals remain searchable and exportable in numeric order across pag
   assert.deepEqual(ids.map(id => sorted[Number(id) - 1].id), ids);
   assert.equal(signalCsv(exportSelection(sorted, new Set()), resources.byId).split('\r\n').length, 1030);
   assert.deepEqual(exportSelection(sorted, new Set(ids)).map(s => s.id), ids);
-  const found = sorted.filter(s => matchesSignal(s, resources.byId.get(s.resourceId), 's1029'));
+  const query = catalogSearch('s1029', sorted);
+  const found = sorted.filter(s => matchesSignal(s, resources.byId.get(s.resourceId), query));
   assert.deepEqual(found.map(s => s.id), ['1029']);
   assert.equal(exportSelection(found, new Set(['999'])).length, 0);
-  for (const q of ['edge 01', 'raw mill', 'rm-201', 'opc ua']) assert.ok(matchesSignal(found[0], resources.byId.get('machine'), q));
+  for (const q of ['edge 01', 'raw mill', 'rm-201', 'opc ua']) assert.ok(matchesSignal(found[0], resources.byId.get('machine'), catalogSearch(q, sorted)));
 });
 
 test('export distinguishes mirrored lookalikes and treats units and labels as text', () => {
@@ -49,4 +51,16 @@ test('a cycle or missing parent does not duplicate subtree counts', () => {
   ]);
   assert.deepEqual([...broken.ancestors.get('a')!], ['a', 'b']);
   assert.deepEqual([...broken.ancestors.get('c')!], ['c']);
+});
+
+test('global, graph and signal search distinguish exact labels even when the asset contains the same digits', () => {
+  const origins = ['Edge 01', 'Edge 02', 'Edge 01 South'].map(originLabel => ({ originLabel }));
+  const find = catalogSearch('SL-401  Edge 01', origins);
+  assert.equal(find('Edge 01', 'SL-401 Z04'), true);
+  assert.equal(find('Edge 02', 'SL-401 Z04'), false);
+  assert.equal(find('Edge 01 South', 'SL-401 Z04'), false);
+  assert.equal(find('Edge 01', 'RM-201 Z01'), false);
+  assert.ok(catalogSearch('edge 01 south SL-401', origins)('Edge 01 South', 'SL-401'));
+  assert.ok(catalogSearch('sl-401', origins)('Edge 02', 'SL-401'));
+  assert.ok(catalogSearch('z04 sl-401', [])(undefined, 'SL-401 · Z04'));
 });

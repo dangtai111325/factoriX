@@ -1,3 +1,4 @@
+import { catalogSearch } from '../../lib/catalogSearch';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Search, X, Box, Activity, Database, ArrowRight, Layers, HardDrive } from 'lucide-react';
@@ -100,9 +101,11 @@ export const SearchModal: React.FC = () => {
   const storage = useStorageSearch(searchOpen, searchQuery);
 
   const sections = useMemo<Section[]>(() => {
+    if (!searchOpen) return [];
+    const match = catalogSearch(searchQuery, resources);
     const resourceItems = resources
-      .filter((r) => !hasQuery || matches(`${r.name} ${r.code} ${r.type}`.toLowerCase(), terms))
-      .map((r) => ({ id: r.id, title: r.name, sub: `${r.code} · ${r.type}`, path: `/factory/structure?resourceId=${r.id}` }));
+      .filter((r) => !hasQuery || match(r.originLabel, `${r.name} ${r.code} ${r.type}`))
+      .map((r) => ({ id: r.id, title: r.name, sub: [r.originLabel, r.code, r.type].filter(Boolean).join(' · '), path: `/factory/structure?resourceId=${r.id}` }));
 
     // Signals: show machine and line so identical keys on different machines can be told apart.
     const signalItems = signals
@@ -110,7 +113,7 @@ export const SearchModal: React.FC = () => {
       .filter(
         ({ s, ctx }) =>
           !hasQuery ||
-          matches(`${s.name} ${s.tag} ${s.displayName || ''} ${ctx.machine || s.resourcePath} ${ctx.line}`.toLowerCase(), terms),
+          match(s.originLabel, `${s.name} ${s.tag} ${s.displayName || ''} ${ctx.machine || s.resourcePath} ${ctx.line} ${s.sourceConnectionName}`),
       )
       .map(({ s, ctx }) => {
         const quality = normalizeQuality(s.quality);
@@ -118,7 +121,7 @@ export const SearchModal: React.FC = () => {
           quality === 'GOOD' || quality === 'UNCERTAIN'
             ? `${formatValue(s.value ?? null)}${s.unit && s.value != null ? ` ${s.unit}` : ''}`
             : QUALITY_LABEL[quality];
-        const where = [ctx.machine || s.resourcePath, ctx.line].filter(Boolean).join(' · ');
+        const where = [s.originLabel, ctx.machine || s.resourcePath, ctx.line].filter(Boolean).join(' · ');
         return {
           id: s.id,
           title: s.displayName && s.displayName !== s.name ? `${s.name} (${s.displayName})` : s.name,
@@ -128,8 +131,8 @@ export const SearchModal: React.FC = () => {
       });
 
     const connectionItems = connections
-      .filter((c) => !hasQuery || matches(`${c.name} ${c.endpoint} ${PROTOCOL_LABEL[c.protocol]}`.toLowerCase(), terms))
-      .map((c) => ({ id: c.id, title: c.name, sub: `${c.endpoint} · ${PROTOCOL_LABEL[c.protocol]}`, path: `/collector/connections?connectionId=${c.id}` }));
+      .filter((c) => !hasQuery || match(c.originLabel, `${c.name} ${c.endpoint} ${PROTOCOL_LABEL[c.protocol]}`))
+      .map((c) => ({ id: c.id, title: c.name, sub: [c.originLabel, c.endpoint, PROTOCOL_LABEL[c.protocol]].filter(Boolean).join(' · '), path: `/collector/connections?connectionId=${c.id}` }));
 
     // Data models: name, machines and state (Running / Paused).
     const modelItems = dataModels
@@ -167,7 +170,7 @@ export const SearchModal: React.FC = () => {
     return all.filter((section) => section.items.length > 0);
     // `terms` is derived from searchQuery.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [searchQuery, resources, signals, connections, dataModels, byId, storage.items, storage.total]);
+  }, [searchOpen, searchQuery, resources, signals, connections, dataModels, byId, storage.items, storage.total]);
 
   const allResults = sections.flatMap((section) => section.items);
 

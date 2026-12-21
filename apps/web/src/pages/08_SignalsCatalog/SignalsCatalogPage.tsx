@@ -1,3 +1,4 @@
+import { catalogSearch } from '../../lib/catalogSearch';
 import { exportSelection, indexResources, matchesSignal, signalCsv, sortSignals, type SortKey } from './signalCatalog';
 import React, { useEffect, useState, useMemo } from 'react';
 import {
@@ -352,7 +353,7 @@ export const SignalsCatalogPage: React.FC = () => {
   // Filtered Signals, in source order (R2-SG-02).
   const orderedSignals = useMemo(() => sortBySourceOrder(signals, resources), [signals, resources]);
   const filteredSignals = useMemo(() => {
-    const query = searchTerm.trim().toLowerCase();
+    const match = catalogSearch(searchTerm, resources);
     return orderedSignals.filter((s) => {
       // 1. Hierarchy Tree Filter
       if (selectedFilter !== 'all') {
@@ -378,7 +379,7 @@ export const SignalsCatalogPage: React.FC = () => {
         return false;
       }
 
-      if (!matchesSignal(s, resourceIndex.byId.get(s.resourceId), query)) return false;
+      if (!matchesSignal(s, resourceIndex.byId.get(s.resourceId), match)) return false;
 
       // 5. Type Filter
       if (typeFilter !== 'all' && classifyType(s.dataType) !== typeFilter) {
@@ -402,6 +403,7 @@ export const SignalsCatalogPage: React.FC = () => {
     typeFilter,
     qualityFilter,
     resourceIndex,
+    resources,
   ]);
 
   const sortedSignals = useMemo(() => {

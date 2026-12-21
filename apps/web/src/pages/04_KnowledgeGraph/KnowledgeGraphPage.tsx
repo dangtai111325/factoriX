@@ -1,3 +1,6 @@
+import { catalogSearch } from '../../lib/catalogSearch';
+import { edgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
+import { useInstallation } from '../../features/installation';
 import { PROTOCOL_LABEL, protocolFromApi } from '../../lib/protocols';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -14,7 +17,7 @@ import {
   ReactFlowInstance,
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
-import { Activity, Cable, ChevronRight, Crosshair, History, ListTree, Loader2, Map as MapIcon, Maximize, RotateCcw, Search, X } from 'lucide-react';
+import { Activity, Cable, ChevronLeft, ChevronRight, Crosshair, History, ListTree, Loader2, Map as MapIcon, Maximize, RotateCcw, Search, X } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
 import { Button } from '../../components/common/Button';
@@ -322,6 +325,8 @@ export const KnowledgeGraphPage: React.FC = () => {
   /** Nodes to reveal once the next layout is applied (set by "Show in graph"). */
   const pendingReveal = useRef<string | null>(null);
 
+  const { profile } = useInstallation();
+  const branches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
   const resourceById = useMemo(() => new Map(resources.map((item) => [item.id, item])), [resources]);
   const focus = focusParam ? resourceById.get(focusParam) : undefined;
 
@@ -361,24 +366,21 @@ export const KnowledgeGraphPage: React.FC = () => {
 
   // Search: match resources by name or code, outline the matches and fade the rest (layout untouched).
   const normalizedQuery = query.trim().toLowerCase();
-  const matchedIds = useMemo(() => {
-    if (!normalizedQuery) return new Set<string>();
-    return new Set(
-      viewResources
-        .filter(
-          (r) =>
-            String(r.name || '').toLowerCase().includes(normalizedQuery) ||
-            String(r.code || '').toLowerCase().includes(normalizedQuery),
-        )
-        .map((r) => r.id),
-    );
-  }, [viewResources, normalizedQuery]);
+  const matches = useMemo(() => {
+    if (!normalizedQuery) return [];
+    const match = catalogSearch(normalizedQuery, resources);
+    return viewResources.filter(r => match(r.originLabel, [r.name, r.code].join(' ')));
+  }, [normalizedQuery, resources, viewResources]);
+  const matchedIds = useMemo(() => new Set(matches.map(r => r.id)), [matches]);
+  const [matchId, setMatchId] = useState<string | null>(null);
+  const matchIndex = matches.findIndex(r => r.id === matchId);
+  const currentMatch = matches[matchIndex];
 
   // Topology fingerprint: changes only when the structure, signal ownership or expansions change.
   // Live value updates do not alter it, so the canvas does not re-layout on every sample.
   const topologyFingerprint = useMemo(() => {
     const rPart = viewResources
-      .map((r) => `${r.id}:${r.parentId}:${r.name}:${r.code}:${r.type}:${r.mirrored ? 'm' : ''}:${r.originInstallationId || ''}:${r.linkStatus || ''}`)
+      .map((r) => `${r.id}:${r.parentId}:${r.name}:${r.code}:${r.type}:${r.mirrored ? 'm' : ''}:${r.originInstallationId || ''}:${r.originLabel || ''}:${r.linkStatus || ''}`)
       .sort()
       .join(';');
     const sPart = viewSignals
@@ -418,6 +420,7 @@ export const KnowledgeGraphPage: React.FC = () => {
             originKind: r.originKind,
             originInstallationId: r.originInstallationId,
             originLabel: r.originLabel,
+            branch: branches.get(r.id),
             linkStatus: r.linkStatus,
             fleetInstallationId: r.fleetInstallationId,
             mountAlias: r.mountAlias,
@@ -536,11 +539,19 @@ export const KnowledgeGraphPage: React.FC = () => {
     });
   }, [normalizedQuery, matchedIds, topologyFingerprint, setNodes]);
 
-  /** Enter in the search box brings the first match into view at the current zoom. */
-  const jumpToMatch = useCallback(() => {
-    const first = Array.from(matchedIds)[0];
-    if (first) void revealNodes([first, `telemetry-${first}`]);
-  }, [matchedIds, revealNodes]);
+  // Whole-model zoom makes a single machine unreadable. Frame that machine and its signals.
+  const jumpToMatch = (step: number) => {
+    const graph = flowRef.current;
+    if (!graph || !matches.length) return;
+    const index = matchIndex < 0 ? (step > 0 ? 0 : matches.length - 1) : (matchIndex + step + matches.length) % matches.length;
+    const { id } = matches[index];
+    setMatchId(id);
+    setSelected(null);
+    void graph.fitView({
+      nodes: [{ id }, { id: 'telemetry-' + id }],
+      minZoom: 0.8, maxZoom: 1.15, padding: 0.18, duration: 250,
+    });
+  };
 
   // Live quality counts on data nodes, without re-layout.
   const qualityFingerprint = useMemo(
@@ -807,14 +818,14 @@ export const KnowledgeGraphPage: React.FC = () => {
             <input
               type="search"
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => { setQuery(event.target.value); setMatchId(null); }}
               onKeyDown={(event) => {
-                if (event.key !== 'Enter') return;
+                if (event.key !== 'Enter' || event.nativeEvent.isComposing) return;
                 event.preventDefault();
-                jumpToMatch();
+                jumpToMatch(event.shiftKey ? -1 : 1);
               }}
               aria-label="Find a resource in the graph by name or code"
-              placeholder="Find a resource…"
+              placeholder="Find asset or Edge…"
               className="h-8 w-48 pl-8 pr-9 rounded-xl border border-[#CBD5E1] bg-white text-xs font-semibold text-[#0B2545] placeholder:font-normal placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7]"
             />
             {normalizedQuery && (
@@ -823,10 +834,28 @@ export const KnowledgeGraphPage: React.FC = () => {
                 title={`${matchedIds.size} matching resource(s)`}
                 className="absolute right-2 top-1.5 px-1 rounded text-[10px] font-bold text-[#475569] bg-[#F1F5F9]"
               >
-                {matchedIds.size}
+                {matchIndex < 0 ? matches.length : (matchIndex + 1) + '/' + matches.length}
               </span>
             )}
           </div>
+          {normalizedQuery && (
+            <div className="flex items-center gap-1 text-xs text-slate-700">
+              <button type="button" aria-label="Previous graph match" title="Previous (Shift+Enter)"
+                disabled={!matches.length} onClick={() => jumpToMatch(-1)}
+                className="rounded border border-slate-300 bg-white p-1.5 hover:bg-slate-100 disabled:opacity-50">
+                <ChevronLeft size={16} />
+              </button>
+              <button type="button" aria-label="Next graph match" title="Next (Enter)"
+                disabled={!matches.length} onClick={() => jumpToMatch(1)}
+                className="rounded border border-slate-300 bg-white p-1.5 hover:bg-slate-100 disabled:opacity-50">
+                <ChevronRight size={16} />
+              </button>
+              <span aria-live="polite" className="max-w-52 truncate">
+                {currentMatch ? [currentMatch.originLabel, currentMatch.name].filter(Boolean).join(' · ')
+                  : matches.length ? 'Enter to zoom' : 'No matches'}
+              </span>
+            </div>
+          )}
           <div
             role="status"
             aria-busy={viewLine.tone === 'loading' || undefined}

@@ -58,11 +58,11 @@ export function indexResources<T extends Resource>(resources: readonly T[]) {
   return { byId, ancestors };
 }
 
-export function matchesSignal(signal: SignalItem, resource: Resource | undefined, query: string) {
-  if (!query) return true;
-  return [signal.originLabel, resource?.name, signal.key, signal.displayName, signal.name, signal.tag,
+export function matchesSignal(signal: SignalItem, resource: Resource | undefined,
+  match: (label: string | undefined, text: string) => boolean) {
+  return match(signal.originLabel, [resource?.name, signal.key, signal.displayName, signal.name, signal.tag,
     resource?.code, signal.resourcePath, signal.sourceConnectionName]
-    .filter(Boolean).join(' ').toLowerCase().includes(query);
+    .filter(Boolean).join(' '));
 }
 
 export function exportSelection(signals: SignalItem[], selected: ReadonlySet<string>) {

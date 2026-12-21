@@ -1,3 +1,4 @@
+import type { EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
 import React from 'react';
 import { Handle, Position, NodeProps } from '@xyflow/react';
 import { Radio, Server, Braces, Activity, Cable } from 'lucide-react';
@@ -11,6 +12,7 @@ export const ResourceNodeComponent: React.FC<NodeProps> = ({ data, selected }) =
   const mirrored = Boolean(data?.mirrored || data?.readOnly);
   const originLabel = String(data?.originLabel || '');
   const linkStatus = String(data?.linkStatus || '');
+  const branch = data?.branch as EdgeBranchPresentation | undefined;
   const mirrorTitle = mirrored
     ? `Read-only Edge mirror${originLabel ? ` · ${originLabel}` : ''}${linkStatus ? ` · ${linkStatus}` : ''}`
     : undefined;
@@ -32,6 +34,7 @@ export const ResourceNodeComponent: React.FC<NodeProps> = ({ data, selected }) =
             ? 'border-dashed border-slate-400 bg-slate-50/80 hover:border-[#134074]'
             : 'border-[#E2E8F0] hover:border-[#134074]'
       }`}
+      style={branch ? { backgroundColor: branch.colors.background, borderColor: branch.colors.accent } : undefined}
       title={mirrorTitle}
     >
       <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-[#134074]" />
@@ -41,8 +44,9 @@ export const ResourceNodeComponent: React.FC<NodeProps> = ({ data, selected }) =
           {resourceTypeLabel(typeKey)}
         </span>
         {mirrored && (
-          <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-slate-200 text-slate-700 whitespace-nowrap">
-            Edge{linkStatus && linkStatus !== 'ONLINE' ? ` · ${linkStatus}` : ''}
+          <span className="text-[10px] font-bold px-1 py-0.5 rounded bg-slate-200 text-slate-700 max-w-[95px] truncate"
+            style={branch ? { color: branch.colors.label, backgroundColor: branch.colors.selectedBackground } : undefined}>
+            {branch?.label || originLabel || 'Edge'}{linkStatus && linkStatus !== 'ONLINE' ? ` · ${linkStatus}` : ''}
           </span>
         )}
         {code && (
