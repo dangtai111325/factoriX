@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import defaultdict
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -66,6 +67,51 @@ def _grant(source: dict[str, Any], context: dict[str, Any] | None) -> ReadGrant 
     return ReadGrant(source["origin_installation_id"], source["kind"], frozenset(fields))
 
 
+def _evaluate(
+    sources: list[dict[str, Any]], contexts: list[dict[str, Any]],
+) -> dict[UUID, ReadGrant | None]:
+    """Share inherited decisions within this batch. An explicit signal rule always gets its own evaluation."""
+    results: dict[UUID, ReadGrant | None] = dict.fromkeys(row["center_id"] for row in sources)
+    grouped = defaultdict(list)
+    for row in sources:
+        if row["active"] and not row["excluded"]:
+            grouped[row["origin_installation_id"], row["origin_tenant_id"]].append(row)
+
+    for context in contexts:
+        scope = context["export_scope_json"]
+        if not isinstance(scope, dict):
+            continue
+        denied = set(scope.get("denied_signal_ids") or [])
+        inherited = []
+        overrides = defaultdict(list)
+        for rule in context.get("rules_json") or []:
+            kind = rule.get("selector_kind")
+            if kind in {"resource", "edge"}:
+                inherited.append(rule)
+            elif kind == "signal":
+                overrides[str(rule.get("selector_id"))].append(rule)
+        # The resolver handles all precedence. Avoid scanning unrelated signal or model
+        # rules and reconstructing the same original ancestry for every sibling.
+        base = {**context, "rules_json": inherited, "export_scope_json": {**scope, "denied_signal_ids": []}}
+        per_resource: dict[UUID | None, ReadGrant | None] = {}
+        rows = grouped[context["origin_installation_id"], context["origin_tenant_id"]]
+        for row in rows:
+            sid = str(row["origin_id"])
+            if row["kind"] == "model":
+                grant = _grant(row, context)
+            elif sid in denied:
+                continue
+            elif sid in overrides:
+                grant = _grant(row, {**base, "rules_json": overrides[sid] + inherited})
+            else:
+                rid = row["resource_id"]
+                if rid not in per_resource:
+                    per_resource[rid] = _grant(row, base)
+                grant = per_resource[rid]
+            results[row["center_id"]] = grant
+    return results
+
+
 async def replica_grants(
     session: AsyncSession, tenant_id: UUID, ids: list[UUID] | None,
 ) -> dict[UUID, ReadGrant | None]:
@@ -118,8 +164,4 @@ async def replica_grants(
         WHERE f.tenant_id=:tid AND f.origin_installation_id=ANY(CAST(:origins AS uuid[]))
           AND f.enrollment_state='CONFIRMED' AND f.revoked_at IS NULL
     """, {"tid": tenant_id, "origins": list({s["origin_installation_id"] for s in sources})})
-    index = {(c["origin_installation_id"], c["origin_tenant_id"]): c for c in contexts}
-    return {
-        s["center_id"]: _grant(s, index.get((s["origin_installation_id"], s["origin_tenant_id"])))
-        for s in sources
-    }
+    return _evaluate(sources, contexts)

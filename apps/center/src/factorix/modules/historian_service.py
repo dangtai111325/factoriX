@@ -639,16 +639,21 @@ async def _authorize_subtable(session: AsyncSession, tenant_id: UUID, src: HSRC.
             or not await _tenant_owns_database(session, tenant_id, src.database)):
         raise AppError(404, "NOT_FOUND", "Recorded table not found.")
     bindings = await fetch_all(session, """
-        SELECT canonical_source_id, target_column FROM storage_bindings
-        WHERE tenant_id=:tid AND lower(physical_db)=lower(:db) AND lower(physical_subtable)=lower(:sub)
-          AND policy_config_json->>'source_origin'='REPLICA'
-          AND (CAST(:column AS text) IS NULL OR lower(target_column)=lower(:column))
+        SELECT b.canonical_source_id, b.target_column, b.physical_subtable FROM storage_bindings b
+        WHERE b.tenant_id=:tid AND lower(b.physical_db)=lower(:db)
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND (CAST(:column AS text) IS NULL OR lower(b.target_column)=lower(:column))
+          AND (lower(b.physical_subtable)=lower(:sub) OR EXISTS (
+              SELECT 1 FROM storage_objects o
+              WHERE o.tenant_id=b.tenant_id AND o.physical_db=b.physical_db AND o.object_type='subtable'
+                AND o.physical_name=b.physical_subtable AND lower(o.parent_name)=lower(:sub)
+          ))
     """, {"tid": tenant_id, "db": src.database, "sub": src.table, "column": src.column})
     refs = {row["canonical_source_id"] for row in bindings}
     if refs:
         allowed = await SB.replica_recorded_targets(session, tenant_id, list(refs))
         for row in bindings:
-            if not any(t["database"] == src.database and t["subtable"] == src.table and t["column"] == row["target_column"]
+            if not any(t["database"] == src.database and t["subtable"] == row.get("physical_subtable", src.table) and t["column"] == row["target_column"]
                        for t in allowed.get(row["canonical_source_id"], [])):
                 raise AppError(404, "NOT_FOUND", "Recorded mirror source is no longer shared.")
     return refs
@@ -724,6 +729,8 @@ async def query_historian(
     # Session-bound series (PG fallback, designer recorded/reconstructed, or Edge replica) cannot run concurrently.
     session_bound: dict[str, dict[str, Any]] = {}
     managed_reads: dict[str, dict[str, Any]] = {}
+    # One permission check for both windows and every series, isolated to this request.
+    grants = await replica_grants(session, tenant_id, list({m["mapped_source_id"] for m in replica_meta.values()}))
     for window in [(start_dt, end_dt)] + ([(start_dt - timedelta(milliseconds=compare_ms),
                                             end_dt - timedelta(milliseconds=compare_ms))] if compare_ms else []):
         for src in sources:
@@ -731,6 +738,9 @@ async def query_historian(
                 key = f"{src.key}|{window[0].isoformat()}"
                 targets = center_targets.get(src.key, [])
                 meta = replica_meta[src.key]
+                grant = grants.get(meta["mapped_source_id"])
+                if not grant or grant.origin != meta["origin_installation_id"] or not grant.allows(meta.get("field_path")):
+                    raise AppError(404, "NOT_FOUND", "Recorded mirror source is no longer shared.")
                 origin_history = bool(meta.get("capabilities", {}).get("historical"))
                 if mode == "recorded" and targets and not origin_history:
                     if len(targets) != 1:
@@ -740,7 +750,10 @@ async def query_historian(
                     else:
                         managed_reads[key] = targets[0]
                 else:
-                    info = await query_replica_history(session, tenant_id, src, meta, window[0], window[1], max_points, mode=mode)
+                    info = await query_replica_history(
+                        session, tenant_id, src, meta, window[0], window[1], max_points,
+                        mode=mode, _request_grants=grants,
+                    )
                     if targets:
                         info['recorded_in'] = targets
                     session_bound[key] = info
@@ -1457,7 +1470,7 @@ def _export_item(r: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     status_val = str(r.get("status") or "COMPLETED").upper()
     if exp_at and exp_at < now and status_val != "EXPIRED":
         status_val = "EXPIRED"
-    spec = _safe_json_dict(r.get("query_json"))
+    spec = dict(_safe_json_dict(r.get("query_json")))
     result = spec.pop("_result", {}) if isinstance(spec.get("_result"), dict) else {}
     series = result.get("series") or []
     title = str(spec.get("title") or "").strip()[:300] or (

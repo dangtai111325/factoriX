@@ -17,7 +17,7 @@ from factorix.application.fleet.progress import (
     fleet_sync_state as _fallback_fleet_sync_state,
 )
 from factorix.application.live.freshness_service import freshness_service
-from factorix.application.replication.read_access import replica_grants
+from factorix.application.replication.read_access import ReadGrant, replica_grants
 from factorix.modules import storage_bindings as SB
 from factorix.modules.common import as_uuid, audit, fetch_all, fetch_one, iso_ms, parse_uuid, utcnow
 from factorix.platform.errors import AppError
@@ -907,6 +907,8 @@ async def query_replica_history(
     end_dt: datetime,
     max_points: int,
     mode: str | None = None,
+    *,
+    _request_grants: dict[UUID, ReadGrant | None] | None = None,
 ) -> dict[str, Any]:
     """Query Central TDengine replicated history (EDGE-004) with accurate coverage semantics (EDGE-010).
 
@@ -921,7 +923,9 @@ async def query_replica_history(
     src_kind = str(meta.get("kind") or "signal")
     value_type = getattr(src, "value_type", None) or meta.get("value_type")
 
-    grant = (await replica_grants(session, tenant_id, [mapped_id])).get(mapped_id)
+    if _request_grants is None:
+        _request_grants = await replica_grants(session, tenant_id, [mapped_id])
+    grant = _request_grants.get(mapped_id)
     if (not grant or grant.origin != oiid or not grant.allows(meta.get("field_path"))
             or grant.kind != ("model" if src_kind == "model_field" else "signal")):
         return _unavailable_history()

@@ -7,7 +7,7 @@ from uuid import uuid4
 import pytest
 
 from factorix.application.replication import adapters as A, read_access as R
-from factorix.modules import historian_service as H, storage_bindings as S
+from factorix.modules import historian_recorded as HR, historian_service as H, storage_bindings as S
 from factorix.platform.errors import AppError
 
 TENANT, EDGE, ORIGIN, ID, SOURCE, MACHINE, ROOT = [uuid4() for _ in range(7)]
@@ -52,7 +52,8 @@ async def test_denied_cached_latest_not_available_to_strict_or_picker(monkeypatc
     monkeypatch.setattr(A, "_safe_all", AsyncMock(return_value=[row]))
     monkeypatch.setattr(A, "replica_grants", AsyncMock(return_value={ID: None}))
     assert not await A.load_replica_latest_states(None, TENANT, [ID])
-    assert not await A.resolve_replica_signals_by_id(None, TENANT, [])
+    row["id"] = ID
+    assert not await A.resolve_replica_signals_by_id(None, TENANT, [ID])
     strict, = await A.load_replica_strict_inputs(None, TENANT, [ID])
     assert not strict["authorized"]
     assert all(strict[key] is None for key in ("value", "quality", "observed_at", "unit"))
@@ -125,3 +126,25 @@ async def test_old_physical_export_rechecks_mirror_binding(monkeypatch):
     with pytest.raises(AppError) as error:
         await H.download_export_csv(None, TENANT, job["id"])
     assert error.value.status == 404
+
+@pytest.mark.asyncio
+async def test_stored_picker_checks_exact_binding_before_labels(monkeypatch):
+    mirror = {"canonical_source_id": f"sig:{ID}", "physical_db": "db", "physical_name": "daily",
+              "target_column": "value", "source_origin": "REPLICA"}
+    local = {"target_column": "local"}
+    monkeypatch.setattr(HR, "fetch_all", AsyncMock(return_value=[mirror, local, {**mirror, "target_column": "old"}]))
+    targets = {f"sig:{ID}": [{"database": "db", "subtable": "daily", "column": "value"}]}
+    monkeypatch.setattr(S, "replica_recorded_targets", AsyncMock(return_value=targets))
+    assert await HR._rows(None, TENANT) == [mirror, local]
+    targets.clear()
+    assert await HR._rows(None, TENANT) == [local]
+
+
+def test_inherited_read_grants_never_cross_signal_or_origin_boundaries():
+    rows = [{**SOURCE_ROW, "center_id": uuid4(), "origin_id": uuid4()} for _ in range(5)]
+    rows[4]["origin_tenant_id"] = uuid4()
+    ctx = {**CONTEXT,
+           "export_scope_json": {"mode": "ALL", "denied_signal_ids": [str(rows[2]["origin_id"])]},
+           "rules_json": [{"selector_kind": "signal", "selector_id": str(rows[1]["origin_id"]), "mode": "LOCAL_ONLY"}]}
+    grants = R._evaluate(rows, [ctx])
+    assert [bool(grants[r["center_id"]]) for r in rows] == [True, False, False, True, False]

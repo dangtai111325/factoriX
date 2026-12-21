@@ -44,10 +44,12 @@ def _tag_map(raw: Any) -> dict[str, Any]:
 
 
 async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
-    return await fetch_all(
+    rows = await fetch_all(
         session,
         """
-        SELECT b.id AS binding_id, b.source_kind, b.model_id, b.model_field_path, b.signal_id, b.target_column,
+        SELECT b.id AS binding_id, b.source_kind, b.canonical_source_id, b.policy_config_json->>'source_origin' AS source_origin,
+               COALESCE(b.model_id, rm.center_id) AS model_id, b.model_field_path,
+               COALESCE(b.signal_id, rs.center_id) AS signal_id, b.target_column,
                b.status AS binding_status, b.source_data_type,
                o.physical_db, o.physical_name, o.parent_name, o.display_name, o.status AS object_status, o.tags_json,
                COALESCE(m.display_name, rm.name) AS model_name,
@@ -62,10 +64,14 @@ async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
         FROM storage_bindings b
         JOIN storage_objects o ON o.tenant_id = b.tenant_id AND o.object_type = 'subtable'
          AND o.physical_db = b.physical_db AND o.physical_name = b.physical_subtable AND o.status <> 'PURGED'
-        LEFT JOIN output_groups m ON m.id = b.model_id
-        LEFT JOIN signal_definitions s ON s.id = b.signal_id
-        LEFT JOIN replica_models rm ON rm.tenant_id = b.tenant_id AND rm.center_id = b.model_id
-        LEFT JOIN replica_signals rs ON rs.tenant_id = b.tenant_id AND rs.center_id = b.signal_id
+        LEFT JOIN output_groups m ON m.id=b.model_id AND m.tenant_id=b.tenant_id
+        LEFT JOIN signal_definitions s ON s.id=b.signal_id AND s.tenant_id=b.tenant_id
+        LEFT JOIN replica_models rm ON rm.tenant_id=b.tenant_id AND b.model_id IS NULL
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND b.canonical_source_id=concat('mod:',rm.center_id::text,chr(58),b.model_field_path)
+        LEFT JOIN replica_signals rs ON rs.tenant_id=b.tenant_id AND b.signal_id IS NULL
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND b.canonical_source_id=concat('sig:',rs.center_id::text)
         LEFT JOIN fleet_installations fim ON fim.tenant_id = b.tenant_id
          AND fim.origin_installation_id = rm.origin_installation_id
         LEFT JOIN fleet_installations fis ON fis.tenant_id = b.tenant_id
@@ -75,6 +81,20 @@ async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
         """,
         {"tenant_id": tenant_id},
     )
+    # A Stored picker must never advertise a column its own query would reject.
+    mirrors = {r["canonical_source_id"] for r in rows if r.get("source_origin") == "REPLICA"}
+    if not mirrors:
+        return rows
+    targets = await SB.replica_recorded_targets(session, tenant_id, list(mirrors))
+    allowed = {
+        (ref, target["database"], target["subtable"], target["column"])
+        for ref, columns in targets.items() for target in columns
+    }
+    return [
+        r for r in rows if r.get("source_origin") != "REPLICA" or (
+            r["canonical_source_id"], r["physical_db"], r["physical_name"], r["target_column"]
+        ) in allowed
+    ]
 
 
 async def subtable_column_units(
