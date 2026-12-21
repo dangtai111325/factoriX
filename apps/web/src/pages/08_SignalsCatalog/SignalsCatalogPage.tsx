@@ -49,6 +49,7 @@ import { ActionToast, useActionToast } from '../../components/common/ActionToast
 import { translateApiError } from '../../utils/apiErrors';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { useInstallation } from '../../features/installation';
+import { edgeBranchPresentation, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
 import { ModelUsageList, useModelUsage } from './ModelUsageList';
 
 interface CatalogTreeNodeProps {
@@ -59,6 +60,7 @@ interface CatalogTreeNodeProps {
   onToggle: (id: string, e: React.MouseEvent) => void;
   rollupCounts: Map<string, number>;
   directCounts: Map<string, number>;
+  edgeBranches: ReadonlyMap<string, EdgeBranchPresentation>;
   depth?: number;
 }
 
@@ -70,9 +72,12 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
   onToggle,
   rollupCounts,
   directCounts,
+  edgeBranches,
   depth = 0,
 }) => {
   const isSelected = selectedFilter === node.resource.id;
+  const branch = edgeBranches.get(node.resource.id);
+  const originDescription = branch ? `, origin Edge: ${branch.label}` : '';
   const isExpanded = expanded[node.resource.id] !== false; // default open
   const directCount = directCounts.get(node.resource.id) || 0;
   const rollupCount = rollupCounts.get(node.resource.id) || 0;
@@ -91,7 +96,7 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
         aria-level={depth + 1}
         aria-selected={isSelected}
         aria-expanded={hasExpandable ? isExpanded : undefined}
-        aria-label={`${node.resource.name || node.resource.code}, ${rollupCount} signal${rollupCount === 1 ? '' : 's'}`}
+        aria-label={`${node.resource.name || node.resource.code}, ${rollupCount} signal${rollupCount === 1 ? '' : 's'}${originDescription}`}
         tabIndex={0}
         title={node.resource.name}
         onClick={() => onSelect(node.resource.id)}
@@ -101,10 +106,13 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
             onSelect(node.resource.id);
           }
         }}
+        style={edgeBranchRowStyle(branch, isSelected)}
         className={`flex items-start justify-between gap-1.5 py-1 px-1.5 rounded-lg cursor-pointer transition ${
-          isSelected
-            ? 'bg-[#0B2545] text-white font-bold shadow-xs'
-            : 'hover:bg-slate-100 text-slate-700'
+          branch
+            ? `focus-visible:ring-2 focus-visible:ring-[#111B37]/70 ${isSelected || branch.isRoot ? 'text-[#111B37] font-bold' : 'text-slate-700'}`
+            : isSelected
+              ? 'bg-[#0B2545] text-white font-bold shadow-xs'
+              : 'hover:bg-slate-100 text-slate-700'
         }`}
       >
         <div className="flex items-start gap-1.5 min-w-0 flex-1">
@@ -125,14 +133,21 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
           ) : (
             <span className="w-4 shrink-0" />
           )}
-          <span className={`mt-0.5 shrink-0 ${isSelected ? 'text-white' : 'text-slate-600'}`}>
+          <span className={`mt-0.5 shrink-0 ${isSelected && !branch ? 'text-white' : 'text-slate-600'}`}>
             <ResourceTypeIcon type={node.resource.type} size={14} />
           </span>
-          <span className="min-w-0 flex-1 break-words leading-snug">{node.resource.name}</span>
+          {branch ? (
+            <span className="min-w-0 flex-1 flex flex-col items-start gap-0.5">
+              <span className="break-words leading-snug">{node.resource.name}</span>
+              <EdgeBranchBadge branch={branch} />
+            </span>
+          ) : (
+            <span className="min-w-0 flex-1 break-words leading-snug">{node.resource.name}</span>
+          )}
         </div>
         <span
           className={`mt-0.5 text-[10px] font-mono px-1.5 py-0.2 rounded font-semibold shrink-0 ${
-            isSelected
+            isSelected && !branch
               ? 'bg-white/20 text-white'
               : 'bg-slate-100 text-slate-500'
           }`}
@@ -151,7 +166,7 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
               role="treeitem"
               aria-level={depth + 2}
               aria-selected={isDataSelected}
-              aria-label={`Signals of ${node.resource.name} (${directCount})`}
+              aria-label={`Signals of ${node.resource.name} (${directCount})${originDescription}`}
               tabIndex={0}
               title={`Signals bound directly to ${node.resource.name}`}
               onClick={() => onSelect(dataFilterKey)}
@@ -161,21 +176,24 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
                   onSelect(dataFilterKey);
                 }
               }}
+              style={edgeBranchRowStyle(branch, isDataSelected)}
               className={`flex items-start justify-between gap-1.5 py-1 px-1.5 rounded-lg cursor-pointer transition ${
-                isDataSelected
-                  ? 'bg-emerald-700 text-white font-bold shadow-xs'
-                  : 'hover:bg-emerald-50/80 text-emerald-800 bg-emerald-50/40'
+                branch
+                  ? `focus-visible:ring-2 focus-visible:ring-[#111B37]/70 ${isDataSelected ? 'text-[#111B37] font-bold' : 'text-emerald-800'}`
+                  : isDataSelected
+                    ? 'bg-emerald-700 text-white font-bold shadow-xs'
+                    : 'hover:bg-emerald-50/80 text-emerald-800 bg-emerald-50/40'
               }`}
             >
               <div className="flex items-center gap-1.5 pr-1">
-                <Activity className={`w-3.5 h-3.5 shrink-0 ${isDataSelected ? 'text-white' : 'text-emerald-600 animate-pulse'}`} />
+                <Activity className={`w-3.5 h-3.5 shrink-0 ${isDataSelected && !branch ? 'text-white' : 'text-emerald-600 animate-pulse'}`} />
                 <span className="truncate font-bold text-[11px]">
                   Signals
                 </span>
               </div>
               <span
                 className={`text-[10px] font-mono px-1.5 py-0.2 rounded font-extrabold shrink-0 ${
-                  isDataSelected
+                  isDataSelected && !branch
                     ? 'bg-white/25 text-white'
                     : 'bg-emerald-100 text-emerald-800'
                 }`}
@@ -197,6 +215,7 @@ const CatalogTreeItem: React.FC<CatalogTreeNodeProps> = ({
               onToggle={onToggle}
               rollupCounts={rollupCounts}
               directCounts={directCounts}
+              edgeBranches={edgeBranches}
               depth={depth + 1}
             />
           ))}
@@ -219,6 +238,7 @@ export const SignalsCatalogPage: React.FC = () => {
   const navigate = useNavigate();
   const { signals, resources, connections, refresh, loadState, currentPlant, availablePlants, setCurrentPlant } = useApp();
   const { capabilities, profile } = useInstallation();
+  const edgeBranches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
   const isReadOnlyCenter = !capabilities.can_collect_ot;
   const [bulkAddressOpen, setBulkAddressOpen] = useState(false);
   const [bulkPropertiesOpen, setBulkPropertiesOpen] = useState(false);
@@ -793,6 +813,7 @@ export const SignalsCatalogPage: React.FC = () => {
                   onToggle={toggleTreeNodeExpand}
                   rollupCounts={rollupCounts}
                   directCounts={directCounts}
+                  edgeBranches={edgeBranches}
                 />
               ));
             })()}

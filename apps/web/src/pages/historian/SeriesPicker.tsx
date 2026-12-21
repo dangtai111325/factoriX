@@ -16,6 +16,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Database as DatabaseIcon, HardDrive, Layers, RefreshCw, Table2 } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { buildResourceTree, ResourceTreeNode, resourceTypeGlyph } from '../../components/tree/resourceTree';
+import { edgeBranchPresentation, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
+import { useInstallation } from '../../features/installation';
 import { useCatalogSync } from '../../lib/catalogSync';
 import type { ModelCatalogEntry } from '../../features/dashboard/types';
 import { getHistorianDatabaseSources, getModelSources, type HistorianSourceDatabase } from './historianSources';
@@ -89,6 +91,8 @@ export const SeriesPicker: React.FC<{
   className?: string;
 }> = ({ selected, colorOf, onToggle, onClear, onCatalog, className = '' }) => {
   const { resources, signals, loadState, refresh } = useApp();
+  const { profile } = useInstallation();
+  const edgeBranches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
   const [query, setQuery] = useState('');
   const [tab, setTab] = useState<PickerTab>(() => onlySubtableSources(selected) ? 'database' : 'signal');
   const [models, setModels] = useState<ModelCatalogEntry[] | null>(null);
@@ -333,7 +337,7 @@ export const SeriesPicker: React.FC<{
   }, [allItems]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ------------------------------------------------------------------ shared rows
-  const leaf = (it: PickItem, depth: number) => {
+  const leaf = (it: PickItem, depth: number, branch?: EdgeBranchPresentation) => {
     const on = selected.includes(it.token);
     const color = on ? colorOf(it.token) : undefined;
     const dot = qualityDot(it.quality, it.freshness);
@@ -344,13 +348,13 @@ export const SeriesPicker: React.FC<{
         type="button"
         role="checkbox"
         aria-checked={on}
-        aria-label={`${it.label}${it.sub ? ` (${it.sub})` : ''}`}
+        aria-label={`${it.label}${it.sub ? ` (${it.sub})` : ''}${branch ? `, origin Edge: ${branch.label}` : ''}`}
         title={full ? `At most ${MAX_SERIES} series. Remove one first.` : `${it.label}${it.sub ? ` · ${it.sub}` : ''} · ${dot.title}`}
         onClick={() => onToggle(it)}
-        style={{ paddingLeft: 8 + depth * 14 }}
+        style={{ paddingLeft: 8 + depth * 14 - (branch ? 3 : 0), ...edgeBranchRowStyle(branch, on) }}
         className={`w-full flex items-center gap-2 pr-2 py-1 rounded-md text-left text-[12px] transition-colors ${
           on ? 'bg-[#F1F5FA] text-[#111B37] font-semibold' : 'text-[#334568] hover:bg-[#F8FAFC]'
-        } ${full ? 'opacity-60' : ''}`}
+        } ${full ? 'opacity-60' : ''} ${branch ? 'focus-visible:ring-2 focus-visible:ring-[#111B37]/70' : ''}`}
       >
         <span
           className={`w-3.5 h-3.5 rounded-[4px] border shrink-0 flex items-center justify-center ${on ? 'border-transparent' : 'border-[#CBD5E1] bg-white'}`}
@@ -367,7 +371,7 @@ export const SeriesPicker: React.FC<{
           <span className="flex items-center gap-1.5 min-w-0">
             <span className="block truncate">{it.name}</span>
             {it.fieldMode && <FieldModeChip mode={it.fieldMode} />}
-            {(it.readOnly || it.originLabel) && (
+            {branch ? <EdgeBranchBadge branch={branch} /> : (it.readOnly || it.originLabel) && (
               <span
                 className="shrink-0 inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide text-indigo-800"
                 title={`Read-only Edge mirror${it.originLabel ? ` from ${it.originLabel}` : ''}${it.linkStatus ? ` · link ${it.linkStatus}` : ''}`}
@@ -431,11 +435,13 @@ export const SeriesPicker: React.FC<{
     const ownSignals = signalsByResource.get(n.resource.id) || [];
     const open = expanded?.has(n.resource.id);
     const selectedHere = signalItems.filter((i) => i.resourceId === n.resource.id && selected.includes(i.token)).length;
+    const branch = edgeBranches.get(n.resource.id);
     return (
       <div key={n.resource.id}>
         <button
           type="button"
           aria-expanded={open}
+          aria-label={branch ? `${n.resource.name}, origin Edge: ${branch.label}, ${count} signals` : undefined}
           onClick={() =>
             setExpanded((prev) => {
               const next = new Set(prev || []);
@@ -444,19 +450,20 @@ export const SeriesPicker: React.FC<{
               return next;
             })
           }
-          style={{ paddingLeft: 4 + depth * 14 }}
-          className="w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-md text-left hover:bg-[#F8FAFC]"
+          style={{ paddingLeft: 4 + depth * 14 - (branch ? 3 : 0), ...edgeBranchRowStyle(branch) }}
+          className={`w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-md text-left hover:bg-[#F8FAFC] ${branch ? 'focus-visible:ring-2 focus-visible:ring-[#111B37]/70' : ''}`}
           title={`${n.resource.name} (${n.resource.code})`}
         >
           {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794] shrink-0" />}
           {resourceTypeGlyph(n.resource.type)}
           <span className="text-[12px] font-semibold text-[#111B37] truncate flex-1">{n.resource.name}</span>
+          {branch && <EdgeBranchBadge branch={branch} />}
           {selectedHere > 0 && <span className="text-[10px] font-bold text-[#2A82E7]">{selectedHere}✓</span>}
           <span className={`text-[10px] font-semibold bg-[#F1F5FA] px-1.5 rounded ${count ? 'text-[#657794]' : 'text-[#94A3B8]'}`}>{count}</span>
         </button>
         {open && (
           <div>
-            {ownSignals.map((s) => leaf(s, depth + 1))}
+            {ownSignals.map((s) => leaf(s, depth + 1, branch))}
             {!ownSignals.length && !n.children.length && (
               <div className="py-1 text-[11px] italic text-[#94A3B8]" style={{ paddingLeft: 26 + depth * 14 }}>
                 No signals yet

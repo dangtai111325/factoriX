@@ -59,6 +59,7 @@ import { ImpactModel, archiveResourceWithModels } from '../../lib/impactApi';
 import { useConnectivity } from '../../lib/connectivity';
 import { notifyModelChanged } from '../../components/shell/modelSync';
 import { notifyCatalogChanged, useCatalogSync } from '../../lib/catalogSync';
+import { edgeBranchPresentation, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
 import {
   allowedChildTypes,
   ancestorPath,
@@ -177,6 +178,7 @@ interface TreeRowProps {
   depth: number;
   selectedId: string;
   expandedNodes: Record<string, boolean>;
+  edgeBranches: ReadonlyMap<string, EdgeBranchPresentation>;
   onToggle: (id: string) => void;
   onSelect: (id: string) => void;
   onSelectData: (id: string) => void;
@@ -188,6 +190,7 @@ const TreeRow: React.FC<TreeRowProps> = ({
   depth,
   selectedId,
   expandedNodes,
+  edgeBranches,
   onToggle,
   onSelect,
   onSelectData,
@@ -195,6 +198,8 @@ const TreeRow: React.FC<TreeRowProps> = ({
 }) => {
   const { resource, children } = node;
   const isSelected = resource.id === selectedId;
+  const branch = edgeBranches.get(resource.id);
+  const originDescription = branch ? `, origin Edge: ${branch.label}` : '';
   const signalCount = resource.signalsCount ?? 0;
   const hasDirectData = signalCount > 0;
   const hasKids = children.length > 0 || hasDirectData;
@@ -205,16 +210,16 @@ const TreeRow: React.FC<TreeRowProps> = ({
     <>
       <div
         role="treeitem"
-        aria-label={`${resource.name}, ${typeLabel}${signalCount ? `, ${signalCount} signals` : ''}`}
+        aria-label={`${resource.name}, ${typeLabel}${signalCount ? `, ${signalCount} signals` : ''}${originDescription}`}
         aria-level={depth + 1}
         aria-expanded={hasKids ? isExpanded : undefined}
         aria-selected={isSelected}
         tabIndex={isSelected ? 0 : -1}
-        style={{ paddingLeft: `${depth * 14 + 8}px` }}
-        className={`group flex items-start justify-between py-1.5 pr-2 rounded-lg text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#EF1B24]/40 ${
-          isSelected
-            ? 'bg-[#FFF0F1] text-[#C8151D] font-semibold cursor-pointer'
-            : 'text-[#334568] hover:bg-[#F1F5FA] cursor-pointer'
+        style={{ paddingLeft: `${depth * 14 + 8 - (branch ? 3 : 0)}px`, ...edgeBranchRowStyle(branch, isSelected) }}
+        className={`group flex items-start justify-between py-1.5 pr-2 rounded-lg text-[13px] transition-colors outline-none focus-visible:ring-2 ${
+          branch
+            ? `cursor-pointer focus-visible:ring-[#111B37]/70 ${isSelected || branch.isRoot ? 'text-[#111B37] font-semibold' : 'text-[#334568]'}`
+            : `focus-visible:ring-[#EF1B24]/40 ${isSelected ? 'bg-[#FFF0F1] text-[#C8151D] font-semibold cursor-pointer' : 'text-[#334568] hover:bg-[#F1F5FA] cursor-pointer'}`
         }`}
         onClick={() => onSelect(resource.id)}
         onKeyDown={(event) => onKeyNavigate(event, node)}
@@ -240,9 +245,16 @@ const TreeRow: React.FC<TreeRowProps> = ({
             <ResourceTypeIcon type={resource.type} />
           </span>
           {/* A long name wraps instead of being cut: the tree never shows a clipped resource name. */}
-          <span className="min-w-0 whitespace-normal break-words leading-snug" title={resource.name}>
-            {resource.name}
-          </span>
+          {branch ? (
+            <span className="min-w-0 flex flex-col items-start gap-0.5">
+              <span className="whitespace-normal break-words leading-snug" title={resource.name}>{resource.name}</span>
+              <EdgeBranchBadge branch={branch} />
+            </span>
+          ) : (
+            <span className="min-w-0 whitespace-normal break-words leading-snug" title={resource.name}>
+              {resource.name}
+            </span>
+          )}
         </div>
         {signalCount > 0 && (
           <span
@@ -261,9 +273,9 @@ const TreeRow: React.FC<TreeRowProps> = ({
               role="treeitem"
               aria-level={depth + 2}
               aria-selected={false}
-              aria-label={`Signals of ${resource.name}, ${signalCount} ${signalCount === 1 ? 'signal' : 'signals'}`}
+              aria-label={`Signals of ${resource.name}, ${signalCount} ${signalCount === 1 ? 'signal' : 'signals'}${originDescription}`}
               tabIndex={-1}
-              style={{ paddingLeft: `${(depth + 1) * 14 + 8}px` }}
+              style={{ paddingLeft: `${(depth + 1) * 14 + 8 - (branch ? 3 : 0)}px`, ...edgeBranchRowStyle(branch) }}
               className="flex items-center justify-between py-1 pr-2 rounded-lg cursor-pointer text-[12px] transition-colors text-emerald-700 hover:bg-emerald-50/70 outline-none focus-visible:ring-2 focus-visible:ring-[#EF1B24]/40"
               title={`Signals of ${resource.name}`}
               onClick={(e) => {
@@ -293,6 +305,7 @@ const TreeRow: React.FC<TreeRowProps> = ({
               depth={depth + 1}
               selectedId={selectedId}
               expandedNodes={expandedNodes}
+              edgeBranches={edgeBranches}
               onToggle={onToggle}
               onSelect={onSelect}
               onSelectData={onSelectData}
@@ -318,7 +331,7 @@ export const FactoryStructurePage: React.FC = () => {
     loadState,
   } = useApp();
   const { state: authState } = useAuth();
-  const { capabilities } = useInstallation();
+  const { capabilities, profile } = useInstallation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -492,6 +505,10 @@ export const FactoryStructurePage: React.FC = () => {
 
   // The active tree: the model this page edits (archived rows are not part of it).
   const treeSource = resources;
+  const edgeBranches = useMemo(
+    () => edgeBranchPresentation([...resources, ...mountedNodes], profile?.role === 'CENTER'),
+    [resources, mountedNodes, profile?.role],
+  );
   const visibleResources = useMemo(() => filterResourcesWithAncestors(treeSource, searchTerm), [treeSource, searchTerm]);
   const tree = useMemo(() => buildResourceTree(visibleResources), [visibleResources]);
 
@@ -1268,6 +1285,7 @@ export const FactoryStructurePage: React.FC = () => {
                     depth={0}
                     selectedId={selectedId}
                     expandedNodes={expandedNodes}
+                    edgeBranches={edgeBranches}
                     onToggle={toggleExpand}
                     onSelect={setSelectedResourceId}
                     onSelectData={(id) => {

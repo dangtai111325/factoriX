@@ -9,6 +9,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Database, Layers, RefreshCw } from 'lucide-react';
 import { buildResourceTree, resourceTypeGlyph, type ResourceTreeNode } from '../../../components/tree/resourceTree';
+import { edgeBranchPresentation, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../../components/tree/edgeBranchPresentation';
+import { useInstallation } from '../../installation';
+import { useApp } from '../../../store/AppContext';
 import { subscribeSignals, type LatestMsg } from '../../../lib/liveStream';
 import { qualityDot } from '../../../pages/historian/SeriesPicker';
 import { SearchInput, Segmented } from '../../../pages/historian/hsUi';
@@ -81,6 +84,8 @@ export interface SourcePickerProps {
 
 export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], selectedToken, onSelect, onPick, actions, usedTokens, className = '', compact }) => {
   const { catalog, loading, error, reload, byToken, models } = useSourceCatalog();
+  const { profile } = useInstallation();
+  const { resources: sharedResources } = useApp();
   const [tab, setTab] = useState<Tab>('signal');
   const [query, setQuery] = useState('');
   // The first accepted kind of the target is the preferred filter (contract §4).
@@ -93,6 +98,10 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
   const [openModels, setOpenModels] = useState<Set<string>>(new Set());
 
   const resources = catalog?.resources || [];
+  const edgeBranches = useMemo(
+    () => edgeBranchPresentation([...sharedResources, ...resources], profile?.role === 'CENTER'),
+    [sharedResources, resources, profile?.role],
+  );
   const tree = useMemo(
     () => buildResourceTree(resources.map((r) => ({ id: r.id, parentId: r.parent_id, name: r.name, code: r.code, type: r.type_key, raw: r }))),
     [resources],
@@ -152,7 +161,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
 
   const selected = selectedToken ? byToken.get(selectedToken) || null : null;
 
-  const leaf = (it: SourceItem, depth: number, fieldMode?: 'mapping' | 'calculated' | null) => {
+  const leaf = (it: SourceItem, depth: number, fieldMode?: 'mapping' | 'calculated' | null, branch?: EdgeBranchPresentation) => {
     const itemKind = itemKind_(it);
     const ok = kindAccepted(itemKind, acceptKinds);
     const on = it.token === selectedToken;
@@ -171,6 +180,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
         role="option"
         aria-selected={on}
         aria-disabled={!ok}
+        aria-label={branch ? `${name}, origin Edge: ${branch.label}` : undefined}
         title={ok ? `${it.label}${sub ? ` · ${sub}` : ''} · ${dot.title}${badgeTitle}` : `Not accepted by this widget (${itemKind} value).`}
         onClick={() => onSelect(on ? null : it)}
         onDoubleClick={() => ok && onPick?.(it)}
@@ -180,17 +190,17 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
             onPick(it);
           }
         }}
-        style={{ paddingLeft: 8 + depth * 14 }}
+        style={{ paddingLeft: 8 + depth * 14 - (branch ? 3 : 0), ...edgeBranchRowStyle(branch, on) }}
         className={`w-full flex items-center gap-2 pr-2 py-1 rounded-md text-left text-[12px] transition-colors ${
           on ? 'bg-[#EEF5FF] text-[#0B2545] font-semibold ring-1 ring-[#BED7F7]' : 'text-[#334568] hover:bg-[#F8FAFC]'
-        } ${ok ? '' : 'opacity-45'}`}
+        } ${ok ? '' : 'opacity-45'} ${branch ? 'focus-visible:ring-2 focus-visible:ring-[#111B37]/70' : ''}`}
       >
         <span className={`w-2 h-2 rounded-full shrink-0 ${dot.cls}`} aria-hidden="true" />
         <span className="min-w-0 flex-1">
           <span className="flex items-center gap-1.5 min-w-0">
             <span className="block truncate">{name}</span>
             {it.kind === 'model_field' && <FieldModeBadge mode={fieldMode} />}
-            {mirror && (
+            {branch ? <EdgeBranchBadge branch={branch} /> : mirror && (
               <span
                 className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-indigo-800 shrink-0"
                 title={badgeTitle.replace(/^ · /, '')}
@@ -218,29 +228,34 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ acceptKinds = [], se
     const open = expanded?.has(n.resource.id);
     const resInfo = resources.find((r) => r.id === n.resource.id);
     const mirrorResource = Boolean(resInfo?.read_only || resInfo?.origin_installation_id);
+    const branch = edgeBranches.get(n.resource.id);
     return (
       <div key={n.resource.id}>
         <button
           type="button"
           aria-expanded={!!open}
+          aria-label={branch ? `${n.resource.name}, origin Edge: ${branch.label}, ${count} signals` : undefined}
           onClick={() => toggle(n.resource.id)}
-          style={{ paddingLeft: 4 + depth * 14 }}
-          className="w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-md text-left hover:bg-[#F8FAFC]"
+          style={{ paddingLeft: 4 + depth * 14 - (branch ? 3 : 0), ...edgeBranchRowStyle(branch) }}
+          className={`w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-md text-left hover:bg-[#F8FAFC] ${branch ? 'focus-visible:ring-2 focus-visible:ring-[#111B37]/70' : ''}`}
           title={`${n.resource.name} (${n.resource.code})${mirrorResource ? ` · Read-only Edge mirror${resInfo?.origin_label ? ` from ${resInfo.origin_label}` : ''}` : ''}`}
         >
           {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794] shrink-0" />}
           {resourceTypeGlyph(n.resource.type)}
           <span className="text-[12px] font-semibold text-[#111B37] truncate flex-1">{n.resource.name}</span>
-          {mirrorResource && (
+          {branch ? <EdgeBranchBadge branch={branch} /> : mirrorResource && (
             <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-indigo-800 shrink-0">
               Edge{resInfo?.link_status && resInfo.link_status !== 'ONLINE' ? ` · ${resInfo.link_status}` : ''}
             </span>
+          )}
+          {branch && mirrorResource && resInfo?.link_status && resInfo.link_status !== 'ONLINE' && (
+            <span className="text-[9px] font-semibold text-amber-800">{resInfo.link_status}</span>
           )}
           <span className={`text-[10px] font-semibold bg-[#F1F5FA] px-1.5 rounded ${count ? 'text-[#657794]' : 'text-[#94A3B8]'}`}>{count}</span>
         </button>
         {open && (
           <div>
-            {ownItems.map((s) => leaf(s, depth + 1))}
+            {ownItems.map((s) => leaf(s, depth + 1, undefined, branch))}
             {!ownItems.length && !n.children.length && (
               <div className="py-1 text-[11px] italic text-[#94A3B8]" style={{ paddingLeft: 26 + depth * 14 }}>
                 No matching signals
