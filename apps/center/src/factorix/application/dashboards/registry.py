@@ -410,6 +410,7 @@ _TYPES: tuple[WidgetType, ...] = (
         ), roles=(RoleSpec("x", "X axis", True), RoleSpec("y", "Y axis", True))),
     _wt("latest_table", "Latest values", "table", "Latest value, quality and freshness of up to 50 sources.", "table",
         (4, 6), (3, 3), (1, 50), ("any",), "none", (
+            _bool("show_edge_health", "Edge status and freshness for bound signals", False),
             _bool("show_resource", "Show resource", True),
             _bool("show_unit", "Show unit", True),
             _bool("show_freshness", "Show freshness", True),

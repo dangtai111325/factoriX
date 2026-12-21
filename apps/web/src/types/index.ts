@@ -174,6 +174,9 @@ export type SignalDataType = 'analog' | 'boolean' | 'integer' | 'string' | 'calc
 
 export type SignalBindingType = StructuredProtocol | 'modbus_register' | 'opcua_node' | 'mqtt_jsonpath' | 'http_json' | 'http_jsonpath' | 'websocket_jsonpath' | 'calculated_ast';
 
+export type EdgeSignalState = Pick<SignalItem,
+  'id' | 'quality' | 'freshness' | 'originInstallationId' | 'originLabel' | 'linkStatus' | 'lastAcquiredAt' | 'receivedTime'>;
+
 export interface SignalItem {
   id: string;
   name: string;

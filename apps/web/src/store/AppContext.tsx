@@ -7,6 +7,7 @@ import {
   ConnectionItem,
   DiagnosticItem,
   EdgeItem,
+  EdgeSignalState,
   DataModelSummary,
   LayoutMachineNode,
   PlantScope,
@@ -122,7 +123,7 @@ interface AppContextType {
   edges: EdgeItem[]
   signals: SignalItem[]
   /** Quality/freshness only, across all authorized signals already loaded by this provider. */
-  installationSignalStates: Array<Pick<SignalItem, 'quality' | 'freshness'>>
+  installationSignalStates: EdgeSignalState[]
   layoutNodes: LayoutMachineNode[]
   /** Data models (GET /api/v1/data-models), for counts and search. */
   dataModels: DataModelSummary[]
@@ -766,7 +767,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     [signals, currentPlant.id, resourceIds],
   )
   const installationSignalStates = useMemo(
-    () => signals.map(({ quality, freshness }) => ({ quality, freshness })),
+    () => signals.map(({ id, quality, freshness, originInstallationId, originLabel, linkStatus, lastAcquiredAt, receivedTime }) =>
+      ({ id, quality, freshness, originInstallationId, originLabel, linkStatus, lastAcquiredAt, receivedTime })),
     [signals],
   )
 
