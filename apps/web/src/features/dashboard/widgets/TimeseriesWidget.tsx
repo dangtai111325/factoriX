@@ -20,7 +20,7 @@ import type { ThemeTokens, WidgetRendererProps } from '../types';
 import { edgeDisplayName, formatValue, isNumber } from '../format';
 import { useOptionalRuntime } from '../runtime/RuntimeProvider';
 import { sampleAtTime } from '../runtime/timeSync';
-import { formatDuration, historyNotes, isNumericSeries, numericPoints, seriesLegendLabels, seriesProvenance, stats, timeFull, timeTick, uniqueNotes, unitOf, withGaps } from './data';
+import { formatDuration, historyNotes, isNumericSeries, numericPoints, seriesLegendCaptions, seriesLegendLabels, seriesProvenance, stats, timeFull, timeTick, uniqueNotes, unitOf, withGaps } from './data';
 import { dotHtml, EChart, esc, timeAxis, tooltipBase, valueAxisStyle, type ChartOption, type EChartsInstance } from './EChart';
 import { BodyMessage, clamp, decimalsOf, fontScale, FOOTNOTE_H, Footnote, hexAlpha, optBool, optEnum, optInt, optNum, optNumOrNull, optStr, optThresholds, seriesColor } from './shared';
 
@@ -34,6 +34,7 @@ const GET_IDLE_SYNC_SNAP = () => IDLE_SYNC_SNAP;
 interface Prepared {
   id: string;
   name: string;
+  caption: string;
   color: string;
   unit: string;
   axis: number;
@@ -101,6 +102,7 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
     const notes: string[] = [];
     const list: Prepared[] = [];
     const legendNames = seriesLegendLabels(data.series);
+    const captions = seriesLegendCaptions(data.series);
     data.series.forEach((s, i) => {
       const legend = legendNames[i] || s.label;
       if (s.error) {
@@ -130,6 +132,7 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
       list.push({
         id: s.binding?.id || `s${i}`,
         name: legend,
+        caption: captions[i] || legend,
         color: seriesColor(s, i, theme),
         unit: unitOf(s) || '',
         axis: 0,
@@ -229,7 +232,8 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
           formatter: (name: string) => {
             const p = byName.get(name);
             const extra = p ? legendText(p) : '';
-            return extra ? (legendPos === 'right' ? `${name}\n{v|${extra}}` : `${name} {v|${extra}}`) : name;
+            const caption = p?.caption || name;
+            return extra ? (legendPos === 'right' ? `${caption}\n{v|${extra}}` : `${caption} {v|${extra}}`) : caption;
           },
           tooltip: { show: true },
           ...(legendPos === 'right'

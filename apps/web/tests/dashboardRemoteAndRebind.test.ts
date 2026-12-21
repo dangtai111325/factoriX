@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { summarizeFreshness } from '../src/features/dashboard/runtime/freshness';
 import { capabilityBadge } from '../src/features/dashboard/sources';
 import { diagnoseBindings, diagnosticFromResolved, matchRebindCandidates, sourceErrorDetail } from '../src/features/dashboard/diagnostics';
-import { seriesLegendLabel, seriesLegendLabels } from '../src/features/dashboard/widgets/data';
+import { seriesLegendCaptions, seriesLegendLabel, seriesLegendLabels } from '../src/features/dashboard/widgets/data';
 import { LATEST_POLICY_NOTE, isLatestOnlySeries, provenanceSummary } from '../src/pages/historian/historianModel';
 import type { ResolvedSource, SeriesData, SourceItem } from '../src/features/dashboard/types';
 
@@ -51,6 +51,13 @@ test('series legend label includes Factory / Machine / Signal / unit and Edge or
     provenance: { owner_kind: 'EDGE_MIRROR', origin_label: 'Plant A Edge', link_status: 'ONLINE', effective_mode: 'LATEST', read_only: true },
   };
   assert.match(seriesLegendLabel(mirrored), /^Edge: Plant A Edge \/ Plant 1 \/ Line 1 \/ Machine A \/ spindle_speed \/ rpm$/);
+
+  const alias = { ...mirrored, binding: { ...local.binding!, label: 'Speed' } };
+  const remote = { ...alias, provenance: { ...mirrored.provenance!, origin_label: 'Edge 02' } };
+  assert.deepEqual(seriesLegendCaptions([alias, remote]), ['Edge Plant A Edge · Speed · rpm', 'Edge 02 · Speed · rpm']);
+  assert.deepEqual(seriesLegendCaptions([local]), [seriesLegendLabel(local)]);
+  assert.deepEqual(seriesLegendCaptions([alias, alias]), seriesLegendLabels([alias, alias]));
+  assert.match(seriesLegendLabel(remote), /Plant 1 .*Machine A .*spindle_speed/);
 
   const duplicate = seriesLegendLabels([local, { ...local }]);
   assert.equal(duplicate[0], duplicate[1].replace(/ \(2\)$/, ''));

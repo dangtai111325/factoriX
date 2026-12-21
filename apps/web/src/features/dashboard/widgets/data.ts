@@ -8,7 +8,7 @@
  *   a mode label ("Avg · 1h") plus fidelity notes (downsampled → bucket averages, truncated, server notes).
  */
 import type { DataState, HistoryData, HistoryPoint, SeriesData } from '../types';
-import { isNumber, reduce, type ValueMode } from '../format';
+import { edgeDisplayName, isNumber, reduce, type ValueMode } from '../format';
 
 export interface NumPoint {
   t: number;
@@ -325,15 +325,38 @@ export function seriesLegendLabel(s: SeriesData): string {
   return seriesLegendParts(s).join(' / ');
 }
 
-/** Unique labels for a list of series (duplicate names get a deterministic ordinal suffix). */
-export function seriesLegendLabels(list: SeriesData[]): string[] {
+// Reserve user-authored labels before assigning suffixes (e.g. "A", "A", "A (2)").
+function uniqueLabels(labels: string[]): string[] {
+  const reserved = new Set(labels);
   const counts = new Map<string, number>();
-  return list.map((s) => {
-    const base = seriesLegendLabel(s);
-    const n = (counts.get(base) ?? 0) + 1;
+  return labels.map((base) => {
+    let n = (counts.get(base) ?? 0) + 1;
+    while (n > 1 && reserved.has(`${base} (${n})`)) n++;
     counts.set(base, n);
     return n === 1 ? base : `${base} (${n})`;
   });
+}
+
+export function seriesLegendLabels(list: SeriesData[]): string[] {
+  return uniqueLabels(list.map(seriesLegendLabel));
+}
+
+/** Compact explicit aliases only. Keep origin and unit visible and full paths for ambiguous aliases. */
+export function seriesLegendCaptions(list: SeriesData[]): string[] {
+  const captions = list.map((s) => {
+    const alias = s.binding?.label?.trim();
+    if (!alias) return seriesLegendLabel(s);
+    const prov = seriesProvenance(s);
+    const origin = prov.mirror ? edgeDisplayName(prov.originLabel || 'mirror') : '';
+    return [origin, alias, unitOf(s)].filter(Boolean).join(' · ');
+  });
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const caption of captions) {
+    if (seen.has(caption)) ambiguous.add(caption);
+    seen.add(caption);
+  }
+  return uniqueLabels(captions.map((caption, i) => ambiguous.has(caption) ? seriesLegendLabel(list[i]) : caption));
 }
 
 export function isNumericSeries(s: SeriesData): boolean {
