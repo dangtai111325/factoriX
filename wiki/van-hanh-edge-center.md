@@ -94,3 +94,7 @@ Trong chi tiết kết nối, **Last reported success** là mốc thành công m
 Trên Signals, tìm theo mã hoặc tên tín hiệu, máy, Edge hay kết nối. Với máy trùng tên, kiểm tra cả nhãn Edge trên danh sách chọn. Bộ lọc cây áp dụng cho nhánh, còn danh sách Resource giới hạn đúng tài nguyên.
 
 **Export CSV** hiển thị số dòng sẽ xuất theo thứ tự sắp xếp đang chọn trên mọi trang. Nếu đã đánh dấu một số dòng ở Edge, chỉ các dòng được đánh dấu và còn khớp bộ lọc mới được xuất. Khi không còn dòng phù hợp, nút xuất bị khóa. Các cột cuối tách tên Edge, kết nối, mã thiết bị, ID tín hiệu tại nơi xuất, ID hệ thống nguồn và ID tín hiệu gốc khi có. Đơn vị bỏ trống vẫn để trống.
+
+### Khi nhiều tín hiệu cùng bị trễ
+
+So thời điểm đọc tại Edge với thời điểm nhận ở Center trên cùng tín hiệu. Nếu máy vẫn báo online, kiểm tra thêm số bản ghi chờ, tốc độ tiến của checkpoint và chênh lệch bộ đếm deadlock PostgreSQL giữa hai lần đo. Một giao dịch bị hủy do khóa chéo có thể tạo khoảng trễ dù hàng đợi đã về 0 khi mở giao diện. Bộ đếm cộng dồn từ trước khi nâng cấp nên cần ghi cả hai mốc.
