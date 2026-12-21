@@ -385,3 +385,25 @@ async def test_structural_pairs_are_available_without_tenant_migration(monkeypat
         assert await resources._is_standard_containment(None, uuid4(), *pair, "CONTAINS")
     db_query.assert_not_awaited()
     assert not await resources._is_standard_containment(None, uuid4(), "area", "site", "CONTAINS")
+
+
+@pytest.mark.asyncio
+async def test_archive_picker_reads_only_local_non_root_and_root_resources(monkeypatch):
+    from unittest.mock import AsyncMock
+    from factorix.modules import resources
+
+    rows = AsyncMock(return_value=[])
+    mounted = AsyncMock()
+    monkeypatch.setattr(resources, "fetch_all", rows)
+    monkeypatch.setattr(resources, "_load_mounted_rows_safe", mounted)
+    tenant = uuid4()
+    result = await resources.list_resources(
+        None, tenant, parent_id=None, query=None, type_key=None,
+        include_archived=False, limit=10, cursor=None, view="archived",
+    )
+    assert result == {"items": [], "next_cursor": None}
+    _, statement, params = rows.await_args.args
+    assert "r.archived_at IS NOT NULL" in statement and "r.status = 'ARCHIVED'" in statement
+    assert "NOT EXISTS" not in statement
+    assert params["tenant_id"] == tenant and params["limit"] == 11
+    mounted.assert_not_awaited()

@@ -45,6 +45,7 @@ import { AddResourceModal, NewResourceInput } from '../../components/modals/AddR
 import { EditResourceModal } from '../../components/modals/EditResourceModal';
 import { MoveResourceModal } from '../../components/modals/MoveResourceModal';
 import { ImportTopicsModal } from '../../components/modals/ImportTopicsModal';
+import { ArchivedResourcesDialog } from './ArchivedResourcesDialog';
 import { ArchiveResourceModal } from '../../components/modals/ArchiveResourceModal';
 import {
   CloneResourceModal,
@@ -346,6 +347,7 @@ export const FactoryStructurePage: React.FC = () => {
   const [editTargetId, setEditTargetId] = useState<string | null>(null);
   const [moveTargetId, setMoveTargetId] = useState<string | null>(null);
   const moveDeepLinkPending = useRef(searchParams.get('modal') === 'move');
+  const [showArchived, setShowArchived] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [archiveTarget, setArchiveTarget] = useState<ResourceNode | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ResourceNode | null>(null);
@@ -1108,6 +1110,21 @@ export const FactoryStructurePage: React.FC = () => {
     );
   }
 
+  const archivedDialog = showArchived && canDelete && (
+    <ArchivedResourcesDialog
+      onClose={() => setShowArchived(false)}
+      onRestored={(row, skipped) => {
+        setShowArchived(false);
+        expectModel((list) => list.some((item) => item.id === row.id));
+        notifyModelChanged('resource');
+        notifyCatalogChanged('resources', 'signals');
+        void safeRefresh();
+        setHistoryTick((value) => value + 1);
+        showToast({ message: `Restored “${row.name}”${skipped ? ` · ${skipped} signal keys already in use` : ''}`, tone: 'info' });
+      }}
+    />
+  );
+
   if (!selectedResource) {
     return (
       <div className="space-y-4">
@@ -1126,9 +1143,15 @@ export const FactoryStructurePage: React.FC = () => {
           <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setIsAddModalOpen(true)}>
             Add resource
           </Button>
-          <Button variant="secondary" icon={<UploadCloud className="w-4 h-4" />} onClick={() => setIsImportModalOpen(true)}>
-            Import from MQTT topics
-          </Button>
+          {canDelete && <Button variant="secondary" icon={<Archive className="w-4 h-4" />} onClick={() => setShowArchived(true)}>
+            Archived resources
+          </Button>}
+          {capabilities.can_manage_local_resources && (
+            <Button variant="secondary" icon={<UploadCloud className="w-4 h-4" />} onClick={() => setIsImportModalOpen(true)}>
+              Import from MQTT topics
+            </Button>
+          )}
+          {archivedDialog}
         </div>
         <AddResourceModal
           isOpen={isAddModalOpen}
@@ -1211,12 +1234,18 @@ export const FactoryStructurePage: React.FC = () => {
             ariaLabel="More hierarchy actions"
             icon={<MoreHorizontal className="w-4 h-4" />}
             items={[
-              {
+              ...(canDelete ? [{
+                key: 'archived',
+                label: 'Archived resources…',
+                icon: <Archive className="w-4 h-4" />,
+                onSelect: () => setShowArchived(true),
+              }] : []),
+              ...(capabilities.can_manage_local_resources ? [{
                 key: 'import',
                 label: 'Import from MQTT topics…',
                 icon: <UploadCloud className="w-4 h-4" />,
                 onSelect: () => setIsImportModalOpen(true),
-              },
+              }] : []),
               {
                 key: 'refresh',
                 label: 'Reload model',
@@ -1231,6 +1260,7 @@ export const FactoryStructurePage: React.FC = () => {
         </div>
       </div>
 
+      {archivedDialog}
       {pageError && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex items-start justify-between gap-3">
           <span>{pageError}</span>

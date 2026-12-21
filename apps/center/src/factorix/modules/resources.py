@@ -1063,7 +1063,10 @@ async def list_resources(
     limit = min(max(limit, 1), MAX_PAGE)
     params: dict[str, Any] = {"tenant_id": tenant_id, "limit": limit + 1}
     where = ["r.tenant_id = :tenant_id"]
-    if not include_archived:
+    archived_only = view == "archived"
+    if archived_only:
+        where.append("r.archived_at IS NOT NULL AND r.status = 'ARCHIVED'")
+    elif not include_archived:
         where.append("r.archived_at IS NULL")
     if type_key:
         where.append("t.key = :type_key")
@@ -1082,7 +1085,7 @@ async def list_resources(
             """
         )
         params["parent_id"] = parse_uuid(parent_id)
-    elif view != "all" and parent_id is None and not query and not type_key:
+    elif view not in {"all", "archived"} and parent_id is None and not query and not type_key:
         where.append(
             """
             NOT EXISTS (
@@ -1116,7 +1119,8 @@ async def list_resources(
         LIMIT :limit
     """
     local_items = await fetch_all(session, sql, params)
-    mounted_all = await _load_mounted_rows_safe(session, tenant_id)
+    # Archived mirrors are managed exclusively on the owning Edge.
+    mounted_all = [] if archived_only else await _load_mounted_rows_safe(session, tenant_id)
     mounted_filtered = _filter_mounted_rows(
         mounted_all,
         parent_id=parent_id,
