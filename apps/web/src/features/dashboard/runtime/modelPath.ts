@@ -35,6 +35,15 @@ export function parseModelToken(token: string): { modelId: string; path: string 
   return m ? { modelId: m[1], path: m[2] } : null;
 }
 
+/** Use one sample for body, errors and quality. Older reads cannot overwrite a newer push. */
+export function acceptModelSample(current: number | null, incoming: number | null, pushed: boolean): boolean {
+  return current === null || (incoming !== null && (incoming > current || (pushed && incoming === current)));
+}
+
+export function modelFieldQuality(fields?: Array<{ path: string; quality: string; reason?: string | null }>) {
+  return fields ? new Map(fields.map((f) => [f.path, { quality: f.quality, reason: f.reason ?? null }])) : null;
+}
+
 export function samePath(a: string, b: string): boolean {
   return splitFieldPath(a).join('\u0001') === splitFieldPath(b).join('\u0001');
 }

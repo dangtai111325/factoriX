@@ -36,7 +36,7 @@ import { Tabs } from '../../components/common/Tabs';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { useApp } from '../../store/AppContext';
 import { subscribeModels, subscribeSignals, serverNowMs } from '../../lib/liveStream';
-import { extractField } from '../../features/dashboard/runtime/modelPath';
+import { extractField, samePath } from '../../features/dashboard/runtime/modelPath';
 import {
   createExportJob,
   deleteView,
@@ -433,7 +433,8 @@ export const HistorianExplorerPage: React.FC = () => {
             if (!m || m.modelId !== msg.group_id) continue;
             const found = extractField(body, m.path);
             if (!found.found) continue;
-            queueLive(token, pushedPoint(token, t, found.value, '', 'MODEL_SAMPLE'));
+            const quality = msg.fields?.find((f) => samePath(f.path, m.path))?.quality;
+            queueLive(token, pushedPoint(token, t, found.value, quality?.toUpperCase() ?? '', 'MODEL_SAMPLE'));
           }
         }),
       );

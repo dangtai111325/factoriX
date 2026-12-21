@@ -9,7 +9,7 @@ Every RUNNING model is sampled every ``sample_ms`` (independent of the collector
    the ``observations (tenant_id, signal_id, source_time DESC)`` index and are cached;
 3. stores the ordered JSON text in ``model_state`` and appends it to the ``model_snapshots`` ring
    (last :data:`SNAPSHOT_KEEP` per model, pruned continuously);
-4. pushes ``{"type": "model_body", group_id, body, sampled_at, errors}`` to ``/stream``
+4. pushes ``{"type": "model_body", group_id, body, sampled_at, errors, fields}`` to ``/stream``
    subscribers through the after-commit queue.
 
 A body is produced every period even when nothing changed (live heartbeat). The engine yields to
@@ -960,8 +960,18 @@ class ModelDef:
     samples_since_prune: int = 0
 
 
-def body_message(model_id: Any, body: str, sampled_at: datetime, errors: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"type": "model_body", "group_id": str(model_id), "body": body, "sampled_at": R.fmt_ts(sampled_at), "errors": errors}
+def body_message(
+    model_id: Any, body: str, sampled_at: datetime, errors: list[dict[str, Any]],
+    *, field_quality: Mapping[str, tuple[str, str | None]] | None = None,
+) -> dict[str, Any]:
+    """Publish values and verdicts from one evaluation, without altering ordered body text."""
+    message = {"type": "model_body", "group_id": str(model_id), "body": body, "sampled_at": R.fmt_ts(sampled_at), "errors": errors}
+    if field_quality is not None:
+        message["fields"] = [
+            {"path": path, "quality": quality.lower(), **({"reason": reason} if reason else {})}
+            for path, (quality, reason) in field_quality.items()
+        ]
+    return message
 
 
 class ModelEngine:
@@ -1161,7 +1171,9 @@ class ModelEngine:
                         "error_count": len(errors),
                     }
                 )
-                queue_stream_event(session, "model_body", tenant_id, body_message(model.id, result.text, now, errors), group_id=model.id)
+                field_quality = storage_model_recorder.field_quality_map(model.compiled, result, model_qualities)
+                payload = body_message(model.id, result.text, now, errors, field_quality=field_quality)
+                queue_stream_event(session, "model_body", tenant_id, payload, group_id=model.id)
                 if storage_model_recorder.has_targets(tenant_id, model.id):
                     recorded.setdefault(tenant, []).append(
                         storage_model_recorder.ModelResult(
@@ -1169,7 +1181,7 @@ class ModelEngine:
                             model_revision=model.version,
                             sampled_at=now,
                             body=result.body,
-                            field_quality=storage_model_recorder.field_quality_map(model.compiled, result, model_qualities),
+                            field_quality=field_quality,
                             # R2-20: a mapping field's own sample time (guide D2 field provenance)
                             field_source_ts=storage_model_recorder.field_source_times(
                                 model.compiled,

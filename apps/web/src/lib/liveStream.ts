@@ -84,6 +84,8 @@ export interface ModelBodyMsg {
   body: string
   /** Sample time (ISO ms Z); pushed every sample_ms while the model runs. */
   sampled_at?: string | null
+  /** Verdicts from this exact evaluation. Older publishers may omit them. */
+  fields?: Array<{ path: string; quality: string; reason?: string | null }>
   /** Runtime errors of this sample: [{path, node_id?, code, message}]. */
   errors?: Array<{ path?: string; node_id?: string; code?: string; message?: string }>
 }

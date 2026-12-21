@@ -1,3 +1,4 @@
+import { acceptModelSample, modelFieldQuality } from '../src/features/dashboard/runtime/modelPath';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
@@ -192,4 +193,16 @@ test('freshness includes unresolved sources which have no live subscription', ()
   assert.equal(summarizeFreshness({ ...counts, fresh: 0 }).state, 'bad');
   assert.equal(summarizeFreshness({ ...counts, unresolved: 0 }).state, 'fresh');
   assert.equal(summarizeFreshness({ ...counts, fresh: 0, unresolved: 0 }).state, 'empty');
+});
+
+test('model quality changes with each body and a late HTTP result cannot regress it', () => {
+  assert.equal(acceptModelSample(null, 100, false), true);
+  assert.equal(acceptModelSample(100, 101, true), true);
+  assert.equal(acceptModelSample(101, 100, false), false);
+  assert.equal(acceptModelSample(101, 101, false), false);
+  assert.equal(acceptModelSample(101, 101, true), true);
+  assert.equal(acceptModelSample(101, null, false), false);
+  assert.equal(modelFieldQuality([{ path: 'rate', quality: 'bad', reason: 'TIME_SKEW' }])?.get('rate')?.reason, 'TIME_SKEW');
+  assert.deepEqual(modelFieldQuality([{ path: 'rate', quality: 'good' }])?.get('rate'), { quality: 'good', reason: null });
+  assert.equal(modelFieldQuality(undefined), null);
 });

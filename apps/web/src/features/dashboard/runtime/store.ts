@@ -49,7 +49,7 @@ import type {
 } from '../types';
 import { summarizeFreshness, type FreshnessSummary } from './freshness';
 export type { FreshnessState, FreshnessSummary } from './freshness';
-import { extractField, parseModelToken, samePath } from './modelPath';
+import { acceptModelSample, extractField, modelFieldQuality, parseModelToken, samePath } from './modelPath';
 
 // ------------------------------------------------------------------ public shapes
 
@@ -205,6 +205,8 @@ function modelFieldVerdict(q: string | undefined): Pick<RawLatest, 'quality' | '
       return { quality: 'BAD', freshness: null, effective_status: 'BAD', reason_code: null };
     case 'missing':
       return { quality: 'BAD', freshness: null, effective_status: 'BAD', reason_code: 'SOURCE_MISSING' };
+    case 'delayed':
+      return { quality: null, freshness: 'DELAYED', effective_status: 'DELAYED', reason_code: null };
     case 'stale':
       return { quality: null, freshness: 'STALE', effective_status: 'STALE', reason_code: null };
     case 'paused':
@@ -291,7 +293,7 @@ export class DashboardRuntimeStore {
   freshnessSummary(): FreshnessSummary {
     let fresh = 0, stale = 0, delayed = 0, noData = 0, bad = 0, unknown = 0;
     const lost = this.contactLost;
-    const now = Date.now();
+    const now = serverNowMs();
     const classify = (raw: RawLatest | null): void => {
       if (!raw) {
         unknown++;
@@ -320,6 +322,7 @@ export class DashboardRuntimeStore {
       else if (lost && st.hasBody) stale++;
       else if (!st.hasBody || st.sampledAt === null) noData++;
       else if (now - st.sampledAt > 120_000) stale++;
+      else if (st.errors.length) bad++;
       else fresh++;
     }
     let unresolved = 0;
@@ -659,13 +662,14 @@ export class DashboardRuntimeStore {
     if (!st || st.fetching) return;
     st.fetching = true;
     st.lastFetch = Date.now();
+    const requestedVersion = st.version;
     try {
       const res = await getModelLatest(modelId);
       this.contact();
       const cur = this.models.get(modelId);
-      if (!cur) return;
+      if (cur !== st) return;
       const at = parseTs(res.sampled_at);
-      if (!cur.hasBody || cur.sampledAt === null || (at !== null && at >= cur.sampledAt)) {
+      if (!cur.hasBody || acceptModelSample(cur.sampledAt, at, false)) {
         let body: unknown = null;
         let ok = false;
         if (res.body !== null) {
@@ -680,22 +684,22 @@ export class DashboardRuntimeStore {
         cur.hasBody = ok;
         cur.sampledAt = at;
         cur.errors = res.errors;
+        cur.fieldQuality = modelFieldQuality(res.fields);
       }
-      if (res.fields) cur.fieldQuality = new Map(res.fields.map((f) => [f.path, { quality: f.quality, reason: f.reason ?? null }]));
       cur.loaded = true;
       cur.loadError = null;
       cur.version++;
       if (cur.sampledAt !== null) this.lastUpdateAt = Math.max(this.lastUpdateAt ?? 0, cur.sampledAt);
     } catch (error) {
       const cur = this.models.get(modelId);
-      if (cur) {
+      if (cur === st && cur.version === requestedVersion) {
         cur.loaded = true;
         cur.loadError = errorLine(error, 'Could not read the latest model sample.');
         cur.version++;
       }
     } finally {
       const cur = this.models.get(modelId);
-      if (cur) cur.fetching = false;
+      if (cur === st) cur.fetching = false;
       this.emit();
     }
   }
@@ -711,11 +715,13 @@ export class DashboardRuntimeStore {
       return;
     }
     const at = parseTs(msg.sampled_at) ?? serverNowMs();
-    if (st.sampledAt !== null && at < st.sampledAt) return;
+    if (!acceptModelSample(st.sampledAt, at, true)) return;
     st.body = body;
     st.hasBody = true;
     st.sampledAt = at;
-    if (msg.errors !== undefined) st.errors = Array.isArray(msg.errors) ? msg.errors : [];
+    st.errors = Array.isArray(msg.errors) ? msg.errors : [];
+    st.fieldQuality = modelFieldQuality(msg.fields);
+    st.loadError = null;
     st.loaded = true;
     st.version++;
     this.lastUpdateAt = Math.max(this.lastUpdateAt ?? 0, at);

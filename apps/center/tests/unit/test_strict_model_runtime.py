@@ -154,6 +154,14 @@ def test_runtime_unchanged_inputs_expire_and_storage_metadata_timestamps() -> No
     expired_quality = SR.field_quality_map(compiled, expired, qualities)
     assert expired_quality["factory_01_production_rate"][0] == "BAD"
     assert expired_quality["factory_01_production_rate"][1] == SM.REASON_AGE
+    for evaluation, verdicts, expected in ((expired, expired_quality, "bad"), (passed, field_quality, "good")):
+        message = E.body_message("model", evaluation.text, NOW, evaluation.errors, field_quality=verdicts)
+        fields = {item["path"]: item for item in message["fields"]}
+        assert message["body"] == evaluation.text
+        assert fields["total_power"]["quality"] == expected
+        assert fields["factory_01_production_rate"]["quality"] == expected
+        assert fields["coverage"]["quality"] == "good"
+        assert fields["total_power"].get("reason") == (SM.REASON_AGE if expected == "bad" else None)
 
 
 def test_strict_origin_issues_requires_confirmed_replica_membership(monkeypatch) -> None:

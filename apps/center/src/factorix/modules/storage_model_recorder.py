@@ -596,6 +596,11 @@ def field_quality_map(compiled: Any, result: Any, qualities: Mapping[str, str | 
         q = worst_quality(qualities.get(str(s).lower()) or "NO_DATA" for s in sids)
         out[path] = (q, None if q == "GOOD" else f"source {q.lower()}")
     if getattr(compiled, "strict", None) is not None and isinstance(result.body, Mapping):
+        # Strict outputs may be generated without explicit fields in the template.
+        for key in ("total_production_rate", "total_power", "specific_energy_rate"):
+            if key in result.body:
+                reason = errors.get(f"/{key}")
+                out[SB.normalize_field_path(key)] = ("BAD", reason) if reason else ("GOOD", None)
         for key in ("status", "reason", "evaluated_at", "publish_timestamp", "source_timestamp", "coverage", "inputs"):
             path = SB.normalize_field_path(key)
             if path not in out and key in result.body:
