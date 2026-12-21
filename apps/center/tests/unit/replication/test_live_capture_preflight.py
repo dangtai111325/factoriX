@@ -82,3 +82,22 @@ async def test_wss_latest_only_avoids_history_index_reads(monkeypatch):
         Connection(), tenant_id=uuid4(), latest_rows=[], td_records=[]
     )
     assert result == {"skipped_policy": 1, "captured": 0, "quota_gaps": 0}
+
+
+@pytest.mark.parametrize("intent", [True, False])
+@pytest.mark.parametrize("mode,rules,expected", [
+    ("LATEST", [], []),
+    ("FULL_HISTORY", [], ["a", "b"]),
+    ("LOCAL_ONLY", [{"mode": "FULL_HISTORY", "selector_kind": "signal", "selector_id": "a"}], ["a"]),
+    ("LATEST", [{"mode": "FULL_HISTORY", "selector_kind": "field", "selector_id": "b"}], ["b"]),
+    ("LATEST", [{"mode": "FULL_HISTORY", "selector_kind": "resource", "selector_id": "plant"}], ["a", "b"]),
+    ("LATEST", None, ["a", "b"]),
+])
+def test_scope_history_journal_by_policy_without_excluding_possible_matches(intent, mode, rules, expected):
+    from factorix.application.replication.capture import _history_candidates
+
+    records = [dict(stream_kind="signal_operational", source_id=k) for k in ("a", "b")]
+    if intent:
+        records = [(r, {}) for r in records]
+    selected = _history_candidates({"default_mode": mode, "rules_json": rules}, records, intent=intent)
+    assert [(r[0] if intent else r)["source_id"] for r in selected] == expected

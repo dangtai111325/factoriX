@@ -676,6 +676,35 @@ async def _insert_gap_groups_in_conn(
     return len(groups)
 
 
+def _history_candidates(policy: dict[str, Any], records: list, *, intent: bool = False) -> list:
+    """Exclude only streams provably outside the active history policy.
+
+    A broad selector may cover an entire subtree, so leave such batches to
+    normal scope resolution. Narrow opt-ins only need intents for those IDs.
+    This is a filter, never an authorization grant. Commit and send still
+    revalidate the then-current policy, scope and epoch.
+    """
+    if policy.get("default_mode") not in ("LATEST", "LOCAL_ONLY"):
+        return records
+    rules = policy.get("rules_json")
+    if isinstance(rules, str):
+        rules = json.loads(rules)
+    if not isinstance(rules, list):
+        return records
+    sources = set()
+    for rule in rules:
+        if rule.get("mode") != "FULL_HISTORY":
+            continue
+        if rule.get("selector_kind") not in ("signal", "model", "field"):
+            return records
+        sources.add(str(rule["selector_id"]))
+
+    def needed(record):
+        return record["stream_kind"] not in HISTORY_STREAMS or str(record["source_id"]) in sources
+
+    return [item for item in records if needed(item[0] if intent else item)]
+
+
 async def stage_capture_intents_in_pool(
     pool: Any, *, tenant_id: UUID, batch_id: UUID, owner_id: str, owner_lock_key: int | None,
     intents: list[tuple[dict[str, Any], dict[str, Any]]], lease_seconds: int = 120,
@@ -694,10 +723,14 @@ async def stage_capture_intents_in_pool(
         async with conn.transaction():
             await _lock_capture_conn(conn)
             state = await conn.fetchrow("""
-                SELECT COALESCE(pt.live_transport, 'LEGACY') AS live_transport
-                FROM installation_profile ip, peer_trust pt
+                SELECT COALESCE(pt.live_transport, 'LEGACY') AS live_transport,
+                       p.default_mode, p.rules_json
+                FROM installation_profile ip
+                JOIN peer_trust pt ON pt.tenant_id = $1
+                LEFT JOIN sync_policies p ON p.tenant_id = pt.tenant_id
+                    AND p.origin_installation_id = ip.installation_id
                 WHERE ip.singleton_id = 1 AND ip.role = 'EDGE'
-                  AND pt.tenant_id = $1 AND pt.direction = 'EDGE_TO_CENTER'
+                  AND pt.direction = 'EDGE_TO_CENTER'
                   AND pt.state IN ('ACTIVE', 'ROTATING')
                 LIMIT 1
             """, tenant_id)
@@ -708,6 +741,9 @@ async def stage_capture_intents_in_pool(
                     (record, probe) for record, probe in intents
                     if str(record.get("stream_kind") or "") not in LIVE_STREAMS
                 ]
+                # Raw is always written locally according to its own policy.
+                # Only replicated history needs the extra pre-TD crash journal.
+                intents = _history_candidates(dict(state), intents, intent=True)
                 if not intents:
                     return []
             rows = [dict(id=uuid4(), stream_kind=r["stream_kind"], source_kind=r["source_kind"],
@@ -985,11 +1021,18 @@ async def capture_ingestion_batch_in_conn(
     if policy and isinstance(policy.get("rules_json"), str):
         policy["rules_json"] = json.loads(policy["rules_json"])
     revision = int((policy or {}).get("revision") or 1)
+    skipped = 0
+    if _peer_live_transport(trust) == "WSS_V1":
+        candidates = _history_candidates(policy or {}, records)
+        skipped = len(records) - len(candidates)
+        if not candidates:
+            return {**zero, "skipped_policy": skipped}
+        records = candidates
     parents = {
         str(r["id"]): str(r["parent_id"]) if r["parent_id"] else None
         for r in await conn.fetch("SELECT id, parent_id FROM resources WHERE tenant_id = $1", tenant_id)
     }
-    captured = skipped = added_bytes = 0
+    captured = added_bytes = 0
     overflow: list[dict[str, Any]] = []
     quota = sync_quota_bytes()
     now = utcnow()
