@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Clock, Copy, CopyPlus, Download, Pause, Pencil, Play, Radio, RefreshCw, Send, Trash2 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { errorText, getModel, getSnapshots } from './api';
+import { useCatalogSync } from '../../lib/catalogSync';
 import { strictHealth } from './strictHealth';
 import { serverNowMs } from '../../lib/liveStream';
 import { useCatalog, useModelBody, useModelQuality } from './hooks';
@@ -39,17 +40,24 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
   const { index } = useCatalog();
   const now = useNow(1000);
 
+  const requestId = useRef(0);
   const load = useCallback(async () => {
+    const request = ++requestId.current;
     try {
-      setDetail(await getModel(modelId));
+      const updated = await getModel(modelId);
+      if (request !== requestId.current) return;
+      setDetail(updated);
       setError(null);
     } catch (err) {
-      setError(errorText(err, 'Could not load the model.'));
+      if (request === requestId.current) setError(errorText(err, 'Could not load the model.'));
     }
   }, [modelId]);
   useEffect(() => {
     void load();
+    return () => { requestId.current += 1; };
   }, [load, refreshToken]);
+  // The live body can recover independently of the editor's reference diagnostics.
+  useCatalogSync(['resources', 'signals', 'data_models'], () => void load());
 
   const info: ModelListItem | null = detail || summary;
   const running = info?.state === 'RUNNING';
@@ -189,9 +197,9 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
       </div>
 
       {error && info && <Banner tone="warning">{error}</Banner>}
-      {(detail?.issues || []).some((i) => i.severity !== 'warning' || i.code === 'MISSING_REF') && (
+      {!(evaluation && running) && (detail?.issues || []).some((i) => i.severity !== 'warning' || i.code === 'MISSING_REF') && (
         <Banner tone="warning">
-          Some references point to deleted or archived data. Those fields output null; the model keeps running. Edit the model to fix them.
+          Some inputs are unavailable. Check the source status and sharing rules before changing the model.
         </Banner>
       )}
       {running && !evaluation && q.quality && q.quality.pausedSources.length > 0 && (

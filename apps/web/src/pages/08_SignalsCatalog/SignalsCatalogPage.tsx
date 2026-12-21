@@ -40,7 +40,7 @@ import { sortBySourceOrder } from './signalOrder';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { api } from '../../api/client';
 import { PROTOCOL_LABEL } from '../../lib/protocols';
-import { DELAYED_HINT, delayLabel, formatCurrentSignalValue, formatTimestamp, formatValue, isDimmedValue, normalizeQuality, timeAgo } from '../../lib/format';
+import { DELAYED_HINT, delayLabel, formatCurrentSignalValue, formatTimestamp, isDimmedValue, normalizeQuality, timeAgo } from '../../lib/format';
 import { historianLinkForSignal } from './historianLink';
 import { fetchSignalUsage, fetchSignalsUsage } from '../../lib/impactApi';
 import { indeterminateRef, useRangeSelection } from './useRangeSelection';
@@ -1079,7 +1079,7 @@ export const SignalsCatalogPage: React.FC = () => {
                         <div
                           className={`text-[22px] font-black font-mono tabular-nums truncate ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
                         >
-                          {formattedVal}
+                          <SignalReading text={formattedVal} unit={sig.unit} />
                         </div>
                         <DelayNote sig={sig} />
                       </div>
@@ -1119,18 +1119,20 @@ export const SignalsCatalogPage: React.FC = () => {
                   <table className="w-full min-w-[1040px] text-left text-[12px]">
                     <thead className="bg-[#F8FAFC] border-b border-[#CBD5E1] text-[#657794] font-semibold uppercase text-[10px] tracking-wider">
                       <tr>
-                        <th className="py-2.5 px-3 w-8">
-                          <input
-                            type="checkbox"
-                            ref={indeterminateRef(visibleSelectionState === 'some')}
-                            checked={visibleSelectionState === 'all'}
-                            disabled={selectableVisibleIds.length === 0}
-                            onChange={handleToggleSelectAll}
-                            aria-label={`Select all ${selectableVisibleIds.length} shown editable signals`}
-                            title="Select all shown editable signals (respects the filters; mirrored Edge signals are read-only and excluded). Shift+click a row checkbox to select a range."
-                            className="rounded border-slate-300 text-blue-600 focus:ring-0 disabled:opacity-40"
-                          />
-                        </th>
+                        {!isReadOnlyCenter && (
+                          <th className="py-2.5 px-3 w-8">
+                            <input
+                              type="checkbox"
+                              ref={indeterminateRef(visibleSelectionState === 'some')}
+                              checked={visibleSelectionState === 'all'}
+                              disabled={selectableVisibleIds.length === 0}
+                              onChange={handleToggleSelectAll}
+                              aria-label={`Select all ${selectableVisibleIds.length} shown editable signals`}
+                              title="Select all shown editable signals (respects the filters; mirrored Edge signals are read-only and excluded). Shift+click a row checkbox to select a range."
+                              className="rounded border-slate-300 text-blue-600 focus:ring-0 disabled:opacity-40"
+                            />
+                          </th>
+                        )}
                         <SortHeader label="Signal Variable" column="signal" sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} />
                         <SortHeader label="Resource" column="resource" sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} />
                         <SortHeader label="Value" column="value" sortKey={sortKey} sortDir={sortDir} onSort={toggleSort} />
@@ -1162,29 +1164,31 @@ export const SignalsCatalogPage: React.FC = () => {
                               isChecked ? 'bg-blue-50/30' : ''
                             }`}
                           >
-                            <td
-                              className="py-2.5 px-3 w-8"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                // A click on the cell padding acts like a click on the checkbox.
-                                if (!selectDisabled && e.target === e.currentTarget) handleToggleSelect(sig.id, e.shiftKey);
-                              }}
-                            >
-                              <input
-                                type="checkbox"
-                                checked={isChecked}
-                                disabled={selectDisabled}
-                                title={selectDisabled ? 'Mirrored Edge signals are read-only on Center' : undefined}
-                                // Toggled in onClick so Shift (range) is known; Space fires a click too.
-                                onChange={() => undefined}
+                            {!isReadOnlyCenter && (
+                              <td
+                                className="py-2.5 px-3 w-8"
                                 onClick={(e) => {
                                   e.stopPropagation();
-                                  if (!selectDisabled) handleToggleSelect(sig.id, e.shiftKey);
+                                  // A click on the cell padding acts like a click on the checkbox.
+                                  if (!selectDisabled && e.target === e.currentTarget) handleToggleSelect(sig.id, e.shiftKey);
                                 }}
-                                aria-label={`Select ${sig.key || sig.name}`}
-                                className="rounded border-slate-300 text-blue-600 focus:ring-0 disabled:opacity-40"
-                              />
-                            </td>
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  disabled={selectDisabled}
+                                  title={selectDisabled ? 'Mirrored Edge signals are read-only on Center' : undefined}
+                                  // Toggled in onClick so Shift (range) is known; Space fires a click too.
+                                  onChange={() => undefined}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!selectDisabled) handleToggleSelect(sig.id, e.shiftKey);
+                                  }}
+                                  aria-label={`Select ${sig.key || sig.name}`}
+                                  className="rounded border-slate-300 text-blue-600 focus:ring-0 disabled:opacity-40"
+                                />
+                              </td>
+                            )}
                             {/* Strict variable naming: s.key in font-mono */}
                             <td className="py-2.5 px-3">
                               <div className="font-mono font-bold text-xs text-[#0B2545] flex items-center gap-1.5">
@@ -1223,7 +1227,7 @@ export const SignalsCatalogPage: React.FC = () => {
                             <td
                               className={`py-2.5 px-3 font-mono font-black text-xs tabular-nums ${isDimmedValue(sig.quality, sig.freshness) ? 'text-slate-400' : 'text-[#0B2545]'}`}
                             >
-                              {formattedVal}
+                              <SignalReading text={formattedVal} unit={sig.unit} />
                               <DelayNote sig={sig} />
                             </td>
                             <td className="py-2.5 px-3">
@@ -1450,6 +1454,14 @@ const SortHeader: React.FC<{
 };
 
 /** "Delayed 34 s": the value is current at the source but late in the pipeline (kept visible). */
+// Keep the full precision provided by the source in both the live grid and table.
+const SignalReading: React.FC<{ text: string; unit?: string | null }> = ({ text, unit }) => (
+  <span title={unit && text !== '—' ? `${text} ${unit}` : text}>
+    {text}
+    {unit && text !== '—' && <span className="ml-1 text-[0.85em] font-medium">{unit}</span>}
+  </span>
+);
+
 const DelayNote: React.FC<{ sig: SignalItem }> = ({ sig }) => {
   const label = delayLabel(sig.freshness, sig.lastAcquiredAt || sig.receivedTime, sig.deliveryLagMs);
   if (!label) return null;

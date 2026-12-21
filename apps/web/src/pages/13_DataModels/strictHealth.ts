@@ -5,7 +5,15 @@ const reasons: Record<string, string> = {
   TIME_SKEW: 'Input timestamps differ by more than 2 seconds',
   AGE_EXCEEDED: 'An input is older than 5 seconds',
   QUALITY_NOT_GOOD: 'An input has insufficient quality',
-  ZERO_DENOMINATOR: 'The combined flow rate is zero',
+  MISSING: 'An input is unavailable',
+  UNAUTHORIZED: 'Input access denied. Check Edge sharing and Center policy',
+  INACTIVE: 'An input is inactive',
+  UNIT_MISMATCH: 'Input units do not match the model',
+  INVALID_VALUE: 'An input is not a valid number',
+  CLOCK_MISSING: 'An input timestamp is missing',
+  CLOCK_INCOMPARABLE: 'Input timestamps use incompatible clocks',
+  CLOCK_FUTURE: 'An input timestamp is in the future',
+  INVALID_DENOMINATOR: 'The combined flow rate must be positive',
 };
 
 export function strictHealth(body: JNode | null, now: number) {
