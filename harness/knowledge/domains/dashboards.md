@@ -61,3 +61,7 @@ The dashboard document: widgets, bindings to signals or model fields, layout, th
 ## Remote published dashboard reads
 
 Remote routes require dashboard read permission and resolve tenant-owned, accessible published mirrors from confirmed Edge enrollments. The viewer maps fixed references to active identities of that Edge, never guesses a local replacement, and falls back to metadata for unsupported documents or dynamic/unmapped sources. A manual draft rebind does not change a published revision.
+
+## Live multi-origin sources
+
+The latest table can show Edge health for its bound origins. Per-origin counts describe all accessible active signals there. The dashboard freshness banner counts its own bindings. Never use link status as a freshness verdict. Re-resolve sources after catalog changes and reconnect, and avoid claiming a cached ONLINE status when disconnected. Timeseries legend aliases retain origin and unit, with full paths for ambiguous captions. Check an open viewer through revocation and recovery using [distributed acceptance](../../runbooks/edge-center-acceptance.md).

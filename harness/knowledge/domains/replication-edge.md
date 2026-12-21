@@ -85,3 +85,7 @@ A Center Managed binding uses the mapped canonical source (`sig:<uuid>` or `mod:
 Historian Recorded mode distinguishes replicated Edge histories from local Center Managed targets. A unique authorized local target may supply Recorded for a LATEST-only mirror; multiple targets require an explicit physical table and column. Revocation denies access to mirror-bound physical tokens. Raw and reconstructed representations are not silently replaced by managed rows.
 
 The Storage hierarchy picker uses a bounded leaf selection, filtered before pagination, with an explicit truncation flag and path context. The Signals catalog uses the same exact tenant/origin identity requirements for mirrored paging and counts. Strict two-origin summary preview and sampled model runtime use the same canonical freshness and source authorization rules.
+
+## Catalog changes during service
+
+Scope and revision are origin-specific. Reconcile a replacement snapshot as a unit. A missing resource in the new visible set must not leave active descendants from the previous view. A partial sharing scope can suppress published dashboard and storage inventory to avoid exposing references outside scope. Recheck current authorization when serving retained history, Stored discovery or saved exports. The [distributed acceptance procedure](../../runbooks/edge-center-acceptance.md) separates these checks from transport recovery.
