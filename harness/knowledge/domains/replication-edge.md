@@ -89,3 +89,5 @@ The Storage hierarchy picker uses a bounded leaf selection, filtered before pagi
 ## Catalog changes during service
 
 Scope and revision are origin-specific. Reconcile a replacement snapshot as a unit. A missing resource in the new visible set must not leave active descendants from the previous view. A partial sharing scope can suppress published dashboard and storage inventory to avoid exposing references outside scope. Recheck current authorization when serving retained history, Stored discovery or saved exports. The [distributed acceptance procedure](../../runbooks/edge-center-acceptance.md) separates these checks from transport recovery.
+
+The background leader reconciles a scoped snapshot once per active Edge trust before its normal incremental cycle. The same business revision can have incomplete derived relations after an upgrade. Record the leader baseline only after an applied acknowledgement and local commit. Back off failed attempts up to 60 seconds. Signal and connection changes also require a scoped snapshot because COLLECTED_VIA links depend on both endpoints. Paused or security-suspended peers must not push a catalog.

@@ -70,3 +70,7 @@ Xem thêm [hướng dẫn sử dụng](README.md), [thao tác trên Web Console]
 ## Chọn nhiều nguồn trong Dashboard Studio
 
 Trong cùng phiên sửa dashboard, mở **Data**, mở tới máy cần dùng rồi chọn nguồn. Khi đổi widget hoặc quay lại từ bảng công cụ khác, Studio giữ loại nguồn, nhánh tài sản và mô hình đã mở cùng vị trí cuộn riêng của mỗi danh sách. Xóa từ khóa tìm kiếm để trở về cây. Bộ lọc kiểu dữ liệu vẫn theo widget đang chọn. Đóng trình sửa sẽ kết thúc phiên này. Việc ghi nhớ vị trí không lưu giá trị đo hay cấp lại quyền cho nguồn đã bị thu hồi.
+
+## Khi bộ lọc kết nối không tìm thấy tín hiệu
+
+Nếu lọc theo nhà máy có dữ liệu nhưng lọc theo kết nối lại trống, kiểm tra bộ lọc còn lại và phạm vi chia sẻ. Tại Edge đang hoạt động, mở **Center Connection → Sync Catalog Now**. Đợi Center xác nhận, rồi kiểm lại tên kết nối và số tín hiệu ở đúng nhà máy. Việc gửi lại danh mục không sửa giá trị đo, quyền chia sẻ hay chính sách lịch sử. Edge tự gửi lại danh mục khi tiến trình đồng bộ khởi động để đối chiếu cả các liên kết có thể thiếu sau khi nâng cấp.

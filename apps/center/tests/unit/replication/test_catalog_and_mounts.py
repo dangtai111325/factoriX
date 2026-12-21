@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
@@ -692,3 +693,40 @@ def test_center_installs_only_declared_sharing_metadata():
     }
     with pytest.raises(AppError):
         _received_sharing({"scope_revision": 2, "sharing": {**scope, "restricted": False}})
+
+
+@pytest.mark.asyncio
+async def test_leader_reconciles_same_revision_once_after_ack_and_retries_with_backoff(monkeypatch):
+    clock = [10.0]
+    peer = {"id": uuid4(), "tenant_id": uuid4(), "last_pushed_catalog_rev": 1088, "sync_paused": True}
+    session = SimpleNamespace(commit=AsyncMock())
+    monkeypatch.setattr(ce, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(ce, "get_profile", AsyncMock(return_value={"role": "EDGE"}))
+    monkeypatch.setattr(ce, "fetch_one", AsyncMock(return_value=peer))
+    monkeypatch.setattr(ce, "fetch_all", AsyncMock(return_value=[]))
+    push = AsyncMock(side_effect=[TimeoutError(), {}, {}, {}])
+    monkeypatch.setattr(ce, "push_catalog_snapshot_from_edge", push)
+    worker = ce.EdgeCatalogWorker()
+    assert await worker(session) == 0
+    peer.update(sync_paused=False, security_suspended=True)
+    assert await worker(session) == 0
+    push.assert_not_awaited()
+    peer["security_suspended"] = False
+    with pytest.raises(TimeoutError):
+        await worker(session)
+    assert worker.active_peer is None
+    assert await worker(session) == 0
+    push.assert_awaited_once()
+    clock[0] += 1
+    assert await worker(session) == 1
+    assert await worker(session) == 0
+    assert push.await_count == 2
+    peer["id"] = uuid4()
+    assert await worker(session) == 1
+    assert await ce.EdgeCatalogWorker()(session) == 1
+    assert session.commit.await_count == 3
+
+
+def test_binding_changes_need_the_derived_catalog_relations():
+    for kind in ("signal", "connection"):
+        assert ce._requires_snapshot({"mode": "ALL"}, [{"entity_kind": kind}])

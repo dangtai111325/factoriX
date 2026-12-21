@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
 from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
@@ -95,7 +97,11 @@ def _restricted(scope: dict[str, Any]) -> bool:
 def _requires_snapshot(scope: dict[str, Any], changes: list[dict[str, Any]]) -> bool:
     # A redacted snapshot reconciles additions AND removals after a scope change,
     # subtree operation or restore. Never post unfiltered journal events in a restricted scope.
-    return _restricted(scope) or any(change["entity_kind"] == "catalog_snapshot" for change in changes)
+    # The connection of a signal lives in a derived COLLECTED_VIA relation. Neither
+    # entity delta is sufficient to create or retire a binding on its own.
+    return _restricted(scope) or any(
+        change["entity_kind"] in {"catalog_snapshot", "signal", "connection"} for change in changes
+    )
 
 
 async def build_catalog_snapshot(
@@ -671,6 +677,8 @@ async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, An
     )
     if trust is None:
         raise AppError(409, "NOT_PAIRED", "Edge must be paired to push catalog.")
+    if trust.get("security_suspended") or trust.get("sync_paused"):
+        raise AppError(409, "SYNC_PAUSED", "Check the pairing and resume synchronization before sending the catalog.")
 
     cfg = get_settings()
     token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
@@ -705,8 +713,34 @@ async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, An
     return last_resp
 
 
-async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
-    """Push any un-synced local `replica_catalog_changes` deltas to Center (falling back to snapshot on gap) (EDGE-011)."""
+@dataclass
+class EdgeCatalogWorker:
+    """Reconcile once per leader and trust, including same-revision schema upgrades.
+
+    A previous release may have acknowledged the same business revision without
+    derived relations. Keep retries bounded and independent of Live and history.
+    """
+
+    active_peer: str | None = None
+    retry_at: float = 0.0
+    retry_delay: float = 1.0
+
+    async def __call__(self, session: AsyncSession) -> int:
+        if monotonic() < self.retry_at:
+            return 0
+        try:
+            sent = await run_edge_catalog_sync_cycle(session, worker=self)
+        except Exception:
+            self.retry_at = monotonic() + self.retry_delay
+            self.retry_delay = min(60.0, self.retry_delay * 2)
+            raise
+        self.retry_at = 0.0
+        self.retry_delay = 1.0
+        return sent
+
+
+async def run_edge_catalog_sync_cycle(session: AsyncSession, *, worker: EdgeCatalogWorker | None = None) -> int:
+    """Push an authorized baseline before subsequent catalog changes (EDGE-011)."""
     profile = await get_profile(session)
     if profile is None or str(profile["role"]).upper() != "EDGE":
         return 0
@@ -715,8 +749,13 @@ async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
         "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
         {},
     )
-    if trust is None or trust.get("sync_paused"):
+    if trust is None or trust.get("sync_paused") or trust.get("security_suspended"):
         return 0
+    if worker is not None and worker.active_peer != str(trust["id"]):
+        await push_catalog_snapshot_from_edge(session)
+        await session.commit()
+        worker.active_peer = str(trust["id"])
+        return 1
     last_rev = int(trust.get("last_pushed_catalog_rev") or 0)
     changes = await fetch_all(
         session,

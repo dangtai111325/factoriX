@@ -67,7 +67,7 @@ async def _replication_loop(name: str, step: Any, interval: float) -> None:
 
 def start_replication_workers() -> list[asyncio.Task[Any]]:
     """Called only by the background leader; lifespan owns cancellation."""
-    from factorix.application.replication.catalog_export import run_edge_catalog_sync_cycle
+    from factorix.application.replication.catalog_export import EdgeCatalogWorker
     from factorix.application.replication.capture import reconcile_capture_intents
     from factorix.application.replication.delivery import (
         poll_and_run_backfill_jobs_on_edge,
@@ -97,7 +97,7 @@ def start_replication_workers() -> list[asyncio.Task[Any]]:
         ("replication-sender", lambda session: run_edge_sender_cycle(session, poll_acks=False), 0.25),
         ("replication-acks", run_edge_ack_cycle, 0.5),
         ("replication-materializer", materialize, 0.25),
-        ("replication-catalog", run_edge_catalog_sync_cycle, 1.0),
+        ("replication-catalog", EdgeCatalogWorker(), 1.0),
         ("replication-backfill", poll_and_run_backfill_jobs_on_edge, 5.0),
         ("replication-capture-recovery", recover, 5.0),
         ("replication-checkpoint", reconcile_checkpoints_with_center, 60.0),
