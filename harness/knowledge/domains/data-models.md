@@ -49,3 +49,5 @@ Derived values: a JSON body recomputed from other signals by a restricted rule l
 ## Quality on a live evaluation
 
 A model_body event keeps the ordered body string intact. Its fields array carries sample-specific path, quality and optional reason from the same evaluation as the managed recording. A strict missing input invalidates dependent totals. Diagnostic status and coverage can still be valid observations of an incomplete result. Dashboard subscribers replace the field verdicts with the body, discard older responses and prefer a push on an equal timestamp. A legacy push without fields has unknown quality. The REST source summary can also reflect current source status while a model is paused.
+
+Signal engineering units are optional operator metadata. A new strict summary requires all three units explicitly. The wizard must not populate them from keys or example placeholders. Validate configured input units exactly. Changing labels does not convert numeric values. See the [operator guide](../../../wiki/van-hanh-edge-center.md).
