@@ -8,6 +8,7 @@ import { useDialogA11y } from './useDialogA11y';
 import { ModalPortal } from './ModalPortal';
 import { ArchiveImpact, ImpactModel, fetchArchiveImpact, modelStatusLabel } from '../../lib/impactApi';
 import { useSubmit } from '../../lib/useSubmit';
+import { promotionDestination } from '../../utils/resourceHierarchy';
 
 export interface PromoteImpact {
   resource_id: string;
@@ -72,7 +73,7 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
   const [impact, setImpact] = useState<ImpactState>({ status: 'loading' });
   const [archiveModels, setArchiveModels] = useState(false);
   const impactPromiseRef = useRef<Promise<ArchiveImpact | null> | null>(null);
-  const [promoteImpact, setPromoteImpact] = useState<PromoteImpact | null>(null);
+  const [loadedPromoteImpact, setPromoteImpact] = useState<PromoteImpact | null>(null);
   const [promoteLoading, setPromoteLoading] = useState(false);
   const [promoteError, setPromoteError] = useState<string | null>(null);
   const [references, setReferences] = useState<ReferenceItem[]>([]);
@@ -105,6 +106,7 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
 
   const loadPromoteImpact = useCallback(async (id: string, isActive: () => boolean = () => true) => {
     setPromoteLoading(true);
+    setPromoteImpact(null);
     setPromoteError(null);
     try {
       const next = await api<PromoteImpact>(`/api/v1/resources/${encodeURIComponent(id)}/promote-impact`);
@@ -157,13 +159,16 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
   const runningCount = models.filter((model) => model.status === 'RUNNING').length;
   const signalsStopping = impact.status === 'ready' && impact.impact.signalCount != null ? impact.impact.signalCount : signalCount;
   const hasReferences = references.length > 0;
+  const promoteImpact = !promoteLoading && !promoteError && loadedPromoteImpact?.resource_id === resource.id
+    ? loadedPromoteImpact
+    : null;
+  const destination = promotionDestination(resource.id, promoteImpact);
   const canPromote =
     blocked &&
     !hasReferences &&
     Boolean(onPromote) &&
     promoteImpact?.can_promote === true &&
-    !promoteLoading &&
-    !promoteError;
+    destination !== null;
   const promoteDetails = promoteImpact
     ? [
         ...(promoteImpact.blockers || []).map((item) => item.message),
@@ -282,10 +287,10 @@ export const ArchiveResourceModal: React.FC<ArchiveResourceModalProps> = ({
               <div className="space-y-3">
                 <p>
                   This {typeLabel} still contains {plural(childCount, 'direct sub-unit', 'direct sub-units')}. You can archive
-                  them first, or remove this {typeLabel} while promoting its direct children to{' '}
-                  <span className="font-semibold text-slate-800">{promoteImpact?.parent_name || 'the top level'}</span>.
+                  them first, or remove this {typeLabel} while promoting its direct children
+                  {destination && <> to <span className="font-semibold text-slate-800">{destination}</span></>}.
                 </p>
-                {promoteLoading && <p className="text-xs text-slate-500">Checking dependencies, hierarchy rules and conflicts…</p>}
+                {!promoteImpact && !promoteError && <p role="status" className="text-xs text-slate-500">Checking promotion impact, destination, dependencies and hierarchy rules…</p>}
                 {promoteError && (
                   <p className="text-xs text-red-700">
                     Promotion impact could not be checked: {promoteError}{' '}

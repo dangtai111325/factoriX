@@ -10,6 +10,8 @@ import {
   outgoingReferences,
   parseAttributeInput,
   possibleParents,
+  promotionDestination,
+  resolveHierarchySelection,
   referencePathsFor,
   resourceDisplayPath,
   uniqueResourcesById,
@@ -184,4 +186,26 @@ test('the insertion picker suggests Area under Enterprise and Plant under Area',
   assert.ok(allowedChildTypes('enterprise').includes('area'));
   assert.ok(allowedChildTypes('area').includes('plant'));
   assert.ok(allowedChildTypes('enterprise').includes('site'));
+});
+
+
+test('promotion destination stays unknown until impact for the current resource arrives', () => {
+  assert.equal(promotionDestination('cell-a', null), null);
+  assert.equal(promotionDestination('cell-b', { resource_id: 'cell-a', parent_id: null }), null);
+  assert.equal(promotionDestination('cell-a', { resource_id: 'cell-a' }), null);
+  assert.equal(promotionDestination('cell-a', { resource_id: 'cell-a', parent_id: null }), 'the top level');
+  assert.equal(promotionDestination('cell-a', { resource_id: 'cell-a', parent_id: 'line', parent_name: 'Line A' }), 'Line A');
+  assert.equal(promotionDestination('cell-a', { resource_id: 'cell-a', parent_id: 'line' }), 'its parent');
+});
+
+test('a later selection survives removal of the previously selected resource', () => {
+  const line = node('line');
+  const previouslySelected = node('cell-a', 'line');
+  const next = node('cell-b', 'line');
+  const refreshed = [line, next];
+
+  assert.equal(resolveHierarchySelection(refreshed, 'cell-b', previouslySelected)?.id, 'cell-b');
+  assert.equal(resolveHierarchySelection(refreshed, 'cell-a', previouslySelected)?.id, 'line');
+  assert.equal(resolveHierarchySelection(refreshed, 'line', next)?.id, 'line');
+  assert.equal(resolveHierarchySelection([], 'cell-a', previouslySelected), undefined);
 });

@@ -71,6 +71,7 @@ import {
   isMirroredResource,
   outgoingReferences,
   referencePathsFor,
+  resolveHierarchySelection,
   ResourceRelationEdge,
   uniqueResourcesById,
 } from '../../utils/resourceHierarchy';
@@ -164,29 +165,6 @@ function enrichResourceCounts(resources: ResourceNode[], signals: Array<{ resour
     childrenCount: resource.childrenCount ?? childCounts.get(resource.id) ?? 0,
     signalsCount: resource.signalsCount ?? signalCounts.get(resource.id) ?? 0,
   }));
-}
-
-/**
- * R1-20: the resource shown when the selected id is not (or no longer) in the active model. Never an
- * unrelated resource picked silently: the nearest active ancestor of what was shown, else the first
- * resource (the initial default).
- */
-function fallbackSelection(resources: ResourceNode[], lastShown: ResourceNode | undefined): ResourceNode | undefined {
-  if (!resources.length) return undefined;
-  if (lastShown) {
-    const active = new Map(resources.map((item) => [item.id, item]));
-    const same = active.get(lastShown.id);
-    if (same) return same;
-    let parentId = lastShown.parentId;
-    const seen = new Set<string>();
-    while (parentId && !seen.has(parentId)) {
-      seen.add(parentId);
-      const hit = active.get(parentId);
-      if (hit) return hit;
-      parentId = active.get(parentId)?.parentId;
-    }
-  }
-  return resources[0];
 }
 
 interface ResourceDetail {
@@ -474,9 +452,11 @@ export const FactoryStructurePage: React.FC = () => {
     }
   }, [refresh, loadCenterMounts, loadReferenceEdges]);
 
-  // Another tab, another admin or an Edge catalog push changed the model: refetch what this page shows.
+  // AppContext refreshes the shared resource/signal lists on this same catalog event. Fetch only
+  // the supplemental hierarchy data owned by this page.
   useCatalogSync(['resources', 'signals'], () => {
-    void safeRefresh();
+    void loadCenterMounts();
+    void loadReferenceEdges();
   });
 
   // R1-42: after a change, the tree must show it. A slower metadata reload that started before the
@@ -529,11 +509,10 @@ export const FactoryStructurePage: React.FC = () => {
   }, [tree, expandedNodes]);
 
   // R1-20: the selection shown is the selection acted on. When the selected id is not in the active
-  // model the page shows a fallback (see fallbackSelection) and commits it to the shared selection,
+  // model the page shows a fallback (see resolveHierarchySelection) and commits it to the shared selection,
   // so the panel, the buttons and every dialog name the same resource.
   const lastShownRef = useRef<ResourceNode | undefined>(undefined);
-  const selectedResource =
-    resources.find((r) => r.id === selectedResourceId) || fallbackSelection(resources, lastShownRef.current);
+  const selectedResource = resolveHierarchySelection(resources, selectedResourceId, lastShownRef.current);
   if (selectedResource) lastShownRef.current = selectedResource;
   const selectedId = selectedResource?.id || '';
   const selectedMirrorInfo = selectedResource ? mirroredById.get(selectedResource.id) : undefined;
@@ -861,12 +840,10 @@ export const FactoryStructurePage: React.FC = () => {
     } catch (caught) {
       return { success: false, error: translateApiError(caught) };
     }
-    // Keep the user in context: select the parent of the archived resource.
-    setSelectedResourceId(target.parentId || '');
+    // The active model's selection fallback handles removal. Never override a newer selection.
     expectModel((list) => !list.some((item) => item.id === target.id));
     notifyModelChanged('resource');
     notifyCatalogChanged('resources', 'signals');
-    await safeRefresh();
     setPageError(null);
     const keptModels = options.models.length - archivedModels.length;
     const parts = [
@@ -891,12 +868,9 @@ export const FactoryStructurePage: React.FC = () => {
     } catch (caught) {
       return { success: false, error: translateApiError(caught) };
     }
-    setSelectedResourceId(target.parentId || '');
     expectModel((list) => !list.some((item) => item.id === target.id));
     notifyModelChanged('resource');
     notifyCatalogChanged('resources', 'signals');
-    await safeRefresh();
-    setHistoryTick((value) => value + 1);
     setPageError(null);
     showToast({ message: `Promoted children and removed "${target.name}"`, tone: 'info' });
     return { success: true };
@@ -1858,9 +1832,9 @@ export const FactoryStructurePage: React.FC = () => {
           try {
             const params = new URLSearchParams({version:String(deleteImpact.version), impact_token:deleteImpact.impact_token});
             await api(`/api/v1/resources/${encodeURIComponent(deleteTarget.id)}?${params}`, {method:'DELETE'});
-            setSelectedResourceId(deleteTarget.parentId || '');
+            expectModel((list) => !list.some((item) => item.id === deleteTarget.id));
             setDeleteTarget(null); notifyModelChanged('resource'); notifyCatalogChanged('resources','signals');
-            await safeRefresh(); showToast({message:'Resource deleted',tone:'info'});
+            showToast({message:'Resource deleted',tone:'info'});
           } catch (error) { setDeleteError(translateApiError(error)); setDeleteImpact(null); }
         }}>
         {!deleteImpact && !deleteError && <p>Checking dependencies…</p>}

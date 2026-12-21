@@ -36,6 +36,29 @@ export const CONTAINS_PAIRS: ReadonlyArray<readonly [string, string]> = [
   ['utility_system', 'machine'],
 ]
 
+/** Only a completed impact for this resource can name where children will move. */
+export function promotionDestination(
+  resourceId: string,
+  impact: { resource_id: string; parent_id?: string | null; parent_name?: string | null } | null,
+): string | null {
+  if (!impact || impact.resource_id !== resourceId) return null
+  if (impact.parent_id === null) return 'the top level'
+  if (impact.parent_id) return impact.parent_name || 'its parent'
+  return null
+}
+
+/** Keep a surviving selection even when a previously selected resource disappears. */
+export function resolveHierarchySelection(
+  resources: ResourceNode[],
+  selectedId: string,
+  lastShown?: ResourceNode,
+): ResourceNode | undefined {
+  const active = new Map(resources.map((resource) => [resource.id, resource]))
+  return active.get(selectedId)
+    || (lastShown && (active.get(lastShown.id) || (lastShown.parentId ? active.get(lastShown.parentId) : undefined)))
+    || resources[0]
+}
+
 export const REFERENCE_RELATION = 'REFERENCES'
 
 export interface HierarchyTreeNode {
