@@ -62,6 +62,42 @@ async def test_refresh_keeps_last_value_on_failure_and_skips_without_broker() ->
     assert again is not None and again["dlq_depth"] == 2  # previous measurement kept, error swallowed
 
 
+async def test_overview_queue_totals_include_live_and_ingest_without_false_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert BD.queue_totals() == (None, None)
+
+    async def probe(_cfg: Any) -> BrokerHealthSnapshot:
+        return _snap(live_ready_count=1650, legacy_ready_count=0,
+                     live_unacked_count=32, legacy_unacked_count=0)
+
+    await BD.refresh(_settings(), probe=probe)
+    assert BD.queue_totals() == (1650, 32)
+    monkeypatch.setattr(BD, "_latest_mono", BD.time.monotonic() - 2 * BD.PROBE_EVERY_S - 1)
+    assert BD.queue_totals() == (None, None)
+
+    async def partial(_cfg: Any) -> BrokerHealthSnapshot:
+        return _snap(live_ready_count=0, legacy_ready_count=None,
+                     live_unacked_count=None, legacy_unacked_count=0)
+
+    await BD.refresh(_settings(), probe=partial)
+    assert BD.queue_totals() == (None, None)
+
+    async def empty(_cfg: Any) -> BrokerHealthSnapshot:
+        return _snap(live_ready_count=0, legacy_ready_count=0,
+                     live_unacked_count=0, legacy_unacked_count=0)
+
+    await BD.refresh(_settings(), probe=empty)
+    assert BD.queue_totals() == (0, 0)
+
+
+async def test_overview_queue_totals_deduplicate_shared_queue() -> None:
+    async def probe(_cfg: Any) -> BrokerHealthSnapshot:
+        return _snap(live_ready_count=9, legacy_ready_count=9,
+                     live_unacked_count=3, legacy_unacked_count=3)
+
+    await BD.refresh(_settings(rabbitmq_queue="same", rabbitmq_live_queue="same"), probe=probe)
+    assert BD.queue_totals() == (9, 3)
+
+
 async def test_refresh_is_bounded_in_time(monkeypatch: pytest.MonkeyPatch) -> None:
     async def hang(_cfg: Any) -> BrokerHealthSnapshot:
         await asyncio.sleep(60)

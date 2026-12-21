@@ -815,10 +815,14 @@ async def test_overview_and_ready_report_degraded_or_503_when_ingestion_missing_
     monkeypatch.setattr(transport_app, "fetch_one", _fake_fetch_one)
     monkeypatch.setattr(transport_app, "fetch_all", _fake_fetch_all)
     monkeypatch.setattr(transport_app.collect, "list_connections", AsyncMock(return_value=[]))
-    monkeypatch.setattr(transport_app.telemetry, "storage_overview", AsyncMock(return_value={"ingest_per_minute": 12}))
+    monkeypatch.setattr(transport_app.telemetry, "storage_overview", AsyncMock(return_value={"ingest_per_minute": 12, "backlog": 0}))
+    from factorix.application.health import broker_depth
+    monkeypatch.setattr(broker_depth, "queue_totals", lambda: (1650, 32))
 
     ov = await transport_app.overview(principal={"tenant_id": str(uuid4()), "admin_id": str(uuid4())}, session=_FakeSession())  # type: ignore[arg-type]
     assert ov["collector_status"] == "DEGRADED"
+    assert ov["infrastructure_health"]["backlog_messages"] == 1650
+    assert ov["infrastructure_health"]["unacked_messages"] == 32
 
 
 @pytest.mark.asyncio

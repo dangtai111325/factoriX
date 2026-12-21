@@ -17,6 +17,7 @@ from fastapi import Depends
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.health import broker_depth
 from factorix.application.installation import get_profile
 from factorix.application.replication.adapters import center_fleet_overview, list_replica_connections
 from factorix.modules import collect, telemetry
@@ -873,12 +874,16 @@ async def overview(principal: dict[str, Any] = Depends(admin), session: AsyncSes
         "outbox_failed": recording["outbox_failed"],
         "hourly_ingestion_24h": list(storage.get("hourly_ingestion_24h") or []),
     }
+    # The storage overview's backlog counts collector-buffered observations, not RabbitMQ
+    # messages. Use the current broker probe for the queue metric (both live and ingest lanes).
+    backlog_messages, unacked_messages = broker_depth.queue_totals()
     infrastructure_health = {
         "collector_status": overall_collector_status,
         "broker_health": broker_health,
         "storage_health": storage_health,
         "ingest_per_minute": ingest_per_minute,
-        "backlog_messages": int(storage.get("backlog") or 0),
+        "backlog_messages": backlog_messages,
+        "unacked_messages": unacked_messages,
         "quarantine_count": int(storage.get("quarantine") or 0),
         "quarantine_diagnostics": quarantine_diagnostics,
     }

@@ -29,6 +29,7 @@ import { formatBytes, formatTimestamp, timeAgo } from '../../lib/format';
 import { connectivityDelay, onConnectivityRestored, useConnectivity } from '../../lib/connectivity';
 import { useCatalogSync } from '../../lib/catalogSync';
 import { qualityLine, summarizeQualities, useValuesReady } from './signalSummary';
+import { signalFreshnessNotice } from './collectionFreshness';
 
 /** Overview is a calm page: one reload every 30 s plus an explicit Refresh. */
 const REFRESH_MS = 30000;
@@ -52,7 +53,8 @@ interface InfrastructureHealth {
   broker_health: string;
   storage_health: string;
   ingest_per_minute: number;
-  backlog_messages: number;
+  backlog_messages: number | null;
+  unacked_messages?: number | null;
   quarantine_count: number;
 }
 
@@ -540,15 +542,10 @@ export const OverviewPage: React.FC = () => {
       case 'PENDING':
         return { tone: 'neutral', label: 'Waiting for first data', hint: withInactive('Waiting for the first report from the connections.') };
       default:
-        if (valuesReady && qualityCounts.delayed > 0) {
-          return {
-            tone: 'warning',
-            label: 'Data delayed',
-            hint: `${qualityCounts.delayed} of ${countText(qualityCounts.active, 'signal is', 'signals are')} read normally, but the values reach the appliance late.`,
-          };
-        }
         if (collector.state === 'degraded') return { tone: 'warning', label: 'Attention needed', hint: collector.detail };
-        return { tone: 'good', label: 'Collecting normally', hint: withInactive('All active connections are delivering data.') };
+        const freshnessNotice = signalFreshnessNotice(qualityCounts, valuesReady);
+        if (freshnessNotice) return { ...freshnessNotice, hint: withInactive(freshnessNotice.hint) };
+        return { tone: 'good', label: 'Collecting normally', hint: withInactive('Active connections are online and signal data is current.') };
     }
   })();
 
@@ -880,8 +877,11 @@ export const OverviewPage: React.FC = () => {
                 />
                 <Metric
                   label="Queue backlog"
-                  value={formatCount(infra?.backlog_messages)}
-                  hint={infra?.backlog_messages == null ? 'Not measured' : infra.backlog_messages > 0 ? 'Messages waiting' : 'Nothing waiting'}
+                  value={formatCount(connectionLost ? null : infra?.backlog_messages)}
+                  hint={connectionLost || infra?.backlog_messages == null
+                    ? 'Not measured'
+                    : [infra.backlog_messages > 0 ? 'Messages waiting' : 'Nothing waiting',
+                      infra.unacked_messages == null ? '' : `${formatCount(infra.unacked_messages)} in flight`].filter(Boolean).join(' · ')}
                 />
                 <Metric
                   label="Ingestion quarantine"
