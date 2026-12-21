@@ -28,7 +28,11 @@ RELATION_TYPES: tuple[tuple[str, str, bool, bool], ...] = (
     ("REFERENCES", "Referenced by", True, False),
 )
 
+# Additive system pairs apply to existing installations as well as new tenants.
+STRUCTURAL_CONTAINS_PAIRS = (("enterprise", "area"), ("area", "plant"))
+
 CONTAINS_PAIRS: tuple[tuple[str, str], ...] = (
+    *STRUCTURAL_CONTAINS_PAIRS,
     ("enterprise", "site"),
     ("site", "plant"),
     ("site", "area"),

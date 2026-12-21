@@ -299,3 +299,89 @@ async def test_factory_preview_omits_internal_binding_inventory(monkeypatch):
     monkeypatch.setattr(resources,"_factory_restructure_inventory",inventory)
     result=await resources.factory_restructure_impact(None,uuid4(),uuid4())
     assert result == {"can_apply":False,"inventory_digest":"digest","cells":[],"signal_count":1,"binding_count":1,"archived_count":1}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preview", [True, False])
+async def test_insert_area_converts_factory_site_in_place(monkeypatch, preview):
+    from unittest.mock import AsyncMock
+    from factorix.modules import resources
+    from factorix.application.replication import catalog_export
+
+    tenant, actor, parent_id, factory_id, operational_site, plant_type, area_type, area_id = (
+        uuid4() for _ in range(8)
+    )
+    parent = {"id": parent_id, "type_key": "enterprise", "name": "Cement", "code": "Cement",
+              "path_code": "Cement", "version": 1}
+    factory = {"id": factory_id, "type_key": "site", "parent_id": parent_id,
+               "site_id": operational_site, "name": "Factory 01", "code": "F01",
+               "path_code": "Cement/F01", "version": 2}
+    area = {"id": area_id, "type_key": "area", "parent_id": parent_id,
+            "site_id": operational_site, "name": "Area", "code": "A",
+            "path_code": "Cement/A", "version": 1}
+    rows = {parent_id: parent, factory_id: factory, area_id: area}
+    monkeypatch.setattr(resources, "_resource", AsyncMock(side_effect=lambda *args: rows[args[-1]]))
+    monkeypatch.setattr(resources, "_assert_not_mirrored", AsyncMock())
+    monkeypatch.setattr(resources, "_type_by_key", AsyncMock(side_effect=lambda *args: {
+        "key": args[-1], "id": plant_type if args[-1] == "plant" else area_type
+    }))
+    monkeypatch.setattr(resources, "_active_child_rows", AsyncMock(return_value=[{"type_key": "zone"}]))
+    monkeypatch.setattr(resources, "_hierarchy_mode", AsyncMock(return_value="strict"))
+    monkeypatch.setattr(resources, "_is_standard_containment", AsyncMock(return_value=True))
+    monkeypatch.setattr(resources, "_resolve_new_resource_site", AsyncMock(return_value=operational_site))
+    monkeypatch.setattr(resources, "fetch_all", AsyncMock(return_value=[]))
+    create = AsyncMock(return_value=area)
+    monkeypatch.setattr(resources, "create_resource", create)
+    monkeypatch.setattr(resources, "_relation_type_row", AsyncMock(return_value={"id": uuid4()}))
+    monkeypatch.setattr(resources, "_close_incoming_contains", AsyncMock())
+    monkeypatch.setattr(resources, "_link", AsyncMock())
+    update = AsyncMock(return_value=1)
+    monkeypatch.setattr(resources, "execute_rowcount", update)
+    rewrite = AsyncMock()
+    monkeypatch.setattr(resources, "_rewrite_subtree_paths", rewrite)
+    monkeypatch.setattr(resources, "_notify_tree_changed", AsyncMock())
+    monkeypatch.setattr(resources, "audit", AsyncMock())
+    monkeypatch.setattr(resources, "get_resource", AsyncMock(return_value=area))
+    journal = AsyncMock()
+    monkeypatch.setattr(catalog_export, "record_catalog_change", journal)
+
+    result = await resources.insert_resource(
+        None, tenant, actor, factory_id,
+        resources.InsertResourceIn(preview=preview, version=2, anchor_version=1,
+                                   type_key="area", child_type_key="plant", code="A", name="Area"),
+        "test",
+    )
+    moved = result["moved"][0]
+    assert moved["id"] == str(factory_id)
+    assert moved["old_type_key"] == "site" and moved["type_key"] == "plant"
+    assert moved["new_path_code"] == "Cement/A/F01"
+    assert result["new_resource"]["site_id"] == str(operational_site)
+    if preview:
+        create.assert_not_awaited()
+        update.assert_not_awaited()
+        journal.assert_not_awaited()
+    else:
+        params = update.await_args.args[2]
+        assert params["id"] == factory_id
+        assert params["new_type_id"] == plant_type
+        assert params["site_id"] == operational_site
+        assert rewrite.await_args.kwargs["site_id"] is None
+        changes = [call.kwargs for call in journal.await_args_list]
+        assert [change["entity_id"] for change in changes] == [area_id, factory_id]
+        assert changes[1]["payload"]["type_key"] == "plant"
+        assert changes[1]["payload"]["origin_parent_id"] == str(area_id)
+
+
+@pytest.mark.asyncio
+async def test_structural_pairs_are_available_without_tenant_migration(monkeypatch):
+    from unittest.mock import AsyncMock
+    from factorix.modules import resources
+    from factorix.domain.catalog import CONTAINS_PAIRS
+
+    db_query = AsyncMock(return_value=None)
+    monkeypatch.setattr(resources, "fetch_one", db_query)
+    for pair in (("enterprise", "area"), ("area", "plant")):
+        assert pair in CONTAINS_PAIRS
+        assert await resources._is_standard_containment(None, uuid4(), *pair, "CONTAINS")
+    db_query.assert_not_awaited()
+    assert not await resources._is_standard_containment(None, uuid4(), "area", "site", "CONTAINS")

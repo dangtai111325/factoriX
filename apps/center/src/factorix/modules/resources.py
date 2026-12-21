@@ -12,7 +12,7 @@ from uuid import UUID, uuid4
 from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix.domain.catalog import HIERARCHY_PRESETS, RELATION_TYPES
+from factorix.domain.catalog import HIERARCHY_PRESETS, RELATION_TYPES, STRUCTURAL_CONTAINS_PAIRS
 from factorix.domain.resources import (
     ATTRIBUTE_TYPES,
     REFERENCE_RELATION,
@@ -100,6 +100,7 @@ class InsertResourceIn(BaseModel):
     attributes: list[TypedAttributeIn] | None = None
     child_ids: list[str] | None = None
     child_versions: dict[str, int] | None = None
+    child_type_key: str | None = None
     at: datetime | None = None
 
 
@@ -853,6 +854,8 @@ async def _is_standard_containment(
     if relation_code == "INSTALLED_AT":
         return parent_key == "functional_position" and child_key == "physical_asset"
     if relation_code != "CONTAINS":
+        return True
+    if (parent_key, child_key) in STRUCTURAL_CONTAINS_PAIRS:
         return True
     row = await fetch_one(
         session,
@@ -1682,6 +1685,10 @@ async def list_types(session: AsyncSession, tenant_id: UUID) -> list[dict[str, A
     children_map: dict[str, list[str]] = {}
     for adj in adjacencies:
         children_map.setdefault(adj["parent_type_key"], []).append(adj["child_type_key"])
+    for parent_key, child_key in STRUCTURAL_CONTAINS_PAIRS:
+        children = children_map.setdefault(parent_key, [])
+        if child_key not in children:
+            children.append(child_key)
     for t in types:
         t["recommended_children"] = children_map.get(t["key"], [])
     return types
@@ -3247,7 +3254,7 @@ async def _factory_restructure_inventory(session: AsyncSession, tenant_id: UUID,
     all_cells=await fetch_all(session,"SELECT r.id FROM resources r JOIN resource_types t ON t.id=r.type_id WHERE r.tenant_id=:tid AND t.key='cell'",{"tid":tenant_id})
     if {str(row["id"]) for row in all_cells}!={str(row["id"]) for row in rows if row["type_key"]=="cell"}:
         blockers.append({"code":"OUTSIDE_FACTORY","message":"Other Cells exist outside the selected factory."})
-    permitted = {"enterprise": {"site", "plant"}, "site": {"zone"}, "plant": {"zone"}, "zone": {"line"}, "line": {"cell", "machine"}, "cell": {"machine"}}
+    permitted = {"enterprise": {"site", "plant"}, "site": {"zone"}, "plant": {"zone"}, "zone": {"line", "machine"}, "line": {"cell", "machine"}, "cell": {"machine"}}
     for row in rows:
         owner = parent if str(row["id"]) == str(factory_id) else by_id.get(str(row["parent_id"]))
         if (owner is None or row["type_key"] not in permitted.get(owner["type_key"], set())
@@ -3387,6 +3394,28 @@ async def insert_resource(
         raise AppError(422, "ROOT_ONLY", "Enterprise cannot have a parent.", field_errors=[{"path": "parent_id", "code": "ROOT_ONLY"}])
 
     parent_type_key = str(target_parent.get("type_key") or await _type_key(session, target_parent)) if target_parent is not None else None
+    converted_type = None
+    if body.child_type_key is not None:
+        if not (mode == "wrap_resource" and parent_type_key == "enterprise"
+                and type_key == "area" and target.get("type_key") == "site"
+                and body.child_type_key == "plant"):
+            raise AppError(422, "INVALID_TYPE_CHANGE", "Only wrapping an Enterprise's Site with an Area and converting that Site to Plant is supported.")
+        if not target.get("site_id"):
+            raise AppError(422, "SITE_REQUIRED", "The existing Site must have an operational site.")
+        converted_type = await _type_by_key(session, tenant_id, "plant")
+        # Serialize conversion against changes to the resource and its direct containment.
+        if not body.preview:
+            await fetch_all(session, "SELECT id FROM resources WHERE tenant_id=:tenant_id AND (id=:id OR parent_id=:id OR id=:parent_id) ORDER BY id FOR UPDATE",
+                            {"tenant_id": tenant_id, "id": resource_id, "parent_id": target_parent["id"]})
+            locked = await _resource(session, tenant_id, resource_id)
+            if locked["version"] != target["version"] or locked["type_key"] != "site" or locked["parent_id"] != target["parent_id"] or locked["site_id"] != target["site_id"]:
+                raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This resource was modified elsewhere.")
+            locked_parent = await _resource(session, tenant_id, as_uuid(target_parent["id"]))
+            if locked_parent["version"] != target_parent["version"] or locked_parent.get("archived_at"):
+                raise AppError(409, "RESOURCE_VERSION_CONFLICT", "The parent resource was modified elsewhere.")
+        for descendant in await _active_child_rows(session, tenant_id, resource_id):
+            if not await _is_standard_containment(session, tenant_id, "plant", descendant["type_key"], "CONTAINS"):
+                raise AppError(422, "ADJACENCY", "Plant cannot contain one of the existing direct children.")
     placement = "recommended"
     hierarchy_mode = await _hierarchy_mode(session, tenant_id)
     if target_parent is not None and parent_type_key is not None:
@@ -3398,7 +3427,7 @@ async def insert_resource(
         else:
             placement = "non_standard"
     for child in children:
-        child_type = str(child.get("type_key") or await _type_key(session, child))
+        child_type = "plant" if converted_type is not None else str(child.get("type_key") or await _type_key(session, child))
         if child_type == "enterprise":
             raise AppError(422, "ROOT_ONLY", "Enterprise cannot be placed inside another resource.")
         if hierarchy_mode == "strict":
@@ -3432,6 +3461,8 @@ async def insert_resource(
 
     fallback_site = children[0].get("site_id") if children else None
     resolved_site_id = await _resolve_new_resource_site(session, tenant_id, type_key, target_parent, fallback_site)
+    if converted_type is not None and str(resolved_site_id) != str(target["site_id"]):
+        raise AppError(422, "CROSS_SITE", "Conversion must preserve the existing operational site.")
     if type_key != "enterprise" and resolved_site_id is None and str(type_row.get("category") or "").upper() != "CUSTOM":
         raise AppError(422, "SITE_REQUIRED", "This resource requires a site.")
     parent_path = (target_parent.get("path_code") or target_parent["code"]) if target_parent is not None else None
@@ -3448,7 +3479,8 @@ async def insert_resource(
                 "id": str(child["id"]),
                 "name": child["name"],
                 "code": child["code"],
-                "type_key": child.get("type_key"),
+                "type_key": "plant" if converted_type is not None else child.get("type_key"),
+                **({"old_type_key": child["type_key"]} if converted_type is not None else {}),
                 "old_parent_id": str(child.get("parent_id")) if child.get("parent_id") else None,
                 "new_parent_id": None,
                 "old_path_code": old_path,
@@ -3525,6 +3557,7 @@ async def insert_resource(
             """
             UPDATE resources
             SET parent_id = :parent_id, path_code = :path_code, site_id = :site_id,
+                type_id = COALESCE(CAST(:new_type_id AS uuid), type_id),
                 version = version + 1, updated_at = :now
             WHERE id = :id AND tenant_id = :tenant_id AND version = :expected_version AND archived_at IS NULL
             """,
@@ -3532,6 +3565,7 @@ async def insert_resource(
                 "parent_id": new_id,
                 "path_code": new_path,
                 "site_id": new_site,
+                "new_type_id": converted_type["id"] if converted_type is not None else None,
                 "now": now,
                 "id": child_id,
                 "tenant_id": tenant_id,
@@ -3545,7 +3579,7 @@ async def insert_resource(
             tenant_id,
             old_path_code=old_path,
             new_path_code=new_path,
-            site_id=new_site,
+            site_id=None if converted_type is not None else new_site,
             now=now,
         )
         moved_actual.append(
@@ -3553,7 +3587,8 @@ async def insert_resource(
                 "id": str(child_id),
                 "name": child["name"],
                 "code": child["code"],
-                "type_key": child.get("type_key"),
+                "type_key": "plant" if converted_type is not None else child.get("type_key"),
+                **({"old_type_key": child["type_key"]} if converted_type is not None else {}),
                 "old_parent_id": str(child.get("parent_id")) if child.get("parent_id") else None,
                 "new_parent_id": str(new_id),
                 "old_path_code": old_path,
@@ -3568,7 +3603,7 @@ async def insert_resource(
                 "code": child["code"],
                 "description": child.get("description") or "",
                 "status": "ACTIVE",
-                "type_key": child.get("type_key"),
+                "type_key": "plant" if converted_type is not None else child.get("type_key"),
                 "parent_id": str(new_id),
             }
         )
@@ -3606,6 +3641,12 @@ async def insert_resource(
             ],
         ],
     }
+    if converted_type is not None:
+        from factorix.application.replication.catalog_export import record_catalog_change
+        for event in result.pop("catalog_events"):
+            await record_catalog_change(session, tenant_id=tenant_id, entity_kind="resource",
+                                        entity_id=as_uuid(event["entity_id"]), operation=event["operation"],
+                                        payload=event["payload"])
     return result
 
 
