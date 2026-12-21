@@ -65,6 +65,9 @@ async def test_live_samples_revalidate_policy_and_replica_mapping(monkeypatch, c
                 samples=[sample], resource_ids=[str(uuid4() if case == "wrong-scope" else resource_origin)])
     if case == "allow":
         assert await live_apply.authorize_live_samples(None, **args) == [(mapped_id, sample, "float64", "t/h")]
+        mapping_sql = fetch_all.await_args_list[0].args[1]
+        assert mapping_sql.strip().endswith("FOR SHARE OF r")
+        assert "FOR SHARE OF c, f, pt" in fetch_one.await_args_list[0].args[1]
     else:
         with pytest.raises(AppError) as exc:
             await live_apply.authorize_live_samples(None, **args)

@@ -227,13 +227,15 @@ async def authorize_live_samples(
     ):
         if not grouped[kind] and checkpoint is None:
             continue
+        # The identity map is append-only. FOR SHARE needs UPDATE privilege,
+        # so lock the mutable replica, under the catalog revision lock above.
         rows = await fetch_all(session, f"""
             SELECT m.origin_id, m.center_id, r.mapped_resource_id, {columns}
             FROM replica_identity_map m JOIN {table} r ON r.center_id=m.center_id AND r.tenant_id=m.tenant_id
               AND r.origin_installation_id=m.origin_installation_id AND r.origin_id=m.origin_id
             WHERE m.tenant_id=:tid AND m.origin_installation_id=:oiid AND m.origin_tenant_id=:otid
               AND m.kind=:kind AND (:all_sources OR m.origin_id=ANY(CAST(:ids AS uuid[]))) AND r.accessible AND r.status='ACTIVE'
-            ORDER BY m.origin_id LIMIT 5001 FOR SHARE OF m, r
+            ORDER BY m.origin_id LIMIT 5001 FOR SHARE OF r
         """, {**params, "kind": kind, "ids": grouped[kind], "all_sources": checkpoint is not None})
         if len(rows) > 5000:
             raise AppError(413, "LIVE_SCOPE_TOO_LARGE", "Live source scope exceeds the bounded budget.")
