@@ -52,6 +52,14 @@ Volume: `/data` — trong `docker-compose.yml` là volume tên `factorix-data` (
 `factoriX`) — giữ spool acquisition, TLS identity, LKG config; PostgreSQL nhúng nằm dưới `/data/pg`. Entrypoint còn
 `chown -R postgres:postgres /data` và tạo thêm `/data/exports`.
 
+## Phiên bản PostgreSQL cho bản đóng gói
+
+Head của mã nguồn là `0030_outbox_dispatch`, sau `0028_peer_live_transport` và `0029_signal_raw_policy`.
+Kiểm tra head khi dựng bản đóng gói, đối chiếu với `distribution/clean-state-allowlist.json` và xác minh
+trên từng node. Sau nâng cấp, kiểm tra cờ Raw từng tín hiệu và chế độ truyền đã chọn của từng peer.
+Hai chỉ mục riêng cho lease hết hạn và receipt giúp giới hạn phần hàng đợi phải quét.
+Không đổi tay `alembic_version` để vượt kiểm tra khởi động.
+
 ## `postgres/001_schema.sql` và `002_managed_roles.sql`
 
 `001_schema.sql` là schema tối thiểu cho một PostgreSQL trống (tenants, sites, resource tree, signal definitions, ...).

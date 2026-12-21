@@ -31,7 +31,7 @@ thật, không commit/push. Mọi khẳng định dưới đây là kiểm tra t
 | Điểm vào Center | `apps/center/src/factorix/main.py` → `factorix.transport.app:app` |
 | `/health/live`, `/health/ready`, `/stream` | `transport/http/routers/probes.py`, `transport/ws/stream.py` |
 | Số mô-đun `modules/` | `ls apps/center/src/factorix/modules` (31 tệp + `__init__.py`) |
-| Alembic head | `apps/center/migrations/versions/` (`0027_rbac_roles`) |
+| Alembic head | `apps/center/migrations/versions/` (`0030_outbox_dispatch`) |
 | Danh sách tệp acquisition, 5 connector | `apps/acquisition/src/factorix_acquisition/`, `.../connectors/` |
 | Ranh giới import | `grep -rhoE "from factorix[a-z_.]*" apps/acquisition/src` (chỉ `domain`/`platform`/`application.health.health_service`); Center không import `factorix_acquisition` |
 | Route web, alias, redirect | `apps/web/src/App.tsx`, `apps/web/src/pages/`, `apps/web/src/features/` |
@@ -74,5 +74,5 @@ mọi cấu hình trông giống appliance thật. **Không** đặt `FACTORIX_T
 - `docs/README.md` chỉ được đối chiếu *anchor* (Phần III — Hợp đồng, Phần IV — Vận hành, Phần VI — Kiểm thử); nội dung
   từng hợp đồng không nằm trong phạm vi sở hữu của lượt rà.
 - `apps/web` không có script lint/test; gate CI duy nhất của web là `tsc --noEmit` + `vite build`.
-- Ba README chỉ nêu head migration `0027_rbac_roles`; nếu thêm migration mới, cập nhật cả
+- Ba README chỉ nêu head migration `0030_outbox_dispatch`; nếu thêm migration mới, cập nhật cả
   `apps/README.md` lẫn `infrastructure/README.md` (hai chỗ cùng nhắc head).

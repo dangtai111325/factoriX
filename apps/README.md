@@ -43,7 +43,7 @@ $env:PYTHONPATH = "apps/center/src;apps/acquisition/src;apps/shared/src"
 python -m uvicorn factorix.main:app --host 0.0.0.0 --port 8080
 ```
 
-Migration: `cd apps/center; python -m alembic upgrade head` (head hiện tại `0027_rbac_roles`).
+Migration: `cd apps/center; python -m alembic upgrade head` (head hiện tại `0030_outbox_dispatch`).
 
 Test: `apps/center/tests/unit` (không cần DB), `apps/center/tests/contracts` (golden wire format + route table),
 `apps/center/tests/integration` (cần stack thật, marker `integration`).
