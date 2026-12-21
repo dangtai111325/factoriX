@@ -110,8 +110,10 @@ export function normalizeToken(raw: string, kindHint?: string | null): string | 
   if (!t) return null;
   if (t.startsWith('sig:')) return t.slice(4);
   if (t.startsWith('mod:') || t.startsWith('subtable:')) return t;
-  if (kindHint === 'subtable') return `subtable:${t}`;
+  if (kindHint === 'subtable' || kindHint === 'table') return `subtable:${t}`;
   if (kindHint === 'model_field' && t.includes(':')) return `mod:${t}`;
+  // The Historian API has also accepted bare physical identifiers since its original contract.
+  if (/^[A-Za-z_][A-Za-z0-9_]{0,63}\.[A-Za-z_][A-Za-z0-9_]{0,63}(?::[A-Za-z_][A-Za-z0-9_]{0,63})?$/.test(t)) return `subtable:${t}`;
   return t;
 }
 

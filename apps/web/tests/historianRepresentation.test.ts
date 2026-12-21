@@ -101,6 +101,9 @@ test('storage deep links and older physical-only URLs open Stored and preserve t
   const oldRawLink = stateFromParams(new URLSearchParams({ source_id: 'cement.state_samples:value', kind: 'subtable', mode: 'operational' }));
   assert.equal(oldRawLink.mode, 'recorded');
   assert.deepEqual(oldRawLink.sources, [TABLE]);
+  const bareLink = stateFromParams(new URLSearchParams({ sources: 'cement.state_samples:value' }));
+  assert.deepEqual(bareLink.sources, [TABLE]);
+  assert.equal(bareLink.mode, 'recorded');
 });
 
 test('mixed series preserve explicitly selected modes and never rewrite tokens', () => {
