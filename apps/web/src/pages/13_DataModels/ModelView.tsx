@@ -4,6 +4,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Clock, Copy, CopyPlus, Download, Pause, Pencil, Play, Radio, RefreshCw, Send, Trash2 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { errorText, getModel, getSnapshots } from './api';
+import { strictHealth } from './strictHealth';
+import { serverNowMs } from '../../lib/liveStream';
 import { useCatalog, useModelBody, useModelQuality } from './hooks';
 import { downloadText, formatJsonText, nodeAt, nodeText, safeFileName, tryParse } from './json';
 import { missingLabel, signalRef, signalTooltip } from './rules';
@@ -53,14 +55,13 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
   const running = info?.state === 'RUNNING';
   const live = useModelBody(modelId, { enabled: Boolean(info), initial: detail?.latest?.body ?? summary?.latest_body ?? null, pollMs: Math.max(1000, info?.sample_ms || 1000) });
   const body = live.body ?? detail?.latest?.body ?? null;
-  const errors = live.errors.length ? live.errors : detail?.latest?.errors || [];
+  const errors = live.sampledAt ? live.errors : detail?.latest?.errors || [];
   const q = useModelQuality(modelId, { enabled: Boolean(info), initial: detail?.latest ?? null, pollMs: 5000 });
   const qualityByUid = useMemo(() => {
     const out = new Map<string, FieldQualityRow>();
     q.fields.forEach((f) => f.nodeId && out.set(f.nodeId, f));
     return out;
   }, [q.fields]);
-  const healthy = !q.quality || q.quality.status === 'good';
 
   const loadSnapshots = useCallback(async () => {
     try {
@@ -95,6 +96,10 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
 
   const root = useMemo(() => (detail ? fromApi(detail.spec) : null), [detail]);
   const parsed = useMemo(() => tryParse(body), [body]);
+  // For strict models the evaluated body is authoritative. Field diagnostics
+  // poll independently and may still describe the previous evaluation.
+  const evaluation = detail?.spec.strict ? strictHealth(parsed, serverNowMs()) : null;
+  const healthy = evaluation ? evaluation.valid : q.quality?.status === 'good';
   const issueMap = useMemo(() => (root ? errorsByUid(root, [...(detail?.issues || []), ...errors]) : new Map()), [root, detail, errors]);
   const rows = useMemo(() => (root ? flatten(root) : []), [root]);
 
@@ -137,7 +142,13 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
               <div className="flex flex-wrap items-center gap-2">
                 <h1 className="text-[20px] font-bold text-[#111B37] truncate">{info.name}</h1>
                 <StateChip state={info.state} size="md" />
-                {running && <QualityChip quality={q.quality} />}
+                {running && (evaluation ? (
+                  <span className={`rounded-md border px-2 py-1 text-xs font-semibold ${evaluation.valid
+                    ? 'border-emerald-200 bg-emerald-50 text-emerald-800'
+                    : 'border-amber-200 bg-amber-50 text-amber-900'}`}>
+                    {evaluation.text}
+                  </span>
+                ) : <QualityChip quality={q.quality} />)}
               </div>
               {info.description && <p className="text-[13px] text-[#657794]">{info.description}</p>}
               <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-[#334568]">
@@ -183,12 +194,12 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
           Some references point to deleted or archived data. Those fields output null; the model keeps running. Edit the model to fix them.
         </Banner>
       )}
-      {running && q.quality && q.quality.pausedSources.length > 0 && (
+      {running && !evaluation && q.quality && q.quality.pausedSources.length > 0 && (
         <Banner tone="warning">
           Source connection paused: <strong>{q.quality.pausedSources.join(', ')}</strong>. Current values from these connections are unavailable.
         </Banner>
       )}
-      {running && q.quality && !q.quality.pausedSources.length && q.quality.staleSources.length > 0 && (
+      {running && !evaluation && q.quality && !q.quality.pausedSources.length && q.quality.staleSources.length > 0 && (
         <Banner tone="warning">
           No fresh data from <strong>{q.quality.staleSources.join(', ')}</strong>. Current values from these connections are unavailable.
         </Banner>
@@ -204,9 +215,9 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                   <span className="w-1.5 h-1.5 rounded-full bg-[#0DBA67] animate-pulse" /> live
                 </span>
               )}
-              {running && !healthy && (
+              {running && !healthy && (evaluation || q.quality) && (
                 <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800" title="Some sources are paused, stale or missing; see the Fields table.">
-                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400" /> sampling, sources degraded
+                  <span className="w-1.5 h-1.5 rounded-full bg-amber-400" /> {evaluation ? 'summary unavailable' : 'sampling, sources degraded'}
                 </span>
               )}
             </h2>
