@@ -121,6 +121,8 @@ interface AppContextType {
   connections: ConnectionItem[]
   edges: EdgeItem[]
   signals: SignalItem[]
+  /** Quality/freshness only, across all authorized signals already loaded by this provider. */
+  installationSignalStates: Array<Pick<SignalItem, 'quality' | 'freshness'>>
   layoutNodes: LayoutMachineNode[]
   /** Data models (GET /api/v1/data-models), for counts and search. */
   dataModels: DataModelSummary[]
@@ -762,6 +764,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const scopedSignals = useMemo(
     () => signals.filter((item) => !currentPlant.id || resourceIds.has(item.resourceId)),
     [signals, currentPlant.id, resourceIds],
+  )
+  const installationSignalStates = useMemo(
+    () => signals.map(({ quality, freshness }) => ({ quality, freshness })),
+    [signals],
   )
 
   const loadMetadata = useCallback(async () => {
@@ -1423,6 +1429,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     connections: scopedConnections,
     edges,
     signals: scopedSignals,
+    installationSignalStates,
     layoutNodes,
     dataModels,
     activities,

@@ -290,7 +290,7 @@ const StatusLine: React.FC<{ value: string | null | undefined; label: string }> 
 
 export const OverviewPage: React.FC = () => {
   const navigate = useNavigate();
-  const { resources, connections, signals, dataModels, refresh, loadState } = useApp();
+  const { resources, connections, signals, installationSignalStates, dataModels, refresh, loadState } = useApp();
   const { state: authState } = useAuth();
   const collector = useCollectorHealth();
   const { capabilities, profile } = useInstallation();
@@ -305,7 +305,7 @@ export const OverviewPage: React.FC = () => {
     const timer = window.setInterval(() => setClockTick((n) => n + 1), 5000);
     return () => window.clearInterval(timer);
   }, []);
-  const valuesReady = useValuesReady(loadState, signals);
+  const valuesReady = useValuesReady(loadState, installationSignalStates);
 
   const [stats, setStats] = useState<OverviewStats | null>(null);
   const [auditRows, setAuditRows] = useState<AuditRow[] | null>(null);
@@ -373,6 +373,8 @@ export const OverviewPage: React.FC = () => {
 
   // ---- quality (paused / disabled signals are neutral, not problems) ----
   const qualityCounts = useMemo(() => summarizeQualities(signals), [signals]);
+  // The pipeline card is installation-wide, while the quality card respects the selected plant.
+  const installationQuality = useMemo(() => summarizeQualities(installationSignalStates), [installationSignalStates]);
   const signalLine = qualityLine(qualityCounts, valuesReady);
 
   // ---- connections (server verdict; idle connections are not "offline") ----
@@ -474,12 +476,12 @@ export const OverviewPage: React.FC = () => {
       const unknownProgress = fleet.unknown_progress ?? 0;
       const transmitting = fleet.transmitting ?? 0;
       if (fleet.offline > 0) return { tone: 'warning', label: 'Edge offline', hint: `${fleet.offline} Edge offline` };
-      if (fleet.catching_up > 0 || qualityCounts.stale > 0 || qualityCounts.delayed > 0) {
+      if (fleet.catching_up > 0 || installationQuality.stale > 0 || installationQuality.delayed > 0) {
         const syncHints = [
           fleet.catching_up > 0 ? `${fleet.catching_up} Edge${fleet.catching_up === 1 ? '' : 's'} catching up` : '',
           unknownProgress > 0 ? `${unknownProgress} Edge${unknownProgress === 1 ? '' : 's'} unknown` : '',
-          qualityCounts.stale > 0 ? `${qualityCounts.stale} stale signal${qualityCounts.stale === 1 ? '' : 's'}` : '',
-          qualityCounts.delayed > 0 ? `${qualityCounts.delayed} delayed signal${qualityCounts.delayed === 1 ? '' : 's'}` : '',
+          installationQuality.stale > 0 ? `${installationQuality.stale} stale signal${installationQuality.stale === 1 ? '' : 's'}` : '',
+          installationQuality.delayed > 0 ? `${installationQuality.delayed} delayed signal${installationQuality.delayed === 1 ? '' : 's'}` : '',
         ].filter(Boolean);
         return { tone: 'warning', label: 'Synchronization delayed', hint: syncHints.join(' · ') || 'Edge synchronization delayed' };
       }
@@ -543,7 +545,7 @@ export const OverviewPage: React.FC = () => {
         return { tone: 'neutral', label: 'Waiting for first data', hint: withInactive('Waiting for the first report from the connections.') };
       default:
         if (collector.state === 'degraded') return { tone: 'warning', label: 'Attention needed', hint: collector.detail };
-        const freshnessNotice = signalFreshnessNotice(qualityCounts, valuesReady);
+        const freshnessNotice = signalFreshnessNotice(installationQuality, valuesReady);
         if (freshnessNotice) return { ...freshnessNotice, hint: withInactive(freshnessNotice.hint) };
         return { tone: 'good', label: 'Collecting normally', hint: withInactive('Active connections are online and signal data is current.') };
     }

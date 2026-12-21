@@ -68,7 +68,7 @@ const SETTLE_MS = 30000;
  * "0 of N good" (R2-18: pushed snapshots arrive in chunks, a partial set is not a verdict).
  * Once true it stays true, so a later refresh never flips counts back to "Loading…".
  */
-export function useValuesReady(loadState: LoadState, signals: Array<{ lastUpdated?: string; receivedTime?: string }>): boolean {
+export function useValuesReady(loadState: LoadState, signals: ReadonlyArray<unknown>): boolean {
   const { latestValuesLoaded } = useApp();
   const readyRef = useRef(false);
   const [settled, setSettled] = useState(false);

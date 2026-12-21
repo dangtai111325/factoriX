@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { signalFreshnessNotice } from '../src/pages/01_Overview/collectionFreshness';
-import type { QualitySummary } from '../src/pages/01_Overview/signalSummary';
+import { summarizeQualities, type QualitySummary } from '../src/pages/01_Overview/signalSummary';
 
 function summary(overrides: Partial<QualitySummary> = {}): QualitySummary {
   return { total: 450, active: 450, good: 450, stale: 0, delayed: 0, nodata: 0,
@@ -27,4 +27,13 @@ test('normal current signals and inactive signals are distinct from unknown valu
   assert.equal(signalFreshnessNotice(summary(), false)?.label, 'Checking signal freshness');
   assert.equal(signalFreshnessNotice(summary({ active: 0, good: 0, paused: 300, disabled: 150 }), true)?.label, 'No active signals');
   assert.equal(signalFreshnessNotice(summary({ good: 0, noConnection: 450 }), true)?.label, 'Signal freshness unknown');
+});
+
+test('installation freshness includes signals outside the selected plant', () => {
+  const selectedPlant = [{ quality: 'GOOD', freshness: 'FRESH' }];
+  const otherPlant = [{ quality: 'STALE', freshness: 'STALE' }];
+  assert.equal(signalFreshnessNotice(summarizeQualities(selectedPlant), true), null);
+  const installation = summarizeQualities([...selectedPlant, ...otherPlant]);
+  assert.equal(installation.active, 2);
+  assert.equal(signalFreshnessNotice(installation, true)?.label, 'Data stale');
 });
