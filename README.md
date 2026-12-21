@@ -2,6 +2,10 @@
 
 FactoriX là nền tảng IIoT dạng **appliance tại nhà máy**: thu thập dữ liệu từ thiết bị OT (Modbus TCP, OPC UA, MQTT, HTTP, WebSocket), chuẩn hóa thành tín hiệu (Signals) gắn với cây tài sản ISA-95, tổng hợp thành Data Models v2, lưu lịch sử chuỗi thời gian trong TDengine và hiển thị trực tiếp trên Web Console (Overview, Historian, Dashboard Studio).
 
+## Triển khai phân tán từ mã nguồn hiện tại
+
+Xem [vận hành Edge và Center](wiki/van-hanh-edge-center.md) để chọn vai trò, quản lý cây tài sản và so sánh nhiều nguồn trên một dashboard. Xem [quy trình nghiệm thu](harness/runbooks/edge-center-acceptance.md) để kiểm tra sau khi thay đổi phiên bản. Các liên kết tải bên dưới thuộc bản Demo Preview đã phát hành trước đây. Khi đóng gói bản mới, ghi lại commit và kiểm tra image đang chạy trên từng máy.
+
 ## Tải bộ cài · v1.0.0 Demo Preview
 
 [![Tải Windows x64](https://img.shields.io/badge/Download-Windows%20x64-0078D4)](https://github.com/dangtai111325/factoriX/releases/download/v1.0.0/FactoriX-IIoT-Platform-1.0.0-windows-x64.zip)
@@ -75,7 +79,8 @@ flowchart LR
 | **Historian & Storage → Historian** | `/historian/historian` | Truy vấn lịch sử nhiều series, sự kiện chất lượng, saved views, export CSV | `/api/v1/historian/*`, `saved_queries`, `export_jobs` |
 | **Dashboard** | `/dashboards`, `/dashboards/:id`, `/dashboards/:id/edit` | Dashboard Studio: dashboard chỉ đọc tự dựng từ signals và trường Data Model | `/api/v1/dashboards/*` |
 | **Edge → Center Connection** (chỉ role `EDGE`) | `/edge/connection` | Trạng thái ghép Center, mã ghép, phạm vi chia sẻ, TLS identity của node | `/api/v1/installation`, `/api/v1/sync/*`, `/api/v1/replication/*` |
-| **Edge → Edge Instances / Synchronization** (chỉ role `CENTER`) | `/edge/instances`, `/edge/instances/:edgeId`, `/edge/sync` | Fleet, mirror chỉ đọc, policy `LOCAL_ONLY`/`LATEST`/`FULL_HISTORY`, backfill, 7-axis health | `/api/v1/fleet/*`, `peer_trust`, `replication_*` |
+| **Edge → Edge Instances** (role `CENTER`) | `/edge/instances`, `/edge/instances/:edgeId` | Quản lý liên kết, gắn nhánh và xem bản sao theo nguồn | `/api/v1/fleet/*` |
+| **Edge → Synchronization** (cả hai vai trò) | `/edge/sync` | Xem tiến độ, lịch sử cần bù và tình trạng đồng bộ. Center chọn chính sách nhận trong giới hạn chia sẻ của Edge. | `peer_trust`, `replication_*` |
 | *Coming soon* | `/alarms`, `/analytics`, `/reports`, `/administration` | Chưa phát hành, hiển thị trang "Coming soon" | — |
 
 Ghi chú: các URL cũ (`/signals`, `/acquisition/*`, `/historian/explorer`, `/historian/catalog`, …) được chuyển hướng về route mới, giữ nguyên query string; route lạ hiển thị Not Found (`apps/web/src/App.tsx`). Mọi trang trừ Overview được tải lười (code-split). Mục menu **Edge** chỉ hiện theo capability của role: `Center Connection` khi `can_pair_as_edge` (EDGE), `Edge Instances`/`Synchronization` khi `can_manage_fleet` (CENTER).
@@ -130,7 +135,7 @@ flowchart TB
 
 ## 3. Luồng dữ liệu end-to-end
 
-### 3.1 Đường đi của một quan sát
+### 3.1 Đường đi của một quan sát tại Edge
 
 ```mermaid
 sequenceDiagram
@@ -139,10 +144,10 @@ sequenceDiagram
     participant ACQ as Acquisition connector + publisher
     participant SP as Spool SQLite
     participant RMQ as RabbitMQ ingress exchange
-    participant ING as Center ingestion worker
+    participant ING as Edge ingestion worker
     participant TD as TDengine
     participant PG as PostgreSQL
-    participant API as Center API hub
+    participant API as Edge API hub
     participant WEB as Trình duyệt
 
     DEV->>ACQ: poll / subscribe (job interval, monitored items, topic)
@@ -167,7 +172,7 @@ sequenceDiagram
 Những điểm then chốt (ADR-001, ADR-005, ADR-006, ADR-007; hợp đồng `obs-batch` và `live-stream` ở `docs/README.md` Phần III):
 - **Acquisition** (`apps/acquisition`) đọc cấu hình thẳng từ PostgreSQL, không có HTTP giữa các tiến trình. Một advisory lock PostgreSQL (`FACTORIX_ACQUISITION_LOCK_KEY`) bảo đảm chỉ một bộ thu thập poll thiết bị.
 - **Hai lane**: exchange topic `factorix.telemetry.ingress` → `factorix.telemetry.live.q` (binding `telemetry.live.v1.*`, quan sát không quá 12 s tuổi khi publish) và `factorix.telemetry.ingest.q` (binding `telemetry.v1.*`, dữ liệu cũ hơn/replay). Hàng đợi quorum, `x-overflow: reject-publish`, `x-delivery-limit` 5; message lỗi lặp lại đi qua `factorix.telemetry.dlx` vào `factorix.telemetry.dlq`.
-- **Idempotent**: Center dedup theo `event_uid`; dữ liệu mang `data_epoch` cũ (sau Clear Telemetry) bị loại.
+- **Chống trùng tại Edge** dùng `event_uid`. Hệ thống loại dữ liệu thuộc `data_epoch` cũ sau Clear Telemetry.
 - **ACK sau commit**: ingestion chỉ ACK khi TDengine đã ghi bền vững, nên TDengine dừng thì message ở lại RabbitMQ, không mất.
 - **Live push**: hub của API gộp (coalesce) frame theo tín hiệu/model, gửi `heartbeat` mỗi 5 s; client không nhận frame nào trong 15 s thì coi push không sống và chuyển sang polling REST.
 
@@ -183,7 +188,7 @@ flowchart LR
     SPOOL[("spool.sqlite<br/>PENDING rows")]
     LIVEQ[["live.q"]]
     INGQ[["ingest.q"]]
-    CEN["Center ingestion<br/>prefetch live 32 · replay 8"]
+    CEN["Edge ingestion<br/>prefetch live 32 · replay 8"]
 
     RAM -->|"ưu tiên"| LIVEQ
     SPOOL --> RP --> INGQ
@@ -198,6 +203,15 @@ flowchart LR
 - **Replay live-first** (`apps/acquisition/src/factorix_acquisition/replay.py`): `ReplayController` là bộ giới hạn tốc độ AIMD — khởi đầu `FACTORIX_REPLAY_INITIAL_OBS_S` (mặc định 500), +250 obs/s mỗi giây khỏe, trần `FACTORIX_REPLAY_MAX_OBS_S` (mặc định code 2000, nhưng `docker-compose.yml` đặt **300** nên stack phát hành chặn ở 300 obs/s; khởi đầu thực tế `min(500, 300) = 300`), giảm một nửa khi nghẽn, dừng 15 s khi live publish lỗi. Nó chỉ dùng phần công suất dư: dừng khi lane live chậm (tuổi đầu hàng RAM > 2 s, backlog > 1000, confirm EWMA > 1 s) hoặc khi Center chưa theo kịp — đọc **số message ready** của `live.q` (> 20) và `ingest.q` (> 10) mỗi 2 s.
 - **Vì sao prefetch 8 / 32** (`FACTORIX_RABBITMQ_PREFETCH=8`, `FACTORIX_RABBITMQ_LIVE_PREFETCH=32`): độ sâu đọc bằng passive declare chỉ đếm message **ready**, không đếm message đã giao nhưng chưa ACK. Trước đây Center prefetch 128/256 envelope nên backlog nằm ở trạng thái unacked, replay "không thấy" và chạy trần 2000 obs/s khoảng 10 phút sau mỗi lần khởi động lại, làm dữ liệu live trễ 5–17 s. Prefetch nhỏ giữ backlog ở trạng thái ready để bộ điều tốc thấy và hãm replay (Phần III của `docs/README.md`, CT-21).
 - **Giới hạn spool**: `FACTORIX_SPOOL_MAX_BYTES` (512 MiB), `FACTORIX_SPOOL_MAX_PENDING` (1 000 000), `FACTORIX_SPOOL_MAX_ATTEMPTS` (10), `FACTORIX_SPOOL_TTL_HOURS` = 0 (không hết hạn). Vượt giới hạn: từ chối nhận thêm và ghi nhận gap, không xóa hàng đang chờ.
+
+### 3.3 Từ Edge tới Center
+
+- **Cấu hình và quyền** do nơi sở hữu quản lý. Edge gửi catalog trong phạm vi cho phép. Center gắn nhánh vào cây chung và nhận các thay đổi đã xác nhận. Danh tính gồm cả hệ thống gốc, không phụ thuộc vào tên. Gỡ một máy ở nhà máy không xóa máy trùng tên ở nơi khác.
+- **Live** chuyển ảnh chụp trạng thái ban đầu và các thay đổi qua WSS sau khi hai đầu xác nhận. Có thể gộp các lần đọc liên tiếp. Trạng thái online, thời gian thu và thời điểm thay đổi giá trị có ý nghĩa riêng.
+- **Lịch sử** dùng hàng đợi bền vững, xử lý theo định danh sự kiện, quyền và epoch. Kiểm tra cả checkpoint đã áp dụng và dữ liệu đọc lại ở đích. Tín hiệu LATEST không tự có toàn bộ lịch sử ở Center. Lưu định kỳ tại Center theo dữ liệu nhận được là một nguồn lịch sử riêng.
+- **Phân tích** hỗ trợ dashboard và mô hình ở Center lấy đầu vào từ nhiều Edge. Mô hình strict kiểm tra nguồn, đơn vị, tuổi và độ lệch của các mẫu. Nếu đầu vào không hợp lệ, kiểm tra trạng thái và lý do trước khi đọc kết quả tổng hợp.
+
+Xem [hợp đồng đồng bộ](harness/knowledge/domains/replication-edge.md) và [độ mới dữ liệu](harness/knowledge/domains/live-freshness.md).
 
 ---
 

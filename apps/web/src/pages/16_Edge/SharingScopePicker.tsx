@@ -137,4 +137,3 @@ export function SharingScopePicker({ state, reload, scope, disabled, onToggle }:
     </div>
   );
 }
-

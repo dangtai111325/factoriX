@@ -76,4 +76,3 @@ export function toggleDeny(scope: ExportScope, key: DenyKey, id: string): Export
   const before = scope[key];
   return { ...scope, [key]: before.includes(id) ? before.filter((value) => value !== id) : [...before, id] };
 }
-

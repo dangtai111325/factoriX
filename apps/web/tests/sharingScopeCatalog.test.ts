@@ -94,4 +94,3 @@ test('toggling one deny preserves the selected mode, include list, unrelated and
   assert.deepEqual(toggleDeny(changed, 'denied_resource_ids', 'b'), { ...changed, denied_resource_ids: ['unknown-resource', 'b'] });
   assert.deepEqual(scope.denied_signal_ids, ['signal-0', 'unavailable']);
 });
-
