@@ -45,3 +45,7 @@ Derived values: a JSON body recomputed from other signals by a restricted rule l
 - The rule language is deliberately not Python. There is no eval, no import and no filesystem access.
 - Sampling is clamped between 200 ms and one hour, defaulting to one second, and each cycle has a time budget so one slow model cannot starve the rest.
 - The engine is the only writer of model state. Writing model_state from a request handler will be overwritten on the next cycle.
+
+## Quality on a live evaluation
+
+A model_body event keeps the ordered body string intact. Its fields array carries sample-specific path, quality and optional reason from the same evaluation as the managed recording. A strict missing input invalidates dependent totals. Diagnostic status and coverage can still be valid observations of an incomplete result. Dashboard subscribers replace the field verdicts with the body, discard older responses and prefer a push on an equal timestamp. A legacy push without fields has unknown quality. The REST source summary can also reflect current source status while a model is paused.
