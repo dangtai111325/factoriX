@@ -55,7 +55,12 @@ interface InfrastructureHealth {
   ingest_per_minute: number;
   backlog_messages: number | null;
   unacked_messages?: number | null;
-  quarantine_count: number;
+  quarantine_diagnostics?: {
+    available: boolean;
+    last_24h: number | null;
+    window_days: number;
+    total: number | null;
+  };
 }
 
 interface StorageGrowth {
@@ -581,6 +586,9 @@ export const OverviewPage: React.FC = () => {
     return parts.length ? parts.join(' · ') : 'No measured backlog';
   })();
   const infra = stats?.infrastructure_health || null;
+  const quarantine = !connectionLost && infra?.quarantine_diagnostics?.available
+    ? infra.quarantine_diagnostics
+    : null;
   const growth = stats?.storage_growth || null;
   const measuredAt = growth?.measured_at;
   const historyAgeMs = measuredAt ? serverNowMs() - Date.parse(measuredAt) : NaN;
@@ -896,9 +904,9 @@ export const OverviewPage: React.FC = () => {
                       infra.unacked_messages == null ? '' : `${formatCount(infra.unacked_messages)} in flight`].filter(Boolean).join(' · ')}
                 />
                 <Metric
-                  label="Ingestion quarantine"
-                  value={formatCount(infra?.quarantine_count)}
-                  hint={infra?.quarantine_count == null ? 'Not measured' : infra.quarantine_count > 0 ? 'Ingestion records held back' : 'Empty'}
+                  label="Quarantined · 24h"
+                  value={formatCount(quarantine?.last_24h)}
+                  hint={quarantine?.total == null ? 'Not measured' : `${formatCount(quarantine.total)} in the last ${quarantine.window_days} days`}
                 />
                 <Metric
                   label="Connections online"
