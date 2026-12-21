@@ -1537,7 +1537,9 @@ async def test_ack_batch_counts_only_actual_guarded_transitions(monkeypatch):
     monkeypatch.setattr(delivery,"_is_postgres",lambda _:True)
     monkeypatch.setattr(delivery,"_sync_tx",AsyncMock())
     monkeypatch.setattr(delivery,"fetch_peer_json",AsyncMock(return_value=(200,{"statuses":[{"stream_kind":"latest_signal","event_key":key,"status":"APPLIED"} for key in ("1","1","2","other")]},"fixture")))
-    coverage = AsyncMock(); bytes_done = AsyncMock()
+    order = []
+    coverage = AsyncMock(side_effect=lambda *a, **kw: order.append("checkpoint"))
+    bytes_done = AsyncMock(side_effect=lambda *a, **kw: order.append("peer"))
     monkeypatch.setattr(delivery,"_record_edge_applied_checkpoints",coverage)
     monkeypatch.setattr(delivery,"_decrement_pending_bytes",bytes_done)
     session = SimpleNamespace(commit=AsyncMock())
@@ -1548,6 +1550,7 @@ async def test_ack_batch_counts_only_actual_guarded_transitions(monkeypatch):
     assert params["tid"] == tid and params["ptid"] == ptid
     assert coverage.await_args.kwargs["acked_rows"] == [actual]
     assert bytes_done.await_args.args[2] == [first]
+    assert order == ["peer", "checkpoint"]
 
 
 @pytest.mark.asyncio

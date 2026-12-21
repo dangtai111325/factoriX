@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
-from factorix.application.replication.peer_lock import lock_replica_peer
+from factorix.application.replication.peer_lock import lock_fleet_for_replica_write, lock_replica_peer
 from factorix.modules.common import as_uuid, execute, fetch_all, fetch_one, utcnow
 from factorix.platform.errors import AppError
 
@@ -232,6 +232,9 @@ async def _activate_staged_snapshot(
     await _assert_not_retired(session,tenant_id,origin_installation_id,origin_tenant_id,
         [(kind, UUID(str(item["origin_id"]))) for kind,key in (("resource","resources"),("signal","signals"),("model","models"),("dashboard","dashboards")) for item in merged[key]] + [ref for kind,key in (("resource","resources"),("signal","signals"),("model","models"),("relation","relations")) for item in merged[key] for ref in _related_identities(kind,item)])
 
+    await lock_fleet_for_replica_write(
+        session, tenant_id=tenant_id, origin_installation_id=origin_installation_id
+    )
     # 1. Resolve immutable mapped IDs for every entity kind before writing projections
     postgres = _is_postgres(session)
     id_cache: dict[tuple[str, str], UUID] = {}

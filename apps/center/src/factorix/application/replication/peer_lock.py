@@ -58,3 +58,23 @@ async def lock_replica_peer_for_fleet(
             return
         resolved_origin = row["origin_installation_id"]
     await lock_replica_peer(session, tenant_id=tenant_id, origin_installation_id=resolved_origin)
+
+
+async def lock_fleet_for_replica_write(
+    session: AsyncSession, *, tenant_id: UUID, origin_installation_id: UUID
+) -> None:
+    """Take the fleet row before trust or catalog rows, as Live and heartbeat do.
+
+    This transaction will update sync progress. Reserve that write up front to
+    avoid waiting on a Live reader which is itself waiting on our trust lock.
+    Authorization is still checked separately under the trust row lock.
+    """
+    if _is_postgres(session):
+        await session.execute(
+            text(
+                "SELECT id FROM fleet_installations "
+                "WHERE tenant_id = :tid AND origin_installation_id = :oiid "
+                "ORDER BY id FOR NO KEY UPDATE"
+            ),
+            {"tid": tenant_id, "oiid": origin_installation_id},
+        )

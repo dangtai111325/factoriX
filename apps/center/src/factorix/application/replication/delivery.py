@@ -26,7 +26,7 @@ from factorix.application.replication.capture import (
     default_stream_generation,
 )
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
-from factorix.application.replication.peer_lock import lock_replica_peer
+from factorix.application.replication.peer_lock import lock_fleet_for_replica_write, lock_replica_peer
 from factorix.application.replication.policy import (
     filter_model_body,
     is_record_authorized,
@@ -1026,11 +1026,12 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                   AND lease_token=:ltok AND state='IN_FLIGHT' RETURNING id""",
                 {"ids": list(receipt_ids), "tid": tenant_id, "ptid": ptid, "ltok": lease_token, "now": ts_now})
             receipted += len(received)
+        # Match capture lock order: peer byte counter before stream checkpoints.
+        await _decrement_pending_bytes(session, ptid, done_ids)
         await _record_edge_applied_checkpoints(
             session, tenant_id=tenant_id, peer_installation_id=as_uuid(trust["peer_installation_id"]),
             peer_trust_id=ptid, acked_rows=applied, now=ts_now,
         )
-        await _decrement_pending_bytes(session, ptid, done_ids)
         await session.commit()
 
     if poll_acks:
@@ -1151,11 +1152,12 @@ async def _poll_edge_receipts(session: AsyncSession, trust: dict[str, Any], tena
                         )
                         if changed is not None:
                             done_ids.append(rr["id"])
+                # Match capture lock order: peer byte counter before stream checkpoints.
+                await _decrement_pending_bytes(session, ptid, done_ids)
                 await _record_edge_applied_checkpoints(
                     session, tenant_id=tenant_id, peer_installation_id=as_uuid(trust["peer_installation_id"]),
                     peer_trust_id=ptid, acked_rows=applied, now=ts_now,
                 )
-                await _decrement_pending_bytes(session, ptid, done_ids)
                 await session.commit()
         except AppError:
             pass
@@ -2101,7 +2103,10 @@ async def _materialize_peer_rows(
             for item in pending_history:
                 td_succeeded_inbox_ids.add(str(item["row"]["id"]))
 
-    # Scope/order: resolve authorized peer bindings, then lock in deterministic order before any write.
+    # After the remote write, follow Live's fleet -> trust order. Never hold
+    # these row locks across TDengine I/O. Scopes are sorted by tenant and origin.
+    for tid, oiid in dict.fromkeys((tid, oiid) for tid, oiid, _ in batch_scopes):
+        await lock_fleet_for_replica_write(session, tenant_id=tid, origin_installation_id=oiid)
     peer_bindings = await _resolve_batch_peer_bindings(session, batch_scopes, lock=True)
     peer_transports = {
         scope: (binding["live_transport"] if binding else None) for scope, binding in peer_bindings.items()

@@ -182,6 +182,8 @@ async def capture_records(
     inst_id = as_uuid(profile["installation_id"])
     await _lock_capture_session(session)
 
+    # Serialize quota and checkpoint updates in the same order as the asyncpg
+    # capture and ACK paths. The advisory lock only coordinates capture writers.
     trust = await fetch_one(
         session,
         """
@@ -191,7 +193,7 @@ async def capture_records(
         FROM peer_trust
         WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING')
         LIMIT 1
-        """,
+        """ + (" FOR UPDATE" if _is_postgres(session) else ""),
         {"tid": tenant_id},
     )
     if trust is None:

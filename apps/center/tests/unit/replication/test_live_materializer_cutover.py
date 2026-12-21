@@ -370,6 +370,13 @@ async def test_wss_v1_suppresses_legacy_latest_but_materializes_history(monkeypa
         precheck_query, peer_query = queries
         assert "FOR UPDATE OF pt" not in precheck_query["sql"]
         assert "FOR UPDATE OF pt" in peer_query["sql"]
+        fleet_locks = [
+            event for event in harness.log
+            if event["kind"] == "session_execute" and "FOR NO KEY UPDATE" in event["sql"]
+            and event["params"] == {"tid": scope[0], "oiid": scope[1]}
+        ]
+        assert len(fleet_locks) == 1
+        assert harness.log.index(precheck_query) < harness.log.index(fleet_locks[0]) < harness.log.index(peer_query)
         for query in queries:
             assert "ORDER BY pt.id" in query["sql"]
             assert "pt.state IN ('ACTIVE', 'ROTATING')" in query["sql"]
