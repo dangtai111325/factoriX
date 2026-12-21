@@ -14,6 +14,8 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix_core.tdengine.sql import ts_iso_literal
+
 from factorix.application.fleet.endpoint_policy import fetch_peer_json
 from factorix.application.installation import get_profile
 from factorix.application.replication.capture import (
@@ -2932,8 +2934,8 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
             b_sql += _selector_field_filter(sel, "b.model_id", "b.model_field_path", b_params)
         filtered_b = await fetch_all(session, b_sql + " ORDER BY b.id ASC", b_params)
         if td_client is not None and filtered_b:
-            start_us = to_td_timestamp_us(from_ts)
-            end_us = to_td_timestamp_us(to_ts)
+            start_sql = ts_iso_literal(from_ts)
+            end_sql = ts_iso_literal(to_ts)
             col_cache: dict[tuple[str, str], set[str]] = {}
             while src_idx < len(filtered_b) and len(records) < page_limit:
                 br = filtered_b[src_idx]
@@ -2957,22 +2959,26 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                     cols = set(probe[0].keys()) if probe else set()
                     col_cache[tkey] = cols
                 has_key = "event_key" in cols
+                # The durable cursor uses UTC microseconds, while the user's
+                # database controls the unit of numeric SQL literals.
+                if last_ts_us is not None:
+                    cursor_sql = ts_iso_literal(to_utc_datetime(int(last_ts_us)))
                 if last_ts_us is not None and last_ek and has_key:
                     safe_ek = last_ek.replace("\\", "").replace("'", "")
                     ts_cond = (
-                        f"(`ts` > {int(last_ts_us)} OR (`ts` = {int(last_ts_us)} "
+                        f"(`ts` > {cursor_sql} OR (`ts` = {cursor_sql} "
                         f"AND `event_key` > '{safe_ek}'))"
                     )
                 elif last_ts_us is not None:
                     # Legacy cursor/subtable without event_key: strict `>` keeps the page moving
                     # (rows sharing that exact timestamp are not re-read and cannot stall the job).
-                    ts_cond = f"`ts` > {int(last_ts_us)}"
+                    ts_cond = f"`ts` > {cursor_sql}"
                 else:
-                    ts_cond = f"`ts` >= {start_us}"
+                    ts_cond = f"`ts` >= {start_sql}"
                 order = "`ts` ASC, `event_key` ASC" if has_key else "`ts` ASC"
                 try:
                     trows = await td_client.query_rows(
-                        f"SELECT * FROM {fq} WHERE {ts_cond} AND `ts` < {end_us} "
+                        f"SELECT * FROM {fq} WHERE {ts_cond} AND `ts` < {end_sql} "
                         f"ORDER BY {order} LIMIT {rem + 1}"
                     )
                 except TDEngineError as exc:

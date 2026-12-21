@@ -99,4 +99,6 @@ async def test_recorded_backfill_keeps_identity_quality_and_pages_tied_timestamp
     assert third["value"] == {"power": 3.0}
     # The second run must resume from the last delivered event at the shared timestamp.
     page_sql = [q for q in td.queries if "WHERE" in q]
+    assert start.isoformat(timespec="microseconds") in page_sql[0]
+    assert ts.isoformat(timespec="microseconds") in page_sql[1]
     assert "`event_key` > 'b'" in page_sql[1]

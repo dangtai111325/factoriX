@@ -502,6 +502,7 @@ def _user_stable_item(self: ManagedSubtableWrite, write_ts: datetime, val_out: A
         columns=tuple(cols),
         values=tuple(vals),
         value_types=tuple(types),
+        use_iso_timestamps=True,
     )
 
 

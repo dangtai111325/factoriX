@@ -250,6 +250,9 @@ class SubtableWriteItem:
     value_types: tuple[str, ...] = ()
     # Optional pre-rendered "(v1, v2, ...)" literal built by a typed fast path from ``values``.
     values_sql: str | None = None
+    # User databases may have ms, us or ns precision. Typed UTC strings let
+    # TDengine convert to the actual destination unit without a metadata query.
+    use_iso_timestamps: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -745,7 +748,9 @@ class TDEngineClient:
             return item.values_sql
         if item.value_types:
             val_sql = ", ".join(
-                sql_literal(v, value_type=vt) for v, vt in zip(item.values, item.value_types, strict=True)
+                _td_sql.ts_iso_literal(v) if item.use_iso_timestamps and isinstance(v, datetime)
+                else sql_literal(v, value_type=vt)
+                for v, vt in zip(item.values, item.value_types, strict=True)
             )
         else:
             val_sql = ", ".join(sql_literal(v) for v in item.values)
