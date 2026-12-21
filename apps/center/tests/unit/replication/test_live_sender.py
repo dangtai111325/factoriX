@@ -725,7 +725,64 @@ def test_450_samples_do_not_reencode_growing_prefixes(monkeypatch: pytest.Monkey
         sender.dirty.ack_applied(frame[3])
         state.frame_seq += 1
     assert not len(sender.dirty)
-    assert visits <= 2 * len(samples)
+    assert visits == len(samples)
+
+
+def test_worker_wakes_only_for_valid_ids_and_coalesces_repeats(monkeypatch) -> None:
+    from factorix.transport.background import live_worker as worker
+
+    event = asyncio.Event()
+    monkeypatch.setattr(worker, "_pending_ready", event)
+    monkeypatch.setattr(worker, "_pending", set())
+    monkeypatch.setattr(worker, "_overflow", False)
+    worker.note_committed_ids("invalid", "signal", [SIGNAL_ID])
+    worker.note_committed_ids(TENANT_ID, "signal", ["invalid"])
+    assert not event.is_set()
+    worker.note_committed_ids(TENANT_ID, "signal", [SIGNAL_ID, SIGNAL_ID])
+    assert event.is_set()
+    assert worker._pending == {(TENANT_ID, LS.DirtyKey("signal", SIGNAL_ID))}
+
+
+@pytest.mark.asyncio
+async def test_idle_sender_wakes_without_poll_and_prioritizes_socket_when_both_ready() -> None:
+    sender = LS.EdgeLiveSender(_callbacks())
+    ws = FakeWS()
+    sender.mark_dirty(_sample())
+    wait = asyncio.create_task(sender._recv_until_dirty(ws, 30))
+    done, _ = await asyncio.wait((wait,), timeout=1)
+    assert wait in done
+    with pytest.raises(TimeoutError):
+        wait.result()
+    # A message delivered with the notification is still processed.
+    ws.incoming.put_nowait(b"control")
+    assert await sender._recv_until_dirty(ws, 30) == b"control"
+
+
+@pytest.mark.asyncio
+async def test_idle_sender_cancels_receive_and_wake_on_shutdown() -> None:
+    sender = LS.EdgeLiveSender(_callbacks())
+    ws = FakeWS()
+    pending = asyncio.create_task(sender._recv_until_dirty(ws, 30))
+    await asyncio.sleep(0)
+    pending.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await pending
+    ws.incoming.put_nowait(b"still-available")
+    assert await asyncio.wait_for(ws.recv(), timeout=1) == b"still-available"
+
+
+def test_numeric_batch_retries_individual_limits_and_skips_invalid() -> None:
+    samples = [_sample(value=1), _sample(str(UUID(int=42)), value=float("nan")), _sample(SIGNAL_ID_2, value=3)]
+    ctx = _pack_context(samples)
+    sender = LS.EdgeLiveSender(_callbacks(ctx))
+    state = _pack_state()
+    for sample in samples:
+        sender.mark_dirty(sample)
+    state.credits_bytes = len(encode_live_message(Delta(SESSION, 1, 120, 9, (samples[0],))))
+    frame = sender._build_next_data_frame(ctx, state)
+    assert frame and frame[0].items == (samples[0],)
+    assert sender.stats.invalid_items_skipped == 1
+    assert sender.dirty.keys() == [LS.DirtyKey.from_sample(sample) for sample in samples[::2]]
 
 
 def test_snapshot_checkpoint_lists_present_and_missing_sources_bounded() -> None:

@@ -17,24 +17,30 @@ logger = logging.getLogger(__name__)
 
 _pending: set[tuple[str, DirtyKey]] = set()
 _overflow = False
+_pending_ready: asyncio.Event | None = None
 
 
 def note_committed_ids(tenant: str, kind: str, ids) -> None:
     global _overflow
+    try:
+        tenant_id = str(UUID(str(tenant)))
+    except (ValueError, TypeError):
+        return
     for raw in ids:
         try:
             key = DirtyKey(kind, str(UUID(str(raw))))
-            tenant_id = str(UUID(str(tenant)))
         except (ValueError, TypeError):
             continue
         if len(_pending) >= 5000:
             _overflow = True
             break
         _pending.add((tenant_id, key))
+    if _pending and _pending_ready is not None:
+        _pending_ready.set()
 
 
 async def run_edge_live_worker() -> None:
-    global _overflow
+    global _pending_ready
     db = session_factory()
 
     async def context():
@@ -51,12 +57,22 @@ async def run_edge_live_worker() -> None:
         load_latest=latest, enumerate_latest=reconcile, on_snapshot_applied=activate_edge_after_snapshot),
         config=LiveSenderConfig(reconcile_interval_s=5.0))
 
+    ready = asyncio.Event()
+
     async def feed():
         global _overflow
+        loop = asyncio.get_running_loop()
+        next_read = 0.0
         while True:
-            await asyncio.sleep(0.25)
             if not _pending and not _overflow:
-                continue
+                ready.clear()
+                await ready.wait()
+            # Rate-limit starts rather than adding a full sleep to every DB
+            # read. A burst arriving on an idle worker starts immediately.
+            delay = next_read - loop.time()
+            if delay > 0:
+                await asyncio.sleep(delay)
+            next_read = loop.time() + sender.config.flush_interval_ms / 1000.0
             try:
                 ctx = await context()
                 if ctx is None or ctx.paused:
@@ -79,6 +95,10 @@ async def run_edge_live_worker() -> None:
                 logger.warning("Live committed-id refresh failed (%s)", type(exc).__name__)
                 await asyncio.sleep(1)
 
-    async with asyncio.TaskGroup() as tasks:
-        tasks.create_task(sender.run())
-        tasks.create_task(feed())
+    _pending_ready = ready
+    try:
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(sender.run())
+            tasks.create_task(feed())
+    finally:
+        _pending_ready = None

@@ -30,6 +30,7 @@ import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
+from itertools import islice
 from typing import Any
 from uuid import uuid4
 
@@ -1282,6 +1283,7 @@ class EdgeLiveSender:
         self._sleep_func = sleep_func
         self._rng = rng or random.Random()
         self.stats = LiveSenderStats()
+        self._dirty_ready = asyncio.Event()
 
     def mark_dirty(
         self,
@@ -1294,6 +1296,8 @@ class EdgeLiveSender:
         accepted = self.dirty.mark(sample, resource_id=resource_id, generation=generation)
         if self.dirty.coalesced > before:
             self.stats.items_coalesced += 1
+        if accepted or self.dirty.overflow:
+            self._dirty_ready.set()
         return accepted
 
     async def run(self) -> LiveSenderStats:
@@ -1425,6 +1429,7 @@ class EdgeLiveSender:
             if self.dirty.overflow:
                 raise LiveSenderResync("DIRTY_OVERFLOW", "Bounded dirty buffer overflowed; resnapshot required.")
 
+            self._dirty_ready.clear()
             await self._flush_dirty(ws, context, state)
             now = time.monotonic()
             if state.ping_sent_at is not None and now - state.ping_sent_at >= self.config.heartbeat_timeout_s:
@@ -1453,10 +1458,28 @@ class EdgeLiveSender:
                     raise LiveSenderError("HEARTBEAT_TIMEOUT", "Live socket missed heartbeat PONG.")
                 timeout = min(timeout, max(0.001, remaining))
             try:
-                raw = await self._recv_ws(ws, timeout)
+                if not state.in_flight and state.credits_items > 0 and state.credits_bytes > 0:
+                    raw = await self._recv_until_dirty(ws, timeout)
+                else:
+                    raw = await self._recv_ws(ws, timeout)
             except TimeoutError:
                 continue
             await self._handle_incoming(ws, raw, state=state, context=context)
+
+    async def _recv_until_dirty(self, ws: Any, timeout: float) -> Any:
+        """Wake an idle sender on a committed sample. Never lose a simultaneous ACK."""
+        receive = asyncio.create_task(ws.recv())
+        dirty = asyncio.create_task(self._dirty_ready.wait())
+        try:
+            await asyncio.wait((receive, dirty), timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        finally:
+            for task in (receive, dirty):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(receive, dirty, return_exceptions=True)
+        if receive.cancelled():
+            raise TimeoutError
+        return receive.result()
 
     def _negotiate_accept(self, accept: Accept, context: EdgeLiveContext) -> LiveSessionLimits:
         missing = REQUIRED_CAPABILITIES - set(accept.capabilities)
@@ -1603,6 +1626,32 @@ class EdgeLiveSender:
 
         budget_items = min(state.limits.session.max_items_per_frame, state.credits_items)
         budget_bytes = min(state.limits.session.max_frame_bytes, state.credits_bytes)
+        # Most frames consist entirely of scalar signals. Validate a bounded
+        # batch once; retry with individual sizing for byte pressure, malformed
+        # input and variable-sized values (including nested model bodies).
+        first, first_sample, _ = candidates[0]
+        first_observed = self._is_observed(first_sample, state.last_confirmed.get(first.key))
+        matching = (
+            (entry.key, sample, version)
+            for entry, sample, version in candidates
+            if self._is_observed(sample, state.last_confirmed.get(entry.key)) == first_observed
+        )
+        batch = list(islice(matching, budget_items))
+        if batch and all(type(sample.value) in (int, float, bool, type(None)) for _, sample, _ in batch):
+            frame_type = Observed if first_observed else Delta
+            message = frame_type(
+                state.session, state.frame_seq + 1, state.catalog_rev, state.policy_rev,
+                tuple(sample for _, sample, _ in batch),
+            )
+            try:
+                encoded = _encode_validated(message, state.limits)
+            except LiveProtocolError:
+                pass
+            else:
+                if len(encoded) <= budget_bytes:
+                    sent = {key: version for key, _, version in batch}
+                    return message, encoded, list(message.items), sent, list(sent)
+
         items: list[LiveSample] = []
         versions: dict[DirtyKey, OrderingVersion] = {}
         header: Delta | Observed | None = None
