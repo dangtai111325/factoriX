@@ -47,6 +47,8 @@ import type {
   SourceRef,
   TimeRange,
 } from '../types';
+import { summarizeFreshness, type FreshnessSummary } from './freshness';
+export type { FreshnessState, FreshnessSummary } from './freshness';
 import { extractField, parseModelToken, samePath } from './modelPath';
 
 // ------------------------------------------------------------------ public shapes
@@ -84,21 +86,6 @@ export interface RawHistory {
   provenance?: SourceProvenance | null;
   read_only?: boolean;
   coverage?: Record<string, unknown> | null;
-}
-
-export type FreshnessState = 'empty' | 'fresh' | 'mixed' | 'stale' | 'bad' | 'no_data' | 'unknown';
-
-export interface FreshnessSummary {
-  state: FreshnessState;
-  total: number;
-  fresh: number;
-  stale: number;
-  delayed: number;
-  noData: number;
-  bad: number;
-  unknown: number;
-  /** True when values are the last known snapshot because the appliance stopped answering. */
-  contactLost: boolean;
 }
 
 export interface HistoryParams {
@@ -335,21 +322,14 @@ export class DashboardRuntimeStore {
       else if (now - st.sampledAt > 120_000) stale++;
       else fresh++;
     }
-    const total = fresh + stale + delayed + noData + bad + unknown;
-    let state: FreshnessState;
-    if (total === 0) state = 'empty';
-    else if (fresh === total) state = 'fresh';
-    else if (fresh > 0) state = 'mixed';
-    else if (stale > 0) state = 'stale';
-    else if (bad > 0) state = 'bad';
-    else if (noData > 0) state = 'no_data';
-    else state = 'unknown';
-    return { state, total, fresh, stale, delayed, noData, bad, unknown, contactLost: lost };
+    let unresolved = 0;
+    for (const source of this.resolved.values()) if (!source.ok) unresolved++;
+    return summarizeFreshness({ fresh, stale, delayed, noData, bad, unresolved, unknown, contactLost: lost });
   }
 
   freshnessSignature(): string {
     const f = this.freshnessSummary();
-    return `${f.state}|${f.total}|${f.fresh}|${f.stale}|${f.delayed}|${f.noData}|${f.bad}|${f.unknown}|${f.contactLost ? 1 : 0}`;
+    return `${f.state}|${f.total}|${f.fresh}|${f.stale}|${f.delayed}|${f.noData}|${f.bad}|${f.unresolved}|${f.unknown}|${f.contactLost ? 1 : 0}`;
   }
 
   private contact(): void {

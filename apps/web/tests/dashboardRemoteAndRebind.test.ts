@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { summarizeFreshness } from '../src/features/dashboard/runtime/freshness';
 import { capabilityBadge } from '../src/features/dashboard/sources';
 import { diagnoseBindings, diagnosticFromResolved, matchRebindCandidates, sourceErrorDetail } from '../src/features/dashboard/diagnostics';
 import { seriesLegendLabel, seriesLegendLabels } from '../src/features/dashboard/widgets/data';
@@ -176,4 +177,12 @@ test('historian LATEST policy helpers explain snapshot-only replication', () => 
   assert.match(summary || '', /history not replicated/i);
   assert.match(summary || '', /read-only mirror/i);
   assert.equal(isLatestOnlySeries({ provenance: { effective_mode: 'FULL_HISTORY' }, fidelity: 'operational_full' }), false);
+});
+
+test('freshness includes unresolved sources which have no live subscription', () => {
+  const counts = { fresh: 1, stale: 0, delayed: 0, noData: 0, bad: 0, unresolved: 1, unknown: 0, contactLost: false };
+  assert.deepEqual(summarizeFreshness(counts), { ...counts, total: 2, state: 'mixed' });
+  assert.equal(summarizeFreshness({ ...counts, fresh: 0 }).state, 'bad');
+  assert.equal(summarizeFreshness({ ...counts, unresolved: 0 }).state, 'fresh');
+  assert.equal(summarizeFreshness({ ...counts, fresh: 0, unresolved: 0 }).state, 'empty');
 });

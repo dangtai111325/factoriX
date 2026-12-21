@@ -226,13 +226,14 @@ export const DataFreshnessIndicator: React.FC<{ freshness: FreshnessSummary | nu
     (freshness.delayed ? `, delayed ${freshness.delayed}` : '') +
     (freshness.bad ? `, bad ${freshness.bad}` : '') +
     (freshness.noData ? `, no data ${freshness.noData}` : '') +
+    (freshness.unresolved ? `, unresolved ${freshness.unresolved}` : '') +
     (freshness.unknown ? `, unknown ${freshness.unknown}` : '');
   const map: Record<string, { label: string; cls: string; dot: string; title: string }> = {
     empty: { label: 'No data yet', cls: 'text-slate-700 bg-slate-50 border-slate-200', dot: 'bg-slate-400', title: 'Data freshness: no retained values yet.' },
     fresh: { label: 'Data fresh', cls: 'text-emerald-800 bg-emerald-50 border-emerald-200', dot: 'bg-[#0DBA67]', title: `Data freshness: every retained source is fresh (${counts}).` },
-    mixed: { label: 'Data mixed', cls: 'text-amber-900 bg-amber-50 border-amber-200', dot: 'bg-amber-400', title: `Data freshness: some retained sources are not fresh (${counts}).` },
+    mixed: { label: 'Data mixed', cls: 'text-amber-900 bg-amber-50 border-amber-200', dot: 'bg-amber-400', title: `Data freshness: some sources are missing or not fresh (${counts}).` },
     stale: { label: 'Data stale', cls: 'text-amber-900 bg-amber-50 border-amber-200', dot: 'bg-amber-500', title: `Data freshness: retained values are stale (${counts}).${freshness.contactLost ? ' The appliance has not answered recently.' : ''}` },
-    bad: { label: 'Data bad', cls: 'text-red-800 bg-red-50 border-red-200', dot: 'bg-red-500', title: `Data freshness/quality: bad values reported (${counts}).` },
+    bad: { label: freshness.unresolved ? 'Binding error' : 'Data bad', cls: 'text-red-800 bg-red-50 border-red-200', dot: 'bg-red-500', title: `Data freshness/quality: bad values or missing sources (${counts}).` },
     no_data: { label: 'No data', cls: 'text-slate-700 bg-slate-100 border-slate-200', dot: 'bg-slate-400', title: `Data freshness: no values received (${counts}).` },
     unknown: { label: 'Freshness unknown', cls: 'text-slate-700 bg-slate-50 border-slate-200', dot: 'bg-slate-400', title: `Data freshness: not reported by the server (${counts}).` },
   };
