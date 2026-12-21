@@ -488,7 +488,7 @@ export interface Series {
   compare?: boolean;
   provenance?: HistorianProvenance | null;
   readOnly?: boolean;
-  coverage?: Record<string, unknown> | null;
+  coverage?: string | Record<string, unknown> | null;
   sourceKind?: string | null;
 }
 
@@ -557,7 +557,7 @@ export function normalizeSeries(sr: HistorianSeriesResult, color: string, fallba
   const extra = sr as HistorianSeriesResult & {
     provenance?: HistorianProvenance | null;
     read_only?: boolean;
-    coverage?: Record<string, unknown> | null;
+    coverage?: string | Record<string, unknown> | null;
     source_kind?: string | null;
   };
   return {

@@ -632,7 +632,7 @@ export const PointInspector: React.FC<{
         {isReplicatedSeries(s) && row('Replication', isLatestOnlySeries(s) ? 'LATEST — latest snapshot only; history is not replicated. Latest is the current snapshot, never stored history.' : `${s.provenance?.effective_mode || 'FULL_HISTORY'}`)}
         {isReplicatedSeries(s) && row('Read-only', s.readOnly || s.provenance?.read_only ? 'Yes — read-only mirror (cannot be edited at Center)' : 'No')}
         {s.provenance?.note && row('Provenance note', String(s.provenance?.note ?? ''))}
-        {s.coverage ? row('Coverage', <span className="font-mono text-[11px] break-words">{JSON.stringify(s.coverage)}</span>) : null}
+        {s.coverage ? row('Coverage', <span className="font-mono text-[11px] break-words">{typeof s.coverage === 'string' ? s.coverage : JSON.stringify(s.coverage)}</span>) : null}
         {p.epoch != null && row('Data epoch', String(p.epoch))}
         {p.uid && row('Event UID', <span className="inline-flex items-center gap-2"><span className="font-mono text-[11px]">{p.uid}</span><CopyButton text={p.uid} /></span>)}
         {row('Series token', <span className="inline-flex items-center gap-2 min-w-0"><span className="font-mono text-[11px] break-all">{token}</span><CopyButton text={token} /></span>)}

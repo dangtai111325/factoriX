@@ -1,3 +1,4 @@
+import { useBackgroundRefresh, useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Pause, Play, RefreshCw, RotateCcw, Save, ShieldAlert, Zap } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -124,6 +125,19 @@ export const SynchronizationPage: React.FC = () => {
     void load();
     return () => { loadGeneration.current++; };
   }, [load]);
+
+  // Read moving status only. A full load also initializes policy and backfill editors.
+  const readProgress = useCallback(async () => {
+    const [s, prog, bf] = await Promise.all([getSyncStatus(), getSyncProgress(), listBackfillJobs()]);
+    return () => {
+      setStatus(s);
+      setProgress(prog);
+      setBackfills(bf.items || []);
+    };
+  }, []);
+  const progressStatus = useBackgroundRefresh(
+    !loading && !busy && (tab === 'progress' || tab === 'backfill'), readProgress,
+  );
 
   const handleEdgeSelect = (edgeId: string) => {
     selectedFleet.current = edgeId;
@@ -334,6 +348,7 @@ export const SynchronizationPage: React.FC = () => {
         ))}
       </div>
 
+      {progressStatus}
       {loading && !status && tab !== 'health' ? (
         <Card className="p-8 flex items-center justify-center gap-2 text-[13px] text-[#657794]">
           <Loader2 className="w-4 h-4 animate-spin" /> Loading synchronization summary…
@@ -756,27 +771,15 @@ const EMPTY_HEALTH: HealthState = { status: null, gaps: [], quarantine: [] };
 
 const ReplicationHealthPanel: React.FC = () => {
   const [health, setHealth] = useState<HealthState>(EMPTY_HEALTH);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [st, gp, qt] = await Promise.all([getSyncStatus(), listGaps(), listQuarantine()]);
-      setHealth({ status: st, gaps: gp.items || [], quarantine: qt.items || [] });
-    } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Could not load replication health.');
-    } finally {
-      setLoading(false);
-    }
+  const read = useCallback(async () => {
+    const [st, gp, qt] = await Promise.all([getSyncStatus(), listGaps(), listQuarantine()]);
+    return () => setHealth({ status: st, gaps: gp.items || [], quarantine: qt.items || [] });
   }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { load, loading, refreshStatus } = useStatusRefresh(read, !!busyId);
 
   const handleRetryQuarantine = async (itemId: string) => {
     setBusyId(itemId);
@@ -805,6 +808,7 @@ const ReplicationHealthPanel: React.FC = () => {
   return (
     <div className="space-y-4">
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">{notice}</div>}
+      {refreshStatus}
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
 
       <Card className="p-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">

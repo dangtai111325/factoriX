@@ -97,10 +97,13 @@ export const TrendChart: React.FC<TrendChartProps> = ({
           const series = result?.series.find((s) => s.token === signal.id);
           const label = describe(signal);
           const note = !result ? null : !series ? 'Source unavailable' : isLatestOnlySeries(series) ? 'Latest only'
-            : statusText(series.status) || (series.truncated ? 'Partial history' : series.downsampled ? 'Aggregated' : null);
+            : statusText(series.status) || [
+                series.downsampled && 'Aggregated',
+                series.truncated ? 'Point limit reached' : series.coverage === 'PARTIAL' && 'Partial history',
+              ].filter(Boolean).join(' · ');
           return (
             <button type="button" key={signal.id} onClick={() => onRemove(signal)} aria-label={`Remove ${label} from trend`}
-              title={label} className="inline-flex max-w-full items-center gap-1.5 rounded border border-slate-200 px-2 py-1 text-xs hover:border-slate-500">
+              title={[label, ...(series?.notes ?? [])].join('\n')} className="inline-flex max-w-full items-center gap-1.5 rounded border border-slate-200 px-2 py-1 text-xs hover:border-slate-500">
               <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: SERIES_COLORS[i] }} />
               <span className="truncate">{label}</span>
               {series?.unit && <span>{series.unit}</span>}
@@ -113,7 +116,7 @@ export const TrendChart: React.FC<TrendChartProps> = ({
       {error ? (
         <p role="alert" className="text-sm text-red-700">Could not load trend history. {zoom ? 'Reset zoom to retry.' : 'Retrying automatically.'}</p>
       ) : result && visible.length ? (
-        <HistorianTrendChart series={visible} compareSeries={[]} mode="operational" layout="lanes"
+        <HistorianTrendChart series={visible} tableHint={false} compareSeries={[]} mode="operational" layout="lanes"
           startMs={result.startMs} endMs={result.endMs} markers={[]}
           gapsBySeries={new Map(visible.map((s) => [s.token, findGaps(s, result.startMs, result.endMs)]))}
           onBrush={(startMs, endMs) => setZoom({ startMs, endMs })}

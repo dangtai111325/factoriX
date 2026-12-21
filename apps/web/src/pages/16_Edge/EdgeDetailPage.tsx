@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useStatusRefresh } from './useStatusRefresh';
+import React, { useCallback, useState } from 'react';
 import {
   ArrowLeft,
   Loader2,
@@ -42,7 +43,6 @@ export const EdgeDetailPage: React.FC = () => {
   const tab = (searchParams.get('tab') as DetailTab) || 'overview';
   const [edge, setEdge] = useState<FleetEdgeItem | null>(null);
   const [mirrors, setMirrors] = useState<EdgeMirrorTabsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -50,27 +50,15 @@ export const EdgeDetailPage: React.FC = () => {
   const [mountOpen, setMountOpen] = useState(false);
   const [revokeOpen, setRevokeOpen] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!edgeId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [detail, mir] = await Promise.all([
-        getFleetEdgeDetail(edgeId),
-        getFleetEdgeMirrors(edgeId),
-      ]);
+  const read = useCallback(async () => {
+    if (!edgeId) throw new Error('Select an Edge to load its details.');
+    const [detail, mir] = await Promise.all([getFleetEdgeDetail(edgeId), getFleetEdgeMirrors(edgeId)]);
+    return () => {
       setEdge(detail);
       setMirrors(mir);
-    } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Could not load Edge detail.');
-    } finally {
-      setLoading(false);
-    }
+    };
   }, [edgeId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { load, loading, refreshStatus } = useStatusRefresh(read, busy || mountOpen || revokeOpen);
 
   const setTab = (next: DetailTab) => setSearchParams({ tab: next });
 
@@ -248,6 +236,7 @@ export const EdgeDetailPage: React.FC = () => {
       </div>
 
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">{notice}</div>}
+      {refreshStatus}
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
 
       {/* Tabs */}

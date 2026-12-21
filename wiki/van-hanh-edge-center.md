@@ -98,3 +98,9 @@ Trên Signals, tìm theo mã hoặc tên tín hiệu, máy, Edge hay kết nối
 ### Khi nhiều tín hiệu cùng bị trễ
 
 So thời điểm đọc tại Edge với thời điểm nhận ở Center trên cùng tín hiệu. Nếu máy vẫn báo online, kiểm tra thêm số bản ghi chờ, tốc độ tiến của checkpoint và chênh lệch bộ đếm deadlock PostgreSQL giữa hai lần đo. Một giao dịch bị hủy do khóa chéo có thể tạo khoảng trễ dù hàng đợi đã về 0 khi mở giao diện. Bộ đếm cộng dồn từ trước khi nâng cấp nên cần ghi cả hai mốc.
+
+### Theo dõi đồng bộ và biểu đồ dài
+
+Edge Instances, chi tiết Edge, Center Connection, tiến độ đồng bộ, danh sách backfill và Sync Health tự đọc lại trạng thái sau mỗi 10 giây khi tab đang hiển thị. Khi quay lại tab, ứng dụng đọc ngay. Lỗi làm mới có cảnh báo vì số liệu trên màn hình có thể cũ. Các thao tác cấu hình dùng nút lưu riêng. Khi chỉnh chính sách, dùng Refresh có chủ đích để nạp lại cấu hình.
+
+Đường xu hướng số có nhãn **Aggregated** dùng trung bình theo khoảng, kèm số mẫu, cực tiểu, cực đại và giá trị cuối. Đầu vào gồm các mẫu GOOD và UNCERTAIN có giá trị. Khoảng trống không được nội suy. **Partial history** cho biết phạm vi xác nhận chưa đầy đủ hoặc có khoảng thiếu. **Point limit reached** báo đã chạm giới hạn điểm trả về. Thu hẹp vùng thời gian khi cần xem từng mẫu. Tệp xuất Raw giữ dạng sự kiện riêng lẻ.

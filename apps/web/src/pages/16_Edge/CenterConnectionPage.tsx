@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useStatusRefresh } from './useStatusRefresh';
+import React, { useCallback, useState } from 'react';
 import {
   Check,
   Copy,
@@ -52,7 +53,6 @@ export const CenterConnectionPage: React.FC = () => {
   const { profile, saveSettings, capabilities } = useInstallation();
 
   const [status, setStatus] = useState<SyncStatusResponse | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -86,23 +86,14 @@ export const CenterConnectionPage: React.FC = () => {
   const [disconnectOpen, setDisconnectOpen] = useState(false);
   const [actionPending, setActionPending] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const data = await getSyncStatus();
-      setStatus(data);
-      if (data.export_scope) setScopeDraft(data.export_scope);
-    } catch (e) {
-      setError(e instanceof Error ? translateApiError(e) : 'Could not load Center connection state.');
-    } finally {
-      setLoading(false);
-    }
+  const read = useCallback(async () => {
+    const data = await getSyncStatus();
+    // Sharing drafts are initialized when opening the editor, never by background requests.
+    return () => setStatus(data);
   }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { load, loading, refreshStatus } = useStatusRefresh(
+    read, editOpen || allowOpen || connectOpen || sharingOpen || disconnectOpen || actionPending,
+  );
 
   if (!capabilities.can_pair_as_edge) {
     return (
@@ -319,6 +310,7 @@ export const CenterConnectionPage: React.FC = () => {
           <button type="button" onClick={() => setNotice(null)} className="text-emerald-700 font-semibold text-xs">Dismiss</button>
         </div>
       )}
+      {refreshStatus}
       {error && (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">
           {error}
