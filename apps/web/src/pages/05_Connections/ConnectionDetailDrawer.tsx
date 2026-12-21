@@ -16,6 +16,7 @@ import { translateApiError } from '../../utils/apiErrors';
 interface ConnectionDetailDrawerProps {
   connection: ConnectionItem;
   signals: SignalItem[];
+  lastRead?: string;
   resources: ResourceNode[];
   edgeName?: string;
   testing?: boolean;
@@ -34,7 +35,8 @@ type JobAction = 'pause' | 'resume' | 'delete';
 
 export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
   connection,
-  signals,
+  signals: connSignals,
+  lastRead,
   resources,
   edgeName,
   testing,
@@ -178,7 +180,6 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
     }
   };
 
-  const connSignals = signals.filter((s) => (s.sourceConnectionId || s.connectionId) === connection.id);
   const signalsByResource = new Map<string, SignalItem[]>();
   connSignals.forEach((sig) => {
     const list = signalsByResource.get(sig.resourceId) || [];
@@ -328,7 +329,8 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                   ['Jobs', connection.readOnly ? 'Managed on Edge' : jobsLoading && jobs.length === 0 ? 'Loading…' : `${jobs.length} (${enabledJobs} enabled)`],
                   ['Lifecycle', connection.lifecycleStatus || '—'],
                   ['Health (server)', connection.effectiveHealth || connection.health || '—'],
-                  ['Last data received', connection.lastSuccessAt ? `${formatTimestamp(connection.lastSuccessAt)} (${timeAgo(connection.lastSuccessAt)})` : '—'],
+                  ['Last signal read', lastRead ? `${formatTimestamp(lastRead)} (${timeAgo(lastRead)})` : '—'],
+                  ['Last reported success', connection.lastSuccessAt ? `${formatTimestamp(connection.lastSuccessAt)} (${timeAgo(connection.lastSuccessAt)})` : '—'],
                   ['Last error', <span className={connection.lastError ? 'text-red-600 break-words' : ''}>{connection.lastError || '—'}</span>],
                 ].map(([label, value]) => (
                   <div key={String(label)} className="flex items-start justify-between gap-3 py-1.5">

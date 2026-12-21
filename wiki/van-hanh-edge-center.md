@@ -82,3 +82,9 @@ Trong **Signals → Live**, chọn **Trend** trên tối đa bốn thẻ. Có th
 Biểu đồ truy vấn lịch sử vận hành qua Historian. Điểm hiện tại trên thẻ không đảm bảo có lịch sử. Nếu thấy **Latest only**, kiểm tra chính sách của đúng nguồn. Khoảng thiếu, tín hiệu trạng thái và các đơn vị khác nhau dùng cách thể hiện của Historian. Nếu truy vấn thất bại, giao diện báo lỗi riêng với trường hợp không có mẫu.
 
 Trong Studio, tìm theo mã máy, tín hiệu, tên Edge hoặc đường dẫn tài sản. Các máy trùng tên thuộc các nguồn khác nhau hiển thị thành nhóm riêng. Cây chỉ hiện các nhánh có nguồn phù hợp với bộ lọc kiểu giá trị.
+
+### Đối chiếu độ trễ trên trang Connections
+
+**Last signal read** là thời điểm thu mới nhất trong các tín hiệu đang được phép xem của đúng kết nối và đúng Edge. Giá trị đứng yên vẫn có thể được đọc mới. Dấu gạch ngang xuất hiện khi chưa có thời điểm đọc hợp lệ. Một tín hiệu mới không bảo đảm các tín hiệu còn lại đều mới. Vào Live để xem tuổi và chất lượng từng điểm.
+
+Trong chi tiết kết nối, **Last reported success** là mốc thành công mà dịch vụ kết nối báo lần gần nhất. Mốc này có thể cập nhật chậm theo chu kỳ làm mới cấu hình. Dùng trạng thái kết nối, thời gian thu và thời gian sự kiện riêng khi điều tra trễ.

@@ -19,6 +19,7 @@ import {
 } from 'lucide-react';
 import { connectionDisplayState, useApp } from '../../store/AppContext';
 import { ConnectionItem, ProtocolType } from '../../types';
+import { indexConnectionReadings } from './connectionReadings';
 import { ConnectionDetailDrawer } from './ConnectionDetailDrawer';
 import { ConnectionFormModal } from './ConnectionFormModal';
 import { ConnectionStatusCell } from './connectionStatus';
@@ -83,6 +84,7 @@ const RowTestState: React.FC<{ queued: boolean; running: boolean; result?: Commi
 export const ConnectionsPage: React.FC = () => {
   const { connections: listedConnections, signals, scopedResources, edges, refresh, loadState } = useApp();
   const { capabilities } = useInstallation();
+  const readingsFor = useMemo(() => indexConnectionReadings(signals), [signals]);
 
   // R1-19: after Pause / Resume the row, its menu and the drawer follow the server's answer at once,
   // not the next metadata reload (seconds on a busy appliance, during which the menu still offered
@@ -534,7 +536,7 @@ export const ConnectionsPage: React.FC = () => {
                   <th className="py-3 px-4">Endpoint</th>
                   <th className="py-3 px-4" title="Site whose built-in collector reads this connection">Collector site</th>
                   <th className="py-3 px-4">Signals</th>
-                  <th className="py-3 px-4">Last data</th>
+                  <th className="py-3 px-4" title="Most recent acquisition among visible signals on this connection">Last signal read</th>
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
@@ -590,8 +592,8 @@ export const ConnectionsPage: React.FC = () => {
                     <td className="py-3.5 px-4 font-mono font-bold text-xs text-[#0B2545]" title={conn.readOnly && conn.signalsCount === 0 ? 'No signal-to-connection catalog links replicated yet' : undefined}>
                       {conn.readOnly && conn.signalsCount === 0 ? '—' : conn.signalsCount}
                     </td>
-                    <td className="py-3.5 px-4 text-xs text-[#64748B]" title={conn.lastSuccessAt || ''}>
-                      {conn.lastSuccessAt ? timeAgo(conn.lastSuccessAt) : '—'}
+                    <td className="py-3.5 px-4 text-xs text-[#64748B]" title={readingsFor(conn)?.lastRead || 'No reading available for visible signals'}>
+                      {timeAgo(readingsFor(conn)?.lastRead)}
                     </td>
                     <td className="py-3.5 px-4">
                       {lifecyclePending[conn.id] ? (
@@ -703,7 +705,8 @@ export const ConnectionsPage: React.FC = () => {
       {selectedConn && (
         <ConnectionDetailDrawer
           connection={selectedConn}
-          signals={signals}
+          signals={readingsFor(selectedConn)?.signals ?? []}
+          lastRead={readingsFor(selectedConn)?.lastRead}
           resources={scopedResources}
           edgeName={edgeName(selectedConn)}
           testing={Boolean(testing[selectedConn.id])}
