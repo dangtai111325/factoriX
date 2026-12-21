@@ -8,6 +8,7 @@ import time
 from typing import Any
 from uuid import UUID, uuid4
 
+from factorix.application import live_trace
 from factorix.domain.canonical import CanonicalObservation, intern_uuid, measure_latency_slis
 from factorix.modules.providers import LiveSignalRecord, RecordingDecision
 from factorix.modules.recording_policy import (
@@ -579,6 +580,8 @@ class _PersistStage:
                     self.metrics.retried_total += 1
             return
         self.hist.record_batch_stage("postgres_metadata_commit", metadata_started_at)
+        if live_trace.ENABLED:
+            live_trace.edge_commit(tenant_id, latest_list, replaced_signals)
 
         t_cache = self._live_cache.setdefault(tenant_id, {})
         for sig_id, row in newest_map.items():

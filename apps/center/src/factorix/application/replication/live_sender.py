@@ -35,6 +35,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from factorix.application import live_trace
 from factorix.application.replication.catalog_export import canonical_hash
 from factorix.application.replication.live_transport import connect_live_peer
 from factorix.application.replication.policy import (
@@ -1528,7 +1529,7 @@ class EdgeLiveSender:
         )
         await self._send_encoded(ws, begin, state.limits)
         for chunk in chunks:
-            await self._send_encoded(ws, chunk, state.limits)
+            await self._send_encoded(ws, chunk, state.limits, trace_tenant=context.tenant_id)
         await self._send_encoded(ws, end, state.limits)
         state.phase = "snapshot_waiting_ack"
         state.snapshot_id = snapshot_id
@@ -1552,7 +1553,7 @@ class EdgeLiveSender:
             if frame is None:
                 break
             message, encoded, _chosen, versions, dirty_keys = frame
-            await self._send_encoded(ws, message, state.limits, encoded=encoded)
+            await self._send_encoded(ws, message, state.limits, encoded=encoded, trace_tenant=context.tenant_id)
             state.frame_seq = message.frame_seq
             state.credits_items = max(0, state.credits_items - len(message.items))
             state.credits_bytes = max(0, state.credits_bytes - len(encoded))
@@ -1823,10 +1824,14 @@ class EdgeLiveSender:
         limits: LiveProtocolLimits,
         *,
         encoded: bytes | None = None,
+        trace_tenant: str | None = None,
     ) -> None:
         payload = encoded if encoded is not None else _encode_validated(message, limits)
+        sent_us = time.time_ns() // 1000 if live_trace.ENABLED and trace_tenant is not None else None
         try:
             await asyncio.wait_for(ws.send(payload), timeout=self.config.send_timeout_s)
+            if sent_us is not None:
+                live_trace.frame(trace_tenant, message.items, snapshot=isinstance(message, SnapshotChunk), sent_us=sent_us)
         except TimeoutError as exc:
             raise LiveSenderError("SEND_TIMEOUT", "Timed out sending a Live frame.") from exc
 

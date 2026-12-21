@@ -10,6 +10,7 @@ from uuid import uuid4
 from fastapi import WebSocket, WebSocketDisconnect
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncSession
 
+from factorix.application import live_trace
 from factorix.application.fleet.machine_auth import authenticate_live_peer
 from factorix.application.replication.live_apply import authorize_live_samples, persist_live_latest
 from factorix.application.replication.live_fence import live_peer_fence, verify_live_fence
@@ -73,6 +74,9 @@ async def _run_frames(
                 continue
             if (getattr(frame, "catalog_rev", None), getattr(frame, "policy_rev", None)) != (hello.catalog_rev, hello.policy_rev):
                 raise AppError(409, "LIVE_CATALOG_POLICY_CHANGED", "Live stream revisions have changed.")
+            if live_trace.ENABLED and isinstance(frame, (SnapshotChunk, Delta, Observed)):
+                live_trace.frame(peer["origin_tenant_id"], frame.items,
+                                 snapshot=isinstance(frame, SnapshotChunk), received=received)
             if isinstance(frame, SnapshotBegin):
                 if snapshot_ready or stage.active:
                     raise AppError(409, "LIVE_SNAPSHOT_UNEXPECTED", "A new snapshot requires a new Live session.")
@@ -134,11 +138,13 @@ async def _write_frame(
             session, peer=current, catalog_rev=catalog_rev, policy_rev=policy_rev, samples=samples, resource_ids=roots, checkpoint=checkpoint,
         )
         if not check_only:
-            await persist_live_latest(
+            changed = await persist_live_latest(
                 session, tenant_id=peer["tenant_id"], origin_id=peer["origin_installation_id"],
                 origin_tenant_id=peer["origin_tenant_id"], authorized=authorized, received_at=received,
             )
     # Only now may the caller return a successful ACK, never during the transaction.
+    if live_trace.ENABLED and not check_only:
+        live_trace.center_commit(peer["origin_tenant_id"], authorized, changed, snapshot=snapshot)
 
 
 async def serve_replication_live(socket: WebSocket, authorize_transport: Cutover) -> None:
