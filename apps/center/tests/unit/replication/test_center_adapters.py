@@ -318,3 +318,44 @@ async def test_resource_index_uses_nested_mount_projection_without_moving_siblin
     assert projected[str(wrong)]['parent_id'] is None
     assert projected[str(root)]['business_mounted'] and not projected[str(sibling)]['business_mounted']
     assert all(item['status'] == 'ACTIVE' for item in projected.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,stream", [("operational", "signal_operational"), ("recorded", "signal_recorded")])
+async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_events(monkeypatch, mode, stream):
+    from types import SimpleNamespace
+    from factorix.modules import history_repository
+
+    tenant, source, origin = uuid4(), uuid4(), uuid4()
+    start = datetime(2026, 12, 21, 10, 0, 5, tzinfo=timezone.utc)
+    end = start + timedelta(hours=6)
+    raw = [{"event_time": start, "value": 2, "stream_kind": stream, "source_quality": "GOOD"}]
+    result = [
+        {"bucket": stamp, "mean_v": 2, "low_v": 1, "high_v": 3, "last_v": 3, "num_v": 59}
+        for stamp in (start - timedelta(seconds=5), end - timedelta(seconds=5))
+    ]
+    client = SimpleNamespace(config=SimpleNamespace(db_prefix="fx"), query_rows=AsyncMock(return_value=result))
+    repo = history_repository.TDengineHistoryRepository(client)
+    monkeypatch.setattr(repo, "query_replica_history", AsyncMock(return_value=(raw, True)))
+    monkeypatch.setattr(history_repository, "get_history_provider", lambda: repo)
+    monkeypatch.setattr(adapters, "_safe_one", AsyncMock(return_value={
+        "current_epoch": 3, "effective_mode": "FULL_HISTORY", "replicated_from": start, "replicated_to": end,
+    }))
+    monkeypatch.setattr(adapters, "_safe_all", AsyncMock(return_value=[]))
+    monkeypatch.setattr(adapters, "replica_grants", AsyncMock(return_value={source: ReadGrant(origin, "signal")}))
+    meta = {"kind": "signal", "mapped_source_id": source, "origin_installation_id": origin, "provenance": {}}
+    args = (_DummySession(), tenant, SimpleNamespace(value_type="float64"), meta, start, end, 600)
+    data = await adapters.query_replica_history(*args, mode=mode, resolution="auto")
+    assert data["times"] == [start, end - timedelta(seconds=5)]
+    assert data["downsampled"] and not data["truncated"] and data["total"] == 118
+    assert data["bucket_ms"] == 60_000
+    assert data["points"][0]["record_kind"] == "AGGREGATE"
+    assert data["points"][0]["stream_kind"] == stream
+    assert data["points"][0]["quality"] is None
+    sql = client.query_rows.await_args.args[0]
+    assert "origin_epoch >= 3" in sql and "INTERVAL(60000a) FILL(NONE)" in sql
+    assert "raw_quality IN ('GOOD', 'UNCERTAIN')" in sql and "LIMIT 601" in sql
+    export = await adapters.query_replica_history(*args, mode=mode, resolution="raw")
+    assert not export["downsampled"] and export["truncated"]
+    assert export["points"][0]["quality"] == "GOOD"
+    client.query_rows.assert_awaited_once()

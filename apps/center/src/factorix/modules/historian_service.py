@@ -752,7 +752,8 @@ async def query_historian(
                 else:
                     info = await query_replica_history(
                         session, tenant_id, src, meta, window[0], window[1], max_points,
-                        mode=mode, _request_grants=grants,
+                        mode=mode, _request_grants=grants, bucket_ms=bucket_ms,
+                        resolution=resolution if str(quality_filter or "ALL").upper() == "ALL" else "raw",
                     )
                     if targets:
                         info['recorded_in'] = targets

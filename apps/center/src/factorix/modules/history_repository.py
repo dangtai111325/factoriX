@@ -1565,6 +1565,41 @@ class TDengineHistoryRepository:
             for bucket, count in sorted(buckets.items())
         ]
 
+    async def query_replica_buckets(
+        self, tenant_id: UUID, *, mapped_source_id: UUID, stream_kind: str, value_type: str,
+        active_epoch: int, start_dt: datetime, end_dt: datetime, bucket_ms: int, max_points: int,
+    ) -> tuple[list[dict[str, Any]], bool]:
+        """Bounded numeric series across the requested window, preserving empty intervals."""
+        if stream_kind not in {"signal_operational", "signal_recorded"} or value_type not in {"float64", "int64"}:
+            raise ValueError("Expected a numeric replica signal")
+        db = tenant_database_name(tenant_id, prefix=self._client.config.db_prefix)
+        fq = quote_fq_table(db, replica_subtable_name(stream_kind, value_type, mapped_source_id))
+        limit = max(1, int(max_points))
+        try:
+            result = await self._client.query_rows(
+                f"SELECT _WSTART AS bucket, AVG(val) AS mean_v, MIN(val) AS low_v, MAX(val) AS high_v, "
+                f"COUNT(val) AS num_v, LAST(val) AS last_v FROM {fq} "
+                f"WHERE origin_epoch >= {max(1, int(active_epoch))} "
+                f"AND ts >= {to_td_timestamp_us(start_dt)} AND ts < {to_td_timestamp_us(end_dt)} "
+                f"AND raw_quality IN ('GOOD', 'UNCERTAIN') AND val IS NOT NULL "
+                f"INTERVAL({max(1000, int(bucket_ms))}a) FILL(NONE) ORDER BY bucket ASC LIMIT {limit + 1}"
+            )
+        except TDEngineError as exc:
+            if _is_missing_td_object(exc):
+                return [], False
+            raise
+        rows = []
+        for row in result[:limit]:
+            stamp = _utc(row.get("bucket"))
+            if stamp is None:
+                continue
+            rows.append({
+                "event_time": max(stamp, start_dt), "stream_kind": stream_kind,
+                "value": row["mean_v"], "min": row["low_v"], "max": row["high_v"],
+                "count": int(row["num_v"]), "last": row["last_v"],
+            })
+        return rows, len(result) > limit
+
     async def query_replica_history(
         self,
         tenant_id: UUID,

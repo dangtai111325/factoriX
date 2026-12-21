@@ -908,6 +908,8 @@ async def query_replica_history(
     max_points: int,
     mode: str | None = None,
     *,
+    resolution: str = "raw",
+    bucket_ms: int | None = None,
     _request_grants: dict[UUID, ReadGrant | None] | None = None,
 ) -> dict[str, Any]:
     """Query Central TDengine replicated history (EDGE-004) with accurate coverage semantics (EDGE-010).
@@ -916,6 +918,7 @@ async def query_replica_history(
     a recorded query reads only recorded streams, so a point is never mislabelled by omission.
     """
     from factorix.modules.history_repository import get_history_provider
+    from factorix.modules.historian_sources import choose_bucket_ms
 
     mapped_id: UUID = meta["mapped_source_id"]
     oiid: UUID = meta["origin_installation_id"]
@@ -972,18 +975,25 @@ async def query_replica_history(
 
     truncated = False
     rows: list[dict[str, Any]] = []
+    interval = None
     hp = get_history_provider()
     if hp is not None and hasattr(hp, "query_replica_history"):
-        rows, truncated = await hp.query_replica_history(
-            tenant_id,
-            mapped_source_id=mapped_id,
-            stream_kinds=stream_kinds,
-            value_type=td_value_type,
-            active_epoch=active_epoch,
-            start_dt=start_dt,
-            end_dt=end_dt,
-            max_points=max_points,
+        can_bucket = (
+            len(stream_kinds) == 1 and src_kind == "signal" and td_value_type in {"float64", "int64"}
+            and hasattr(hp, "query_replica_buckets")
         )
+        if not (can_bucket and resolution == "bucket"):
+            rows, truncated = await hp.query_replica_history(
+                tenant_id, mapped_source_id=mapped_id, stream_kinds=stream_kinds, value_type=td_value_type,
+                active_epoch=active_epoch, start_dt=start_dt, end_dt=end_dt, max_points=max_points,
+            )
+        if can_bucket and (resolution == "bucket" or (resolution == "auto" and truncated)):
+            # Allow for a partial bucket at each window boundary. Raw exports keep event-level fidelity.
+            interval = bucket_ms or choose_bucket_ms(start_dt, end_dt, max(1, max_points - 1))
+            rows, truncated = await hp.query_replica_buckets(
+                tenant_id, mapped_source_id=mapped_id, stream_kind=stream_kinds[0], value_type=td_value_type,
+                active_epoch=active_epoch, start_dt=start_dt, end_dt=end_dt, max_points=max_points, bucket_ms=interval,
+            )
     else:
         raw_pg = await _safe_all(
             session,
@@ -992,6 +1002,7 @@ async def query_replica_history(
             FROM replica_history_records
             WHERE tenant_id = :tid
               AND mapped_source_id = :msid
+              AND stream_kind = ANY(CAST(:kinds AS text[]))
               AND origin_epoch >= :epoch
               AND event_time >= :start_dt
               AND event_time < :end_dt
@@ -1005,6 +1016,7 @@ async def query_replica_history(
                 "start_dt": start_dt,
                 "end_dt": end_dt,
                 "lim": max_points + 1,
+                "kinds": list(stream_kinds),
             },
         )
         truncated = len(raw_pg) > max_points
@@ -1082,6 +1094,9 @@ async def query_replica_history(
             "record_kind": "REPLICATED_RECORDED" if skind.endswith("_recorded") else "REPLICATED_OPERATIONAL",
             "stream_kind": skind,
         }
+        if interval is not None:
+            pt.update(record_kind="AGGREGATE", quality=None, min=r["min"], max=r["max"],
+                      count=r["count"], last=r["last"])
         if r.get("source_time") is not None:
             pt["source_time"] = iso_ms(r["source_time"])
         if r.get("quality_reason"):
@@ -1141,7 +1156,9 @@ async def query_replica_history(
         "status": "OK" if points else "NO_DATA",
         "points": points,
         "times": times,
-        "total": len(points),
+        "total": sum(p["count"] for p in points) if interval is not None else len(points),
+        "downsampled": interval is not None,
+        "bucket_ms": interval,
         "truncated": truncated,
         "fidelity": prov.get("fidelity") or ("operational_full" if eff_mode == "FULL_HISTORY" else "latest_only"),
         "coverage": coverage,
