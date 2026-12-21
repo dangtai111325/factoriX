@@ -630,6 +630,104 @@ async def test_load_edge_live_context_reads_scope_policy_without_writes(monkeypa
 # --------------------------------------------------------------------------- snapshot checkpoint
 
 
+def _pack_context(samples: list[LiveSample]) -> LS.EdgeLiveContext:
+    return _context(signal_resources={s.source_id: RESOURCE_ID for s in samples}, model_resources={})
+
+
+def _pack_snapshot(samples: list[LiveSample], **overrides: int) -> list[SnapshotChunk]:
+    ctx = _pack_context(samples)
+    limits = LiveSessionLimits(**overrides)
+    checkpoint = LS.build_snapshot_checkpoint(
+        context=ctx, samples=samples, catalog_rev=ctx.catalog_rev, policy_rev=ctx.policy_rev, dirty_seq=0
+    )
+    _, chunks, _ = LS._build_snapshot_messages(
+        session=SESSION, snapshot_id="snapshot-pack", generation=GENERATION,
+        catalog_rev=ctx.catalog_rev, policy_rev=ctx.policy_rev, scope=LS._scope_for(ctx, limits),
+        checkpoint=checkpoint, samples=samples, limits=LiveProtocolLimits(session=limits),
+    )
+    return chunks
+
+
+def _pack_state() -> LS._SessionState:
+    limits = LiveSessionLimits()
+    return LS._SessionState(
+        session=SESSION, catalog_rev=120, policy_rev=9, generation=GENERATION,
+        limits=LiveProtocolLimits(session=limits), credits_items=limits.max_credit_items,
+        credits_bytes=limits.max_credit_bytes,
+    )
+
+
+@pytest.mark.parametrize("frame_type", [Delta, Observed])
+def test_utf8_frame_respects_exact_wire_credit_without_dropping_pending(frame_type) -> None:
+    samples = [_sample(value='Đo "nhiệt"\n'), _sample(SIGNAL_ID_2, value="液位")]
+    ctx = _pack_context(samples)
+    sender = LS.EdgeLiveSender(_callbacks(ctx))
+    state = _pack_state()
+    state.frame_seq = 99
+    for sample in samples:
+        sender.mark_dirty(sample)
+        if frame_type is Observed:
+            state.last_confirmed[LS.DirtyKey.from_sample(sample)] = _sample(sample.source_id, seq=1, value=sample.value)
+    expected = frame_type(SESSION, 100, 120, 9, tuple(samples))
+    encoded = encode_live_message(expected)
+    state.credits_bytes = 1
+    assert sender._build_next_data_frame(ctx, state) is None
+    state.credits_bytes = len(encoded) - 1
+    frame = sender._build_next_data_frame(ctx, state)
+    assert frame and frame[0].items == tuple(samples[:1])
+    assert len(sender.dirty) == 2
+    state.credits_bytes += 1
+    frame = sender._build_next_data_frame(ctx, state)
+    assert frame and frame[:2] == (expected, encoded)
+    assert frame[4] == [LS.DirtyKey.from_sample(sample) for sample in samples]
+
+
+def test_pack_snapshot_split_at_frame_and_total_limits_across_index_digits() -> None:
+    samples = [_sample(str(UUID(int=i)), value="温" * 1400) for i in range(1, 12)]
+    expected = _pack_snapshot(samples, max_items_per_frame=1)
+    sizes = [len(encode_live_message(chunk)) for chunk in expected]
+    assert sizes[10] == sizes[9] + 1
+    assert _pack_snapshot(samples, max_frame_bytes=max(sizes), max_snapshot_bytes=sum(sizes)) == expected
+    for limits, code in [
+        (dict(max_frame_bytes=min(sizes)), "SNAPSHOT_ITEM_TOO_LARGE"),
+        (dict(max_frame_bytes=max(sizes), max_snapshot_bytes=sum(sizes) - 1), "SNAPSHOT_BYTE_LIMIT"),
+        (dict(max_frame_bytes=max(sizes), max_snapshot_chunks=10), "SNAPSHOT_CHUNK_LIMIT"),
+    ]:
+        with pytest.raises(LS.SnapshotTooLarge) as exc:
+            _pack_snapshot(samples, **limits)
+        assert exc.value.code == code
+
+
+def test_450_samples_do_not_reencode_growing_prefixes(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Count work rather than assert a runtime tied to the host's speed.
+    samples = [_sample(str(UUID(int=i)), value=i) for i in range(1, 451)]
+    ctx = _pack_context(samples)
+    sender = LS.EdgeLiveSender(_callbacks(ctx))
+    state = _pack_state()
+    for sample in samples:
+        sender.mark_dirty(sample)
+    visits = 0
+
+    def counted(message, *, limits):
+        nonlocal visits
+        visits += len(getattr(message, "items", ()))
+        return encode_live_message(message, limits=limits)
+
+    monkeypatch.setattr(LS, "encode_live_message", counted)
+    chunks = _pack_snapshot(samples)
+    assert [len(chunk.items) for chunk in chunks] == [250, 200]
+    assert visits <= 2 * len(samples)
+    visits = 0
+    for expected in [samples[:250], samples[250:]]:
+        frame = sender._build_next_data_frame(ctx, state)
+        assert frame and frame[0].items == tuple(expected)
+        assert decode_live_message(frame[1]) == frame[0]
+        sender.dirty.ack_applied(frame[3])
+        state.frame_seq += 1
+    assert not len(sender.dirty)
+    assert visits <= 2 * len(samples)
+
+
 def test_snapshot_checkpoint_lists_present_and_missing_sources_bounded() -> None:
     ctx = _context(
         export_scope={"mode": "SELECTED", "resource_ids": [RESOURCE_ID, RESOURCE_ID_2]},

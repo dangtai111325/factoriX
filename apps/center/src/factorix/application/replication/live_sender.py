@@ -1134,20 +1134,19 @@ def _build_snapshot_messages(
     total_chunk_bytes = 0
     current: list[LiveSample] = []
 
-    def make_chunk(items: Sequence[LiveSample]) -> tuple[SnapshotChunk, int]:
-        index = len(chunks)
-        chunk = SnapshotChunk(
+    def envelope() -> SnapshotChunk:
+        # The real SHA-256 hex digest has the same wire width. Rebuild on
+        # every split because the decimal chunk index can grow by one byte.
+        return SnapshotChunk(
             session=session,
             snapshot_id=snapshot_id,
             generation=generation,
             catalog_rev=catalog_rev,
             policy_rev=policy_rev,
-            index=index,
-            chunk_hash=snapshot_chunk_hash(index, tuple(items)),
-            items=tuple(items),
+            index=len(chunks),
+            chunk_hash="0" * 64,
+            items=(),
         )
-        encoded = _encode_validated(chunk, limits)
-        return chunk, len(encoded)
 
     def finalize_current() -> None:
         nonlocal total_chunk_bytes
@@ -1155,48 +1154,43 @@ def _build_snapshot_messages(
             return
         if len(chunks) >= max_chunks:
             raise SnapshotTooLarge("SNAPSHOT_CHUNK_LIMIT", "Snapshot exceeds max_snapshot_chunks.")
-        chunk, chunk_bytes = make_chunk(current)
+        chunk = replace(header, chunk_hash=snapshot_chunk_hash(header.index, current), items=tuple(current))
+        try:
+            chunk_bytes = len(_encode_validated(chunk, limits))
+        except LiveProtocolError as exc:
+            raise SnapshotTooLarge(
+                "SNAPSHOT_ITEM_TOO_LARGE", f"Snapshot item exceeds protocol limits ({exc.code})."
+            ) from exc
         if total_chunk_bytes + chunk_bytes > max_snapshot_bytes:
             raise SnapshotTooLarge("SNAPSHOT_BYTE_LIMIT", "Snapshot exceeds max_snapshot_bytes.")
         total_chunk_bytes += chunk_bytes
         chunks.append(chunk)
         current.clear()
 
+    # Canonical UTF-8 JSON writes [] for the empty list and one comma
+    # between items. Size each sample once, then validate the complete chunk.
+    header = envelope()
+    current_bytes = header_bytes = len(encode_live_message(header, limits=limits))
     for sample in samples:
-        if len(current) >= max_items:
-            finalize_current()
-        current.append(sample)
         try:
-            _probe, probe_bytes = make_chunk(current)
+            singleton = encode_live_message(replace(header, items=(sample,)), limits=limits)
         except LiveProtocolError as exc:
-            current.pop()
-            if not current:
-                raise SnapshotTooLarge(
-                    "SNAPSHOT_ITEM_TOO_LARGE",
-                    f"A single snapshot item exceeds protocol limits ({exc.code}).",
-                ) from exc
+            raise SnapshotTooLarge(
+                "SNAPSHOT_ITEM_TOO_LARGE", f"A single snapshot item exceeds protocol limits ({exc.code})."
+            ) from exc
+        item_bytes = len(singleton) - header_bytes
+        extra = item_bytes + int(bool(current))
+        if current and (len(current) >= max_items or current_bytes + extra > session_limits.max_frame_bytes):
             finalize_current()
-            if len(chunks) >= max_chunks:
-                raise SnapshotTooLarge("SNAPSHOT_CHUNK_LIMIT", "Snapshot exceeds max_snapshot_chunks.") from exc
-            current.append(sample)
-            try:
-                _probe, probe_bytes = make_chunk(current)
-            except LiveProtocolError as exc2:
-                raise SnapshotTooLarge(
-                    "SNAPSHOT_ITEM_TOO_LARGE",
-                    f"A single snapshot item exceeds protocol limits ({exc2.code}).",
-                ) from exc2
-        if total_chunk_bytes + probe_bytes > max_snapshot_bytes:
-            if len(current) == 1 and not chunks:
-                raise SnapshotTooLarge("SNAPSHOT_BYTE_LIMIT", "Snapshot exceeds max_snapshot_bytes.")
-            current.pop()
-            finalize_current()
-            if len(chunks) >= max_chunks:
-                raise SnapshotTooLarge("SNAPSHOT_CHUNK_LIMIT", "Snapshot exceeds max_snapshot_chunks.")
-            current.append(sample)
-            _probe, probe_bytes = make_chunk(current)
-            if total_chunk_bytes + probe_bytes > max_snapshot_bytes:
-                raise SnapshotTooLarge("SNAPSHOT_BYTE_LIMIT", "Snapshot exceeds max_snapshot_bytes.")
+            header = envelope()
+            current_bytes = header_bytes = len(encode_live_message(header, limits=limits))
+            extra = item_bytes
+        if current_bytes + extra > session_limits.max_frame_bytes:
+            raise SnapshotTooLarge("SNAPSHOT_ITEM_TOO_LARGE", "A single snapshot item exceeds frame byte limit.")
+        if total_chunk_bytes + current_bytes + extra > max_snapshot_bytes:
+            raise SnapshotTooLarge("SNAPSHOT_BYTE_LIMIT", "Snapshot exceeds max_snapshot_bytes.")
+        current.append(sample)
+        current_bytes += extra
     finalize_current()
 
     counts_by_kind = {"signal": 0, "model": 0}
@@ -1606,66 +1600,51 @@ class EdgeLiveSender:
         if not candidates:
             return None
 
-        skipped: set[tuple[DirtyKey, OrderingVersion]] = set()
-        while True:
-            remaining = [item for item in candidates if (item[0].key, item[2]) not in skipped]
-            if not remaining:
-                return None
-            first_entry, first_sample, _first_version = remaining[0]
-            first_observed = self._is_observed(first_sample, state.last_confirmed.get(first_entry.key))
-            next_seq = state.frame_seq + 1
-            budget_items = max(1, min(state.limits.session.max_items_per_frame, state.credits_items))
-            budget_bytes = min(state.limits.session.max_frame_bytes, state.credits_bytes)
-            items: list[LiveSample] = []
-            chosen_entries: list[DirtyEntry] = []
-            versions: dict[DirtyKey, OrderingVersion] = {}
-            chosen_encoded: bytes | None = None
-            for entry, sample, version in remaining:
-                if len(items) >= budget_items:
-                    break
-                if self._is_observed(sample, state.last_confirmed.get(entry.key)) != first_observed:
-                    continue
-                candidate_items = items + [sample]
-                message_cls = Observed if first_observed else Delta
-                candidate_message = message_cls(
+        budget_items = min(state.limits.session.max_items_per_frame, state.credits_items)
+        budget_bytes = min(state.limits.session.max_frame_bytes, state.credits_bytes)
+        items: list[LiveSample] = []
+        versions: dict[DirtyKey, OrderingVersion] = {}
+        header: Delta | Observed | None = None
+        current_bytes = header_bytes = 0
+        for entry, sample, version in candidates:
+            if len(items) >= budget_items:
+                break
+            observed = self._is_observed(sample, state.last_confirmed.get(entry.key))
+            if header is None:
+                message_cls = Observed if observed else Delta
+                header = message_cls(
                     session=state.session,
-                    frame_seq=next_seq,
+                    frame_seq=state.frame_seq + 1,
                     catalog_rev=state.catalog_rev,
                     policy_rev=state.policy_rev,
-                    items=tuple(candidate_items),
+                    items=(),
                 )
-                try:
-                    candidate_encoded = _encode_validated(candidate_message, state.limits)
-                except LiveProtocolError as exc:
-                    if not items:
-                        self.dirty.drop_exact(entry.key, version)
-                        self._count_invalid_candidate(entry, exc)
-                        skipped.add((entry.key, version))
-                    break
-                if len(candidate_encoded) > budget_bytes:
-                    if not items:
-                        return None
-                    break
-                items = candidate_items
-                chosen_entries.append(entry)
-                versions[entry.key] = version
-                chosen_encoded = candidate_encoded
-            if chosen_entries and chosen_encoded is not None:
-                message_cls = Observed if first_observed else Delta
-                message = message_cls(
-                    session=state.session,
-                    frame_seq=next_seq,
-                    catalog_rev=state.catalog_rev,
-                    policy_rev=state.policy_rev,
-                    items=tuple(items),
-                )
-                return (
-                    message,
-                    chosen_encoded,
-                    items,
-                    versions,
-                    [entry.key for entry in chosen_entries],
-                )
+                current_bytes = header_bytes = len(encode_live_message(header, limits=state.limits))
+            elif observed != isinstance(header, Observed):
+                continue
+            # Avoid re-encoding and parsing every growing prefix. Validate
+            # singleton items so a malformed neighbor cannot stall the queue.
+            try:
+                singleton = _encode_validated(replace(header, items=(sample,)), state.limits)
+            except LiveProtocolError as exc:
+                self.dirty.drop_exact(entry.key, version)
+                self._count_invalid_candidate(entry, exc)
+                if not items:
+                    header = None
+                continue
+            extra = len(singleton) - header_bytes + int(bool(items))
+            if current_bytes + extra > budget_bytes:
+                break
+            items.append(sample)
+            versions[entry.key] = version
+            current_bytes += extra
+        if not items or header is None:
+            return None
+        message = replace(header, items=tuple(items))
+        encoded = _encode_validated(message, state.limits)
+        if len(encoded) > budget_bytes:
+            raise LiveSenderResync("FRAME_BYTE_LIMIT", "Encoded frame exceeds available credit.")
+        return message, encoded, items, versions, list(versions)
 
     @staticmethod
     def _is_observed(sample: LiveSample, baseline: LiveSample | None) -> bool:
