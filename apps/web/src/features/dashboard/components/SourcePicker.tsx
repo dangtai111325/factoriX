@@ -16,7 +16,7 @@ import { subscribeSignals, type LatestMsg } from '../../../lib/liveStream';
 import { qualityDot } from '../../../pages/historian/SeriesPicker';
 import { SearchInput, Segmented } from '../../../pages/historian/hsUi';
 import { getModelLatest } from '../api';
-import { formatAge, formatValue } from '../format';
+import { edgeDisplayName, formatAge, formatValue } from '../format';
 import { capabilityBadge, kindAccepted, preferredKind, useSourceCatalog, valueKindOf, type ValueKindFilter } from '../sources';
 import { extractField } from '../runtime/modelPath';
 import type { ModelCatalogEntry, SourceItem, SourceResource } from '../types';
@@ -513,7 +513,7 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; a
           <CapabilityChip item={item} />
           {mirror && (
             <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[1px] text-[9px] font-bold uppercase tracking-wide text-indigo-800 whitespace-nowrap">
-              Read-only{origin ? ` · Edge ${origin}` : ''}
+              Read-only{origin ? ` · ${edgeDisplayName(origin)}` : ''}
             </span>
           )}
         </div>
@@ -522,12 +522,12 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; a
         <p className="text-[10px] text-indigo-900/80 leading-snug rounded-md border border-indigo-100 bg-indigo-50/60 px-2 py-1">
           Read-only Edge mirror{origin ? ` from “${origin}”` : ''}
           {link ? ` · link ${link}` : ''}
-          {effectiveMode ? ` · replication ${effectiveMode}` : ''}. Showing the last synchronized value; this is not a live push from the Edge.
+          {effectiveMode ? ` · replication ${effectiveMode}` : ''}. This preview shows the last synchronized value when the catalog loaded.
         </p>
       )}
       <div className="flex items-center gap-2 text-[12px]">
         <span className={`w-2 h-2 rounded-full shrink-0 ${dot.cls}`} aria-hidden="true" />
-        <span className="font-mono tabular-nums font-semibold text-[#111B37] truncate">{has ? formatValue(value, { unit: null, showUnit: false }) : 'No value yet'}</span>
+        <span className="font-mono tabular-nums font-semibold text-[#111B37] truncate">{has ? formatValue(value, { unit: item.unit }) : 'No value yet'}</span>
         <span className="text-[10px] text-[#94A3B8] ml-auto whitespace-nowrap">
           {dot.title}
           {at ? ` · ${mirror ? 'synced' : 'updated'} ${formatAge(at, now)}` : ''}

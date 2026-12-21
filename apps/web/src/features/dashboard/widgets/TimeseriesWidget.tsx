@@ -17,7 +17,7 @@
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import type { ThemeTokens, WidgetRendererProps } from '../types';
-import { formatValue, isNumber } from '../format';
+import { edgeDisplayName, formatValue, isNumber } from '../format';
 import { useOptionalRuntime } from '../runtime/RuntimeProvider';
 import { sampleAtTime } from '../runtime/timeSync';
 import { formatDuration, historyNotes, isNumericSeries, numericPoints, seriesLegendLabels, seriesProvenance, stats, timeFull, timeTick, uniqueNotes, unitOf, withGaps } from './data';
@@ -113,7 +113,7 @@ export function TimeseriesWidget({ widget, options: o, data, theme, size, timeRa
       }
       const prov = seriesProvenance(s);
       if (prov.mirror) {
-        const origin = prov.originLabel ? ` of Edge ${prov.originLabel}` : '';
+        const origin = prov.originLabel ? ` of ${edgeDisplayName(prov.originLabel)}` : '';
         const link = prov.linkStatus ? ` · link ${prov.linkStatus}` : '';
         notes.push(`Read-only mirror${origin}${link}`);
       }

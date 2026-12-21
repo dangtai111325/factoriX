@@ -13,7 +13,7 @@
 import React, { useId } from 'react';
 import { Activity, Box, Building, Cpu, Droplet, Factory, Fan, Flame, Gauge, Globe, Layers, Shield, Sun, Thermometer, Truck, Zap, type LucideIcon } from 'lucide-react';
 import type { WidgetRendererProps } from '../types';
-import { formatValue, isNumber, thresholdColor, thresholdLabel, type ValueMode } from '../format';
+import { formatValue, isNumber, kpiSuffix, thresholdColor, thresholdLabel, type ValueMode } from '../format';
 import { modeValue, numericPoints, VALUE_MODES, withGaps } from './data';
 import {
   BodyMessage,
@@ -58,7 +58,7 @@ const ICONS: Record<string, LucideIcon | null> = {
 const SIZE_FACTOR = { sm: 0.36, md: 0.48, lg: 0.6, xl: 0.76 } as const;
 
 export function KpiWidget({ options: o, data, theme, size, mode, timeRange }: WidgetRendererProps) {
-  const now = useNow();
+  const now = useNow(1000);
   const s = data.series[0];
   const valueMode = optEnum<ValueMode>(o, 'value_mode', VALUE_MODES, 'latest');
   const prefix = optStr(o, 'prefix', '');
@@ -88,7 +88,8 @@ export function KpiWidget({ options: o, data, theme, size, mode, timeRange }: Wi
     if (numeric && valueMode === 'delta' && v > 0) body = `+${body}`;
   }
   const hasValue = v !== null && v !== undefined;
-  const text = hasValue ? `${prefix}${body}${suffix}` : body;
+  const ending = numeric ? kpiSuffix(s.unit, suffix, optBool(o, 'show_unit', true), valueMode) : suffix;
+  const text = hasValue ? `${prefix}${body}${ending}` : body;
 
   const fs = fontScale(size, theme);
   const W = size.width;
@@ -121,7 +122,7 @@ export function KpiWidget({ options: o, data, theme, size, mode, timeRange }: Wi
   const valuePx = Math.round(clamp(Math.min(avail * SIZE_FACTOR[fontSize], widthFit, 96 * fs), 11, 120));
 
   const badge = showQuality && showMeta ? (
-    <QualityBadge state={mv.state} ts={mv.ts} theme={theme} now={now} fontSize={Math.round(11 * fs)} style={tileBg && !degraded ? { color: subColor } : undefined} />
+    <QualityBadge always state={mv.state} ts={mv.ts} theme={theme} now={now} fontSize={Math.round(11 * fs)} style={tileBg && !degraded ? { color: subColor } : undefined} />
   ) : null;
 
   const noteText = mv.notes.join(' · ');
