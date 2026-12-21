@@ -115,7 +115,8 @@ async def test_first_site_rechecks_tenant_inventory_under_lock(monkeypatch):
             "test", first_only=True,
         )
     assert error.value.code == "SITE_EXISTS"
-    assert "FOR NO KEY UPDATE" in queries[0][0]
+    assert "pg_advisory_xact_lock" in queries[0][0]
+    assert "FOR NO KEY UPDATE" not in queries[0][0]
     assert "FROM sites WHERE tenant_id" in queries[1][0]
     assert all(params["tenant_id"] == tenant for _, params in queries)
     execute.assert_not_awaited()

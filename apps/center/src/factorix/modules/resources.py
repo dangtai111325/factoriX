@@ -624,9 +624,14 @@ async def create_site(
         ZoneInfo(body.timezone)
     except (ZoneInfoNotFoundError, ValueError) as exc:
         raise AppError(422, "TIMEZONE", "Choose a valid IANA timezone.") from exc
-    # The ordinary Site endpoint and the first Area operation serialize site creation
-    # within this tenant, while preserving key-share access for unrelated FK inserts.
-    await fetch_one(session, "SELECT id FROM tenants WHERE id = :tenant_id FOR NO KEY UPDATE", {"tenant_id": tenant_id})
+    # Site creation shares a tenant-scoped transaction lock. Runtime roles have
+    # read-only access to tenants, so a row lock would require excess privileges.
+    await fetch_one(
+        session,
+        "SELECT id, pg_advisory_xact_lock(hashtextextended('factorix:site-create:' || CAST(id AS text), 0)) "
+        "FROM tenants WHERE id = :tenant_id",
+        {"tenant_id": tenant_id},
+    )
     if first_only and await fetch_one(session, "SELECT id FROM sites WHERE tenant_id = :tenant_id LIMIT 1", {"tenant_id": tenant_id}):
         raise AppError(409, "SITE_EXISTS", "An operational site already exists. Reload and choose it.")
     row_id = uuid4()
