@@ -1267,46 +1267,6 @@ export const HistorianExplorerPage: React.FC = () => {
           {rangeNotice.message}
         </Banner>
       )}
-      {latestOnlySeries.length > 0 && (
-        <Banner tone="warning">
-          <div className="space-y-1">
-            <div>
-              <span className="font-semibold">Edge replication policy is LATEST for {latestOnlyNames.slice(0, 4).join(', ')}{latestOnlyNames.length > 4 ? ` +${latestOnlyNames.length - 4}` : ''}:</span>{' '}
-              Center only mirrors the latest snapshot from that Edge, so Stored/Reconstructed history and historical Raw points are not replicated and stay empty.
-            </div>
-            <div>Latest is the current snapshot, never stored history. Configure FULL_HISTORY replication on the Edge for historical series.</div>
-          </div>
-        </Banner>
-      )}
-      {recordedHints.length > 0 && (
-        <Banner tone="info">
-          <div className="space-y-1.5">
-            {recordedHints.map((h) => (
-              <div key={h.signal} className="flex flex-wrap items-center gap-2">
-                <span>
-                  <span className="font-semibold">{h.signalLabel}</span> is a raw signal: {MODES.find((m) => m.id === state.mode)?.label} shows only what a recording rule stored
-                  for it. {h.exact ? 'It is recorded' : 'The same field of this machine is recorded'} in <span className="font-mono">{h.table.physical || h.table.label}</span>.
-                </span>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => {
-                    catalog.current.set(h.table.token, h.table);
-                    patch({ sources: state.sources.map((t) => (t === h.signal ? h.table.token : t)), hidden: state.hidden.filter((x) => x !== h.signal) });
-                  }}
-                >
-                  Show the recorded table instead
-                </Button>
-              </div>
-            ))}
-          </div>
-        </Banner>
-      )}
-      {activeResult && !activeResult.res.history_available && (
-        <Banner tone="warning">
-          The time-series store (TDengine) is not configured on this appliance. Values come from PostgreSQL observations, which keep only a short history.
-        </Banner>
-      )}
       {exporting && (
         <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-[12px] text-blue-900">
           <RefreshCw className="w-4 h-4 animate-spin" aria-hidden="true" />
@@ -1348,7 +1308,52 @@ export const HistorianExplorerPage: React.FC = () => {
           </div>
         </aside>
 
-        <section className="min-w-0 space-y-3" aria-label="Trend workspace">
+        {/* Keep query-dependent notices in the results column. A delayed response must
+            not move the checkbox under the pointer while the user selects more series. */}
+        <section
+          className={`min-w-0 space-y-3 ${state.sources.length ? 'lg:min-h-[calc(100vh-var(--fx-topbar-height)-var(--fx-banner-height,0px)-16px)]' : ''}`}
+          aria-label="Trend workspace"
+        >
+          {latestOnlySeries.length > 0 && (
+            <Banner tone="warning">
+              <div className="space-y-1">
+                <div>
+                  <span className="font-semibold">Edge replication policy is LATEST for {latestOnlyNames.slice(0, 4).join(', ')}{latestOnlyNames.length > 4 ? ` +${latestOnlyNames.length - 4}` : ''}:</span>{' '}
+                  Center only mirrors the latest snapshot from that Edge, so Stored/Reconstructed history and historical Raw points are not replicated and stay empty.
+                </div>
+                <div>Latest is the current snapshot, never stored history. Configure FULL_HISTORY replication on the Edge for historical series.</div>
+              </div>
+            </Banner>
+          )}
+          {recordedHints.length > 0 && (
+            <Banner tone="info">
+              <div className="space-y-1.5">
+                {recordedHints.map((h) => (
+                  <div key={h.signal} className="flex flex-wrap items-center gap-2">
+                    <span>
+                      <span className="font-semibold">{h.signalLabel}</span> is a raw signal: {MODES.find((m) => m.id === state.mode)?.label} shows only what a recording rule stored
+                      for it. {h.exact ? 'It is recorded' : 'The same field of this machine is recorded'} in <span className="font-mono">{h.table.physical || h.table.label}</span>.
+                    </span>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        catalog.current.set(h.table.token, h.table);
+                        patch({ sources: state.sources.map((t) => (t === h.signal ? h.table.token : t)), hidden: state.hidden.filter((x) => x !== h.signal) });
+                      }}
+                    >
+                      Show the recorded table instead
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </Banner>
+          )}
+          {activeResult && !activeResult.res.history_available && (
+            <Banner tone="warning">
+              The time-series store (TDengine) is not configured on this appliance. Values come from PostgreSQL observations, which keep only a short history.
+            </Banner>
+          )}
           {state.sources.length === 0 ? (
             <EmptyState
               icon={<LineChartIcon className="w-6 h-6" />}
