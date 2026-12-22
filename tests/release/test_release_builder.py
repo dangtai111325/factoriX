@@ -894,7 +894,11 @@ def test_rebuild_promotion_preserves_previous_identity(tmp_path, monkeypatch, ac
     zip_name = f"FactoriX-{version}-linux-amd64-online.zip"
     old = root / "qualified" / version
     old.mkdir(parents=True)
-    old_tree, _ = bundle(tmp_path / "old", version, profile="online")
+    # The historical media predates OTA. Rebuild eligibility must not follow
+    # the current embedded trust pin when reconstructing this fixture.
+    old_tree, original = bundle(tmp_path / "old", version, profile="online")
+    original["capabilities"]["ota"] = False
+    _rewrite_manifest(old_tree, original)
     packaging.make_zip(old_tree, old / zip_name)
     previous = packaging.verify_qualified_zip(old / zip_name, max_bytes=10**7)
     old_sha = previous.zip_sha256
@@ -909,6 +913,7 @@ def test_rebuild_promotion_preserves_previous_identity(tmp_path, monkeypatch, ac
     candidate = root / "candidates" / f"{version}-r{build_id}"
     candidate.mkdir(parents=True)
     new_tree, meta = bundle(tmp_path / "new", version, new_commit, profile="online")
+    meta["capabilities"]["ota"] = False
     meta["images"]["app"]["alias"] = f"factorix/appliance:{version}-r{build_id}"
     _rewrite_manifest(new_tree, meta)
     packaging.make_zip(new_tree, candidate / zip_name)

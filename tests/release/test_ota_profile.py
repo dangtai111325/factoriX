@@ -57,3 +57,20 @@ def test_staging_profile_requires_current_separate_pin(tmp_path, monkeypatch, da
     assert ota_profile.prepare_archive(tmp_path, "1.0.0-rc.1", staging_root=staging) == "staging"
     assert (target / "ota-trust-root.json").read_bytes() == data
     assert (target / "ota-channel.txt").read_text().strip() == "staging"
+
+
+def test_windows_acl_uses_inbox_modules_even_under_pwsh(tmp_path, monkeypatch):
+    import subprocess
+    from tools.release import windows_key_acl as acl
+
+    shell = tmp_path / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+    monkeypatch.setenv("PSMODULEPATH", "incompatible-parent-modules")
+    monkeypatch.setattr(acl, "_powershell", lambda: shell)
+
+    def inspect(argv, *, env, **kwargs):
+        paths = [value for key, value in env.items() if key.upper() == "PSMODULEPATH"]
+        assert paths == [str(shell.parent / "Modules")]
+        return subprocess.CompletedProcess(argv, 0, stdout=b"OK\r\n")
+
+    monkeypatch.setattr(acl.subprocess, "run", inspect)
+    acl._check_acl(tmp_path, "directory")

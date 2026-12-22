@@ -82,7 +82,11 @@ def _check_acl(path: Path, kind: str, return_sid: bool = False) -> str | None:
     if return_sid and kind != "directory":
         raise WindowsKeyPolicyError("Only directory ACL verification can return the current SID")
     encoded = base64.b64encode(_ACL_SCRIPT.encode("utf-16le")).decode("ascii")
-    env = os.environ.copy()
+    shell = _powershell()
+    # A PowerShell 7 parent may put incompatible modules ahead of Windows PowerShell.
+    # Resolve the inbox Get-Acl cmdlet only from the selected system shell.
+    env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+    env["PSModulePath"] = os.fspath(shell.parent / "Modules")
     env["FACTORIX_KEY_ACL_PATH"] = os.fspath(path)
     env["FACTORIX_KEY_ACL_KIND"] = kind
     if return_sid:
@@ -91,7 +95,7 @@ def _check_acl(path: Path, kind: str, return_sid: bool = False) -> str | None:
         env.pop("FACTORIX_KEY_ACL_OUTPUT_SID", None)
     try:
         result = subprocess.run(
-            [os.fspath(_powershell()), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
+            [os.fspath(shell), "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -102,6 +106,8 @@ def _check_acl(path: Path, kind: str, return_sid: bool = False) -> str | None:
     except (OSError, subprocess.SubprocessError):
         raise WindowsKeyPolicyError("Windows owner-only ACL verification could not run") from None
     output = result.stdout.strip()
+    if result.returncode == 40:
+        raise WindowsKeyPolicyError("Windows could not inspect the signing key ACL")
     if result.returncode != 0 or len(result.stdout) > 256:
         raise WindowsKeyPolicyError("Windows signing key path does not have an owner-only protected ACL")
     if not return_sid:
