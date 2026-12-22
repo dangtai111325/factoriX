@@ -734,14 +734,28 @@ async def stage_r5_resume_and_audit(session: AsyncSession, run: ResetRun, eff_li
                     "now": completed_at,
                 },
             )
+            # Serialize with capture and live cutover, then debit only rows this
+            # transaction fenced. Concurrent ACKs may already have released quota.
+            await execute(session, "SELECT pg_advisory_xact_lock(74200401)", {})
             await execute(
                 session,
                 """
-                UPDATE replication_outbox
-                SET state = 'FENCED', error_code = 'EPOCH_FENCED', updated_at = CAST(:now AS timestamptz)
-                WHERE tenant_id = CAST(:tid AS uuid)
-                  AND source_epoch < :new_ep
-                  AND state IN ('PREPARED', 'READY', 'IN_FLIGHT', 'RECEIPTED')
+                WITH fenced AS (
+                    UPDATE replication_outbox
+                    SET state = 'FENCED', error_code = 'EPOCH_FENCED',
+                        lease_token = NULL, lease_until = NULL, updated_at = CAST(:now AS timestamptz)
+                    WHERE tenant_id = CAST(:tid AS uuid)
+                      AND source_epoch < :new_ep
+                      AND state IN ('PREPARED', 'READY', 'IN_FLIGHT', 'RECEIPTED')
+                    RETURNING peer_trust_id, CASE WHEN payload_bytes > 0 THEN payload_bytes
+                                                  ELSE OCTET_LENGTH(payload_json::text) END AS size_bytes
+                ), released AS (
+                    SELECT peer_trust_id, SUM(size_bytes) AS total_bytes FROM fenced GROUP BY peer_trust_id
+                )
+                UPDATE peer_trust AS peer
+                SET pending_outbox_bytes = GREATEST(0, COALESCE(peer.pending_outbox_bytes, 0) - released.total_bytes)
+                FROM released
+                WHERE peer.id = released.peer_trust_id AND peer.tenant_id = CAST(:tid AS uuid)
                 """,
                 {"tid": tid, "new_ep": new_epoch, "now": completed_at},
             )
