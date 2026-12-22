@@ -76,3 +76,18 @@ test('source timestamps never stand in for change evidence on mirrors', () => {
   assert.equal(second.split(',')[6], '"' + sourceTime + '"');
   assert.equal(second.split(',')[7], '""');
 });
+
+test('live timestamp sorting resolves each key once, keeps ties stable and leaves input untouched', () => {
+  let reads = 0;
+  const rows = [3, 1, 2, 4].map(n => ({
+    ...signal(n),
+    get lastAcquiredAt() {
+      reads++;
+      return n === 4 ? 'invalid' : n === 1 ? '2026-01-01T00:00:00Z' : '2026-02-01T00:00:00Z';
+    },
+  }));
+  const result = sortSignals(rows, resources.byId, 'read', 'desc');
+  assert.deepEqual(result.map(row => row.id), ['3', '2', '1', '4']);
+  assert.deepEqual(rows.map(row => row.id), ['3', '1', '2', '4']);
+  assert.equal(reads, rows.length);
+});
