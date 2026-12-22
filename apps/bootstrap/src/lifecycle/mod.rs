@@ -867,7 +867,7 @@ fn start_core(
         runtime_command_budget(390, cfg!(windows)),
     )).map_err(|error| {
         if cfg!(windows) && error.to_string().starts_with("Command timed out;") {
-            anyhow!("Windows Docker Compose did not finish application startup within 990 seconds. Check Docker Desktop file access and reconcile the installation journal before retrying.")
+            anyhow!("Application startup timed out after 990 seconds. Check for pending Docker Desktop file sharing requests for this installation, then review the journal before retrying.")
         } else {
             error
         }

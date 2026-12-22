@@ -509,9 +509,13 @@ pub fn web_action(path: Option<&Path>, name: &str, body: Value) -> Result<Value>
             let id: Uuid =
                 serde_json::from_value(body.get("instance").cloned().unwrap_or(Value::Null))?;
             let (i, j) = installation::current(&d, &r, id)?;
-            Ok(
-                json!({"instance":id,"stage":j.stage,"status":j.state,"state":i.state,"completed_steps":j.completed_steps}),
-            )
+            let sharing = cfg!(windows)
+                && j.state == "IN_PROGRESS"
+                && j.stage == "StartingApplication";
+            Ok(json!({
+                "instance": id, "stage": j.stage, "status": j.state, "state": i.state,
+                "completed_steps": j.completed_steps, "docker_sharing_hint": sharing,
+            }))
         }
         _ => {
             let id: Uuid =

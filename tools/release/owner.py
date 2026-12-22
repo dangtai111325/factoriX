@@ -1002,7 +1002,10 @@ Source commit: `{commit}`. Both ZIP names contain the same verified cross-platfo
 Compare SHA-256 with the adjacent `.zip.sha256` before extracting. This demo is not commercial-qualified.
 
 1. Prepare x64 Linux with Docker Engine and Compose v2, or x64 Windows with Docker Desktop
-   running Linux containers. Allow file sharing for the exact managed folder only if Docker Desktop asks.
+   running Linux containers. During application startup, check Docker Desktop for file sharing
+   requests. Approve only paths under the current installation. Docker may ask separately for
+   update-control, update-secret and each of the five runtime-secrets files. Do not share the
+   entire user profile. If setup times out, review the installation status before retrying.
 2. Extract the entire ZIP. Run `Setup-Windows.exe` on Windows or `bash setup-linux.sh` on Linux.
    Review prerequisites and third-party notices, choose the settings and click Install.
    The installer pulls pinned dependencies from official registries and provisions all four services.
