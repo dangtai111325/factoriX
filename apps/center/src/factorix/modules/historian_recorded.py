@@ -426,6 +426,39 @@ async def search_recorded(
     }
 
 
+async def direct_signal_targets(
+    session: AsyncSession, tenant_id: UUID, signal_ids: list[UUID],
+) -> dict[UUID, list[dict[str, Any]]]:
+    """Return only direct local recordings. Never infer a signal from a model expression."""
+    if not signal_ids:
+        return {}
+    rows = await fetch_all(session, """
+        SELECT b.signal_id, b.physical_db, b.physical_subtable, b.target_column,
+               o.display_name, o.status,
+               EXISTS (SELECT 1 FROM storage_physical_registry p
+                       WHERE p.tenant_id=b.tenant_id AND p.signal_id=b.signal_id
+                         AND p.tier='MANAGED' AND p.status IN ('ACTIVE','PAUSED')) AS has_legacy
+        FROM storage_bindings b
+        JOIN storage_objects o ON o.tenant_id=b.tenant_id AND o.id=b.subtable_id
+          AND o.object_type='subtable' AND o.physical_name=b.physical_subtable
+          AND o.physical_db=b.physical_db AND o.status IN ('ACTIVE','PAUSED')
+        JOIN signal_definitions s ON s.tenant_id=b.tenant_id AND s.id=b.signal_id AND s.status='ACTIVE'
+        WHERE b.tenant_id=:tid AND b.source_kind='signal' AND b.status IN ('ACTIVE','PAUSED')
+          AND b.signal_id=ANY(CAST(:ids AS uuid[]))
+          AND b.canonical_source_id=concat('sig:',s.id::text)
+          AND b.policy_config_json->>'source_origin' IS DISTINCT FROM 'REPLICA'
+        ORDER BY b.physical_db, b.physical_subtable, b.target_column
+    """, {"tid": tenant_id, "ids": signal_ids})
+    out: dict[UUID, list[dict[str, Any]]] = {}
+    for r in rows:
+        db, table, col = r["physical_db"], r["physical_subtable"], r["target_column"]
+        out.setdefault(r["signal_id"], []).append({
+            "database": db, "subtable": table, "column": col, "token": f"subtable:{db}.{table}:{col}",
+            "label": r["display_name"] or table, "recording": r["status"], "has_legacy": r["has_legacy"],
+        })
+    return out
+
+
 async def recorded_for_signals(session: AsyncSession, tenant_id: UUID, signal_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
     """``signal id -> recorded series`` that store it: bound directly, or through a Data Model field that
     maps exactly that signal (R2-17: "Recorded as other_asset_speed")."""

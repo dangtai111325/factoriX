@@ -673,8 +673,8 @@ async def query_historian(
     reads of every series — and of the compare window — run concurrently (bounded by ``TD_PARALLEL``),
     one round trip per series in the common case, long ranges aggregated by TDengine (INTERVAL).
     Points are compact (``ts, value, quality, record_kind`` + bucket/lineage extras when present) and the
-    response carries them once, in ``series_list``. Without a TDengine provider the labelled
-    PostgreSQL fallback is used; nothing is synthesized (P0-6).
+    response carries them once, in ``series_list``. Recorded mode requires stored rows. Operational history may
+    use the labelled PostgreSQL fallback when configured.
     """
     payload_dict = dict(payload)
     sources = _collect_sources(payload_dict)
@@ -712,6 +712,10 @@ async def query_historian(
         _export_refs.update(canonical.values())
     recorded_targets = await SB.replica_recorded_targets(session, tenant_id, list(canonical.values())) if mode == "recorded" else {}
     center_targets = {key: recorded_targets.get(can, []) for key, can in canonical.items()}
+    direct = await HR.direct_signal_targets(session, tenant_id, [
+        src.signal_id for src in sources
+        if src.kind == "signal" and src.signal_id and src.value_type and src.key not in replica_meta
+    ]) if mode == "recorded" else {}
     for src in sources:
         if src.kind != "subtable" or not src.database or not src.table:
             continue
@@ -760,6 +764,22 @@ async def query_historian(
                     session_bound[key] = info
             elif src.kind == "signal" and src.value_type and (provider is None or mode in ("recorded", "reconstructed")):
                 key = f"{src.key}|{window[0].isoformat()}"
+                local = direct.get(src.signal_id, [])
+                if local and (len(local) > 1 or local[0]["has_legacy"]):
+                    session_bound[key] = {
+                        "points": [], "total": 0, "status": "NO_DATA", "fidelity": "managed_recorded",
+                        "notes": ["Multiple Managed targets exist. Choose a specific recorded table."],
+                    }
+                    continue
+                if provider is None and mode == "recorded":
+                    session_bound[key] = {
+                        "points": [], "total": 0, "status": "UNAVAILABLE", "fidelity": "managed_recorded",
+                        "notes": ["Stored history requires TDengine. No operational values were substituted."],
+                    }
+                    continue
+                if local:
+                    managed_reads[key] = local[0]
+                    continue
                 if provider is None and not pg_fallback_enabled():
                     info = {"status": "NO_DATA", "points": [], "total": 0, "fidelity": "operational",
                             "notes": ["TDengine history is not configured and the PostgreSQL observations fallback is disabled."]}
@@ -791,7 +811,11 @@ async def query_historian(
                     max_points=ctx.max_points, cursor=ctx.cursor, bucket_ms=ctx.bucket_ms, record_kind="MANAGED_RECORDED",
                 )
             except TDEngineError:
-                info = {"points": [], "total": 0, "status": "ERROR", "notes": ["Center Managed history query failed."]}
+                info = {"points": [], "total": 0, "status": "ERROR", "notes": ["Managed history query failed."]}
+            if src.key not in replica_meta:
+                info.update(fidelity="managed_recorded",
+                            recorded_in=[{k: v for k, v in target.items() if k != "has_legacy"}])
+                return info
             info.update(fidelity="managed_recorded", provenance={**replica_meta[src.key]["provenance"], "fidelity": "center_managed_latest"}, recorded_in=center_targets[src.key])
             info.setdefault("notes", []).append("Center Managed · recorded from received Latest, not every Edge sample.")
             return info
@@ -893,9 +917,12 @@ async def _series_info(ctx: _SeriesContext, src: HSRC.SeriesSource, start_dt: da
                 return {**info, "status": "UNAVAILABLE"}
             if src.table and src.database:
                 info["fidelity"] = "managed_recorded"
-                info["notes"].append(f"Recorded in {src.database}.{src.table} ({src.column}); rows are changes only.")
+                info["notes"].append(f"Recorded in {src.database}.{src.table} ({src.column}) according to its recording policy.")
                 info.update(await _read_table_series(ctx.reader, src, db=src.database, table=src.table,
                                                      value_col=src.column, record_kind="MANAGED_RECORDED", **kw))
+            elif ctx.mode == "recorded":
+                info["notes"].append("No Managed binding for this field. Use operational mode to check for recent snapshots.")
+                return {**info, "status": "NO_DATA", "fidelity": "managed_recorded"}
             else:
                 info["fidelity"] = "model_snapshots"
                 snap = get_model_snapshot_provider()

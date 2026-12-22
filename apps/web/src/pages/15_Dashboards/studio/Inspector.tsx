@@ -118,6 +118,9 @@ export const Inspector: React.FC<{
         </div>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3.5" role="tabpanel" aria-label={TAB_LABEL[current]}>
+        {merged.history_mode === 'recorded' && options.some((o) => o.key === 'history_mode') && (
+          <p className="text-[11px] text-[#475569]">Recorded charts refresh from stored rows. Live values are never appended.</p>
+        )}
         {widgetOptIssues.length > 0 && (
           <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[11px] text-red-700 space-y-0.5">
             {widgetOptIssues.map((iss, idx) => (

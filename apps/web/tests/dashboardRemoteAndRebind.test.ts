@@ -7,7 +7,8 @@ import { capabilityBadge } from '../src/features/dashboard/sources';
 import { diagnoseBindings, diagnosticFromResolved, matchRebindCandidates, sourceErrorDetail } from '../src/features/dashboard/diagnostics';
 import { seriesLegendCaptions, seriesLegendLabel, seriesLegendLabels } from '../src/features/dashboard/widgets/data';
 import { LATEST_POLICY_NOTE, isLatestOnlySeries, provenanceSummary } from '../src/pages/historian/historianModel';
-import type { ResolvedSource, SeriesData, SourceItem } from '../src/features/dashboard/types';
+import { optionVisible, widgetLiveAppend } from '../src/features/dashboard/registry';
+import type { OptionSpec, WidgetTypeDef, ResolvedSource, SeriesData, SourceItem } from '../src/features/dashboard/types';
 
 function item(raw: Partial<SourceItem> & { token: string; kind: 'signal' | 'model_field'; key: string }): SourceItem {
   return {
@@ -205,4 +206,16 @@ test('model quality changes with each body and a late HTTP result cannot regress
   assert.equal(modelFieldQuality([{ path: 'rate', quality: 'bad', reason: 'TIME_SKEW' }])?.get('rate')?.reason, 'TIME_SKEW');
   assert.deepEqual(modelFieldQuality([{ path: 'rate', quality: 'good' }])?.get('rate'), { quality: 'good', reason: null });
   assert.equal(modelFieldQuality(undefined), null);
+});
+
+test('recorded trends and sparklines reject live points even for saved dashboards with live append enabled', () => {
+  const trend = { category: 'trend', data: { history: 'required' } } as WidgetTypeDef;
+  const toggle = { key: 'live_append' } as OptionSpec;
+  assert.equal(widgetLiveAppend(trend, {}), true);
+  assert.equal(widgetLiveAppend(trend, { live_append: false }), false);
+  assert.equal(optionVisible(toggle, { history_mode: 'operational' }), true);
+  const recorded = { history_mode: 'recorded' };
+  assert.equal(optionVisible(toggle, recorded), false);
+  assert.equal(widgetLiveAppend(trend, recorded), false);
+  assert.equal(widgetLiveAppend(trend, { ...recorded, live_append: true, sparkline: true }), false);
 });

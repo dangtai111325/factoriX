@@ -1037,7 +1037,8 @@ export class DashboardRuntimeStore {
   }
 
   private appendTo(e: HistoryEntry, t: number, v: unknown, q: string | null, epoch: number | null): void {
-    if (e.params.range.kind !== 'relative') return;
+    // A recorded series can only change after a history read, even during a refresh.
+    if (e.params.mode === 'recorded' || e.params.range.kind !== 'relative') return;
     if (e.inflight) {
       // Not lost: merged when the answer arrives (bounded).
       if (e.pending.length < 5000) e.pending.push({ t, v, q, epoch });

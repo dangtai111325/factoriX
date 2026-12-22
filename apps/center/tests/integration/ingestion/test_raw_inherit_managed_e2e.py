@@ -642,6 +642,42 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback(compu
                 assert all(r["quality"] == "GOOD" for r in rows)
                 assert len({r["source_event_uid"] for r in rows}) == len(values)
 
+            from factorix.application.dashboards.sources import _recorded_signals
+            from factorix.modules.historian_service import query_historian
+            from factorix.modules.history_repository import TDengineHistoryRepository
+            from sqlalchemy import text
+
+            async with sa_maker() as session:
+                assert await _recorded_signals(session, tenant_id, [sig_a, sig_b]) == {str(sig_a)}
+                payload = {
+                    "sources": [str(sig_a)], "mode": "recorded", "resolution": "raw",
+                    "start": (t0 - timedelta(seconds=1)).isoformat(),
+                    "end": (t0 + timedelta(seconds=20)).isoformat(),
+                }
+
+                async def read(**overrides):
+                    data = await query_historian(
+                        session, tenant_id, {**payload, **overrides}, history_provider=TDengineHistoryRepository(td),
+                    )
+                    return data["series_list"][0]
+
+                ambiguous = await read()
+                assert ambiguous["status"] == "NO_DATA" and not ambiguous["points"]
+                assert {t["label"] for t in ambiguous["recorded_in"]} == {
+                    "input_all", "input_interval", "qa_abd_interval",
+                }
+                # This transaction is rolled back on session close. Only the interval target remains visible.
+                await session.execute(text(
+                    "UPDATE storage_bindings SET status='RETIRED' WHERE tenant_id=:tid AND physical_subtable='input_all'"
+                ), {"tid": tenant_id})
+                recorded = await read()
+                assert recorded["fidelity"] == "managed_recorded"
+                assert [p["value"] for p in recorded["points"]] == [1, 10, 100, 1000]
+                raw = await read(mode="operational")
+                assert [p["value"] for p in raw["points"]] == [1, 4, 10, 1000]
+                empty = await read(end=t0.isoformat())
+                assert empty["status"] == "NO_DATA" and not empty["points"]
+
         # Managed INTERVAL atomic same-body readback: exactly one row per bucket with a, b, d from one body.
         md_rows = await td.query_range(
             db_name, sub,

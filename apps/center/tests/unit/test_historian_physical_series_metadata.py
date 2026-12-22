@@ -96,3 +96,33 @@ async def test_no_unit_lookup_for_unshared_mirror_binding(monkeypatch):
         await HS.query_historian(object(), TENANT, {"sources": [TABLE + ":fresh"]})
     assert exc.value.code == "NOT_FOUND"
     lookup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source", ["signal", "model"])
+async def test_recorded_never_substitutes_observations_or_snapshots(monkeypatch, source):
+    async def enrich(_session, _tenant, sources):
+        sources[0].value_type = "float64"
+
+    monkeypatch.setattr(HS, "_enrich_sources", enrich)
+    monkeypatch.setattr(HS, "enrich_replica_historian_sources", AsyncMock(return_value={}))
+    monkeypatch.setattr(HS, "_active_epoch", AsyncMock(return_value=1))
+    monkeypatch.setattr(HS.HR, "direct_signal_targets", AsyncMock(return_value={}))
+    monkeypatch.setattr(HS.HR, "recorded_for_signals", AsyncMock(return_value={}))
+    monkeypatch.setattr(HS, "get_history_provider", lambda: None)
+    monkeypatch.setattr(HS, "pg_fallback_enabled", lambda: True)
+    observations, snapshots = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(HS, "_pg_signal_points", observations)
+    monkeypatch.setattr(HS, "get_model_snapshot_provider", lambda: SimpleNamespace(list_snapshots=snapshots))
+
+    signal = source == "signal"
+    result = await HS.query_historian(
+        object(), TENANT,
+        {"sources": [str(uuid4()) if signal else f"mod:{uuid4()}:speed"], "mode": "recorded"},
+        history_provider=None if signal else SimpleNamespace(client=object()),
+    )
+    row = result["series_list"][0]
+    assert row["status"] == ("UNAVAILABLE" if signal else "NO_DATA")
+    assert row["points"] == [] and row["fidelity"] == "managed_recorded"
+    observations.assert_not_awaited()
+    snapshots.assert_not_awaited()

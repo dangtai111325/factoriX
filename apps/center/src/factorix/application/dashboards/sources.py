@@ -93,7 +93,7 @@ def model_field_capabilities(*, recorded: bool, state: dict[str, bool]) -> dict[
                 "notes": ["TDengine history is not configured."]}
     if recorded:
         return {"latest": True, "live": True, "historical": True, "history_modes": ["operational", "recorded"],
-                "fidelity": "managed_recorded", "notes": ["Recorded field: history rows are the recorded changes."]}
+                "fidelity": "managed_recorded", "notes": ["Recorded field: rows follow the configured recording policy."]}
     if not state["snapshots"]:
         return {"latest": True, "live": True, "historical": False, "history_modes": [], "fidelity": "unavailable",
                 "notes": ["Not recorded, and model snapshots are not available in this process."]}
@@ -200,6 +200,13 @@ async def _recorded_signals(session: AsyncSession, tenant_id: UUID, ids: list[UU
         """
         SELECT DISTINCT signal_id FROM storage_physical_registry
         WHERE tenant_id = :tenant_id AND tier = 'MANAGED' AND status IN ('ACTIVE', 'PAUSED') AND signal_id = ANY(:ids)
+        UNION
+        SELECT b.signal_id FROM storage_bindings b
+        JOIN storage_objects o ON o.tenant_id=b.tenant_id AND o.id=b.subtable_id AND o.object_type='subtable'
+          AND o.physical_db=b.physical_db AND o.physical_name=b.physical_subtable AND o.status IN ('ACTIVE','PAUSED')
+        WHERE b.tenant_id=:tenant_id AND b.signal_id=ANY(:ids) AND b.source_kind='signal'
+          AND b.status IN ('ACTIVE','PAUSED') AND b.canonical_source_id=concat('sig:',b.signal_id::text)
+          AND b.policy_config_json->>'source_origin' IS DISTINCT FROM 'REPLICA'
         """,
         {"tenant_id": tenant_id, "ids": ids},
     )

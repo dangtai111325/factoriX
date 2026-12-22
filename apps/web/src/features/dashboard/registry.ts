@@ -225,6 +225,7 @@ export function mergeOptions(def: WidgetTypeDef | undefined, options: Record<str
 
 /** `show_if` (inspector visibility only). */
 export function optionVisible(spec: OptionSpec, merged: Record<string, unknown>): boolean {
+  if (spec.key === 'live_append' && merged.history_mode === 'recorded') return false;
   if (!spec.show_if) return true;
   const v = merged[spec.show_if.key];
   return spec.show_if.in.some((x) => x === v);
@@ -243,7 +244,7 @@ export function widgetNeedsHistory(def: WidgetTypeDef | undefined, merged: Recor
 
 /** Live points are appended to the history of this widget (timeseries `live_append`, KPI sparkline). */
 export function widgetLiveAppend(def: WidgetTypeDef | undefined, merged: Record<string, unknown>): boolean {
-  if (!def) return false;
+  if (!def || merged.history_mode === 'recorded') return false;
   if (merged.live_append === false) return false;
   if (merged.live_append === true) return true;
   // Every trend chart over history keeps appending live points, not only those that
