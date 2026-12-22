@@ -17,13 +17,14 @@ const STATE: &str = "update-status.json";
 const ENABLED: &str = "update-agent.json";
 const IPC_KEY: &str = "update-secret";
 
-fn channel() -> (Channel, &'static str) {
-    // Compile-time selection only. Never accept an update URL from IPC, the CLI or the browser.
-    if include_str!("ota-channel.txt").trim() == "staging" {
-        (Channel::Staging, TEST_BASE)
-    } else {
-        (Channel::Internal, PUBLIC_BASE)
-    }
+fn channel() -> Result<(Channel, &'static str)> {
+    // Build-time selection only. Reject unknown channels instead of falling back to public.
+    let selected = Channel::parse(include_str!("ota-channel.txt").trim())?;
+    let base = match selected {
+        Channel::Staging => TEST_BASE,
+        Channel::Internal => PUBLIC_BASE,
+    };
+    Ok((selected, base))
 }
 
 pub fn provision(root: &Path) -> Result<()> {
@@ -129,7 +130,7 @@ fn execute(client:&Client,i:&Installation,r:&Registry,key:&hmac::Key,op:Operatio
     let id=i.plan.id;
     let root=r.instance(id);
     if status["operation_id"]==op.id().to_string() || status["phase"]=="manual_recovery_required" {return Ok(())}
-    let (channel,base)=channel();
+    let (channel,base)=channel()?;
     let previous = status.clone();
     *status=identity(r,id)?;
     status["operation_id"]=json!(op.id());
@@ -217,7 +218,7 @@ pub fn run(id:Uuid) -> Result<()> {
             && !release_channel::verified_update_baseline_path(&r,id).try_exists()? {
             // Install can precede publication. An absent pointer is not permission to apply.
             next_enrollment=Instant::now()+Duration::from_secs(300);
-            let (ch,base)=channel();
+            let (ch,base)=channel()?;
             if let Ok(d)=Docker::local() {
                 if release_channel::enroll_verified_update_baseline(&d,&r,id,ch,base).is_ok(){
                     save(&root,&mut status,"up_to_date")?;

@@ -689,6 +689,10 @@ def test_online_build_exports_only_app_and_merges_dependency_pins(tmp_path: Path
         lock = dst / "infrastructure/distribution/image-lock.json"
         lock.parent.mkdir(parents=True)
         shutil.copyfile(src_lock, lock)
+        bootstrap = dst / "apps/bootstrap/src"
+        bootstrap.mkdir(parents=True)
+        for name in ("ota-channel.txt", "ota-trust-root.json"):
+            shutil.copyfile(ROOT / "apps/bootstrap/src" / name, bootstrap / name)
         return COMMIT
 
     monkeypatch.setattr(cli.source, "committed_source", committed_source)

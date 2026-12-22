@@ -3,3 +3,5 @@
 *.ps1 text eol=crlf
 *.png binary
 *.ico binary
+# The embedded public TUF root is verified byte-for-byte on both platforms.
+apps/bootstrap/src/ota-trust-root.json -text
