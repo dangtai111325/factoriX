@@ -493,7 +493,10 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
                     "storage_health": dims["storage_health"],
                 }
             )
-    missing_for_replica = [as_uuid(sid) for sid in signal_ids if as_uuid(sid) not in {as_uuid(r["signal_id"]) for r in out_rows}]
+    # Include recovered rows as well as PG results. Keep request order and
+    # multiplicity for the authorized replica lookup.
+    resolved = {as_uuid(row["signal_id"]) for row in out_rows}
+    missing_for_replica = [sid for sid in map(as_uuid, signal_ids) if sid not in resolved]
     if missing_for_replica:
         out_rows.extend(await load_replica_latest_states(session, tenant_id, missing_for_replica, now=now))
     return out_rows

@@ -327,3 +327,71 @@ async def test_v2_bridge_feeds_every_v1_consumer(live_provider: TDengineLiveStat
     assert event["kind"] == "latest" and event["payload"]["value"] == 3.0 and event["payload"]["signal_id"] == str(sid)
     entry = live_provider.get_entry(UUID(TENANT), sid)
     assert entry is not None and entry.record.value == 3.0 and not entry.restored_unverified  # model engine input
+
+
+def test_v2_missing_replica_cannot_seed_a_fictitious_good_sample(live_provider: TDengineLiveStateProvider) -> None:
+    from factorix.transport.background.notify_bridge import _seed_live_cache_from_rows
+
+    sid = uuid4()
+    row = {"signal_id": sid, "resource_id": uuid4(), "read_only": True, "value": None,
+           "raw_quality": None, "effective_status": "NO_DATA", "reason_code": "NO_DATA",
+           "event_time": None, "received_time": None, "last_acquired_at": None, "data_epoch": 1}
+    _seed_live_cache_from_rows(UUID(TENANT), [row])
+    assert live_provider.get_entry(UUID(TENANT), sid) is None
+    _seed_live_cache_from_rows(UUID(TENANT), [{**row, "raw_quality": "BAD", "effective_status": "BAD",
+                                              "reason_code": "TIMEOUT", "received_time": NOW, "event_time": NOW}])
+    entry = live_provider.get_entry(UUID(TENANT), sid)
+    assert entry is not None and entry.record.raw_quality == "BAD" and entry.record.last_acquired_at == NOW
+
+
+def test_v2_dispatch_preserves_unverified_restored_observations(live_provider: TDengineLiveStateProvider) -> None:
+    from factorix.modules.live_state import record_from_pg_row
+    from factorix.transport.background.notify_bridge import _seed_live_cache_from_rows
+
+    tenant, sid = UUID(TENANT), uuid4()
+    row = {"signal_id": sid, "resource_id": uuid4(), "observation_id": uuid4(), "value": 2.0,
+           "raw_quality": "GOOD", "event_time": NOW, "received_time": NOW, "last_acquired_at": NOW,
+           "data_epoch": 1}
+    rec, _, _ = record_from_pg_row(row, tenant_id=tenant)
+    live_provider.seed_from_record(rec, restored_unverified=True)
+    _seed_live_cache_from_rows(tenant, [{**row, "effective_status": "UNCERTAIN", "reason_code": "UNVERIFIED_AFTER_RESTART"}])
+    entry = live_provider.get_entry(tenant, sid)
+    assert entry is not None and entry.restored_unverified
+
+
+async def test_v2_local_row_needs_post_boot_acquisition_before_model_verification(
+    live_provider: TDengineLiveStateProvider, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import timedelta
+    from unittest.mock import AsyncMock, MagicMock
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from factorix.application.live import latest_api
+    from factorix.modules import history_repository
+    from factorix.transport.background.notify_bridge import _seed_live_cache_from_rows
+
+    tenant, sid, resource = UUID(TENANT), uuid4(), uuid4()
+    at = live_provider.started_at - timedelta(seconds=1)
+
+    async def fetch(session, sql, params):
+        return [{"tenant_id": tenant, "signal_id": sid, "resource_id": resource,
+                 "observation_id": uuid4(), "value_json": {"v": 1.0}, "quality": "GOOD",
+                 "event_time": at, "received_time": at, "last_acquired_at": at,
+                 "updated_at": at, "source_time": at, "data_epoch": 1,
+                 "expected_interval_ms": 1000, "last_good_event_time": at}]
+
+    monkeypatch.setattr(latest_api, "fetch_all", fetch)
+    monkeypatch.setattr(history_repository, "_active_epoch_for", AsyncMock(return_value=1))
+    async with AsyncSession() as session:
+        monkeypatch.setattr(session, "execute", AsyncMock(return_value=MagicMock()))
+        for post_boot in (False, True):
+            if post_boot:
+                at = live_provider.started_at + timedelta(milliseconds=1)
+            rows = await latest_api.latest_states(session, tenant, [sid])
+            _seed_live_cache_from_rows(tenant, rows)
+            assert len(rows) == 1
+            entry = live_provider.get_entry(tenant, sid)
+            assert entry is not None and entry.record.last_acquired_at == at
+            assert entry.restored_unverified is not post_boot
+            assert live_provider.is_verified_in_session(tenant, sid) is post_boot

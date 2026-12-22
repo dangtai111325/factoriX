@@ -220,12 +220,13 @@ class Hub:
                         self.observer(event, message)
                     except Exception:  # noqa: BLE001 - evidence must never block delivery
                         logger.debug("Delivery evidence update failed", exc_info=True)
-                if self.refresher is not None:
+                targets = [ch for ch in self.channels if ch.tenant_id == tenant and signal_id in ch.signals]
+                # Evidence is pipeline-wide. Only subscribers need a fresh browser payload.
+                if targets and self.refresher is not None:
                     try:
                         message = self.refresher(message)
                     except Exception:  # noqa: BLE001
                         logger.debug("Freshness refresh failed", exc_info=True)
-                targets = [ch for ch in self.channels if ch.tenant_id == tenant and signal_id in ch.signals]
             elif kind == "health":
                 targets = [ch for ch in self.channels if ch.tenant_id == tenant]
             elif kind == "subtable_row":

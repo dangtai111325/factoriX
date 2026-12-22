@@ -156,14 +156,21 @@ async def _dispatch_latest_ids(tenant_id: str, signal_ids: list[str]) -> None:
 
 
 def _seed_live_cache_from_rows(tenant_id: UUID, rows: list[dict[str, Any]]) -> None:
-    """CT-03: the v2 path refreshes the API live cache (read by the model engine and Data Models) from the
-    committed rows it read, exactly like the v1 path does from the event payloads. Ordering/epoch guards
-    of the provider apply; a row the cache already holds is a no-op."""
+    """Seed observed mirrors and fill cache misses without reapplying local display rows.
+
+    latest_states already updates the provider from local storage before it
+    evaluates freshness. Re-seeding that projection can incorrectly verify a
+    restored record. A mirror without an observation is never a cache sample.
+    """
     provider = get_live_state_provider()
     if provider is None:
         return
     for row in rows:
         try:
+            if not row.get("raw_quality") or not (row.get("last_acquired_at") or row.get("received_time")):
+                continue
+            if not row.get("read_only") and provider.get_entry(tenant_id, row["signal_id"]) is not None:
+                continue
             rec, seq, _upd = record_from_pg_row(row, tenant_id=tenant_id)
             provider.seed_from_record(
                 rec,
