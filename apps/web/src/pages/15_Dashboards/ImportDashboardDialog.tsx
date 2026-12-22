@@ -147,7 +147,8 @@ export const ImportDashboardDialog: React.FC<{
         if (!approved || !origin || !catalog) return;
         const fresh = await getSourceCatalog();
         const next = proposals(portable, fresh, origin, { from, to });
-        if (next.some((row, i) => row.status !== matches[i]?.status || row.item?.token !== matches[i]?.item?.token)) {
+        if (next.some((row, i) => row.status !== matches[i]?.status ||
+            row.reason !== matches[i]?.reason || row.item?.token !== matches[i]?.item?.token)) {
           setApproved(false);
           setCatalog(fresh);
           setError('Source access or matching changed. Review the updated list before importing.');
@@ -252,7 +253,7 @@ export const ImportDashboardDialog: React.FC<{
                 <fieldset className="grid grid-cols-2 gap-2 rounded-lg border p-2" disabled={busy}>
                   <legend className="px-1 font-semibold">Signal prefix (optional)</legend>
                   <label>Replace prefix
-                    <input className="fx-input" value={from} maxLength={80} placeholder="Start of key"
+                    <input className="fx-input" value={from} maxLength={80} placeholder="Prefix or comma list"
                       onChange={(e) => { setFrom(e.target.value); setApproved(false); }} />
                   </label>
                   <label>With prefix
@@ -261,18 +262,21 @@ export const ImportDashboardDialog: React.FC<{
                   </label>
                   <p className="col-span-2 text-[#465977]">
                     {!from && to ? 'This prepends the new prefix to every signal key.' :
-                      'Only leading text is replaced. Asset, data type and unit must still match.'}
+                      'Separate prefixes with commas. The longest matching prefix is replaced once.'}
                   </p>
                 </fieldset>
                 <p>{matches.filter((m) => m.item).length} of {matches.length} relative sources matched.
                   {' '}{portable.fixed} existing variables or unbound roles retained. Variable defaults cleared.</p>
                 <ul className="max-h-48 overflow-auto divide-y border rounded-lg">
-                  {matches.map(({ role, targetKey, status, item }) => (
+                  {matches.map(({ role, targetKey, status, item, reason }) => (
                     <li key={role.id} className="p-2 break-words">
                       <span className={item ? 'font-semibold text-emerald-800' : 'font-semibold text-amber-800'}>{status}</span>
                       {' · '}{[role.asset, role.key, role.field, role.type, role.unit].filter(Boolean).join(' / ')}
+                      {reason && <div className="text-amber-900">{reason}</div>}
                       {targetKey !== role.key && <div className="font-mono">→ {targetKey || 'Empty key'}</div>}
-                      {item && <div>{item.origin_label || 'Local'} · {item.label} · {item.token}</div>}
+                      {item && <div className="truncate" title={item.token}>
+                        {item.origin_label || item.provenance?.origin_label || (origin === 'local' ? 'Local' : origin.slice(0, 8))} · {item.label}
+                      </div>}
                     </li>
                   ))}
                 </ul>

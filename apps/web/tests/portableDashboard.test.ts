@@ -61,3 +61,15 @@ test('prefix replacement is literal, scoped and opt-in, with no fallback across 
   assert.equal(proposals(original, local, 'local', { from: 's._', to: '' })[0].status, 'Unresolved');
   assert.equal(original.roles[0].key, 's7_feed');
 });
+
+test('comma-separated prefixes use longest match once and disclose incompatible units without binding', () => {
+  const model = { ...bundle, roles: [{ ...bundle.roles[0], key: 'mc_raw_feed' }] };
+  const rule = { from: 'mc_, s7_, mc_raw_', to: '' };
+  const local = signal('local');
+  assert.equal(proposals(model, catalog(local), 'local', rule)[0].status, 'Matched');
+  const [different] = proposals(model, catalog({ ...local, unit: 'V' }), 'local', rule);
+  assert.equal(different.item, null);
+  assert.match(different.reason, /Unit mismatch .*V/);
+  const [wrongType] = proposals(model, catalog({ ...local, value_type: 'bool' }), 'local', rule);
+  assert.equal(wrongType.reason, 'Different data type');
+});

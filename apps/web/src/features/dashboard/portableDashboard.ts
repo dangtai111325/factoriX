@@ -107,6 +107,10 @@ export function proposals(
 ) {
   const resources = new Map(catalog.resources.map((r) => [r.id, r]));
   const index = new Map<string, SourceItem[]>();
+  const byName = new Map<string, SourceItem[]>();
+  const nameKey = ({ kind, asset, key, field }: Omit<RelativeRole, 'id'>) => JSON.stringify([kind, asset, key, field]);
+  // A leading string is replaced at most once. More specific prefixes take precedence.
+  const prefixes = prefix?.from.split(',').map((v) => v.trim()).filter(Boolean).sort((a, b) => b.length - a.length) || [];
   for (const item of catalog.items) {
     const resource = resources.get(item.resource_id || '');
     if (!resource?.code || !item.source || token(item.source) !== item.token) continue;
@@ -114,17 +118,33 @@ export function proposals(
     if ((item.read_only || item.provenance || resource.read_only) && !peer) continue;
     if (peer && resource.origin_installation_id && peer !== resource.origin_installation_id) continue;
     if ((peer || 'local') !== origin) continue;
-    const key = matchKey(signature(item, resource.code));
+    const target = signature(item, resource.code);
+    const ref = nameKey(target);
+    const similar = byName.get(ref) || [];
+    similar.push(item);
+    byName.set(ref, similar);
+    const key = matchKey(target);
     const matches = index.get(key) || [];
     matches.push(item);
     index.set(key, matches);
   }
   const rows = p.roles.map((role) => {
     const complete = role.asset && role.key && role.type && (role.kind === 'signal' || role.field);
-    const targetKey = prefix && role.kind === 'signal' && role.key.startsWith(prefix.from)
-      ? prefix.to + role.key.slice(prefix.from.length) : role.key;
-    const candidates = complete && targetKey ? index.get(matchKey({ ...role, key: targetKey })) || [] : [];
-    return { role, candidates, targetKey };
+    const before = prefix?.from ? prefixes.find((value) => role.key.startsWith(value)) : '';
+    const targetKey = prefix && role.kind === 'signal' && before !== undefined
+      ? prefix.to + role.key.slice(before.length) : role.key;
+    const expected = { ...role, key: targetKey };
+    const candidates = complete && targetKey ? index.get(matchKey(expected)) || [] : [];
+    let reason = '';
+    if (!candidates.length) {
+      const similar = byName.get(nameKey(expected)) || [];
+      const compatible = similar.filter((item) => item.value_type === role.type);
+      if (!complete || !targetKey) reason = 'Incomplete source metadata';
+      else if (!similar.length) reason = 'No accessible match at this site';
+      else if (!compatible.length) reason = 'Different data type';
+      else reason = 'Unit mismatch (target ' + [...new Set(compatible.map((item) => item.unit || 'unset'))].join(', ') + ')';
+    }
+    return { role, candidates, targetKey, reason };
   });
   // Two roles from different factories can have identical asset codes and keys.
   // A single destination must never silently merge them.
@@ -134,9 +154,9 @@ export function proposals(
     const id = candidates[0].token;
     counts.set(id, (counts.get(id) || 0) + 1);
   }
-  return rows.map(({ role, candidates, targetKey }) => {
+  return rows.map(({ role, candidates, targetKey, reason }) => {
     const item = candidates.length === 1 && counts.get(candidates[0].token) === 1 ? candidates[0] : null;
-    return { role, targetKey, item, status: item ? 'Matched' : candidates.length ? 'Ambiguous' : 'Unresolved' };
+    return { role, targetKey, item, reason, status: item ? 'Matched' : candidates.length ? 'Ambiguous' : 'Unresolved' };
   });
 }
 
