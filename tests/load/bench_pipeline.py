@@ -165,10 +165,14 @@ class FakeConn:
         if "INSERT INTO latest_signal_state" in sql:
             self.stats["pg_latest_rows"] += len(args[2])
             return [
-                {"signal_id": sid, "last_acquired_at": acq, "last_value_changed_at": ev, "data_epoch": ep}
-                for sid, acq, ev, ep in zip(args[2], args[11], args[9], args[15])
+                {"signal_id": sid, "last_acquired_at": acq, "last_value_changed_at": ev, "data_epoch": ep,
+                 "last_good_event_time": good, "retained_good": None, "source_time": None}
+                for sid, acq, ev, ep, good in zip(args[2], args[11], args[9], args[15], args[20], strict=True)
             ]
         return []
+
+    async def fetchmany(self, sql: str, args: Any) -> list[dict[str, Any]]:
+        return [row for layer in args for row in await self.fetch(sql, *layer)]
 
     async def execute(self, sql: str, *args: Any) -> str:
         if "pg_notify" in sql:

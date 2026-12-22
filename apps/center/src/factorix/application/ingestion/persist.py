@@ -20,7 +20,7 @@ from factorix.modules.recording_policy import (
 from factorix.application.live.latest_api import latest_stream_payload
 from factorix.platform.broker import ConsumeOutcome
 
-from factorix.application.ingestion.common import _WorkerStoppingRetry, _utcnow, logger
+from factorix.application.ingestion.common import _WorkerStoppingRetry, _json_val, _utcnow, logger
 from factorix.application.ingestion.catalog import raw_recording_enabled
 from factorix.application.ingestion.envelope import _PendingEnvelope, _PreparedObs
 
@@ -260,21 +260,18 @@ class _PersistStage:
         shadow_rows: list[dict[str, Any]] = []
         formula_triggers: list[_PreparedObs] = []
 
-        # committed_items is sorted ascending by the ordering key (event_uids are unique after
-        # dedup), so the last item per signal is its newest candidate. Build each latest row once
-        # per signal instead of once per observation.
-        newest_prep: dict[UUID, _PreparedObs] = {}
-        shadow_obs_ids: dict[str, UUID] = {}
+        # Only the final snapshot goes to outbox/NOTIFY. Keep earlier same-signal
+        # transitions for PostgreSQL so batch boundaries cannot erase a GOOD value.
+        prior_rows: dict[UUID, list[dict[str, Any]]] = {}
         for _env, prep in committed_items:
             obs = prep.obs
-            newest_prep[obs.signal_id] = prep
+            obs_id = uuid4()
             if self.update_connection_liveness and prep.norm_quality in {"GOOD", "UNCERTAIN"}:
                 connection_id = intern_uuid(prep.owned["connection_id"])
                 previous_sample = connection_sample_times.get(connection_id)
                 if previous_sample is None or prep.received_time > previous_sample:
                     connection_sample_times[connection_id] = prep.received_time
             if self.shadow_pg:
-                obs_id = shadow_obs_ids[obs.event_uid] = uuid4()
                 provenance = obs.provenance.to_dict() if obs.provenance else {}
                 if prep.reason_code:
                     provenance["reason"] = prep.reason_code
@@ -301,8 +298,9 @@ class _PersistStage:
             if obs.signal_id in cat.formula_inputs:
                 formula_triggers.append(prep)
 
-        for sig_id, prep in newest_prep.items():
-            obs = prep.obs
+            sig_id = obs.signal_id
+            if sig_id in newest_map:
+                prior_rows.setdefault(sig_id, []).append(newest_map[sig_id])
             newest_map[sig_id] = {
                 "_sort_key": (
                     obs.data_epoch,
@@ -312,7 +310,7 @@ class _PersistStage:
                 ),
                 "signal_id": sig_id,
                 "resource_id": intern_uuid(prep.owned["resource_id"]),
-                "observation_id": shadow_obs_ids.get(obs.event_uid) or uuid4(),
+                "observation_id": obs_id,
                 "value_type": obs.value_type,
                 "value": obs.value,
                 "unit": obs.unit,
@@ -339,7 +337,7 @@ class _PersistStage:
         if formula_triggers:
             formula_started_at = time.monotonic()
             calc_td, calc_outputs, calc_latest, calc_shadow, calc_stopped = await self._evaluate_formulas(
-                tenant_id, cat, formula_triggers, newest_map,
+                tenant_id, cat, formula_triggers, newest_map, prior_rows=prior_rows,
                 **({"intent_hooks": (stage, abort, renew)} if pool is not None else {}),
             )
             self.hist.record_batch_stage("formula_evaluation_and_write", formula_started_at)
@@ -351,8 +349,16 @@ class _PersistStage:
                 return
             for sig_id, row in calc_latest.items():
                 prev_cand = newest_map.get(sig_id)
-                if prev_cand is None or row["_sort_key"] > prev_cand["_sort_key"]:
+                if prev_cand is None:
                     newest_map[sig_id] = row
+                elif row["_sort_key"] > prev_cand["_sort_key"]:
+                    prior_rows.setdefault(sig_id, []).append(prev_cand)
+                    newest_map[sig_id] = row
+                else:
+                    prior_rows.setdefault(sig_id, []).append(row)
+                # Derived UIDs break ties at equal acquisition times.
+                if sig_id in prior_rows:
+                    prior_rows[sig_id].sort(key=lambda item: item["_sort_key"])
             shadow_rows.extend(calc_shadow)
             self.metrics.formula_writes += len(calc_td)
 
@@ -540,6 +546,7 @@ class _PersistStage:
             return self.pg.commit_batch_metadata(
                 tenant_id=tenant_id,
                 latest_rows=latest_list,
+                prior_rows=prior_rows,
                 connection_sample_times=connection_sample_times,
                 stream_events=stream_events,
                 shadow_pg_rows=shadow_rows,
@@ -551,7 +558,7 @@ class _PersistStage:
         metadata_started_at = time.monotonic()
         try:
             try:
-                replaced_signals, _health_events = await self._retry_pg_op(lambda: commit_metadata(outbox_payload))
+                committed_states, _health_events = await self._retry_pg_op(lambda: commit_metadata(outbox_payload))
             except OutboxCapturePermanentError:
                 assert outbox_payload is not None
                 try:
@@ -563,7 +570,7 @@ class _PersistStage:
                     logger.warning("Cannot persist replication gap for tenant %s; retrying ingestion", tenant_id)
                     raise _WorkerStoppingRetry("Replication capture gap was not committed") from exc
                 logger.warning("Committed explicit replication capture gaps for tenant %s", tenant_id)
-                replaced_signals, _health_events = await self._retry_pg_op(lambda: commit_metadata(None))
+                committed_states, _health_events = await self._retry_pg_op(lambda: commit_metadata(None))
         except _WorkerStoppingRetry:
             for env, _prep in committed_items:
                 if not env.future.done():
@@ -572,35 +579,20 @@ class _PersistStage:
             return
         self.hist.record_batch_stage("postgres_metadata_commit", metadata_started_at)
         if live_trace.ENABLED:
-            live_trace.edge_commit(tenant_id, latest_list, replaced_signals)
+            live_trace.edge_commit(tenant_id, latest_list, set(committed_states))
 
         t_cache = self._live_cache.setdefault(tenant_id, {})
-        for sig_id, row in newest_map.items():
-            if sig_id not in replaced_signals and sig_id in t_cache:
-                continue
-            prev_rec = t_cache.get(sig_id)
-            # The live and replay lanes commit concurrently: never let a slower, older commit
-            # overwrite a newer cached state (PG's upsert guard enforces the same order).
-            if (
-                prev_rec is not None
-                and prev_rec.received_time is not None
-                and (int(row["data_epoch"]), row["received_time"]) < (prev_rec.data_epoch, prev_rec.received_time)
-            ):
-                continue
-            val_changed = (
-                prev_rec is None
-                or prev_rec.data_epoch != int(row["data_epoch"])
-                or prev_rec.value != row["value"]
-                or prev_rec.raw_quality != row["quality"]
-                or (prev_rec.reason_code or "") != (row["reason_code"] or "")
-            )
-            good_val = row["value"] if (row["quality"] == "GOOD" and row["value"] is not None) else (
-                prev_rec.last_good_value if prev_rec else None
-            )
-            good_at = row["event_time"] if (row["quality"] == "GOOD" and row["value"] is not None) else (
-                prev_rec.last_good_at if prev_rec else None
-            )
-            t_cache[sig_id] = LiveSignalRecord(
+        for sig_id, metadata in committed_states.items():
+            row = newest_map[sig_id]
+            good_at = metadata["last_good_event_time"]
+            if row["quality"] == "GOOD" and row["value"] is not None:
+                good_val = row["value"]
+                good_source = row["source_time"]
+            else:
+                retained = _json_val(metadata["retained_good"])
+                good_val = retained.get("v") if isinstance(retained, dict) else None
+                good_source = metadata.get("last_good_source_time")
+            record = LiveSignalRecord(
                 tenant_id=tenant_id,
                 signal_id=sig_id,
                 resource_id=row["resource_id"],
@@ -615,11 +607,7 @@ class _PersistStage:
                 event_time=row["event_time"],
                 last_acquired_at=row["last_acquired_at"],
                 received_time=row["received_time"],
-                last_value_changed_at=(
-                    row["event_time"]
-                    if val_changed
-                    else (prev_rec.last_value_changed_at or prev_rec.event_time)
-                ),
+                last_value_changed_at=metadata["last_value_changed_at"],
                 source_time=row["source_time"],
                 config_revision=int(row["config_revision"]),
                 origin=row["origin"],
@@ -628,16 +616,16 @@ class _PersistStage:
                 updated_at=now_commit,
             )
 
-        # Feed committed observations & calculated outputs into LiveStateProvider in causal order
-        for prep in newest_prep.values():
-            await self.live_provider.apply_observation(
-                prep.obs,
-                expected_interval_ms=prep.owned.get("expected_interval_ms"),
-                null_allowed=bool(prep.owned.get("nullable")),
-            )
-        for crec in calc_outputs:
-            calc_obs = self._build_calc_obs(tenant_id, crec)
-            await self.live_provider.apply_observation(calc_obs)
+            # A concurrent lane can finish first. Share the provider's full
+            # epoch/time/sequence/UID guard with the worker evaluation cache.
+            if self.live_provider.seed_from_record(
+                record,
+                source_sequence=row["source_sequence"],
+                last_good_source_time=good_source,
+                expected_interval_ms=row.get("expected_interval_ms"),
+                null_allowed=bool(row.get("nullable")),
+            ):
+                t_cache[sig_id] = record
 
         committed_at = _utcnow()
         for env, prep in committed_items:

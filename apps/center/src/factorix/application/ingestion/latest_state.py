@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime, timezone
+from itertools import chain
 import json
 from typing import Any
 from uuid import UUID
@@ -22,6 +23,84 @@ from factorix.application.ingestion.notify import (
     _emit_chunked_notify,
     _latest_ids_payloads,
 )
+
+
+def _latest_layers(
+    latest_rows: Sequence[dict[str, Any]],
+    prior_rows: Mapping[UUID, list[dict[str, Any]]] | None,
+) -> list[list[dict[str, Any]]]:
+    """Lock all signals in UUID order first, then advance only repeated signals.
+
+    A single ON CONFLICT statement cannot update one key twice. Earlier samples
+    must pass the same SQL guard as the final one, including when a live write
+    overtakes an older replay. Notifications and outbox still use one snapshot.
+    """
+    ordered = sorted(latest_rows, key=lambda r: str(r["signal_id"]))
+    if not prior_rows:
+        return [ordered]
+    layers: list[list[dict[str, Any]]] = [[]]
+    for row in ordered:
+        earlier = prior_rows.get(row["signal_id"], ())
+        for index, sample in enumerate(chain(earlier, (row,))):
+            if index == len(layers):
+                layers.append([])
+            layers[index].append(sample)
+    return layers
+
+
+def _latest_args(
+    tenant_id: UUID, now: datetime, ordered: list[dict[str, Any]], with_ingested: bool,
+) -> tuple[Any, ...]:
+    sig_ids = [r["signal_id"] for r in ordered]
+    res_ids = [r["resource_id"] for r in ordered]
+    obs_ids = [r["observation_id"] for r in ordered]
+    val_types = [r["value_type"] for r in ordered]
+    val_jsons = [json.dumps({"v": r["value"]}, allow_nan=False) for r in ordered]
+    units = [r["unit"] for r in ordered]
+    qualities = [r["quality"] for r in ordered]
+    ev_times = [r["event_time"] for r in ordered]
+    rx_times = [r["received_time"] for r in ordered]
+    acq_times = [r["last_acquired_at"] for r in ordered]
+    src_times = [r["source_time"] for r in ordered]
+    revs = [int(r["config_revision"]) for r in ordered]
+    origins = [r["origin"] for r in ordered]
+    epochs = [int(r["data_epoch"]) for r in ordered]
+    seqs = [r["source_sequence"] for r in ordered]
+    reasons = [r["reason_code"] for r in ordered]
+    uids = [r["event_uid"][:256] for r in ordered]
+    goods = [
+        encoded if r["quality"] == "GOOD" and r["value"] is not None else None
+        for r, encoded in zip(ordered, val_jsons, strict=True)
+    ]
+    good_times = [
+        r["event_time"] if (r["quality"] == "GOOD" and r["value"] is not None) else None
+        for r in ordered
+    ]
+    extra_args = [[r.get("ingested_at") for r in ordered]] if with_ingested else []
+    return (
+        tenant_id,
+        now,
+        sig_ids,
+        res_ids,
+        obs_ids,
+        val_types,
+        val_jsons,
+        units,
+        qualities,
+        ev_times,
+        rx_times,
+        acq_times,
+        src_times,
+        revs,
+        origins,
+        epochs,
+        seqs,
+        reasons,
+        uids,
+        goods,
+        good_times,
+        *extra_args,
+    )
 
 
 class _LatestStateStore:
@@ -106,19 +185,20 @@ class _LatestStateStore:
         *,
         tenant_id: UUID,
         latest_rows: Sequence[dict[str, Any]],
+        prior_rows: Mapping[UUID, list[dict[str, Any]]] | None = None,
         connection_sample_times: Mapping[UUID, datetime],
         stream_events: list[dict[str, Any]],
         shadow_pg_rows: Sequence[dict[str, Any]],
         now: datetime,
         connection_ids_for_notify: Iterable[Any] | None = None,
         outbox_capture: dict[str, Any] | None = None,
-    ) -> tuple[set[UUID], list[dict[str, Any]]]:
+    ) -> tuple[dict[UUID, dict[str, Any]], list[dict[str, Any]]]:
         """Atomically persist latest_signal_state + connection liveness + optional shadow PG + PG NOTIFY."""
         assert self._pool is not None
-        replaced_signals: set[UUID] = set()
+        returned_rows: dict[UUID, dict[str, Any]] = {}
         health_events: list[dict[str, Any]] = []
         if not (latest_rows or connection_sample_times or stream_events or shadow_pg_rows or outbox_capture):
-            return replaced_signals, health_events
+            return returned_rows, health_events
 
         async with self._pool.acquire() as conn:
             async with conn.transaction():
@@ -128,42 +208,12 @@ class _LatestStateStore:
                     await self._insert_shadow_pg(conn, tenant_id, shadow_pg_rows, now)
 
                 if latest_rows:
-                    # Sorted by signal_id so concurrent ingestion transactions acquire row locks in deterministic order.
-                    ordered = sorted(latest_rows, key=lambda r: str(r["signal_id"]))
-                    sig_ids = [r["signal_id"] for r in ordered]
-                    res_ids = [r["resource_id"] for r in ordered]
-                    obs_ids = [r["observation_id"] for r in ordered]
-                    val_types = [r["value_type"] for r in ordered]
-                    val_jsons = [json.dumps({"v": r["value"]}, allow_nan=False) for r in ordered]
-                    units = [r["unit"] for r in ordered]
-                    qualities = [r["quality"] for r in ordered]
-                    ev_times = [r["event_time"] for r in ordered]
-                    rx_times = [r["received_time"] for r in ordered]
-                    acq_times = [r["last_acquired_at"] for r in ordered]
-                    src_times = [r["source_time"] for r in ordered]
-                    revs = [int(r["config_revision"]) for r in ordered]
-                    origins = [r["origin"] for r in ordered]
-                    epochs = [int(r["data_epoch"]) for r in ordered]
-                    seqs = [r["source_sequence"] for r in ordered]
-                    reasons = [r["reason_code"] for r in ordered]
-                    uids = [r["event_uid"][:256] for r in ordered]
-                    goods = [
-                        encoded if r["quality"] == "GOOD" and r["value"] is not None else None
-                        for r, encoded in zip(ordered, val_jsons, strict=True)
-                    ]
-                    good_times = [
-                        r["event_time"] if (r["quality"] == "GOOD" and r["value"] is not None) else None
-                        for r in ordered
-                    ]
                     with_ingested = self.has_ingested_at
                     ingested_col = ", ingested_at" if with_ingested else ""
                     ingested_val = ", t.ingested_at" if with_ingested else ""
                     ingested_arr = ", $22::timestamptz[]" if with_ingested else ""
                     ingested_set = "ingested_at = EXCLUDED.ingested_at," if with_ingested else ""
-                    extra_args: list[Any] = [[r.get("ingested_at") for r in ordered]] if with_ingested else []
-
-                    ret_rows = await conn.fetch(
-                        f"""
+                    sql = f"""
                         INSERT INTO latest_signal_state (
                             tenant_id, signal_id, resource_id, observation_id, value_type, value_json, unit, quality,
                             event_time, received_time, source_time, config_revision, origin, last_good_value_json,
@@ -213,10 +263,12 @@ class _LatestStateStore:
                             event_uid = EXCLUDED.event_uid,
                             last_good_value_json = CASE
                                 WHEN EXCLUDED.quality = 'GOOD' AND EXCLUDED.value_json->>'v' IS NOT NULL THEN EXCLUDED.value_json
+                                WHEN EXCLUDED.data_epoch > latest_signal_state.data_epoch THEN NULL
                                 ELSE latest_signal_state.last_good_value_json
                             END,
                             last_good_event_time = CASE
                                 WHEN EXCLUDED.quality = 'GOOD' AND EXCLUDED.value_json->>'v' IS NOT NULL THEN EXCLUDED.event_time
+                                WHEN EXCLUDED.data_epoch > latest_signal_state.data_epoch THEN NULL
                                 ELSE latest_signal_state.last_good_event_time
                             END,
                             updated_at = EXCLUDED.updated_at
@@ -233,35 +285,34 @@ class _LatestStateStore:
                                    COALESCE(NULLIF(latest_signal_state.event_uid, ''), latest_signal_state.observation_id::text)
                                )
                            )
-                        RETURNING signal_id, last_acquired_at, last_value_changed_at, data_epoch
-                        """,
-                        tenant_id,
-                        now,
-                        sig_ids,
-                        res_ids,
-                        obs_ids,
-                        val_types,
-                        val_jsons,
-                        units,
-                        qualities,
-                        ev_times,
-                        rx_times,
-                        acq_times,
-                        src_times,
-                        revs,
-                        origins,
-                        epochs,
-                        seqs,
-                        reasons,
-                        uids,
-                        goods,
-                        good_times,
-                        *extra_args,
-                    )
-                    returned_rows = {intern_uuid(r["signal_id"]): dict(r) for r in ret_rows}
-                    replaced_signals = set(returned_rows.keys())
-                else:
-                    returned_rows = {}
+                        RETURNING signal_id, last_acquired_at, last_value_changed_at, data_epoch,
+                                  last_good_event_time,
+                                  CASE WHEN quality <> 'GOOD' OR value_json->>'v' IS NULL
+                                       THEN last_good_value_json END AS retained_good
+                    """
+                    layers = _latest_layers(latest_rows, prior_rows)
+                    if len(layers) == 1:
+                        ret_rows = await conn.fetch(sql, *_latest_args(tenant_id, now, layers[0], with_ingested))
+                        returned_rows = {intern_uuid(r["signal_id"]): dict(r) for r in ret_rows}
+                    else:
+                        # asyncpg pipelines all bind/execute pairs in this transaction.
+                        # Each layer can advance the same signal at most once.
+                        ret_rows = await conn.fetchmany(
+                            sql + ", source_time",
+                            (_latest_args(tenant_id, now, layer, with_ingested) for layer in layers),
+                        )
+                        # Only accepted rows are returned. Never attach source time from
+                        # a stale replay that happened to have the same value and time.
+                        for result in ret_rows:
+                            sid = intern_uuid(result["signal_id"])
+                            previous = returned_rows.get(sid)
+                            current = dict(result)
+                            if current["last_good_event_time"] is not None:
+                                if current["retained_good"] is None:
+                                    current["last_good_source_time"] = current["source_time"]
+                                elif previous and previous["data_epoch"] == current["data_epoch"]:
+                                    current["last_good_source_time"] = previous.get("last_good_source_time")
+                            returned_rows[sid] = current
 
                 if connection_sample_times:
                     # Sample evidence -> HealthService, the single writer of connections.health (R2-E C2).
@@ -297,7 +348,7 @@ class _LatestStateStore:
                     for ev in stream_events:
                         if ev.get("kind") != "latest":
                             other_events.append(ev)
-                        elif intern_uuid(ev["signal_id"]) in replaced_signals:
+                        elif intern_uuid(ev["signal_id"]) in returned_rows:
                             changed_ids.append(str(ev["signal_id"]))
                     connection_ids = sorted({str(c) for c in connection_ids_for_notify or ()})
                     max_acquired = max(
@@ -315,7 +366,7 @@ class _LatestStateStore:
                     await _emit_chunked_notify(conn, NOTIFY_CHANNEL_STREAM, other_events)
                     if health_events:
                         await _emit_chunked_notify(conn, NOTIFY_CHANNEL_HEALTH, health_events)
-                    return replaced_signals, health_events
+                    return returned_rows, health_events
 
                 # Filter stream latest events to signals that actually advanced in latest_signal_state
                 to_notify: list[dict[str, Any]] = []
@@ -324,7 +375,7 @@ class _LatestStateStore:
                         to_notify.append(ev)
                         continue
                     sid = intern_uuid(ev["signal_id"])
-                    if sid not in replaced_signals:
+                    if sid not in returned_rows:
                         continue
                     meta_row = returned_rows.get(sid) or {}
                     payload = dict(ev.get("payload") or {})
@@ -340,7 +391,7 @@ class _LatestStateStore:
                 if health_events:
                     await _emit_chunked_notify(conn, NOTIFY_CHANNEL_HEALTH, health_events)
 
-        return replaced_signals, health_events
+        return returned_rows, health_events
 
     async def _insert_shadow_pg(
         self,
