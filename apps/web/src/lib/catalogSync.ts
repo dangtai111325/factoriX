@@ -10,7 +10,7 @@
  * successful mutation. Nothing here caches data: it only tells listeners "your catalog is stale".
  */
 import { useEffect, useRef } from 'react';
-import { subscribeCatalog } from './liveStream';
+import { onStreamResync, subscribeCatalog } from './liveStream';
 
 export type CatalogDomain =
   | 'resources'
@@ -91,6 +91,12 @@ export function useCatalogSync(domains: CatalogDomain[], refetch: () => void): v
       handler.current();
     };
     localBus.addEventListener('changed', listener);
-    return () => localBus.removeEventListener('changed', listener);
+    // A catalog subscription has no initial snapshot. A missed domain is
+    // unknown, so refresh this consumer once without broadcasting to other tabs.
+    const offResync = onStreamResync(() => handler.current());
+    return () => {
+      offResync();
+      localBus.removeEventListener('changed', listener);
+    };
   }, [wanted]);
 }

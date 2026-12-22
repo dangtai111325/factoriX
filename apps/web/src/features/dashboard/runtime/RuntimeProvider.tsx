@@ -4,7 +4,7 @@
  * to renderers (scale/offset applied, data states from server verdicts only, history only when needed).
  */
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
-import { onStreamResync, useStreamStatus } from '../../../lib/liveStream';
+import { useStreamStatus } from '../../../lib/liveStream';
 import { useCatalogSync } from '../../../lib/catalogSync';
 import { applyTransform, dataState } from '../format';
 import { mergeOptions, widgetLiveAppend, widgetNeedsHistory } from '../registry';
@@ -86,7 +86,6 @@ export const DashboardRuntimeProvider: React.FC<{
     if (status === 'open' && previousStatus.current !== 'open') resetSources();
     previousStatus.current = status;
   }, [status, resetSources]);
-  useEffect(() => onStreamResync(resetSources), [resetSources]);
   const [timeSync] = useState(() => new TimeSyncStore());
   useEffect(() => {
     store.start();

@@ -64,10 +64,22 @@ test('an Edge epoch reset detaches only that origin from a pending mixed history
   assert.equal(store.getHistory(c)?.data, null);
   calls[1].finish(Response.json({ series_list: [] }));
   await new Promise((resolve) => setImmediate(resolve));
+  const push = (epoch: number | null, time: string | null, value: number | null) =>
+    store['onLatest']({ type: 'latest', signal_id: 'b', data_epoch: epoch, source_time: time, value });
+  push(1, '2026-01-01T00:02:00Z', 3);
+  push(1, '2026-01-01T00:01:00Z', 2);
+  push(null, '2026-01-01T00:01:00Z', 1);
+  push(null, null, 0);
+  assert.equal(store.getLatestSignal('b')?.value, 3, 'a late or undated value cannot replace a dated sample');
+  push(1, '2026-01-01T00:02:00Z', 0);
+  assert.equal(store.getLatestSignal('b')?.value, 0);
+  push(null, null, null);
+  assert.equal(store.getLatestSignal('b')?.found, false, 'explicit no-data is not a late numeric sample');
+
   signal('local-1', 3);
   signal('local-2', 3);
   signal('local-1', 4);
   assert.equal(store.getLatestSignal('local-2'), null);
-  assert.equal(store.getLatestSignal('b')?.epoch, 1);
+  assert.equal(store.getLatestSignal('b')?.found, false);
   assert.equal(store.getHistory(b)?.data?.points[0]?.v, 42);
 });

@@ -133,6 +133,7 @@ let flushQueued = false
 // heartbeat interval while still notifying consumers of subsequent loss.
 let nextSnapshotAt = 0
 let resyncQueuedFor: WebSocket | null = null
+let resyncTimer: number | null = null
 let backoffMs = 1000
 /** Signal ids in the order of the last subscribe request sent to the server. */
 let lastRequestedSignalIds: string[] = []
@@ -225,6 +226,11 @@ function scheduleFlush(): void {
 }
 
 function clearTimers(): void {
+  if (resyncTimer !== null) {
+    window.clearTimeout(resyncTimer)
+    resyncTimer = null
+  }
+  resyncQueuedFor = null
   if (reconnectTimer !== null) {
     window.clearTimeout(reconnectTimer)
     reconnectTimer = null
@@ -302,14 +308,13 @@ function scheduleResync(): void {
   const current = socket
   if (!current || resyncQueuedFor === current) return
   resyncQueuedFor = current
-  queueMicrotask(() => {
-    if (resyncQueuedFor === current) resyncQueuedFor = null
-    if (current !== socket || current.readyState !== WebSocket.OPEN) return
-    const now = Date.now()
-    if (now >= nextSnapshotAt && (signalSubs.size || modelSubs.size)) {
-      nextSnapshotAt = now + heartbeatMs
-      scheduleFlush()
-    }
+  const recover = () => {
+    if (resyncQueuedFor !== current) return
+    resyncQueuedFor = null
+    resyncTimer = null
+    if (current !== socket || current.readyState !== WebSocket.OPEN || !hasSubscribers()) return
+    nextSnapshotAt = Date.now() + heartbeatMs
+    scheduleFlush()
     resyncListeners.forEach((listener) => {
       try {
         listener()
@@ -317,7 +322,12 @@ function scheduleResync(): void {
         console.warn('liveStream: resync listener failed', error)
       }
     })
-  })
+  }
+  // Collapse duplicate loss markers in one batch. Further loss during recovery
+  // gets one trailing refresh, including catalog-only and health-only sockets.
+  const delay = nextSnapshotAt - Date.now()
+  if (delay > 0) resyncTimer = window.setTimeout(recover, delay)
+  else queueMicrotask(recover)
 }
 
 function dispatch(raw: unknown): void {

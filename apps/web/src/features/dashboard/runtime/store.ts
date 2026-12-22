@@ -573,10 +573,10 @@ export class DashboardRuntimeStore {
   }
 
   private onLatest(msg: LatestMsg): void {
-    this.applyLatest(String(msg.signal_id), latestFromRow(msg as unknown as Record<string, unknown>), true);
+    this.applyLatest(String(msg.signal_id), latestFromRow(msg as unknown as Record<string, unknown>));
   }
 
-  private applyLatest(id: string, next: RawLatest, pushed: boolean): void {
+  private applyLatest(id: string, next: RawLatest): void {
     this.contact();
     const prev = this.latest.get(id);
     const reportedOrigin = next.provenance?.origin_installation_id;
@@ -585,7 +585,9 @@ export class DashboardRuntimeStore {
     const previousEpoch = this.epochByOrigin.get(origin);
     if (next.epoch !== null && previousEpoch !== undefined && next.epoch < previousEpoch) return;
     const reset = next.epoch !== null && previousEpoch !== undefined && next.epoch > previousEpoch;
-    if (!reset && !pushed && prev && prev.ts !== null && next.ts !== null && next.ts < prev.ts) return;
+    // Snapshots, late pushes and polls can interleave. A reset starts a new
+    // timeline. Allow same-time quality changes and explicit no-data verdicts.
+    if (!reset && prev && prev.ts !== null && (next.ts === null ? next.found : next.ts < prev.ts)) return;
     if (next.epoch !== null) this.epochByOrigin.set(origin, next.epoch);
     if (reset) this.resetOrigin(origin);
     this.latest.set(id, next);
@@ -604,7 +606,7 @@ export class DashboardRuntimeStore {
       if (!missing.length) return;
       // No snapshot pushed yet: read the stored latest once, then the signal counts as settled either way.
       getLatestObservations(missing)
-        .then((rows) => rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r), false)))
+        .then((rows) => rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r))))
         .catch(() => undefined)
         .finally(() => {
           missing.forEach((id) => this.settled.add(id));
@@ -794,7 +796,7 @@ export class DashboardRuntimeStore {
       getLatestObservations(notPushed)
         .then((rows) => {
           this.contact();
-          rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r), false));
+          rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r)));
         })
         .catch(() => undefined);
     }
@@ -812,7 +814,7 @@ export class DashboardRuntimeStore {
     const ids = Array.from(this.signalRefs.keys());
     if (ids.length) {
       getLatestObservations(ids)
-        .then((rows) => rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r), false)))
+        .then((rows) => rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r))))
         .catch(() => undefined);
     }
     this.models.forEach((st, id) => st.refs > 0 && void this.fetchModel(id));
