@@ -879,7 +879,11 @@ def ensure_github_release(
     asset_paths: Sequence[Path],
     notes_text: str | None = None,
 ) -> dict[str, Any]:
-    """Create one prerelease in the distribution repo and verify anonymous asset read-back."""
+    """Create demo prereleases or verify an already promoted, exact public release.
+
+    An ordinary publish never overwrites or fills gaps in a non-prerelease.
+    Replacement of existing release media is a separate owner operation.
+    """
     version = validate_version(version)
     if not isinstance(source_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", source_commit):
         raise DistributionError("Invalid source commit for distribution release")
@@ -902,13 +906,26 @@ def ensure_github_release(
     endpoint = f"repos/{DISTRIBUTION_REPOSITORY}/releases/tags/{urllib.parse.quote(tag, safe='')}"
     existing = _gh_api_json(endpoint, allow_404=True)
     status = "created"
+    promoted = False
     if existing is not None:
         if not isinstance(existing, dict):
             raise DistributionError("Existing release metadata was invalid")
         if existing.get("draft") is True:
             raise DistributionBlocked("Existing distribution release is a draft; resolve it before retrying")
         if existing.get("prerelease") is not True:
-            raise DistributionBlocked("Existing distribution release is not marked prerelease/Internal Demo")
+            promoted = True
+            if ("-" in version or existing.get("prerelease") is not False
+                    or existing.get("tag_name") != tag or not notes_text
+                    or str(existing.get("body", "")).strip() != notes_text.strip()):
+                raise DistributionBlocked("Published release identity or notes differ from the approved candidate")
+            published = _release_asset_map(existing)
+            if set(published) != set(assets) or any(
+                published[name].get("digest") != f"sha256:{digest}" for name, digest in expected_hashes.items()
+            ):
+                raise DistributionBlocked("Published release asset set differs. Replace it explicitly before signing.")
+            ref = _gh_api_json(f"repos/{DISTRIBUTION_REPOSITORY}/commits/{tag}")
+            if not isinstance(ref, dict) or ref.get("sha") != source_commit:
+                raise DistributionBlocked("Published tag does not identify the approved source commit")
         if notes_text is not None and isinstance(existing.get("body"), str) and existing["body"].strip() != notes_text.strip():
             raise DistributionBlocked("Existing distribution release notes differ from this candidate")
         status = "unchanged"
@@ -951,7 +968,7 @@ def ensure_github_release(
         if not isinstance(existing, dict):
             raise DistributionError("Created release could not be read back")
 
-    if existing.get("prerelease") is not True:
+    if not promoted and existing.get("prerelease") is not True:
         raise DistributionBlocked("Distribution release is not marked prerelease/Internal Demo")
     assets_existing = _release_asset_map(existing)
     verified: list[dict[str, Any]] = []
@@ -970,7 +987,7 @@ def ensure_github_release(
         "repository": DISTRIBUTION_REPOSITORY,
         "tag": tag,
         "url": html_url,
-        "prerelease": True,
+        "prerelease": not promoted,
         "assets": verified,
     }
 

@@ -1514,10 +1514,11 @@ def publish_release(
         assets = [Path(aliases[platform]) for platform in ("windows", "linux")]
         assets.extend([_sidecar_path(path) for path in assets])
         assets.append(Path(aliases["readme"]))
+        preview = dist.INTERNAL_RELEASE_MARKER if "-" in version else "FactoriX IIoT Platform — Demo Preview"
         notes_text = (
             release_notes_original.rstrip()
             + "\n\n---\n\n"
-            + f"**{dist.INTERNAL_RELEASE_MARKER}**\n\n"
+            + f"**{preview}**\n\n"
             + f"- Version: `{version}`\n"
             + f"- Source commit: `{release.source_commit}`\n"
             + f"- ZIP SHA-256: `{release.sha256}`\n"

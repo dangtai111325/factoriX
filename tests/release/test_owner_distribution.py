@@ -1460,3 +1460,34 @@ def test_package_visibility_requires_explicit_owner_action(monkeypatch, package)
     monkeypatch.setattr(dist, "_gh_api_text", lambda *a, **kw: pytest.fail("unexpected mutation"))
     with pytest.raises(dist.DistributionBlocked):
         dist.ensure_public_package()
+
+
+def test_published_installers_require_exact_assets_notes_and_commit(tmp_path, monkeypatch):
+    zip_file = tmp_path / "FactoriX.zip"
+    zip_file.write_bytes(b"approved")
+    digest = hashlib.sha256(zip_file.read_bytes()).hexdigest()
+    notes = tmp_path / "notes.md"
+    notes.write_text("Demo", encoding="utf-8")
+    release = {
+        "prerelease": False, "draft": False, "tag_name": "v1.0.0", "body": "Demo",
+        "html_url": f"https://github.com/{dist.DISTRIBUTION_REPOSITORY}/releases/tag/v1.0.0",
+        "assets": [{"name": zip_file.name, "digest": "sha256:" + digest}],
+    }
+    ref = {"sha": COMMIT}
+    monkeypatch.setattr(dist, "_gh_api_json", lambda url, **kw: ref if "/commits/" in url else release)
+    monkeypatch.setattr(dist, "_http_download_sha256", lambda url: (200, 8, digest))
+    monkeypatch.setattr(dist, "_run", lambda *args, **kw: pytest.fail("unexpected release mutation"))
+
+    def verify():
+        return dist.ensure_github_release(
+            "1.0.0", source_commit=COMMIT, notes_path=notes, asset_paths=[zip_file], notes_text="Demo",
+        )
+
+    assert verify()["prerelease"] is False
+    ref["sha"] = "1" * 40
+    with pytest.raises(dist.DistributionBlocked, match="tag"):
+        verify()
+    ref["sha"] = COMMIT
+    release["assets"] = []
+    with pytest.raises(dist.DistributionBlocked, match="asset"):
+        verify()
