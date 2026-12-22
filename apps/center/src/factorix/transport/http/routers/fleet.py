@@ -105,7 +105,7 @@ async def fleet_edges(
     limit: int = 50,
     offset: int = 0,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
@@ -124,7 +124,7 @@ async def fleet_edges(
 async def fleet_probe(
     body: ProbeIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     del principal
@@ -135,7 +135,7 @@ async def fleet_probe(
 async def fleet_pair(
     body: PairIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -160,7 +160,7 @@ async def fleet_pair(
 async def fleet_pairing_status(
     request_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
@@ -170,7 +170,7 @@ async def fleet_pairing_status(
 @router.post("/api/v1/fleet/pairing-code", status_code=201)
 async def fleet_pairing_code(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -180,7 +180,7 @@ async def fleet_pairing_code(
 @router.post("/api/v1/fleet/pairing-code/revoke")
 async def fleet_pairing_code_revoke(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -191,7 +191,7 @@ async def fleet_pairing_code_revoke(
 async def fleet_edge_detail(
     edge_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
@@ -202,7 +202,7 @@ async def fleet_edge_detail(
 async def fleet_edge_mirrors(
     edge_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
@@ -214,7 +214,7 @@ async def fleet_edge_patch(
     edge_id: str,
     body: EdgePatchIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -234,7 +234,7 @@ async def fleet_edge_patch(
 async def fleet_edge_test(
     edge_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
@@ -245,7 +245,7 @@ async def fleet_edge_test(
 async def fleet_edge_pause(
     edge_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -256,7 +256,7 @@ async def fleet_edge_pause(
 async def fleet_edge_resume(
     edge_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -267,7 +267,7 @@ async def fleet_edge_resume(
 async def fleet_edge_rotate(
     edge_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -278,7 +278,7 @@ async def fleet_edge_rotate(
 async def fleet_edge_revoke(
     edge_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -290,7 +290,7 @@ async def fleet_edge_revoke(
 @router.get("/api/v1/fleet/mounts")
 async def fleet_mounts(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
@@ -300,7 +300,7 @@ async def fleet_mounts(
 @router.get("/api/v1/fleet/mounted-tree")
 async def fleet_mounted_tree(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
@@ -312,7 +312,7 @@ async def fleet_mount_preview(
     edge_id: str,
     body: MountPreviewIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
@@ -331,7 +331,7 @@ async def fleet_mount_attach(
     edge_id: str,
     body: MountIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -354,7 +354,7 @@ async def fleet_mount_detach(
     edge_id: str,
     body: DetachIn | None = None,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -371,7 +371,7 @@ async def fleet_mount_detach(
 async def fleet_edge_policy_get(
     edge_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
@@ -383,7 +383,7 @@ async def fleet_edge_policy_put(
     edge_id: str,
     body: PolicySaveIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -411,7 +411,7 @@ async def fleet_duplicate_dashboard(
     dashboard_id: str,
     body: DuplicateEdgeDashboardIn | None = None,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_fleet),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)

@@ -26,7 +26,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     @router.get("/api/v1/storage/pg/status", tags=["storage"])
     async def get_pg_explorer_status(
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """How the explorer is confined (B-14 / OP-19): read-only transaction, and whether it runs as the
         read-only role ``factorix_explorer_ro`` (``privilege_isolation``) or, where the role could not be
@@ -36,7 +36,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     @router.get("/api/v1/storage/pg/schemas", tags=["storage"])
     async def list_pg_schemas(
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> list[dict[str, Any]]:
         return await pg_explorer.list_schemas(session)
 
@@ -44,7 +44,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def list_pg_tables(
         schema: str = "public",
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> list[dict[str, Any]]:
         return await pg_explorer.list_tables(session, schema=schema)
 
@@ -53,7 +53,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         schema: str,
         table: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         res = await pg_explorer.get_table_details(session, table=table, schema=schema)
         if not res:
@@ -64,7 +64,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_pg_relationships(
         schema: str = "public",
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tables = await pg_explorer.list_tables(session, schema=schema)
         rels = await pg_explorer.list_relationships(session, schema=schema)
@@ -80,7 +80,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         schema: str,
         table: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """"Count exactly" (R1-35): ``count(*)`` in a read-only transaction, 10 s timeout (504 COUNT_TIMEOUT),
         tenant-scoped like the preview; credential / session / audit tables answer 403."""
@@ -95,7 +95,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         limit: int = 50,
         offset: int = 0,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         if not table:

@@ -32,7 +32,7 @@ router = RouteTable()
 @router.get("/api/v1/installation")
 async def get_installation(
     request: Request,
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     """Return minimal public setup status anonymously, or full profile + capabilities when signed in."""
     token = request.cookies.get(SESSION_COOKIE)
@@ -73,7 +73,7 @@ def _valid_first_run_proof(proof: str, key: str, origin: str, now: int) -> bool:
 async def setup(
     request: Request,
     body: InstallationSetupIn,
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     """Atomically initialize singleton role (EDGE/CENTER) + initial admin + TLS identity."""
     cfg = _settings()
@@ -94,7 +94,7 @@ async def setup(
 async def patch_installation_settings(
     body: InstallationSettingsIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     """Update display_name, timezone, or advertised_endpoint with optimistic version lock."""
     tenant_id, actor_id = _ids(principal)

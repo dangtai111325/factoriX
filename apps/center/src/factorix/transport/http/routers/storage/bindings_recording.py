@@ -27,7 +27,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     @router.get("/api/v1/storage/recording/status", tags=["storage"])
     async def recording_status(
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Managed writer health: outbox pending/failed, last write, errors (guide H12.3)."""
         tenant_id, _actor = ids(principal)
@@ -42,7 +42,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         page: int = Query(1, ge=1, le=1_000_000),
         page_size: int = Query(25, ge=1, le=100),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Authorized recording policies and retained writer receipts, never inferred samples."""
         tenant_id, _actor = ids(principal)
@@ -54,7 +54,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     @router.get("/api/v1/storage/recording/failures", tags=["storage"])
     async def recording_failures(
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Which subtables have rows the writer could not store, and why (R2-07: the KPI
         "N with write errors" links here). Purged objects are not listed (their rows cannot be
@@ -95,7 +95,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def list_td_bindings(
         target: str | None = None,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Bindings of one subtable (``target=db.subtable``) or of the whole tenant."""
         tenant_id, _actor = ids(principal)
@@ -125,7 +125,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         search: str | None = None,
         limit: int = 100,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await binding_service.list_sources(

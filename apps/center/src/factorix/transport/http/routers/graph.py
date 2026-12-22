@@ -32,7 +32,7 @@ async def graph(
     include_data: bool = False,
     as_of: str | None = None,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     cid = parse_uuid(resource_id)

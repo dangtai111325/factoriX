@@ -25,7 +25,7 @@ def require_machine_peer(
 
     async def _guard(
         request: Request,
-        session: AsyncSession = Depends(db_session),
+        session: AsyncSession = Depends(db_session, scope="function"),
     ) -> dict[str, Any]:
         scheme = (request.url.scheme or "").lower()
         allow_insecure = os.environ.get("FACTORIX_ALLOW_INSECURE_LOCAL_TEST", "").strip() in {"1", "true", "TRUE"}

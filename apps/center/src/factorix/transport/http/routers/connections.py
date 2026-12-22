@@ -68,7 +68,7 @@ async def connections(
     cursor: str | None = None,
     offset: int | None = None,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     paginated = any(value is not None for value in (q, limit, cursor, offset))
@@ -103,14 +103,14 @@ async def connections(
 
 
 @router.post("/api/v1/connections", status_code=201)
-async def create_connection(body: ConnectionIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def create_connection(body: ConnectionIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     cfg = _settings()
     return await collect.create_connection(session, tenant_id, actor, body, data_key=cfg.data_key, correlation_id=correlation_id(request))
 
 
 @router.get("/api/v1/connections/{connection_id}")
-async def connection_detail(connection_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def connection_detail(connection_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     cid = parse_uuid(connection_id)
     try:
@@ -124,37 +124,37 @@ async def connection_detail(connection_id: str, principal: dict[str, Any] = Depe
 
 
 @router.patch("/api/v1/connections/{connection_id}")
-async def patch_connection(connection_id: str, body: ConnectionPatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def patch_connection(connection_id: str, body: ConnectionPatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.patch_connection(session, tenant_id, actor, parse_uuid(connection_id), body, data_key=_settings().data_key, correlation_id=correlation_id(request))
 
 
 @router.post("/api/v1/connections/{connection_id}/pause")
-async def pause_connection(connection_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def pause_connection(connection_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.pause_connection(session, tenant_id, actor, parse_uuid(connection_id), correlation_id(request))
 
 
 @router.post("/api/v1/connections/{connection_id}/resume")
-async def resume_connection(connection_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def resume_connection(connection_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.resume_connection(session, tenant_id, actor, parse_uuid(connection_id), correlation_id(request))
 
 
 @router.delete("/api/v1/connections/{connection_id}")
-async def delete_connection(connection_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def delete_connection(connection_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.archive_connection(session, tenant_id, actor, parse_uuid(connection_id), correlation_id(request))
 
 
 @router.post("/api/v1/connections/{connection_id}/capture", status_code=202)
-async def capture_connection(connection_id: str, body: CaptureIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def capture_connection(connection_id: str, body: CaptureIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.capture_connection(session, tenant_id, actor, parse_uuid(connection_id), body, correlation_id(request))
 
 
 @router.post("/api/v1/connections/{connection_id}/tests", status_code=202)
-async def commission(connection_id: str, request: Request, body: TestIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def commission(connection_id: str, request: Request, body: TestIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     mode = body.mode if body and body.mode else "FULL"
     fields = body.fields if body else None
@@ -165,19 +165,19 @@ async def commission(connection_id: str, request: Request, body: TestIn | None =
 
 
 @router.post("/api/v1/connections/{connection_id}/query-preview", status_code=202)
-async def query_preview(connection_id: str, request: Request, body: QueryPreviewIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def query_preview(connection_id: str, request: Request, body: QueryPreviewIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await request_commission(session, tenant_id, actor, parse_uuid(connection_id), correlation_id(request), command="QUERY_PREVIEW", preview=body)
 
 
 @router.post("/api/v1/connections/{connection_id}/browse", status_code=202)
-async def browse_connection(connection_id: str, request: Request, body: BrowseIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def browse_connection(connection_id: str, request: Request, body: BrowseIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await request_commission(session, tenant_id, actor, parse_uuid(connection_id), correlation_id(request), command="BROWSE", browse=body)
 
 
 @router.get("/api/v1/commissioning/{job_id}")
-async def commission_job(job_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def commission_job(job_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     row = await fetch_one(session, "SELECT id, connection_id, stages_json, status, error_code, diagnostic, samples_json, started_at, completed_at FROM commissioning_jobs WHERE id = :id AND tenant_id = :tenant_id", {"id": parse_uuid(job_id), "tenant_id": tenant_id})
     if row is None:
@@ -265,7 +265,7 @@ def _job_config(conn: dict[str, Any], mode: str, interval: int | None, source: d
 
 
 @router.get("/api/v1/connections/{connection_id}/jobs")
-async def connection_jobs(connection_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def connection_jobs(connection_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     cid = parse_uuid(connection_id)
     try:
@@ -287,7 +287,7 @@ async def connection_jobs(connection_id: str, principal: dict[str, Any] = Depend
 
 
 @router.post("/api/v1/jobs")
-async def create_or_get_job(body: JobIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def create_or_get_job(body: JobIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     conn_id = parse_uuid(body.connection_id)
     conn = await fetch_one(session, "SELECT id, protocol, config_json, status FROM connections WHERE id = :id AND tenant_id = :tenant_id FOR UPDATE", {"id": conn_id, "tenant_id": tenant_id})
@@ -345,7 +345,7 @@ async def _locked_job(session, tenant_id, job_id):
 
 
 @router.patch("/api/v1/jobs/{job_id}")
-async def patch_job(job_id: str, body: JobPatch, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def patch_job(job_id: str, body: JobPatch, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     old = await _locked_job(session, tenant_id, parse_uuid(job_id))
     if old["version"] != body.version:
@@ -372,7 +372,7 @@ async def patch_job(job_id: str, body: JobPatch, principal: dict[str, Any] = Dep
 
 
 @router.delete("/api/v1/jobs/{job_id}")
-async def delete_job(job_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def delete_job(job_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     job = await _locked_job(session, tenant_id, parse_uuid(job_id))
     if await fetch_one(session, "SELECT id FROM source_fields WHERE acquisition_job_id = :id LIMIT 1", {"id": job["id"]}):
@@ -383,7 +383,7 @@ async def delete_job(job_id: str, principal: dict[str, Any] = Depends(admin), se
 
 
 @router.get("/api/v1/commissioning")
-async def commissioning(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def commissioning(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     items = await fetch_all(
         session,

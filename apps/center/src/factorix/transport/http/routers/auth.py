@@ -43,7 +43,7 @@ app: Any = None
 
 
 @router.post("/api/v1/auth/bootstrap", status_code=201)
-async def bootstrap(request: Request, body: BootstrapIn, session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def bootstrap(request: Request, body: BootstrapIn, session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     cfg = _settings()
     require_bootstrap_token(cfg, request.headers.get("x-bootstrap-token"))
     result = await bootstrap_admin(session, body, actor_ip_note="")
@@ -58,7 +58,7 @@ async def bootstrap(request: Request, body: BootstrapIn, session: AsyncSession =
 
 
 @router.post("/api/v1/auth/login")
-async def login(body: LoginIn, response: Response, session: AsyncSession = Depends(db_session)) -> dict[str, str]:
+async def login(body: LoginIn, response: Response, session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, str]:
     cfg = _settings()
     tokens = await login_admin(session, cfg, body)
     identity._cookies(response, cfg, tokens["session_token"], tokens["csrf_token"])
@@ -66,13 +66,13 @@ async def login(body: LoginIn, response: Response, session: AsyncSession = Depen
 
 
 @router.post("/api/v1/auth/forgot")
-async def forgot(body: ForgotIn, session: AsyncSession = Depends(db_session)) -> dict[str, str]:
+async def forgot(body: ForgotIn, session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, str]:
     mailer = getattr(app.state, "mailer", None) or SmtpMailer(_settings())
     return await request_password_reset(session, body, mailer)
 
 
 @router.post("/api/v1/auth/reset")
-async def reset_password(body: ResetIn, session: AsyncSession = Depends(db_session)) -> dict[str, str]:
+async def reset_password(body: ResetIn, session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, str]:
     return await confirm_password_reset(session, body)
 
 
@@ -82,7 +82,7 @@ class ResetLinkIn(BaseModel):
 
 
 @router.post("/api/v1/auth/reset-password")
-async def reset_password_link(body: ResetLinkIn, session: AsyncSession = Depends(db_session)) -> dict[str, str]:
+async def reset_password_link(body: ResetLinkIn, session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, str]:
     row = await fetch_one(
         session,
         """
@@ -101,7 +101,7 @@ async def reset_password_link(body: ResetLinkIn, session: AsyncSession = Depends
 
 
 @router.post("/api/v1/auth/logout")
-async def logout(response: Response, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, str]:
+async def logout(response: Response, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, str]:
     await identity.execute_logout(session, as_uuid(principal["session_id"]))
     clear_cookies(response, _settings())
     return {"status": "signed_out"}
@@ -112,7 +112,7 @@ class RevertIn(BaseModel):
 
 
 @router.post("/api/v1/admin/revert-to-zero")
-async def revert_zero(body: RevertIn, response: Response, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, str]:
+async def revert_zero(body: RevertIn, response: Response, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, str]:
     del body, response, principal, session
     raise AppError(
         410,
@@ -122,7 +122,7 @@ async def revert_zero(body: RevertIn, response: Response, principal: dict[str, A
 
 
 @router.get("/api/v1/auth/status")
-async def auth_status(request: Request, session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def auth_status(request: Request, session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     cfg = _settings()
     existing = await fetch_one(session, "SELECT id FROM admin_accounts WHERE disabled_at IS NULL LIMIT 1", {})
     open_first_run = cfg.environment == "development" and not cfg.bootstrap_token
@@ -152,7 +152,7 @@ async def me(principal: dict[str, Any] = Depends(admin)) -> dict[str, Any]:
 
 
 @router.post("/api/v1/auth/password")
-async def change_password(body: PasswordIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, str]:
+async def change_password(body: PasswordIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, str]:
     return await identity.change_admin_password(
         session,
         tenant_id=as_uuid(principal["tenant_id"]),
@@ -164,7 +164,7 @@ async def change_password(body: PasswordIn, request: Request, principal: dict[st
 
 
 @router.get("/api/v1/admin/users")
-async def list_users(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def list_users(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     return await identity.list_admin_users(session, as_uuid(principal["tenant_id"]))
 
 
@@ -173,7 +173,7 @@ async def create_user(
     body: identity.UserCreateIn,
     request: Request,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     return await identity.create_admin_user(
         session,
@@ -190,7 +190,7 @@ async def update_user(
     body: identity.UserPatchIn,
     request: Request,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     return await identity.update_admin_user(
         session,
@@ -208,7 +208,7 @@ async def reset_user_password(
     body: identity.UserPasswordResetIn,
     request: Request,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, str]:
     return await identity.admin_reset_user_password(
         session,

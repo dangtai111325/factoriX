@@ -45,6 +45,12 @@ async def _flush_events(session: AsyncSession) -> None:
 
 
 async def db_session() -> AsyncIterator[AsyncSession]:
+    """Bind with function scope so commit and event flush precede HTTP success.
+
+    FastAPI's default request scope sends the response first. A following
+    request could then miss a login, a hierarchy change or a replicated write.
+    All consumers, including principal checks, share the same dependency scope.
+    """
     factory = session_factory()
     async with factory() as session:
         try:
@@ -59,7 +65,7 @@ async def db_session() -> AsyncIterator[AsyncSession]:
 
 
 async def _commit_now(session: AsyncSession) -> None:
-    """Commit before the response is sent (FastAPI runs yield-dependency exit after the response).
+    """Commit at an explicit intermediate durability boundary.
 
     Used where the caller acts on the response: the edge marks outbox rows ACKED, so the rows must
     be durable first. After-commit events are delivered right after the commit.
@@ -96,7 +102,7 @@ async def _enforce_path_object_scope(
             raise AppError(404, "NOT_FOUND", "Resource not found.")
 
 
-async def admin(request: Request, session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def admin(request: Request, session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     row = await principal_from_token(session, request.cookies.get(SESSION_COOKIE))
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         assert_csrf(request.headers.get("x-csrf-token"), row["csrf_hash"])

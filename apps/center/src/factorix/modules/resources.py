@@ -717,6 +717,19 @@ async def assert_unique_sibling_name(
         )
 
 
+async def lock_hierarchy_write(session: AsyncSession, tenant_id: UUID) -> None:
+    """Serialize structural edits until commit, including their catalog records.
+
+    A move and a parent archive can otherwise both validate against the old
+    tree. Read-only browsing and writes in other tenants remain independent.
+    """
+    await execute(
+        session,
+        "SELECT pg_advisory_xact_lock(hashtextextended(:scope, 0))",
+        {"scope": f"factorix:hierarchy:{tenant_id}"},
+    )
+
+
 async def create_resource(
     session: AsyncSession,
     tenant_id: UUID,

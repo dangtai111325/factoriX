@@ -35,7 +35,7 @@ async def mapping_preview(body: MappingPreviewIn, principal: dict[str, Any] = De
 
 
 @router.post("/api/v1/formulas", status_code=201)
-async def create_formula(body: FormulaIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def create_formula(body: FormulaIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.save_formula(session, tenant_id, actor, body, correlation_id(request))
 
@@ -53,13 +53,13 @@ async def evaluate_formula(body: PreviewIn, principal: dict[str, Any] = Depends(
 
 
 @router.post("/api/v1/formulas/{formula_id}/publish")
-async def publish_formula(formula_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def publish_formula(formula_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.publish_formula(session, tenant_id, actor, parse_uuid(formula_id), correlation_id(request))
 
 
 @router.get("/api/v1/formulas")
-async def formulas(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def formulas(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     items = await fetch_all(
         session,

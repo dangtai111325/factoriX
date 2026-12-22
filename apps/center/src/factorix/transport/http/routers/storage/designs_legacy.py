@@ -37,7 +37,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         limit: int = 50,
         offset: int = 0,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         term = search or q
@@ -59,7 +59,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         request: Request,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await SD.create_design(
@@ -75,7 +75,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def validate_design_standalone(
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await SD.validate_design(session, tenant_id, body=body)
@@ -84,7 +84,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def compile_physical_plan_standalone(
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await SD.compile_design_physical_plan(session, tenant_id, body=body)
@@ -93,7 +93,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def simulate_design_standalone(
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await SD.simulate_design(session, tenant_id, body=body)
@@ -103,7 +103,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         request: Request,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await SD.bulk_designs(
@@ -119,7 +119,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         request: Request,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await SD.import_design_bundle(
@@ -133,7 +133,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     @router.get("/api/v1/storage/health", tags=["storage"])
     async def storage_health(
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await SD.get_storage_health(session, tenant_id)
@@ -146,7 +146,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         limit: int = 50,
         offset: int = 0,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> list[dict[str, Any]]:
         tenant_id, _actor = ids(principal)
         return await SD.list_storage_operations(
@@ -163,7 +163,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def preview_retention(
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await SD.preview_storage_retention(session, tenant_id, body=body)
@@ -173,7 +173,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_design(
         design_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await SD.get_design(session, tenant_id, parse_uuid(design_id))
@@ -185,7 +185,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         body: dict[str, Any] = Body(default_factory=dict),
         if_match: str | None = Header(None, alias="If-Match"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await SD.update_design(
@@ -205,7 +205,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         body: dict[str, Any] = Body(default_factory=dict),
         if_match: str | None = Header(None, alias="If-Match"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await SD.update_design(
@@ -223,7 +223,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         design_id: str,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await SD.validate_design(
@@ -238,7 +238,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         design_id: str,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await SD.compile_design_physical_plan(
@@ -253,7 +253,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         design_id: str,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await SD.simulate_design(
@@ -270,7 +270,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         body: dict[str, Any] = Body(default_factory=dict),
         if_match: str | None = Header(None, alias="If-Match"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         payload = dict(body)
@@ -295,7 +295,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         request: Request,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await SD.pause_design(
@@ -313,7 +313,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         request: Request,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await SD.resume_design(
@@ -331,7 +331,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         request: Request,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await SD.duplicate_design(
@@ -349,7 +349,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         request: Request,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await SD.archive_design(
@@ -367,7 +367,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         request: Request,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await SD.restore_design(
@@ -383,7 +383,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_design_dependencies(
         design_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await SD.get_design_dependencies(session, tenant_id, parse_uuid(design_id))
@@ -394,7 +394,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         format: str = "yaml",
         fmt: str | None = None,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         effective_fmt = fmt or format or "yaml"

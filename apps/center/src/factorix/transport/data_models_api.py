@@ -31,23 +31,23 @@ def build_router(admin: Callable[..., Any], db_session: Callable[..., Any]) -> A
         state: str | None = None,
         machine: str | None = None,
         principal: dict[str, Any] = Depends(admin),
-        session: AsyncSession = Depends(db_session),
+        session: AsyncSession = Depends(db_session, scope="function"),
     ) -> list[dict[str, Any]]:
         tenant_id, _actor = ids(principal)
         return await DM.list_models(session, tenant_id, q=q, state=state, machine=machine)
 
     @router.post("", status_code=201)
-    async def create_model(body: DM.DataModelIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    async def create_model(body: DM.DataModelIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await DM.create_model(session, tenant_id, actor, body, correlation_id(request))
 
     @router.post("/validate")
-    async def validate(body: DM.SpecIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    async def validate(body: DM.SpecIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await DM.validate(session, tenant_id, body)
 
     @router.post("/preview")
-    async def preview(body: DM.SpecIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    async def preview(body: DM.SpecIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await DM.preview(session, tenant_id, body)
 
@@ -56,7 +56,7 @@ def build_router(admin: Callable[..., Any], db_session: Callable[..., Any]) -> A
         resource_id: str | None = None,
         q: str | None = None,
         principal: dict[str, Any] = Depends(admin),
-        session: AsyncSession = Depends(db_session),
+        session: AsyncSession = Depends(db_session, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await DM.catalog_tree(session, tenant_id, resource_id=resource_id, q=q)
@@ -67,49 +67,49 @@ def build_router(admin: Callable[..., Any], db_session: Callable[..., Any]) -> A
         return DM.functions()
 
     @router.get("/usage")
-    async def usage(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    async def usage(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return {"resource_id": resource_id, "models": await DM.models_using_resource(session, tenant_id, parse_uuid(resource_id))}
 
     @router.get("/{model_id}")
-    async def detail(model_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    async def detail(model_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await DM.get_model(session, tenant_id, parse_uuid(model_id))
 
     @router.patch("/{model_id}")
-    async def patch(model_id: str, body: DM.DataModelPatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    async def patch(model_id: str, body: DM.DataModelPatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await DM.patch_model(session, tenant_id, actor, parse_uuid(model_id), body, correlation_id(request))
 
     @router.delete("/{model_id}")
-    async def delete(model_id: str, request: Request, version: int | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    async def delete(model_id: str, request: Request, version: int | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         from factorix.platform.permissions import require_permanent_delete
         require_permanent_delete()
         return await DM.delete_model(session, tenant_id, actor, parse_uuid(model_id), correlation_id(request), version=version)
 
     @router.post("/{model_id}/pause")
-    async def pause(model_id: str, request: Request, body: DM.StateChangeIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    async def pause(model_id: str, request: Request, body: DM.StateChangeIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await DM.set_state(session, tenant_id, actor, parse_uuid(model_id), "PAUSED", body, correlation_id(request))
 
     @router.post("/{model_id}/resume")
-    async def resume(model_id: str, request: Request, body: DM.StateChangeIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    async def resume(model_id: str, request: Request, body: DM.StateChangeIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await DM.set_state(session, tenant_id, actor, parse_uuid(model_id), "RUNNING", body, correlation_id(request))
 
     @router.get("/{model_id}/latest")
-    async def latest(model_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    async def latest(model_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await DM.latest(session, tenant_id, parse_uuid(model_id))
 
     @router.get("/{model_id}/snapshots")
-    async def snapshots(model_id: str, limit: int = 20, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> list[dict[str, Any]]:
+    async def snapshots(model_id: str, limit: int = 20, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> list[dict[str, Any]]:
         tenant_id, _actor = ids(principal)
         return await DM.snapshots(session, tenant_id, parse_uuid(model_id), limit=limit)
 
     @router.post("/{model_id}/duplicate")
-    async def duplicate(model_id: str, body: DM.DuplicateIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> Any:
+    async def duplicate(model_id: str, body: DM.DuplicateIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> Any:
         tenant_id, actor = ids(principal)
         result = await DM.duplicate(session, tenant_id, actor, parse_uuid(model_id), body, correlation_id(request))
         return JSONResponse(result, status_code=200 if body.dry_run else 201)

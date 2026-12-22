@@ -63,7 +63,7 @@ def _normalize_edge(row: dict[str, Any], now: datetime | None = None) -> dict[st
 
 
 @router.get("/api/v1/edges")
-async def edges(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def edges(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     del principal
     cfg = _settings()
     run_status = await fetch_all(

@@ -62,7 +62,7 @@ def _notify_bridge() -> dict[str, Any]:
 
 @router.get("/health/ready")
 async def ready(
-    session: AsyncSession = Depends(db_session), verbose: bool = Query(False)
+    session: AsyncSession = Depends(db_session, scope="function"), verbose: bool = Query(False)
 ) -> dict[str, Any]:
     await fetch_one(session, "SELECT 1 AS ok", {})
     cfg = _settings()

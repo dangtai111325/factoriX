@@ -32,6 +32,8 @@ Ví dụ doanh nghiệp tạo Bình Dương trên Center, còn mỗi nhà máy c
 | Khôi phục | Dùng **Undo** ngay hoặc **More hierarchy actions → Archived resources…**. Tìm theo mã, kiểm tra đường dẫn và chọn **Restore**. Kiểm tra lại thu thập và các liên kết có thể bị bỏ qua. Mô hình đã archive cần xử lý riêng |
 | Khôi phục một tầng đã thăng cấp con | Tầng được phục hồi ở mức gốc nếu không còn cha. Dùng **Move…** đưa nó về cha thích hợp rồi đưa từng con về lại. Không tự đảo những thay đổi cây đã xảy ra sau đó |
 
+Nếu hai người cùng di chuyển máy và lưu trữ nhánh đích, thao tác hoàn tất trước quyết định trạng thái cây. Khi nhánh đã lưu trữ, hãy khôi phục nhánh rồi mới chuyển máy vào. Khi máy đã chuyển vào, hãy xử lý các node con còn hoạt động trước khi lưu trữ nhánh. Nếu thấy cảnh báo xung đột, tải lại cây ở Edge và kiểm tra đường dẫn trước khi thử lại.
+
 Khi đang offline, Center có thể còn thấy cấu hình cũ. Sau khi kết nối lại, đối chiếu đúng Edge và phiên bản catalog đã áp dụng. Không ghép lại chỉ vì dữ liệu chưa cập nhật.
 
 ## Chọn dữ liệu và kiểm chứng quyền

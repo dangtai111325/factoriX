@@ -18,7 +18,7 @@ router = RouteTable()
 
 
 @router.get("/api/v1/search")
-async def search(q: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def search(q: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     pattern = f"%{q.strip()}%"
     return {
