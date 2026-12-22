@@ -56,6 +56,11 @@ export const LoginPage: React.FC = () => {
         </p>
       </div>
 
+      {(location.state as { expired?: boolean } | null)?.expired && (
+        <div className="mt-6">
+          <AuthAlert>Your session ended. Sign in again to return to the previous page.</AuthAlert>
+        </div>
+      )}
       {params.get('created') === '1' && (
         <div className="mt-6">
           <AuthAlert tone="success">Administrator created. Sign in with your username and password.</AuthAlert>

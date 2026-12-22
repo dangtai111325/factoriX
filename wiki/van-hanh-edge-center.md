@@ -97,6 +97,10 @@ Trên Signals, tìm theo mã hoặc tên tín hiệu, máy, Edge hay kết nối
 
 **Export CSV** hiển thị số dòng sẽ xuất theo thứ tự sắp xếp đang chọn trên mọi trang. Nếu đã đánh dấu một số dòng ở Edge, chỉ các dòng được đánh dấu và còn khớp bộ lọc mới được xuất. Khi không còn dòng phù hợp, nút xuất bị khóa. Các cột cuối tách tên Edge, kết nối, mã thiết bị, ID tín hiệu tại nơi xuất, ID hệ thống nguồn và ID tín hiệu gốc khi có. Đơn vị bỏ trống vẫn để trống.
 
+### Khi phiên xem dữ liệu kết thúc
+
+Nếu yêu cầu dữ liệu trả về lỗi phiên, web kiểm tra lại trạng thái đăng nhập. Khi máy chủ xác nhận phiên không còn hiệu lực, ứng dụng yêu cầu đăng nhập lại. Không tự gửi lại thao tác ghi. Trước khi rời máy, lưu thay đổi đang chỉnh sửa. Khi mạng bị gián đoạn, kiểm tra thời điểm làm mới thành công gần nhất trước khi sử dụng số liệu.
+
 ### Khi nhiều tín hiệu cùng bị trễ
 
 So thời điểm đọc tại Edge với thời điểm nhận ở Center trên cùng tín hiệu. Nếu máy vẫn báo online, kiểm tra thêm số bản ghi chờ, tốc độ tiến của checkpoint và chênh lệch bộ đếm deadlock PostgreSQL giữa hai lần đo. Một giao dịch bị hủy do khóa chéo có thể tạo khoảng trễ dù hàng đợi đã về 0 khi mở giao diện. Bộ đếm cộng dồn từ trước khi nâng cấp nên cần ghi cả hai mốc.

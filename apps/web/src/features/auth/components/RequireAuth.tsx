@@ -18,7 +18,7 @@ export const RequireAuth: React.FC<{ children: React.ReactNode }> = ({ children 
 
   if (state.status !== 'authenticated') {
     const target = setupRequired ? '/setup' : isFirstRun ? '/register' : '/login'
-    return <Navigate to={target} replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />
+    return <Navigate to={target} replace state={{ expired: state.expired, from: `${location.pathname}${location.search}${location.hash}` }} />
   }
 
   return <>{children}</>
