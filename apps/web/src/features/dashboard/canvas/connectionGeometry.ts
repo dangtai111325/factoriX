@@ -6,7 +6,14 @@
  * The same helper resolves anchors, native manifest ports and legacy connectors, so preview, rendering and
  * hit testing can never disagree.
  */
-import type { CanvasEndpoint, CanvasGeometry, CanvasObject, SymbolManifest } from '../types';
+import type { CanvasEndpoint, CanvasGeometry, CanvasObject, SymbolManifest, SymbolPort } from '../types';
+
+/** Convert manifest units once. Unversioned client-created ports retain normalized coordinates. */
+export function normalizedPort(manifest: SymbolManifest, port: SymbolPort): [number, number] {
+  if (manifest.port_space !== 'view_box_v1') return [port.x, port.y];
+  const [x, y, width, height] = manifest.view_box;
+  return [(port.x - x) / width, (port.y - y) / height];
+}
 
 export const BBOX_PORT_PREFIX = 'bbox_';
 export const BBOX_PORT_COUNT = 16;
@@ -88,8 +95,9 @@ export function resolveEndpoint(
       }
       const sym = target.symbol_ref ? symbolMap.get(target.symbol_ref.id) : undefined;
       const port = sym && ep.port_id ? sym.ports.find((p) => p.id === ep.port_id) : undefined;
-      if (port) {
-        return rotated ? rotateAround(port.x, port.y, g, g.rotation || 0) : [g.x + port.x * g.w, g.y + port.y * g.h];
+      if (port && sym) {
+        const [x, y] = normalizedPort(sym, port);
+        return rotated ? rotateAround(x, y, g, g.rotation || 0) : [g.x + x * g.w, g.y + y * g.h];
       }
       return [g.x + g.w / 2, g.y + g.h / 2];
     }

@@ -48,6 +48,8 @@ The dashboard document: widgets, bindings to signals or model fields, layout, th
 - The editor edits a draft; the view page reads the published revision. They are not the same document.
 - Publication is blocked while validation reports errors, and no revision number is consumed by a failed publish.
 - A widget that needs history is validated differently from a live-only widget.
+- Native catalog has 82 symbols across 11 categories. The 13 Edge 02 designs use reviewed declarative primitives with user-supplied provenance. Eight additional bulk handling and dust control designs use native geometry. Never ingest arbitrary SVG into the renderer or replace dashboard images on load.
+- Symbol ports marked `view_box_v1` are in viewBox units. Both the editor and connector resolver use `normalizedPort`. Unversioned normalized client ports, explicit coordinates and bbox anchors retain their own conventions. Regression tests cover rotation, resizing, bilingual lookup and scoped browser preferences in `apps/web/tests/symbolLibrary.test.ts`.
 - Canvas v2 documents may carry `custom_symbols` (dashboard-scoped PNG definitions, ≤ 24, ≤ 512 px, PNG data URL only),
   `custom_symbol_id` on `kind: "image"`, `display_binding_ids` (symbol or custom image; ≤ 3; absent = legacy default
   readout, `[]` = none) and connector `anchor_geometry` with reserved `bbox_00`…`bbox_15` endpoints (four corners plus

@@ -57,6 +57,7 @@ export interface CanvasModeEditProps {
   selectedObjectId: string | null;
   onSelectObject: (id: string | null) => void;
   onChangeDocument: (next: DashboardDocument, coalesce?: string) => void;
+  onDropSymbol?: (id: string) => void;
   onDropWidgetType?: (type: string, x: number, y: number) => void;
   /** Server-provided canvas object cap; the canvas refuses to create beyond it. */
   maxObjects?: number;
@@ -498,6 +499,7 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
       const sym = symbolMap.get(symId);
       if (sym) {
         const obj = createCanvasSymbolObject(doc, sym, { x, y }, pidFeatures);
+        edit.onDropSymbol?.(sym.id);
         edit.onChangeDocument({ ...doc, objects: [...objects, obj] });
         edit.onSelectObject(obj.id);
         return;

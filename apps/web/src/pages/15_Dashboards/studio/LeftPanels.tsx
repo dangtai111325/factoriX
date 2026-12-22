@@ -3,11 +3,13 @@
  * "Add to selected widget"), Variables (resource variables) and Settings (theme, defaults, grid).
  */
 import React, { useMemo, useState } from 'react';
-import { Eye, EyeOff, Lock, Pencil, Plus, Shapes, Trash2, Unlock, Upload } from 'lucide-react';
+import { filterSymbols, industryKeywords, type ShelfFilter, type SymbolShelf } from '../../../features/dashboard/symbolLibrary';
+import { Star, Eye, EyeOff, Lock, Pencil, Plus, Shapes, Trash2, Unlock, Upload } from 'lucide-react';
 import { Button } from '../../../components/common/Button';
 import { ConfirmDialog } from '../../../components/common/ConfirmDialog';
 import { Dialog } from '../../13_DataModels/ui';
 import { SearchInput } from '../../historian/hsUi';
+import { SymbolDrawing } from '../../../features/dashboard/canvas/SymbolRenderer';
 import { RegistryIcon } from '../../../features/dashboard/icons';
 import { setDraggingWidgetType } from '../../../features/dashboard/components/DashboardCanvas';
 import { RefreshSelect, ResourceSelect, TimeRangePicker } from '../../../features/dashboard/components/controls';
@@ -482,21 +484,26 @@ export const SettingsPanel: React.FC<{
 // ------------------------------------------------------------------ Canvas Symbols, Shapes & Layers Panels
 
 export const SymbolsPanel: React.FC<{
+  shelf: SymbolShelf;
+  onFavorite: (id: string) => void;
   onAddSymbol: (sym: SymbolManifest) => void;
   customSymbols?: CustomSymbolDef[];
   onAddCustomSymbol?: (def: CustomSymbolDef) => void;
   onImportClick?: () => void;
   customLimitReached?: boolean;
-}> = ({ onAddSymbol, customSymbols, onAddCustomSymbol, onImportClick, customLimitReached }) => {
+}> = ({ shelf, onFavorite, onAddSymbol, customSymbols, onAddCustomSymbol, onImportClick, customLimitReached }) => {
   const { catalog, loading } = useSymbolTypes();
   const [q, setQ] = useState('');
+  const [industry, setIndustry] = useState('');
+  const [filter, setFilter] = useState<ShelfFilter>('all');
   const needle = q.trim().toLowerCase();
   const groups = useMemo(() => {
     if (!catalog) return [];
     const catLabels = new Map(catalog.categories.map((c) => [c.id, c.label]));
     const out = new Map<string, SymbolManifest[]>();
-    for (const s of catalog.symbol_types) {
-      if (needle && !`${s.display_name} ${s.id} ${s.category} ${s.tags.join(' ')}`.toLowerCase().includes(needle)) continue;
+    const matches = filterSymbols(catalog.symbol_types, needle, industry, filter, shelf);
+    if (filter !== 'all') return matches.length ? [[filter === 'recent' ? 'Recently used' : 'Favorites', matches] as const] : [];
+    for (const s of matches) {
       const arr = out.get(s.category) || [];
       arr.push(s);
       out.set(s.category, arr);
@@ -504,13 +511,25 @@ export const SymbolsPanel: React.FC<{
     return catalog.categories
       .filter((c) => out.has(c.id))
       .map((c) => [catLabels.get(c.id) || c.id, out.get(c.id)!] as const);
-  }, [catalog, needle]);
+  }, [catalog, needle, industry, filter, shelf]);
 
   return (
     <div className="flex flex-col min-h-0 h-full">
       <div className="p-2.5 border-b border-[#E3EAF3] space-y-1">
         <SearchInput value={q} onChange={setQ} placeholder={catalog ? `Search ${catalog.symbol_types.length} symbols` : 'Search symbols'} ariaLabel="Search industrial symbols" />
-        <p className="text-[10px] text-[#94A3B8]">Click or drag any P&ID / HMI symbol onto the Process Canvas.</p>
+        <div className="grid grid-cols-2 gap-1 text-[11px] text-[#314665]">
+          <select aria-label="Filter symbols by industry" value={industry} onChange={(e) => setIndustry(e.target.value)}
+            className="min-w-0 rounded border border-[#CFD9E6] bg-white h-8 px-1">
+            <option value="">All industries</option>
+            {Object.keys(industryKeywords).map((key) => <option key={key}>{key}</option>)}
+          </select>
+          <select aria-label="Symbol collection" value={filter} onChange={(e) => setFilter(e.target.value as ShelfFilter)}
+            className="min-w-0 rounded border border-[#CFD9E6] bg-white h-8 px-1">
+            <option value="all">All symbols</option>
+            <option value="favorites">Favorites</option>
+            <option value="recent">Recently used</option>
+          </select>
+        </div>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3">
         {loading && <p className="text-[12px] text-[#657794] p-2">Loading symbols…</p>}
@@ -557,37 +576,40 @@ export const SymbolsPanel: React.FC<{
             )}
           </section>
         )}
+        {!loading && !groups.length && (
+          <p className="p-2 text-xs text-[#465977]">
+            {filter === 'favorites' && !shelf.favorites.length ? 'Star a symbol to save it here.' :
+             filter === 'recent' && !shelf.recent.length ? 'Add a symbol to see it here.' : 'No matching library symbols.'}
+          </p>
+        )}
         {groups.map(([cat, list]) => (
           <section key={cat}>
             <h3 className="px-1 text-[10px] font-bold uppercase tracking-wider text-[#94A3B8] mb-1">{cat}</h3>
             <div className="grid grid-cols-2 gap-1.5">
               {list.map((s) => (
-                <button
-                  key={s.id}
-                  type="button"
-                  draggable
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData('application/fx-symbol', s.id);
-                    e.dataTransfer.effectAllowed = 'copy';
-                  }}
-                  onClick={() => onAddSymbol(s)}
-                  className="flex flex-col items-center gap-1 p-2 rounded-lg border border-[#E3EAF3] bg-white hover:border-[#9FB4D1] hover:bg-[#F9FAFD] cursor-grab active:cursor-grabbing text-center"
-                >
-                  <svg width={32} height={32} viewBox={s.view_box.join(' ')} className="text-[#111B37]">
-                    {s.primitives.map((p, idx) => {
-                      const props = { fill: p.role === 'stroke' ? 'none' : '#EEF5FF', stroke: '#134074', strokeWidth: p.stroke_width ?? 2, strokeLinecap: 'round' as const };
-                      if (p.kind === 'rect') return <rect key={idx} x={p.x} y={p.y} width={p.w} height={p.h} rx={p.rx} {...props} />;
-                      if (p.kind === 'circle') return <circle key={idx} cx={p.cx} cy={p.cy} r={p.r} {...props} />;
-                      if (p.kind === 'ellipse') return <ellipse key={idx} cx={p.cx} cy={p.cy} rx={p.rx} ry={p.ry} {...props} />;
-                      if (p.kind === 'line') return <line key={idx} x1={p.x1} y1={p.y1} x2={p.x2} y2={p.y2} {...props} fill="none" />;
-                      if (p.kind === 'polyline') return <polyline key={idx} points={(p.points || []).map((pt) => pt.join(',')).join(' ')} {...props} fill="none" />;
-                      if (p.kind === 'polygon') return <polygon key={idx} points={(p.points || []).map((pt) => pt.join(',')).join(' ')} {...props} />;
-                      if (p.kind === 'path') return <path key={idx} d={p.d} {...props} />;
-                      return null;
-                    })}
-                  </svg>
-                  <span className="text-[10.5px] font-semibold text-[#111B37] line-clamp-1">{s.display_name}</span>
-                </button>
+                <div key={s.id} className="relative min-w-0">
+                  <button
+                    title={[s.display_name, ...s.tags].join(' · ')}
+                    type="button"
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/fx-symbol', s.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onClick={() => onAddSymbol(s)}
+                    className="flex flex-col items-center w-full gap-1 px-1 pb-2 pt-4 rounded-lg border border-[#E3EAF3] bg-white hover:border-[#9FB4D1] hover:bg-[#F9FAFD] cursor-grab active:cursor-grabbing text-center"
+                  >
+                    <svg width={32} height={32} viewBox={s.view_box.join(' ')} className="text-[#111B37]">
+                      <SymbolDrawing manifest={s} style={{}} variant="schematic" fill="#F9FAFD" stroke="#111B37" accentColor="#2A82E7" />
+                    </svg>
+                    <span className="text-[10.5px] font-semibold text-[#111B37] line-clamp-2">{s.display_name}</span>
+                  </button>
+                  <button type="button" className="absolute right-0 top-0 p-1.5 text-[#476083] hover:text-amber-700"
+                    aria-label={`Favorite ${s.display_name}`} aria-pressed={shelf.favorites.includes(s.id)}
+                    onClick={() => onFavorite(s.id)}>
+                    <Star size={14} className={shelf.favorites.includes(s.id) ? 'text-amber-700 fill-amber-300' : ''} />
+                  </button>
+                </div>
               ))}
             </div>
           </section>

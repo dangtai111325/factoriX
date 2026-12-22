@@ -59,7 +59,7 @@ không commit/push. Mọi khẳng định dưới đây là kiểm tra tĩnh (đ
 | §3 Connections & Add Data | 5 giao thức; wizard đúng 5 bước "Choose target resource / Select data source / Source address / Map fields / Review & start" | `pages/06_AddDataWizard/AddDataWizardPage.tsx` |
 | §4 Data Models & Rules | Tab Basics/Body/Rule/Review, panel **Live body**, mục **Outputs** "Coming soon", **Duplicate to resources…**; 53 hàm/5 nhóm | `pages/13_DataModels/`, `domain/rules.py` |
 | §5 Storage & Historian | Mode **Raw / Stored / Reconstructed** (API `operational`/`recorded`/`reconstructed`), 8 series, tab Trend/Records/Events/Exports, 1.500 hàng, nhãn replica | `pages/historian/historianModel.ts`, `HistorianExplorerPage.tsx`, `historian_service.py` |
-| §6 Dashboard | Grid v1 / Canvas v2; dialog chỉ có 2 blank + template tenant; 49 widget/8 nhóm, 61 symbol/11 nhóm | `NewDashboardDialog.tsx`, `registry.py`, `symbols.py`, `templates.py` |
+| §6 Dashboard | Grid v1 / Canvas v2; dialog chỉ có 2 blank + template tenant; 49 widget/8 nhóm, 82 symbol/11 nhóm | `NewDashboardDialog.tsx`, `registry.py`, `symbols.py`, `templates.py` |
 | §7 Edge–Center | Probe host+cổng (`8080` khám phá → TLS `8443` + fingerprint), `Edge Detail → Overview` = 7-Axis, policy `LOCAL_ONLY/LATEST/FULL_HISTORY`, capture bền vững, `CLEAR TELEMETRY` | `AddEdgeDialog.tsx`, `application/fleet/service.py:probe_edge`, `EdgeDetailPage.tsx`, `applications/replication/*` |
 | §8 Vận hành | Backup gồm PG (ngoài/nhúng), TDengine, spool, TLS, manifest; advisory lock `74200901`; `8443` không chạy worker | `infrastructure/docker/backup_appliance.ps1`, `transport/background/leader.py`, `entrypoint.sh` |
 
@@ -76,7 +76,7 @@ không commit/push. Mọi khẳng định dưới đây là kiểm tra tĩnh (đ
 | Historian API | ≤ 20 series, ≤ 5.000 điểm, ≤ 366 ngày; export 100.000 hàng, hết hạn 7 ngày → `410 EXPORT_EXPIRED` |
 | Historian UI | ≤ 8 series; `Raw`/`Stored`/`Reconstructed`; trang Stored tối đa 1.500 hàng |
 | Dashboard | 40 widget, 10 biến, 400 ref resolve, 366 ngày; schema 1 & 2; export `factorix.dashboard` v1 |
-| Widget / symbol / template | 49 widget · 8 nhóm; 61 symbol · 11 nhóm; 8 template built-in theo role (backend) |
+| Widget / symbol / template | 49 widget · 8 nhóm; 82 symbol · 11 nhóm; 8 template built-in theo role (backend) |
 | PostgreSQL Explorer | `SET TRANSACTION READ ONLY` + role `factorix_explorer_ro`; ẩn `alembic_version`, `admin_accounts`, `secret_store`, `sessions`, `password_reset_codes`, `login_throttle`, `audit_events`, `peer_trust`, `pairing_sessions` |
 | CI | `python-unit` (1 head) → `web-build`, `storage-integration` (upgrade → downgrade `0012_outbox_confirmed_index` → upgrade) |
 

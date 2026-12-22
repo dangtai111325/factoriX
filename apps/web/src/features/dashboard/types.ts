@@ -247,6 +247,8 @@ export interface SymbolManifest {
   tags: string[];
   view_box: [number, number, number, number];
   default_size: { w: number; h: number };
+  port_space?: 'view_box_v1' | 'normalized';
+  source?: string;
   ports: SymbolPort[];
   roles: SymbolRole[];
   properties: string[];

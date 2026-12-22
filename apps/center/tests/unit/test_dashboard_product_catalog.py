@@ -17,14 +17,14 @@ def manifests() -> dict[str, dict[str, Any]]:
     payload = json.loads(json.dumps(symbols.symbol_types_payload(), allow_nan=False))
     entries = payload["symbol_types"]
     by_id = {entry["id"]: entry for entry in entries}
-    assert len(entries) == len(by_id) == 61
+    assert len(entries) == len(by_id) == 82
     assert by_id.keys() == symbols.SYMBOL_TYPES.keys()
     return by_id
 
 
 def test_product_catalog_counts() -> None:
     assert len(registry.WIDGET_TYPES) == 49
-    assert len(symbols.SYMBOL_TYPES) == 61
+    assert len(symbols.SYMBOL_TYPES) == 82
 
 
 @pytest.mark.parametrize("kind", sorted(registry.WIDGET_TYPES))
@@ -73,12 +73,12 @@ def test_widget_draft_defaults_and_canvas_placement(kind: str) -> None:
 
 # Match the declarative SVG vocabulary, not arbitrary element or attribute names.
 PRIMITIVE_FIELDS = {
-    "rect": {"x", "y", "w", "h", "rx", "role", "stroke_width"},
+    "rect": {"x", "y", "w", "h", "rx", "role", "stroke_width", "dash"},
     "circle": {"cx", "cy", "r", "role", "stroke_width"},
     "ellipse": {"cx", "cy", "rx", "ry", "role", "stroke_width"},
     "line": {"x1", "y1", "x2", "y2", "role", "stroke_width", "dash"},
     "polygon": {"points", "role", "stroke_width"},
-    "polyline": {"points", "role", "stroke_width"},
+    "polyline": {"points", "role", "stroke_width", "dash"},
     "path": {"d", "role", "stroke_width"},
     "fill_clip": {"x", "y", "w", "h", "rx", "direction"},
 }
@@ -106,7 +106,9 @@ def test_symbol_manifest_and_canvas_reference(symbol_id: str, manifests: dict[st
             elif key == "dash":
                 assert re.fullmatch(r"[0-9.,\s]+", value)
             elif key == "role":
-                assert value in {"body", "stroke", "accent"}
+                assert value in {
+                    "body", "stroke", "accent", "rotor", "solid_accent", "detail", "gas", "meal", "frame", "muted",
+                }
             elif key == "direction":
                 assert value in {"bottom_up", "left_right"}
             elif key == "points":

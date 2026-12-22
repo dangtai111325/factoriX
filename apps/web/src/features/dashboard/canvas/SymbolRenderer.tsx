@@ -7,6 +7,7 @@ import React, { useId, useMemo } from 'react';
 import type { CanvasObject, SeriesData, SymbolManifest, ThemeTokens } from '../types';
 import { formatValue, isNumber, stateColor } from '../format';
 import { evaluatePropertyBindings, prefersReducedMotion } from '../properties';
+import { normalizedPort } from './connectionGeometry';
 import { hexAlpha, isDegraded } from '../widgets/shared';
 
 export interface SymbolRendererProps {
@@ -33,7 +34,6 @@ export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
   showPorts = false,
   onPortClick,
 }) => {
-  const clipId = useId();
   const [vx, vy, vw, vh] = manifest.view_box;
 
   const dyn = useMemo(
@@ -50,7 +50,10 @@ export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
   const levelSeries = series.find((s) => s.role === 'level') || series.find((s) => s.value_kind === 'number') || series[0];
   const stateSeries = series.find((s) => s.role === 'state') || series[0];
   const primarySeries = levelSeries || stateSeries;
-  const primaryState = primarySeries?.latest?.state ?? 'unknown';
+  const unhealthy = series.find((s) => s.error || isDegraded(s.latest?.state ?? 'no_data'));
+  const primaryState = unhealthy
+    ? unhealthy.error ? 'bad' : unhealthy.latest?.state ?? 'no_data'
+    : primarySeries?.latest?.state ?? 'unknown';
   const degraded = primarySeries ? isDegraded(primaryState) : false;
 
   const defaultFill =
@@ -82,7 +85,7 @@ export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
     fillFraction = Math.max(0, Math.min(1, (levelSeries.latest.value - lo) / (hi - lo)));
   }
 
-  const anim = !prefersReducedMotion() ? String(dyn.values['symbol.animation'] || 'none') : 'none';
+  const anim = !degraded && !prefersReducedMotion() ? String(dyn.values['symbol.animation'] || 'none') : 'none';
   const animSpeed = typeof dyn.values['symbol.animation_speed'] === 'number' ? dyn.values['symbol.animation_speed'] : 1;
   const animDur = `${(2.4 / Math.max(0.25, animSpeed)).toFixed(2)}s`;
 
@@ -123,77 +126,14 @@ export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
         aria-label={displayLabel}
       >
         <g transform={rotation ? `rotate(${rotation} ${vx + vw / 2} ${vy + vh / 2})` : undefined}>
-          {manifest.primitives.map((p, idx) => {
-            if (p.kind === 'fill_clip') {
-              const x = p.x ?? 0;
-              const y = p.y ?? 0;
-              const w = p.w ?? vw;
-              const h = p.h ?? vh;
-              const rx = p.rx ?? 2;
-              const dir = p.direction || style.fill_direction || 'bottom_up';
-              const fh = dir === 'left_right' ? h : h * fillFraction;
-              const fw = dir === 'left_right' ? w * fillFraction : w;
-              const fy = dir === 'left_right' ? y : y + (h - fh);
-              return (
-                <g key={idx}>
-                  <defs>
-                    <clipPath id={`${clipId}-${idx}`}>
-                      <rect x={x} y={y} width={w} height={h} rx={rx} />
-                    </clipPath>
-                  </defs>
-                  <rect
-                    x={x}
-                    y={fy}
-                    width={fw}
-                    height={fh}
-                    fill={hexAlpha(accentColor, 0.55)}
-                    clipPath={`url(#${clipId}-${idx})`}
-                  />
-                </g>
-              );
-            }
-
-            const isAccent = p.role === 'accent';
-            const isStrokeOnly = p.role === 'stroke';
-            const isRotor = p.role === 'rotor';
-            const isFlow = anim === 'flow' && isStrokeOnly;
-            const sw = (p.stroke_width ?? style.stroke_width ?? 2) * (variant === 'flat' ? 0.6 : 1);
-            const commonProps: React.SVGAttributes<SVGElement> = {
-              fill: isStrokeOnly ? 'none' : isAccent ? hexAlpha(accentColor, 0.35) : variant === 'outline' ? 'none' : fill,
-              stroke,
-              strokeWidth: sw,
-              strokeLinecap: 'round',
-              strokeLinejoin: 'round',
-              strokeDasharray: p.dash || style.dash || undefined,
-              className: isRotor && anim === 'rotate' ? 'fx-sym-rotate' : isFlow ? 'fx-sym-flow' : undefined,
-              style: isRotor && anim === 'rotate' ? { animationDuration: animDur } : undefined,
-            };
-
-            switch (p.kind) {
-              case 'rect':
-                return <rect key={idx} x={p.x} y={p.y} width={p.w} height={p.h} rx={p.rx} {...commonProps} />;
-              case 'circle':
-                return <circle key={idx} cx={p.cx} cy={p.cy} r={p.r} {...commonProps} />;
-              case 'ellipse':
-                return <ellipse key={idx} cx={p.cx} cy={p.cy} rx={p.rx} ry={p.ry} {...commonProps} />;
-              case 'line':
-                return <line key={idx} x1={p.x1} y1={p.y1} x2={p.x2} y2={p.y2} {...commonProps} fill="none" />;
-              case 'polyline':
-                return <polyline key={idx} points={(p.points || []).map((pt) => pt.join(',')).join(' ')} {...commonProps} fill="none" />;
-              case 'polygon':
-                return <polygon key={idx} points={(p.points || []).map((pt) => pt.join(',')).join(' ')} {...commonProps} />;
-              case 'path':
-                return <path key={idx} d={p.d} {...commonProps} />;
-              default:
-                return null;
-            }
-          })}
+          <SymbolDrawing {...{ manifest, style, fill, stroke, accentColor, variant, anim, animDur, fillFraction }} />
         </g>
 
         {showPorts &&
           manifest.ports.map((port) => {
-            const px = vx + port.x * vw;
-            const py = vy + port.y * vh;
+            const [x, y] = normalizedPort(manifest, port);
+            const px = vx + x * vw;
+            const py = vy + y * vh;
             return (
               <circle
                 key={port.id}
@@ -227,7 +167,9 @@ export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
 
       {degraded && series.length > 0 && (
         <span
-          title={`State: ${primaryState}`}
+          role="img"
+          aria-label={`Quality ${primaryState}`}
+          title={`Quality ${primaryState}`}
           style={{
             position: 'absolute',
             top: -4,
@@ -314,3 +256,93 @@ export const SymbolRenderer: React.FC<SymbolRendererProps> = ({
     </div>
   );
 };
+
+
+type DrawingProps = {
+  manifest: SymbolManifest;
+  style: Partial<CanvasObject['style']>;
+  fill: string;
+  stroke: string;
+  accentColor: string;
+  variant: string;
+  anim?: string;
+  animDur?: string;
+  fillFraction?: number;
+};
+
+export function SymbolDrawing({
+  manifest, style, fill, stroke, accentColor, variant, anim, animDur, fillFraction = 0,
+}: DrawingProps) {
+  const clipId = useId();
+  const [, , vw, vh] = manifest.view_box;
+  return manifest.primitives.map((p, idx) => {
+    if (p.kind === 'fill_clip') {
+      const x = p.x ?? 0;
+      const y = p.y ?? 0;
+      const w = p.w ?? vw;
+      const h = p.h ?? vh;
+      const rx = p.rx ?? 2;
+      const dir = p.direction || style.fill_direction || 'bottom_up';
+      const fh = dir === 'left_right' ? h : h * fillFraction;
+      const fw = dir === 'left_right' ? w * fillFraction : w;
+      const fy = dir === 'left_right' ? y : y + (h - fh);
+      return (
+        <g key={idx}>
+          <defs>
+            <clipPath id={`${clipId}-${idx}`}>
+              <rect x={x} y={y} width={w} height={h} rx={rx} />
+            </clipPath>
+          </defs>
+          <rect
+            x={x}
+            y={fy}
+            width={fw}
+            height={fh}
+            fill={hexAlpha(accentColor, 0.55)}
+            clipPath={`url(#${clipId}-${idx})`}
+          />
+        </g>
+      );
+    }
+
+    const isAccent = p.role === 'accent';
+    const isStrokeOnly = ['stroke', 'detail', 'gas', 'meal', 'muted'].includes(p.role || '');
+    const ink = variant === 'outline' ? stroke : (
+      p.role === 'gas' ? '#0284C7' : p.role === 'meal' ? '#D97706' :
+      p.role === 'detail' ? accentColor : p.role === 'frame' || p.role === 'muted' ? hexAlpha(stroke, 0.45) : stroke
+    );
+    const isRotor = p.role === 'rotor';
+    const isFlow = anim === 'flow' && isStrokeOnly;
+    const sw = (p.stroke_width ?? style.stroke_width ?? 2) * (variant === 'flat' ? 0.6 : 1);
+    const commonProps: React.SVGAttributes<SVGElement> = {
+      fill: isStrokeOnly || variant === 'outline' ? 'none' :
+        p.role === 'solid_accent' ? accentColor : isAccent ? hexAlpha(accentColor, 0.35) : fill,
+      stroke: sw === 0 ? 'none' : ink,
+      strokeWidth: sw,
+      strokeLinecap: 'round',
+      strokeLinejoin: 'round',
+      strokeDasharray: p.dash || style.dash || undefined,
+      className: isRotor && anim === 'rotate' ? 'fx-sym-rotate' : isFlow ? 'fx-sym-flow' : undefined,
+      style: isRotor && anim === 'rotate' ? { animationDuration: animDur } : undefined,
+    };
+
+    switch (p.kind) {
+      case 'rect':
+        return <rect key={idx} x={p.x} y={p.y} width={p.w} height={p.h} rx={p.rx} {...commonProps} />;
+      case 'circle':
+        return <circle key={idx} cx={p.cx} cy={p.cy} r={p.r} {...commonProps} />;
+      case 'ellipse':
+        return <ellipse key={idx} cx={p.cx} cy={p.cy} rx={p.rx} ry={p.ry} {...commonProps} />;
+      case 'line':
+        return <line key={idx} x1={p.x1} y1={p.y1} x2={p.x2} y2={p.y2} {...commonProps} fill="none" />;
+      case 'polyline':
+        return <polyline key={idx} points={(p.points || []).map((pt) => pt.join(',')).join(' ')} {...commonProps} fill="none" />;
+      case 'polygon':
+        return <polygon key={idx} points={(p.points || []).map((pt) => pt.join(',')).join(' ')} {...commonProps} />;
+      case 'path':
+        return <path key={idx} d={p.d} {...commonProps} />;
+      default:
+        return null;
+    }
+  });
+}

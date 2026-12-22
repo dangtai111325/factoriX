@@ -7,6 +7,8 @@
  * reload or overwrite; publishing validates first and is blocked by errors. Leaving with unsaved changes
  * asks first. The Studio covers the main navigation (it needs the width) and requires ≥ 1024 px.
  */
+import { useAuth } from '../../../features/auth';
+import { readShelf, updateShelf } from '../../../features/dashboard/symbolLibrary';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -267,6 +269,19 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   const dashboardId = initial.id;
   const { defs, limits, registry, error: regError, reload: reloadRegistry } = useWidgetRegistry();
   const { catalog: symbolCatalog } = useSymbolTypes();
+  const { state: auth } = useAuth();
+  const shelfKey = auth.status === 'authenticated' ? 'fx.symbols.v1.' + auth.user.admin_id : '';
+  const [shelf, setShelf] = useState(() => ({ key: shelfKey, items: readShelf(shelfKey) }));
+  const changeShelf = useCallback((id: string, action: 'toggle' | 'use') => {
+    if (!shelfKey) return;
+    const items = updateShelf(shelf.key === shelfKey ? shelf.items : readShelf(shelfKey), id, action);
+    setShelf({ key: shelfKey, items });
+    try {
+      localStorage.setItem(shelfKey, JSON.stringify(items));
+    } catch {
+      // Keep session preferences available when the browser disables persistence.
+    }
+  }, [shelfKey, shelf]);
   const { presets } = useThemePresets();
   const catalog = useSourceCatalog(true);
   const history = useEditorHistory({ name: initial.name, description: initial.description || '', document: normalizeDocument(initial.document) });
@@ -737,12 +752,13 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
       onChangeDocument: (next, coalesce) => updateDoc(() => next, coalesce),
       maxObjects: limits.max_canvas_objects,
       pidFeatures: customSymbolCap > 0,
+      onDropSymbol: (id) => changeShelf(id, 'use'),
       onDropWidgetType: (type, x, y) => {
         const def = defs.get(type);
         if (def) addWidget(def, { bp: 'lg', x: 0, y: 0, canvasXY: { x, y } });
       },
     }),
-    [selectedObjectId, doc.objects, updateDoc, defs, addWidget, limits.max_canvas_objects, customSymbolCap],
+    [selectedObjectId, doc.objects, updateDoc, defs, addWidget, limits.max_canvas_objects, customSymbolCap, changeShelf],
   );
 
   const hiddenHere = doc.widgets.filter((w) => w.hidden[bp]);
@@ -934,11 +950,14 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                     {leftTab === 'widgets' && <WidgetsPanel defs={defList} disabled={atCap} limit={maxWidgets} onAdd={(d) => addWidget(d)} />}
                     {leftTab === 'symbols' && (
                       <SymbolsPanel
+                        shelf={shelf.key === shelfKey ? shelf.items : readShelf(shelfKey)}
+                        onFavorite={(id) => changeShelf(id, 'toggle')}
                         customSymbols={doc.custom_symbols || []}
                         customLimitReached={customSymbolCap > 0 && (doc.custom_symbols || []).length >= customSymbolCap}
                         onImportClick={customSymbolCap > 0 ? () => setCustomDialogOpen(true) : undefined}
                         onAddCustomSymbol={addCustomSymbolObject}
                         onAddSymbol={(sym) => {
+                          changeShelf(sym.id, 'use');
                           const obj = createCanvasSymbolObject(doc, sym, undefined, customSymbolCap > 0);
                           updateDoc((d) => ({ ...d, objects: [...(d.objects || []), obj] }));
                           setSelectedObjectId(obj.id);

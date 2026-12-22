@@ -45,6 +45,14 @@
 - **Dashboard view**: **All dashboards** về danh sách, **Kiosk** dành cho màn hình hiển thị, **Edit** sang Studio theo quyền. **Dashboard time range** và **History refresh** điều khiển truy vấn lịch sử; giá trị live vẫn theo cập nhật đến. **Refresh now** yêu cầu tải lại. Data thiếu có thể do phạm vi, binding, recording hoặc thời gian, không nhất thiết do widget.
 - **Studio**: **Rename** sửa tiêu đề draft; **Undo / Redo** lùi/tiến thay đổi khi có lịch sử. **Zoom fit / Hide grid** đổi cách nhìn canvas. Tab **Widgets** thêm Values/Status/Trends/Comparison/Distribution; **Symbols / Import symbol** dùng PNG hoặc SVG tĩnh; **Shapes** có Rectangle, Rounded Box, Ellipse, Decision Diamond, Line, Arrow, Text Label; **Layers** chọn đối tượng theo lớp. **Data** yêu cầu chọn widget rồi chọn Collector hoặc Models và kiểu dữ liệu. **Variables / Add variable** khai báo lựa chọn dùng lại trong dashboard; **Settings** chỉnh mô tả/theme. Dùng **Preview**, **Validate** trước **Save** draft; **Publish** mới đưa revision cho người xem. **Save as template** tạo mẫu sử dụng lại, không thay revision xuất bản. Đọc trạng thái Draft, Published và Saved trước khi thoát; **More actions** phụ thuộc loại dashboard và quyền.
 
+### Tìm và dùng ký hiệu trong Studio
+
+Trong Dashboard Studio, chọn bố cục Process Canvas và mở **Symbols**. Thư viện có 82 ký hiệu thuộc 11 nhóm, gồm 13 thiết bị từ bộ bản vẽ xi măng Edge 02 và 8 thiết bị bổ sung cho vận chuyển, phân ly và lọc bụi. Chọn **Cement** trong bộ lọc ngành rồi tìm “cân băng”, “can bang” hoặc “weigh feeder”. Bấm để thêm giữa màn hình hoặc kéo đến vị trí cần đặt. Mở **All industries** khi cần tìm ngoài ngành vừa chọn.
+
+Bấm ngôi sao để ghim. Chọn **Favorites** để dùng lại hoặc **Recently used** để xem tối đa 12 ký hiệu vừa thêm. Các lựa chọn lưu theo tài khoản trong trình duyệt tại từng địa chỉ ứng dụng. Khi trình duyệt chặn lưu cục bộ, lựa chọn chỉ giữ trong lần mở Studio này. Bộ lọc áp dụng cho thư viện chuẩn. Ảnh riêng trong dashboard vẫn thuộc dashboard đó và không tự đổi sang ký hiệu mới.
+
+Chọn cổng trên thiết bị khi vẽ đường nối. Kiểm tra đầu nối sau khi xoay hoặc thay đổi kích thước. Khi nguồn mất dữ liệu, BAD hoặc Stale, ký hiệu dừng chuyển động. Xem chất lượng và thời gian của nguồn trước khi diễn giải số đo. Ký hiệu dùng cho hiển thị và không gửi lệnh về thiết bị.
+
 ## Edge, đồng bộ và mục chưa khả dụng
 
 Xem [vận hành nhiều Edge trên một Center](van-hanh-edge-center.md) để đối chiếu quyền từng thao tác, gỡ và khôi phục tài sản, kiểm tra phạm vi chia sẻ và đọc Dashboard khi gián đoạn.

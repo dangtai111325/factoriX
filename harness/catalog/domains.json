@@ -405,6 +405,7 @@
       "apps/center/tests/unit/test_dashboard_properties.py",
       "apps/center/tests/unit/test_dashboard_product_catalog.py",
       "apps/center/tests/integration/dashboards/test_dashboards_api.py",
+      "apps/web/tests/symbolLibrary.test.ts",
       "apps/web/tests/dashboardExtra.test.ts"
     ],
     "summary": "A read-side context that stores metadata only. `documents.py` is the strict schema v1 model plus legacy upgrade; `registry.py` is the single source of truth for widget types, option specs, themes and limits; `validation.py` separates structural validation (every save) from full validation (publish, when every binding must resolve and fit the widget); `sources.py` resolves the three binding kinds (signal, model field, signal key) and returns capabilities. Lifecycle operations use optimistic concurrency on `version` and publish immutable revisions.",
