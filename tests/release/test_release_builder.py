@@ -972,3 +972,17 @@ def test_acceptance_does_not_probe_unrelated_services_by_default(monkeypatch):
     monkeypatch.delenv("FACTORIX_ACCEPTANCE_PROBE_8080", raising=False)
     monkeypatch.setattr(validation, "Http", lambda *_: pytest.fail("Unrequested host probe"))
     assert validation.Acceptance._probe_8080(None)["disabled"] is True
+
+
+@pytest.mark.parametrize("kind", ["containers", "networks", "volumes"])
+def test_probe_checks_identity_even_when_totals_match(kind: str) -> None:
+    from tools.release.validation import _verify_probe_inventory
+
+    before = {"containers": [], "networks": [], "volumes": []}
+    before[kind] = [{"id": "old", "name": "service", "created": "old"}]
+    _verify_probe_inventory(before, before)
+    replacement = {**before, kind: [{"id": "new", "name": "service", "created": "new"}]}
+    with pytest.raises(RuntimeError, match="Added .*new.*removed .*old"):
+        _verify_probe_inventory(before, replacement)
+    with pytest.raises(RuntimeError, match="removed .*old"):
+        _verify_probe_inventory(before, {**before, kind: []})

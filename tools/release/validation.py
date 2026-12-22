@@ -596,6 +596,23 @@ def _websocket_probe(base: str, session: str, timeout: float = 15) -> dict[str, 
 # ---------------------------------------------------------------------------
 
 
+def _verify_probe_inventory(before: dict[str, Any], after: dict[str, Any]) -> None:
+    """Detect replacements too, without attributing concurrent changes to the probe."""
+    for kind in ("containers", "volumes", "networks"):
+        def identities(snapshot: dict[str, Any]) -> set[str]:
+            return {
+                f"{item['name']}@{item['created']}" if kind == "volumes" else item["id"]
+                for item in snapshot[kind]
+            }
+
+        prior, current = identities(before), identities(after)
+        if prior != current:
+            raise RuntimeError(
+                f"Docker {kind} changed during active probe. "
+                f"Added {sorted(current - prior)[:5]}, removed {sorted(prior - current)[:5]}"
+            )
+
+
 class Acceptance:
     def __init__(self, runner: Runner, zip_path: Path, scratch: Path, manifest: dict) -> None:
         self.runner = runner
@@ -1086,9 +1103,7 @@ class Acceptance:
             if probe.get("status") != "PASS":
                 raise RuntimeError("Active probe did not PASS: " + _tail(str(probe), 400))
             after = self._snapshot()
-            for kind in ("containers", "volumes", "networks"):
-                if len(before[kind]) != len(after[kind]):
-                    raise RuntimeError(f"Active probe left a new Docker {kind} behind")
+            _verify_probe_inventory(before, after)
             return {
                 "summary": "Active probe completed without new Docker resources",
                 "active_probe": probe,
