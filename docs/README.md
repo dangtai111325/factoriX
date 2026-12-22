@@ -5127,9 +5127,15 @@ Quy tắc của quy trình:
 | Kiểm thử source (lịch sử `.demo.8`) | Các suite `tests/distribution`, `tests/release`, `tests/installation` đã được commit; Rust 59 PASS, Python 82 PASS/5 SKIP trong lượt container lịch sử; kiểm tra cấu hình Compose mới chạy riêng trên VPS và PASS. Harness 6/6 kiểm tra bắt buộc tại mốc bàn giao. |
 | Giới hạn | EXE chưa ký; TDengine có `LicenseRef-TAOSData-Commercial`, xem thông báo trong gói. Không có OTA apply/rollback hay mã hóa database do installer quản lý; xóa dữ liệu không phải secure erase. Chỉ nghiệm thu dữ liệu demo. |
 
-## Beta 1.0.0 engineering baseline (branch `release/1.0.0-ota-security`)
+## Current online installer and OTA contract
 
-This branch is in-progress engineering work toward `v1.0.0-beta.1`; it is not merged into `iiot-platform` and has no published release artifact.
+OTA-enabled online releases use a channel-specific embedded public root, signed metadata and package provenance, and a per-installation host Agent. The private staging channel uses local metadata and a private GHCR package. The public demo channel uses GitHub Pages metadata and a public GHCR package. Each administrator independently approves a same-schema app-only replacement. See the [installer release](../harness/runbooks/installer-release.md) and [OTA release](../harness/runbooks/ota-release.md) runbooks for the current distribution and recovery procedures. Qualification requires evidence for the exact ZIP and source revision.
+
+A precommit rollback requires proof that a placed candidate remained fenced. A missing, open or mismatched write gate requires manual recovery. Opening Manager resumes registered Agents per installation even if another Agent cannot restart.
+
+## Historical Beta 1.0.0 engineering baseline (branch `release/1.0.0-ota-security`)
+
+This section records the earlier implementation slices and qualification status at that engineering baseline. The current contract and runbooks above supersede its historical implementation and release-status statements.
 
 - Security/DB: shared `*_FILE` secret loader with conflict fail-closed, managed PostgreSQL owner/migrator/runtime separation and transient one-shot provisioning/migration/verify, managed startup verify-only with no runtime DDL, granular grants/audit-noise prune, Explorer fail-closed in managed profile. Private ops compatibility for the existing VPS `0526ab0`/head `0026_archive_retention` requires explicit `FACTORIX_SECURITY_PROFILE=legacy`, `FACTORIX_SCHEMA_MODE=verify` and `FACTORIX_LEGACY_SCHEMA_HEAD=0026_archive_retention`; managed always requires current head `0030_outbox_dispatch`.
 - New-install TDengine credential rule: fresh bootstrap credentials are CSPRNG base64url strings selected to contain at least one uppercase letter, one lowercase letter and one digit (43 characters, single-line, URL-safe), matching TDengine 3.4 strong-password classes as observed by the rejected-credential diagnostic. This changes generation for new installations only; existing credentials are not rotated automatically. Regression coverage is Rust unit plus CLI offline.

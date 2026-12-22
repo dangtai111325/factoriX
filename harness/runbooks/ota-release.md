@@ -52,16 +52,16 @@ Use separate signing roots, keys, working directories and installer versions. Ke
 
 ## Failure and recovery
 
-The host locks the daemon and instance, records the transaction and confirms a clean exit of the old app before replacement. The candidate starts with an Agent-owned, read-only control mount. It verifies schema and loads application code before starting HTTP or ingestion. A private Linux socket proves the candidate is held. Container health during this interval is distinct from application readiness. The host verifies image, network, PostgreSQL, RabbitMQ and TDengine before persisting commit intent.
+The host locks the daemon and instance, records the transaction and confirms a clean exit of the old app before replacement. An abnormal application exit cancels replacement. The candidate starts with an Agent-owned, read-only control mount. It verifies schema and loads application code before starting HTTP or ingestion. A private Linux socket proves the candidate is held. Container health during this interval is distinct from application readiness. The host verifies image, network, PostgreSQL, RabbitMQ and TDengine before persisting commit intent.
 
 | Journal state | Recovery action |
 |---|---|
 | Staged | Check the previous placement, restart only the verified old app if needed. |
-| ReplacementIntent, CandidateVerified, RollbackIntent | Stop the candidate, verify the prior image and restore only the previous app. Preserve all storage services and volumes. |
+| ReplacementIntent, CandidateVerified, RollbackIntent | If the candidate is placed, first verify its write gate is still held for that version. Stop the candidate, recheck the fence, verify the prior image and restore only the previous app. Preserve all storage services and volumes. |
 | CommitIntent, Committed | Finish forward, open the writer gate for the verified candidate and check live readiness before final baseline promotion. |
-| Invalid journal, changed daemon, ambiguous inventory or unavailable prior image | Preserve evidence. Use Manager and inspect the exact installation. Never force a rollback, delete the journal or edit the gate manually. |
+| Invalid journal, changed daemon, ambiguous inventory, missing/open/mismatched candidate fence or unavailable prior image | Preserve evidence. Use Manager and inspect the exact installation. Never force a rollback, delete the journal or edit the gate manually. |
 
-Use Manager on the host while the web service restarts. Record `update-status.json`, `update.log`, the journal phase and sanitized diagnostics. Keep the original secret files, database volumes and private signing material out of screenshots and tickets. If the host goes offline after a POST, check status before attempting another operation.
+Use Manager on the host while the web service restarts. Opening Manager attempts to resume already registered Agents independently. If an Agent cannot restart, Manager remains available for repair. Recovery is scoped to the affected instance. Record `update-status.json`, `update.log`, the journal phase and sanitized diagnostics. Keep the original secret files, database volumes and private signing material out of screenshots and tickets. If the host goes offline after a POST, check status before attempting another operation.
 
 ## Existing site bridge
 

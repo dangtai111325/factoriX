@@ -524,6 +524,8 @@ Nếu muốn chạy không giao diện:
 
 EXE chưa ký, nên Windows có thể hiển thị cảnh báo SmartScreen; làm theo chính sách IT và không bỏ qua xác minh nguồn/file bằng cách tắt bảo vệ. Khóa ký OTA không thay chữ ký Authenticode. Nếu mạng doanh nghiệp dùng proxy, cấu hình `NO_PROXY` cho loopback và địa chỉ LAN liên quan theo chính sách IT, không tắt xác minh TLS.
 
+Khi ứng dụng khởi động, Docker Desktop có thể hỏi quyền chia sẻ nhiều lần. Chỉ xác nhận thư mục `update-control`, tệp `update-secret` và năm tệp trong `runtime-secrets` thuộc đúng bản cài. Nếu quá thời gian chờ, kiểm tra các yêu cầu đang mở và nhật ký cài đặt trước khi thử lại.
+
 ### 9.3 Linux, kể cả máy không có màn hình
 
 ```sh
@@ -584,9 +586,12 @@ manager="${XDG_DATA_HOME:-$HOME/.local/share}/factorix/bin/factorixctl"
 
 1. Đăng nhập quản trị viên trên đúng máy cần cập nhật. Mở **Administration → Software Updates**. So sánh **Installed version** và commit với hồ sơ cài đặt. Mỗi Edge và Center có quyết định riêng.
 2. Bấm **Refresh status** để đọc trạng thái Agent. **Check for updates** yêu cầu Agent kiểm tra kênh đã ký. Cài đặt không được quản lý sẽ hiện **Unmanaged installation**. Nếu Agent ngoại tuyến, kiểm tra FactoriX Manager trên máy chủ.
+   Khi mở, Manager thử khởi động lại từng Agent đã đăng ký. Nếu một Agent không khởi động được, bạn vẫn có thể mở Manager để sửa bản cài.
 3. Khi có bản tương thích, xem phiên bản đích và ghi chú. Chọn thời gian cho phép tạm ngừng giao diện và thu thập. Bấm **Install update** rồi **Confirm downtime and install**. Hủy nếu kế hoạch đã đổi hoặc chưa được phép gián đoạn.
 4. Agent tải image trước khi dừng app. Trong lúc ứng dụng khởi động lại, xem tiến độ trong Manager. Khi kết nối lại, kiểm tra phiên bản, đăng nhập, số tín hiệu Good, dữ liệu lịch sử và **Edge Instances**. Kiểm tra từng máy trước khi tiếp tục máy kế tiếp.
 5. Nếu không xác minh được kênh, kiểm tra kết nối, đồng hồ và hạn metadata với người quản lý phát hành. Nếu Agent báo đã phục hồi, kiểm phiên bản cũ. Nếu yêu cầu phục hồi thủ công, giữ nguyên nhật ký, dữ liệu và bộ cài gốc. Không xóa volume, chạy dọn Docker hay gửi lại lệnh cài liên tục.
+
+Trước khi xác nhận chuyển phiên bản, Agent chỉ tự quay lui khi kiểm tra được bản mới vẫn bị chặn ghi. Nếu không xác nhận được, giữ nguyên nhật ký và mở Manager để phục hồi thủ công.
 
 Bản cập nhật chỉ thay ứng dụng với điều kiện cấu trúc dữ liệu tương thích. Các mẫu thiết bị phát ra trong thời gian gián đoạn có thể bị thiếu nếu nguồn không lưu đệm.
 
@@ -597,4 +602,4 @@ Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc h
 
 ## 11. Build lại bộ cài online sau khi sửa ứng dụng
 
-Đây là công việc của kỹ sư phát triển, không phải bước cài đặt của người dùng. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra) để chọn SHA, build, xác minh và xuất bộ cài. Rebuild cùng số phiên bản tạo bộ cài khác fingerprint; dùng đúng gói ban đầu để sửa hoặc tiếp tục một cài đặt đã bắt đầu. Nếu chỉ cài hoặc vận hành, quay về [cài online](#online-install) và [Manager](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt).
+Đây là công việc của kỹ sư phát triển, không phải bước cài đặt của người dùng. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra) để chọn SHA, build, xác minh và xuất bộ cài. Chỉ những gói online không hỗ trợ OTA và đáp ứng điều kiện trong runbook mới được dựng lại cùng phiên bản. Gói dựng lại có mã nhận dạng khác. Hãy dùng đúng gói ban đầu để sửa hoặc tiếp tục một cài đặt đã bắt đầu. Nếu chỉ cài hoặc vận hành, quay về [cài online](#online-install) và [Manager](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt).
