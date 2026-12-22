@@ -64,7 +64,8 @@ async def test_recorded_backfill_keeps_identity_quality_and_pages_tied_timestamp
     execute = AsyncMock()
     captured: list[list[dict]] = []
 
-    async def capture(_session, *, tenant_id, records, confirm_ready=True):
+    async def capture(_session, *, tenant_id, records, confirm_ready=True, backfill=False):
+        assert backfill
         captured.append(list(records))
         return {"captured": len(records), "skipped_policy": 0, "quota_gaps": 0}
 

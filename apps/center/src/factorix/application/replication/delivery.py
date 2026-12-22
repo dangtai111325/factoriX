@@ -14,7 +14,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from factorix_core.tdengine.sql import ts_iso_literal
+from factorix_core.tdengine.sql import quote_str, ts_iso_literal
 
 from factorix.application.fleet.endpoint_policy import fetch_peer_json
 from factorix.application.installation import get_profile
@@ -2744,12 +2744,13 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
 
     job = await fetch_one(
         session,
-        "SELECT * FROM replication_backfill_jobs WHERE id = :id AND tenant_id = :tid",
+        "SELECT * FROM replication_backfill_jobs WHERE id = :id AND tenant_id = :tid"
+        + (" FOR UPDATE" if _is_postgres(session) else ""),
         {"id": job_id, "tid": tenant_id},
     )
     if job is None:
         raise AppError(404, "NOT_FOUND", "Backfill job not found.")
-    if job["status"] in {"CANCELED", "COMPLETE", "FAILED"}:
+    if job["status"] not in {"QUEUED", "RUNNING"}:
         return public_backfill_job(job)
 
     hmode = str(job.get("history_mode") or "signal_operational")
@@ -2780,7 +2781,7 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
 
     trust = await fetch_one(
         session,
-        "SELECT export_scope_json FROM peer_trust WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
+        "SELECT id, export_scope_json, security_suspended, sync_paused FROM peer_trust WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
         {"tid": tenant_id},
     )
     try:
@@ -2795,7 +2796,35 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
     )
     export_scope = dict((trust or {}).get("export_scope_json") or {"mode": "ALL"})
 
+    if profile and (not trust or trust.get("security_suspended") or trust.get("sync_paused")):
+        return public_backfill_job(job)
+
+    coverage = dict(job.get("coverage_json") or {})
     records: list[dict[str, Any]] = []
+    positions: list[dict[str, Any]] = []
+
+    def save_position(index: int, ts: int, key: str) -> None:
+        positions.append({"source_index": index, "last_ts_us": ts, "last_event_key": key})
+
+    async def changed_sources(rows: list[dict[str, Any]]) -> bool:
+        # A positional cursor cannot survive a changed source list or permission boundary.
+        fingerprint = canonical_hash({
+            "peer": str((trust or {}).get("id") or ""),
+            "scope": export_scope, "policy_revision": (policy or {}).get("revision"),
+            "epoch": active_epoch, "sources": [{k: str(v) for k, v in row.items()} for row in rows],
+        })
+        if coverage.setdefault("_selection", fingerprint) == fingerprint:
+            return False
+        message = "Source selection or sharing changed. Review the selection and request backfill again."
+        await execute(
+            session,
+            """UPDATE replication_backfill_jobs SET status = 'PARTIAL', error_message = :err, updated_at = :now
+               WHERE id = :id AND tenant_id = :tid AND status IN ('QUEUED', 'RUNNING')""",
+            {"err": message, "now": utcnow(), "id": job_id, "tid": tenant_id},
+        )
+        job.update(status="PARTIAL", error_message=message)
+        return True
+
     next_cursor = dict(cursor)
     done = False
 
@@ -2806,6 +2835,8 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
         q_sql += _selector_id_filter(sel, "resource_ids", "resource_id", q_params)
         q_sql += " ORDER BY id ASC"
         sig_rows = await fetch_all(session, q_sql, q_params)
+        if await changed_sources(sig_rows):
+            return public_backfill_job(job)
 
         if td_client is not None:
             db = tenant_database_name(tenant_id, prefix=td_client.config.db_prefix)
@@ -2819,7 +2850,7 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                 fq = quote_fq_table(db, sub)
                 rem = page_limit - len(records)
                 if last_ts_us is not None:
-                    ts_cond = f"(`ts` > {int(last_ts_us)} OR (`ts` = {int(last_ts_us)} AND `event_uid` > '{last_ek.replace(chr(39), '')}'))"
+                    ts_cond = f"(`ts` > {int(last_ts_us)} OR (`ts` = {int(last_ts_us)} AND `event_uid` > {quote_str(last_ek)}))"
                 else:
                     ts_cond = f"`ts` >= {start_us}"
                 td_sql = (
@@ -2859,6 +2890,7 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                     )
                     last_ts_us = to_td_timestamp_us(et)
                     last_ek = ek
+                    save_position(src_idx, last_ts_us, last_ek)
                 if len(trows) <= rem:
                     src_idx += 1
                     last_ts_us = None
@@ -2909,15 +2941,18 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                 )
                 last_ts_us = to_td_timestamp_us(et)
                 last_ek = str(ek)
+                save_position(0, last_ts_us, last_ek)
             done = len(rows) <= page_limit
             next_cursor = {"source_index": 0, "last_ts_us": last_ts_us, "last_event_key": last_ek}
 
     elif hmode == "model_snapshot":
-        m_sql = "SELECT id, resource_id, version FROM output_groups WHERE tenant_id = :tid AND state <> 'ARCHIVED'"
+        m_sql = "SELECT id, resource_id, version FROM output_groups WHERE tenant_id = :tid AND status <> 'ARCHIVED'"
         m_params: dict[str, Any] = {"tid": tenant_id}
         m_sql += _selector_id_filter(sel, "model_ids", "id", m_params)
         m_sql += " ORDER BY id ASC"
         m_rows = await fetch_all(session, m_sql, m_params)
+        if await changed_sources(m_rows):
+            return public_backfill_job(job)
         if msp is not None and m_rows:
             while src_idx < len(m_rows) and len(records) < page_limit:
                 mr = m_rows[src_idx]
@@ -2964,6 +2999,7 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                         }
                     )
                     last_ts_us = to_td_timestamp_us(s.sampled_at)
+                    save_position(src_idx, last_ts_us, "")
                 if len(snaps) > rem:
                     break
                 src_idx += 1
@@ -2991,10 +3027,12 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
             b_sql += _selector_id_filter(sel, "signal_ids", "b.signal_id", b_params)
             b_sql += _selector_id_filter(sel, "resource_ids", "s.resource_id", b_params)
         else:
-            b_sql += " AND m.id IS NOT NULL AND m.state <> 'ARCHIVED'"
+            b_sql += " AND m.id IS NOT NULL AND m.status <> 'ARCHIVED'"
             b_sql += _selector_id_filter(sel, "model_ids", "b.model_id", b_params)
             b_sql += _selector_field_filter(sel, "b.model_id", "b.model_field_path", b_params)
         filtered_b = await fetch_all(session, b_sql + " ORDER BY b.id ASC", b_params)
+        if await changed_sources(filtered_b):
+            return public_backfill_job(job)
         if td_client is not None and filtered_b:
             start_sql = ts_iso_literal(from_ts)
             end_sql = ts_iso_literal(to_ts)
@@ -3026,10 +3064,9 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                 if last_ts_us is not None:
                     cursor_sql = ts_iso_literal(to_utc_datetime(int(last_ts_us)))
                 if last_ts_us is not None and last_ek and has_key:
-                    safe_ek = last_ek.replace("\\", "").replace("'", "")
                     ts_cond = (
                         f"(`ts` > {cursor_sql} OR (`ts` = {cursor_sql} "
-                        f"AND `event_key` > '{safe_ek}'))"
+                        f"AND `event_key` > {quote_str(last_ek)}))"
                     )
                 elif last_ts_us is not None:
                     # Legacy cursor/subtable without event_key: strict `>` keeps the page moving
@@ -3105,6 +3142,7 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                     records.append(record)
                     last_ts_us = to_td_timestamp_us(et)
                     last_ek = ek
+                    save_position(src_idx, last_ts_us, last_ek)
                 if len(trows) <= rem:
                     src_idx += 1
                     last_ts_us = None
@@ -3116,9 +3154,23 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
         else:
             done = True
 
-    cap_res = await capture_records(session, tenant_id=tenant_id, records=records, confirm_ready=True)
+    cap_res = await capture_records(session, tenant_id=tenant_id, records=records, confirm_ready=True, backfill=True)
+    deferred = cap_res.get("deferred", 0)
+    processed = len(records) - deferred
+    if deferred:
+        next_cursor = positions[processed - 1] if processed else cursor
+    for key in ("existing", "skipped_policy", "blocked"):
+        coverage[key] = int(coverage.get(key, 0)) + cap_res.get(key, 0)
+    coverage["deferred"] = deferred
+    coverage["eligible"] = int(coverage.get("eligible", 0)) + processed - cap_res.get("skipped_policy", 0)
     now = utcnow()
-    final_status = "COMPLETE" if done else "RUNNING"
+    final_status = "COMPLETE" if done and not deferred else "RUNNING"
+    message = None
+    if deferred:
+        message = "Waiting for replication capacity. Backfill will resume at the first deferred record."
+    elif done and (coverage["skipped_policy"] or coverage["blocked"]):
+        final_status = "PARTIAL"
+        message = "Some records were excluded by sharing or blocked in the replication queue."
     await execute(
         session,
         """
@@ -3127,15 +3179,16 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
             cursor_json = CAST(:cjson AS jsonb),
             produced_count = produced_count + :pcount,
             known_count = COALESCE(known_count, 0) + :kcount,
-            error_message = NULL,
+            error_message = :message, coverage_json = CAST(:coverage AS jsonb),
             updated_at = :now
-        WHERE id = :id
+        WHERE id = :id AND tenant_id = :tid AND status IN ('QUEUED', 'RUNNING')
         """,
         {
             "st": final_status,
             "cjson": canonical_json(next_cursor),
             "pcount": cap_res["captured"],
-            "kcount": len(records),
+            "kcount": processed,
+            "tid": tenant_id, "coverage": canonical_json(coverage), "message": message,
             "now": now,
             "id": job_id,
         },
@@ -3230,8 +3283,26 @@ async def poll_and_run_backfill_jobs_on_edge(session: AsyncSession) -> int:
         "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
         {},
     )
-    if trust is None or trust.get("sync_paused"):
+    if trust is None or trust.get("sync_paused") or trust.get("security_suspended"):
         return 0
+    executed = 0
+    # One local page per worker tick. A remote job never gets the private
+    # local marker, so it cannot outlive cancellation by its requesting Center.
+    if _is_postgres(session):
+        local = await fetch_one(
+            session,
+            """SELECT id FROM replication_backfill_jobs
+               WHERE tenant_id = :tid AND origin_installation_id = :oid AND status IN ('QUEUED', 'RUNNING')
+                 AND coverage_json->'_edge_local' = 'true'::jsonb
+               ORDER BY updated_at, id LIMIT 1 FOR UPDATE SKIP LOCKED""",
+            {"tid": trust["tenant_id"], "oid": profile["installation_id"]},
+        )
+        if local:
+            await run_backfill_job_on_edge(
+                session, tenant_id=as_uuid(trust["tenant_id"]), job_id=as_uuid(local["id"]),
+            )
+            executed += 1
+        await session.commit()
     cfg = get_settings()
     token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
     code, body, _ = await fetch_peer_json(
@@ -3243,12 +3314,16 @@ async def poll_and_run_backfill_jobs_on_edge(session: AsyncSession) -> int:
         timeout_s=5.0,
     )
     if code != 200 or not isinstance(body, dict):
-        return 0
+        return executed
     jobs = list(body.get("jobs") or [])
-    executed = 0
     for j in jobs:
         jid = UUID(str(j["id"]))
-        local_job = await fetch_one(session, "SELECT id FROM replication_backfill_jobs WHERE id = :id", {"id": jid})
+        local_job = await fetch_one(
+            session, "SELECT id, coverage_json FROM replication_backfill_jobs WHERE id = :id AND tenant_id = :tid",
+            {"id": jid, "tid": trust["tenant_id"]},
+        )
+        if local_job and (local_job.get("coverage_json") or {}).get("_edge_local"):
+            continue
         if local_job is None:
             await execute(
                 session,

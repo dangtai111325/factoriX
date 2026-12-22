@@ -535,7 +535,7 @@ async def test_backfill_idempotent_creation_and_deterministic_paging(monkeypatch
             {"signal_id": sig_id, "resource_id": res_id, "event_time": t0, "source_time": t0, "received_time": t0, "value_type": "float64", "value_json": {"v": 5.5}, "unit": "C", "quality": "GOOD", "event_uid": "bf-1", "data_epoch": 1}
         ]
 
-    async def fake_cap(_s: Any, *, tenant_id: Any, records: list[dict[str, Any]], confirm_ready: bool = True) -> dict[str, int]:
+    async def fake_cap(_s: Any, *, tenant_id: Any, records: list[dict[str, Any]], confirm_ready: bool = True, backfill: bool = False) -> dict[str, int]:
         del tenant_id, confirm_ready
         captured_Batches.append(records)
         return {"captured": len(records), "skipped_policy": 0, "quota_gaps": 0}
