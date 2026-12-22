@@ -35,6 +35,9 @@ async def test_snapshot_signal_batches_preserve_identity_and_projection(monkeypa
         return {"applied_revision": 5}
 
     async def fetch_all(_session, sql, params):
+        if "JOIN replica_catalog_changes" in sql:
+            assert params["tid"] == scope["tid"] and params["oiid"] == scope["oiid"]
+            return []
         assert postgres and "kind = 'signal'" in sql
         assert params == {**scope, "oids": identity_batches[-1]}
         return [{"origin_id": oid, "center_id": mapped[("signal", oid)][0]} for oid in reversed(params["oids"])]
@@ -109,3 +112,38 @@ async def test_snapshot_signal_batches_preserve_identity_and_projection(monkeypa
 
 async def _skip_sync_tx(_session, lock_key):
     assert lock_key == 74200302
+
+
+async def test_retirement_matches_kind_and_related_resource(monkeypatch):
+    tenant, installation, origin, oid = uuid4(),uuid4(),uuid4(),uuid4()
+    async def fetch(_session,sql,params):
+        assert "(m.kind,m.origin_id)" in sql
+        assert params["kinds"] == ["resource"] and params["ids"] == [oid]
+        return [{"origin_id":oid}]
+    monkeypatch.setattr(ci,"fetch_all",fetch)
+    refs=ci._related_identities("relation",{"from_origin_id":str(oid)})
+    with pytest.raises(ci.AppError) as exc:
+        await ci._assert_not_retired(None,tenant,installation,origin,refs)
+    assert exc.value.code == "RETIRED_IDENTITY"
+
+
+async def test_delta_requires_snapshot_even_when_starting_at_revision_one(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(ci, "fetch_one", AsyncMock(return_value=None))
+    peer = {"tenant_id": uuid4(), "origin_installation_id": uuid4(), "origin_tenant_id": uuid4()}
+    with pytest.raises(ci.AppError) as exc:
+        await ci.ingest_catalog_deltas(None, peer=peer, body={"from_revision": 1, "to_revision": 1})
+    assert exc.value.code == "CATALOG_SNAPSHOT_REQUIRED"
+
+
+async def test_catalog_ack_matches_applied_revision():
+    from factorix.application.replication.catalog_export import _require_catalog_ack
+
+    _require_catalog_ack({"status": "APPLIED", "applied_revision": 5}, 5)
+    _require_catalog_ack({"status": "DUPLICATE_APPLIED", "applied_revision": 6}, 5)
+    for reply in (None, {}, {"status": "APPLIED"}, {"status": "STAGED", "applied_revision": 5},
+                  {"status": "APPLIED", "applied_revision": 4}):
+        with pytest.raises(ci.AppError) as exc:
+            _require_catalog_ack(reply, 5)
+        assert exc.value.code == "CATALOG_ACK_MISMATCH"

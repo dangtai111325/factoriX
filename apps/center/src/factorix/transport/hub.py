@@ -37,7 +37,7 @@ Sender = Callable[[dict[str, Any]], Awaitable[None]]
 
 DEFAULT_MAX_PENDING = 5000
 SEND_TIMEOUT_S = 10.0
-FLUSH_INTERVAL_S = 0.2
+FLUSH_INTERVAL_S = 0.05
 # Server heartbeat on every socket. A browser that sees no frame for 3 heartbeats treats push as
 # not live and polls REST (liveStream.ts). Each tick also re-evaluates time-based freshness of the
 # signals the socket watches and pushes only transitions (FRESH -> DELAYED -> STALE).

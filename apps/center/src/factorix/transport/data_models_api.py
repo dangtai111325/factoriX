@@ -84,6 +84,8 @@ def build_router(admin: Callable[..., Any], db_session: Callable[..., Any]) -> A
     @router.delete("/{model_id}")
     async def delete(model_id: str, request: Request, version: int | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
+        from factorix.platform.permissions import require_permanent_delete
+        require_permanent_delete()
         return await DM.delete_model(session, tenant_id, actor, parse_uuid(model_id), correlation_id(request), version=version)
 
     @router.post("/{model_id}/pause")

@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
+import { useInstallation } from '../../features/installation/InstallationContext';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { once } from '../../lib/useSubmit';
@@ -18,6 +19,7 @@ import { ModelWizard } from './wizard/ModelWizard';
  */
 export const DataModelsPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
+  const { capabilities } = useInstallation();
   const list = useModelList();
   const { toast, show, dismiss } = useActionToast();
   const [dup, setDup] = useState<ModelListItem | null>(null);
@@ -73,10 +75,10 @@ export const DataModelsPage: React.FC = () => {
     duplicate: setDup,
     duplicateToMachines: (m) => setDupMachines([m]),
     toggleRunning: (m) => void toggleRunning(m),
-    remove: (m) => {
+    remove: capabilities.can_permanent_delete ? (m) => {
       setDeleteError(null);
       setToDelete(m);
-    },
+    } : undefined,
   };
 
   const summary = list.models.find((m) => m.id === modelParam) || null;
@@ -91,10 +93,10 @@ export const DataModelsPage: React.FC = () => {
       setBulkError(null);
       setBulkOp({ kind: 'resume', models: models.filter((m) => m.state !== 'RUNNING') });
     },
-    remove: (models) => {
+    remove: capabilities.can_permanent_delete ? (models) => {
       setBulkError(null);
       setBulkOp({ kind: 'delete', models });
-    },
+    } : undefined,
     duplicateToMachines: (models) => setDupMachines(models),
   };
 
@@ -106,7 +108,7 @@ export const DataModelsPage: React.FC = () => {
     await Promise.all(
       models.map(async (m) => {
         try {
-          if (kind === 'delete') await once(`dm-del:${m.id}`, () => deleteModel(m.id));
+          if (kind === 'delete') await once(`dm-del:${m.id}`, () => deleteModel(m.id, m.version));
           else await once(`dm-run:${m.id}`, () => setRunning(m.id, kind === 'resume'));
           done += 1;
         } catch (err) {
@@ -203,7 +205,7 @@ export const DataModelsPage: React.FC = () => {
       <ConfirmDialog
         isOpen={Boolean(toDelete)}
         title={`Delete “${toDelete?.name || ''}”?`}
-        message="The model stops sampling and leaves the catalog. Its recent snapshots are discarded. Signals and resources are not affected."
+        message="Permanently deletes the model if it has no retained dependencies. Signals, resources and stored history are not deleted."
         confirmLabel="Delete model"
         busyLabel="Deleting…"
         error={deleteError}
@@ -212,7 +214,7 @@ export const DataModelsPage: React.FC = () => {
           if (!toDelete) return;
           setDeleteError(null);
           try {
-            await once(`dm-del:${toDelete.id}`, () => deleteModel(toDelete.id));
+            await once(`dm-del:${toDelete.id}`, () => deleteModel(toDelete.id, toDelete.version));
             const name = toDelete.name;
             const id = toDelete.id;
             setToDelete(null);
@@ -243,7 +245,7 @@ export const DataModelsPage: React.FC = () => {
             : bulkOp.models.length === 0
             ? `None of the selected models can be ${bulkOp.kind === 'pause' ? 'paused (all are paused already)' : 'resumed (all are running already)'}.`
             : bulkOp.kind === 'delete'
-            ? 'They stop sampling and leave the catalog. Their recent snapshots are discarded. Signals and resources are not affected.'
+            ? 'Permanently deletes models without retained dependencies. Signals, resources and stored history are preserved.'
             : bulkOp.kind === 'pause'
             ? 'They stop producing bodies until resumed. Their definitions are kept.'
             : 'They start sampling again at their own rate.'

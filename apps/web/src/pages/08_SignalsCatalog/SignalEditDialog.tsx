@@ -51,6 +51,8 @@ export const SignalEditDialog: React.FC<SignalEditDialogProps> = ({ signal, isOp
   const [unit, setUnit] = useState(signal.unit || '');
   const [description, setDescription] = useState(signal.description || '');
   const [intervalMs, setIntervalMs] = useState(String(signal.expectedIntervalMs ?? signal.sampleIntervalMs ?? 1000));
+  const initialRawInherit = signal.rawInherit !== false;
+  const [rawInherit, setRawInherit] = useState(initialRawInherit);
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(specs.map((spec) => [spec.key, formValue(spec, storedAddress[spec.key])])),
   );
@@ -93,6 +95,7 @@ export const SignalEditDialog: React.FC<SignalEditDialogProps> = ({ signal, isOp
   const patch = useMemo(() => addressPatch(storedAddress, editedAddress), [storedAddress, editedAddress]);
   const addressChanged = Object.keys(patch).length > 0;
   const moving = Boolean(connectionId && connectionId !== currentConnectionId);
+  const rawInheritChanged = rawInherit !== initialRawInherit;
 
   const fieldErrors = useMemo(() => {
     const out: Record<string, string> = {};
@@ -149,6 +152,7 @@ export const SignalEditDialog: React.FC<SignalEditDialogProps> = ({ signal, isOp
           unit: unit.trim(),
           description: description.trim(),
           expected_interval_ms: interval,
+          ...(rawInheritChanged ? { raw_inherit: rawInherit } : {}),
           ...(moving ? { connection_id: connectionId } : {}),
           ...(addressChanged ? { address_patch: patch } : {}),
         }),
@@ -317,6 +321,25 @@ export const SignalEditDialog: React.FC<SignalEditDialogProps> = ({ signal, isOp
                   Description
                 </label>
                 <textarea id={`${titleId}-desc`} value={description} onChange={(e) => setDescription(e.target.value)} rows={2} className={inputCls} />
+              </div>
+              <div className="sm:col-span-2">
+                <label className="flex items-start gap-2 text-[12px] text-[#334568] cursor-pointer">
+                  <input
+                    id={`${titleId}-raw-inherit`}
+                    type="checkbox"
+                    checked={rawInherit}
+                    onChange={(e) => setRawInherit(e.target.checked)}
+                    className="mt-0.5"
+                  />
+                  <span>
+                    <span className="font-semibold">Inherit Raw operational history</span>
+                    <span className="block text-[10px] text-slate-500">
+                      Default on: follows the installation Raw policy. When off, new Raw operational history stops for this signal.
+                      Live values, data models and Managed recording continue; existing Raw history is kept until retention.
+                      Raw Historian/Dashboard views and replication history may show a gap while off.
+                    </span>
+                  </span>
+                </label>
               </div>
             </div>
 

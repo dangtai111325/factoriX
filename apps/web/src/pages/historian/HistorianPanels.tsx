@@ -13,6 +13,9 @@ import {
   formatNumber,
   formatValue,
   HistorianMode,
+  isLatestOnlySeries,
+  isReplicatedSeries,
+  provenanceSummary,
   Pt,
   Series,
   SeriesStats,
@@ -119,8 +122,18 @@ const StatsRow: React.FC<{
           {s.label}
         </span>
       </div>
-      <div className="text-[11px] text-[#94A3B8] pl-4">
-        {[s.valueType.toLowerCase(), s.unit, s.downsampled && s.bucketMs ? `buckets of ${formatDuration(s.bucketMs)}` : ''].filter(Boolean).join(' · ')}
+      <div className="text-[11px] text-[#94A3B8] pl-4 flex flex-wrap items-center gap-x-1.5">
+        <span>{[s.valueType.toLowerCase(), s.unit, s.downsampled && s.bucketMs ? `buckets of ${formatDuration(s.bucketMs)}` : ''].filter(Boolean).join(' · ')}</span>
+        {isReplicatedSeries(s) && (
+          <span
+            className={`inline-flex items-center rounded-full border px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide ${
+              isLatestOnlySeries(s) ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-indigo-200 bg-indigo-50 text-indigo-800'
+            }`}
+            title={provenanceSummary(s) || 'Edge mirrored series'}
+          >
+            {isLatestOnlySeries(s) ? 'Edge · LATEST only' : 'Edge mirror'}
+          </span>
+        )}
       </div>
     </td>
     <td className="text-right tabular-nums whitespace-nowrap">
@@ -615,6 +628,11 @@ export const PointInspector: React.FC<{
         {row('Record', `${RECORD_KIND_TEXT[p.kind] || p.kind || '—'}${p.virtual ? ' — drawn for display, not a stored row' : ''}`)}
         {row('Series', s.label)}
         {row('Type / unit', [s.valueType || '—', s.unit].filter(Boolean).join(' · '))}
+        {isReplicatedSeries(s) && row('Origin', `${s.provenance?.origin_label || 'Edge'}${s.provenance?.origin_installation_id ? ` (${s.provenance.origin_installation_id})` : ''}${s.provenance?.link_status ? ` · link ${s.provenance.link_status}` : ''}`)}
+        {isReplicatedSeries(s) && row('Replication', isLatestOnlySeries(s) ? 'LATEST — latest snapshot only; history is not replicated. Latest is the current snapshot, never stored history.' : `${s.provenance?.effective_mode || 'FULL_HISTORY'}`)}
+        {isReplicatedSeries(s) && row('Read-only', s.readOnly || s.provenance?.read_only ? 'Yes — read-only mirror (cannot be edited at Center)' : 'No')}
+        {s.provenance?.note && row('Provenance note', String(s.provenance?.note ?? ''))}
+        {s.coverage ? row('Coverage', <span className="font-mono text-[11px] break-words">{typeof s.coverage === 'string' ? s.coverage : JSON.stringify(s.coverage)}</span>) : null}
         {p.epoch != null && row('Data epoch', String(p.epoch))}
         {p.uid && row('Event UID', <span className="inline-flex items-center gap-2"><span className="font-mono text-[11px]">{p.uid}</span><CopyButton text={p.uid} /></span>)}
         {row('Series token', <span className="inline-flex items-center gap-2 min-w-0"><span className="font-mono text-[11px] break-all">{token}</span><CopyButton text={token} /></span>)}

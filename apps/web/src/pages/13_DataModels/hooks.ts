@@ -298,8 +298,8 @@ export function useModelBody(modelId: string | null, opts: { enabled: boolean; p
 }
 
 /**
- * Source quality of a saved model's fields (R4-DM-08): GET /latest every `pollMs` while visible. The
- * pushed bodies carry no quality, so this runs next to useModelBody.
+ * Source quality of a saved model's fields (R4-DM-08): GET /latest every `pollMs` while visible. This
+ * current-source summary also covers paused models with no new evaluations.
  */
 export function useModelQuality(modelId: string | null, opts: { enabled: boolean; initial?: LatestBody | null; pollMs?: number }) {
   const visible = useVisibleDocument();

@@ -106,11 +106,29 @@ export interface ApiContainerNode {
 
 export type ApiNode = ApiFieldNode | ApiContainerNode;
 
+/** Optional per-model strict two-Edge summary config (absent for legacy models). */
+export interface StrictFactorySpec {
+  key: string;
+  origin_installation_id: string;
+  production_rate_signal_id: string;
+  power_signal_id: string;
+}
+
+export interface StrictSpec {
+  mode: 'multi_edge_summary';
+  production_unit: string;
+  power_unit: string;
+  specific_energy_unit: string;
+  factories: StrictFactorySpec[];
+}
+
 export interface ApiSpec {
   version: 2;
   root: ApiContainerNode;
   /** Server-maintained token labels ({"sig:<uuid>": "$machine[M1].status"}); lets $⚠missing[…] round-trip. */
   labels?: Record<string, string>;
+  /** Optional strict summary config; omitted from legacy specs. */
+  strict?: StrictSpec;
 }
 
 export interface ModelDetail extends ModelListItem {

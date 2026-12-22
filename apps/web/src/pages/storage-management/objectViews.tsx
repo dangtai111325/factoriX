@@ -106,11 +106,7 @@ export const StorageStatusBadge: React.FC<{ status?: string | null }> = ({ statu
   return <StatusBadge status={s} />;
 };
 
-/** "Historian" deep link of a subtable (token `subtable:<db>.<table>`). */
-export function historianLinkFor(objectId: string, range = '24h'): string {
-  const token = objectId.startsWith('subtable:') ? objectId : `subtable:${objectId}`;
-  return `/historian/historian?sources=${encodeURIComponent(token)}&range=${range}`;
-}
+export { historianLinkForSubtable as historianLinkFor } from '../historian/historianModel';
 
 const SIZED = ['VARCHAR', 'NCHAR', 'BINARY', 'VARBINARY'];
 const sized = (type: string, length?: number | null) =>
@@ -254,7 +250,7 @@ export const TagsTable: React.FC<{ tags: { name: string; td_type?: string; lengt
 
 export const BindingsList: React.FC<{ subtable: TDSubtable }> = ({ subtable }) => {
   const list = subtable.bindings || [];
-  if (list.length === 0) return <EmptyState dashed title="No binding">Nothing is recorded into this subtable yet. Edit it to bind a Data Model field.</EmptyState>;
+  if (list.length === 0) return <EmptyState dashed title="No binding">Nothing is recorded into this subtable yet. Edit it to bind a Signal or a Data Model field.</EmptyState>;
   return (
     <div className="border border-[#E3EAF3] rounded-lg overflow-x-auto">
       <table className="fx-table">
@@ -268,18 +264,39 @@ export const BindingsList: React.FC<{ subtable: TDSubtable }> = ({ subtable }) =
         </thead>
         <tbody>
           {list.map((raw) => {
-            const b = raw as typeof raw & { column_name?: string; model_name?: string; model_field_path?: string; signal_key?: string };
+            const b = raw as typeof raw & {
+              column_name?: string; target_column?: string; model_name?: string; model_field_path?: string; signal_key?: string;
+              signal_id?: string; source_id?: string; read_only?: boolean; origin_label?: string | null; provenance?: { origin_label?: string | null; effective_mode?: string | null } | null;
+              unit?: string | null; source_data_type?: string | null;
+            };
             // A paused / retired subtable records nothing, whatever the binding row says (R2-12).
             const subStatus = String(subtable.status || '').toUpperCase();
             const reported = (b as { effective_status?: string | null }).effective_status;
             const effective = reported || (subStatus === 'PAUSED' || subStatus === 'RETIRED' ? subStatus : b.status);
             const mode = (subtable as TDSubtable & { recording?: { mode?: string } }).recording?.mode || b.recording_mode || subtable.recording_mode;
+            const isSignal = b.source_kind === 'signal';
+            const edgeOrigin = b.origin_label || b.provenance?.origin_label || null;
+            const isMirror = Boolean(b.read_only || edgeOrigin || b.provenance);
+            const column = b.column_name || b.target_column || b.destination_column;
             return (
               <tr key={b.id}>
-                <td className="font-mono font-semibold text-[#111B37] whitespace-nowrap">{b.column_name || b.destination_column}</td>
+                <td className="font-mono font-semibold text-[#111B37] whitespace-nowrap">{column}</td>
                 <td className="min-w-[180px]">
-                  <div className="text-[#111B37]">{b.model_name || b.signal_key || (b.source_kind === 'model_field' ? 'Data Model field' : 'Signal')}</div>
-                  <div className="font-mono text-[11px] text-[#657794] break-all">{b.model_field_path || b.source_path}</div>
+                  <div className="text-[#111B37] flex flex-wrap items-center gap-1.5">
+                    {isSignal
+                      ? `${b.signal_key || b.signal_id || b.source_id || 'Signal'}${b.model_name ? ` · ${b.model_name}` : ''}`
+                      : b.model_name || (b.source_kind === 'model_field' ? 'Data Model field' : 'Signal')}
+                    {isMirror && (
+                      <span className="inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide text-indigo-800">
+                        Read-only Edge mirror{edgeOrigin ? `: ${edgeOrigin}` : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className="font-mono text-[11px] text-[#657794] break-all">
+                    {isSignal ? (b.signal_key || b.signal_id || b.source_id) : (b.model_field_path || b.source_path)}
+                    {b.source_data_type || b.unit ? ` · ${[b.source_data_type, b.unit].filter(Boolean).join(' / ')}` : ''}
+                    {isMirror && b.provenance?.effective_mode ? ` · replication ${b.provenance.effective_mode}` : ''}
+                  </div>
                 </td>
                 <td className="whitespace-nowrap">{mode ? String(mode).replace(/_/g, ' ').toLowerCase() : '—'}</td>
                 <td>

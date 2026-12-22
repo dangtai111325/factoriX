@@ -16,7 +16,10 @@ from factorix.application.dashboards.documents import completeness_issues, valid
 
 
 def test_all_symbol_manifests_valid_safe_and_complete() -> None:
-    assert len(SY.SYMBOL_TYPES) >= 50
+    assert len(SY.SYMBOL_TYPES) >= 82
+    cement = [m for m in SY.SYMBOL_TYPES.values() if m.source.startswith("Edge 02 / ")]
+    assert len(cement) == 13
+    assert all("xi măng" in m.tags and len(m.ports) >= 2 for m in cement)
     cats = {m.category for m in SY.SYMBOL_TYPES.values()}
     assert len(cats) == 11
     for sid, m in SY.SYMBOL_TYPES.items():
@@ -24,7 +27,11 @@ def test_all_symbol_manifests_valid_safe_and_complete() -> None:
         assert d["id"] == sid and d["version"] == 1
         assert len(d["view_box"]) == 4 and d["view_box"][2] > 0 and d["view_box"][3] > 0
         assert d["default_size"]["w"] > 0 and d["default_size"]["h"] > 0
-        assert d["license"] == "FactoriX-MIT-Native"
+        assert d["license"] == ("User-supplied" if m in cement else "FactoriX-MIT-Native")
+        assert d["port_space"] == "view_box_v1"
+        x, y, w, h = d["view_box"]
+        for port in d["ports"]:
+            assert x <= port["x"] <= x + w and y <= port["y"] <= y + h, (sid, port)
         port_ids = [p["id"] for p in d["ports"]]
         assert len(port_ids) == len(set(port_ids))
         raw = str(d).lower()

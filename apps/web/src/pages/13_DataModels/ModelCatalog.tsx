@@ -13,14 +13,14 @@ export interface CardActions {
   duplicate: (m: ModelListItem) => void;
   duplicateToMachines: (m: ModelListItem) => void;
   toggleRunning: (m: ModelListItem) => void;
-  remove: (m: ModelListItem) => void;
+  remove?: (m: ModelListItem) => void;
 }
 
 /** Actions on several selected cards (UX#4); each one confirms with the count first. */
 export interface BulkActions {
   pause: (models: ModelListItem[]) => void;
   resume: (models: ModelListItem[]) => void;
-  remove: (models: ModelListItem[]) => void;
+  remove?: (models: ModelListItem[]) => void;
   duplicateToMachines: (models: ModelListItem[]) => void;
 }
 
@@ -90,7 +90,7 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
       onSelect: () => actions.toggleRunning(model),
       separator: true,
     },
-    { key: 'del', label: 'Delete…', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, onSelect: () => actions.remove(model), separator: true },
+    ...(actions.remove ? [{ key: 'del', label: 'Delete…', icon: <Trash2 className="w-3.5 h-3.5" />, danger: true, onSelect: () => actions.remove?.(model), separator: true }] : []),
   ];
 
   return (
@@ -212,7 +212,6 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-[20px] font-bold text-[#111B37]">Data Models</h1>
-          <p className="text-[13px] text-[#657794]">Design clean JSON bodies from any signals and watch them live at their own sampling rate.</p>
         </div>
         <Button variant="primary" size="lg" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
           Create model
@@ -296,7 +295,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
               <Button size="sm" variant="outline" icon={<CopyPlus className="w-3.5 h-3.5" />} onClick={() => bulk.duplicateToMachines(selectedModels)}>
                 Duplicate to resources…
               </Button>
-              <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => bulk.remove(selectedModels)}>
+              <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} disabled={!bulk.remove} title={bulk.remove ? undefined : "Permanent deletion unavailable"} onClick={() => bulk.remove?.(selectedModels)}>
                 Delete…
               </Button>
               <Button size="sm" variant="ghost" onClick={() => onSelection(new Set())}>
@@ -334,45 +333,16 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
 
 const EmptyState: React.FC<{ onCreate: () => void }> = ({ onCreate }) => (
   <div className="bg-white border border-[#CBD5E1] rounded-xl p-8 md:p-10">
-    <div className="max-w-3xl mx-auto grid grid-cols-1 md:grid-cols-[1fr_280px] gap-8 items-center">
+    <div className="max-w-3xl mx-auto">
       <div>
         <div className="w-11 h-11 rounded-xl bg-[#EEF5FF] text-[#134074] flex items-center justify-center mb-4">
           <Boxes className="w-6 h-6" />
         </div>
-        <h2 className="text-[18px] font-bold text-[#111B37]">Build your first data model</h2>
-        <p className="mt-2 text-[13px] text-[#334568] leading-relaxed">
-          A data model is a JSON body you design: any keys, any nesting, values from any resources in your hierarchy. Map a key to a signal, or compute it with a rule
-          (constants, names from the hierarchy, timestamps, math, filters).
-        </p>
-        <ul className="mt-3 space-y-1.5 text-[12px] text-[#334568]">
-          <li>
-            <strong>1.</strong> Name it and pick a sampling rate (default 1 s).
-          </li>
-          <li>
-            <strong>2.</strong> Click signals in the data tree — or “Map all” on a resource, or paste a sample body.
-          </li>
-          <li>
-            <strong>3.</strong> Save &amp; run: every sample the model reads the latest value of each signal and produces a new body you can watch live.
-          </li>
-          <li>
-            <strong>4.</strong> “Duplicate to resources…” clones it for other resources in two clicks.
-          </li>
-        </ul>
+        <h2 className="text-[18px] font-bold text-[#111B37]">No data models yet</h2>
         <Button className="mt-5" variant="primary" onClick={onCreate} icon={<Plus className="w-4 h-4" />}>
           Create model
         </Button>
       </div>
-      <pre className="hidden md:block font-mono text-[11px] leading-[1.55] bg-[#F8FAFC] border border-[#E2E8F0] rounded-xl p-4 text-[#334568]" aria-hidden="true">
-        {`{
-  "line_name": "…",
-  "source_timestamp": "…",
-  "status": 1,
-  "electrical": {
-    "voltage_1": 229.8,
-    "power": 4.2
-  }
-}`}
-      </pre>
     </div>
   </div>
 );

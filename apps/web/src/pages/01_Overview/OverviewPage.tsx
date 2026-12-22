@@ -25,10 +25,11 @@ import { useInstallation } from '../../features/installation';
 import { api } from '../../api/client';
 import { ACCOUNT_EVENTS, AuditRow, describeAudit } from '../../utils/auditText';
 import { serverNowMs } from '../../lib/liveStream';
-import { formatBytes, formatTimestamp, timeAgo } from '../../lib/format';
+import { formatGoodQualityPercent, formatBytes, formatTimestamp, timeAgo } from '../../lib/format';
 import { connectivityDelay, onConnectivityRestored, useConnectivity } from '../../lib/connectivity';
 import { useCatalogSync } from '../../lib/catalogSync';
 import { qualityLine, summarizeQualities, useValuesReady } from './signalSummary';
+import { signalFreshnessNotice, summarizeSignalFreshness } from './collectionFreshness';
 
 /** Overview is a calm page: one reload every 30 s plus an explicit Refresh. */
 const REFRESH_MS = 30000;
@@ -41,6 +42,8 @@ interface ResourceTypeCount {
 
 interface ResourcesSummary {
   total: number;
+  local_total?: number;
+  mirrored_total?: number;
   with_signals: number;
   by_type: ResourceTypeCount[];
 }
@@ -50,8 +53,14 @@ interface InfrastructureHealth {
   broker_health: string;
   storage_health: string;
   ingest_per_minute: number;
-  backlog_messages: number;
-  quarantine_count: number;
+  backlog_messages: number | null;
+  unacked_messages?: number | null;
+  quarantine_diagnostics?: {
+    available: boolean;
+    last_24h: number | null;
+    window_days: number;
+    total: number | null;
+  };
 }
 
 interface StorageGrowth {
@@ -84,7 +93,7 @@ interface ReliabilitySummary {
   disconnects_24h: number;
   disconnects_7d: number;
   recoveries_24h: number;
-  failed_writes_24h: number;
+  failed_writes_24h: number | null;
   degraded_connections: DegradedConnection[];
   recent_incidents: Array<{ event_type: string; occurred_at: string | null; entity_id: string | null; detail: string | null }>;
 }
@@ -110,6 +119,8 @@ interface OverviewStats {
     online: number;
     offline: number;
     catching_up: number;
+    unknown_progress?: number;
+    transmitting?: number;
     pending_inbox: number;
     mirrored_resources: number;
     mirrored_signals: number;
@@ -147,6 +158,7 @@ interface ConnectionCounts {
   idle: number;
   paused: number;
   degraded: number;
+  unknown: number;
   /** Connections expected to deliver data: not idle, not paused. */
   working: number;
   /** Same verdict as the Center's `data_collection_status`. */
@@ -166,11 +178,12 @@ function connectionCounts(stats: OverviewStats | null, connections: Array<{ stat
     const paused = byHealth.get('PAUSED') ?? 0;
     const archived = byHealth.get('ARCHIVED') ?? 0;
     const degraded = stats.connections_degraded ?? byHealth.get('DEGRADED') ?? 0;
+    const unknown = byHealth.get('UNKNOWN') ?? 0;
     const working = Math.max(0, total - idle - paused - archived);
     const status =
       stats.data_collection_status ||
       (total - archived === 0 ? 'NOT_CONFIGURED' : working === 0 ? (paused ? 'PAUSED' : 'IDLE') : degraded ? 'DEGRADED' : stats.connections_online >= working ? 'HEALTHY' : 'PENDING');
-    return { total, online: stats.connections_online, idle, paused, degraded, working, status: status.toUpperCase() };
+    return { total, online: stats.connections_online, idle, paused, degraded, unknown, working, status: status.toUpperCase() };
   }
   const states = connections.map((c) => String(c.status || '').toLowerCase());
   const total = states.length;
@@ -179,6 +192,7 @@ function connectionCounts(stats: OverviewStats | null, connections: Array<{ stat
   const paused = states.filter((s) => s === 'paused').length;
   const degraded = states.filter((s) => s === 'degraded').length;
   const working = total - idle - paused;
+  const unknown = Math.max(0, working - online - degraded);
   const status =
     total === 0
       ? 'NOT_CONFIGURED'
@@ -191,7 +205,7 @@ function connectionCounts(stats: OverviewStats | null, connections: Array<{ stat
             : online < working
               ? 'PENDING'
               : 'HEALTHY';
-  return { total, online, idle, paused, degraded, working, status };
+  return { total, online, idle, paused, degraded, unknown, working, status };
 }
 
 function countText(count: number, one: string, many: string): string {
@@ -284,10 +298,11 @@ const StatusLine: React.FC<{ value: string | null | undefined; label: string }> 
 
 export const OverviewPage: React.FC = () => {
   const navigate = useNavigate();
-  const { resources, connections, signals, dataModels, refresh, loadState } = useApp();
+  const { resources, connections, signals, installationSignalStates, dataModels, refresh, loadState } = useApp();
   const { state: authState } = useAuth();
   const collector = useCollectorHealth();
-  const { capabilities } = useInstallation();
+  const { capabilities, profile } = useInstallation();
+  const showFleet = profile?.role === 'CENTER' && capabilities.can_manage_fleet;
   const isCenterReadOnly = !capabilities.can_collect_ot;
   // R3-OV-01: nothing on this page is current while the appliance cannot be reached.
   const { lost: connectionLost } = useConnectivity();
@@ -298,7 +313,7 @@ export const OverviewPage: React.FC = () => {
     const timer = window.setInterval(() => setClockTick((n) => n + 1), 5000);
     return () => window.clearInterval(timer);
   }, []);
-  const valuesReady = useValuesReady(loadState, signals);
+  const valuesReady = useValuesReady(loadState, installationSignalStates);
 
   const [stats, setStats] = useState<OverviewStats | null>(null);
   const [auditRows, setAuditRows] = useState<AuditRow[] | null>(null);
@@ -366,6 +381,8 @@ export const OverviewPage: React.FC = () => {
 
   // ---- quality (paused / disabled signals are neutral, not problems) ----
   const qualityCounts = useMemo(() => summarizeQualities(signals), [signals]);
+  // The pipeline card is installation-wide, while the quality card respects the selected plant.
+  const installationFreshness = useMemo(() => summarizeSignalFreshness(installationSignalStates), [installationSignalStates]);
   const signalLine = qualityLine(qualityCounts, valuesReady);
 
   // ---- connections (server verdict; idle connections are not "offline") ----
@@ -461,6 +478,44 @@ export const OverviewPage: React.FC = () => {
   const withInactive = (hint: string) => (inactiveNote ? `${hint} (${inactiveNote}.)` : hint);
 
   const collection: { tone: Tone; label: string; hint: string } = (() => {
+    if (showFleet && !connectionLost) {
+      const fleet = stats?.fleet_summary;
+      if (!fleet) return { tone: 'neutral', label: 'Checking fleet', hint: 'Fleet status unavailable' };
+      const unknownProgress = fleet.unknown_progress ?? 0;
+      const transmitting = fleet.transmitting ?? 0;
+      if (fleet.offline > 0) return { tone: 'warning', label: 'Edge offline', hint: `${fleet.offline} Edge offline` };
+      if (conn.degraded > 0) {
+        return { tone: 'warning', label: 'Connection attention needed', hint: `${countText(conn.degraded, 'connection', 'connections')} reported degraded.` };
+      }
+      if (fleet.catching_up > 0 || installationFreshness.stale > 0 || installationFreshness.delayed > 0) {
+        const syncHints = [
+          fleet.catching_up > 0 ? `${fleet.catching_up} Edge${fleet.catching_up === 1 ? '' : 's'} catching up` : '',
+          unknownProgress > 0 ? `${unknownProgress} Edge${unknownProgress === 1 ? '' : 's'} unknown` : '',
+          installationFreshness.stale > 0 ? `${installationFreshness.stale} stale signal${installationFreshness.stale === 1 ? '' : 's'}` : '',
+          installationFreshness.delayed > 0 ? `${installationFreshness.delayed} delayed signal${installationFreshness.delayed === 1 ? '' : 's'}` : '',
+        ].filter(Boolean);
+        return { tone: 'warning', label: 'Synchronization delayed', hint: syncHints.join(' · ') || 'Edge synchronization delayed' };
+      }
+      if (conn.unknown > 0) {
+        return { tone: 'neutral', label: 'Connection health unknown', hint: `${countText(conn.unknown, 'connection', 'connections')} without current health evidence.` };
+      }
+      if (unknownProgress > 0) {
+        return {
+          tone: 'neutral',
+          label: 'Sync progress unknown',
+          hint: `${unknownProgress} of ${fleet.total} Edge${fleet.total === 1 ? '' : 's'} not measured yet${transmitting > 0 ? ` · ${transmitting} transmitting` : ''}`,
+        };
+      }
+      if (transmitting > 0) {
+        return {
+          tone: 'neutral',
+          label: 'Transmitting',
+          hint: `${transmitting} Edge${transmitting === 1 ? '' : 's'} transmitting normally · ${fleet.online} / ${fleet.total} online`,
+        };
+      }
+      return { tone: 'neutral', label: 'Fleet online', hint: `${fleet.online} / ${fleet.total} Edge online` };
+    }
+
     if (connectionLost || collector.state === 'unknown') {
       return {
         tone: 'neutral',
@@ -503,20 +558,37 @@ export const OverviewPage: React.FC = () => {
       case 'PENDING':
         return { tone: 'neutral', label: 'Waiting for first data', hint: withInactive('Waiting for the first report from the connections.') };
       default:
-        if (valuesReady && qualityCounts.delayed > 0) {
-          return {
-            tone: 'warning',
-            label: 'Data delayed',
-            hint: `${qualityCounts.delayed} of ${countText(qualityCounts.active, 'signal is', 'signals are')} read normally, but the values reach the appliance late.`,
-          };
-        }
         if (collector.state === 'degraded') return { tone: 'warning', label: 'Attention needed', hint: collector.detail };
-        return { tone: 'good', label: 'Collecting normally', hint: withInactive('All active connections are delivering data.') };
+        const freshnessNotice = signalFreshnessNotice(installationFreshness, valuesReady);
+        if (freshnessNotice) return { ...freshnessNotice, hint: withInactive(freshnessNotice.hint) };
+        return { tone: 'good', label: 'Collecting normally', hint: withInactive('Active connections are online and signal data is current.') };
     }
   })();
 
   // ---- pipeline & storage summaries ----
+  const fleetSummary = stats?.fleet_summary;
+  const fleetUnknownProgress = fleetSummary?.unknown_progress ?? 0;
+  const fleetTransmitting = fleetSummary?.transmitting ?? 0;
+  const fleetCatchingValue = !fleetSummary
+    ? '—'
+    : fleetSummary.catching_up > 0
+      ? formatCount(fleetSummary.catching_up)
+      : fleetUnknownProgress > 0
+        ? '—'
+        : formatCount(0);
+  const fleetCatchingHint = (() => {
+    if (!fleetSummary) return undefined;
+    const parts = [
+      fleetSummary.catching_up > 0 ? `${fleetSummary.catching_up} catching up` : '',
+      fleetUnknownProgress > 0 ? `${fleetUnknownProgress} unknown` : '',
+      fleetTransmitting > 0 ? `${fleetTransmitting} transmitting` : '',
+    ].filter(Boolean);
+    return parts.length ? parts.join(' · ') : 'No measured backlog';
+  })();
   const infra = stats?.infrastructure_health || null;
+  const quarantine = !connectionLost && infra?.quarantine_diagnostics?.available
+    ? infra.quarantine_diagnostics
+    : null;
   const growth = stats?.storage_growth || null;
   const measuredAt = growth?.measured_at;
   const historyAgeMs = measuredAt ? serverNowMs() - Date.parse(measuredAt) : NaN;
@@ -581,7 +653,6 @@ export const OverviewPage: React.FC = () => {
   const kpiClass =
     'text-left bg-white border border-[#CBD5E1] rounded-xl p-4 hover:border-blue-400 hover:shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-blue-400/50';
   const sectionTitle = 'text-[14px] font-bold text-[#111B37]';
-  const sectionHint = 'text-[12px] text-[#657794]';
 
   return (
     <div className="space-y-6">
@@ -700,7 +771,13 @@ export const OverviewPage: React.FC = () => {
               <div className="text-[26px] font-extrabold text-[#111B37] mt-2 tabular-nums">{formatCount(resourceTotal)}</div>
               <div className="text-[12px] text-[#657794] mt-1 flex items-center justify-between gap-2">
                 <span className="min-w-0 truncate" title={typeBreakdownText}>
-                  {typeBreakdown.length ? `${formatCount(typeBreakdown.length)} resource types` : typeBreakdownText}
+                  {typeBreakdown.length
+                    ? `${formatCount(typeBreakdown.length)} resource types${
+                        (resourceSummary?.mirrored_total ?? 0) > 0
+                          ? ` · ${formatCount(resourceSummary?.mirrored_total)} mirrored`
+                          : ''
+                      }`
+                    : typeBreakdownText}
                 </span>
                 <span className="text-blue-600 text-[11px] font-medium flex items-center shrink-0">
                   Hierarchy <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
@@ -736,7 +813,7 @@ export const OverviewPage: React.FC = () => {
                         ? 'No connection to appliance'
                         : qualityCounts.active === 0
                           ? signalLine.text
-                          : `${Math.round((qualityCounts.good / qualityCounts.active) * 100)}% good quality${
+                          : `${formatGoodQualityPercent(qualityCounts.good, qualityCounts.active)} good quality${
                               qualityCounts.paused ? ` · ${qualityCounts.paused} paused` : ''
                             }${qualityCounts.disabled ? ` · ${qualityCounts.disabled} disabled` : ''}`}
                 </span>
@@ -760,6 +837,7 @@ export const OverviewPage: React.FC = () => {
                   {conn.idle ? ` · ${conn.idle} idle` : ''}
                   {conn.paused ? ` · ${conn.paused} paused` : ''}
                   {conn.degraded ? ` · ${conn.degraded} degraded` : ''}
+                  {conn.unknown ? ` · ${conn.unknown} unknown` : ''}
                 </span>
                 <span className="text-blue-600 text-[11px] font-medium flex items-center shrink-0">
                   Manage <ArrowRight className="w-3 h-3 ml-0.5" aria-hidden="true" />
@@ -791,7 +869,7 @@ export const OverviewPage: React.FC = () => {
               <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
                 <div>
                   <h3 className={sectionTitle}>Pipeline &amp; infrastructure health</h3>
-                  <p className={sectionHint}>Collector, broker, storage and queue depth</p>
+
                 </div>
                 <div className="flex items-center gap-2" title={collection.hint}>
                   <span className={`w-2.5 h-2.5 rounded-full ${TONE_DOT[collection.tone]}`} aria-hidden="true" />
@@ -800,8 +878,8 @@ export const OverviewPage: React.FC = () => {
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-3">
-                <StatusLine label="Collector" value={connectionLost ? 'unknown' : infra?.collector_status || collector.state} />
-                <StatusLine label="Broker" value={connectionLost ? 'unknown' : infra?.broker_health} />
+                {!showFleet && <StatusLine label="Collector" value={connectionLost ? 'unknown' : infra?.collector_status || collector.state} />}
+                {!showFleet && <StatusLine label="Broker" value={connectionLost ? 'unknown' : infra?.broker_health} />}
                 <StatusLine label="Storage" value={connectionLost ? 'unknown' : infra?.storage_health} />
                 <div className="flex items-center gap-2 min-w-0">
                   <Activity className="w-3.5 h-3.5 text-[#657794] shrink-0" aria-hidden="true" />
@@ -814,27 +892,31 @@ export const OverviewPage: React.FC = () => {
 
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
                 <Metric
-                  label="Collectors online"
-                  value={collector.total === 0 || collector.state === 'unknown' ? '—' : `${collector.online}/${collector.total}`}
+                  label={showFleet ? "Edges online" : "Collectors online"}
+                  value={showFleet ? (stats?.fleet_summary ? `${stats.fleet_summary.online}/${stats.fleet_summary.total}` : '—') : collector.total === 0 || collector.state === 'unknown' ? '—' : `${collector.online}/${collector.total}`}
                 />
                 <Metric
                   label="Queue backlog"
-                  value={formatCount(infra?.backlog_messages)}
-                  hint={infra?.backlog_messages == null ? 'Not measured' : infra.backlog_messages > 0 ? 'Messages waiting' : 'Nothing waiting'}
+                  value={formatCount(connectionLost ? null : infra?.backlog_messages)}
+                  hint={connectionLost || infra?.backlog_messages == null
+                    ? 'Not measured'
+                    : [infra.backlog_messages > 0 ? 'Messages waiting' : 'Nothing waiting',
+                      infra.unacked_messages == null ? '' : `${formatCount(infra.unacked_messages)} in flight`].filter(Boolean).join(' · ')}
                 />
                 <Metric
-                  label="Ingestion quarantine"
-                  value={formatCount(infra?.quarantine_count)}
-                  hint={infra?.quarantine_count == null ? 'Not measured' : infra.quarantine_count > 0 ? 'Ingestion records held back' : 'Empty'}
+                  label="Quarantined · 24h"
+                  value={formatCount(quarantine?.last_24h)}
+                  hint={quarantine?.total == null ? 'Not measured' : `${formatCount(quarantine.total)} in the last ${quarantine.window_days} days`}
                 />
                 <Metric
                   label="Connections online"
                   value={totalConnections === 0 || connectionLost ? '—' : conn.working === 0 ? '0/0' : `${onlineConnections}/${conn.working}`}
-                  hint={[conn.idle ? `${conn.idle} idle` : '', conn.paused ? `${conn.paused} paused` : ''].filter(Boolean).join(' · ') || undefined}
+                  hint={[conn.idle ? `${conn.idle} idle` : '', conn.paused ? `${conn.paused} paused` : '',
+                    conn.degraded ? `${conn.degraded} degraded` : '', conn.unknown ? `${conn.unknown} unknown` : ''].filter(Boolean).join(' · ') || undefined}
                 />
               </div>
 
-              {capabilities.can_manage_fleet && stats?.fleet_summary ? (
+              {showFleet ? (
                 <div className="mt-4 pt-3 border-t border-slate-100">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[11px] text-[#657794] uppercase font-semibold">Edge fleet</span>
@@ -846,16 +928,18 @@ export const OverviewPage: React.FC = () => {
                       Manage Edges <ArrowRight className="w-3 h-3 ml-1" aria-hidden="true" />
                     </button>
                   </div>
+                  {stats?.fleet_summary ? (
                   <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-2">
                     <Metric label="Edges online" value={`${stats.fleet_summary.online} / ${stats.fleet_summary.total}`} />
                     <Metric label="Offline" value={formatCount(stats.fleet_summary.offline)} />
-                    <Metric label="Catching up" value={formatCount(stats.fleet_summary.catching_up)} />
+                    <Metric label="Catching up" value={fleetCatchingValue} hint={fleetCatchingHint} />
                     <Metric
                       label="Mirrored signals"
                       value={formatCount(stats.fleet_summary.mirrored_signals)}
                       hint={`${formatCount(stats.fleet_summary.pending_inbox)} pending inbox`}
                     />
                   </div>
+                  ) : <p className="text-[12px] text-[#657794] mt-2">Fleet status unavailable</p>}
                 </div>
               ) : (
                 <div className="mt-4 pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-[12px]">
@@ -870,7 +954,7 @@ export const OverviewPage: React.FC = () => {
             <section className="fx-card p-5 border border-[#CBD5E1] bg-white flex flex-col justify-between">
               <div>
                 <h3 className={`${sectionTitle} mb-1`}>Data quality</h3>
-                <p className={`${sectionHint} mb-3`}>Current quality of all signals</p>
+
               </div>
 
               {qualityCounts.total === 0 ? (
@@ -922,7 +1006,7 @@ export const OverviewPage: React.FC = () => {
               <div className="flex flex-wrap items-start justify-between gap-3 pb-3 border-b border-slate-100">
                 <div>
                   <h3 className={sectionTitle}>Data growth &amp; storage</h3>
-                  <p className={sectionHint}>Raw history for this tenant · on-disk storage and recording state</p>
+
                 </div>
                 <span
                   className="text-[12px] text-[#657794] flex items-center gap-1.5"
@@ -1014,7 +1098,7 @@ export const OverviewPage: React.FC = () => {
               <div className="flex items-center justify-between pb-3 border-b border-slate-100">
                 <div>
                   <h3 className={sectionTitle}>Recent activity</h3>
-                  <p className={sectionHint}>Changes recorded on this installation</p>
+
                 </div>
                 <button
                   type="button"
@@ -1068,28 +1152,38 @@ export const OverviewPage: React.FC = () => {
             <section className="fx-card p-5 border border-[#CBD5E1] bg-white min-w-0">
               <div className="pb-3 border-b border-slate-100">
                 <h3 className={sectionTitle}>Reliability &amp; faults</h3>
-                <p className={sectionHint}>Disconnects, failed writes and degraded connections</p>
+
               </div>
 
               <div className="grid grid-cols-2 gap-3 mt-3">
                 <Metric label="Disconnects 24 h" value={formatCount(reliability?.disconnects_24h)} />
                 <Metric label="Disconnects 7 d" value={formatCount(reliability?.disconnects_7d)} />
                 <Metric label="Recoveries 24 h" value={formatCount(reliability?.recoveries_24h)} />
-                <Metric label="Failed writes 24 h" value={formatCount(reliability?.failed_writes_24h)} />
+                <Metric
+                  label="Historian rejects 24 h"
+                  value={formatCount(reliability?.failed_writes_24h)}
+
+                />
               </div>
 
               <div className="mt-4">
                 <div className="flex items-center justify-between">
                   <span className="text-[11px] text-[#657794] uppercase font-semibold">Degraded connections</span>
                   <span className="text-[11px] text-[#657794] tabular-nums">
-                    {reliability?.degraded_connections?.length ?? 0}
+                    {stats ? conn.degraded : '—'}
                   </span>
                 </div>
                 {(reliability?.degraded_connections?.length ?? 0) === 0 ? (
-                  <div className="flex items-center gap-2 text-[12px] text-[#0DBA67] py-3">
-                    <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span>No degraded connections.</span>
-                  </div>
+                  conn.degraded > 0 || conn.unknown > 0 || connectionLost || !stats ? (
+                    <p className="text-[12px] text-[#657794] py-3">
+                      {conn.degraded > 0 ? 'Degraded connections reported; individual details unavailable.' : 'Current connection health is incomplete.'}
+                    </p>
+                  ) : (
+                    <div className="flex items-center gap-2 text-[12px] text-[#0DBA67] py-3">
+                      <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
+                      <span>No degraded connections.</span>
+                    </div>
+                  )
                 ) : (
                   <ul className="divide-y divide-slate-100 mt-1">
                     {(reliability?.degraded_connections || []).map((item) => (

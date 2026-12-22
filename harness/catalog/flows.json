@@ -571,7 +571,7 @@
       {
         "path": "apps/center/src/factorix/transport/background/health_loop.py",
         "symbol": "run_edge_sender_cycle",
-        "note": "On an Edge the same tick loop drives heartbeat, catalog sync, backfill polling and the sender cycle, so a stalled loop delays all of them together."
+        "note": "The background leader runs independent bounded sender, materializer, catalog, backfill and recovery cycles in fresh sessions; heartbeat is not coupled to their network I/O."
       },
       {
         "path": "apps/center/src/factorix/application/replication/delivery.py",

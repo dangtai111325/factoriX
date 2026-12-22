@@ -80,6 +80,7 @@ export interface SourceBinding {
   destination_column: string;
   row_assembly_policy?: RowAssemblyPolicy | null;
   recording_mode?: RecordingMode | null;
+  interval_ms?: number | null;
   status: 'ACTIVE' | 'PAUSED' | 'UNBOUND';
   last_sample_at?: string | null;
   last_quality?: string | null;
@@ -173,7 +174,15 @@ export interface TDSubtable {
   is_system?: boolean;
   managed?: boolean;
   revision?: number | null;
-  recording?: { mode?: string; state?: string; failed?: number; last_error?: string | null; last_write_at?: string | null } | null;
+  recording?: {
+    mode?: string;
+    row_assembly?: RowAssemblyPolicy | string | null;
+    interval_ms?: number | null;
+    state?: string;
+    failed?: number;
+    last_error?: string | null;
+    last_write_at?: string | null;
+  } | null;
 }
 
 // ============================================================================
@@ -471,6 +480,7 @@ export interface CreateSubtableIntent {
   bindings: FieldBindingIntent[];
   row_assembly_policy: RowAssemblyPolicy;
   recording_mode: RecordingMode;
+  interval_ms?: number | null;
   max_age_seconds?: number | null;
   time_bucket_seconds?: number | null;
   start_recording?: boolean;
@@ -508,8 +518,8 @@ export async function getTDTopology(params?: {
 
 // --- Databases ---
 
-export async function listDatabases(): Promise<PaginatedList<TDDatabase>> {
-  return api('/api/v1/storage/td/databases');
+export async function listDatabases(signal?: AbortSignal): Promise<PaginatedList<TDDatabase>> {
+  return api('/api/v1/storage/td/databases', { signal });
 }
 
 export async function getDatabase(nameOrId: string): Promise<TDDatabase> {
@@ -666,7 +676,13 @@ export interface StoragePlan {
     source_kind: string; model_id?: string | null; model_field_path?: string | null;
     signal_id?: string | null; target_column: string; source_data_type?: string; model_name?: string;
   }[] | null;
-  recording?: { mode: RecordingMode; row_assembly: RowAssemblyPolicy; start_recording: boolean; identity_paths: string[] } | null;
+  recording?: {
+    mode: RecordingMode;
+    row_assembly: RowAssemblyPolicy;
+    start_recording: boolean;
+    identity_paths: string[];
+    interval_ms?: number | null;
+  } | null;
 }
 
 /** POST /api/v1/storage/td/plan — validation + the DDL the backend will execute (Review step). */
@@ -795,6 +811,50 @@ export async function discardStorageDraft(id: string): Promise<{ id: string; sta
   return api(`/api/v1/storage/td/drafts/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
+export interface RecordingStream {
+  recording?: string;
+  binding_status?: string;
+  token: string;
+  database: string;
+  subtable?: string;
+  column?: string;
+  origin_label?: string;
+  origin_installation_id?: string;
+  source_kind: 'signal' | 'model_field';
+  model_name?: string;
+  field_path?: string;
+  signal_key?: string;
+  label?: string;
+  machine?: { name?: string; code?: string } | null;
+  unit?: string | null;
+  raw_policy?: 'INHERIT' | 'OFF' | 'INSTALLATION_OFF' | null;
+  raw_changed_at?: string | null;
+  expected_interval_ms?: number | null;
+  managed_count?: number;
+  mode?: string | null;
+  interval_ms?: number | null;
+  state: string;
+  target_receipt?: {
+    pending: number;
+    failed: number;
+    first_ack: string | null;
+    last_ack: string | null;
+  } | null;
+}
+
+export interface RecordingPage {
+  items: RecordingStream[];
+  total: number;
+  page: number;
+  page_size: number;
+  raw_database: string;
+  raw_enabled: boolean;
+}
+
+export function listRecordingStreams(params: URLSearchParams, signal: AbortSignal): Promise<RecordingPage> {
+  return api(`/api/v1/storage/recording/streams?${params}`, { signal });
+}
+
 export interface RecordingStatus {
   pending: number;
   failed: number;
@@ -830,11 +890,14 @@ export async function purgeStorageObject(objectId: string, confirmName: string):
   );
 }
 
-/** FactoriX-owned objects (operational history / snapshots): read-only in the Storage UI. */
-export const SYSTEM_STABLES = new Set(['op_bool', 'op_float64', 'op_int64', 'op_string', 'op_json', 'model_snapshots']);
+/** FactoriX-owned objects (operational history, snapshots, replica history): read-only in the Storage UI. */
+export const SYSTEM_STABLES = new Set(['op_bool', 'op_float64', 'op_int64', 'op_string', 'op_json', 'model_snapshots',
+  'rep_bool', 'rep_float64', 'rep_int64', 'rep_string', 'rep_json']);
 export function isSystemStorageName(name: string | null | undefined): boolean {
   if (!name) return false;
-  return SYSTEM_STABLES.has(name) || name.startsWith('op_') || name.startsWith('ms_');
+  const key = name.toLowerCase();
+  return SYSTEM_STABLES.has(key) || key.startsWith('op_') || key.startsWith('ms_') ||
+    /^rep_[a-z0-9_]+_(?:bool|float64|int64|string|json)_[0-9a-f]{32}$/.test(key);
 }
 
 // --- Generic object lookup (by objectId which may be db/stable/subtable) ---

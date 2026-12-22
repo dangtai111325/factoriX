@@ -9,6 +9,7 @@ import { getStorageObject, TDStable, TDSubtable } from '../../lib/storagePhysica
 import { ErrorBanner, LoadingBlock, WizardHeader, cardCls } from '../historian/hsUi';
 import { StorageLifecycleDialog, LifecycleTarget, lifecycleTargetOf, isProtectedTarget } from './StorageLifecycleDialog';
 import { useStorageBackTarget } from './wizards/WizardShared';
+import { StoredEventVerificationPanel } from './StoredEventVerification';
 import { useCatalogSync } from '../../lib/catalogSync';
 import {
   BindingsList,
@@ -190,7 +191,33 @@ export const StorageObjectDetailPage: React.FC = () => {
             <TagsTable tags={subObj.tag_values || []} withValues />
           </div>
         )}
-        {activeTab === 'bindings' && subObj && <BindingsList subtable={subObj} />}
+        {activeTab === 'bindings' && subObj && (
+          <div className="space-y-4">
+            <BindingsList subtable={subObj} />
+            {(() => {
+              const cols = (subObj.bindings || [])
+                .map((raw) => {
+                  const b = raw as typeof raw & { column_name?: string; target_column?: string; destination_column?: string };
+                  return b.column_name || b.target_column || b.destination_column || '';
+                })
+                .filter(Boolean);
+              if (!cols.length) return null;
+              const recordingActive = Boolean(
+                (subObj as unknown as { write_active?: boolean }).write_active ||
+                  String((subObj as unknown as { recording?: { state?: string } }).recording?.state || '').toUpperCase() === 'ACTIVE',
+              );
+              return (
+                <StoredEventVerificationPanel
+                  database={subObj.database_name}
+                  subtable={subObj.physical_name}
+                  columns={cols}
+                  startRecording={recordingActive}
+                  objectId={objectId}
+                />
+              );
+            })()}
+          </div>
+        )}
         {activeTab === 'ddl' && <DdlBlock obj={objectData} />}
       </section>
 

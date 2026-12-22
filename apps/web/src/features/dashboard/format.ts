@@ -78,6 +78,17 @@ export function formatValue(v: unknown, opts: FormatOptions = {}): string {
   return `${opts.prefix ?? ''}${body}${isNumber(v) ? unit : ''}${opts.suffix ?? ''}`;
 }
 
+export function edgeDisplayName(label: string): string {
+  return /^edge\b/i.test(label.trim()) ? label.trim() : `Edge ${label.trim()}`.trim();
+}
+
+/** Older KPI documents used a manual suffix for units. Show it only once. */
+export function kpiSuffix(unit: string | null, suffix: string, showUnit: boolean, mode: ValueMode): string {
+  const symbol = unit?.trim();
+  if (!showUnit || !symbol || mode === 'count') return suffix;
+  return ` ${symbol}${suffix.trim() === symbol ? '' : suffix}`;
+}
+
 /** Highest threshold whose value ≤ v wins; below all → base. Non-numbers → base. */
 export function thresholdColor(v: unknown, thresholds: Threshold[] | undefined, base: string): string {
   if (!isNumber(v) || !thresholds?.length) return base;

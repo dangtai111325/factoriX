@@ -17,8 +17,11 @@ import logging
 from typing import Any, Literal
 from uuid import UUID
 
+from sqlalchemy import text
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.replication.read_access import replica_grants
 from factorix.modules.common import fetch_all, fetch_one, utcnow
 
 logger = logging.getLogger(__name__)
@@ -39,8 +42,34 @@ TYPE_COMPATIBILITY_MAP: dict[str, set[str]] = {
     "string": {"VARCHAR", "NCHAR", "BINARY"},
     "enum": {"VARCHAR", "NCHAR", "BINARY", "INT", "TINYINT"},
     "json": {"JSON", "VARCHAR", "NCHAR", "VARBINARY"},
-    "timestamp": {"TIMESTAMP", "BIGINT"},
+    "timestamp": {"TIMESTAMP", "BIGINT", "VARCHAR", "NCHAR"},
 }
+
+# Data type aliases reported by collectors, Data Models and Edge mirrors -> canonical source type.
+SOURCE_TYPE_ALIASES: dict[str, str] = {
+    "float32": "float64", "double": "float64", "real": "float64", "float": "float64", "number": "float64",
+    "int32": "int64", "int": "int64", "integer": "int64", "bigint": "int64", "smallint": "int64",
+    "boolean": "bool", "text": "string", "str": "string", "varchar": "string", "char": "string",
+    "datetime": "timestamp", "date": "timestamp", "object": "json", "array": "json",
+}
+
+
+def normalize_source_type(source_type: Any) -> str:
+    """Canonical lower-case source type (aliases such as float32/double/boolean/text resolved)."""
+    raw = str(source_type or "").strip().lower()
+    return SOURCE_TYPE_ALIASES.get(raw, raw)
+
+
+async def _safe_fetch_all(session: AsyncSession, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Read mirrored/replica tables without aborting an active transaction on partial schemas."""
+    if not isinstance(session, AsyncSession):
+        return []
+    try:
+        async with session.begin_nested():
+            res = await session.execute(text(sql), params)
+            return [dict(r) for r in res.mappings().all()]
+    except SQLAlchemyError:
+        return []
 
 
 @dataclass
@@ -95,184 +124,218 @@ class StorageBindingService:
         limit: int,
     ) -> dict[str, Any]:
         """Resources organized in a tree or flat resource list with their signals/models."""
-        res_rows = await fetch_all(
-            session,
-            """
-            SELECT r.id, r.name, r.code, r.site_id, r.parent_id, r.status,
-                   rt.key AS type_key
-            FROM resources r
-            JOIN resource_types rt ON rt.id = r.type_id
-            WHERE r.tenant_id = :tenant_id
-            ORDER BY r.name
-            LIMIT 500
-            """,
-            {"tenant_id": tenant_id},
-        )
+        from factorix.application.live.freshness_service import freshness_service
+        from factorix.application.replication.adapters import _effective_link
 
-        res_name_map = {str(r["id"]): str(r["name"]) for r in res_rows}
-
-        sig_rows = await fetch_all(
-            session,
-            """
-            SELECT s.id, s.resource_id, s.key, s.data_type, s.unit, s.status,
-                   s.expected_interval_ms, l.quality, l.last_acquired_at
+        page_limit = max(1, min(500, limit))
+        leaf_limit = page_limit * 10
+        params = {"tid": tenant_id, "needle": (search or "").strip().lower(), "n": leaf_limit + 1}
+        local_query = """
+            SELECT s.id,s.resource_id,s.key,s.display_name,s.data_type,s.unit,s.status,s.expected_interval_ms,
+                   l.quality,l.last_acquired_at,r.name AS resource_name,r.code AS resource_code,
+                   r.parent_id,r.site_id,rt.key AS type_key
             FROM signal_definitions s
-            LEFT JOIN latest_signal_state l ON l.tenant_id = s.tenant_id AND l.signal_id = s.id
-            WHERE s.tenant_id = :tenant_id AND s.status = 'ACTIVE'
-            ORDER BY s.key
-            LIMIT 1000
-            """,
-            {"tenant_id": tenant_id},
-        )
-
-        now = utcnow()
-        flat_leaves: list[dict[str, Any]] = []
-        sigs_by_resource: dict[str, list[dict[str, Any]]] = {}
-        for s in sig_rows:
-            rid = str(s["resource_id"]) if s.get("resource_id") else "unassigned"
-            r_name = res_name_map.get(rid, "Unassigned")
-            sig_id = str(s["id"])
-            can_id = f"sig:{sig_id}"
-            raw_qual = str(s.get("quality") or "UNKNOWN").upper()
-            last_acq = s.get("last_acquired_at")
-            exp_intv_ms = int(s.get("expected_interval_ms") or 1000)
-            if last_acq is not None:
-                diff_s = (now - last_acq).total_seconds()
-                fresh = "FRESH" if diff_s <= max(exp_intv_ms * 3 / 1000.0, 15.0) else "STALE"
-            else:
-                fresh = "UNKNOWN"
-            item = {
-                "kind": "signal",
-                "id": can_id,
-                "canonical_id": can_id,
-                "signal_id": sig_id,
-                "tenant_id": str(tenant_id),
-                "key": str(s["key"]),
-                "name": str(s["key"]),
-                "display_name": f"{r_name} / {s['key']}",
-                "display_path": f"{r_name} / {s['key']}",
-                "path": f"{r_name} / {s['key']}",
-                "data_type": str(s["data_type"]),
-                "unit": s.get("unit"),
-                "status": str(s["status"]),
-                "quality": raw_qual,
-                "freshness": fresh,
-                "resource_id": rid if rid != "unassigned" else None,
-                "resource_name": r_name,
-                "expected_interval_ms": s.get("expected_interval_ms"),
-            }
-            if not search or search.lower() in item["name"].lower() or search.lower() in r_name.lower():
-                sigs_by_resource.setdefault(rid, []).append(item)
-                flat_leaves.append(item)
-
-        resources: list[dict[str, Any]] = []
-        for r in res_rows:
-            rid = str(r["id"])
-            attached = sigs_by_resource.get(rid, [])
-            if search and not attached and search.lower() not in str(r["name"]).lower():
+            LEFT JOIN resources r ON r.id=s.resource_id AND r.tenant_id=s.tenant_id AND r.archived_at IS NULL AND r.status='ACTIVE'
+            LEFT JOIN resource_types rt ON rt.id=r.type_id
+            LEFT JOIN latest_signal_state l ON l.tenant_id=s.tenant_id AND l.signal_id=s.id
+            WHERE s.tenant_id=:tid AND s.status='ACTIVE' AND (s.resource_id IS NULL OR r.id IS NOT NULL)
+              AND strpos(lower(concat_ws(' ',s.key,s.display_name,s.data_type,s.unit,r.name,r.code)),:needle)>0
+            """
+        local = await fetch_all(session, local_query + " ORDER BY s.key,s.id LIMIT :n", params)
+        mirror_query = """
+            SELECT rs.center_id AS id,rs.mapped_resource_id AS resource_id,rs.key,rs.display_name,rs.data_type,rs.unit,
+                   rs.status,rs.expected_interval_ms,rs.origin_installation_id,fi.label AS origin_label,fi.link_status,fi.last_seen_at,
+                   rl.source_quality AS quality,rl.event_time AS last_acquired_at,
+                   rr.name AS resource_name,rr.code AS resource_code,rr.type_key,rr.mapped_parent_id AS parent_id
+            FROM replica_signals rs
+            JOIN fleet_installations fi ON fi.tenant_id=rs.tenant_id AND fi.origin_installation_id=rs.origin_installation_id
+              AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
+            JOIN replica_identity_map im ON im.tenant_id=rs.tenant_id AND im.center_id=rs.center_id
+              AND im.origin_installation_id=rs.origin_installation_id AND im.origin_id=rs.origin_id
+              AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='signal'
+            LEFT JOIN replica_resources rr ON rr.tenant_id=rs.tenant_id AND rr.center_id=rs.mapped_resource_id
+              AND rr.origin_installation_id=rs.origin_installation_id AND rr.accessible AND rr.status='ACTIVE'
+              AND EXISTS (SELECT 1 FROM replica_identity_map rm WHERE rm.tenant_id=rr.tenant_id AND rm.center_id=rr.center_id
+                AND rm.origin_installation_id=rr.origin_installation_id AND rm.origin_id=rr.origin_id
+                AND rm.origin_tenant_id=fi.origin_tenant_id AND rm.kind='resource')
+            LEFT JOIN replica_latest rl ON rl.tenant_id=rs.tenant_id AND rl.mapped_source_id=rs.center_id
+              AND rl.representation='signal' AND rl.origin_installation_id=rs.origin_installation_id AND rl.origin_tenant_id=fi.origin_tenant_id
+            WHERE rs.tenant_id=:tid AND rs.accessible AND rs.status='ACTIVE' AND (rs.mapped_resource_id IS NULL OR rr.center_id IS NOT NULL)
+              AND strpos(lower(concat_ws(' ',rs.key,rs.display_name,rs.data_type,rs.unit,rr.name,rr.code,fi.label)),:needle)>0
+            """
+        mirrors = await fetch_all(session, mirror_query + " ORDER BY rs.key,rs.center_id LIMIT :n", params)
+        grants = await replica_grants(session, tenant_id, [row["id"] for row in mirrors])
+        mirrors = [row for row in mirrors if grants.get(row["id"])]
+        selected = sorted([*local, *mirrors], key=lambda r: (str(r["key"]), str(r["id"])))
+        truncated = len(selected) > leaf_limit
+        selected = selected[:leaf_limit]
+        ids = [r["id"] for r in selected]
+        bound_rows = await fetch_all(session, """
+            SELECT signal_id,canonical_source_id,policy_config_json,physical_db,physical_subtable,target_column
+            FROM storage_bindings WHERE tenant_id=:tid AND status='ACTIVE' AND source_kind='signal'
+              AND (signal_id=ANY(CAST(:ids AS uuid[])) OR (signal_id IS NULL AND canonical_source_id=ANY(CAST(:canonical AS text[]))))
+            ORDER BY physical_db,physical_subtable,target_column
+        """, {"tid": tenant_id, "ids": ids, "canonical": [f"sig:{sid}" for sid in ids]}) if ids else []
+        owners = {}
+        for row in bound_rows:
+            cfg = row.get("policy_config_json") or {}
+            if isinstance(cfg, str):
+                cfg = json.loads(cfg)
+            replica = cfg.get("source_origin") == "REPLICA"
+            if bool(row.get("signal_id")) == replica:
                 continue
-            resources.append({
-                "id": rid,
-                "name": str(r["name"]),
-                "code": str(r["code"]),
-                "site_id": str(r["site_id"]) if r.get("site_id") else None,
-                "parent_id": str(r["parent_id"]) if r.get("parent_id") else None,
-                "type_key": str(r["type_key"]),
-                "signals": attached,
-                "signals_count": len(attached),
+            sid = str(row.get("signal_id") or row["canonical_source_id"].removeprefix("sig:"))
+            owner = (sid, cfg.get("origin_installation_id") if replica else None)
+            owners.setdefault(owner, {"database": row["physical_db"], "subtable": row["physical_subtable"], "column": row["target_column"]})
+        groups = {}
+        leaves = []
+        now = utcnow()
+        for row in selected:
+            sid = str(row["id"])
+            rid = str(row["resource_id"]) if row.get("resource_id") else None
+            origin = str(row["origin_installation_id"]) if row.get("origin_installation_id") else None
+            label = row.get("origin_label") or ""
+            link = _effective_link(row, now=now) if origin else None
+            name = row.get("resource_name") or "Unassigned"
+            fresh = freshness_service().classify(signal_id=row["id"], last_acquired_at=row.get("last_acquired_at"),
+                                               now=now, expected_interval_ms=row.get("expected_interval_ms"))
+            if origin and link != "ONLINE" and row.get("last_acquired_at") is not None:
+                fresh = "STALE"
+            item = {
+                "kind": "signal", "id": f"sig:{sid}", "canonical_id": f"sig:{sid}", "signal_id": sid,
+                "tenant_id": str(tenant_id), "key": row["key"], "name": row["display_name"],
+                "display_name": f"{label} · {name} / {row['key']}" if origin else f"{name} / {row['key']}",
+                "data_type": row["data_type"], "unit": row.get("unit"), "status": row["status"],
+                "quality": row.get("quality") or "UNKNOWN", "freshness": fresh, "resource_id": rid,
+                "resource_name": name, "expected_interval_ms": row.get("expected_interval_ms"),
+                "origin_installation_id": origin, "origin_label": label, "link_status": link,
+                "replicated": bool(origin), "read_only": bool(origin), "bound_to": owners.get((sid, origin)),
+            }
+            item["display_path"] = item["display_name"]
+            item["path"] = f"{name} / {row['key']}"
+            if origin:
+                item["provenance"] = {"owner_kind": "EDGE_MIRROR", "origin_installation_id": origin,
+                                      "origin_label": label, "link_status": link, "effective_mode": "LATEST"}
+            leaves.append(item)
+            key = rid or f"unassigned:{origin or 'local'}"
+            group = groups.setdefault(key, {
+                "id": key, "name": name, "code": row.get("resource_code") or "",
+                "site_id": str(row["site_id"]) if row.get("site_id") else None,
+                "parent_id": str(row["parent_id"]) if row.get("parent_id") else None,
+                "type_key": row.get("type_key") or "resource", "signals": [], "signals_count": 0,
+                "origin_label": label, "origin_installation_id": origin, "read_only": bool(origin), "replicated": bool(origin),
             })
+            group["signals"].append(item)
+            group["signals_count"] += 1
+        local_resource_query = """
+            SELECT r.id,r.name,r.code,r.parent_id,r.site_id,rt.key AS type_key,1 AS marker
+            FROM resources r JOIN resource_types rt ON rt.id=r.type_id
+            WHERE r.tenant_id=:tid AND r.archived_at IS NULL AND r.status='ACTIVE'
+              AND strpos(lower(concat_ws(' ',r.name,r.code)),:needle)>0
+            """
+        local_resources = await fetch_all(session, local_resource_query + " ORDER BY r.name,r.id LIMIT :groups", {**params,"groups":page_limit+1})
+        mirror_resource_query = """
+            SELECT rr.center_id AS id,rr.name,rr.code,rr.mapped_parent_id AS parent_id,rr.type_key,
+                   rr.origin_installation_id,fi.label AS origin_label,1 AS marker
+            FROM replica_resources rr JOIN fleet_installations fi ON fi.tenant_id=rr.tenant_id AND fi.origin_installation_id=rr.origin_installation_id
+            JOIN replica_identity_map im ON im.tenant_id=rr.tenant_id AND im.center_id=rr.center_id
+              AND im.origin_installation_id=rr.origin_installation_id AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='resource' AND im.origin_id=rr.origin_id
+            WHERE rr.tenant_id=:tid AND rr.status='ACTIVE' AND rr.accessible AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
+              AND strpos(lower(concat_ws(' ',rr.name,rr.code,fi.label)),:needle)>0
+            """
+        mirror_resources = await fetch_all(session, mirror_resource_query + " ORDER BY rr.name,rr.center_id LIMIT :groups", {**params,"groups":page_limit+1})
+        for row in [*local_resources,*mirror_resources]:
+            rid=str(row['id'])
+            origin=str(row['origin_installation_id']) if row.get('origin_installation_id') else None
+            groups.setdefault(rid,{"id":rid,"name":row['name'],"code":row['code'],"type_key":row['type_key'],"parent_id":str(row['parent_id']) if row.get('parent_id') else None,"site_id":str(row['site_id']) if row.get('site_id') else None,"signals":[],"signals_count":0,"origin_installation_id":origin,"origin_label":row.get('origin_label'),"read_only":bool(origin),"replicated":bool(origin)})
+        count_row = await fetch_one(session, f"""
+            WITH local_matches AS ({local_query}), mirror_matches AS ({mirror_query}),
+                 local_resources AS ({local_resource_query}), mirror_resources AS ({mirror_resource_query})
+            SELECT count(*) AS total FROM (
+                SELECT coalesce(resource_id::text, 'unassigned:local') AS id FROM local_matches
+                UNION SELECT coalesce(resource_id::text, concat('unassigned:',origin_installation_id::text)) FROM mirror_matches
+                UNION SELECT id::text FROM local_resources
+                UNION SELECT id::text FROM mirror_resources
+            ) AS matching_resource_ids
+        """, params)
+        total = int(count_row["total"] if count_row else 0)
+        resources = list(groups.values())
+        context, context_truncated = await self._hierarchy_context(session, tenant_id, resources)
+        for resource in resources:
+            path = context.get(resource['id'])
+            if path:
+                resource.update(parent_id=path['parent_id'], name=path['name'])
+        emitted = {r["id"] for r in resources[:page_limit]}
+        ancestors = [row for rid, row in context.items() if rid not in emitted]
+        return {"view": "hierarchy", "items": resources[:page_limit], "groups": resources[:page_limit],
+                "sources": leaves, "leaves": leaves, "total": total, "ancestors": ancestors[:5000],
+                "truncated": truncated or total > page_limit or context_truncated or len(ancestors)>5000}
 
-        # Merge replicated Edge resources & signals for Central Storage Bindings (EDGE-014)
-        try:
-            rep_res = await fetch_all(
-                session,
-                """
-                SELECT r.center_id AS id, r.name, r.code, r.mapped_parent_id AS parent_id, r.type_key,
-                       fi.label AS origin_label
-                FROM replica_resources r
-                JOIN fleet_installations fi
-                  ON fi.tenant_id = r.tenant_id AND fi.origin_installation_id = r.origin_installation_id
-                WHERE r.tenant_id = :tid AND r.accessible = TRUE AND r.status = 'ACTIVE'
-                ORDER BY r.name LIMIT 500
-                """,
-                {"tid": tenant_id},
-            )
-            rep_sigs = await fetch_all(
-                session,
-                """
-                SELECT rs.center_id AS id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name,
-                       rs.data_type, rs.unit, rs.status, rs.expected_interval_ms,
-                       fi.label AS origin_label, fi.link_status, rl.source_quality, rl.event_time
-                FROM replica_signals rs
-                JOIN fleet_installations fi
-                  ON fi.tenant_id = rs.tenant_id AND fi.origin_installation_id = rs.origin_installation_id
-                LEFT JOIN replica_latest rl
-                  ON rl.tenant_id = rs.tenant_id AND rl.mapped_source_id = rs.center_id AND rl.representation = 'signal'
-                WHERE rs.tenant_id = :tid AND rs.accessible = TRUE AND rs.status = 'ACTIVE'
-                ORDER BY rs.key LIMIT 1000
-                """,
-                {"tid": tenant_id},
-            )
-            rep_res_names = {str(rr["id"]): str(rr["name"]) for rr in rep_res}
-            for s in rep_sigs:
-                rid = str(s["resource_id"]) if s.get("resource_id") else "unassigned"
-                r_name = rep_res_names.get(rid, "Edge Resource")
-                sig_id = str(s["id"])
-                can_id = f"sig:{sig_id}"
-                online = str(s.get("link_status") or "").upper() == "ONLINE"
-                qual = str(s.get("source_quality") or "UNKNOWN").upper() if online else "STALE"
-                item = {
-                    "kind": "signal",
-                    "id": can_id,
-                    "canonical_id": can_id,
-                    "signal_id": sig_id,
-                    "tenant_id": str(tenant_id),
-                    "key": str(s["key"]),
-                    "name": str(s.get("display_name") or s["key"]),
-                    "display_name": f"{s.get('origin_label') or 'Edge'} · {r_name} / {s['key']}",
-                    "display_path": f"{s.get('origin_label') or 'Edge'} · {r_name} / {s['key']}",
-                    "path": f"{r_name} / {s['key']}",
-                    "data_type": str(s["data_type"]),
-                    "unit": s.get("unit"),
-                    "status": str(s["status"]),
-                    "quality": qual,
-                    "freshness": "FRESH" if online else "STALE",
-                    "resource_id": rid if rid != "unassigned" else None,
-                    "resource_name": r_name,
-                    "expected_interval_ms": s.get("expected_interval_ms"),
-                    "origin_label": s.get("origin_label"),
-                    "replicated": True,
-                }
-                if not search or search.lower() in item["display_name"].lower():
-                    sigs_by_resource.setdefault(rid, []).append(item)
-                    flat_leaves.append(item)
-            for rr in rep_res:
-                rid = str(rr["id"])
-                attached = sigs_by_resource.get(rid, [])
-                if search and not attached and search.lower() not in str(rr["name"]).lower():
-                    continue
-                resources.append({
-                    "id": rid,
-                    "name": f"{rr.get('origin_label') or 'Edge'} · {rr['name']}",
-                    "code": str(rr["code"]),
-                    "site_id": None,
-                    "parent_id": str(rr["parent_id"]) if rr.get("parent_id") else None,
-                    "type_key": str(rr["type_key"]),
-                    "signals": attached,
-                    "signals_count": len(attached),
-                    "replicated": True,
-                })
-        except Exception:
-            pass
+    async def _hierarchy_context(self, session, tenant_id, resources):
+        """Resolve only selected owners and their ancestor closure (depth 16, bounded context)."""
+        from factorix.application.replication.mounts import _project_origin_mount_rows
 
-        return {
-            "view": "hierarchy",
-            "items": resources[:limit],
-            "groups": resources[:limit],
-            "sources": flat_leaves[:limit * 10],
-            "leaves": flat_leaves[:limit * 10],
-            "total": len(resources),
-        }
+        local_ids = [UUID(r['id']) for r in resources if not r['id'].startswith('unassigned:') and not r.get('replicated')]
+        mirror_ids = [UUID(r['id']) for r in resources if not r['id'].startswith('unassigned:') and r.get('replicated')]
+        context = {}
+        truncated = False
+        if mirror_ids:
+            rows = await fetch_all(session, """
+                WITH RECURSIVE chain AS (
+                    SELECT rr.center_id,rr.mapped_parent_id,rr.origin_installation_id,1 AS depth,ARRAY[rr.center_id] AS seen
+                    FROM replica_resources rr WHERE rr.tenant_id=:tid AND rr.center_id=ANY(CAST(:ids AS uuid[]))
+                    UNION ALL
+                    SELECT rr.center_id,rr.mapped_parent_id,rr.origin_installation_id,c.depth+1,c.seen||rr.center_id
+                    FROM chain c JOIN replica_resources rr ON rr.center_id=c.mapped_parent_id AND rr.tenant_id=:tid
+                      AND rr.origin_installation_id=c.origin_installation_id AND rr.accessible AND rr.status='ACTIVE'
+                    WHERE c.depth<17 AND NOT rr.center_id=ANY(c.seen)
+                )
+                SELECT DISTINCT rr.center_id,rr.origin_id,rr.mapped_parent_id,rr.mapped_type_id,rr.type_key,rr.code,rr.name,
+                    rr.description,rr.status,rr.revision,rr.origin_installation_id,fi.id AS fleet_installation_id,
+                    fi.label AS edge_label,fi.link_status,fi.last_seen_at
+                FROM chain c JOIN replica_resources rr ON rr.center_id=c.center_id AND rr.tenant_id=:tid
+                JOIN fleet_installations fi ON fi.tenant_id=rr.tenant_id AND fi.origin_installation_id=rr.origin_installation_id
+                JOIN replica_identity_map im ON im.tenant_id=rr.tenant_id AND im.center_id=rr.center_id AND im.origin_id=rr.origin_id
+                   AND im.origin_installation_id=rr.origin_installation_id AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='resource'
+                WHERE rr.accessible AND rr.status='ACTIVE' AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
+                ORDER BY rr.center_id LIMIT 10001
+            """, {"tid":tenant_id,"ids":mirror_ids})
+            truncated = len(rows)>10000
+            rows=rows[:10000]
+            mounts=await fetch_all(session,"""
+                SELECT em.id AS mount_id,em.fleet_installation_id,em.origin_installation_id,em.origin_root_id,em.center_parent_id,
+                       em.alias AS mount_alias,fi.label AS edge_label,fi.link_status,fi.last_seen_at,
+                       cp.id AS center_parent_exists,cp.site_id AS center_parent_site_id,cp.path_code AS center_parent_path_code,cp.name AS center_parent_name
+                FROM edge_mounts em JOIN fleet_installations fi ON fi.id=em.fleet_installation_id AND fi.tenant_id=em.tenant_id AND fi.origin_installation_id=em.origin_installation_id
+                LEFT JOIN resources cp ON cp.id=em.center_parent_id AND cp.tenant_id=em.tenant_id AND cp.archived_at IS NULL AND cp.status='ACTIVE'
+                WHERE em.tenant_id=:tid AND em.status='ACTIVE' AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
+                  AND em.origin_installation_id=ANY(CAST(:origins AS uuid[]))
+            """,{"tid":tenant_id,"origins":list({r['origin_installation_id'] for r in rows})})
+            for row in rows:
+                rid=str(row['center_id'])
+                context[rid]={"id":rid,"name":f"{row['edge_label']} · {row['name']}","code":row['code'],"type_key":row['type_key'],"parent_id":str(row['mapped_parent_id']) if row['mapped_parent_id'] else None,"read_only":True,"replicated":True,"origin_label":row['edge_label']}
+            for mount in mounts:
+                scoped=[r for r in rows if r['origin_installation_id']==mount['origin_installation_id']]
+                projected,_=_project_origin_mount_rows(mount,scoped,{}, {},now=utcnow())
+                for row in projected:
+                    context[row['id']]['parent_id']=row['parent_id']
+                if projected and mount.get('center_parent_exists'):
+                    local_ids.append(mount['center_parent_id'])
+        if local_ids:
+            rows=await fetch_all(session,"""
+                WITH RECURSIVE chain AS (
+                    SELECT id,parent_id,1 AS depth,ARRAY[id] AS seen FROM resources WHERE tenant_id=:tid AND id=ANY(CAST(:ids AS uuid[])) AND archived_at IS NULL AND status='ACTIVE'
+                    UNION ALL
+                    SELECT r.id,r.parent_id,c.depth+1,c.seen||r.id FROM chain c JOIN resources r ON r.id=c.parent_id AND r.tenant_id=:tid
+                    WHERE c.depth<17 AND NOT r.id=ANY(c.seen) AND r.archived_at IS NULL AND r.status='ACTIVE'
+                )
+                SELECT DISTINCT r.id,r.parent_id,r.name,r.code,rt.key AS type_key FROM chain c JOIN resources r ON r.id=c.id AND r.tenant_id=:tid
+                JOIN resource_types rt ON rt.id=r.type_id ORDER BY r.id LIMIT 10001
+            """,{"tid":tenant_id,"ids":local_ids})
+            truncated=truncated or len(rows)>10000
+            for row in rows[:10000]:
+                rid=str(row['id']);context[rid]={**row,"id":rid,"parent_id":str(row['parent_id']) if row['parent_id'] else None}
+        return context,truncated
 
     # ------------------------------------------------------------------
     # Perspective 2: Data Collector (Connections -> Signals)
@@ -565,7 +628,7 @@ class StorageBindingService:
         target_column_type: str,
     ) -> tuple[bool, str | None]:
         """Validate if a source data type can be cleanly written to target TDengine type."""
-        s_norm = source_type.lower()
+        s_norm = normalize_source_type(source_type)
         t_norm = target_column_type.upper().split("(")[0].strip()
 
         compat_targets = TYPE_COMPATIBILITY_MAP.get(s_norm, {"VARCHAR", "NCHAR"})
@@ -732,7 +795,7 @@ async def load_resource_index(session: AsyncSession, tenant_id: UUID) -> dict[st
         """,
         {"tenant_id": tenant_id},
     )
-    return {
+    out = {
         str(r["id"]): {
             "id": str(r["id"]),
             "parent_id": str(r["parent_id"]) if r.get("parent_id") else None,
@@ -742,6 +805,43 @@ async def load_resource_index(session: AsyncSession, tenant_id: UUID) -> dict[st
         }
         for r in rows
     }
+    replica_rows = await _safe_fetch_all(
+        session,
+        """
+        SELECT rr.center_id AS id, rr.mapped_parent_id AS parent_id, rr.name, rr.code, rr.type_key,
+               rr.origin_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at
+        FROM replica_resources rr
+        JOIN fleet_installations fi
+          ON fi.tenant_id = rr.tenant_id AND fi.origin_installation_id = rr.origin_installation_id
+        WHERE rr.tenant_id = :tenant_id AND rr.accessible = TRUE AND rr.status = 'ACTIVE'
+          AND fi.enrollment_state <> 'REVOKED'
+        """,
+        {"tenant_id": tenant_id},
+    )
+    for r in replica_rows:
+        rid = str(r["id"])
+        if rid in out:
+            continue
+        link = str(r.get("link_status") or "OFFLINE").upper()
+        last = r.get("last_seen_at")
+        if link not in {"REVOKED", "AUTH_ERROR", "INCOMPATIBLE", "PAIRING", "UNPAIRED"} and last is not None:
+            try:
+                if (utcnow() - last).total_seconds() > 20:
+                    link = "OFFLINE"
+            except TypeError:
+                pass
+        out[rid] = {
+            "id": rid,
+            "parent_id": str(r["parent_id"]) if r.get("parent_id") else None,
+            "name": str(r.get("name") or ""),
+            "code": str(r.get("code") or ""),
+            "type_key": str(r.get("type_key") or ""),
+            "read_only": True,
+            "origin_installation_id": str(r["origin_installation_id"]) if r.get("origin_installation_id") else None,
+            "origin_label": str(r.get("origin_label") or ""),
+            "link_status": link,
+        }
+    return out
 
 
 def resource_context(index: dict[str, dict[str, Any]], resource_id: Any) -> dict[str, Any]:
@@ -759,20 +859,97 @@ def resource_context(index: dict[str, dict[str, Any]], resource_id: Any) -> dict
     return {"resource": resource, "ancestors": ancestors}
 
 
+async def replica_recorded_targets(session: AsyncSession, tenant_id: UUID, canonical_ids: list[str]) -> dict[str, list[dict[str, Any]]]:
+    """Return currently permitted Center-managed targets for explicit canonical mirror sources."""
+    if not canonical_ids:
+        return {}
+    rows = await fetch_all(session, """
+        SELECT im.center_id, sb.model_field_path, sb.canonical_source_id, sb.physical_db, sb.physical_subtable, sb.target_column,
+               so.display_name, so.status AS object_status, sb.policy_config_json
+        FROM storage_bindings sb
+        JOIN storage_objects so ON so.tenant_id=sb.tenant_id AND so.object_type='subtable'
+          AND so.physical_db=sb.physical_db AND so.physical_name=sb.physical_subtable
+          AND so.status IN ('ACTIVE','PAUSED')
+        JOIN replica_identity_map im ON im.tenant_id=sb.tenant_id
+          AND im.origin_installation_id::text=sb.policy_config_json->>'origin_installation_id'
+        JOIN fleet_installations fi ON fi.tenant_id=im.tenant_id AND fi.origin_installation_id=im.origin_installation_id
+          AND fi.origin_tenant_id=im.origin_tenant_id AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
+        WHERE sb.tenant_id=:tid AND sb.canonical_source_id=ANY(CAST(:keys AS text[]))
+          AND sb.signal_id IS NULL AND sb.model_id IS NULL AND sb.status IN ('ACTIVE','PAUSED')
+          AND sb.policy_config_json->>'source_origin'='REPLICA'
+          AND ((im.kind='signal' AND sb.canonical_source_id=concat('sig:',im.center_id::text)
+                AND EXISTS(SELECT 1 FROM replica_signals rs WHERE rs.tenant_id=im.tenant_id AND rs.center_id=im.center_id
+                  AND rs.origin_installation_id=im.origin_installation_id AND rs.origin_id=im.origin_id AND rs.accessible AND rs.status='ACTIVE'))
+            OR (im.kind='model' AND sb.canonical_source_id=concat('mod:',im.center_id::text,chr(58),sb.model_field_path)
+                AND EXISTS(SELECT 1 FROM replica_models rm WHERE rm.tenant_id=im.tenant_id AND rm.center_id=im.center_id
+                  AND rm.origin_installation_id=im.origin_installation_id AND rm.origin_id=im.origin_id AND rm.accessible AND rm.status='ACTIVE'
+                  AND EXISTS(SELECT 1 FROM jsonb_array_elements(rm.fields_json) f WHERE f->>'path'=sb.model_field_path))))
+        ORDER BY sb.physical_db,sb.physical_subtable,sb.target_column
+    """, {"tid":tenant_id,"keys":canonical_ids})
+    grants = await replica_grants(session, tenant_id, [row["center_id"] for row in rows])
+    out: dict[str,list[dict[str,Any]]] = {}
+    for row in rows:
+        grant = grants.get(row["center_id"])
+        if not grant or not grant.allows(row["model_field_path"] or None):
+            continue
+        db,table,column=row['physical_db'],row['physical_subtable'],row['target_column']
+        out.setdefault(row['canonical_source_id'],[]).append({
+            "token":f"subtable:{db}.{table}:{column}","database":db,"subtable":table,"column":column,
+            "label":row.get('display_name') or table,"recording":row['object_status'],
+        })
+    return out
+
+
+async def visible_recording_rows(
+    session: AsyncSession, tenant_id: UUID, rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Check each physical target against current grants before exposing mirror metadata."""
+    mirrors = {r["canonical_source_id"] for r in rows if r.get("source_origin") == "REPLICA"}
+    if not mirrors:
+        return rows
+    targets = await replica_recorded_targets(session, tenant_id, list(mirrors))
+    allowed = {
+        (ref, target["database"], target["subtable"], target["column"])
+        for ref, columns in targets.items() for target in columns
+    }
+    return [
+        r for r in rows if r.get("source_origin") != "REPLICA" or (
+            r["canonical_source_id"], r["physical_db"], r["physical_name"], r["target_column"]
+        ) in allowed
+    ]
+
+
 async def bound_model_fields(session: AsyncSession, tenant_id: UUID) -> dict[tuple[str, str], dict[str, Any]]:
     """Active owners of model fields: ``(model_id, field_path) -> {database, subtable, column}``."""
     rows = await fetch_all(
         session,
         """
-        SELECT model_id, model_field_path, physical_db, physical_subtable, target_column
+        SELECT model_id, model_field_path, physical_db, physical_subtable, target_column, false AS mirror
         FROM storage_bindings
         WHERE tenant_id = :tenant_id AND status = 'ACTIVE' AND source_kind = 'model_field'
           AND model_id IS NOT NULL
+        UNION ALL
+        SELECT rm.center_id, sb.model_field_path, sb.physical_db, sb.physical_subtable, sb.target_column, true AS mirror
+        FROM storage_bindings sb JOIN replica_models rm ON rm.tenant_id=sb.tenant_id
+          AND sb.canonical_source_id=concat('mod:', rm.center_id::text, chr(58), sb.model_field_path)
+          AND sb.policy_config_json->>'origin_installation_id'=rm.origin_installation_id::text
+        JOIN fleet_installations fi ON fi.tenant_id=rm.tenant_id AND fi.origin_installation_id=rm.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rm.tenant_id AND im.center_id=rm.center_id
+          AND im.origin_installation_id=rm.origin_installation_id AND im.origin_id=rm.origin_id
+          AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='model'
+        WHERE sb.tenant_id=:tenant_id AND sb.status='ACTIVE' AND sb.source_kind='model_field'
+          AND sb.model_id IS NULL AND sb.policy_config_json->>'source_origin'='REPLICA'
+          AND rm.accessible AND rm.status='ACTIVE' AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
         """,
         {"tenant_id": tenant_id},
     )
     out: dict[tuple[str, str], dict[str, Any]] = {}
+    grants = await replica_grants(session, tenant_id, [r["model_id"] for r in rows if r.get("mirror")])
     for r in rows:
+        if r.get("mirror"):
+            grant = grants.get(r["model_id"])
+            if not grant or not grant.allows(r["model_field_path"]):
+                continue
         out[(str(r["model_id"]), normalize_field_path(r.get("model_field_path")))] = {
             "database": r["physical_db"],
             "subtable": r["physical_subtable"],
@@ -868,13 +1045,25 @@ def infer_value_type(declared: str, signal_type: str | None, has_value: bool, va
 
 
 async def signal_resource_map(session: AsyncSession, tenant_id: UUID) -> dict[str, str]:
-    """signal id (lower-case) -> resource id, for every signal of the tenant."""
+    """signal id (lower-case) -> resource id, for every signal of the tenant (local + mirrored Edge)."""
     rows = await fetch_all(
         session,
         "SELECT id, resource_id FROM signal_definitions WHERE tenant_id = :tenant_id AND resource_id IS NOT NULL",
         {"tenant_id": tenant_id},
     )
-    return {str(r["id"]).lower(): str(r["resource_id"]) for r in rows}
+    out = {str(r["id"]).lower(): str(r["resource_id"]) for r in rows}
+    replica_rows = await _safe_fetch_all(
+        session,
+        "SELECT center_id, mapped_resource_id FROM replica_signals "
+        "WHERE tenant_id = :tenant_id AND mapped_resource_id IS NOT NULL AND accessible = TRUE",
+        {"tenant_id": tenant_id},
+    )
+    grants = await replica_grants(session, tenant_id, [r["center_id"] for r in replica_rows])
+    for r in replica_rows:
+        if not grants.get(r["center_id"]):
+            continue
+        out.setdefault(str(r["center_id"]).lower(), str(r["mapped_resource_id"]))
+    return out
 
 
 def model_resource_id(

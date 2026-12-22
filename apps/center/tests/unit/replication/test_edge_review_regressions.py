@@ -7,12 +7,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from factorix.application.fleet import service as fleet_svc
 from factorix.application.fleet.endpoint_policy import set_test_requester
+from factorix.application.replication.read_access import ReadGrant
 from factorix.application.replication import adapters, catalog_export, delivery, policy
 from factorix.platform.tdengine import (
     REPLICA_STABLE_COL_TYPES,
@@ -21,6 +23,19 @@ from factorix.platform.tdengine import (
     replica_subtable_name,
 )
 from factorix.transport.background.leader import BackgroundLeaderLock
+
+
+def _legacy_peer_rows(params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [
+        {
+            "tid": tid,
+            "oiid": oiid,
+            "otid": otid,
+            "peer_trust_id": uuid4(),
+            "live_transport": "LEGACY",
+        }
+        for tid, oiid, otid in zip(params["tids"], params["oiids"], params["otids"])
+    ]
 
 
 def test_r13_filter_model_body_strips_denied_nested_fields() -> None:
@@ -259,6 +274,7 @@ async def test_r15_partial_coverage_when_window_exceeds_replicated_range(monkeyp
     from factorix.modules import history_repository as hrep
     monkeypatch.setattr(hrep, "get_history_provider", lambda: None)
 
+    monkeypatch.setattr(adapters, "replica_grants", AsyncMock(return_value={msid: ReadGrant(oiid, "signal")}))
     out = await adapters.query_replica_history(
         None,  # type: ignore[arg-type]
         uuid4(),
@@ -451,6 +467,8 @@ async def test_center_pause_remains_effective_and_rotation_confirmation_returns_
         return {"role": "EDGE", "installation_id": str(edge_inst), "tenant_id": str(tid)}
 
     async def fake_fetch_one(_session: Any, sql: str, _params: Any = None) -> dict[str, Any] | None:
+        if "SELECT rotation_state FROM peer_trust" in sql:
+            return {"rotation_state": "CONFIRMED"}
         if "FROM peer_trust" in sql:
             return {"id": trust_id, "local_paused": False, "center_paused": True, "security_suspended": False, "sync_paused": True}
         if "FROM fleet_installations" in sql:
@@ -483,10 +501,12 @@ async def test_center_pause_remains_effective_and_rotation_confirmation_returns_
     assert any("sync_paused = :ep" in sql and params["ep"] is True for sql, params in updates)
 
     # A credential confirmation returns the corresponding status.
+    cred = uuid4()
     cred_res = await fleet_svc.confirm_credential_rotation(
         None,  # type: ignore[arg-type]
-        peer={"tenant_id": tid, "origin_installation_id": edge_inst, "fleet_installation_id": uuid4(), "credential_id": uuid4()},
-        body={"credential_fingerprint": "fp-new"},
+        peer={"tenant_id": tid, "origin_installation_id": edge_inst, "fleet_installation_id": uuid4(), "credential_id": cred,
+              "peer_trust_id": trust_id, "origin_tenant_id": uuid4(), "key_version": 2},
+        body={"credential_id": str(cred)},
     )
     assert cred_res["status"] == "CONFIRMED"
 
@@ -553,12 +573,15 @@ async def test_r03_tdengine_outage_does_not_apply_history_or_advance_checkpoint(
 
     async def fetch_one(_session, sql, _params):
         if "FROM replica_identity_map" in sql:
-            return {"center_id": mapped_id}
+            return {"center_id": mapped_id, "project_exists": True, "accessible": True,
+                    "status": "ACTIVE", "mapped_resource_id": None, "retired": False}
         if "FROM replication_inbox" in sql:
             return row
         return None
 
-    async def fetch_all(_session, sql, _params):
+    async def fetch_all(_session, sql, params):
+        if "peer_trust" in sql and "live_transport" in sql:
+            return _legacy_peer_rows(params)
         return [row] if "state = 'RECEIVED'" in sql or "FROM replication_inbox" in sql and "event_key" in sql else []
 
     monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "CENTER"}))
@@ -862,7 +885,7 @@ async def test_r14_queued_backlog_excluded_at_send_time_after_policy_change(monk
     session = SimpleNamespace(commit=AsyncMock())
     monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
     monkeypatch.setattr(delivery, "fetch_one", AsyncMock(side_effect=[trust, new_policy]))
-    monkeypatch.setattr(delivery, "fetch_all", AsyncMock(side_effect=[[], [row], []]))
+    monkeypatch.setattr(delivery, "fetch_all", AsyncMock(side_effect=[[], [], [row], []]))
     monkeypatch.setattr(delivery, "_decrement_pending_bytes", AsyncMock())
     monkeypatch.setattr(delivery, "flush_pending_epoch_transitions", AsyncMock())
     monkeypatch.setattr(delivery, "load_resource_ancestors", AsyncMock(return_value={}))
@@ -904,7 +927,8 @@ async def test_r22_edge_local_pause_survives_center_heartbeat(monkeypatch: pytes
 
 
 async def _heartbeat_payload(monkeypatch: pytest.MonkeyPatch, *, runtime: list[dict],
-                             conn_stats: dict) -> dict:
+                             conn_stats: dict, sync_stats: dict | None = None,
+                             trust_overrides: dict[str, Any] | None = None) -> dict:
     """Drive ``send_edge_heartbeat_once`` with real-shaped rows and return the posted body."""
     from unittest.mock import AsyncMock
 
@@ -913,11 +937,16 @@ async def _heartbeat_payload(monkeypatch: pytest.MonkeyPatch, *, runtime: list[d
              "center_paused": False, "security_suspended": False, "pending_outbox_bytes": 2048,
              "last_pushed_catalog_rev": 7, "peer_endpoint": "https://center.example.invalid",
              "peer_tls_fingerprint": "fixture"}
-    rows = [trust, conn_stats, {"c": 336}, {"pending": 3, "quarantined": 1}, {"good_cnt": 300, "bad_cnt": 36},
-            {"revision": 0}]
+    if trust_overrides:
+        trust.update(trust_overrides)
+    rows = [trust, conn_stats, {"c": 336},
+            sync_stats if sync_stats is not None else {"pending": 3, "quarantined": 1},
+            {"good_cnt": 300, "bad_cnt": 36}, {"revision": 0}]
     monkeypatch.setattr(fleet_svc, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
     monkeypatch.setattr(fleet_svc, "fetch_one", AsyncMock(side_effect=rows))
-    monkeypatch.setattr(fleet_svc, "fetch_all", AsyncMock(return_value=runtime))
+    for item in runtime:
+        item.setdefault("last_heartbeat", fleet_svc.utcnow())
+    monkeypatch.setattr(fleet_svc, "fetch_all", AsyncMock(side_effect=[runtime, [], []]))
     monkeypatch.setattr(fleet_svc, "get_settings", lambda: SimpleNamespace(data_key="fixture", tdengine_dsn=""))
     monkeypatch.setattr(fleet_svc, "decrypt_secret", lambda *_: "fixture")
     request = AsyncMock(return_value=(200, {"desired_paused": False}, "fixture"))
@@ -944,6 +973,8 @@ async def test_r22_heartbeat_reports_real_ot_connection_health(monkeypatch: pyte
     assert payload["axes"]["runtime_health"] == {"acquisition_ok": True, "ingestion_ok": True}
     assert payload["axes"]["storage_health"] == {"postgres_ok": True, "tdengine_ok": False}
     assert payload["axes"]["sync_health"]["pending_bytes"] == 2048
+    assert payload["axes"]["sync_health"]["pending_outbox"] is None
+    assert payload["axes"]["sync_health"]["quarantined"] is None
     assert set(payload["axes"]) == {"link_health", "runtime_health", "ot_connection_health", "storage_health",
                                     "sync_health", "metadata_health", "data_freshness"}
 
@@ -964,6 +995,76 @@ async def test_r22_heartbeat_zeroes_connection_health_when_acquisition_down(monk
 
 
 @pytest.mark.asyncio
+async def test_heartbeat_reports_measured_empty_without_false_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = await _heartbeat_payload(
+        monkeypatch,
+        runtime=[{"role": "acquisition", "health": "OK"}, {"role": "ingestion", "health": "OK"}],
+        conn_stats={"total": 1, "healthy": 1, "degraded": 0},
+        sync_stats={"oldest_pending": None, "pending_streams": 0},
+    )
+    sync = payload["axes"]["sync_health"]
+    assert sync["pending_outbox"] == 0
+    assert sync["pending_streams"] == 0
+    assert sync["oldest_pending_s"] is None
+    assert sync["pending_bytes"] == 2048
+    assert sync["quarantined"] is None
+    row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": payload["axes"]}}
+    assert fleet_svc._fleet_sync_progress(row) == "EMPTY"
+    assert fleet_svc._fleet_sync_state(row) == "UP_TO_DATE"
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_reports_unknown_without_false_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    payload = await _heartbeat_payload(
+        monkeypatch,
+        runtime=[{"role": "acquisition", "health": "OK"}, {"role": "ingestion", "health": "OK"}],
+        conn_stats={"total": 1, "healthy": 1, "degraded": 0},
+        sync_stats={"pending": 3, "quarantined": 1},
+        trust_overrides={"pending_outbox_bytes": None},
+    )
+    sync = payload["axes"]["sync_health"]
+    assert sync["pending_outbox"] is None
+    assert sync["pending_bytes"] is None
+    assert sync["pending_streams"] is None
+    assert sync["oldest_pending_s"] is None
+    row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": payload["axes"]}}
+    assert fleet_svc._fleet_sync_progress(row) == "UNKNOWN"
+    assert fleet_svc._fleet_sync_state(row) == "UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_heartbeat_preserves_measured_light_and_delayed_head_age(monkeypatch: pytest.MonkeyPatch) -> None:
+    light = await _heartbeat_payload(
+        monkeypatch,
+        runtime=[{"role": "acquisition", "health": "OK"}, {"role": "ingestion", "health": "OK"}],
+        conn_stats={"total": 1, "healthy": 1, "degraded": 0},
+        sync_stats={"oldest_pending": fleet_svc.utcnow() - timedelta(seconds=0.2), "pending_streams": 2},
+    )
+    light_sync = light["axes"]["sync_health"]
+    assert light_sync["pending_outbox"] is None
+    assert light_sync["pending_streams"] == 2
+    assert light_sync["pending_bytes"] == 2048
+    assert 0 <= light_sync["oldest_pending_s"] < 5
+    light_row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": light["axes"]}}
+    assert fleet_svc._fleet_sync_progress(light_row) == "TRANSMITTING"
+    assert fleet_svc._fleet_sync_state(light_row) == "UP_TO_DATE"
+
+    delayed = await _heartbeat_payload(
+        monkeypatch,
+        runtime=[{"role": "acquisition", "health": "OK"}, {"role": "ingestion", "health": "OK"}],
+        conn_stats={"total": 1, "healthy": 1, "degraded": 0},
+        sync_stats={"oldest_pending": fleet_svc.utcnow() - timedelta(seconds=20), "pending_streams": 1},
+    )
+    delayed_sync = delayed["axes"]["sync_health"]
+    assert delayed_sync["pending_outbox"] is None
+    assert delayed_sync["pending_streams"] == 1
+    assert delayed_sync["oldest_pending_s"] >= 19
+    delayed_row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": delayed["axes"]}}
+    assert fleet_svc._fleet_sync_progress(delayed_row) == "CATCHING_UP"
+    assert fleet_svc._fleet_sync_state(delayed_row) == "CATCHING_UP"
+
+
+@pytest.mark.asyncio
 async def test_r20_historical_replay_does_not_trigger_central_managed_recording(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock, Mock
 
@@ -977,14 +1078,18 @@ async def test_r20_historical_replay_does_not_trigger_central_managed_recording(
            "payload_json": {"value": 15.5, "data_type": "float64", "event_time": now.isoformat()},
            "event_key": "history-replay", "content_hash": "fixture", "state": "RECEIVED", "received_at": now}
     session = SimpleNamespace(commit=AsyncMock())
-    read_all = AsyncMock(side_effect=lambda _s, sql, _p: [row] if "state = 'RECEIVED'" in sql else [])
+    read_all = AsyncMock(
+        side_effect=lambda _s, sql, params: _legacy_peer_rows(params)
+        if "peer_trust" in sql and "live_transport" in sql
+        else ([row] if "state = 'RECEIVED'" in sql else [])
+    )
     write = AsyncMock(return_value=SimpleNamespace(succeeded_ids=[str(inbox_id)], failures=[]))
     evaluator = Mock()
     monkeypatch.setattr(recording_policy, "DefaultRecordingPolicyEvaluator", evaluator)
     monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "CENTER"}))
     monkeypatch.setattr(delivery, "get_settings", lambda: SimpleNamespace(tdengine_dsn="configured"))
     monkeypatch.setattr(delivery, "fetch_all", read_all)
-    monkeypatch.setattr(delivery, "fetch_one", AsyncMock(side_effect=lambda _s, sql, _p: {"center_id": mapped} if "FROM replica_identity_map" in sql else None))
+    monkeypatch.setattr(delivery, "fetch_one", AsyncMock(side_effect=lambda _s, sql, _p: ({"center_id": mapped, "project_exists": True, "accessible": True, "status": "ACTIVE", "mapped_resource_id": None, "retired": False} if "FROM replica_identity_map" in sql else None)))
     monkeypatch.setattr(delivery, "execute", AsyncMock())
 
     result = await delivery.run_center_materializer_cycle(session, td_client=SimpleNamespace(write_replica_records=write))
@@ -1085,9 +1190,10 @@ async def test_formula_latest_uses_older_success_when_newest_td_write_fails() ->
                                                     source_sequence=i, value=10.0 * i),
                                 event_time=now + timedelta(seconds=i), received_time=now + timedelta(seconds=i), norm_quality="GOOD")
                 for i in (1, 2)]
-    records, latest, shadow, stopped = await _FormulaStage._evaluate_formulas(worker, tenant, catalog, triggers, {})
+    records, outputs, latest, shadow, stopped = await _FormulaStage._evaluate_formulas(worker, tenant, catalog, triggers, {})
     assert not stopped and not shadow
     assert [row["value"] for row in records] == [20.0]
+    assert [row["value"] for row in outputs] == [20.0]
     assert latest[output]["event_uid"] == records[0]["event_uid"]
 
 
@@ -1218,3 +1324,383 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
             execute.assert_not_awaited()
         else:
             assert execute.await_args.args[2] == {'ptid': trust_id, 'size': 17}
+
+
+@pytest.mark.parametrize("pending_bytes", [0, 1, 650, None])
+def test_unknown_pending_count_does_not_infer_backlog_from_bytes(pending_bytes):
+    from factorix.application.fleet.service import _fleet_sync_progress, _fleet_sync_state
+
+    sync = {"pending_bytes": pending_bytes, "pending_outbox": None, "oldest_pending_s": 0.2}
+    row = {"sync_state": "UP_TO_DATE", "health_summary_json": {"axes": {"sync_health": sync}}}
+    assert _fleet_sync_progress(row) == "TRANSMITTING"
+    assert _fleet_sync_state(row) == "UP_TO_DATE"
+    assert sync["pending_outbox"] is None
+    sync["oldest_pending_s"] = None
+    assert _fleet_sync_progress(row) == "UNKNOWN"
+    assert _fleet_sync_state(row) == "UNKNOWN"
+    sync["oldest_pending_s"] = 12.1
+    assert _fleet_sync_progress(row) == "CATCHING_UP"
+    assert _fleet_sync_state(row) == "CATCHING_UP"
+    sync["oldest_pending_s"] = 0.2
+    assert _fleet_sync_progress(row) == "TRANSMITTING"
+    assert _fleet_sync_state(row) == "UP_TO_DATE"
+    sync["pending_outbox"] = 501
+    assert _fleet_sync_progress(row) == "CATCHING_UP"
+    assert _fleet_sync_state(row) == "CATCHING_UP"
+    row["desired_paused"] = True
+    assert _fleet_sync_progress(row) == "PAUSED"
+    assert _fleet_sync_state(row) == "PAUSED"
+
+
+def _service_progress(row):
+    return fleet_svc._fleet_sync_progress(row)
+
+
+def _service_state(row):
+    return fleet_svc._fleet_sync_state(row)
+
+
+def _fallback_progress(row):
+    return adapters._fallback_fleet_sync_progress(row)
+
+
+def _fallback_state(row):
+    return adapters._fallback_fleet_sync_state(row)
+
+
+@pytest.mark.parametrize("progress_fn,state_fn", [
+    (_service_progress, _service_state),
+    (_fallback_progress, _fallback_state),
+])
+def test_fleet_progress_distinguishes_empty_light_delayed_unknown_and_terminal(progress_fn, state_fn):
+    def row(sync: dict[str, Any] | None = None, **overrides: Any) -> dict[str, Any]:
+        base = {
+            "sync_state": "UP_TO_DATE",
+            "enrollment_state": "CONFIRMED",
+            "link_status": "ONLINE",
+            "health_summary_json": {"axes": {"sync_health": sync or {}}},
+        }
+        base.update(overrides)
+        return base
+
+    empty = row({"pending_outbox": 0, "pending_streams": 0, "pending_bytes": 0})
+    assert progress_fn(empty) == "EMPTY"
+    assert state_fn(empty) == "UP_TO_DATE"
+    assert progress_fn(row({"pending_streams": 0})) == "EMPTY"
+    assert progress_fn(row({"pending_outbox": 0})) == "EMPTY"
+
+    # Bytes alone never prove empty, light, or delayed delivery.
+    for pending_bytes in (0, 1, 650, None):
+        unknown = row({"pending_bytes": pending_bytes})
+        assert progress_fn(unknown) == "UNKNOWN"
+        assert state_fn(unknown) == "UNKNOWN"
+    assert progress_fn(row({})) == "UNKNOWN"
+    assert state_fn({"sync_state": "UP_TO_DATE", "health_summary_json": None}) == "UNKNOWN"
+    assert progress_fn(row(health_summary_json='{"axes":{"sync_health":{"pending_bytes":0}}}')) == "UNKNOWN"
+
+    # Small fresh queues transmit normally regardless of byte size.
+    for sync in (
+        {"oldest_pending_s": 0.2},
+        {"oldest_pending_s": 12.0},
+        {"pending_outbox": 1, "oldest_pending_s": 0.2},
+        {"pending_outbox": 500, "oldest_pending_s": 0.2},
+        {"pending_streams": 2, "oldest_pending_s": 0.2},
+        {"pending_streams": 1},
+    ):
+        light = row(sync)
+        assert progress_fn(light) == "TRANSMITTING"
+        assert state_fn(light) == "UP_TO_DATE"
+
+    delayed = row({"oldest_pending_s": 12.1})
+    assert progress_fn(delayed) == "CATCHING_UP"
+    assert state_fn(delayed) == "CATCHING_UP"
+    assert progress_fn(row({"pending_outbox": 501})) == "CATCHING_UP"
+    # Age increases then clears immediately when the measured head age drops.
+    delayed["health_summary_json"] = {"axes": {"sync_health": {"oldest_pending_s": 0.2}}}
+    assert progress_fn(delayed) == "TRANSMITTING"
+    assert state_fn(delayed) == "UP_TO_DATE"
+
+    # Paused/revoked stay explicit and are never masked by delayed/unknown health.
+    for paused_row in (row({"oldest_pending_s": 30, "pending_outbox": 999}, desired_paused=True), row({}, desired_paused=True)):
+        assert progress_fn(paused_row) == "PAUSED"
+        assert state_fn(paused_row) == "PAUSED"
+    for revoked_row in (
+        row({"oldest_pending_s": 30}, enrollment_state="REVOKED"),
+        row({"pending_outbox": 999}, link_status="REVOKED"),
+        row({}, revoked_at=datetime.now(timezone.utc)),
+    ):
+        assert progress_fn(revoked_row) == "REVOKED"
+        assert state_fn(revoked_row) == "REVOKED"
+
+    # Booleans and negative values are not queue measurements.
+    assert progress_fn(row({"pending_outbox": True, "pending_streams": True, "oldest_pending_s": True})) == "UNKNOWN"
+    assert progress_fn(row({"oldest_pending_s": -1})) == "UNKNOWN"
+
+
+def test_fleet_sync_progress_helpers_are_shared_without_import_cycle():
+    from factorix.application.fleet import progress as fleet_progress
+
+    assert fleet_svc._fleet_sync_progress is fleet_progress.fleet_sync_progress
+    assert fleet_svc._fleet_sync_state is fleet_progress.fleet_sync_state
+    assert adapters._fallback_fleet_sync_progress is fleet_progress.fleet_sync_progress
+    assert adapters._fallback_fleet_sync_state is fleet_progress.fleet_sync_state
+
+
+def test_adapter_fallback_parses_json_health_summary_progress():
+    delayed = {"sync_state": "UP_TO_DATE", "health_summary_json": '{"axes":{"sync_health":{"pending_outbox":600}}}'}
+    assert adapters._fallback_fleet_sync_progress(delayed) == "CATCHING_UP"
+    assert adapters._fallback_fleet_sync_state(delayed) == "CATCHING_UP"
+    unknown = {"sync_state": "UP_TO_DATE", "health_summary_json": '{"axes":{"sync_health":{"pending_bytes":0}}}'}
+    assert adapters._fallback_fleet_sync_progress(unknown) == "UNKNOWN"
+    assert adapters._fallback_fleet_sync_state(unknown) == "UNKNOWN"
+
+
+@pytest.mark.asyncio
+async def test_center_fleet_overview_exposes_derived_sync_progress(monkeypatch):
+    tid = uuid4()
+    now = datetime.now(timezone.utc)
+    base = {"origin_installation_id": uuid4(), "link_status": "ONLINE", "runtime_health": "HEALTHY",
+            "desired_paused": False, "last_seen_at": now, "last_successful_sync_at": now}
+    edge_rows = [
+        {**base, "id": uuid4(), "label": "Empty", "sync_state": "UP_TO_DATE",
+         "health_summary_json": {"axes": {"sync_health": {"pending_outbox": 0, "pending_streams": 0}}}},
+        {**base, "id": uuid4(), "label": "Light", "sync_state": "UP_TO_DATE",
+         "health_summary_json": {"axes": {"sync_health": {"pending_bytes": 650, "pending_streams": 1, "oldest_pending_s": 0.2}}}},
+        {**base, "id": uuid4(), "label": "Unknown", "sync_state": "UP_TO_DATE",
+         "health_summary_json": {"axes": {"sync_health": {"pending_bytes": 0}}}},
+        {**base, "id": uuid4(), "label": "Delayed", "sync_state": "UP_TO_DATE",
+         "health_summary_json": '{"axes":{"sync_health":{"pending_outbox":600}}}'},
+        {**base, "id": uuid4(), "label": "Paused", "sync_state": "PAUSED", "desired_paused": True, "health_summary_json": None},
+    ]
+
+    async def fake_safe_all(_s, sql, _p):
+        assert "health_summary_json" in sql
+        return edge_rows
+
+    async def fake_safe_one(_s, _sql, _p):
+        return {"cnt": 0}
+
+    monkeypatch.setattr(adapters, "_safe_all", fake_safe_all)
+    monkeypatch.setattr(adapters, "_safe_one", fake_safe_one)
+    result = await adapters.center_fleet_overview(SimpleNamespace(), tid)
+    by_label = {edge["label"]: edge for edge in result["edges"]}
+    assert by_label["Empty"]["sync_progress"] == "EMPTY" and by_label["Empty"]["sync_state"] == "UP_TO_DATE"
+    assert by_label["Light"]["sync_progress"] == "TRANSMITTING"
+    assert by_label["Unknown"]["sync_progress"] == "UNKNOWN" and by_label["Unknown"]["sync_state"] == "UNKNOWN"
+    assert by_label["Delayed"]["sync_progress"] == "CATCHING_UP" and by_label["Delayed"]["sync_state"] == "CATCHING_UP"
+    assert by_label["Paused"]["sync_progress"] == "PAUSED" and by_label["Paused"]["sync_state"] == "PAUSED"
+    assert result["catching_up"] == 1
+    assert result["unknown_progress"] == 1
+    assert result["transmitting"] == 1
+
+
+@pytest.mark.asyncio
+async def test_list_fleet_edges_serializes_sync_progress_without_false_zero(monkeypatch):
+    from unittest.mock import AsyncMock
+
+    now = datetime.now(timezone.utc)
+    base = {
+        "origin_tenant_id": uuid4(), "peer_endpoint": "https://edge.example.invalid", "tls_fingerprint": "fixture",
+        "software_version": "2.0.0-edge", "protocol_min": 1, "protocol_max": 1, "link_status": "ONLINE",
+        "runtime_health": "HEALTHY", "desired_paused": False,
+        "desired_policy_revision": 1, "applied_policy_revision": 0, "last_seen_at": now,
+        "last_successful_sync_at": now, "version": 1, "mount_status": "UNBOUND", "mount_alias": None,
+        "center_parent_id": None, "origin_root_id": None, "catalog_revision": 0, "created_at": now,
+        "updated_at": now, "revoked_at": None, "enrollment_state": "CONFIRMED",
+    }
+    rows = [
+        {**base, "id": uuid4(), "origin_installation_id": uuid4(), "label": "Light", "sync_state": "UP_TO_DATE",
+         "health_summary_json": {"axes": {"sync_health": {"pending_bytes": 650, "oldest_pending_s": 0.2}}}},
+        {**base, "id": uuid4(), "origin_installation_id": uuid4(), "label": "Unknown", "sync_state": "UP_TO_DATE",
+         "health_summary_json": {"axes": {"sync_health": {"pending_bytes": 0}}}},
+    ]
+    monkeypatch.setattr(fleet_svc, "fetch_all", AsyncMock(return_value=rows))
+    res = await fleet_svc.list_fleet_edges(SimpleNamespace(execute=AsyncMock()), tenant_id=uuid4())
+    by_label = {item["label"]: item for item in res["items"]}
+    assert by_label["Light"]["sync_progress"] == "TRANSMITTING"
+    assert by_label["Light"]["sync_state"] == "UP_TO_DATE"
+    assert by_label["Unknown"]["sync_progress"] == "UNKNOWN"
+    assert by_label["Unknown"]["sync_state"] == "UNKNOWN"
+    assert res["summary"]["transmitting"] == 1
+    assert res["summary"]["unknown_progress"] == 1
+
+
+@pytest.mark.asyncio
+async def test_ack_batch_counts_only_actual_guarded_transitions(monkeypatch):
+    from unittest.mock import AsyncMock
+    from factorix.application.replication import delivery
+    tid, ptid, peer, first, second, gen = (uuid4() for _ in range(6))
+    rows = [{"id":ident,"stream_kind":"latest_signal","stream_generation":gen,"seq":i,"event_key":str(i)} for i,ident in enumerate((first,second),1)]
+    actual = {**rows[0],"source_epoch":1}
+    fetch = AsyncMock(side_effect=[rows,list(reversed(rows)),[actual]])
+    monkeypatch.setattr(delivery,"fetch_all",fetch)
+    monkeypatch.setattr(delivery,"_is_postgres",lambda _:True)
+    monkeypatch.setattr(delivery,"_sync_tx",AsyncMock())
+    monkeypatch.setattr(delivery,"fetch_peer_json",AsyncMock(return_value=(200,{"statuses":[{"stream_kind":"latest_signal","event_key":key,"status":"APPLIED"} for key in ("1","1","2","other")]},"fixture")))
+    order = []
+    coverage = AsyncMock(side_effect=lambda *a, **kw: order.append("checkpoint"))
+    bytes_done = AsyncMock(side_effect=lambda *a, **kw: order.append("peer"))
+    monkeypatch.setattr(delivery,"_record_edge_applied_checkpoints",coverage)
+    monkeypatch.setattr(delivery,"_decrement_pending_bytes",bytes_done)
+    session = SimpleNamespace(commit=AsyncMock())
+    trust = {"peer_installation_id":peer,"peer_endpoint":"https://center.example.invalid","peer_tls_fingerprint":"fixture"}
+    assert await delivery._poll_edge_receipts(session,trust,tid,ptid,"fixture") == 1
+    params = fetch.await_args.args[2]
+    assert set(params["ids"]) == {first,second}
+    assert params["tid"] == tid and params["ptid"] == ptid
+    assert coverage.await_args.kwargs["acked_rows"] == [actual]
+    assert bytes_done.await_args.args[2] == [first]
+    assert order == ["peer", "checkpoint"]
+
+
+@pytest.mark.asyncio
+async def test_materializer_two_origins_500_signals_batched(monkeypatch):
+    from unittest.mock import AsyncMock
+    tenant = uuid4()
+    now = datetime.now(timezone.utc)
+    rows = []
+    mapping = {}
+    for edge in range(2):
+        origin, otid, generation = uuid4(), uuid4(), uuid4()
+        for seq in range(1,501):
+            source, mapped = uuid4(), uuid4()
+            mapping[source] = mapped
+            rows.append({"id":uuid4(),"tenant_id":tenant,"origin_installation_id":origin,"origin_tenant_id":otid,"stream_kind":"latest_signal","stream_generation":generation,"seq":seq,"source_kind":"signal","origin_source_id":source,"source_epoch":1,"policy_revision":1,"payload_json":{"value":seq,"event_time":now.isoformat(),"quality":"GOOD"},"received_at":now})
+    session = SimpleNamespace(execute=AsyncMock(), commit=AsyncMock())
+    async def read_all(_s,sql,params):
+        if "peer_trust" in sql and "live_transport" in sql: return _legacy_peer_rows(params)
+        if "ROW_NUMBER()" in sql: return rows
+        if "FROM replication_inbox" in sql and "id = ANY" in sql:
+            ids = set(params["ids"])
+            return [row for row in rows if row["id"] in ids]
+        if "LEFT JOIN replica_identity_map" in sql:
+            return [{"tid":tid,"oiid":oiid,"otid":otid,"source_kind":kind,"oid":oid,"center_id":mapping[oid],
+                     "project_exists": True, "accessible": True, "status": "ACTIVE", "mapped_resource_id": None, "retired": False}
+                    for tid,oiid,otid,kind,oid in zip(params["tids"],params["oiids"],params["otids"],params["kinds"],params["oids"],strict=True)]
+        return []
+    monkeypatch.setattr(delivery,"_is_postgres",lambda _:True)
+    monkeypatch.setattr(delivery,"get_profile",AsyncMock(return_value={"role":"CENTER"}))
+    monkeypatch.setattr(delivery,"get_settings",lambda:SimpleNamespace(tdengine_dsn=""))
+    monkeypatch.setattr(delivery,"fetch_all",read_all)
+    monkeypatch.setattr(delivery,"fetch_one",AsyncMock(return_value=None))
+    write = AsyncMock()
+    monkeypatch.setattr(delivery,"execute",write)
+    result=await delivery.run_center_materializer_cycle(session)
+    batches=[call.args for call in session.execute.await_args_list if len(call.args)==2 and isinstance(call.args[1],list)]
+    latest_batches=[call for call in batches if "INSERT INTO replica_latest" in getattr(call[0],"text","")]
+    assert result["applied"]==1000
+    assert len(batches)==4 and sorted(len(batch[1]) for batch in batches)==[500,500,500,500]
+    assert len(latest_batches)==2 and all(len(batch[1])==500 for batch in latest_batches)
+    assert {item["msid"] for batch in latest_batches for item in batch[1]}==set(mapping.values())
+    assert all(len({item["oiid"] for item in batch[1]})==1 for batch in latest_batches)
+    assert len({batch[1][0]["oiid"] for batch in latest_batches})==2
+    assert len([call for call in write.await_args_list if "UPDATE replication_inbox" in call.args[1]])==2
+
+
+
+def _batch_fixture_rows(pad: int, last_extra: int = 0) -> list[dict[str, Any]]:
+    rows = []
+    for i in range(10):
+        payload = {
+            "protocol_version": 1,
+            "event_time": "2026-12-18T10:00:00+00:00",
+            "quality": "GOOD",
+            "value": float(i),
+            "data_type": "float64",
+            "pad": "x" * (pad + (last_extra if i == 9 else 0)),
+        }
+        rows.append(
+            {
+                "stream_kind": "signal_operational",
+                "stream_generation": uuid4(),
+                "seq": i + 1,
+                "source_kind": "signal",
+                "source_id": uuid4(),
+                "source_epoch": 1,
+                "event_key": f"batch-boundary-{i}",
+                "metadata_revision": 1,
+                "policy_revision": 1,
+                "payload_json": payload,
+                "content_hash": catalog_export.canonical_hash(payload),
+            }
+        )
+    return rows
+
+
+def _wire_batch_bytes(chunk: list[dict[str, Any]]) -> int:
+    body = {"batch_id": "00000000-0000-0000-0000-000000000000", "events": [c["wire"] for c in chunk]}
+    return len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def test_batch_packing_enforces_exact_wire_byte_bound() -> None:
+    base_batches, base_oversized = delivery._pack_bounded_batches(_batch_fixture_rows(0))
+    assert len(base_batches) == 1 and not base_oversized
+    needed = delivery.MAX_BATCH_BYTES - _wire_batch_bytes(base_batches[0])
+    each, extra = divmod(needed, 10)
+    assert each > 0
+
+    exact_batches, exact_oversized = delivery._pack_bounded_batches(_batch_fixture_rows(each, extra))
+    assert not exact_oversized and len(exact_batches) == 1
+    assert _wire_batch_bytes(exact_batches[0]) == delivery.MAX_BATCH_BYTES
+
+    over_batches, over_oversized = delivery._pack_bounded_batches(_batch_fixture_rows(each, extra + 1))
+    assert not over_oversized and len(over_batches) == 2
+    assert max(_wire_batch_bytes(chunk) for chunk in over_batches) <= delivery.MAX_BATCH_BYTES
+
+
+@pytest.mark.asyncio
+async def test_ingest_replication_batch_rejects_wire_body_over_1mib() -> None:
+    now = "2026-12-18T10:00:00+00:00"
+    events = []
+    for i in range(5):
+        payload = {
+            "protocol_version": 1,
+            "event_time": now,
+            "quality": "GOOD",
+            "value": float(i),
+            "data_type": "float64",
+            "pad": "x" * 220_000,
+        }
+        events.append(
+            {
+                "stream_kind": "signal_operational",
+                "stream_generation": str(uuid4()),
+                "seq": i + 1,
+                "source_kind": "signal",
+                "origin_source_id": str(uuid4()),
+                "source_epoch": 1,
+                "event_key": f"ingest-boundary-{i}",
+                "metadata_revision": 1,
+                "policy_revision": 1,
+                "payload": payload,
+                "content_hash": catalog_export.canonical_hash(payload),
+            }
+        )
+    body = {"batch_id": str(uuid4()), "events": events}
+    assert len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8")) > delivery.MAX_BATCH_BYTES
+    peer = {"tenant_id": uuid4(), "origin_installation_id": uuid4(), "origin_tenant_id": uuid4()}
+    with pytest.raises(delivery.AppError) as exc:
+        await delivery.ingest_replication_batch(SimpleNamespace(), peer=peer, body=body)
+    assert (exc.value.status, exc.value.code) == (413, "BATCH_TOO_LARGE")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("extra, expected", [(0, None), (1, "BATCH_TOO_LARGE")])
+async def test_http_replication_bound_counts_whitespace_and_utf8_chunks(extra, expected):
+    from factorix.transport.http.routers.replication import _read_replication_batch
+
+    content = '{"fixture":"đ"}'.encode("utf-8")
+    padding = b" " * (delivery.MAX_BATCH_BYTES - len(content) + extra)
+
+    async def stream():
+        yield content[:13]  # split the multibyte character across ASGI receive chunks
+        yield content[13:]
+        yield padding
+
+    req = SimpleNamespace(stream=stream)
+    if expected:
+        with pytest.raises(delivery.AppError) as error:
+            await _read_replication_batch(req)
+        assert (error.value.status, error.value.code) == (413, expected)
+    else:
+        assert await _read_replication_batch(req) == {"fixture": "đ"}

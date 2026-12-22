@@ -19,12 +19,15 @@ import type {
   ModelCatalogEntry,
   ModelLatest,
   PublishedDashboard,
+  RemoteDashboardDetail,
+  RemoteDashboardListResponse,
   ResolveResponse,
   RevisionDetail,
   RevisionSummary,
   SourceCapabilities,
   SourceCatalog,
   SourceItem,
+  SourceProvenance,
   SourceRef,
   SourceResource,
   SymbolCatalogResponse,
@@ -152,6 +155,17 @@ export function importDashboard(body: { name?: string; payload: unknown }): Prom
   return api<DashboardImportResult>(`${BASE}/import`, { method: 'POST', body: json(body) });
 }
 
+// ------------------------------------------------------------------ remote (read-only Edge mirrors)
+
+export function listRemoteDashboards(params: { q?: string } = {}, signal?: AbortSignal): Promise<RemoteDashboardListResponse> {
+  const qs = params.q ? `?q=${enc(params.q)}` : '';
+  return api<RemoteDashboardListResponse>(`${BASE}/remote${qs}`, { signal });
+}
+
+export function getRemoteDashboard(id: string, signal?: AbortSignal): Promise<RemoteDashboardDetail> {
+  return api<RemoteDashboardDetail>(`${BASE}/remote/${enc(id)}`, { signal });
+}
+
 // ------------------------------------------------------------------ registry, themes, templates
 
 export function getWidgetTypes(signal?: AbortSignal): Promise<WidgetRegistry> {
@@ -218,8 +232,26 @@ function sourceRefOf(v: unknown): SourceRef | null {
   return null;
 }
 
+function provenanceOf(v: unknown): SourceProvenance | null {
+  if (!v || typeof v !== 'object') return null;
+  const p = v as Raw;
+  return {
+    ...p,
+    owner_kind: str(p.owner_kind || 'EDGE_MIRROR'),
+    origin_installation_id: strOrNull(p.origin_installation_id),
+    origin_label: strOrNull(p.origin_label),
+    fleet_installation_id: strOrNull(p.fleet_installation_id),
+    link_status: strOrNull(p.link_status),
+    effective_mode: strOrNull(p.effective_mode),
+    fidelity: strOrNull(p.fidelity),
+    read_only: p.read_only === undefined ? true : p.read_only === true,
+    note: strOrNull(p.note),
+  };
+}
+
 function signalItem(r: Raw, resourceId: string | null): SourceItem {
   const token = str(r.token || r.signal_id || r.id);
+  const prov = provenanceOf(r.provenance);
   return {
     source: sourceRefOf(r.source) ?? (token ? { kind: 'signal', signal_id: token } : null),
     value_kind: strOrNull(r.value_kind),
@@ -237,6 +269,11 @@ function signalItem(r: Raw, resourceId: string | null): SourceItem {
     resource_id: strOrNull(r.resource_id) ?? resourceId,
     signal_id: str(r.signal_id || token),
     capabilities: capabilitiesOf(r.capabilities),
+    provenance: prov,
+    read_only: r.read_only === true || Boolean(prov),
+    origin_label: strOrNull(r.origin_label ?? prov?.origin_label),
+    origin_installation_id: strOrNull(r.origin_installation_id ?? prov?.origin_installation_id),
+    link_status: strOrNull(r.link_status ?? prov?.link_status),
   };
 }
 
@@ -246,6 +283,7 @@ function fieldItem(r: Raw, resourceId: string | null, model: { id: string; name:
   const m = /^mod:([^:]+):(.*)$/.exec(token);
   const modelId = str(r.model_id) || model?.id || (m ? m[1] : '');
   const fieldPath = str(r.field_path) || (m ? m[2] : '');
+  const prov = provenanceOf(r.provenance);
   return {
     source: sourceRefOf(r.source) ?? (modelId && fieldPath ? { kind: 'model_field', model_id: modelId, field_path: fieldPath } : null),
     value_kind: strOrNull(r.value_kind),
@@ -258,13 +296,18 @@ function fieldItem(r: Raw, resourceId: string | null, model: { id: string; name:
     quality: strOrNull(r.quality),
     freshness: strOrNull(r.freshness),
     last_value: r.last_value === undefined ? null : r.last_value,
-    has_last_value: r.has_last_value === true,
+    has_last_value: r.has_last_value === true || (r.has_last_value === undefined && r.last_value !== undefined && r.last_value !== null),
     last_at: strOrNull(r.last_at),
     resource_id: strOrNull(r.resource_id) ?? resourceId,
     model_id: modelId,
     model_name: str(r.model_name) || model?.name || '',
     field_path: fieldPath,
     capabilities: capabilitiesOf(r.capabilities),
+    provenance: prov,
+    read_only: r.read_only === true || Boolean(prov),
+    origin_label: strOrNull(r.origin_label ?? prov?.origin_label),
+    origin_installation_id: strOrNull(r.origin_installation_id ?? prov?.origin_installation_id),
+    link_status: strOrNull(r.link_status ?? prov?.link_status),
   };
 }
 
@@ -282,11 +325,39 @@ export async function getSourceCatalog(q?: string, signal?: AbortSignal): Promis
   const qs = q ? `?q=${enc(q)}` : '';
   const res = await api<Raw>(`${BASE}/sources${qs}`, { signal });
   const items: SourceItem[] = [];
-  const seen = new Set<string>();
+  const indexByToken = new Map<string, number>();
   const push = (item: SourceItem) => {
-    if (!item.token || seen.has(item.token)) return;
-    seen.add(item.token);
-    items.push(item);
+    if (!item.token) return;
+    const existing = indexByToken.get(item.token);
+    if (existing === undefined) {
+      indexByToken.set(item.token, items.length);
+      items.push(item);
+      return;
+    }
+    // The resource-grouped read model carries the richer provenance/capabilities (e.g. Edge mirrors);
+    // merge it onto the lightweight independent-model entry instead of dropping it.
+    const prev = items[existing];
+    items[existing] = {
+      ...prev,
+      ...item,
+      source: item.source ?? prev.source,
+      capabilities: item.capabilities ?? prev.capabilities,
+      provenance: item.provenance ?? prev.provenance ?? null,
+      read_only: Boolean(item.read_only || prev.read_only || item.provenance || prev.provenance),
+      origin_label: item.origin_label ?? prev.origin_label ?? null,
+      origin_installation_id: item.origin_installation_id ?? prev.origin_installation_id ?? null,
+      link_status: item.link_status ?? prev.link_status ?? null,
+      resource_id: item.resource_id ?? prev.resource_id,
+      last_value: item.has_last_value ? item.last_value : prev.has_last_value ? prev.last_value : item.last_value,
+      has_last_value: item.has_last_value || prev.has_last_value,
+      last_at: item.last_at ?? prev.last_at,
+      freshness: item.freshness ?? prev.freshness,
+      quality: item.quality ?? prev.quality,
+      value_kind: item.value_kind && item.value_kind !== 'unknown' ? item.value_kind : (prev.value_kind ?? item.value_kind),
+      value_type: item.value_type ?? prev.value_type,
+      unit: item.unit ?? prev.unit,
+      label: item.label || prev.label,
+    };
   };
   // 1) The independent Data Models: one entry per model, whatever resource it belongs to.
   const models: ModelCatalogEntry[] = arr(res?.models).map((m) => ({
@@ -349,14 +420,21 @@ export async function getSourceCatalog(q?: string, signal?: AbortSignal): Promis
     }
     for (const f of arr(g.fields)) push(fieldItem(f, rid, null));
   }
-  const resources: SourceResource[] = arr(res?.resources).map((r) => ({
-    id: str(r.id),
-    name: str(r.name),
-    code: str(r.code),
-    type_key: str(r.type_key || r.type),
-    path: Array.isArray(r.path) ? (r.path as unknown[]).map(str) : strOrNull(r.path),
-    parent_id: strOrNull(r.parent_id),
-  }));
+  const resources: SourceResource[] = arr(res?.resources).map((r) => {
+    const resource: SourceResource = {
+      id: str(r.id),
+      name: str(r.name),
+      code: str(r.code),
+      type_key: str(r.type_key || r.type),
+      path: Array.isArray(r.path) ? (r.path as unknown[]).map(str) : strOrNull(r.path),
+      parent_id: strOrNull(r.parent_id),
+    };
+    if (r.read_only === true) resource.read_only = true;
+    if (r.origin_installation_id !== undefined && r.origin_installation_id !== null) resource.origin_installation_id = str(r.origin_installation_id);
+    if (r.origin_label !== undefined && r.origin_label !== null) resource.origin_label = str(r.origin_label);
+    if (r.link_status !== undefined && r.link_status !== null) resource.link_status = str(r.link_status);
+    return resource;
+  });
   return { items, resources: resources.filter((r) => r.id), models };
 }
 

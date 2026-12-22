@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import timedelta
-from time import monotonic
 from typing import Any
 from uuid import uuid4
 
@@ -50,67 +49,65 @@ AUDIT_NOISE_KEEP = timedelta(days=30)
 AUDIT_NOISE_TYPES = ["INGEST_REJECTED", "CONNECTION_DEGRADED", "CONNECTION_RECOVERED", "EDGE_OFFLINE", "EDGE_ONLINE"]
 
 
-_last_checkpoint_reconcile = float("-inf")
-
-
 async def _evaluate_edges(session: AsyncSession) -> None:
-    """Edge/Center fleet heartbeat, offline watchdog, catalog sync, backfill, sender, and materializer (P2.05 / P4)."""
+    """Only fleet liveness and heartbeat belong to the health sweep."""
     from factorix.application.fleet.service import mark_stale_edges_offline, send_edge_heartbeat_once
-    from factorix.application.replication.catalog_export import run_edge_catalog_sync_cycle
+
+    await mark_stale_edges_offline(session)
+    await session.commit()
+    await send_edge_heartbeat_once(session)
+
+
+async def _replication_loop(name: str, step: Any, interval: float) -> None:
+    """A bounded cycle per fresh session. Independent tasks never share sessions."""
+    while True:
+        await _run_step(name, step)
+        await asyncio.sleep(interval)
+
+
+def start_replication_workers() -> list[asyncio.Task[Any]]:
+    """Called only by the background leader; lifespan owns cancellation."""
+    from factorix.application.replication.catalog_export import EdgeCatalogWorker
     from factorix.application.replication.capture import reconcile_capture_intents
     from factorix.application.replication.delivery import (
         poll_and_run_backfill_jobs_on_edge,
         reconcile_checkpoints_with_center,
         run_center_materializer_cycle,
         run_edge_sender_cycle,
+        run_edge_ack_cycle,
     )
     from factorix.modules.history_repository import get_history_provider
+    from factorix.application.installation import get_profile
 
-    try:
-        async with session.begin_nested():
-            await mark_stale_edges_offline(session)
-        await session.commit()
-    except Exception:
-        pass
-    try:
-        async with session.begin_nested():
-            await send_edge_heartbeat_once(session)
-    except Exception:
-        logger.debug("Edge heartbeat tick skipped or failed", exc_info=True)
-    try:
-        await run_edge_catalog_sync_cycle(session)
-    except Exception:
-        logger.debug("Edge catalog delta sync tick skipped or failed", exc_info=True)
-    try:
-        await poll_and_run_backfill_jobs_on_edge(session)
-    except Exception:
-        logger.debug("Edge backfill poll skipped or failed", exc_info=True)
-    try:
+    async def materialize(session: AsyncSession) -> None:
+        profile = await get_profile(session)
+        if not profile or str(profile["role"]).upper() != "CENTER":
+            return
         hp = get_history_provider()
-        td_client = getattr(hp, "client", None) or getattr(hp, "td", None)
-        await reconcile_capture_intents(session, td_client=td_client)
-    except Exception:
-        await session.rollback()
-        logger.warning("Edge capture intent reconciliation failed", exc_info=True)
-    global _last_checkpoint_reconcile
-    now = monotonic()
-    if now - _last_checkpoint_reconcile >= 60:
-        _last_checkpoint_reconcile = now
-        try:
-            await reconcile_checkpoints_with_center(session)
-        except Exception:
-            await session.rollback()
-            logger.warning("Center checkpoint reconciliation failed", exc_info=True)
-    try:
-        await run_edge_sender_cycle(session)
-    except Exception:
-        logger.debug("Edge sender tick skipped or failed", exc_info=True)
-    try:
+        await run_center_materializer_cycle(session, td_client=getattr(hp, "client", None) or getattr(hp, "td", None))
+
+    async def recover(session: AsyncSession) -> None:
+        profile = await get_profile(session)
+        if not profile or str(profile["role"]).upper() != "EDGE":
+            return
         hp = get_history_provider()
-        td_client = getattr(hp, "client", None) or getattr(hp, "td", None)
-        await run_center_materializer_cycle(session, td_client=td_client)
-    except Exception:
-        logger.debug("Center materializer tick skipped or failed", exc_info=True)
+        await reconcile_capture_intents(session, td_client=getattr(hp, "client", None) or getattr(hp, "td", None))
+
+    cycles = (
+        ("replication-sender", lambda session: run_edge_sender_cycle(session, poll_acks=False), 0.25),
+        ("replication-acks", run_edge_ack_cycle, 0.5),
+        ("replication-materializer", materialize, 0.25),
+        ("replication-catalog", EdgeCatalogWorker(), 1.0),
+        ("replication-backfill", poll_and_run_backfill_jobs_on_edge, 5.0),
+        ("replication-capture-recovery", recover, 5.0),
+        ("replication-checkpoint", reconcile_checkpoints_with_center, 60.0),
+        ("fleet-heartbeat", _evaluate_edges, HEARTBEAT_PERIOD_S),
+    )
+    from factorix.transport.background.live_worker import run_edge_live_worker
+
+    return [asyncio.create_task(_replication_loop(name, step, interval), name=name) for name, step, interval in cycles] + [
+        asyncio.create_task(run_edge_live_worker(), name="replication-live")
+    ]
 
 
 async def _evaluate_connections(session: AsyncSession) -> None:
@@ -407,7 +404,6 @@ async def _background_health_loop() -> None:
                 "pipeline_evidence", lambda session, mapping=mapping: _refresh_pipeline_evidence(session, with_mapping=mapping)
             )
             await _run_step("connection_health", _evaluate_connections)
-            await _run_step("edge_fleet_sync", _evaluate_edges)
             await _run_step("commissioning_reaper", _reap_commissioning)
             cfg = _settings()
             _maybe_probe_broker(cfg)

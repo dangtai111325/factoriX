@@ -7,7 +7,7 @@ import React, { useMemo } from 'react';
 import { Copy, Eye, EyeOff, MousePointerClick, Trash2 } from 'lucide-react';
 import { RegistryIcon } from '../../../features/dashboard/icons';
 import { TimeRangePicker } from '../../../features/dashboard/components/controls';
-import { clampRect, optionIssues, rectsFor } from '../../../features/dashboard/document';
+import { clampRect, optionIssues, rectsFor, sourceKey } from '../../../features/dashboard/document';
 import { mergeOptions, optionVisible } from '../../../features/dashboard/registry';
 import type { CatalogState } from '../../../features/dashboard/sources';
 import { BREAKPOINT_COLUMNS } from '../../../features/dashboard/types';
@@ -56,11 +56,12 @@ export const Inspector: React.FC<{
   theme: ThemeTokens;
   dashboardId: string;
   onAddSource: () => void;
-  onDuplicate: () => void;
-  onDelete: () => void;
-}> = ({ widget, def, doc, defs, bp, tab, setTab, update, catalog, theme, dashboardId, onAddSource, onDuplicate, onDelete }) => {
+  panelOnly?: boolean;
+  onDuplicate?: () => void;
+  onDelete?: () => void;
+}> = ({ widget, def, doc, defs, bp, tab, setTab, update, catalog, theme, dashboardId, onAddSource, onDuplicate, onDelete, panelOnly }) => {
   const merged = useMemo(() => mergeOptions(def, widget.options), [def, widget.options]);
-  const tabs = inspectorTabs(def);
+  const tabs = inspectorTabs(def).filter((t) => !panelOnly || t !== 'layout');
   const current = tabs.includes(tab) ? tab : tabs[0];
   const ctx: OptionContext = { theme, variables: doc.variables, resources: catalog.catalog?.resources || [], dashboardId };
 
@@ -95,12 +96,12 @@ export const Inspector: React.FC<{
               {def?.label || widget.type} · {widget.id}
             </div>
           </div>
-          <button type="button" onClick={onDuplicate} className="p-1.5 rounded-md text-[#657794] hover:bg-[#F1F5FA] hover:text-[#111B37]" aria-label="Duplicate widget" title="Duplicate">
+          {onDuplicate && <button type="button" onClick={onDuplicate} className="p-1.5 rounded-md text-[#657794] hover:bg-[#F1F5FA] hover:text-[#111B37]" aria-label="Duplicate widget" title="Duplicate">
             <Copy className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={onDelete} className="p-1.5 rounded-md text-[#657794] hover:bg-red-50 hover:text-red-600" aria-label="Delete widget" title="Delete (Del)">
+          </button>}
+          {onDelete && <button type="button" onClick={onDelete} className="p-1.5 rounded-md text-[#657794] hover:bg-red-50 hover:text-red-600" aria-label="Delete widget" title="Delete (Del)">
             <Trash2 className="w-3.5 h-3.5" />
-          </button>
+          </button>}
         </div>
         <div className="mt-2 flex flex-wrap gap-1" role="tablist" aria-label="Widget properties">
           {tabs.map((t) => (
@@ -118,6 +119,9 @@ export const Inspector: React.FC<{
         </div>
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-3 space-y-3.5" role="tabpanel" aria-label={TAB_LABEL[current]}>
+        {merged.history_mode === 'recorded' && options.some((o) => o.key === 'history_mode') && (
+          <p className="text-[11px] text-[#475569]">Recorded charts refresh from stored rows. Live values are never appended.</p>
+        )}
         {widgetOptIssues.length > 0 && (
           <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 text-[11px] text-red-700 space-y-0.5">
             {widgetOptIssues.map((iss, idx) => (
@@ -275,7 +279,7 @@ export const EmptyInspector: React.FC<{ doc: DashboardDocument; limit: number }>
       <MousePointerClick className="w-4 h-4" aria-hidden="true" />
       <span className="font-semibold">Nothing selected</span>
     </div>
-    <p>Click a widget on the canvas to edit its data, display and layout. Dashboard-wide settings (theme, time range, refresh) are in the Settings tab on the left.</p>
+    <p>Select a widget or canvas object to edit its data and appearance. Dashboard-wide settings (theme, time range, refresh) are in the Settings tab on the left.</p>
     <dl className="grid grid-cols-2 gap-y-1 text-[11px]">
       <dt>Widgets</dt>
       <dd className="text-right font-semibold text-[#334568]">
@@ -284,7 +288,7 @@ export const EmptyInspector: React.FC<{ doc: DashboardDocument; limit: number }>
       <dt>Variables</dt>
       <dd className="text-right font-semibold text-[#334568]">{doc.variables.length}</dd>
       <dt>Data sources</dt>
-      <dd className="text-right font-semibold text-[#334568]">{doc.widgets.reduce((a, w) => a + w.bindings.length, 0)}</dd>
+      <dd className="text-right font-semibold text-[#334568]">{new Set([...doc.widgets, ...(doc.objects || [])].flatMap((owner) => owner.bindings.map((b) => sourceKey(b.source)))).size}</dd>
     </dl>
     <div className="text-[11px] space-y-0.5">
       <p className="font-semibold text-[#334568]">Keyboard</p>

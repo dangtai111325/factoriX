@@ -51,6 +51,39 @@ def _recent_minute() -> datetime:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("precision", ["ms", "us", "ns"])
+async def test_managed_read_bounds_are_independent_of_database_precision(precision: str) -> None:
+    db = tenant_database_name(uuid4())
+    start = _recent_minute()
+    end = start + timedelta(seconds=1)
+    async with TDEngineClient(_td_dsn()) as td:
+        try:
+            await td.execute_sql(f"CREATE DATABASE `{db}` VGROUPS 1 PRECISION '{precision}'")
+            await td.execute_sql(
+                f"CREATE TABLE `{db}`.`readings` (ts TIMESTAMP, val DOUBLE, raw_quality VARCHAR(16), "
+                "reason_code VARCHAR(32), source_time TIMESTAMP, acquired_at TIMESTAMP, data_epoch BIGINT)"
+            )
+            for i in (-1, 0, 1, 2):
+                instant = (start + timedelta(seconds=i)).isoformat()
+                await td.execute_sql(
+                    f"INSERT INTO `{db}`.`readings` VALUES ('{instant}', {i}, 'GOOD', NULL, '{instant}', '{instant}', 1)"
+                )
+            local = start.astimezone(timezone(timedelta(hours=7)))
+            rows = await td.query_range(db, "readings", start=local, end=end, columns=("ts", "val"))
+            assert [r["val"] for r in rows] == [0, 1]
+            page = await td.query_range(db, "readings", start=start, end=end, columns=("ts", "val"),
+                                        ascending=False, cursor_ts=end)
+            assert [r["val"] for r in page] == [0]
+            for axis in ("source", "event"):
+                point = await td.query_value_at(db, "readings", at=local, axis=axis)
+                assert point and point["val"] == 0
+            buckets = await td.query_aggregate(db, "readings", start=local, end=end, bucket_ms=1000, fn="avg")
+            assert [r["agg_val"] for r in buckets] == [0, 1]
+        finally:
+            await td.drop_database(db, confirm=True)
+
+
+@pytest.mark.asyncio
 async def test_tdengine_health_probe_and_typed_round_trip() -> None:
     tenant_id = uuid4()
     db = tenant_database_name(tenant_id)

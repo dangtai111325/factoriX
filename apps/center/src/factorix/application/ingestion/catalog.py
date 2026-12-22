@@ -38,25 +38,47 @@ class TenantCatalog:
     loaded_at: float = 0.0
     epoch_loaded_at: float = 0.0
     last_miss_refresh_at: float = 0.0
+    raw_inherit: dict[UUID, bool] = field(default_factory=dict)
 
 
 def _default_owned_check(catalog: TenantCatalog, obs: CanonicalObservation, received_time: datetime) -> dict[str, Any] | None:
-    row = select_binding(catalog.bindings.get(obs.signal_id, []), received_time)
-    if row is None:
-        return None
-    if obs.resource_id != intern_uuid(row["resource_id"]):
-        return None
-    if obs.connection_id is not None and obs.connection_id != intern_uuid(row["connection_id"]):
-        return None
-    if obs.source_field_id is not None and obs.source_field_id != intern_uuid(row["source_field_id"]):
-        return None
-    if obs.provenance and obs.provenance.source_field_id is not None:
-        if obs.provenance.source_field_id != intern_uuid(row["source_field_id"]):
-            return None
-    row_site = row.get("site_id")
-    if obs.site_id is not None and row_site is not None and obs.site_id != intern_uuid(row_site):
-        return None
+    row, _reason = _default_owned_check_detail(catalog, obs, received_time)
     return row
+
+
+def _default_owned_check_detail(
+    catalog: TenantCatalog, obs: CanonicalObservation, received_time: datetime
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Return the owned binding row or the exact ownership rejection reason code."""
+    rows = catalog.bindings.get(obs.signal_id, [])
+    row = select_binding(rows, received_time)
+    if row is None:
+        if not rows:
+            return None, "OWNERSHIP_NOT_BOUND: no enabled binding for signal"
+        return None, f"OWNERSHIP_BINDING_WINDOW_MISMATCH: no binding valid at {received_time.isoformat()}"
+    bound_resource = intern_uuid(row["resource_id"])
+    if obs.resource_id != bound_resource:
+        return None, f"OWNERSHIP_RESOURCE_MISMATCH: observed {obs.resource_id} != bound {bound_resource}"
+    if obs.connection_id is not None:
+        bound_connection = intern_uuid(row["connection_id"])
+        if obs.connection_id != bound_connection:
+            return None, f"OWNERSHIP_CONNECTION_MISMATCH: observed {obs.connection_id} != bound {bound_connection}"
+    if obs.source_field_id is not None:
+        bound_field = intern_uuid(row["source_field_id"])
+        if obs.source_field_id != bound_field:
+            return None, f"OWNERSHIP_SOURCE_FIELD_MISMATCH: observed {obs.source_field_id} != bound {bound_field}"
+    if obs.provenance and obs.provenance.source_field_id is not None:
+        bound_field = intern_uuid(row["source_field_id"])
+        if obs.provenance.source_field_id != bound_field:
+            return None, (
+                f"OWNERSHIP_SOURCE_FIELD_MISMATCH: provenance {obs.provenance.source_field_id} != bound {bound_field}"
+            )
+    row_site = row.get("site_id")
+    if obs.site_id is not None and row_site is not None:
+        bound_site = intern_uuid(row_site)
+        if obs.site_id != bound_site:
+            return None, f"OWNERSHIP_SITE_MISMATCH: observed {obs.site_id} != bound {bound_site}"
+    return row, None
 
 
 # Storage object states that accept writes. A binding whose subtable has no ``storage_objects`` row yet
@@ -76,6 +98,15 @@ def signal_binding_write_active(row: Any) -> bool:
         if status is not None and str(status).upper() not in _WRITABLE_OBJECT_STATES:
             return False
     return True
+
+
+def raw_recording_enabled(catalog: Any, signal_id: UUID) -> bool:
+    """Per-signal Raw inherit gate; absent policy keeps pre-upgrade inherit=True behavior."""
+    raw = getattr(catalog, "raw_inherit", None)
+    if not raw:
+        return True
+    value = raw.get(signal_id, True)
+    return True if value is None else bool(value)
 
 
 class _CatalogStore:
@@ -107,6 +138,7 @@ class _CatalogStore:
                 binding_rows = await conn.fetch(
                     """
                     SELECT b.signal_id, b.valid_from, b.valid_to, s.resource_id, s.expected_interval_ms, r.site_id,
+                           COALESCE(s.raw_inherit, TRUE) AS raw_inherit,
                            c.id AS connection_id, f.id AS source_field_id, j.interval_ms AS job_interval_ms,
                            COALESCE((f.address_json->>'nullable') = 'true', FALSE) AS nullable
                     FROM signal_bindings b
@@ -120,16 +152,18 @@ class _CatalogStore:
                     tenant_id,
                 )
                 bindings: dict[UUID, list[dict[str, Any]]] = {}
+                raw_inherit: dict[UUID, bool] = {}
                 for r in binding_rows:
                     d = dict(r)
                     sig = UUID(str(d["signal_id"]))
                     bindings.setdefault(sig, []).append(d)
+                    raw_inherit[sig] = True if d.get("raw_inherit") is None else bool(d["raw_inherit"])
 
                 formula_rows = await conn.fetch(
                     """
                     SELECT d.dependency_signal_id, f.id AS formula_id, f.signal_id AS output_id,
                            f.expression_source, f.revision, s.resource_id, s.data_type, s.unit,
-                           s.expected_interval_ms, r.site_id
+                           s.expected_interval_ms, r.site_id, COALESCE(s.raw_inherit, TRUE) AS raw_inherit
                     FROM formula_dependencies d
                     JOIN formula_definitions f ON f.id = d.formula_id
                     JOIN signal_definitions s ON s.id = f.signal_id
@@ -145,6 +179,8 @@ class _CatalogStore:
                     d = dict(r)
                     dep_sig = UUID(str(d["dependency_signal_id"]))
                     fid = UUID(str(d["formula_id"]))
+                    out_sig = UUID(str(d["output_id"]))
+                    raw_inherit[out_sig] = True if d.get("raw_inherit") is None else bool(d["raw_inherit"])
                     formula_inputs.add(dep_sig)
                     formula_ids.add(fid)
                     existing = formulas_by_dep.setdefault(dep_sig, [])
@@ -301,6 +337,7 @@ class _CatalogStore:
             active_epoch=active_epoch,
             lifecycle_state=lifecycle_state,
             bindings=bindings,
+            raw_inherit=raw_inherit,
             formula_inputs=formula_inputs,
             formulas_by_dep=formulas_by_dep,
             formula_aliases=formula_aliases,

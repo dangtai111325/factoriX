@@ -10,15 +10,20 @@ import {
   ArrowRightLeft,
   Edit2,
   Archive,
+  Trash2,
   Share2,
   UploadCloud,
   MoreHorizontal,
   RefreshCw,
   X,
+  Link2,
+  Copy,
+  Layers,
 } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
+import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { Badge, BadgeVariant } from '../../components/common/Badge';
 import { MenuButton } from '../../components/common/MenuButton';
 import { ResourceTypeIcon, resourceTypeLabel } from '../../components/common/ResourceTypeIcon';
@@ -27,12 +32,12 @@ import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useAuth } from '../../features/auth';
 import { useInstallation } from '../../features/installation';
 import {
-  attachOrMoveMount,
   getMountedFactoryTree,
   listFleetEdges,
   type FleetEdgeItem,
   type MountedResourceNode,
 } from '../../features/edge';
+import { EdgeMountPreview } from '../../features/edge/EdgeMountPreview';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { ApiError, api } from '../../api/client';
 import { ResourceNode, SignalItem } from '../../types';
@@ -40,7 +45,13 @@ import { AddResourceModal, NewResourceInput } from '../../components/modals/AddR
 import { EditResourceModal } from '../../components/modals/EditResourceModal';
 import { MoveResourceModal } from '../../components/modals/MoveResourceModal';
 import { ImportTopicsModal } from '../../components/modals/ImportTopicsModal';
+import { ArchivedResourcesDialog } from './ArchivedResourcesDialog';
 import { ArchiveResourceModal } from '../../components/modals/ArchiveResourceModal';
+import {
+  CloneResourceModal,
+  InsertResourceModal,
+  ReferenceResourceModal,
+} from '../../components/modals/ResourceHierarchyModals';
 import { translateApiError } from '../../utils/apiErrors';
 import { AuditRow, describeAudit } from '../../utils/auditText';
 import { formatTimestamp, formatCurrentSignalValue, normalizeQuality, QUALITY_HINT, QUALITY_LABEL, timeAgo } from '../../lib/format';
@@ -49,6 +60,7 @@ import { ImpactModel, archiveResourceWithModels } from '../../lib/impactApi';
 import { useConnectivity } from '../../lib/connectivity';
 import { notifyModelChanged } from '../../components/shell/modelSync';
 import { notifyCatalogChanged, useCatalogSync } from '../../lib/catalogSync';
+import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, EdgeBranchBadge, mountedResourceType, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
 import {
   allowedChildTypes,
   ancestorPath,
@@ -57,6 +69,13 @@ import {
   filterResourcesWithAncestors,
   hasChildren,
   HierarchyTreeNode,
+  incomingReferences,
+  isMirroredResource,
+  outgoingReferences,
+  referencePathsFor,
+  resolveHierarchySelection,
+  ResourceRelationEdge,
+  uniqueResourcesById,
 } from '../../utils/resourceHierarchy';
 
 /**
@@ -150,29 +169,6 @@ function enrichResourceCounts(resources: ResourceNode[], signals: Array<{ resour
   }));
 }
 
-/**
- * R1-20: the resource shown when the selected id is not (or no longer) in the active model. Never an
- * unrelated resource picked silently: the nearest active ancestor of what was shown, else the first
- * resource (the initial default).
- */
-function fallbackSelection(resources: ResourceNode[], lastShown: ResourceNode | undefined): ResourceNode | undefined {
-  if (!resources.length) return undefined;
-  if (lastShown) {
-    const active = new Map(resources.map((item) => [item.id, item]));
-    const same = active.get(lastShown.id);
-    if (same) return same;
-    let parentId = lastShown.parentId;
-    const seen = new Set<string>();
-    while (parentId && !seen.has(parentId)) {
-      seen.add(parentId);
-      const hit = active.get(parentId);
-      if (hit) return hit;
-      parentId = active.get(parentId)?.parentId;
-    }
-  }
-  return resources[0];
-}
-
 interface ResourceDetail {
   description?: string | null;
   properties_json?: Record<string, unknown> | null;
@@ -183,6 +179,7 @@ interface TreeRowProps {
   depth: number;
   selectedId: string;
   expandedNodes: Record<string, boolean>;
+  edgeBranches: ReadonlyMap<string, EdgeBranchPresentation>;
   onToggle: (id: string) => void;
   onSelect: (id: string) => void;
   onSelectData: (id: string) => void;
@@ -194,6 +191,7 @@ const TreeRow: React.FC<TreeRowProps> = ({
   depth,
   selectedId,
   expandedNodes,
+  edgeBranches,
   onToggle,
   onSelect,
   onSelectData,
@@ -201,26 +199,29 @@ const TreeRow: React.FC<TreeRowProps> = ({
 }) => {
   const { resource, children } = node;
   const isSelected = resource.id === selectedId;
+  const branch = edgeBranches.get(resource.id);
+  const originDescription = branch ? `, origin Edge: ${branch.label}` : '';
   const signalCount = resource.signalsCount ?? 0;
   const hasDirectData = signalCount > 0;
   const hasKids = children.length > 0 || hasDirectData;
   const isExpanded = expandedNodes[resource.id] ?? true;
   const typeLabel = resourceTypeLabel(resource.type);
 
-  return (
+  const content = (
     <>
       <div
         role="treeitem"
-        aria-label={`${resource.name}, ${typeLabel}${signalCount ? `, ${signalCount} signals` : ''}`}
+        aria-label={`${resource.name}, ${typeLabel}${signalCount ? `, ${signalCount} signals` : ''}${originDescription}`}
+        title={branch ? `${resource.name} · Origin Edge: ${branch.label}` : undefined}
         aria-level={depth + 1}
         aria-expanded={hasKids ? isExpanded : undefined}
         aria-selected={isSelected}
         tabIndex={isSelected ? 0 : -1}
-        style={{ paddingLeft: `${depth * 14 + 8}px` }}
-        className={`group flex items-start justify-between py-1.5 pr-2 rounded-lg text-[13px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-[#EF1B24]/40 ${
-          isSelected
-            ? 'bg-[#FFF0F1] text-[#C8151D] font-semibold cursor-pointer'
-            : 'text-[#334568] hover:bg-[#F1F5FA] cursor-pointer'
+        style={{ paddingLeft: `${depth * 14 + 8 - (branch ? 3 : 0)}px`, ...edgeBranchRowStyle(branch, isSelected) }}
+        className={`group flex items-start justify-between py-1.5 pr-2 rounded-lg text-[13px] transition-colors outline-none focus-visible:ring-2 ${
+          branch
+            ? `cursor-pointer focus-visible:ring-[#111B37]/70 ${isSelected || branch.isRoot ? 'text-[#111B37] font-semibold' : 'text-[#334568]'}`
+            : `focus-visible:ring-[#EF1B24]/40 ${isSelected ? 'bg-[#FFF0F1] text-[#C8151D] font-semibold cursor-pointer' : 'text-[#334568] hover:bg-[#F1F5FA] cursor-pointer'}`
         }`}
         onClick={() => onSelect(resource.id)}
         onKeyDown={(event) => onKeyNavigate(event, node)}
@@ -246,9 +247,16 @@ const TreeRow: React.FC<TreeRowProps> = ({
             <ResourceTypeIcon type={resource.type} />
           </span>
           {/* A long name wraps instead of being cut: the tree never shows a clipped resource name. */}
-          <span className="min-w-0 whitespace-normal break-words leading-snug" title={resource.name}>
-            {resource.name}
-          </span>
+          {branch?.isRoot ? (
+            <span className="min-w-0 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="whitespace-normal break-words leading-snug">{resource.name}</span>
+              <EdgeBranchBadge branch={branch} />
+            </span>
+          ) : (
+            <span className="min-w-0 whitespace-normal break-words leading-snug" title={branch ? `${resource.name} · Origin Edge: ${branch.label}` : resource.name}>
+              {resource.name}
+            </span>
+          )}
         </div>
         {signalCount > 0 && (
           <span
@@ -267,11 +275,11 @@ const TreeRow: React.FC<TreeRowProps> = ({
               role="treeitem"
               aria-level={depth + 2}
               aria-selected={false}
-              aria-label={`Signals of ${resource.name}, ${signalCount} ${signalCount === 1 ? 'signal' : 'signals'}`}
+              aria-label={`Signals of ${resource.name}, ${signalCount} ${signalCount === 1 ? 'signal' : 'signals'}${originDescription}`}
               tabIndex={-1}
-              style={{ paddingLeft: `${(depth + 1) * 14 + 8}px` }}
+              style={{ paddingLeft: `${(depth + 1) * 14 + 8 - (branch ? 3 : 0)}px`, ...edgeBranchRowStyle(branch) }}
               className="flex items-center justify-between py-1 pr-2 rounded-lg cursor-pointer text-[12px] transition-colors text-emerald-700 hover:bg-emerald-50/70 outline-none focus-visible:ring-2 focus-visible:ring-[#EF1B24]/40"
-              title={`Signals of ${resource.name}`}
+              title={`Signals of ${resource.name}${originDescription}`}
               onClick={(e) => {
                 e.stopPropagation();
                 onSelectData(resource.id);
@@ -299,6 +307,7 @@ const TreeRow: React.FC<TreeRowProps> = ({
               depth={depth + 1}
               selectedId={selectedId}
               expandedNodes={expandedNodes}
+              edgeBranches={edgeBranches}
               onToggle={onToggle}
               onSelect={onSelect}
               onSelectData={onSelectData}
@@ -309,6 +318,9 @@ const TreeRow: React.FC<TreeRowProps> = ({
       )}
     </>
   );
+  return branch?.isRoot ? (
+    <div role="none" style={edgeBranchContainerStyle(branch)}>{content}</div>
+  ) : content;
 };
 
 export const FactoryStructurePage: React.FC = () => {
@@ -324,7 +336,7 @@ export const FactoryStructurePage: React.FC = () => {
     loadState,
   } = useApp();
   const { state: authState } = useAuth();
-  const { capabilities } = useInstallation();
+  const { capabilities, profile } = useInstallation();
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
 
@@ -339,8 +351,37 @@ export const FactoryStructurePage: React.FC = () => {
   const [editTargetId, setEditTargetId] = useState<string | null>(null);
   const [moveTargetId, setMoveTargetId] = useState<string | null>(null);
   const moveDeepLinkPending = useRef(searchParams.get('modal') === 'move');
+  const [showArchived, setShowArchived] = useState(false);
   const [isImportModalOpen, setIsImportModalOpen] = useState(false);
   const [archiveTarget, setArchiveTarget] = useState<ResourceNode | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<ResourceNode | null>(null);
+  const [factoryPreview, setFactoryPreview] = useState<{factory_name:string;cells:Array<{resource_id:string;resource_name:string;direct_children:Array<{id:string;name:string}>}>;machine_ids:string[];signal_count:number;binding_count:number;archived_count:number;blockers:Array<{message?:string}>;inventory_digest:string} | null>(null);
+  const [factoryPreviewError, setFactoryPreviewError] = useState<string | null>(null);
+  const [factoryPreviewName, setFactoryPreviewName] = useState<string | null>(null);
+  const factoryPreviewRequest = useRef(0);
+  const closeFactoryPreview = () => { factoryPreviewRequest.current++; setFactoryPreviewName(null); setFactoryPreview(null); setFactoryPreviewError(null); };
+  const openFactoryPreview = async (resource:ResourceNode) => {
+    const request = ++factoryPreviewRequest.current;
+    setFactoryPreviewName(resource.name);setFactoryPreview(null);setFactoryPreviewError(null);
+    try { const result = await api<NonNullable<typeof factoryPreview>>(`/api/v1/resources/${encodeURIComponent(resource.id)}/factory-restructure-impact`); if (request === factoryPreviewRequest.current) setFactoryPreview(result); }
+    catch(error) { if (request === factoryPreviewRequest.current) setFactoryPreviewError(translateApiError(error)); }
+  };
+  const [deleteImpact, setDeleteImpact] = useState<{ version: number; impact_token: string; can_promote: boolean; parent_name?: string; direct_children: Array<{id: string; name: string}>; blockers: Array<{message: string}>; conflicts: Array<{message: string}>; strict_violations: Array<{message: string}> } | null>(null);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [deleteTyped, setDeleteTyped] = useState('');
+  const canDelete = authState.status === 'authenticated' && Boolean(authState.user.permissions?.includes('config.write')) && (capabilities.can_manage_local_resources || capabilities.can_manage_enterprise_resources);
+  useEffect(() => {
+    setDeleteImpact(null); setDeleteError(null); setDeleteTyped('');
+    if (!deleteTarget) return;
+    let active = true;
+    api<NonNullable<typeof deleteImpact>>(`/api/v1/resources/${encodeURIComponent(deleteTarget.id)}/delete-impact`).then(result => { if (active) setDeleteImpact(result); }).catch(error => { if (active) setDeleteError(translateApiError(error)); });
+    return () => { active = false; };
+  }, [deleteTarget]);
+  const [insertTargetId, setInsertTargetId] = useState<string | null>(null);
+  const [insertMode, setInsertMode] = useState<'wrap' | 'under'>('wrap');
+  const [referenceAnchorId, setReferenceAnchorId] = useState<string | null>(null);
+  const [cloneSourceId, setCloneSourceId] = useState<string | null>(null);
+  const [referenceEdges, setReferenceEdges] = useState<ResourceRelationEdge[]>([]);
 
   // R3-HS-01: shared toast. An Undo toast stays at least 15 s, pauses on hover / focus, and its
   // action is a keyboard-reachable button (also Ctrl+Z).
@@ -356,9 +397,7 @@ export const FactoryStructurePage: React.FC = () => {
   const [isAttachOpen, setIsAttachOpen] = useState(false);
   const [fleetChoices, setFleetChoices] = useState<FleetEdgeItem[]>([]);
   const [attachEdgeId, setAttachEdgeId] = useState('');
-  const [attachParentId, setAttachParentId] = useState('');
-  const [attachAlias, setAttachAlias] = useState('');
-  const [attaching, setAttaching] = useState(false);
+  const [attachDefaultParentId, setAttachDefaultParentId] = useState('');
 
   const loadCenterMounts = useCallback(async () => {
     if (!capabilities.can_manage_fleet) {
@@ -385,28 +424,43 @@ export const FactoryStructurePage: React.FC = () => {
 
   const mirroredAsNodes = useMemo<ResourceNode[]>(() => {
     return mountedNodes.map((m) => {
-      const k = m.type_key.toLowerCase();
-      const mappedType: ResourceNode['type'] =
-        k === 'site' || k === 'area' || k === 'work_center' || k === 'asset' || k === 'position' || k === 'machine' || k === 'line' || k === 'zone'
-          ? (k as ResourceNode['type'])
-          : 'machine';
       return {
         id: m.id,
         name: m.name,
         code: m.code,
-        type: mappedType,
+        type: mountedResourceType(m.type_key),
+        type_key: m.type_key,
         status: m.link_status === 'ONLINE' ? ('running' as const) : ('offline' as const),
         parentId: m.parent_id || undefined,
         description: m.description,
+        origin_installation_id: m.origin_installation_id,
+        origin_id: m.origin_id,
+        edge_label: m.edge_label,
+        fleet_installation_id: m.fleet_installation_id,
+        link_status: m.link_status,
+        read_only: m.read_only,
+        mirrored: m.mirrored,
         attributes: { origin_edge: m.edge_label, read_only: 'true' },
       };
     });
   }, [mountedNodes]);
 
   const resources = useMemo(
-    () => enrichResourceCounts([...rawResources, ...mirroredAsNodes], signals),
+    () => enrichResourceCounts(uniqueResourcesById([...rawResources, ...mirroredAsNodes]), signals),
     [rawResources, mirroredAsNodes, signals],
   );
+
+  const loadReferenceEdges = useCallback(async () => {
+    try {
+      const res = await api<{ items?: ResourceRelationEdge[] }>('/api/v1/resource-relations?relation_code=REFERENCES');
+      setReferenceEdges(res?.items || []);
+    } catch {
+      // Keep the previous list if the relation list is transiently unavailable.
+    }
+  }, []);
+  useEffect(() => {
+    void loadReferenceEdges();
+  }, [loadReferenceEdges]);
 
   const showToast = useCallback((next: ToastSpec) => showToastSpec(next), [showToastSpec]);
 
@@ -414,14 +468,17 @@ export const FactoryStructurePage: React.FC = () => {
     try {
       await refresh();
       await loadCenterMounts();
+      await loadReferenceEdges();
     } catch (caught) {
       setPageError(`The model could not be reloaded: ${translateApiError(caught)}`);
     }
-  }, [refresh, loadCenterMounts]);
+  }, [refresh, loadCenterMounts, loadReferenceEdges]);
 
-  // Another tab, another admin or an Edge catalog push changed the model: refetch what this page shows.
+  // AppContext refreshes the shared resource/signal lists on this same catalog event. Fetch only
+  // the supplemental hierarchy data owned by this page.
   useCatalogSync(['resources', 'signals'], () => {
-    void safeRefresh();
+    void loadCenterMounts();
+    void loadReferenceEdges();
   });
 
   // R1-42: after a change, the tree must show it. A slower metadata reload that started before the
@@ -457,6 +514,10 @@ export const FactoryStructurePage: React.FC = () => {
 
   // The active tree: the model this page edits (archived rows are not part of it).
   const treeSource = resources;
+  const edgeBranches = useMemo(
+    () => edgeBranchPresentation([...resources, ...mountedNodes], profile?.role === 'CENTER'),
+    [resources, mountedNodes, profile?.role],
+  );
   const visibleResources = useMemo(() => filterResourcesWithAncestors(treeSource, searchTerm), [treeSource, searchTerm]);
   const tree = useMemo(() => buildResourceTree(visibleResources), [visibleResources]);
 
@@ -474,13 +535,26 @@ export const FactoryStructurePage: React.FC = () => {
   }, [tree, expandedNodes]);
 
   // R1-20: the selection shown is the selection acted on. When the selected id is not in the active
-  // model the page shows a fallback (see fallbackSelection) and commits it to the shared selection,
+  // model the page shows a fallback (see resolveHierarchySelection) and commits it to the shared selection,
   // so the panel, the buttons and every dialog name the same resource.
   const lastShownRef = useRef<ResourceNode | undefined>(undefined);
-  const selectedResource =
-    resources.find((r) => r.id === selectedResourceId) || fallbackSelection(resources, lastShownRef.current);
+  const selectedResource = resolveHierarchySelection(resources, selectedResourceId, lastShownRef.current);
   if (selectedResource) lastShownRef.current = selectedResource;
   const selectedId = selectedResource?.id || '';
+  const selectedMirrorInfo = selectedResource ? mirroredById.get(selectedResource.id) : undefined;
+  const selectedIsMirrored = Boolean(selectedMirrorInfo) || isMirroredResource(selectedResource);
+  const selectedIncomingReferences = useMemo(
+    () => incomingReferences(referenceEdges, selectedId),
+    [referenceEdges, selectedId],
+  );
+  const selectedOutgoingReferences = useMemo(
+    () => outgoingReferences(referenceEdges, selectedId),
+    [referenceEdges, selectedId],
+  );
+  const selectedReferencePaths = useMemo(
+    () => (selectedId ? referencePathsFor(resources, referenceEdges, selectedId) : []),
+    [resources, referenceEdges, selectedId],
+  );
 
   // Apply a deep link (?resourceId=) once per link, not on every data refresh; otherwise commit the
   // fallback so the shared selection names the resource shown.
@@ -593,10 +667,10 @@ export const FactoryStructurePage: React.FC = () => {
     const seen = new Set<string>();
     while (cursor && !seen.has(cursor.id)) {
       seen.add(cursor.id);
-      if (allowedChildTypes(cursor.type).length > 0) return cursor.id;
+      if (!isMirroredResource(cursor) && allowedChildTypes(cursor.type).length > 0) return cursor.id;
       cursor = cursor.parentId ? byId.get(cursor.parentId) : undefined;
     }
-    return selectedResource.id;
+    return isMirroredResource(selectedResource) ? null : selectedResource.id;
   }, [resources, selectedResource]);
   const defaultAddParentName = resources.find((item) => item.id === defaultAddParentId)?.name || '';
 
@@ -618,7 +692,7 @@ export const FactoryStructurePage: React.FC = () => {
       setDetail(null);
       return;
     }
-    const mirror = mirroredById.get(selectedId);
+    const mirror = mirroredById.get(selectedId) || rawResources.find((row) => row.id === selectedId && isMirroredResource(row));
     if (mirror) {
       setAuditRows([]);
       setAuditState('idle');
@@ -677,7 +751,7 @@ export const FactoryStructurePage: React.FC = () => {
       parentId: input.parent_id || undefined,
       type: input.type.toLowerCase() as ResourceNode['type'],
       description: input.description,
-    });
+    }, { site_id: input.site_id, create_site_timezone: input.create_site_timezone });
     if (input.parent_id) setExpandedNodes((prev) => ({ ...prev, [input.parent_id as string]: true }));
     notifyModelChanged('resource');
     notifyCatalogChanged('resources');
@@ -687,6 +761,9 @@ export const FactoryStructurePage: React.FC = () => {
   // Resources the open Edit / Move dialogs act on (pinned by id; data refreshed from the model).
   const editTarget = editTargetId ? resources.find((item) => item.id === editTargetId) || null : null;
   const moveTarget = moveTargetId ? resources.find((item) => item.id === moveTargetId) || null : null;
+  const insertTarget = insertTargetId ? resources.find((item) => item.id === insertTargetId) || null : null;
+  const referenceAnchor = referenceAnchorId ? resources.find((item) => item.id === referenceAnchorId) || null : null;
+  const cloneSource = cloneSourceId ? resources.find((item) => item.id === cloneSourceId) || null : null;
 
   /** Move through the API directly: a failed reload after a successful move is not a failed move. */
   const moveTo = useCallback(
@@ -789,12 +866,10 @@ export const FactoryStructurePage: React.FC = () => {
     } catch (caught) {
       return { success: false, error: translateApiError(caught) };
     }
-    // Keep the user in context: select the parent of the archived resource.
-    setSelectedResourceId(target.parentId || '');
+    // The active model's selection fallback handles removal. Never override a newer selection.
     expectModel((list) => !list.some((item) => item.id === target.id));
     notifyModelChanged('resource');
     notifyCatalogChanged('resources', 'signals');
-    await safeRefresh();
     setPageError(null);
     const keptModels = options.models.length - archivedModels.length;
     const parts = [
@@ -808,6 +883,114 @@ export const FactoryStructurePage: React.FC = () => {
       action: { label: 'Undo', run: () => undoArchive(target, archivedModels) },
     });
     return { success: true };
+  };
+
+  const handlePromoteResource = async (target: ResourceNode): Promise<{ success: boolean; error?: string }> => {
+    try {
+      await api(`/api/v1/resources/${encodeURIComponent(target.id)}/promote`, {
+        method: 'POST',
+        body: JSON.stringify({ version: Number(target.attributes?.version || 1), preview: false }),
+      });
+    } catch (caught) {
+      return { success: false, error: translateApiError(caught) };
+    }
+    expectModel((list) => !list.some((item) => item.id === target.id));
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources', 'signals');
+    setPageError(null);
+    showToast({ message: `Promoted children and removed "${target.name}"`, tone: 'info' });
+    return { success: true };
+  };
+
+  const handleUnlinkReference = async (edge: ResourceRelationEdge) => {
+    if (!selectedId || (edge.from_id !== selectedId && edge.to_id !== selectedId)) return;
+    try {
+      await api(`/api/v1/resources/${encodeURIComponent(selectedId)}/references/${encodeURIComponent(edge.id)}`, {
+        method: 'DELETE',
+      });
+    } catch (caught) {
+      showToast({ message: translateApiError(caught), tone: 'error' });
+      return;
+    }
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message: 'Reference removed; the shared asset and its history are unchanged', tone: 'info' });
+  };
+
+  const handleLinkExisting = async (targetId: string, parentId: string | null) => {
+    if (!parentId) throw new Error('Choose a parent location first to link an existing asset.');
+    await api(`/api/v1/resources/${encodeURIComponent(parentId)}/references`, {
+      method: 'POST',
+      body: JSON.stringify({ target_id: targetId }),
+    });
+    const target = resources.find((item) => item.id === targetId);
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message: `Linked "${target?.name || 'existing asset'}"`, tone: 'info' });
+  };
+
+  const handleCloneExisting = async (sourceId: string, input: NewResourceInput) => {
+    const source = resources.find((item) => item.id === sourceId);
+    if (!source) throw new Error('The source asset is no longer in the model.');
+    const created = await api<{ id: string; name?: string; code?: string }>(
+      `/api/v1/resources/${encodeURIComponent(sourceId)}/clone`,
+      {
+        method: 'POST',
+        body: JSON.stringify({
+          version: Number(source.attributes?.version || 1),
+          parent_id: input.parent_id,
+          name: input.name,
+          code: input.code,
+          include_descendants: false,
+        }),
+      },
+    );
+    const newId = created?.id;
+    if (newId) {
+      expectModel((list) => list.some((item) => item.id === newId));
+      setSelectedResourceId(newId);
+    }
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message: `Cloned configuration as "${created?.name || input.name}"`, tone: 'info' });
+  };
+
+  const handleInsertSuccess = async ({ message, selectId }: { message: string; selectId?: string }) => {
+    if (selectId) {
+      setSelectedResourceId(selectId);
+      expectModel((list) => list.some((item) => item.id === selectId));
+    }
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message, tone: 'info' });
+  };
+
+  const handleReferenceSuccess = async ({ message }: { message: string }) => {
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message, tone: 'info' });
+  };
+
+  const handleCloneSuccess = async ({ message, newId }: { message: string; newId?: string }) => {
+    if (newId) {
+      setSelectedResourceId(newId);
+      expectModel((list) => list.some((item) => item.id === newId));
+    }
+    notifyModelChanged('resource');
+    notifyCatalogChanged('resources');
+    await safeRefresh();
+    setHistoryTick((value) => value + 1);
+    showToast({ message, tone: 'info' });
   };
 
   const handleTreeKeyNavigate = useCallback(
@@ -869,23 +1052,19 @@ export const FactoryStructurePage: React.FC = () => {
         });
         return;
       }
-      if (event.key === 'F2') {
+      const add = event.key === 'Insert' || (event.key.toLowerCase() === 'n' && event.altKey);
+      if (event.key === 'F2' || event.key === 'Delete' || add) {
         event.preventDefault();
+        if (mirroredById.has(resource.id) || isMirroredResource(resource)) {
+          showToast({ message: add
+            ? 'Choose a local parent before adding a resource. Edge branches are read-only.'
+            : 'Mirrored Edge resources are read-only.', tone: 'error' });
+          return;
+        }
         setSelectedResourceId(resource.id);
-        setEditTargetId(resource.id);
-        return;
-      }
-      if (event.key === 'Delete') {
-        // Opens the confirmation dialog; nothing is archived without it.
-        event.preventDefault();
-        setSelectedResourceId(resource.id);
-        setArchiveTarget(resource);
-        return;
-      }
-      if (event.key === 'Insert' || (event.key.toLowerCase() === 'n' && event.altKey)) {
-        event.preventDefault();
-        setSelectedResourceId(resource.id);
-        setIsAddModalOpen(true);
+        if (add) setIsAddModalOpen(true);
+        else if (event.key === 'F2') setEditTargetId(resource.id);
+        else setArchiveTarget(resource); // Confirmation is required before archiving.
         return;
       }
       // Type-ahead: a letter or digit moves to the next visible resource whose name starts with it.
@@ -902,7 +1081,7 @@ export const FactoryStructurePage: React.FC = () => {
         }
       }
     },
-    [expandedNodes, flatVisibleOrder, setSelectedResourceId, toggleExpand, treeSource],
+    [expandedNodes, flatVisibleOrder, mirroredById, setSelectedResourceId, showToast, toggleExpand, treeSource],
   );
 
   const goToAddData = () => {
@@ -917,7 +1096,6 @@ export const FactoryStructurePage: React.FC = () => {
       <div className="space-y-4">
         <div>
           <h1 className="fx-page-title">Asset Hierarchy</h1>
-          <p className="fx-page-subtitle">The levels and assets of your operation, and the data bound to them.</p>
         </div>
         <Card className="border border-[#E3EAF3]">
           <LoadStateNotice subject="the asset model" />
@@ -926,6 +1104,21 @@ export const FactoryStructurePage: React.FC = () => {
       </div>
     );
   }
+
+  const archivedDialog = showArchived && canDelete && (
+    <ArchivedResourcesDialog
+      onClose={() => setShowArchived(false)}
+      onRestored={(row, skipped) => {
+        setShowArchived(false);
+        expectModel((list) => list.some((item) => item.id === row.id));
+        notifyModelChanged('resource');
+        notifyCatalogChanged('resources', 'signals');
+        void safeRefresh();
+        setHistoryTick((value) => value + 1);
+        showToast({ message: `Restored “${row.name}”${skipped ? ` · ${skipped} signal keys already in use` : ''}`, tone: 'info' });
+      }}
+    />
+  );
 
   if (!selectedResource) {
     return (
@@ -945,9 +1138,15 @@ export const FactoryStructurePage: React.FC = () => {
           <Button variant="primary" icon={<Plus className="w-4 h-4" />} onClick={() => setIsAddModalOpen(true)}>
             Add resource
           </Button>
-          <Button variant="secondary" icon={<UploadCloud className="w-4 h-4" />} onClick={() => setIsImportModalOpen(true)}>
-            Import from MQTT topics
-          </Button>
+          {canDelete && <Button variant="secondary" icon={<Archive className="w-4 h-4" />} onClick={() => setShowArchived(true)}>
+            Archived resources
+          </Button>}
+          {capabilities.can_manage_local_resources && (
+            <Button variant="secondary" icon={<UploadCloud className="w-4 h-4" />} onClick={() => setIsImportModalOpen(true)}>
+              Import from MQTT topics
+            </Button>
+          )}
+          {archivedDialog}
         </div>
         <AddResourceModal
           isOpen={isAddModalOpen}
@@ -955,6 +1154,8 @@ export const FactoryStructurePage: React.FC = () => {
           resources={resources}
           defaultParentId={null}
           onAddResource={handleCreateResource}
+          onLinkExisting={handleLinkExisting}
+          onCloneExisting={handleCloneExisting}
         />
         <ImportTopicsModal
           isOpen={isImportModalOpen}
@@ -983,7 +1184,6 @@ export const FactoryStructurePage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-3">
         <div className="min-w-0">
           <h1 className="fx-page-title">Asset Hierarchy</h1>
-          <p className="fx-page-subtitle">The levels and assets of your operation, and the data bound to them.</p>
         </div>
         <div className="flex items-center gap-2 flex-wrap sm:flex-nowrap w-full sm:w-auto">
           <div className="relative w-full sm:w-56">
@@ -1011,7 +1211,7 @@ export const FactoryStructurePage: React.FC = () => {
               variant="secondary"
               icon={<Share2 className="w-4 h-4" />}
               onClick={() => {
-                setAttachParentId(selectedResource && !mirroredById.has(selectedResource.id) ? selectedResource.id : '');
+                setAttachDefaultParentId(selectedResource && !mirroredById.has(selectedResource.id) ? selectedResource.id : '');
                 setIsAttachOpen(true);
                 void listFleetEdges({ limit: 200 }).then((res) => {
                   const activeEdges = res.items.filter((x) => x.enrollment_state !== 'REVOKED');
@@ -1029,12 +1229,18 @@ export const FactoryStructurePage: React.FC = () => {
             ariaLabel="More hierarchy actions"
             icon={<MoreHorizontal className="w-4 h-4" />}
             items={[
-              {
+              ...(canDelete ? [{
+                key: 'archived',
+                label: 'Archived resources…',
+                icon: <Archive className="w-4 h-4" />,
+                onSelect: () => setShowArchived(true),
+              }] : []),
+              ...(capabilities.can_manage_local_resources ? [{
                 key: 'import',
                 label: 'Import from MQTT topics…',
                 icon: <UploadCloud className="w-4 h-4" />,
                 onSelect: () => setIsImportModalOpen(true),
-              },
+              }] : []),
               {
                 key: 'refresh',
                 label: 'Reload model',
@@ -1049,6 +1255,7 @@ export const FactoryStructurePage: React.FC = () => {
         </div>
       </div>
 
+      {archivedDialog}
       {pageError && (
         <div role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 flex items-start justify-between gap-3">
           <span>{pageError}</span>
@@ -1103,6 +1310,7 @@ export const FactoryStructurePage: React.FC = () => {
                     depth={0}
                     selectedId={selectedId}
                     expandedNodes={expandedNodes}
+                    edgeBranches={edgeBranches}
                     onToggle={toggleExpand}
                     onSelect={setSelectedResourceId}
                     onSelectData={(id) => {
@@ -1121,9 +1329,9 @@ export const FactoryStructurePage: React.FC = () => {
             <p
               id="hierarchy-tree-keys"
               className="px-3 py-1.5 text-[10px] leading-snug text-[#94A3B8] border-t border-[#E3EAF3] bg-[#F9FAFD]"
-              title="Keyboard: arrows move and expand, Home / End jump, * expands the level, a letter jumps to a name, F2 edits, Insert adds under it, Delete asks to archive."
+              title="Keyboard: arrows move and expand, Home / End jump, * expands the level, a letter jumps to a name, For local resources, F2 edits, Insert adds at the nearest available parent and Delete asks to archive."
             >
-              Keys: ↑↓←→ · * expand level · F2 edit · Ins add · Del archive
+              ↑↓←→ · * expand level · {selectedIsMirrored ? 'Read-only Edge branch' : 'F2 edit · Ins add · Del archive'}
             </p>
           </Card>
         </div>
@@ -1294,22 +1502,29 @@ export const FactoryStructurePage: React.FC = () => {
                   <Badge variant={selectedStatus.variant} dot={selectedSignals.length > 0}>
                     {selectedStatus.label}
                   </Badge>
-                  {mirroredById.has(selectedResource.id) && (
+                  {selectedIsMirrored && (
                     <Badge variant="neutral">
-                      Read-only Edge · {mirroredById.get(selectedResource.id)?.edge_label}
+                      Read-only Edge
+                      {selectedMirrorInfo?.edge_label
+                        ? ` · ${selectedMirrorInfo.edge_label}`
+                        : selectedResource.edge_label
+                          ? ` · ${String(selectedResource.edge_label)}`
+                          : ''}
                     </Badge>
                   )}
                 </div>
               </div>
-              {mirroredById.has(selectedResource.id) ? (
+              {selectedIsMirrored ? (
                 <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={() => navigate(`/edge/instances/${encodeURIComponent(mirroredById.get(selectedResource.id)!.fleet_installation_id)}`)}
-                  >
-                    Open Origin Edge
-                  </Button>
+                  {selectedMirrorInfo?.fleet_installation_id && (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => navigate(`/edge/instances/${encodeURIComponent(selectedMirrorInfo.fleet_installation_id)}`)}
+                    >
+                      Open Origin Edge
+                    </Button>
+                  )}
                 </div>
               ) : (
               <div className="flex items-center gap-2 shrink-0 flex-wrap">
@@ -1319,12 +1534,48 @@ export const FactoryStructurePage: React.FC = () => {
                 <Button size="sm" variant="secondary" icon={<Edit2 className="w-3.5 h-3.5" />} onClick={() => setEditTargetId(selectedResource.id)}>
                   Edit
                 </Button>
+                {canDelete && capabilities.can_permanent_delete && <Button size="sm" variant="danger" icon={<Trash2 className="w-3.5 h-3.5" />} onClick={() => setDeleteTarget(selectedResource)}>Delete</Button>}
                 <MenuButton
                   size="sm"
                   label="More"
                   ariaLabel={`More actions for ${selectedResource.name}`}
                   icon={<MoreHorizontal className="w-3.5 h-3.5" />}
                   items={[
+                    ...((canDelete && authState.status === 'authenticated' && authState.user.role === 'ADMINISTRATOR' && capabilities.can_manage_local_resources && ['site','plant'].includes(selectedResource.type)) ? [{key:'factory-preview',label:'Preview factory restructuring…',icon:<Layers className="w-4 h-4"/>,onSelect:()=>void openFactoryPreview(selectedResource)}] : []),
+                    {
+                      key: 'insert-parent',
+                      label: 'Insert parent above…',
+                      icon: <Layers className="w-4 h-4" />,
+                      onSelect: () => {
+                        setInsertMode('wrap');
+                        setInsertTargetId(selectedResource.id);
+                      },
+                    },
+                    ...(childResources.length > 0
+                      ? [
+                          {
+                            key: 'insert-under',
+                            label: 'Insert level for children…',
+                            icon: <Layers className="w-4 h-4" />,
+                            onSelect: () => {
+                              setInsertMode('under');
+                              setInsertTargetId(selectedResource.id);
+                            },
+                          },
+                        ]
+                      : []),
+                    {
+                      key: 'clone',
+                      label: 'Clone configuration…',
+                      icon: <Copy className="w-4 h-4" />,
+                      onSelect: () => setCloneSourceId(selectedResource.id),
+                    },
+                    {
+                      key: 'reference',
+                      label: 'Link existing asset…',
+                      icon: <Link2 className="w-4 h-4" />,
+                      onSelect: () => setReferenceAnchorId(selectedResource.id),
+                    },
                     {
                       key: 'move',
                       label: 'Move…',
@@ -1366,7 +1617,7 @@ export const FactoryStructurePage: React.FC = () => {
                       </div>
                     ))
                   ) : (
-                    <p className="text-[#94A3B8]">No properties. Add them with Edit.</p>
+                    <p className="text-[#94A3B8]">No properties.</p>
                   )}
                 </div>
               </div>
@@ -1418,7 +1669,106 @@ export const FactoryStructurePage: React.FC = () => {
             </Card>
           </div>
 
-          <Card title="Change history" subtitle={`Changes made to ${selectedResource.name}`}>
+          <Card title="References">
+            <div className="space-y-2.5 text-[12px]">
+              {selectedIncomingReferences.length === 0 && selectedOutgoingReferences.length === 0 ? (
+                <p className="text-[#94A3B8]">
+                  No secondary references. A shared asset keeps one ID and one primary hierarchy path.
+                </p>
+              ) : (
+                <>
+                  {selectedIncomingReferences.length > 0 && (
+                    <div>
+                      <span className="text-[#94A3B8] block text-[11px] uppercase font-bold mb-1">Linked from</span>
+                      <ul className="divide-y divide-[#F1F5FA]">
+                        {selectedIncomingReferences.map((edge) => (
+                          <li key={edge.id} className="py-1.5 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedResourceId(edge.from_id)}
+                              className="text-left min-w-0 hover:underline"
+                            >
+                              <span className="block truncate font-semibold text-[#111B37]">
+                                {edge.from_name || edge.from_id}
+                              </span>
+                              <span className="block truncate text-[10px] font-mono text-[#657794]" title={edge.from_path || ''}>
+                                {edge.from_path || edge.from_code}
+                              </span>
+                            </button>
+                            {!selectedIsMirrored && (
+                              <button
+                                type="button"
+                                onClick={() => void handleUnlinkReference(edge)}
+                                className="text-[11px] text-[#DB2028] font-semibold hover:underline shrink-0"
+                              >
+                                Unlink
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                  {selectedOutgoingReferences.length > 0 && (
+                    <div>
+                      <span className="text-[#94A3B8] block text-[11px] uppercase font-bold mb-1">Linked assets</span>
+                      <ul className="divide-y divide-[#F1F5FA]">
+                        {selectedOutgoingReferences.map((edge) => (
+                          <li key={edge.id} className="py-1.5 flex items-center justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedResourceId(edge.to_id)}
+                              className="text-left min-w-0 hover:underline"
+                            >
+                              <span className="block truncate font-semibold text-[#111B37]">
+                                {edge.to_name || edge.to_id}{' '}
+                                <span className="font-mono text-[10px] text-[#657794]">{edge.to_code}</span>
+                              </span>
+                              <span className="block truncate text-[10px] font-mono text-[#657794]" title={edge.to_path || ''}>
+                                {edge.to_path}
+                              </span>
+                            </button>
+                            {!selectedIsMirrored && (
+                              <button
+                                type="button"
+                                onClick={() => void handleUnlinkReference(edge)}
+                                className="text-[11px] text-[#DB2028] font-semibold hover:underline shrink-0"
+                              >
+                                Unlink
+                              </button>
+                            )}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+              {selectedReferencePaths.length > 0 && (
+                <div className="pt-2 border-t border-[#E3EAF3] text-[11px] text-[#657794] space-y-0.5">
+                  <span className="block text-[#94A3B8] text-[10px] uppercase font-bold">All paths for {selectedResource.name}</span>
+                  {selectedReferencePaths.map((item) => (
+                    <p key={item.relationId} className="break-all font-mono" title={item.path}>
+                      {item.path}
+                    </p>
+                  ))}
+                </div>
+              )}
+              {!selectedIsMirrored && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  className="w-full"
+                  icon={<Link2 className="w-3.5 h-3.5" />}
+                  onClick={() => setReferenceAnchorId(selectedResource.id)}
+                >
+                  Link existing asset
+                </Button>
+              )}
+            </div>
+          </Card>
+
+          <Card title="Change history">
             {auditState === 'error' ? (
               <p className="text-[12px] text-[#94A3B8] py-2">
                 The change history could not be loaded.{' '}
@@ -1459,6 +1809,8 @@ export const FactoryStructurePage: React.FC = () => {
         resources={resources}
         defaultParentId={defaultAddParentId}
         onAddResource={handleCreateResource}
+        onLinkExisting={handleLinkExisting}
+        onCloneExisting={handleCloneExisting}
       />
 
       <ImportTopicsModal
@@ -1502,6 +1854,41 @@ export const FactoryStructurePage: React.FC = () => {
       />
       )}
 
+      <ConfirmDialog isOpen={Boolean(factoryPreviewName)} title={`Preview ${factoryPreviewName || ''}`} message="No changes are made by this preview." confirmLabel="Close" variant="primary" error={factoryPreviewError} onConfirm={closeFactoryPreview} onCancel={closeFactoryPreview} wide>
+        {!factoryPreview && !factoryPreviewError && <p>Loading…</p>}
+        {factoryPreview && <div className="space-y-2 text-[12px]">
+          <p>{factoryPreview.cells.length} Cells · {factoryPreview.machine_ids.length} Machines · {factoryPreview.signal_count} signals · {factoryPreview.binding_count} bindings</p>
+          {factoryPreview.cells.map(cell=><div key={cell.resource_id}><strong>{cell.resource_name}</strong> → {cell.direct_children.map(child=>child.name).join(', ') || 'No children'}</div>)}
+          {factoryPreview.blockers.map((blocker,index)=><p className="text-red-700" key={index}>{blocker.message || 'Unresolved dependency'}</p>)}
+          <p>Target: Enterprise / Binh Duong / Plant / Zone / Line / Machine.</p>
+        </div>}
+      </ConfirmDialog>
+      <ConfirmDialog
+        isOpen={Boolean(deleteTarget)} title={`Delete ${deleteTarget?.name || 'resource'} permanently?`}
+        message="Only this resource will be deleted. Its direct children will move to its parent. This cannot be undone."
+        confirmLabel="Delete permanently" variant="danger" wide
+        error={deleteError}
+        confirmDisabled={!deleteImpact?.can_promote || deleteTyped !== deleteTarget?.code}
+        onCancel={() => setDeleteTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTarget || !deleteImpact?.can_promote || deleteTyped !== deleteTarget.code) return;
+          try {
+            const params = new URLSearchParams({version:String(deleteImpact.version), impact_token:deleteImpact.impact_token});
+            await api(`/api/v1/resources/${encodeURIComponent(deleteTarget.id)}?${params}`, {method:'DELETE'});
+            expectModel((list) => !list.some((item) => item.id === deleteTarget.id));
+            setDeleteTarget(null); notifyModelChanged('resource'); notifyCatalogChanged('resources','signals');
+            showToast({message:'Resource deleted',tone:'info'});
+          } catch (error) { setDeleteError(translateApiError(error)); setDeleteImpact(null); }
+        }}>
+        {!deleteImpact && !deleteError && <p>Checking dependencies…</p>}
+        {deleteImpact && <div className="space-y-3 text-[12px]">
+          <p>{deleteImpact.direct_children.length} children → {deleteImpact.parent_name || 'Top level'}</p>
+          <ul className="list-disc pl-5">{deleteImpact.direct_children.map(child => <li key={child.id}>{child.name}</li>)}</ul>
+          {[...deleteImpact.blockers,...deleteImpact.conflicts,...deleteImpact.strict_violations].map((item,index) => <p className="text-red-700" key={index}>{item.message}</p>)}
+          {deleteImpact.can_promote && <label className="block">Type {deleteTarget?.code} to confirm<input className="block border rounded px-2 py-1 w-full" value={deleteTyped} onChange={event=>setDeleteTyped(event.target.value)}/></label>}
+        </div>}
+      </ConfirmDialog>
+
       <ArchiveResourceModal
         isOpen={Boolean(archiveTarget)}
         resource={archiveTarget}
@@ -1509,64 +1896,72 @@ export const FactoryStructurePage: React.FC = () => {
         signalCount={archiveTarget ? signals.filter((s) => s.resourceId === archiveTarget.id).length : 0}
         onClose={() => setArchiveTarget(null)}
         onConfirm={confirmArchive}
+        onPromote={archiveTarget ? () => handlePromoteResource(archiveTarget) : undefined}
       />
+
+      {insertTarget && (
+        <InsertResourceModal
+          isOpen
+          onClose={() => setInsertTargetId(null)}
+          target={insertTarget}
+          allResources={resources}
+          initialMode={insertMode}
+          onSuccess={handleInsertSuccess}
+        />
+      )}
+
+      {referenceAnchor && (
+        <ReferenceResourceModal
+          isOpen
+          onClose={() => setReferenceAnchorId(null)}
+          anchor={referenceAnchor}
+          allResources={resources}
+          onSuccess={handleReferenceSuccess}
+        />
+      )}
+
+      {cloneSource && (
+        <CloneResourceModal
+          isOpen
+          onClose={() => setCloneSourceId(null)}
+          source={cloneSource}
+          allResources={resources}
+          onSuccess={handleCloneSuccess}
+        />
+      )}
 
       {isAttachOpen && (
         <ModalPortal>
           <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
-            <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-md shadow-xl space-y-4">
+            <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-lg shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
               <h2 className="text-[17px] font-bold text-[#111B37]">Attach Edge Subtree</h2>
-              <form
-                onSubmit={async (e) => {
-                  e.preventDefault();
-                  if (!attachEdgeId) return;
-                  setAttaching(true);
-                  setPageError(null);
-                  try {
-                    await attachOrMoveMount(attachEdgeId, {
-                      center_parent_id: attachParentId || null,
-                      alias: attachAlias.trim() || null,
-                    });
-                    setIsAttachOpen(false);
-                    await loadCenterMounts();
+              <div>
+                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Edge installation</label>
+                <select value={attachEdgeId} onChange={(e) => setAttachEdgeId(e.target.value)} className="fx-input w-full" required>
+                  {fleetChoices.length === 0 && <option value="">No paired Edge available</option>}
+                  {fleetChoices.map((fc) => (
+                    <option key={fc.id} value={fc.id}>{fc.label} ({fc.link_status})</option>
+                  ))}
+                </select>
+              </div>
+              {attachEdgeId ? (
+                <EdgeMountPreview
+                  key={attachEdgeId}
+                  edgeId={attachEdgeId}
+                  centerResources={rawResources}
+                  defaultParentId={attachDefaultParentId}
+                  inline
+                  submitLabel="Attach Edge"
+                  onClose={() => setIsAttachOpen(false)}
+                  onSaved={() => {
                     showToast({ message: 'Edge attached to the asset hierarchy.', tone: 'info' });
-                  } catch (err) {
-                    setPageError(err instanceof Error ? translateApiError(err) : 'Could not attach Edge.');
-                  } finally {
-                    setAttaching(false);
-                  }
-                }}
-                className="space-y-3"
-              >
-                <div>
-                  <label className="block text-[12px] font-semibold text-[#334568] mb-1">Edge installation</label>
-                  <select value={attachEdgeId} onChange={(e) => setAttachEdgeId(e.target.value)} className="fx-input w-full" required>
-                    {fleetChoices.length === 0 && <option value="">No paired Edge available</option>}
-                    {fleetChoices.map((fc) => (
-                      <option key={fc.id} value={fc.id}>{fc.label} ({fc.link_status})</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center parent resource</label>
-                  <select value={attachParentId} onChange={(e) => setAttachParentId(e.target.value)} className="fx-input w-full">
-                    <option value="">Virtual enterprise root</option>
-                    {rawResources.map((r) => (
-                      <option key={r.id} value={r.id}>{r.name} ({r.code})</option>
-                    ))}
-                  </select>
-                </div>
-                <div>
-                  <label className="block text-[12px] font-semibold text-[#334568] mb-1">Mount alias (optional)</label>
-                  <input value={attachAlias} onChange={(e) => setAttachAlias(e.target.value)} className="fx-input w-full" maxLength={100} />
-                </div>
-                <div className="flex justify-end gap-2 pt-2">
+                  }}
+                />
+              ) : (
+                <div className="flex justify-end">
                   <Button variant="secondary" type="button" onClick={() => setIsAttachOpen(false)}>Cancel</Button>
-                  <Button variant="primary" type="submit" disabled={attaching || !attachEdgeId}>
-                    {attaching ? 'Attaching…' : 'Attach Edge'}
-                  </Button>
                 </div>
-              </form>
+              )}
             </div>
           </div>
         </ModalPortal>

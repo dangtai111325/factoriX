@@ -88,6 +88,18 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         task = asyncio.create_task(_background_health_loop(), name="health-loop")
         notify_task = asyncio.create_task(_pg_notify_bridge_loop(), name="pg-notify-bridge")
         bg_tasks.extend([task, notify_task])
+        from factorix.transport.background.health_loop import start_replication_workers
+
+        from factorix.platform.after_commit import listen, unlisten
+        from factorix.transport.background.live_worker import note_committed_ids
+
+        async def note_models(events):
+            for event in events:
+                if event.get("kind") == "model_body" and event.get("group_id"):
+                    note_committed_ids(event["tenant_id"], "model", [event["group_id"]])
+
+        listen(note_models)
+        bg_tasks.extend(start_replication_workers())
         # Data Model v2: one sampling scheduler, the only writer of model_state / model_snapshots.
         models_engine.ENGINE.start()
         # Managed recording of Data Model fields into user subtables (outbox -> TDengine), WS-H.
@@ -101,6 +113,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     finally:
         await _stop(stream_heartbeat_task)
         if is_leader:
+            unlisten(note_models)
             for t in bg_tasks[1:]:
                 await _stop(t)
             await models_engine.ENGINE.stop()
@@ -237,6 +250,16 @@ _search_routes.router.register(app)
 _edge_legacy_routes.router.register(app)
 _software_updates_routes.router.register(app)
 _stream_routes.router.register(app)
+
+from factorix.application.replication.live_cutover import authorize_transport
+from factorix.transport.ws.replication_live import serve_replication_live
+from fastapi import WebSocket
+
+
+@app.websocket("/api/v1/replication/live")
+async def replication_live_socket(socket: WebSocket):
+    await serve_replication_live(socket, authorize_transport)
+
 app.include_router(data_models_api.build_router(admin, db_session))
 app.include_router(storage_api.build_router(admin, db_session))
 app.include_router(telemetry_reset.build_router(admin, db_session))

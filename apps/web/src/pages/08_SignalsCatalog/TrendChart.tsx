@@ -1,240 +1,133 @@
 import React, { useEffect, useState } from 'react';
-import { api } from '../../api/client';
-import { SignalItem } from '../../types';
+import { queryHistorianSeries } from '../../lib/storagePhysicalApi';
+import { serverNowMs } from '../../lib/serverClock';
+import type { SignalItem } from '../../types';
+import { HistorianTrendChart } from '../historian/HistorianTrendChart';
+import {
+  findGaps, formatDateTime, formatValue, indexResponse, isLatestOnlySeries,
+  normalizeSeries, SERIES_COLORS, statusText, type Series,
+} from '../historian/historianModel';
 
-interface ObservationPoint {
-  source_time: string;
-  received_time: string;
-  value: number | string | boolean | null;
-  quality: string;
-}
-
-interface TrendSeries {
-  signal: SignalItem;
-  color: string;
-  points: { time: number; value: number }[];
-}
-
-const SERIES_COLORS = ['#3B82F6', '#10B981', '#8B5CF6', '#F59E0B'];
+const WINDOWS = { '15m': 15 * 60_000, '1h': 3_600_000, '6h': 6 * 3_600_000 };
 
 interface TrendChartProps {
   selectedSignals: SignalItem[];
-  timeframe: '15m' | '1h' | '6h';
-  onTimeframeChange: (tf: '15m' | '1h' | '6h') => void;
+  timeframe: keyof typeof WINDOWS;
+  onTimeframeChange: (tf: keyof typeof WINDOWS) => void;
+  onRemove: (signal: SignalItem) => void;
+  onClear: () => void;
 }
 
+type Range = { startMs: number; endMs: number };
+type Result = Range & { series: Series[] };
+
+function describe(signal: SignalItem) {
+  return [signal.originLabel, signal.resourcePath, signal.displayName || signal.key || signal.name].filter(Boolean).join(' · ');
+}
+
+/** Use the same authorized history, aggregation, units and gap rules as Historian. */
 export const TrendChart: React.FC<TrendChartProps> = ({
-  selectedSignals,
-  timeframe,
-  onTimeframeChange,
+  selectedSignals, timeframe, onTimeframeChange, onRemove, onClear,
 }) => {
-  const [seriesData, setSeriesData] = useState<TrendSeries[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [result, setResult] = useState<Result | null>(null);
+  const [error, setError] = useState(false);
+  const [zoom, setZoom] = useState<Range | null>(null);
+  const [picked, setPicked] = useState('');
 
   useEffect(() => {
-    if (selectedSignals.length === 0) {
-      setSeriesData([]);
-      return;
-    }
-
-    let isMounted = true;
-    setLoading(true);
-
-    const loadAll = async () => {
+    const controller = new AbortController();
+    let timer: number | undefined;
+    setPicked('');
+    setResult(null);
+    setError(false);
+    const load = async () => {
+      const endMs = zoom?.endMs ?? serverNowMs();
+      const startMs = zoom?.startMs ?? endMs - WINDOWS[timeframe];
       try {
-        const results = await Promise.all(
-          selectedSignals.map(async (sig, idx) => {
-            const color = SERIES_COLORS[idx % SERIES_COLORS.length];
-            try {
-              const res = await api<{ items: ObservationPoint[] }>(
-                `/api/v1/observations/history?signal_id=${sig.id}&from=now-${timeframe}&limit=120&order=newest`
-              );
-              const points = (res.items || [])
-                .filter((pt) => typeof pt.value === 'number')
-                .map((pt) => ({
-                  time: new Date(pt.source_time || pt.received_time).getTime(),
-                  value: Number(pt.value),
-                }))
-                .sort((a, b) => a.time - b.time);
-
-              return { signal: sig, color, points };
-            } catch {
-              return { signal: sig, color, points: [] };
-            }
-          })
-        );
-        if (isMounted) {
-          setSeriesData(results);
-        }
+        const response = await queryHistorianSeries({
+          sources: selectedSignals.map((s) => s.id),
+          start: new Date(startMs).toISOString(), end: new Date(endMs).toISOString(),
+          mode: 'operational', resolution: 'auto', max_points: 600,
+        }, controller.signal);
+        if (controller.signal.aborted) return;
+        const index = indexResponse(response);
+        const series = selectedSignals.flatMap((signal, i) => {
+          const row = index.get(signal.id);
+          if (!row) return [];
+          const label = describe(signal);
+          return [{ ...normalizeSeries(row, SERIES_COLORS[i], label), label }];
+        });
+        setResult({ startMs, endMs, series });
+        setError(false);
+      } catch {
+        if (controller.signal.aborted) return;
+        setResult(null);
+        setPicked('');
+        setError(true);
       } finally {
-        if (isMounted) setLoading(false);
+        if (!controller.signal.aborted && !zoom) timer = window.setTimeout(load, 5000);
       }
     };
-
-    void loadAll();
-    const interval = setInterval(loadAll, 5000);
+    void load();
     return () => {
-      isMounted = false;
-      clearInterval(interval);
+      controller.abort();
+      window.clearTimeout(timer);
     };
-  }, [selectedSignals, timeframe]);
+  }, [selectedSignals, timeframe, zoom]);
 
-  if (selectedSignals.length === 0) {
-    return (
-      <div className="p-8 text-center bg-slate-50 border border-slate-200 rounded-xl text-[13px] text-[#657794]">
-        Select up to 4 signals below to compare live trend data.
-      </div>
-    );
-  }
-
-  // Calculate bounds
-  const allPoints = seriesData.flatMap((s) => s.points);
-  const width = 800;
-  const height = 220;
-  const paddingLeft = 50;
-  const paddingRight = 20;
-  const paddingTop = 20;
-  const paddingBottom = 30;
-
-  const minTime =
-    allPoints.length > 0 ? Math.min(...allPoints.map((p) => p.time)) : Date.now() - 15 * 60 * 1000;
-  const maxTime = allPoints.length > 0 ? Math.max(...allPoints.map((p) => p.time)) : Date.now();
-  const timeSpan = Math.max(maxTime - minTime, 1000);
-
-  const minVal = allPoints.length > 0 ? Math.min(...allPoints.map((p) => p.value)) : 0;
-  const maxVal = allPoints.length > 0 ? Math.max(...allPoints.map((p) => p.value)) : 100;
-  const valSpan = Math.max(maxVal - minVal, 1);
-
-  const getX = (t: number) =>
-    paddingLeft + ((t - minTime) / timeSpan) * (width - paddingLeft - paddingRight);
-  const getY = (v: number) =>
-    height - paddingBottom - ((v - minVal) / valSpan) * (height - paddingTop - paddingBottom);
-
+  const visible = result?.series.filter((s) => s.points.length > 0) ?? [];
   return (
-    <div className="bg-white border border-[#CBD5E1] rounded-xl p-4 shadow-xs space-y-4">
-      {/* Chart Header & Controls */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
-        <div className="flex flex-wrap items-center gap-4">
-          <span className="text-[13px] font-bold text-[#111B37]">Signal Trends</span>
-          <div className="flex flex-wrap items-center gap-3">
-            {seriesData.map(({ signal, color }) => (
-              <div key={signal.id} className="flex items-center gap-1.5 text-[12px]">
-                <span className="w-2.5 h-2.5 rounded-full" style={{ backgroundColor: color }} />
-                <span className="font-semibold text-[#111B37]">
-                  {signal.displayName || signal.name || signal.key}
-                </span>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* Timeframe selector */}
-        <div className="flex items-center gap-1 bg-slate-100 p-1 rounded-lg">
-          {(['15m', '1h', '6h'] as const).map((tf) => (
-            <button
-              key={tf}
-              onClick={() => onTimeframeChange(tf)}
-              className={`px-2.5 py-1 text-[11px] font-semibold rounded transition ${
-                timeframe === tf ? 'bg-white text-[#111B37] shadow-xs' : 'text-[#657794] hover:text-[#111B37]'
-              }`}
-            >
+    <section className="bg-white border border-[#CBD5E1] rounded-xl p-4 space-y-3" aria-label="Comparative Trend">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <strong className="text-[13px] text-[#111B37]">Comparative Trend ({selectedSignals.length}/4)</strong>
+        <div className="flex items-center gap-1 text-xs">
+          {zoom && <button className="text-blue-700 px-2 py-1" onClick={() => setZoom(null)}>Reset zoom</button>}
+          {(Object.keys(WINDOWS) as Array<keyof typeof WINDOWS>).map((tf) => (
+            <button type="button" key={tf} aria-pressed={!zoom && timeframe === tf}
+              onClick={() => { setZoom(null); onTimeframeChange(tf); }}
+              className={`rounded px-2 py-1 ${!zoom && timeframe === tf ? 'bg-slate-800 text-white' : 'text-slate-600 hover:bg-slate-100'}`}>
               {tf}
             </button>
           ))}
+          <button type="button" className="ml-2 text-blue-700 hover:underline" onClick={onClear}>Clear all</button>
         </div>
       </div>
-
-      {/* SVG Chart or Empty */}
-      {allPoints.length === 0 ? (
-        <div className="h-44 flex items-center justify-center text-[12px] text-[#657794]">
-          {loading ? 'Loading historical trends…' : 'No recorded values in this timeframe.'}
-        </div>
+      <div className="flex flex-wrap gap-2">
+        {selectedSignals.map((signal, i) => {
+          const series = result?.series.find((s) => s.token === signal.id);
+          const label = describe(signal);
+          const note = !result ? null : !series ? 'Source unavailable' : isLatestOnlySeries(series) ? 'Latest only'
+            : statusText(series.status) || [
+                series.downsampled && 'Aggregated',
+                series.truncated ? 'Point limit reached' : series.coverage === 'PARTIAL' && 'Partial history',
+              ].filter(Boolean).join(' · ');
+          return (
+            <button type="button" key={signal.id} onClick={() => onRemove(signal)} aria-label={`Remove ${label} from trend`}
+              title={[label, ...(series?.notes ?? [])].join('\n')} className="inline-flex max-w-full items-center gap-1.5 rounded border border-slate-200 px-2 py-1 text-xs hover:border-slate-500">
+              <span className="h-2 w-2 shrink-0 rounded-full" style={{ backgroundColor: SERIES_COLORS[i] }} />
+              <span className="truncate">{label}</span>
+              {series?.unit && <span>{series.unit}</span>}
+              {note && <span className="text-slate-600">{note}</span>}
+              <span aria-hidden="true">×</span>
+            </button>
+          );
+        })}
+      </div>
+      {error ? (
+        <p role="alert" className="text-sm text-red-700">Could not load trend history. {zoom ? 'Reset zoom to retry.' : 'Retrying automatically.'}</p>
+      ) : result && visible.length ? (
+        <HistorianTrendChart series={visible} tableHint={false} compareSeries={[]} mode="operational" layout="lanes"
+          startMs={result.startMs} endMs={result.endMs} markers={[]}
+          gapsBySeries={new Map(visible.map((s) => [s.token, findGaps(s, result.startMs, result.endMs)]))}
+          onBrush={(startMs, endMs) => setZoom({ startMs, endMs })}
+          onPick={(s, p) => setPicked([s.label, formatDateTime(p.t, true), formatValue(p.raw, s.unit), p.q].filter(Boolean).join(' · '))}
+        />
       ) : (
-        <div className="w-full overflow-x-auto">
-          <svg
-            viewBox={`0 0 ${width} ${height}`}
-            className="w-full h-auto min-w-[500px]"
-            preserveAspectRatio="none"
-          >
-            {/* Gridlines */}
-            {[0, 0.5, 1].map((pct, idx) => {
-              const y = height - paddingBottom - pct * (height - paddingTop - paddingBottom);
-              const val = (minVal + pct * valSpan).toFixed(1);
-              return (
-                <g key={idx}>
-                  <line
-                    x1={paddingLeft}
-                    y1={y}
-                    x2={width - paddingRight}
-                    y2={y}
-                    stroke="#E2E8F0"
-                    strokeDasharray="4 4"
-                  />
-                  <text
-                    x={paddingLeft - 8}
-                    y={y + 3}
-                    textAnchor="end"
-                    fill="#94A3B8"
-                    fontSize="10"
-                    fontFamily="monospace"
-                  >
-                    {val}
-                  </text>
-                </g>
-              );
-            })}
-
-            {/* Time labels */}
-            {[0, 0.5, 1].map((pct, idx) => {
-              const t = new Date(minTime + pct * timeSpan);
-              const x = paddingLeft + pct * (width - paddingLeft - paddingRight);
-              const timeStr = t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-              return (
-                <text
-                  key={idx}
-                  x={x}
-                  y={height - 10}
-                  textAnchor={idx === 0 ? 'start' : idx === 1 ? 'middle' : 'end'}
-                  fill="#94A3B8"
-                  fontSize="10"
-                >
-                  {timeStr}
-                </text>
-              );
-            })}
-
-            {/* Series Paths */}
-            {seriesData.map(({ signal, color, points }) => {
-              if (points.length === 0) return null;
-              const pathD = points.length >= 2
-                ? points.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${getX(pt.time)} ${getY(pt.value)}`).join(' ')
-                : `M ${paddingLeft} ${getY(points[0].value)} L ${getX(points[0].time)} ${getY(points[0].value)}`;
-
-              return (
-                <g key={signal.id}>
-                  <path
-                    d={pathD}
-                    fill="none"
-                    stroke={color}
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                  {points.map((pt, i) => (
-                    <circle
-                      key={i}
-                      cx={getX(pt.time)}
-                      cy={getY(pt.value)}
-                      r={points.length < 20 ? 3 : 1.5}
-                      fill={color}
-                    />
-                  ))}
-                </g>
-              );
-            })}
-          </svg>
-        </div>
+        <p role="status" className="py-3 text-center text-sm text-slate-600">
+          {result ? 'No operational history available for this time range.' : 'Loading history…'}
+        </p>
       )}
-    </div>
+      {picked && <p className="break-words text-xs text-slate-700">{picked}</p>}
+    </section>
   );
 };

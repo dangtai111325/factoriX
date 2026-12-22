@@ -398,6 +398,15 @@ async def _quality_of(session: AsyncSession, tenant_id: UUID, compiled: B.Compil
     return B.field_qualities(compiled, states, catalog)
 
 
+async def _strict_issues(session: AsyncSession, tenant_id: UUID, stored: dict[str, Any]) -> list[dict[str, Any]]:
+    strict = stored.get("strict")
+    if not isinstance(strict, dict):
+        return []
+    from factorix.application.replication.adapters import strict_origin_issues
+
+    return await strict_origin_issues(session, tenant_id, strict)
+
+
 def _summary(row: dict[str, Any], catalog: R.Catalog, state_row: dict[str, Any] | None) -> dict[str, Any]:
     stored = _spec_of(row)
     machines, machine_ids, ref_count = involved(stored, catalog)
@@ -589,6 +598,7 @@ async def create_model(session: AsyncSession, tenant_id: UUID, actor: UUID, body
     description = _description(body.description)
     catalog = await E.load_catalog(session, tenant_id)
     stored, issues = B.resolve_spec(body.spec, catalog)
+    issues.extend(await _strict_issues(session, tenant_id, stored))
     if B.has_errors(issues):
         raise _spec_error(issues)
     if await _name_taken(session, tenant_id, name):
@@ -667,6 +677,7 @@ async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model
     if body.spec is not None:
         catalog = await E.load_catalog(session, tenant_id)
         stored, issues = B.resolve_spec(body.spec, catalog, B.refresh_labels(stored.get("labels") or {}, catalog))
+        issues.extend(await _strict_issues(session, tenant_id, stored))
         if B.has_errors(issues):
             raise _spec_error(issues)
     try:
@@ -720,14 +731,7 @@ async def _archive(session: AsyncSession, tenant_id: UUID, actor: UUID | None, r
         "UPDATE output_groups SET status = 'ARCHIVED', archived_at = COALESCE(archived_at, :now), version = version + 1, updated_at = :now WHERE id = :id AND tenant_id = :tenant_id",
         {"now": utcnow(), "id": row["id"], "tenant_id": tenant_id},
     )
-    await execute(session, "DELETE FROM model_snapshots WHERE group_id = :id", {"id": row["id"]})
     await execute(session, "DELETE FROM model_state WHERE group_id = :id", {"id": row["id"]})
-    if isinstance(session, AsyncSession):
-        from factorix.modules.history_repository import get_model_snapshot_provider
-
-        snap_provider = get_model_snapshot_provider()
-        if snap_provider is not None:
-            await snap_provider.delete_model_snapshots(tenant_id, as_uuid(row["id"]))
     await audit(
         session,
         tenant_id=tenant_id,
@@ -748,11 +752,42 @@ async def _archive(session: AsyncSession, tenant_id: UUID, actor: UUID | None, r
     )
 
 
+async def _model_delete_blockers(session: AsyncSession, tenant_id: UUID, model_id: UUID) -> list[str]:
+    params = {"tenant_id":tenant_id,"id":model_id,"needle":f"%{model_id}%"}
+    checks = (
+        ("Retained snapshots", "SELECT 1 FROM model_snapshots WHERE tenant_id=:tenant_id AND group_id=:id"),
+        ("Output deliveries", "SELECT 1 FROM output_deliveries WHERE tenant_id=:tenant_id AND group_id=:id"),
+        ("Recording bindings", "SELECT 1 FROM storage_bindings WHERE tenant_id=:tenant_id AND model_id=:id"),
+        ("Storage field bindings", "SELECT 1 FROM storage_field_bindings WHERE tenant_id=:tenant_id AND model_id=:id"),
+        ("Storage dependencies", "SELECT 1 FROM storage_dependencies WHERE tenant_id=:tenant_id AND target_id=:id"),
+        ("Dashboard references", "SELECT 1 FROM dashboards WHERE tenant_id=:tenant_id AND draft_json::text ILIKE :needle"),
+        ("Published dashboard references", "SELECT 1 FROM dashboard_revisions r JOIN dashboards d ON d.id=r.dashboard_id WHERE d.tenant_id=:tenant_id AND COALESCE(r.document_json::text,r.widget_configs_json::text) ILIKE :needle"),
+        ("Template references", "SELECT 1 FROM dashboard_templates WHERE tenant_id=:tenant_id AND document_json::text ILIKE :needle"),
+        ("Storage drafts", "SELECT 1 FROM storage_object_drafts WHERE tenant_id=:tenant_id AND spec_json::text ILIKE :needle"),
+        ("Pending capture", "SELECT 1 FROM replication_capture_intents WHERE tenant_id=:tenant_id AND source_id=:id AND source_kind='model' AND state='PENDING'"),
+        ("Pending replication", "SELECT 1 FROM replication_outbox WHERE tenant_id=:tenant_id AND source_id=:id AND source_kind='model' AND state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED','REPAIR','GAP')"),
+    )
+    return [label for label,sql in checks if await fetch_one(session,sql+" LIMIT 1",params)]
+
+
 async def delete_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model_id: UUID, correlation_id: str, *, version: int | None = None) -> dict[str, Any]:
     current = await _model_row(session, tenant_id, model_id, lock=True)
-    if version is not None and int(current["version"]) != version:
+    if version is None or int(current["version"]) != version:
         raise _version_conflict(int(current["version"]))
-    await _archive(session, tenant_id, actor, current, correlation_id)
+    blockers = await _model_delete_blockers(session,tenant_id,model_id)
+    if blockers:
+        raise AppError(409,"DELETE_BLOCKED","Model has retained dependencies: "+", ".join(blockers))
+    # TDengine history is not deleted. Only explicitly owned control-plane definitions/state are removed.
+    params = {"tenant_id":tenant_id,"id":model_id,"version":version}
+    await execute(session,"DELETE FROM model_state WHERE tenant_id=:tenant_id AND group_id=:id",params)
+    await execute(session,"DELETE FROM model_refs WHERE tenant_id=:tenant_id AND model_id=:id",params)
+    deleted = await execute_rowcount(session,"DELETE FROM output_groups WHERE tenant_id=:tenant_id AND id=:id AND version=:version",params)
+    if deleted != 1:
+        raise _version_conflict(int(current["version"]))
+    from factorix.application.replication.catalog_export import record_catalog_change
+    await record_catalog_change(session,tenant_id=tenant_id,entity_kind="model",entity_id=model_id,operation="TOMBSTONE",payload={"status":"DELETED"})
+    await audit(session,tenant_id=tenant_id,event_type="DATA_MODEL_DELETED",actor_id=actor,entity_type="data_model",entity_id=model_id,before={"name":current["display_name"],"version":version},after={"status":"DELETED"},correlation_id=correlation_id)
+    _changed(session, tenant_id, model_id)
     return {"id": str(model_id), "deleted": True}
 
 
@@ -805,6 +840,7 @@ async def _labels_of(session: AsyncSession, tenant_id: UUID, model_id: str | Non
 async def validate(session: AsyncSession, tenant_id: UUID, body: SpecIn) -> dict[str, Any]:
     catalog = await E.load_catalog(session, tenant_id)
     stored, issues = B.resolve_spec(body.spec, catalog, await _labels_of(session, tenant_id, body.model_id, catalog))
+    issues.extend(await _strict_issues(session, tenant_id, stored))
     signals, _resources = B.spec_refs(stored)
     rendered, _missing = B.render_spec(stored, catalog, await _signal_meta(session, signals))
     machines, machine_ids, ref_count = involved(stored, catalog)
@@ -842,14 +878,35 @@ async def preview(session: AsyncSession, tenant_id: UUID, body: SpecIn) -> dict[
     now = utcnow()
     catalog = await E.load_catalog(session, tenant_id)
     stored, issues = B.resolve_spec(body.spec, catalog, await _labels_of(session, tenant_id, body.model_id, catalog))
+    issues.extend(await _strict_issues(session, tenant_id, stored))
     if any(item["code"] == "INVALID_SPEC" for item in issues):
         return {"body": None, "sampled_at": iso_ms(now), "errors": issues, "fields": [], "quality": None}
     compiled = B.compile_spec(stored)
-    result = await E.evaluate_once(session, tenant_id, compiled, catalog, now, _preview_state(tenant_id, body.session_id))
     blocking: dict[str, dict[str, Any]] = {}
     for item in issues:
         if item.get("severity", "error") == "error":
             blocking.setdefault(item["path"], item)
+    if compiled.strict is not None:
+        readings = await E.load_strict_readings(session, tenant_id, compiled.signal_ids, now=now)
+        result = E.evaluate_strict_model(compiled, readings, now)
+        errors = [item for item in issues if item.get("severity", "error") == "error"]
+        errors.extend(err for err in result.errors if err["path"] not in blocking)
+        err_by_path = {item["path"]: item["message"] for item in result.errors}
+        fields = []
+        for row in result.fields:
+            if row["path"] in blocking:
+                row = {**row, "value": None, "error": blocking[row["path"]]["message"]}
+            err = row.get("error") or err_by_path.get(row["path"])
+            fields.append({**row, "quality": "bad" if err else "good", "quality_reason": err})
+        quality = {
+            "status": "bad" if errors else "good",
+            "counts": {"bad": sum(1 for f in fields if f["quality"] == "bad")} if errors else {"good": len(fields)},
+            "affected_fields": sum(1 for f in fields if f["quality"] != "good"),
+            "paused_sources": [],
+            "stale_sources": [],
+        }
+        return {"body": result.text, "sampled_at": iso_ms(now), "errors": errors, "fields": fields, "quality": quality}
+    result = await E.evaluate_once(session, tenant_id, compiled, catalog, now, _preview_state(tenant_id, body.session_id))
     errors = [item for item in issues if item.get("severity", "error") == "error"]
     errors.extend(err for err in result.errors if err["path"] not in blocking)
     quality_rows, quality = await _quality_of(session, tenant_id, compiled, catalog)

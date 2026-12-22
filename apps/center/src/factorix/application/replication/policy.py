@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.installation import get_profile
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
+from factorix.application.replication.peer_lock import lock_replica_peer
 from factorix.modules.common import as_uuid, audit, execute, fetch_all, fetch_one, utcnow
 from factorix.platform.errors import AppError
 
@@ -49,7 +50,14 @@ def validate_policy_payload(
             )
         seen_keys.add(dedup_key)
 
-        hmodes = [str(m).strip() for m in (raw.get("history_modes") or []) if str(m).strip()]
+        modes = raw.get("history_modes")
+        if modes is not None and (not isinstance(modes, list) or any(not isinstance(m, str) or not m.strip() for m in modes)):
+            raise AppError(422, "INVALID_HISTORY_MODE", "History modes must be a list of nonempty names.")
+        hmodes = [m.strip() for m in modes or []]
+        if len(set(hmodes)) != len(hmodes):
+            raise AppError(422, "INVALID_HISTORY_MODE", "History modes must be distinct.")
+        if type(raw.get("priority") or 0) is not int:
+            raise AppError(422, "INVALID_POLICY_RULE", "Priority must be an integer.")
         if rmode == "FULL_HISTORY":
             if not hmodes:
                 hmodes = ["signal_operational"] if skind in {"resource", "signal", "edge"} else ["model_recorded"]
@@ -235,7 +243,14 @@ def resolve_effective_mode(
             if r.get("selector_kind") == "resource" and str(r.get("selector_id")) == rid:
                 return str(r["mode"]), list(r.get("history_modes") or [])
 
-    # 4. Edge default
+    # 4. Explicit edge selector applies to this installation's policy.
+    origin = str(pol.get("origin_installation_id") or "")
+    if origin:
+        for rule in rules:
+            if rule.get("selector_kind") == "edge" and str(rule.get("selector_id")) == origin:
+                return str(rule["mode"]), list(rule.get("history_modes") or [])
+
+    # 5. Edge default
     def_mode = str(pol.get("default_mode") or "LATEST").upper()
     default_h = ["signal_operational"] if def_mode == "FULL_HISTORY" else []
     return def_mode, default_h
@@ -280,6 +295,69 @@ async def get_edge_policy(session: AsyncSession, *, tenant_id: UUID, fleet_id: U
     }
 
 
+async def _validate_changed_selectors(
+    session: AsyncSession, *, tenant_id: UUID, origin: UUID, origin_tenant: UUID,
+    rules: list[dict[str, Any]], previous: list[dict[str, Any]],
+) -> None:
+    """Resolve origin IDs, never Center IDs. Retain unchanged retired selectors."""
+    old = {canonical_json(rule) for rule in previous}
+    pending: dict[str, list[dict[str, Any]]] = {}
+    for rule in rules:
+        if canonical_json(rule) in old:
+            continue
+        kind = rule["selector_kind"]
+        sid = rule["selector_id"]
+        try:
+            if str(UUID(sid)) != sid:
+                raise ValueError
+        except ValueError:
+            raise AppError(422, "INVALID_POLICY_SELECTOR", "An origin UUID is required.") from None
+        if kind != "field" and rule["field_path"] is not None:
+            raise AppError(422, "INVALID_POLICY_SELECTOR", "Only field rules can specify a field path.")
+        if kind == "edge":
+            if sid != str(origin):
+                raise AppError(422, "INVALID_POLICY_SELECTOR", "Edge selector must match the selected installation.")
+            continue
+        allowed = {
+            "resource": {"signal_operational", "signal_recorded"},
+            "signal": {"signal_operational", "signal_recorded"},
+            "model": {"model_snapshot", "model_recorded"},
+            "field": {"model_recorded"},
+        }
+        if not set(rule["history_modes"]).issubset(allowed[kind]):
+            raise AppError(422, "INVALID_HISTORY_MODE", "History mode does not match the selected source kind.")
+        pending.setdefault("model" if kind == "field" else kind, []).append(rule)
+
+    for kind, group in pending.items():
+        table, extra = {
+            "resource": ("replica_resources", ""),
+            "signal": ("replica_signals", ", r.history_capable"),
+            "model": ("replica_models", ", r.fields_json"),
+        }[kind]
+        rows = await fetch_all(session, f"""
+            SELECT m.origin_id{extra}
+            FROM replica_identity_map m
+            JOIN {table} r ON r.tenant_id=m.tenant_id AND r.center_id=m.center_id
+              AND r.origin_installation_id=m.origin_installation_id AND r.origin_id=m.origin_id
+            WHERE m.tenant_id=:tid AND m.origin_installation_id=:oid AND m.origin_tenant_id=:otid
+              AND m.kind=:kind AND m.origin_id=ANY(CAST(:ids AS uuid[]))
+              AND r.accessible AND r.status='ACTIVE' FOR SHARE OF r
+        """, {"tid": tenant_id, "oid": origin, "otid": origin_tenant, "kind": kind,
+              "ids": [UUID(rule["selector_id"]) for rule in group]})
+        by_id = {str(row["origin_id"]): row for row in rows}
+        for rule in group:
+            row = by_id.get(rule["selector_id"])
+            if row is None:
+                raise AppError(422, "INVALID_POLICY_SELECTOR", "Source is unavailable on the selected Edge.")
+            if rule["selector_kind"] == "field" and not any(
+                isinstance(field, dict) and field.get("path") == rule["field_path"]
+                for field in row.get("fields_json") or []
+            ):
+                raise AppError(422, "INVALID_POLICY_SELECTOR", "Unknown or unavailable model field.")
+            if kind == "signal" and rule["mode"] == "FULL_HISTORY" and not row["history_capable"]:
+                raise AppError(422, "INVALID_HISTORY_MODE", "History is disabled for this signal.")
+
+
 async def save_desired_policy(
     session: AsyncSession,
     *,
@@ -300,6 +378,7 @@ async def save_desired_policy(
         raise AppError(404, "NOT_FOUND", "Edge installation not found.")
     oiid = as_uuid(fleet["origin_installation_id"])
     mode, cleaned_rules, phash = validate_policy_payload(default_mode=default_mode, rules=rules)
+    await lock_replica_peer(session, tenant_id=tenant_id, origin_installation_id=oiid)
 
     try:
         bind = session.get_bind()
@@ -308,16 +387,29 @@ async def save_desired_policy(
     except Exception:
         pass
 
-    existing = await fetch_one(
-        session,
-        "SELECT id, revision FROM sync_policies WHERE tenant_id = :tid AND origin_installation_id = :oid",
-        {"tid": tenant_id, "oid": oiid},
+    # Lock in the same order as the Live writer (fleet before policy).
+    # Revision 1 exists implicitly even before Center stores a policy row.
+    current = await fetch_one(session, """
+        SELECT f.origin_tenant_id, f.desired_policy_revision, f.applied_policy_revision,
+               p.id, p.revision, p.rules_json
+        FROM fleet_installations f LEFT JOIN sync_policies p
+          ON p.tenant_id=f.tenant_id AND p.origin_installation_id=f.origin_installation_id
+        WHERE f.id=:fid AND f.tenant_id=:tid AND f.origin_installation_id=:oid
+          AND f.enrollment_state='CONFIRMED'
+        FOR UPDATE OF f
+    """, {"fid": fleet_id, "tid": tenant_id, "oid": oiid})
+    if current is None:
+        raise AppError(409, "FLEET_NOT_BOUND", "The selected Edge is no longer confirmed.")
+    cur_rev = int(current["revision"] or 1)
+    if cur_rev != expected_revision:
+        raise AppError(409, "VERSION_CONFLICT", f"Expected policy revision {cur_rev}, got {expected_revision}.")
+    next_rev = max(cur_rev, current["desired_policy_revision"], current["applied_policy_revision"]) + 1
+    await _validate_changed_selectors(
+        session, tenant_id=tenant_id, origin=oiid, origin_tenant=current["origin_tenant_id"],
+        rules=cleaned_rules, previous=current["rules_json"] or [],
     )
     now = utcnow()
-    if existing is None:
-        if expected_revision != 1:
-            raise AppError(409, "VERSION_CONFLICT", "Policy revision mismatch; reload and retry.")
-        next_rev = 1
+    if current["id"] is None:
         await execute(
             session,
             """
@@ -340,10 +432,6 @@ async def save_desired_policy(
             },
         )
     else:
-        cur_rev = int(existing["revision"])
-        if cur_rev != expected_revision:
-            raise AppError(409, "VERSION_CONFLICT", f"Expected policy revision {cur_rev}, got {expected_revision}.")
-        next_rev = cur_rev + 1
         await execute(
             session,
             """
@@ -353,7 +441,7 @@ async def save_desired_policy(
             WHERE id = :id
             """,
             {
-                "id": existing["id"],
+                "id": current["id"],
                 "rev": next_rev,
                 "mode": mode,
                 "rules": json.dumps(cleaned_rules),
@@ -366,13 +454,13 @@ async def save_desired_policy(
         session,
         """
         INSERT INTO sync_policy_status (tenant_id, origin_installation_id, desired_revision, applied_revision, status, updated_at)
-        VALUES (:tid, :oid, :rev, 0, 'PENDING', :now)
+        VALUES (:tid, :oid, :rev, :applied, 'PENDING', :now)
         ON CONFLICT (tenant_id, origin_installation_id) DO UPDATE SET
             desired_revision = EXCLUDED.desired_revision,
-            status = CASE WHEN sync_policy_status.applied_revision = EXCLUDED.desired_revision THEN 'APPLIED' ELSE 'PENDING' END,
+            applied_revision = EXCLUDED.applied_revision, status = 'PENDING', diagnostics_json = '{}'::jsonb,
             updated_at = EXCLUDED.updated_at
         """,
-        {"tid": tenant_id, "oid": oiid, "rev": next_rev, "now": now},
+        {"tid": tenant_id, "oid": oiid, "rev": next_rev, "applied": current["applied_policy_revision"], "now": now},
     )
     await execute(
         session,
@@ -394,37 +482,39 @@ async def save_desired_policy(
 
 
 async def apply_policy_ack_from_edge(session: AsyncSession, *, peer: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
-    """Center handler when Edge acknowledges validating & applying a policy revision locally."""
-    applied_rev = int(body.get("applied_revision") or 0)
-    rejected = list(body.get("rejected_rules") or [])
+    """Apply only an ACK for this peer's current desired revision."""
+    revision = body.get("applied_revision")
+    rejected = body.get("rejected_rules", [])
+    if type(revision) is not int or revision < 1 or not isinstance(rejected, list):
+        raise AppError(422, "INVALID_POLICY_ACK", "Expected a positive revision and a list of rejected rules.")
+    params = {"tid": peer["tenant_id"], "oid": peer["origin_installation_id"],
+              "fid": peer["fleet_installation_id"], "rev": revision, "now": utcnow()}
+    await lock_replica_peer(session, tenant_id=params["tid"], origin_installation_id=params["oid"])
+    fleet = await fetch_one(session, """
+        SELECT f.desired_policy_revision, f.applied_policy_revision, p.policy_hash
+        FROM fleet_installations f LEFT JOIN sync_policies p
+          ON p.tenant_id=f.tenant_id AND p.origin_installation_id=f.origin_installation_id
+        WHERE f.tenant_id=:tid AND f.id=:fid AND f.origin_installation_id=:oid
+          AND f.enrollment_state='CONFIRMED'
+        FOR UPDATE OF f
+    """, params)
+    if (not fleet or revision != fleet["desired_policy_revision"] or revision < fleet["applied_policy_revision"]
+            or ("policy_hash" in body and body["policy_hash"] != (fleet.get("policy_hash") or ""))):
+        raise AppError(409, "VERSION_CONFLICT", "Policy ACK does not match the current desired revision.")
     status = "REJECTED" if rejected else "APPLIED"
-    now = utcnow()
-    await execute(
-        session,
-        """
-        INSERT INTO sync_policy_status (tenant_id, origin_installation_id, desired_revision, applied_revision, status, diagnostics_json, updated_at)
-        VALUES (:tid, :oid, :rev, :rev, :st, CAST(:diag AS jsonb), :now)
+    applied = fleet["applied_policy_revision"] if rejected else revision
+    await execute(session, """
+        INSERT INTO sync_policy_status (tenant_id, origin_installation_id, desired_revision, applied_revision,
+                                        status, diagnostics_json, updated_at)
+        VALUES (:tid, :oid, :rev, :applied, :st, CAST(:diag AS jsonb), :now)
         ON CONFLICT (tenant_id, origin_installation_id) DO UPDATE SET
-            applied_revision = EXCLUDED.applied_revision,
-            status = CASE WHEN EXCLUDED.diagnostics_json <> '{}'::jsonb AND :st = 'REJECTED' THEN 'REJECTED'
-                          WHEN EXCLUDED.applied_revision >= sync_policy_status.desired_revision THEN 'APPLIED'
-                          ELSE 'PENDING' END,
-            diagnostics_json = EXCLUDED.diagnostics_json,
-            updated_at = EXCLUDED.updated_at
-        """,
-        {
-            "tid": peer["tenant_id"],
-            "oid": peer["origin_installation_id"],
-            "rev": applied_rev,
-            "st": status,
-            "diag": canonical_json({"rejected_rules": rejected} if rejected else {}),
-            "now": now,
-        },
-    )
-    if not rejected and peer.get("fleet_installation_id"):
-        await execute(
-            session,
-            "UPDATE fleet_installations SET applied_policy_revision = :rev, updated_at = :now WHERE id = :fid",
-            {"rev": applied_rev, "now": now, "fid": peer["fleet_installation_id"]},
-        )
-    return {"status": status, "applied_revision": applied_rev}
+            desired_revision=EXCLUDED.desired_revision, applied_revision=EXCLUDED.applied_revision,
+            status=EXCLUDED.status, diagnostics_json=EXCLUDED.diagnostics_json, updated_at=EXCLUDED.updated_at
+    """, {**params, "applied": applied, "st": status,
+          "diag": canonical_json({"rejected_rules": rejected} if rejected else {})})
+    if not rejected:
+        await execute(session, """
+            UPDATE fleet_installations SET applied_policy_revision=:rev, updated_at=:now
+            WHERE tenant_id=:tid AND id=:fid AND origin_installation_id=:oid AND desired_policy_revision=:rev
+        """, params)
+    return {"status": status, "applied_revision": applied}

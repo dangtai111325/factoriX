@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useStatusRefresh } from './useStatusRefresh';
+import React, { useCallback, useState } from 'react';
 import { KeyRound, Plus, RefreshCw, Search } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { Badge } from '../../components/common/Badge';
@@ -31,7 +32,6 @@ export const EdgeInstancesPage: React.FC = () => {
   const [items, setItems] = useState<FleetEdgeItem[]>([]);
   const [summary, setSummary] = useState<FleetSummary>({ total: 0, online: 0, offline: 0, catching_up: 0, revoked: 0 });
   const [total, setTotal] = useState(0);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   const [search, setSearch] = useState('');
@@ -44,31 +44,17 @@ export const EdgeInstancesPage: React.FC = () => {
   const [inviteOpen, setInviteOpen] = useState(false);
   const [invite, setInvite] = useState<PairingCodeResponse | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const res = await listFleetEdges({
-        q: search.trim() || undefined,
-        link_status: linkFilter,
-        sync_state: syncFilter,
-        limit,
-        offset,
-      });
+  const read = useCallback(async () => {
+    const res = await listFleetEdges({
+      q: search.trim() || undefined, link_status: linkFilter, sync_state: syncFilter, limit, offset,
+    });
+    return () => {
       setItems(res.items);
       setSummary(res.summary);
       setTotal(res.total);
-    } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Failed to load Edge instances.');
-    } finally {
-      setLoading(false);
-    }
+    };
   }, [search, linkFilter, syncFilter, offset]);
-
-  useEffect(() => {
-    const timer = window.setTimeout(() => void load(), 200);
-    return () => window.clearTimeout(timer);
-  }, [load]);
+  const { load, loading, refreshStatus } = useStatusRefresh(read, addOpen || inviteOpen, 200);
 
   if (!capabilities.can_manage_fleet) {
     return (
@@ -100,7 +86,6 @@ export const EdgeInstancesPage: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <div>
           <h1 className="fx-page-title">Edge Instances</h1>
-          <p className="fx-page-subtitle">Paired Edge installations reporting catalogs and replicated telemetry to Center.</p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" icon={<KeyRound className="w-4 h-4" />} onClick={() => void handleCenterInvite()}>
@@ -112,6 +97,7 @@ export const EdgeInstancesPage: React.FC = () => {
         </div>
       </div>
 
+      {refreshStatus}
       {error && (
         <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">
           {error}
@@ -233,7 +219,7 @@ export const EdgeInstancesPage: React.FC = () => {
                     <td className="px-4 py-3 text-[12px] text-[#334568]">
                       {edge.mount_status === 'ACTIVE' ? (edge.mount_alias || 'Mounted') : edge.mount_status}
                     </td>
-                    <td className="px-4 py-3 font-mono text-[12px] text-[#334568]">{edge.peer_endpoint}</td>
+                    <td className="px-4 py-3 text-[12px] text-[#334568] max-w-[240px]"><span className="block truncate font-mono" title={edge.peer_endpoint}>{edge.peer_endpoint}</span></td>
                     <td className="px-4 py-3">
                       <Badge variant={linkBadgeVariant(edge.link_status)}>{edge.link_status}</Badge>
                     </td>

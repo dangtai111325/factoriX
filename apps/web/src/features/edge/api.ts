@@ -1,5 +1,6 @@
 import { api } from '../../api/client';
 import type {
+  AttachOrMoveMountRequest,
   BackfillCoveragePreview,
   BackfillJobItem,
   EdgeMirrorTabsResponse,
@@ -9,6 +10,8 @@ import type {
   FleetEdgeItem,
   FleetEdgeListResponse,
   MountedResourceNode,
+  MountPreviewRequest,
+  MountPreviewResponse,
   PairingCodeResponse,
   PairingStatusResponse,
   PolicyMode,
@@ -187,9 +190,19 @@ export function getMountedFactoryTree(): Promise<{ mounts: EdgeMountItem[]; reso
   return api<{ mounts: EdgeMountItem[]; resources: MountedResourceNode[] }>('/api/v1/fleet/mounted-tree');
 }
 
+export function previewFactoryMount(
+  edgeId: string,
+  payload: MountPreviewRequest,
+): Promise<MountPreviewResponse> {
+  return api<MountPreviewResponse>(`/api/v1/fleet/edges/${encodeURIComponent(edgeId)}/mount/preview`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function attachOrMoveMount(
   edgeId: string,
-  payload: { center_parent_id: string | null; origin_root_id?: string | null; alias?: string | null; expected_version?: number | null },
+  payload: AttachOrMoveMountRequest,
 ): Promise<EdgeMountItem> {
   return api<EdgeMountItem>(`/api/v1/fleet/edges/${encodeURIComponent(edgeId)}/mount`, {
     method: 'POST',

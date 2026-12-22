@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 
 from factorix.application.dashboards import sources as dash_sources
+from factorix.application.replication.read_access import ReadGrant
 from factorix.application.replication import adapters
 
 
@@ -136,6 +138,7 @@ async def test_replica_latest_preserves_good_quality_and_last_value_during_wan_o
         ]
 
     monkeypatch.setattr(adapters, "_safe_all", fake_safe_all)
+    monkeypatch.setattr(adapters, "replica_grants", AsyncMock(return_value={sig_id: ReadGrant(edge_id, "signal")}))
     rows = await adapters.load_replica_latest_states(_DummySession(), tenant_id, [sig_id], now=now)
     assert len(rows) == 1
     row = rows[0]
@@ -186,6 +189,7 @@ async def test_query_replica_history_surfaces_gaps_without_interpolation(monkeyp
         "provenance": {"owner_kind": "EDGE_MIRROR", "effective_mode": "FULL_HISTORY", "fidelity": "operational_full"},
         "field_path": None,
     }
+    monkeypatch.setattr(adapters, "replica_grants", AsyncMock(return_value={sig_id: ReadGrant(edge_id, "signal")}))
     res = await adapters.query_replica_history(_DummySession(), tenant_id, object(), meta, start_dt, end_dt, 500)
     assert len(res["points"]) == 2  # Never interpolates fake points inside the 25-minute gap
     assert res["coverage"] == "PARTIAL"
@@ -199,7 +203,7 @@ async def test_center_fleet_overview_aggregates_counts(monkeypatch):
 
     async def fake_safe_all(session, sql, params):
         return [
-            {"id": uuid4(), "origin_installation_id": uuid4(), "label": "Plant A", "link_status": "ONLINE", "sync_state": "UP_TO_DATE", "runtime_health": "HEALTHY"},
+            {"id": uuid4(), "origin_installation_id": uuid4(), "label": "Plant A", "link_status": "ONLINE", "sync_state": "UP_TO_DATE", "runtime_health": "HEALTHY", "health_summary_json": {"axes": {"sync_health": {"pending_outbox": 0, "pending_bytes": 0}}}},
             {"id": uuid4(), "origin_installation_id": uuid4(), "label": "Plant B", "link_status": "OFFLINE", "sync_state": "CATCHING_UP", "runtime_health": "DEGRADED"},
         ]
 
@@ -290,3 +294,68 @@ async def test_duplicate_edge_dashboard_to_center_rewrites_origin_uuids(monkeypa
     assert out["name"] == "Line 1 View (Plant A)"
     doc = out["document"]
     assert doc["widgets"][0]["sources"][0]["signal_id"] == str(mapped_sig)
+
+
+@pytest.mark.asyncio
+async def test_resource_index_uses_nested_mount_projection_without_moving_sibling(monkeypatch):
+    from factorix.application.replication import mounts
+    from unittest.mock import AsyncMock
+
+    tenant, origin, other, parent, root, child, sibling, outside, wrong = (uuid4() for _ in range(9))
+    def row(cid, oid, pid):
+        return dict(center_id=cid, origin_id=uuid4(), mapped_parent_id=pid, origin_installation_id=oid,
+                    type_key='machine', code='KF-301', name='KF-301', status='ACTIVE')
+    technical = [row(root, origin, parent), row(child, origin, root), row(sibling, origin, parent),
+                 row(parent, origin, None), row(outside, other, None), row(wrong, other, root)]
+    monkeypatch.setattr(adapters, '_safe_all', AsyncMock(return_value=technical))
+    monkeypatch.setattr(mounts, 'load_mounted_resource_rows', AsyncMock(return_value=[
+        dict(id=str(root), parent_id=str(outside), path_code='BINH-DUONG/F01'),
+        dict(id=str(child), parent_id=str(root), path_code='BINH-DUONG/F01/KF-301')]))
+    projected = await adapters.load_replica_resource_index(_DummySession(), tenant)
+    assert projected[str(root)]['parent_id'] == str(outside)
+    assert projected[str(child)]['parent_id'] == str(root)
+    assert projected[str(sibling)]['parent_id'] == str(parent)
+    assert projected[str(wrong)]['parent_id'] is None
+    assert projected[str(root)]['business_mounted'] and not projected[str(sibling)]['business_mounted']
+    assert all(item['status'] == 'ACTIVE' for item in projected.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode,stream", [("operational", "signal_operational"), ("recorded", "signal_recorded")])
+async def test_mirror_auto_reads_the_full_numeric_window_but_raw_preserves_events(monkeypatch, mode, stream):
+    from types import SimpleNamespace
+    from factorix.modules import history_repository
+
+    tenant, source, origin = uuid4(), uuid4(), uuid4()
+    start = datetime(2026, 12, 21, 10, 0, 5, tzinfo=timezone.utc)
+    end = start + timedelta(hours=6)
+    raw = [{"event_time": start, "value": 2, "stream_kind": stream, "source_quality": "GOOD"}]
+    result = [
+        {"bucket": stamp, "mean_v": 2, "low_v": 1, "high_v": 3, "last_v": 3, "num_v": 59}
+        for stamp in (start - timedelta(seconds=5), end - timedelta(seconds=5))
+    ]
+    client = SimpleNamespace(config=SimpleNamespace(db_prefix="fx"), query_rows=AsyncMock(return_value=result))
+    repo = history_repository.TDengineHistoryRepository(client)
+    monkeypatch.setattr(repo, "query_replica_history", AsyncMock(return_value=(raw, True)))
+    monkeypatch.setattr(history_repository, "get_history_provider", lambda: repo)
+    monkeypatch.setattr(adapters, "_safe_one", AsyncMock(return_value={
+        "current_epoch": 3, "effective_mode": "FULL_HISTORY", "replicated_from": start, "replicated_to": end,
+    }))
+    monkeypatch.setattr(adapters, "_safe_all", AsyncMock(return_value=[]))
+    monkeypatch.setattr(adapters, "replica_grants", AsyncMock(return_value={source: ReadGrant(origin, "signal")}))
+    meta = {"kind": "signal", "mapped_source_id": source, "origin_installation_id": origin, "provenance": {}}
+    args = (_DummySession(), tenant, SimpleNamespace(value_type="float64"), meta, start, end, 600)
+    data = await adapters.query_replica_history(*args, mode=mode, resolution="auto")
+    assert data["times"] == [start, end - timedelta(seconds=5)]
+    assert data["downsampled"] and not data["truncated"] and data["total"] == 118
+    assert data["bucket_ms"] == 60_000
+    assert data["points"][0]["record_kind"] == "AGGREGATE"
+    assert data["points"][0]["stream_kind"] == stream
+    assert data["points"][0]["quality"] is None
+    sql = client.query_rows.await_args.args[0]
+    assert "origin_epoch >= 3" in sql and "INTERVAL(60000a) FILL(NONE)" in sql
+    assert "raw_quality IN ('GOOD', 'UNCERTAIN')" in sql and "LIMIT 601" in sql
+    export = await adapters.query_replica_history(*args, mode=mode, resolution="raw")
+    assert not export["downsampled"] and export["truncated"]
+    assert export["points"][0]["quality"] == "GOOD"
+    client.query_rows.assert_awaited_once()

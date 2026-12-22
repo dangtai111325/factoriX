@@ -25,6 +25,8 @@ Chọn một nút cha trong **Asset Hierarchy** rồi bấm **Add resource**. X�
 
 ## Center, Edge và backfill
 
+Xem [vận hành nhiều Edge trên một Center](van-hanh-edge-center.md) để đối chiếu quyền từng thao tác, gỡ và khôi phục tài sản, kiểm tra phạm vi chia sẻ và đọc Dashboard khi gián đoạn.
+
 Kiểm fingerprint qua kênh tin cậy và làm đúng chiều ghép cặp ở [quy trình Edge/Center](README.md#7-edge-và-center). **Cancel / Back** đóng hoặc lùi bước chưa xác nhận; không coi là lệnh gỡ ghép đã thành công. Khi Center có quyền, chọn Edge và cha phù hợp trước khi **Save mount**. Không sửa/copy một cây mirror như cây nguồn thật.
 
 Trong **Synchronization → Backfill**, chọn loại lịch sử (operational signal, managed signal, model snapshot hoặc recorded model field), nguồn/phạm vi và **From (local time) / To (local time)**. Kiểm timezone máy đang thao tác, đầu nhỏ hơn cuối và đúng Edge/Center. Preview phạm vi còn giữ, phạm vi đã nhận và số bản ghi ước tính còn thiếu; không coi ước lượng là kết quả đồng bộ. Chỉ gửi job khi đúng scope; theo dõi **Backfill Jobs**, **Progress** và **Sync Health**. **Cancel** ở dòng job là yêu cầu dừng job đó; không xóa phần đã được đồng bộ. Không dùng **Run Sync Now** như nút xem thử.
@@ -34,3 +36,19 @@ Trong **Synchronization → Backfill**, chọn loại lịch sử (operational s
 Ở Setup, đọc từng mục prerequisite trước khi chọn Install; cổng xung đột, thiếu dung lượng, Docker chưa sẵn sàng và lỗi tải phải được xử lý đúng nguyên nhân. **Continue setup** dùng cho khởi tạo quản trị viên lần đầu; với instance đã có tài khoản, dùng Console/Login bình thường. Không nhập lại mật khẩu hay mã cài vào trang không phải địa chỉ instance đã xác minh.
 
 Trong Manager, chọn instance theo URL/ID trước khi đọc trạng thái, bật/tắt runtime hoặc chạy kiểm tra. **Retry / Resume** tiếp tục bước đã dở khi đã sửa nguyên nhân; **Repair** dùng đúng bộ cài của instance, không dùng để đổi phiên bản. **Storage / Cleanup** kiểm dung lượng và xem đối tượng đủ điều kiện; không coi số liệu báo đọc là dung lượng sẽ tiết kiệm. Gỡ **keep data** chỉ bỏ runtime; xóa dữ liệu là thao tác khác có xác nhận riêng. [Xem các chế độ cài, bảo trì và gỡ](README.md#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt).
+
+## Phân cấp, dữ liệu và nguồn từ Edge
+
+- Trong **Asset Hierarchy**, dùng **Insert** để chèn một cấp và kiểm preview trước khi lưu. Khi muốn bỏ một nút trung gian, dùng thao tác chuyển các con trực tiếp lên cha rồi archive nút đó. Nút có phụ thuộc trực tiếp hoặc xung đột sẽ bị chặn; hệ thống không tự chuyển signal hoặc xóa lịch sử.
+- **Edit** hỗ trợ thuộc tính có kiểu và tùy chọn kế thừa qua cha chính. Dùng **Reset to inherited** để bỏ override. Với tài sản dùng chung, chọn **Reference** để giữ một định danh; **Clone** tạo định danh riêng và chỉ sao chép cấu hình an toàn, không sao chép kết nối, dữ liệu hay lịch sử.
+- Trong **Storage**, có thể chọn Signal trực tiếp thay cho model field. Kiểm kiểu cột và trạng thái ghi; thông báo chờ không có nghĩa đã ghi thành công. **Stored** chỉ hiển thị bản ghi Historian xác nhận. **Latest** là giá trị gần nhất, không phải lịch sử; chính sách LATEST không đồng bộ lịch sử.
+- **Dashboards → Remote (Edge)** hiển thị revision đã publish, chỉ đọc, theo quyền và nguồn Edge. Nếu tài liệu hoặc nguồn không ánh xạ được, hoặc dashboard cần bộ chọn nguồn động không hỗ trợ ở Center, mở dashboard tại Edge. Gợi ý thay binding chỉ áp dụng khi người dùng sửa bản nháp; revision đã publish không tự thay đổi.
+- Trong **Overview / Fleet**, phân biệt chất lượng nguồn, tuổi mẫu, trạng thái kết nối và tồn đọng đồng bộ. Số liệu độ trễ trên màn hình là ảnh chụp mẫu dữ liệu hiện tại, không phải chứng nhận SLO. Backfill ô chưa xác định không được hiểu là 0.
+
+## Giao diện tổng quan
+
+Cả Edge và Center giữ Overview gọn, không có hai panel chẩn đoán độ trễ và quarantine chi tiết. Center có Edge fleet trong Pipeline & infrastructure health. Trong Signals chọn All factories hoặc từng nhà máy; dashboard từ Edge chỉ được liệt kê ở Center. Dấu gạch ngang ở chỉ số pending là chưa xác định, không phải bằng 0.
+
+Trên cả Edge và Center, **Signals → Table** và **Live** hiển thị tối đa 100 tín hiệu một trang. Chọn số trang hoặc dùng **Previous** và **Next**. Bộ lọc, sắp xếp và tổng số áp dụng cho toàn bộ danh mục. Ở Edge, ô chọn trên tiêu đề bảng chỉ chọn các dòng sửa được ở trang hiện tại. Sau khi chọn cả trang, **Select all … matching across pages** mở rộng vùng chọn sang các trang còn lại. Khi thay đổi trang hoặc bộ lọc, kiểm tra số dòng ngoài trang vẫn đang được chọn trước khi sửa hàng loạt. **Clear selection** bỏ toàn bộ lựa chọn.
+
+Preview factory restructuring chỉ kiểm kê, không sửa cây. Xóa vĩnh viễn resource, signal và model chưa được mở mặc định; Archive là thao tác riêng, không thay cho xóa vĩnh viễn. Cần xác minh phục hồi và hoàn tất kiểm thử trước khi mở thao tác xóa hoặc đổi cấu trúc thực tế.

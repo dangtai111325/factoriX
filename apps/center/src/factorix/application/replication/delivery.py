@@ -8,10 +8,13 @@ import json
 import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+from factorix_core.tdengine.sql import ts_iso_literal
 
 from factorix.application.fleet.endpoint_policy import fetch_peer_json
 from factorix.application.installation import get_profile
@@ -23,6 +26,7 @@ from factorix.application.replication.capture import (
     default_stream_generation,
 )
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
+from factorix.application.replication.peer_lock import lock_fleet_for_replica_write, lock_replica_peer
 from factorix.application.replication.policy import (
     filter_model_body,
     is_record_authorized,
@@ -38,8 +42,173 @@ logger = logging.getLogger(__name__)
 
 MAX_BATCH_RECORDS = 500
 MAX_BATCH_BYTES = 1_048_576  # 1 MiB
+MAX_RECORD_BYTES = 262_144
+# Compact wire wrapper {"batch_id":"<36-char UUID>","events":[...]} before any event bytes.
+_BATCH_ENVELOPE_BYTES = len(f'{{"batch_id":"{UUID(int=0)}","events":[]}}'.encode("utf-8"))
 LEASE_SECONDS = 30
 BACKOFF_CAP_SECONDS = 300
+LEGACY_LIVE_TRANSPORT = "LEGACY"
+WSS_V1_LIVE_TRANSPORT = "WSS_V1"
+LEGACY_LATEST_SUPPRESSED = "LEGACY_LATEST_SUPPRESSED"
+PEER_TRANSPORT_UNAUTHORIZED = "PEER_TRANSPORT_UNAUTHORIZED"
+POLICY_DENIED = "POLICY_DENIED"
+SOURCE_NOT_AUTHORIZED = "SOURCE_NOT_AUTHORIZED"
+SOURCE_RETIRED = "SOURCE_RETIRED"
+MAPPING_ORIGIN_CONFLICT = "MAPPING_ORIGIN_CONFLICT"
+
+
+def _peer_live_transport(row: Any) -> str | None:
+    if isinstance(row, dict):
+        value = row.get("live_transport")
+    else:
+        value = getattr(row, "live_transport", None)
+    text_value = str(value or "").strip()
+    return text_value if text_value in {LEGACY_LIVE_TRANSPORT, WSS_V1_LIVE_TRANSPORT} else None
+
+
+def _json_object(value: Any) -> Any:
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except Exception:
+            return {}
+    return value
+
+
+def _normalize_export_scope(value: Any) -> dict[str, Any] | None:
+    parsed = value
+    if isinstance(parsed, str):
+        try:
+            parsed = json.loads(parsed)
+        except Exception:
+            return None
+    if parsed is None:
+        parsed = {"mode": "ALL"}
+    if not isinstance(parsed, dict):
+        return None
+    mode = str(parsed.get("mode") or "ALL").strip().upper()
+    if mode not in {"ALL", "SELECTED"}:
+        return None
+    normalized: dict[str, Any] = {"mode": mode}
+    for key in ("resource_ids", "denied_resource_ids", "denied_signal_ids", "denied_field_paths"):
+        values = parsed.get(key) or []
+        if not isinstance(values, list):
+            return None
+        normalized[key] = [str(item) for item in values]
+    return normalized
+
+
+def _normalize_policy_row(row: Any) -> dict[str, Any] | None:
+    if row is None:
+        return None
+    rules = row.get("rules_json")
+    if rules is None:
+        rules = row.get("rules") or []
+    if isinstance(rules, str):
+        try:
+            rules = json.loads(rules)
+        except Exception:
+            rules = []
+    if not isinstance(rules, list):
+        rules = []
+    return {
+        "default_mode": str(row.get("default_mode") or "LATEST").strip().upper(),
+        "rules_json": rules,
+        "origin_installation_id": str(row.get("origin_installation_id") or ""),
+    }
+
+
+def _has_explicit_policy(export_scope: dict[str, Any] | None, policy: dict[str, Any] | None) -> bool:
+    if policy is not None or export_scope is None:
+        return True
+    if str(export_scope.get("mode") or "ALL").upper() != "ALL":
+        return True
+    return any(export_scope.get(key) for key in ("denied_resource_ids", "denied_signal_ids", "denied_field_paths"))
+
+
+def _catalog_resource_chain(
+    mapped_resource_id: UUID | None, resources: dict[UUID, dict[str, Any]] | None
+) -> tuple[list[str] | None, str | None]:
+    if mapped_resource_id is None:
+        return [], None
+    if resources is None:
+        return None, SOURCE_NOT_AUTHORIZED
+    chain: list[str] = []
+    seen: set[UUID] = set()
+    current: UUID | None = mapped_resource_id
+    while current is not None:
+        if current in seen or current not in resources:
+            return None, SOURCE_NOT_AUTHORIZED
+        seen.add(current)
+        node = resources[current]
+        status = str(node.get("status") or "").upper()
+        if not node.get("accessible") or status != "ACTIVE":
+            return None, SOURCE_RETIRED if status == "ARCHIVED" else SOURCE_NOT_AUTHORIZED
+        chain.append(str(node["origin_id"]))
+        parent = node.get("mapped_parent_id")
+        current = as_uuid(parent) if parent else None
+    return chain, None
+
+
+async def _resolve_batch_peer_bindings(
+    session: AsyncSession, scopes: list[tuple[UUID, UUID, UUID]], *, lock: bool
+) -> dict[tuple[UUID, UUID, UUID], dict[str, Any] | None]:
+    """Resolve the single authorized binding and export scope for this batch, failing closed on ambiguity."""
+    bindings: dict[tuple[UUID, UUID, UUID], dict[str, Any] | None] = {scope: None for scope in scopes}
+    if not scopes:
+        return bindings
+    lock_clause = "FOR UPDATE OF pt" if lock and _is_postgres(session) else ""
+    rows = await fetch_all(
+        session,
+        f"""
+        SELECT k.tid, k.oiid, k.otid, pt.id AS peer_trust_id, pt.live_transport, pt.export_scope_json
+        FROM unnest(CAST(:tids AS uuid[]), CAST(:oiids AS uuid[]), CAST(:otids AS uuid[])) AS k(tid, oiid, otid)
+        JOIN fleet_installations fi
+          ON fi.tenant_id = k.tid AND fi.origin_installation_id = k.oiid AND fi.origin_tenant_id = k.otid
+         AND fi.enrollment_state <> 'REVOKED' AND fi.link_status <> 'REVOKED' AND fi.revoked_at IS NULL
+        JOIN peer_trust pt
+          ON pt.tenant_id = k.tid AND pt.fleet_installation_id = fi.id
+         AND pt.peer_installation_id = k.oiid AND pt.peer_tenant_id = k.otid
+         AND pt.direction = 'CENTER_TO_EDGE' AND pt.peer_role = 'EDGE'
+         AND pt.state IN ('ACTIVE', 'ROTATING')
+         AND pt.revoked_at IS NULL
+         AND (pt.expires_at IS NULL OR pt.expires_at > :now)
+        ORDER BY pt.id
+        {lock_clause}
+        """,
+        {
+            "tids": [scope[0] for scope in scopes],
+            "oiids": [scope[1] for scope in scopes],
+            "otids": [scope[2] for scope in scopes],
+            "now": utcnow(),
+        },
+    )
+    resolved: dict[tuple[UUID, UUID, UUID], list[tuple[str | None, dict[str, Any] | None]]] = {
+        scope: [] for scope in scopes
+    }
+    for row in rows or []:
+        key = (as_uuid(row["tid"]), as_uuid(row["oiid"]), as_uuid(row["otid"]))
+        if key in resolved:
+            raw_scope = row.get("export_scope_json") if isinstance(row, dict) else getattr(row, "export_scope_json", None)
+            resolved[key].append((_peer_live_transport(row), _normalize_export_scope(raw_scope)))
+    for scope, entries in resolved.items():
+        transports = {transport for transport, _ in entries}
+        if len(transports) != 1:
+            continue
+        transport = next(iter(transports))
+        if transport is None:
+            continue
+        export_scopes = {canonical_json(export_scope) for _, export_scope in entries if export_scope is not None}
+        export_scope = entries[0][1] if len(export_scopes) == 1 and all(esc is not None for _, esc in entries) else None
+        bindings[scope] = {"live_transport": transport, "export_scope_json": export_scope}
+    return bindings
+
+
+async def _resolve_batch_peer_transports(
+    session: AsyncSession, scopes: list[tuple[UUID, UUID, UUID]], *, lock: bool
+) -> dict[tuple[UUID, UUID, UUID], str | None]:
+    bindings = await _resolve_batch_peer_bindings(session, scopes, lock=lock)
+    return {scope: (binding["live_transport"] if binding else None) for scope, binding in bindings.items()}
 
 
 def _is_postgres(session: AsyncSession) -> bool:
@@ -421,12 +590,17 @@ async def reconcile_checkpoints_with_center(session: AsyncSession, *, batch_limi
     return result
 
 
+def _wire_json_bytes(value: Any) -> int:
+    """UTF-8 byte length of the compact JSON body sent over the wire."""
+    return len(json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str).encode("utf-8"))
+
+
 def _pack_bounded_batches(rows: list[dict[str, Any]]) -> tuple[list[list[dict[str, Any]]], list[dict[str, Any]]]:
     """Split claimed rows into batches respecting both 500-record and 1 MiB bounds; quarantine oversized singles."""
     batches: list[list[dict[str, Any]]] = []
     oversized: list[dict[str, Any]] = []
     cur: list[dict[str, Any]] = []
-    cur_bytes = 2
+    cur_bytes = 0
     for row in rows:
         item = {
             "stream_kind": row["stream_kind"],
@@ -441,22 +615,57 @@ def _pack_bounded_batches(rows: list[dict[str, Any]]) -> tuple[list[list[dict[st
             "payload": row["payload_json"],
             "content_hash": row["content_hash"],
         }
-        encoded_len = len(canonical_json(item).encode("utf-8")) + 2
-        if encoded_len > MAX_BATCH_BYTES:
+        item_bytes = _wire_json_bytes(item)
+        if (
+            _BATCH_ENVELOPE_BYTES + item_bytes > MAX_BATCH_BYTES
+            or len(canonical_json(item["payload"]).encode("utf-8")) > MAX_RECORD_BYTES
+        ):
             oversized.append(row)
             continue
-        if cur and (len(cur) >= MAX_BATCH_RECORDS or cur_bytes + encoded_len > MAX_BATCH_BYTES):
+        next_bytes = (cur_bytes + 1 + item_bytes) if cur else (_BATCH_ENVELOPE_BYTES + item_bytes)
+        if cur and (len(cur) >= MAX_BATCH_RECORDS or next_bytes > MAX_BATCH_BYTES):
             batches.append(cur)
             cur = []
-            cur_bytes = 2
-        cur.append({"row": row, "wire": item, "bytes": encoded_len})
-        cur_bytes += encoded_len
+            next_bytes = _BATCH_ENVELOPE_BYTES + item_bytes
+        cur.append({"row": row, "wire": item, "bytes": item_bytes})
+        cur_bytes = next_bytes
     if cur:
         batches.append(cur)
     return batches, oversized
 
 
-async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
+def _select_live_rows(oldest, newest, *, limit: int):
+    """Bounded fair window: oldest keys first; choose newest event within each key."""
+    groups = {}
+    for row in [*oldest, *newest]:
+        key = (row["stream_kind"], row["source_id"], row["stream_generation"],
+               row["source_epoch"], row.get("field_path"), row.get("resource_id"), row["policy_revision"])
+        # A malformed or oversized candidate must never supersede a valid one.
+        try:
+            payload = row["payload_json"]
+            _parse_iso_dt(payload["event_time"])
+            valid = len(canonical_json(payload).encode("utf-8")) <= MAX_RECORD_BYTES
+            valid = valid and canonical_hash(payload) == row["content_hash"]
+        except (ValueError, TypeError, KeyError, AttributeError):
+            valid = False
+        if not valid or int(row.get("attempt_count") or 0) > 0:
+            # Retried READY rows may already be durably received despite a lost HTTP response.
+            # Retry their original identity rather than superseding an uncertain delivery.
+            key = (*key, row["id"])
+        groups.setdefault(key, {})[row["id"]] = row
+    selected, superseded = [], {}
+    for rows in list(groups.values())[:limit]:
+        candidates = list(rows.values())
+        winner = candidates[0] if len(candidates) == 1 else max(
+            candidates, key=lambda r: (_parse_iso_dt(r["payload_json"]["event_time"]), int(r["seq"])))
+        selected.append(winner)
+        for row in candidates:
+            if row["id"] != winner["id"]:
+                superseded[row["id"]] = int(winner["seq"])
+    return selected, superseded
+
+
+async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True) -> dict[str, int]:
     """Run one bounded Edge replication cycle: recover stale leases, send fair live+history, poll applied ACKs."""
     profile = await get_profile(session)
     if profile is None or str(profile["role"]).upper() != "EDGE":
@@ -483,8 +692,9 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
     token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
     now = utcnow()
 
+    # Serialize claims from the background sender and manual Sync Now; release before HTTP.
     # 1. Recover expired IN_FLIGHT leases safely without creating new IDs
-    await _sync_tx(session)
+    await _sync_tx(session, lock_key=74200405)
     await execute(
         session,
         """
@@ -496,59 +706,73 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
         {"tid": tenant_id, "ptid": ptid, "now": now},
     )
 
-    # 2. Fair selection:
-    #    - Latest lane (EDGE-018): coalesce READY live rows per (stream_kind, source_id), selecting newest first!
-    #    - Historical lane: strictly ordered FIFO (no coalescing).
-    all_live_ready = await fetch_all(
-        session,
-        """
+    # Include the oldest due work, not only the newest tail: a hot source cannot
+    # indefinitely exclude a quiet source. Supersession is restricted to live
+    # rows with the same identity, generation and epoch; history is never folded.
+    live_params = {"tid": tenant_id, "ptid": ptid, "kinds": list(LIVE_STREAMS), "now": now}
+    live_window = """
         SELECT * FROM replication_outbox
         WHERE tenant_id = :tid AND peer_trust_id = :ptid
           AND state = 'READY'
           AND stream_kind = ANY(:kinds)
           AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
-        ORDER BY seq DESC
-        LIMIT 1000
-        """,
-        {"tid": tenant_id, "ptid": ptid, "kinds": list(LIVE_STREAMS), "now": now},
-    )
-    live_rows: list[dict[str, Any]] = []
-    superseded_ids_by_newest: dict[int, list[Any]] = {}
-    seen_live_sources: dict[tuple[str, str], int] = {}
-    for lr in all_live_ready:
-        key = (str(lr["stream_kind"]), str(lr["source_id"]))
-        if key not in seen_live_sources:
-            seen_live_sources[key] = int(lr["seq"])
-            if len(live_rows) < 150:
-                live_rows.append(lr)
-        else:
-            superseded_ids_by_newest.setdefault(seen_live_sources[key], []).append(lr["id"])
+    """
+    if _is_postgres(session):
+        # Per-stream index scans avoid sorting the entire pending backlog.
+        def window(direction: str) -> str:
+            return f"""SELECT candidate.* FROM unnest(CAST(:kinds AS text[])) AS k(kind)
+                CROSS JOIN LATERAL (
+                    SELECT * FROM replication_outbox
+                    WHERE tenant_id=:tid AND peer_trust_id=:ptid AND stream_kind=k.kind
+                      AND state='READY' AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
+                    ORDER BY seq {direction} LIMIT 2500
+                ) AS candidate ORDER BY candidate.created_at {direction}, candidate.seq {direction}"""
+        oldest = await fetch_all(session, window("ASC"), live_params)
+        newest = await fetch_all(session, window("DESC"), live_params) if len(oldest) >= 2500 else []
+    else:
+        oldest = await fetch_all(session, live_window + " ORDER BY seq ASC LIMIT 2500", live_params)
+        newest = await fetch_all(session, live_window + " ORDER BY seq DESC LIMIT 2500", live_params)
+    live_rows, superseded = _select_live_rows(oldest, newest, limit=500)
+    if superseded and _is_postgres(session):
+        # Account only for rows actually transitioned, never for a concurrent fence.
+        changed = await fetch_all(session, """
+            UPDATE replication_outbox AS o
+            SET state = 'ACKED', superseded_by_seq = replacements.seq,
+                applied_at = :now, updated_at = :now
+            FROM unnest(CAST(:ids AS uuid[]), CAST(:seqs AS bigint[])) AS replacements(id, seq)
+            WHERE o.id = replacements.id AND o.state = 'READY'
+            RETURNING o.id
+            """, {"ids": list(superseded), "seqs": list(superseded.values()), "now": now})
+        await _decrement_pending_bytes(session, ptid, [r["id"] for r in changed])
+    elif superseded:
+        for old_id, newest_seq in superseded.items():
+            await _decrement_pending_bytes(session, ptid, [old_id])
+            await execute(session, """
+                UPDATE replication_outbox SET state = 'ACKED', superseded_by_seq = :sseq,
+                    applied_at = :now, updated_at = :now
+                WHERE id = ANY(:ids) AND state = 'READY'
+                """, {"sseq": newest_seq, "now": now, "ids": [old_id]})
 
-    for newest_seq, old_ids in superseded_ids_by_newest.items():
-        await _decrement_pending_bytes(session, ptid, old_ids)
-        await execute(
+    if _is_postgres(session):
+        hist_rows = await fetch_all(session, """SELECT candidate.* FROM unnest(CAST(:kinds AS text[])) AS k(kind)
+            CROSS JOIN LATERAL (SELECT * FROM replication_outbox WHERE tenant_id=:tid AND peer_trust_id=:ptid
+                AND state='READY' AND stream_kind=k.kind AND (next_attempt_at IS NULL OR next_attempt_at<=:now)
+                ORDER BY seq LIMIT 100) AS candidate ORDER BY candidate.seq LIMIT 100""",
+            {"tid":tenant_id,"ptid":ptid,"kinds":list(HISTORY_STREAMS),"now":now})
+    else:
+        hist_rows = await fetch_all(
             session,
             """
-            UPDATE replication_outbox
-            SET state = 'ACKED', superseded_by_seq = :sseq, applied_at = :now, updated_at = :now
-            WHERE id = ANY(:ids) AND state = 'READY'
+            SELECT * FROM replication_outbox
+            WHERE tenant_id = :tid AND peer_trust_id = :ptid
+              AND state = 'READY'
+              AND stream_kind = ANY(:kinds)
+              AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
+            ORDER BY seq ASC
+            LIMIT 100
             """,
-            {"sseq": newest_seq, "now": now, "ids": old_ids},
+            {"tid": tenant_id, "ptid": ptid, "kinds": list(HISTORY_STREAMS), "now": now},
         )
-
-    hist_rows = await fetch_all(
-        session,
-        """
-        SELECT * FROM replication_outbox
-        WHERE tenant_id = :tid AND peer_trust_id = :ptid
-          AND state = 'READY'
-          AND stream_kind = ANY(:kinds)
-          AND (next_attempt_at IS NULL OR next_attempt_at <= :now)
-        ORDER BY seq ASC
-        LIMIT 100
-        """,
-        {"tid": tenant_id, "ptid": ptid, "kinds": list(HISTORY_STREAMS), "now": now},
-    )
 
     # Send-time policy revalidation (EDGE-009, R14): never transmit outbox rows disallowed by current policy
     export_scope = dict(trust.get("export_scope_json") or {"mode": "ALL"})
@@ -625,18 +849,23 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
 
     batches, oversized = _pack_bounded_batches(claimed)
     for ov in oversized:
-        await execute(
+        changed = await fetch_one(
             session,
             """
             UPDATE replication_outbox
             SET state = 'QUARANTINED', error_code = 'PAYLOAD_TOO_LARGE',
-                error_message = 'Single event exceeded 1 MiB replication limit.',
+                error_message = 'Single event exceeded replication payload or batch limit.',
                 lease_token = NULL, lease_until = NULL, updated_at = :now
-            WHERE id = :id AND lease_token = :ltok
+            WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
+            RETURNING id
             """,
             {"id": ov["id"], "ltok": lease_token, "now": utcnow()},
         )
-        quarantined += 1
+        if changed is not None:
+            await _decrement_pending_bytes(session, ptid, [changed["id"]])
+            quarantined += 1
+    if oversized:
+        await session.commit()
 
     for chunk in batches:
         batch_id = str(uuid4())
@@ -712,6 +941,7 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
         ts_now = utcnow()
         applied: list[dict[str, Any]] = []
         done_ids: list[Any] = []
+        receipt_ids = set()
         for res in resp.get("results") or []:
             key = (str(res["stream_kind"]), str(res["event_key"]))
             row = rows_by_key.get(key)
@@ -735,6 +965,9 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                     done_ids.append(row["id"])
                     acked += 1
             elif st in {"RECEIVED", "DUPLICATE_RECEIVED", "WAITING_METADATA"}:
+                if _is_postgres(session):
+                    receipt_ids.add(row["id"])
+                    continue
                 await execute(
                     session,
                     """
@@ -746,28 +979,34 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                     {"id": row["id"], "ltok": lease_token, "now": ts_now},
                 )
                 receipted += 1
-            elif st in {"IDENTITY_CONFLICT", "QUARANTINED"}:
-                await execute(
+            elif st in {"IDENTITY_CONFLICT", "QUARANTINED", "REJECTED"}:
+                changed = await fetch_one(
                     session,
                     """
                     UPDATE replication_outbox
                     SET state = 'QUARANTINED', error_code = :ecode, error_message = :emsg,
                         lease_token = NULL, lease_until = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok
+                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
+                    RETURNING id
                     """,
                     {"id": row["id"], "ltok": lease_token, "ecode": st, "emsg": str(res.get("reason") or ""), "now": ts_now},
                 )
-                quarantined += 1
+                if changed is not None:
+                    done_ids.append(changed["id"])
+                    quarantined += 1
             elif st in {"FENCED", "POLICY_EXCLUDED"}:
-                await execute(
+                changed = await fetch_one(
                     session,
                     """
                     UPDATE replication_outbox
                     SET state = 'FENCED', error_code = :ecode, lease_token = NULL, lease_until = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok
+                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
+                    RETURNING id
                     """,
                     {"id": row["id"], "ltok": lease_token, "ecode": st, "now": ts_now},
                 )
+                if changed is not None:
+                    done_ids.append(changed["id"])
             else:
                 await execute(
                     session,
@@ -779,26 +1018,86 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                     {"id": row["id"], "ltok": lease_token, "now": ts_now},
                 )
                 requeued += 1
+        if receipt_ids:
+            received = await fetch_all(session, """UPDATE replication_outbox
+                SET state='RECEIPTED', receipt_at=COALESCE(receipt_at,:now), lease_token=NULL,
+                    lease_until=NULL,error_code=NULL,updated_at=:now
+                WHERE id=ANY(CAST(:ids AS uuid[])) AND tenant_id=:tid AND peer_trust_id=:ptid
+                  AND lease_token=:ltok AND state='IN_FLIGHT' RETURNING id""",
+                {"ids": list(receipt_ids), "tid": tenant_id, "ptid": ptid, "ltok": lease_token, "now": ts_now})
+            receipted += len(received)
+        # Match capture lock order: peer byte counter before stream checkpoints.
+        await _decrement_pending_bytes(session, ptid, done_ids)
         await _record_edge_applied_checkpoints(
             session, tenant_id=tenant_id, peer_installation_id=as_uuid(trust["peer_installation_id"]),
             peer_trust_id=ptid, acked_rows=applied, now=ts_now,
         )
-        await _decrement_pending_bytes(session, ptid, done_ids)
         await session.commit()
 
+    if poll_acks:
+        acked += await _poll_edge_receipts(session, trust, tenant_id, ptid, token)
+    return {"sent": sent, "receipted": receipted, "acked": acked, "requeued": requeued, "quarantined": quarantined}
+
+
+async def run_edge_ack_cycle(session: AsyncSession) -> int:
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "EDGE":
+        return 0
+    trust = await fetch_one(session, "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE','ROTATING') LIMIT 1", {})
+    if trust is None or trust.get("sync_paused"):
+        return 0
+    token = decrypt_secret(get_settings().data_key, bytes(trust["encrypted_token"]))
+    return await _poll_edge_receipts(session, trust, as_uuid(trust["tenant_id"]), as_uuid(trust["id"]), token)
+
+
+async def _poll_edge_receipts(session: AsyncSession, trust: dict[str, Any], tenant_id: UUID, ptid: UUID, token: str) -> int:
     # 3. Poll final APPLIED ACKs for any RECEIPTED rows
-    receipted_rows = await fetch_all(
-        session,
-        """
-        SELECT id, stream_kind, stream_generation, seq, event_key FROM replication_outbox
-        WHERE tenant_id = :tid AND peer_trust_id = :ptid AND state = 'RECEIPTED'
-        ORDER BY seq ASC
-        LIMIT 250
-        """,
-        {"tid": tenant_id, "ptid": ptid},
-    )
-    if receipted_rows:
-        keys_param = ",".join(f"{r['stream_kind']}|{r['event_key']}" for r in receipted_rows)
+    acked = 0
+    if _is_postgres(session):
+        # Bound each stream's lookup by the existing peer/stream/sequence index.
+        # Reserve capacity for the newest receipts so a metadata wait cannot block all ACKs.
+        params={"tid":tenant_id,"ptid":ptid,"kinds":sorted(ALL_STREAMS)}
+        windows=[]
+        for direction in ("ASC","DESC"):
+            window=await fetch_all(session,f"""SELECT candidate.* FROM unnest(CAST(:kinds AS text[])) AS k(kind)
+                CROSS JOIN LATERAL (SELECT id,stream_kind,stream_generation,seq,event_key FROM replication_outbox
+                    WHERE tenant_id=:tid AND peer_trust_id=:ptid AND state='RECEIPTED' AND stream_kind=k.kind
+                    ORDER BY seq {direction} LIMIT 375) AS candidate""",params)
+            groups={kind:[] for kind in params["kinds"]}
+            for row in window:
+                groups[row["stream_kind"]].append(row)
+            window=[group[i] for i in range(max(map(len,groups.values()),default=0)) for group in groups.values() if i<len(group)]
+            windows.extend(window[:375])
+        receipted_rows=list({row["id"]:row for row in windows}.values())
+    else:
+        receipted_rows = await fetch_all(
+            session,
+            """
+            SELECT id, stream_kind, stream_generation, seq, event_key FROM replication_outbox
+            WHERE tenant_id = :tid AND peer_trust_id = :ptid AND state = 'RECEIPTED'
+            ORDER BY seq ASC
+            LIMIT 750
+            """,
+            {"tid": tenant_id, "ptid": ptid},
+        )
+    await session.commit()  # release the read transaction before HTTPS
+    # Drain receipts in bounded URLs; one cycle may send 600 records, so ACK capacity
+    # must not be artificially limited to 250. Keep the protocol-v1 delimiter format.
+    ack_chunks = []
+    chunk = []
+    size = 0
+    for row in receipted_rows:
+        key = quote(f"{row['stream_kind']}|{row['event_key']}", safe="|:")
+        if chunk and (size + len(key) + 1 > 7000 or len(chunk) >= 500):
+            ack_chunks.append(chunk)
+            chunk, size = [], 0
+        chunk.append((row,key))
+        size += len(key) + 1
+    if chunk:
+        ack_chunks.append(chunk)
+    for ack_chunk in ack_chunks:
+        keys_param = ",".join(key for _,key in ack_chunk)
+        ack_rows = [row for row,_ in ack_chunk]
         try:
             ack_code, ack_body, _ = await fetch_peer_json(
                 str(trust["peer_endpoint"]),
@@ -814,9 +1113,22 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                 ts_now = utcnow()
                 done_ids = []
                 applied = []
-                for rr in receipted_rows:
+                if _is_postgres(session):
+                    ids = list({rr["id"] for rr in ack_rows if ack_map.get((str(rr["stream_kind"]), str(rr["event_key"]))) == "APPLIED"})
+                    if ids:
+                        changed_rows = await fetch_all(session, """UPDATE replication_outbox
+                            SET state='ACKED',applied_at=:now,updated_at=:now
+                            WHERE id=ANY(CAST(:ids AS uuid[])) AND tenant_id=:tid AND peer_trust_id=:ptid
+                              AND state='RECEIPTED' RETURNING id,stream_kind,stream_generation,source_epoch,seq""",
+                            {"ids":ids,"tid":tenant_id,"ptid":ptid,"now":ts_now})
+                        applied.extend(changed_rows)
+                        done_ids.extend(r["id"] for r in changed_rows)
+                        acked += len(changed_rows)
+                for rr in ack_rows:
                     dst = ack_map.get((str(rr["stream_kind"]), str(rr["event_key"])))
                     if dst == "APPLIED":
+                        if _is_postgres(session):
+                            continue
                         changed = await fetch_one(
                             session,
                             """UPDATE replication_outbox SET state = 'ACKED', applied_at = :now, updated_at = :now
@@ -828,25 +1140,29 @@ async def run_edge_sender_cycle(session: AsyncSession) -> dict[str, int]:
                             applied.append(changed)
                             acked += 1
                             done_ids.append(rr["id"])
-                    elif dst in {"QUARANTINED", "FENCED"}:
+                    elif dst in {"QUARANTINED", "FENCED", "POLICY_EXCLUDED"}:
                         changed = await fetch_one(
                             session,
-                            """UPDATE replication_outbox SET state = :dst, updated_at = :now
-                            WHERE id = :id AND state = 'RECEIPTED' RETURNING id""",
-                            {"id": rr["id"], "dst": dst, "now": ts_now},
+                            """UPDATE replication_outbox SET state = :dst, error_code = :reason, updated_at = :now
+                            WHERE id = :id AND tenant_id=:tid AND peer_trust_id=:ptid
+                              AND state = 'RECEIPTED' RETURNING id""",
+                            {"id": rr["id"], "tid": tenant_id, "ptid": ptid,
+                             "dst": "FENCED" if dst == "POLICY_EXCLUDED" else dst,
+                             "reason": dst, "now": ts_now},
                         )
                         if changed is not None:
                             done_ids.append(rr["id"])
+                # Match capture lock order: peer byte counter before stream checkpoints.
+                await _decrement_pending_bytes(session, ptid, done_ids)
                 await _record_edge_applied_checkpoints(
                     session, tenant_id=tenant_id, peer_installation_id=as_uuid(trust["peer_installation_id"]),
                     peer_trust_id=ptid, acked_rows=applied, now=ts_now,
                 )
-                await _decrement_pending_bytes(session, ptid, done_ids)
                 await session.commit()
         except AppError:
             pass
 
-    return {"sent": sent, "receipted": receipted, "acked": acked, "requeued": requeued, "quarantined": quarantined}
+    return acked
 
 
 # ---------------------------------------------------------------------------
@@ -859,17 +1175,22 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
     events = list(body.get("events") or [])
     if len(events) > MAX_BATCH_RECORDS:
         raise AppError(413, "BATCH_TOO_LARGE", f"Maximum {MAX_BATCH_RECORDS} events per batch.")
+    if _wire_json_bytes(body) > MAX_BATCH_BYTES:
+        raise AppError(413, "BATCH_TOO_LARGE", f"Maximum {MAX_BATCH_BYTES} bytes per batch.")
 
     tenant_id = peer["tenant_id"]
     oiid = peer["origin_installation_id"]
     otid = peer["origin_tenant_id"]
     now = utcnow()
 
-    await _sync_tx(session, lock_key=74200402)
+    pending = []
     results: list[dict[str, Any]] = []
     touched_seqs: dict[tuple[str, UUID], list[int]] = {}
 
     for ev in events:
+        if not isinstance(ev, dict):
+            results.append({"status": "REJECTED", "reason": "INVALID_ENVELOPE"})
+            continue
         skind = str(ev.get("stream_kind") or "")
         sgen_raw = str(ev.get("stream_generation") or "")
         ekey = str(ev.get("event_key") or "").strip()
@@ -885,6 +1206,7 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
             mrev = int(ev.get("metadata_revision") or 1)
             prev = int(ev.get("policy_revision") or 1)
             epoch = int(ev.get("source_epoch") or 1)
+            protocol = int(payload.get("protocol_version", 1)) if isinstance(payload, dict) else 0
         except Exception:
             results.append({"stream_kind": skind, "stream_generation": sgen_raw, "seq": ev.get("seq"), "event_key": ekey, "status": "REJECTED", "reason": "INVALID_ENVELOPE"})
             continue
@@ -892,13 +1214,13 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
         if (
             skind not in ALL_STREAMS
             or src_kind not in {"signal", "model", "storage"}
-            or seq <= 0
+            or not 0 < seq < 2**63
             or not ekey
-            or mrev < 1
-            or prev < 1
-            or epoch < 1
+            or not 0 < mrev < 2**31
+            or not 0 < prev < 2**31
+            or not 0 < epoch < 2**63
             or not isinstance(payload, dict)
-            or int(payload.get("protocol_version") or 1) != 1
+            or protocol != 1
             or not payload.get("event_time")
         ):
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "REJECTED", "reason": "INVALID_ENVELOPE"})
@@ -910,46 +1232,76 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "REJECTED", "reason": "INVALID_TIMESTAMP"})
             continue
 
-        if len(canonical_json(payload).encode("utf-8")) > 262_144:
+        if len(canonical_json(payload).encode("utf-8")) > MAX_RECORD_BYTES:
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "REJECTED", "reason": "RECORD_TOO_LARGE"})
             continue
 
         # Recompute canonical hash server-side (EDGE-017)
         server_hash = canonical_hash(payload)
-        if not chash or not hmac.compare_digest(server_hash, chash):
+        if not chash or not chash.isascii() or not hmac.compare_digest(server_hash, chash):
             results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "REJECTED", "reason": "HASH_MISMATCH"})
             continue
 
-        touched_seqs.setdefault((skind, sgen), []).append(seq)
+        pending.append((len(results), skind, sgen, seq, ekey, src_kind, src_id, epoch, mrev, prev, payload, server_hash))
+        results.append({})
 
-        existing = await fetch_one(
-            session,
-            """
-            SELECT state, content_hash, seq FROM replication_inbox
-            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND stream_kind = :skind AND event_key = :ek
-            """,
+    await _sync_tx(session, lock_key=74200402)
+    postgres = _is_postgres(session)
+    existing_by_key = {}
+    seq_by_key = {}
+    if postgres and pending:
+        scope = {"tid": tenant_id, "oiid": oiid}
+        rows = await fetch_all(session, """
+            SELECT i.stream_kind,i.event_key,i.state,i.content_hash,i.seq
+            FROM replication_inbox i JOIN unnest(CAST(:kinds AS text[]),CAST(:keys AS text[])) k(kind,ek)
+              ON i.stream_kind=k.kind AND i.event_key=k.ek
+            WHERE i.tenant_id=:tid AND i.origin_installation_id=:oiid
+        """, {**scope, "kinds": [r[1] for r in pending], "keys": [r[4] for r in pending]})
+        existing_by_key = {(r["stream_kind"], r["event_key"]): r for r in rows}
+        rows = await fetch_all(session, """
+            SELECT i.stream_kind,i.stream_generation,i.seq,i.event_key
+            FROM replication_inbox i JOIN unnest(CAST(:kinds AS text[]),CAST(:generations AS uuid[]),CAST(:seqs AS bigint[])) k(kind,gen,seq)
+              ON i.stream_kind=k.kind AND i.stream_generation=k.gen AND i.seq=k.seq
+            WHERE i.tenant_id=:tid AND i.origin_installation_id=:oiid
+        """, {**scope, "kinds": [r[1] for r in pending], "generations": [r[2] for r in pending], "seqs": [r[3] for r in pending]})
+        seq_by_key = {(r["stream_kind"], as_uuid(r["stream_generation"]), r["seq"]): r for r in rows}
+    inserts = []
+    insert_sql = """
+        INSERT INTO replication_inbox (
+            id, tenant_id, origin_installation_id, origin_tenant_id, stream_kind, stream_generation, seq,
+            event_key, source_kind, origin_source_id, source_epoch, metadata_revision, policy_revision,
+            payload_json, content_hash, state, received_at
+        )
+        VALUES (
+            :id, :tid, :oiid, :otid, :skind, :sgen, :seq,
+            :ek, :srckind, :srcid, :epoch, :mrev, :prev,
+            CAST(:payload AS jsonb), :chash, 'RECEIVED', :now
+        )
+        """
+    for position, skind, sgen, seq, ekey, src_kind, src_id, epoch, mrev, prev, payload, server_hash in pending:
+        existing = existing_by_key.get((skind, ekey)) if postgres else await fetch_one(
+            session, """SELECT state, content_hash, seq FROM replication_inbox
+            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND stream_kind = :skind AND event_key = :ek""",
             {"tid": tenant_id, "oiid": oiid, "skind": skind, "ek": ekey},
         )
         if existing is not None:
             if not hmac.compare_digest(str(existing["content_hash"]), server_hash):
-                results.append(
-                    {
-                        "stream_kind": skind,
-                        "stream_generation": str(sgen),
-                        "seq": seq,
-                        "event_key": ekey,
-                        "status": "IDENTITY_CONFLICT",
-                        "reason": "Semantic identity already received with different payload hash.",
-                    }
-                )
+                results[position] = {
+                    "stream_kind": skind,
+                    "stream_generation": str(sgen),
+                    "seq": seq,
+                    "event_key": ekey,
+                    "status": "IDENTITY_CONFLICT",
+                    "reason": "Semantic identity already received with different payload hash.",
+                }
                 continue
             cur_st = str(existing["state"])
-            ret_st = "DUPLICATE_APPLIED" if cur_st == "APPLIED" else "DUPLICATE_RECEIVED"
-            results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": ret_st})
+            ret_st = ("DUPLICATE_APPLIED" if cur_st == "APPLIED" else cur_st if cur_st == "POLICY_EXCLUDED" else "DUPLICATE_RECEIVED")
+            results[position] = {"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": ret_st}
             continue
 
         # Ensure seq conflict with DIFFERENT event is flagged explicitly
-        seq_clash = await fetch_one(
+        seq_clash = seq_by_key.get((skind, sgen, seq)) if postgres else await fetch_one(
             session,
             """
             SELECT event_key FROM replication_inbox
@@ -959,52 +1311,44 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
             {"tid": tenant_id, "oiid": oiid, "skind": skind, "sgen": sgen, "seq": seq},
         )
         if seq_clash is not None and str(seq_clash["event_key"]) != ekey:
-            results.append(
-                {
-                    "stream_kind": skind,
-                    "stream_generation": str(sgen),
-                    "seq": seq,
-                    "event_key": ekey,
-                    "status": "IDENTITY_CONFLICT",
-                    "reason": "Stream sequence already occupied by a different event_key.",
-                }
-            )
+            results[position] = {
+                "stream_kind": skind,
+                "stream_generation": str(sgen),
+                "seq": seq,
+                "event_key": ekey,
+                "status": "IDENTITY_CONFLICT",
+                "reason": "Stream sequence already occupied by a different event_key.",
+            }
             continue
 
-        await execute(
-            session,
-            """
-            INSERT INTO replication_inbox (
-                id, tenant_id, origin_installation_id, origin_tenant_id, stream_kind, stream_generation, seq,
-                event_key, source_kind, origin_source_id, source_epoch, metadata_revision, policy_revision,
-                payload_json, content_hash, state, received_at
-            )
-            VALUES (
-                :id, :tid, :oiid, :otid, :skind, :sgen, :seq,
-                :ek, :srckind, :srcid, :epoch, :mrev, :prev,
-                CAST(:payload AS jsonb), :chash, 'RECEIVED', :now
-            )
-            """,
-            {
-                "id": uuid4(),
-                "tid": tenant_id,
-                "oiid": oiid,
-                "otid": otid,
-                "skind": skind,
-                "sgen": sgen,
-                "seq": seq,
-                "ek": ekey,
-                "srckind": src_kind,
-                "srcid": src_id,
-                "epoch": epoch,
-                "mrev": mrev,
-                "prev": prev,
-                "payload": canonical_json(payload),
-                "chash": server_hash,
-                "now": now,
-            },
-        )
-        results.append({"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "RECEIVED"})
+        params = {
+            "id": uuid4(),
+            "tid": tenant_id,
+            "oiid": oiid,
+            "otid": otid,
+            "skind": skind,
+            "sgen": sgen,
+            "seq": seq,
+            "ek": ekey,
+            "srckind": src_kind,
+            "srcid": src_id,
+            "epoch": epoch,
+            "mrev": mrev,
+            "prev": prev,
+            "payload": canonical_json(payload),
+            "chash": server_hash,
+            "now": now,
+        }
+        if postgres:
+            inserts.append(params)
+            existing_by_key[(skind, ekey)] = {"content_hash": server_hash, "state": "RECEIVED"}
+            seq_by_key[(skind, sgen, seq)] = {"event_key": ekey}
+        else:
+            await execute(session, insert_sql, params)
+        touched_seqs.setdefault((skind, sgen), []).append(seq)
+        results[position] = {"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": "RECEIVED"}
+    if inserts:
+        await session.execute(text(insert_sql), inserts)
 
     # O(1) incremental contiguous_received watermark update (EDGE-019)
     received_ckpts: dict[str, int] = {}
@@ -1044,6 +1388,16 @@ async def query_ingest_acks(session: AsyncSession, *, peer: dict[str, Any], keys
     pairs = [k.split("|", 1) for k in keys.split(",") if "|" in k]
     if not pairs:
         return {"statuses": []}
+    if _is_postgres(session):
+        pairs = pairs[:500]
+        rows = await fetch_all(session, """SELECT i.stream_kind, i.event_key, i.state, i.reason_code
+            FROM unnest(CAST(:kinds AS text[]), CAST(:keys AS text[])) AS k(kind,event_key)
+            JOIN replication_inbox i ON i.tenant_id=:tid AND i.origin_installation_id=:oiid
+              AND i.stream_kind=k.kind AND i.event_key=k.event_key""",
+            {"tid":peer["tenant_id"],"oiid":peer["origin_installation_id"],
+             "kinds":[k[0] for k in pairs],"keys":[k[1] for k in pairs]})
+        return {"statuses":[{"stream_kind":r["stream_kind"],"event_key":r["event_key"],
+                              "status":str(r["state"]),"reason_code":r.get("reason_code")} for r in rows]}
     statuses: list[dict[str, Any]] = []
     for skind, ekey in pairs[:500]:
         row = await fetch_one(
@@ -1116,49 +1470,177 @@ async def _record_replica_model_snapshot(
     return await SMR.capture_model_results(session, tenant_id, [result], epoch=epoch)
 
 
-async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any = None) -> dict[str, int]:
-    """Apply durable RECEIVED/WAITING_METADATA inbox items to `replica_latest` and Central TDengine + PG history."""
-    profile = await get_profile(session)
-    if profile is None or str(profile["role"]).upper() != "CENTER":
-        return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+async def _reload_peer_inbox_rows(
+    session: AsyncSession,
+    *,
+    tenant_id: UUID,
+    origin_installation_id: UUID,
+    row_ids: list[Any],
+    now: datetime,
+) -> list[dict[str, Any]]:
+    """Bounded re-read of this peer's selected inbox rows after acquiring its per-peer advisory lock."""
+    id_predicate = "id = ANY(CAST(:ids AS uuid[]))" if _is_postgres(session) else "id = ANY(:ids)"
+    lock_clause = " FOR UPDATE" if _is_postgres(session) else ""
+    return await fetch_all(
+        session,
+        f"""
+        SELECT * FROM replication_inbox
+        WHERE tenant_id = :tid AND origin_installation_id = :oiid
+          AND {id_predicate}
+          AND (state = 'RECEIVED' OR (state = 'WAITING_METADATA' AND (retry_after IS NULL OR retry_after <= :now)))
+        ORDER BY received_at ASC, seq ASC
+        LIMIT 1000{lock_clause}
+        """,
+        {"tid": tenant_id, "oiid": origin_installation_id, "ids": row_ids, "now": now},
+    )
 
-    await _sync_tx(session, lock_key=74200403)
-    now = utcnow()
-    # Fair per-Edge selection for RECEIVED + exponential-backoff retry for WAITING_METADATA (EDGE-021)
+
+async def _mark_inbox_excluded(session: AsyncSession, ids: list[Any], *, state: str, reason: str) -> None:
+    unique_ids = list(dict.fromkeys(ids))
+    if not unique_ids:
+        return
     if _is_postgres(session):
-        received_rows = await fetch_all(
+        await execute(
             session,
-            """
-            SELECT * FROM (
-                SELECT *, ROW_NUMBER() OVER (PARTITION BY origin_installation_id ORDER BY received_at ASC, seq ASC) AS rn
-                FROM replication_inbox
-                WHERE state = 'RECEIVED'
-            ) ranked
-            WHERE rn <= 100
-            ORDER BY received_at ASC, seq ASC
-            LIMIT 450
-            """,
-            {},
+            f"""UPDATE replication_inbox
+            SET state='{state}', reason_code='{reason}', applied_at=NULL
+            WHERE id=ANY(CAST(:ids AS uuid[]))""",
+            {"ids": unique_ids},
         )
     else:
-        received_rows = await fetch_all(
-            session,
-            "SELECT * FROM replication_inbox WHERE state = 'RECEIVED' ORDER BY received_at ASC, seq ASC LIMIT 450",
-            {},
+        for inbox_id in unique_ids:
+            await execute(
+                session,
+                f"""UPDATE replication_inbox
+                SET state='{state}', reason_code='{reason}', applied_at=NULL
+                WHERE id = :id""",
+                {"id": inbox_id},
+            )
+
+
+async def _write_history_batch(
+    session: AsyncSession, items: list[dict[str, Any]], *, now: datetime, td_applied: bool
+) -> None:
+    """Publish only confirmed records, their coverage and inbox state in one transaction.
+
+    Keep the peer row lock short during catch-up. Pipeline history inserts, merge
+    bounds per source and acknowledge exactly the successful inbox IDs together.
+    """
+    records = []
+    coverage: dict[tuple[UUID, UUID], dict[str, Any]] = {}
+    for item in items:
+        r = item["row"]
+        records.append(
+            {
+                "tid": item["tid"],
+                "msid": item["mapped_id"],
+                "oiid": item["oiid"],
+                "epoch": item["src_epoch"],
+                "skind": item["skind"],
+                "ek": r["event_key"],
+                "et": item["et"],
+                "st": item["st_time"],
+                "vt": item["val_type"],
+                "vj": item["val_json"],
+                "unit": item["unit"],
+                "qual": item["quality"],
+                "qreason": (str(item["quality_reason"])[:128] if item.get("quality_reason") else None),
+                "isnull": item.get("is_null"),
+                "chash": r["content_hash"],
+                "now": now,
+            }
         )
-    waiting_rows = await fetch_all(
-        session,
-        """
-        SELECT * FROM replication_inbox
-        WHERE state = 'WAITING_METADATA' AND (retry_after IS NULL OR retry_after <= :now)
-        ORDER BY retry_after ASC NULLS FIRST, received_at ASC, seq ASC
-        LIMIT 100
-        """,
-        {"now": now},
+        key = (item["tid"], item["mapped_id"])
+        bounds = coverage.setdefault(key, {
+            "tid": item["tid"], "msid": item["mapped_id"], "prev": item["policy_revision"],
+            "hmodes": canonical_json([item["skind"]]), "start": item["et"], "end": item["et"], "now": now,
+        })
+        bounds["start"] = min(bounds["start"], item["et"])
+        bounds["end"] = max(bounds["end"], item["et"])
+        bounds["prev"] = max(bounds["prev"], item["policy_revision"])
+
+    history_sql = """
+    INSERT INTO replica_history_records (
+        tenant_id, mapped_source_id, origin_installation_id, origin_epoch,
+        stream_kind, event_key, event_time, source_time, value_type, value_json,
+        unit, source_quality, quality_reason, is_null, content_hash, applied_at
     )
-    rows = [*received_rows, *waiting_rows]
-    if not rows:
-        return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+    VALUES (
+        :tid, :msid, :oiid, :epoch,
+        :skind, :ek, :et, :st, :vt, CAST(:vj AS jsonb),
+        :unit, :qual, :qreason, :isnull, :chash, :now
+    )
+    ON CONFLICT (tenant_id, mapped_source_id, stream_kind, event_key) DO NOTHING
+    """
+    coverage_sql = """
+    INSERT INTO replica_source_capabilities (
+        tenant_id, mapped_source_id, policy_revision, effective_mode, history_modes_json,
+        fidelity, coverage_start, coverage_end, replicated_from, replicated_to, updated_at
+    )
+    VALUES (:tid, :msid, :prev, 'FULL_HISTORY', CAST(:hmodes AS jsonb), 'operational_full', :start, :end, :start, :end, :now)
+    ON CONFLICT (tenant_id, mapped_source_id) DO UPDATE SET
+        policy_revision = GREATEST(replica_source_capabilities.policy_revision, EXCLUDED.policy_revision),
+        effective_mode = CASE WHEN replica_source_capabilities.policy_revision > EXCLUDED.policy_revision
+                              THEN replica_source_capabilities.effective_mode ELSE 'FULL_HISTORY' END,
+        fidelity = EXCLUDED.fidelity,
+        coverage_start = LEAST(COALESCE(replica_source_capabilities.coverage_start, EXCLUDED.coverage_start), EXCLUDED.coverage_start),
+        coverage_end = GREATEST(COALESCE(replica_source_capabilities.coverage_end, EXCLUDED.coverage_end), EXCLUDED.coverage_end),
+        replicated_from = LEAST(COALESCE(replica_source_capabilities.replicated_from, EXCLUDED.replicated_from), EXCLUDED.replicated_from),
+        replicated_to = GREATEST(COALESCE(replica_source_capabilities.replicated_to, EXCLUDED.replicated_to), EXCLUDED.replicated_to),
+        updated_at = EXCLUDED.updated_at
+    """
+    postgres = _is_postgres(session)
+    for statement, params in ((history_sql, records), (coverage_sql, list(coverage.values()))):
+        if postgres and len(params) > 1:
+            await session.execute(text(statement), params)
+        else:
+            for row in params:
+                await execute(session, statement, row)
+
+    for item in items:
+        if item["skind"] == "model_snapshot":
+            await _record_replica_model_snapshot(
+                session,
+                tenant_id=item["tid"],
+                mapped_id=item["mapped_id"],
+                origin_installation_id=item["oiid"],
+                payload=dict(item["row"].get("payload_json") or {}),
+                epoch=int(item["src_epoch"]),
+            )
+
+    mark = """UPDATE replication_inbox SET state = 'APPLIED', td_applied = :tda,
+              reason_code = NULL, applied_at = :now WHERE """
+    ids = [item["row"]["id"] for item in items]
+    if postgres and len(ids) > 1:
+        await execute(session, mark + "id = ANY(CAST(:ids AS uuid[]))", {"ids": ids, "tda": td_applied, "now": now})
+    else:
+        for inbox_id in ids:
+            await execute(session, mark + "id = :id", {"id": inbox_id, "tda": td_applied, "now": now})
+
+
+async def _materialize_peer_rows(
+    session: AsyncSession, rows: list[dict[str, Any]], *, td_client: Any = None
+) -> dict[str, int]:
+    """Apply one peer's bounded inbox rows under its held per-peer advisory lock; caller owns commit."""
+    now = utcnow()
+    batch_scopes = sorted(
+        {(as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]), as_uuid(r["origin_tenant_id"])) for r in rows},
+        key=lambda scope: (str(scope[0]), str(scope[1]), str(scope[2])),
+    )
+    initial_bindings = await _resolve_batch_peer_bindings(session, batch_scopes, lock=False)
+    authorized_scopes = {scope for scope, binding in initial_bindings.items() if binding is not None}
+    unauthorized_ids: list[Any] = [
+        r["id"]
+        for r in rows
+        if (as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]), as_uuid(r["origin_tenant_id"]))
+        not in authorized_scopes
+    ]
+    rows = [
+        r
+        for r in rows
+        if (as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]), as_uuid(r["origin_tenant_id"]))
+        in authorized_scopes
+    ]
 
     cfg = get_settings()
     td_required = bool(getattr(cfg, "tdengine_dsn", "")) or td_client is not None
@@ -1170,9 +1652,150 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
     touched_edges: set[tuple[UUID, UUID]] = set()
     epoch_cache: dict[tuple[UUID, UUID, UUID], int] = {}
     id_cache: dict[tuple[UUID, UUID, UUID, str, UUID], UUID | None] = {}
+    source_meta_cache: dict[tuple[UUID, UUID, UUID, str, UUID], dict[str, Any]] = {}
+    mapping_conflict_keys: set[tuple[UUID, UUID, UUID, str, UUID]] = set()
+    policy_cache: dict[tuple[UUID, UUID], dict[str, Any] | None] = {}
+    resource_cache: dict[tuple[UUID, UUID], dict[UUID, dict[str, Any]] | None] = {}
     pending_history: list[dict[str, Any]] = []
-    pending_live_ids: list[tuple[Any, tuple[UUID, UUID, str, UUID], int]] = []
+    pending_live_ids: list[tuple[Any, tuple[UUID, UUID, str, UUID], int, tuple[UUID, UUID, UUID]]] = []
     fresh_live_events: list[dict[str, Any]] = []
+    latest_cache: dict[tuple[UUID, UUID, str], dict[str, Any] | None] = {}
+    latest_writes: list[dict[str, Any]] = []
+    capability_writes: list[tuple[tuple[UUID, UUID, UUID], dict[str, Any], tuple[UUID, UUID, str]]] = []
+    pending_epoch_fenced: list[tuple[Any, tuple[UUID, UUID, str, UUID], int, tuple[UUID, UUID, UUID]]] = []
+    pending_metadata_waits: list[tuple[Any, int, datetime, tuple[UUID, UUID, UUID]]] = []
+    policy_excluded_ids: list[tuple[Any, str]] = []
+    quarantine_ids: list[tuple[Any, str]] = []
+    row_latest_keys: dict[Any, tuple[UUID, UUID, str]] = {}
+    keys: list[tuple[UUID, UUID, UUID, str, UUID]] = list(dict.fromkeys(
+        (as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]),
+         as_uuid(r["origin_tenant_id"]), str(r["source_kind"]), as_uuid(r["origin_source_id"]))
+        for r in rows
+    ))
+    if keys and _is_postgres(session):
+        mapped = await fetch_all(session, """SELECT k.tid,k.oiid,k.otid,k.source_kind,k.oid,m.center_id,
+                COALESCE(rs.accessible, rm.accessible) AS accessible,
+                COALESCE(rs.status, rm.status) AS status,
+                COALESCE(rs.mapped_resource_id, rm.mapped_resource_id) AS mapped_resource_id,
+                (rs.center_id IS NOT NULL OR rm.center_id IS NOT NULL) AS project_exists,
+                EXISTS (
+                    SELECT 1 FROM replica_catalog_changes c
+                    WHERE m.center_id IS NOT NULL AND c.tenant_id = m.tenant_id
+                      AND c.entity_kind = m.kind AND c.entity_id = m.center_id
+                      AND c.operation = 'TOMBSTONE' AND c.payload_json->>'status' = 'DELETED'
+                      AND c.payload_json->>'origin_installation_id' = m.origin_installation_id::text
+                      AND c.payload_json->>'origin_tenant_id' = m.origin_tenant_id::text
+                      AND c.payload_json->>'origin_id' = m.origin_id::text
+                ) AS retired
+            FROM unnest(CAST(:tids AS uuid[]),CAST(:oiids AS uuid[]),CAST(:otids AS uuid[]),
+                CAST(:kinds AS text[]),CAST(:oids AS uuid[])) AS k(tid,oiid,otid,source_kind,oid)
+            LEFT JOIN replica_identity_map m ON m.tenant_id=k.tid AND m.origin_installation_id=k.oiid
+                AND m.origin_tenant_id=k.otid AND m.kind=k.source_kind AND m.origin_id=k.oid
+            LEFT JOIN replica_signals rs ON k.source_kind='signal' AND rs.center_id=m.center_id
+                AND rs.tenant_id=m.tenant_id AND rs.origin_installation_id=m.origin_installation_id AND rs.origin_id=m.origin_id
+            LEFT JOIN replica_models rm ON k.source_kind='model' AND rm.center_id=m.center_id
+                AND rm.tenant_id=m.tenant_id AND rm.origin_installation_id=m.origin_installation_id AND rm.origin_id=m.origin_id""",
+            {"tids":[k[0] for k in keys],"oiids":[k[1] for k in keys],"otids":[k[2] for k in keys],
+             "kinds":[k[3] for k in keys],"oids":[k[4] for k in keys]})
+        for row_map in mapped or []:
+            map_key = (as_uuid(row_map["tid"]), as_uuid(row_map["oiid"]), as_uuid(row_map["otid"]),
+                       str(row_map["source_kind"]), as_uuid(row_map["oid"]))
+            center_id = as_uuid(row_map["center_id"]) if row_map.get("center_id") else None
+            id_cache[map_key] = center_id
+            source_meta_cache[map_key] = {
+                "center_id": center_id,
+                "project_exists": bool(row_map.get("project_exists")),
+                "accessible": row_map.get("accessible"),
+                "status": row_map.get("status"),
+                "mapped_resource_id": as_uuid(row_map["mapped_resource_id"]) if row_map.get("mapped_resource_id") else None,
+                "retired": bool(row_map.get("retired")),
+            }
+    elif keys:
+        for map_key in keys:
+            tid, oiid, otid, src_kind, osrc_id = map_key
+            table = "replica_signals" if src_kind == "signal" else "replica_models"
+            join_catalog = (
+                f"LEFT JOIN {table} r ON r.center_id = m.center_id AND r.tenant_id = m.tenant_id "
+                "AND r.origin_installation_id = m.origin_installation_id AND r.origin_id = m.origin_id"
+                if src_kind in {"signal", "model"} else ""
+            )
+            catalog_columns = (
+                "r.accessible, r.status, r.mapped_resource_id, (r.center_id IS NOT NULL) AS project_exists, "
+                "EXISTS (SELECT 1 FROM replica_catalog_changes c WHERE c.tenant_id = m.tenant_id "
+                "AND c.entity_kind = m.kind AND c.entity_id = m.center_id AND c.operation = 'TOMBSTONE' "
+                "AND c.payload_json->>'status' = 'DELETED' "
+                "AND c.payload_json->>'origin_installation_id' = m.origin_installation_id::text "
+                "AND c.payload_json->>'origin_tenant_id' = m.origin_tenant_id::text "
+                "AND c.payload_json->>'origin_id' = m.origin_id::text) AS retired"
+                if join_catalog else "NULL AS accessible, NULL AS status, NULL AS mapped_resource_id, FALSE AS project_exists, FALSE AS retired"
+            )
+            row_map = await fetch_one(
+                session,
+                f"""SELECT m.center_id, {catalog_columns}
+                FROM replica_identity_map m {join_catalog}
+                WHERE m.tenant_id = :tid AND m.origin_installation_id = :oiid
+                  AND m.origin_tenant_id = :otid AND m.kind = :kind AND m.origin_id = :oid
+                LIMIT 1""",
+                {"tid": tid, "oiid": oiid, "otid": otid, "kind": src_kind, "oid": osrc_id},
+            )
+            center_id = as_uuid(row_map["center_id"]) if row_map and row_map.get("center_id") else None
+            id_cache[map_key] = center_id
+            if row_map is not None:
+                source_meta_cache[map_key] = {
+                    "center_id": center_id,
+                    "project_exists": bool(row_map.get("project_exists")),
+                    "accessible": row_map.get("accessible"),
+                    "status": row_map.get("status"),
+                    "mapped_resource_id": as_uuid(row_map["mapped_resource_id"]) if row_map.get("mapped_resource_id") else None,
+                    "retired": bool(row_map.get("retired")),
+                }
+    center_owners: dict[tuple[UUID, UUID], set[tuple[UUID, UUID, UUID, str, UUID]]] = {}
+    for map_key, center_id in id_cache.items():
+        if center_id is not None:
+            center_owners.setdefault((map_key[0], center_id), set()).add(map_key)
+    for owners in center_owners.values():
+        if len(owners) > 1:
+            mapping_conflict_keys.update(owners)
+    for tid, oiid in sorted({(key[0], key[1]) for key in keys}):
+        policy_row = await fetch_one(
+            session,
+            "SELECT default_mode, rules_json, origin_installation_id, revision FROM sync_policies "
+            "WHERE tenant_id = :tid AND origin_installation_id = :oid"
+            + (" FOR SHARE" if _is_postgres(session) else ""),
+            {"tid": tid, "oid": oiid},
+        )
+        policy_cache[(tid, oiid)] = _normalize_policy_row(policy_row)
+    if keys and _is_postgres(session):
+        latest_keys = list(dict.fromkeys((k[0], mid, k[3]) for k, mid in id_cache.items() if mid is not None))
+        if latest_keys:
+            latest_rows = await fetch_all(session,"""SELECT k.tid,k.mid,k.rep,l.origin_installation_id,l.origin_tenant_id,
+                    l.origin_epoch,l.event_time,l.ordering_key
+                FROM unnest(CAST(:tids AS uuid[]),CAST(:mids AS uuid[]),CAST(:reps AS text[])) AS k(tid,mid,rep)
+                LEFT JOIN replica_latest l ON l.tenant_id=k.tid AND l.mapped_source_id=k.mid AND l.representation=k.rep""",
+                {"tids":[k[0] for k in latest_keys],"mids":[k[1] for k in latest_keys],"reps":[k[2] for k in latest_keys]})
+            for row_latest in latest_rows:
+                latest_cache[(as_uuid(row_latest["tid"]),as_uuid(row_latest["mid"]),row_latest["rep"])] = (
+                    row_latest if row_latest.get("event_time") else None
+                )
+
+    async def _load_resources(tid: UUID, oiid: UUID) -> dict[UUID, dict[str, Any]] | None:
+        cache_key = (tid, oiid)
+        if cache_key in resource_cache:
+            return resource_cache[cache_key]
+        suffix = " FOR SHARE" if _is_postgres(session) else ""
+        rows_res = await fetch_all(
+            session,
+            f"""SELECT center_id, origin_id, mapped_parent_id, accessible, status
+            FROM replica_resources
+            WHERE tenant_id = :tid AND origin_installation_id = :oiid
+            ORDER BY center_id LIMIT 5001{suffix}""",
+            {"tid": tid, "oiid": oiid},
+        )
+        if len(rows_res or []) > 5000:
+            resource_cache[cache_key] = None
+        else:
+            resource_cache[cache_key] = {as_uuid(res_row["center_id"]): res_row for res_row in (rows_res or [])}
+        return resource_cache[cache_key]
 
     for r in rows:
         tid = as_uuid(r["tenant_id"])
@@ -1199,46 +1822,86 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
             epoch_cache[ep_key] = int((epoch_row or {}).get("current_epoch") or 1)
         active_epoch = epoch_cache[ep_key]
         if src_epoch < active_epoch:
-            await execute(
-                session,
-                "UPDATE replication_inbox SET state = 'FENCED', reason_code = 'EPOCH_FENCED', applied_at = :now WHERE id = :id",
-                {"id": r["id"], "now": now},
-            )
-            fenced += 1
-            touched_seqs.setdefault(stream_key, []).append(seq_val)
-            touched_edges.add((tid, oiid))
+            pending_epoch_fenced.append((r["id"], stream_key, seq_val, ep_key))
             continue
 
         map_key = (tid, oiid, otid, src_kind, osrc_id)
-        if map_key not in id_cache:
-            id_row = await fetch_one(
-                session,
-                """
-                SELECT center_id FROM replica_identity_map
-                WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id = :otid
-                  AND kind = :kind AND origin_id = :oid
-                """,
-                {"tid": tid, "oiid": oiid, "otid": otid, "kind": src_kind, "oid": osrc_id},
-            )
-            id_cache[map_key] = as_uuid(id_row["center_id"]) if id_row is not None else None
-        mapped_id = id_cache[map_key]
+        mapped_id = id_cache.get(map_key)
         if mapped_id is None:
             attempts = int(r.get("wait_attempts") or 0) + 1
             delay_s = min(300, 5 * (2 ** min(attempts, 6)))
-            await execute(
-                session,
-                """
-                UPDATE replication_inbox
-                SET state = 'WAITING_METADATA', reason_code = 'UNKNOWN_SOURCE_METADATA',
-                    wait_attempts = :att, retry_after = :ra
-                WHERE id = :id
-                """,
-                {"id": r["id"], "att": attempts, "ra": now + timedelta(seconds=delay_s)},
+            pending_metadata_waits.append((r["id"], attempts, now + timedelta(seconds=delay_s), ep_key))
+            continue
+        if map_key in mapping_conflict_keys:
+            quarantine_ids.append((r["id"], MAPPING_ORIGIN_CONFLICT))
+            continue
+        if src_kind not in {"signal", "model"}:
+            policy_excluded_ids.append((r["id"], SOURCE_NOT_AUTHORIZED))
+            continue
+        source_meta = source_meta_cache.get(map_key)
+        if source_meta is None or not source_meta.get("project_exists"):
+            if source_meta and source_meta.get("retired"):
+                policy_excluded_ids.append((r["id"], SOURCE_RETIRED))
+            else:
+                attempts = int(r.get("wait_attempts") or 0) + 1
+                delay_s = min(300, 5 * (2 ** min(attempts, 6)))
+                pending_metadata_waits.append((r["id"], attempts, now + timedelta(seconds=delay_s), ep_key))
+            continue
+        source_status = str(source_meta.get("status") or "").upper()
+        if not source_meta.get("accessible") or source_status != "ACTIVE":
+            policy_excluded_ids.append(
+                (r["id"], SOURCE_RETIRED if source_status == "ARCHIVED" else SOURCE_NOT_AUTHORIZED)
             )
-            waiting_meta += 1
+            continue
+        mapped_resource_id = source_meta.get("mapped_resource_id")
+        resources = await _load_resources(tid, oiid) if mapped_resource_id is not None else {}
+        resource_chain, resource_reason = _catalog_resource_chain(mapped_resource_id, resources)
+        if resource_chain is None:
+            policy_excluded_ids.append((r["id"], resource_reason or SOURCE_NOT_AUTHORIZED))
             continue
 
-        payload = r.get("payload_json") or {}
+        payload = _json_object(r.get("payload_json") or {})
+        if not isinstance(payload, dict):
+            payload = {}
+        source_info = payload.get("source") if isinstance(payload.get("source"), dict) else {}
+        field_path_raw = source_info.get("field_path") or payload.get("field_path")
+        field_path = str(field_path_raw) if field_path_raw else None
+        scope_binding = initial_bindings.get((tid, oiid, otid))
+        export_scope = scope_binding.get("export_scope_json") if scope_binding else None
+        policy = policy_cache.get((tid, oiid))
+        if export_scope is None or (
+            _has_explicit_policy(export_scope, policy)
+            and not is_record_authorized(
+                stream_kind=skind,
+                export_scope=export_scope,
+                policy=policy,
+                resource_id=resource_chain[0] if resource_chain else None,
+                ancestor_resource_ids=resource_chain[1:],
+                source_kind=src_kind,
+                source_id=str(osrc_id),
+                field_path=field_path,
+            )
+        ):
+            policy_excluded_ids.append((r["id"], POLICY_DENIED))
+            continue
+        if (
+            export_scope is not None
+            and _has_explicit_policy(export_scope, policy)
+            and skind in {"latest_model", "model_snapshot"}
+            and isinstance(payload.get("value"), dict)
+        ):
+            _, excluded_fields = filter_model_body(
+                payload.get("value"),
+                model_id=str(osrc_id),
+                resource_id=resource_chain[0] if resource_chain else None,
+                ancestors=resource_chain[1:],
+                export_scope=export_scope,
+                policy=policy,
+            )
+            if excluded_fields:
+                policy_excluded_ids.append((r["id"], POLICY_DENIED))
+                continue
+
         et = _parse_iso_dt(payload.get("event_time") or now)
         st_time = _parse_iso_dt(payload["source_time"]) if payload.get("source_time") else None
         edge_rt = _parse_iso_dt(payload["edge_received_time"]) if payload.get("edge_received_time") else et
@@ -1251,12 +1914,25 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
         new_order = (int(src_epoch), _as_utc(et), int(seq_val))
 
         if skind in LIVE_STREAMS or skind in HISTORY_STREAMS:
-            existing_latest = await fetch_one(
-                session,
-                "SELECT origin_epoch, event_time, ordering_key FROM replica_latest "
-                "WHERE tenant_id = :tid AND mapped_source_id = :msid AND representation = :rep",
-                {"tid": tid, "msid": mapped_id, "rep": src_kind},
-            )
+            latest_key = (tid,mapped_id,src_kind)
+            row_latest_keys[r["id"]] = latest_key
+            if latest_key in latest_cache:
+                existing_latest = latest_cache[latest_key]
+            else:
+                existing_latest = await fetch_one(
+                    session,
+                    "SELECT origin_installation_id, origin_tenant_id, origin_epoch, event_time, ordering_key FROM replica_latest "
+                    "WHERE tenant_id = :tid AND mapped_source_id = :msid AND representation = :rep",
+                    {"tid": tid, "msid": mapped_id, "rep": src_kind},
+                )
+            if existing_latest is not None and (
+                (existing_latest.get("origin_installation_id") is not None
+                 and as_uuid(existing_latest["origin_installation_id"]) != oiid)
+                or (existing_latest.get("origin_tenant_id") is not None
+                    and as_uuid(existing_latest["origin_tenant_id"]) != otid)
+            ):
+                quarantine_ids.append((r["id"], MAPPING_ORIGIN_CONFLICT))
+                continue
             should_update_latest = existing_latest is None or new_order > _replica_order_tuple(
                 existing_latest.get("ordering_key"),
                 int(existing_latest["origin_epoch"]),
@@ -1264,9 +1940,7 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                 0,
             )
             if should_update_latest:
-                await execute(
-                    session,
-                    """
+                latest_sql = """
                     INSERT INTO replica_latest (
                         tenant_id, mapped_source_id, representation, origin_installation_id, origin_tenant_id,
                         origin_epoch, value_type, value_json, unit, source_quality, event_time, source_time,
@@ -1286,11 +1960,14 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                         event_time = EXCLUDED.event_time,
                         source_time = EXCLUDED.source_time,
                         edge_received_time = EXCLUDED.edge_received_time,
+                        center_received_at = EXCLUDED.center_received_at,
                         center_applied_at = EXCLUDED.center_applied_at,
                         ordering_key = EXCLUDED.ordering_key,
                         updated_at = EXCLUDED.updated_at
-                    """,
-                    {
+                    WHERE replica_latest.origin_installation_id = EXCLUDED.origin_installation_id
+                      AND replica_latest.origin_tenant_id = EXCLUDED.origin_tenant_id
+                    """
+                latest_params = {
                         "tid": tid,
                         "msid": mapped_id,
                         "rep": src_kind,
@@ -1307,8 +1984,15 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                         "crec": r["received_at"],
                         "now": now,
                         "okey": ord_key,
-                    },
-                )
+                    }
+                latest_writes.append(latest_params)
+                latest_cache[latest_key] = {
+                    "origin_installation_id": oiid,
+                    "origin_tenant_id": otid,
+                    "origin_epoch": src_epoch,
+                    "event_time": et,
+                    "ordering_key": ord_key,
+                }
                 if skind in LIVE_STREAMS:
                     fresh_live_events.append(
                         {
@@ -1320,6 +2004,8 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                             "quality": quality,
                             "event_time": et,
                             "origin_epoch": src_epoch,
+                            "origin_installation_id": oiid,
+                            "origin_tenant_id": otid,
                         }
                     )
 
@@ -1348,13 +2034,13 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                     "quality_reason": payload.get("quality_reason"),
                     "is_null": payload.get("is_null"),
                     "policy_revision": int(r["policy_revision"]),
+                    "otid": otid,
                     "stream_key": stream_key,
+                    "latest_key": latest_key,
                 }
             )
         else:
-            await execute(
-                session,
-                """
+            capability_sql = """
                 INSERT INTO replica_source_capabilities (
                     tenant_id, mapped_source_id, policy_revision, effective_mode, history_modes_json,
                     fidelity, updated_at
@@ -1363,25 +2049,16 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                 ON CONFLICT (tenant_id, mapped_source_id) DO UPDATE SET
                     policy_revision = GREATEST(replica_source_capabilities.policy_revision, EXCLUDED.policy_revision),
                     updated_at = EXCLUDED.updated_at
-                """,
-                {"tid": tid, "msid": mapped_id, "prev": int(r["policy_revision"]), "now": now},
-            )
-            pending_live_ids.append((r["id"], stream_key, seq_val))
+                """
+            capability_params = {"tid": tid, "msid": mapped_id, "prev": int(r["policy_revision"]), "now": now}
+            capability_writes.append(((tid, oiid, otid), capability_params, latest_key))
+            pending_live_ids.append((r["id"], stream_key, seq_val, (tid, oiid, otid)))
 
-    for inbox_id, stream_key, seq_val in pending_live_ids:
-        await execute(
-            session,
-            "UPDATE replication_inbox SET state = 'APPLIED', reason_code = NULL, applied_at = :now WHERE id = :id",
-            {"id": inbox_id, "now": now},
-        )
-        applied += 1
-        touched_seqs.setdefault(stream_key, []).append(seq_val)
-        touched_edges.add((stream_key[0], stream_key[1]))
-
-    # Strict TDengine materialization for HISTORY_STREAMS (EDGE-003, EDGE-005)
+    # History TDengine writes are a network wait. Run them before acquiring peer row locks
+    # so a slow TDengine does not block live_apply.py's peer_trust row lock.
+    td_succeeded_inbox_ids: set[str] = set()
+    td_perm_failed_ids: dict[str, str] = {}
     if pending_history:
-        succeeded_inbox_ids: set[str] = set()
-        perm_failed_ids: dict[str, str] = {}
         if td_client is not None:
             by_tid: dict[UUID, list[dict[str, Any]]] = {}
             for item in pending_history:
@@ -1408,105 +2085,226 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
                 try:
                     if hasattr(td_client, "write_replica_records"):
                         res = await td_client.write_replica_records(tid, td_items)
-                        succeeded_inbox_ids.update(res.succeeded_ids)
+                        td_succeeded_inbox_ids.update(res.succeeded_ids)
                         for fail in res.failures:
                             if not fail.retryable:
-                                perm_failed_ids[str(fail.item_id)] = f"TDENGINE_REJECTED ({fail.code}): {fail.message}"
+                                td_perm_failed_ids[str(fail.item_id)] = f"TDENGINE_REJECTED ({fail.code}): {fail.message}"
                             else:
                                 td_failed += 1
                     else:
                         # Fallback mock td_client in legacy unit tests
                         for it in td_items:
-                            succeeded_inbox_ids.add(str(it["inbox_id"]))
+                            td_succeeded_inbox_ids.add(str(it["inbox_id"]))
                 except Exception as exc:
                     logger.exception("Central TDengine write_replica_records failed for tenant %s; keeping inbox RECEIVED for retry", tid)
                     td_failed += len(td_items)
         else:
             # Pure SQLite/PG unit test without TDengine configured
             for item in pending_history:
-                succeeded_inbox_ids.add(str(item["row"]["id"]))
+                td_succeeded_inbox_ids.add(str(item["row"]["id"]))
 
-        for item in pending_history:
-            r = item["row"]
-            rid_str = str(r["id"])
-            if rid_str in perm_failed_ids:
-                await execute(
-                    session,
-                    "UPDATE replication_inbox SET state = 'QUARANTINED', reason_code = :rc, applied_at = :now WHERE id = :id",
-                    {"id": r["id"], "rc": perm_failed_ids[rid_str][:120], "now": now},
-                )
-                continue
-            if rid_str not in succeeded_inbox_ids:
-                continue
+    # After the remote write, follow Live's fleet -> trust order. Never hold
+    # these row locks across TDengine I/O. Scopes are sorted by tenant and origin.
+    for tid, oiid in dict.fromkeys((tid, oiid) for tid, oiid, _ in batch_scopes):
+        await lock_fleet_for_replica_write(session, tenant_id=tid, origin_installation_id=oiid)
+    peer_bindings = await _resolve_batch_peer_bindings(session, batch_scopes, lock=True)
+    peer_transports = {
+        scope: (binding["live_transport"] if binding else None) for scope, binding in peer_bindings.items()
+    }
+    authorized_final_scopes = {
+        scope for scope in authorized_scopes
+        if peer_transports.get(scope) in {LEGACY_LIVE_TRANSPORT, WSS_V1_LIVE_TRANSPORT}
+    }
+    for inbox_id, stream_key, seq_val, scope in pending_epoch_fenced:
+        if scope not in authorized_final_scopes:
+            unauthorized_ids.append(inbox_id)
+            continue
+        await execute(
+            session,
+            "UPDATE replication_inbox SET state = 'FENCED', reason_code = 'EPOCH_FENCED', applied_at = :now WHERE id = :id",
+            {"id": inbox_id, "now": now},
+        )
+        fenced += 1
+        touched_seqs.setdefault(stream_key, []).append(seq_val)
+        touched_edges.add((stream_key[0], stream_key[1]))
+    for inbox_id, attempts, retry_after, scope in pending_metadata_waits:
+        if scope not in authorized_final_scopes:
+            unauthorized_ids.append(inbox_id)
+            continue
+        await execute(
+            session,
+            """
+            UPDATE replication_inbox
+            SET state = 'WAITING_METADATA', reason_code = 'UNKNOWN_SOURCE_METADATA',
+                wait_attempts = :att, retry_after = :ra
+            WHERE id = :id
+            """,
+            {"id": inbox_id, "att": attempts, "ra": retry_after},
+        )
+        waiting_meta += 1
+    suppressed_scopes = {
+        scope for scope in authorized_final_scopes
+        if peer_transports.get(scope) == WSS_V1_LIVE_TRANSPORT
+    }
+    latest_writes = [
+        params for params in latest_writes
+        if (params["tid"], params["oiid"], params["otid"]) in authorized_final_scopes
+        and (params["tid"], params["oiid"], params["otid"]) not in suppressed_scopes
+    ]
+    fresh_live_events = [
+        event for event in fresh_live_events
+        if (event["tenant_id"], event["origin_installation_id"], event["origin_tenant_id"]) in authorized_final_scopes
+        and (event["tenant_id"], event["origin_installation_id"], event["origin_tenant_id"]) not in suppressed_scopes
+    ]
+    capability_writes = [
+        entry for entry in capability_writes if entry[0] in authorized_final_scopes
+    ]
+    authorized_history: list[dict[str, Any]] = []
+    for item in pending_history:
+        if (item["tid"], item["oiid"], item["otid"]) not in authorized_final_scopes:
+            unauthorized_ids.append(item["row"]["id"])
+        else:
+            authorized_history.append(item)
+    pending_history = authorized_history
 
-            await execute(
+    # Preserve row order and transaction atomicity while avoiding one awaited round trip per record.
+    if latest_writes:
+        if _is_postgres(session):
+            await session.execute(text(latest_sql), latest_writes)
+            conflict_rows = await fetch_all(
                 session,
-                """
-                INSERT INTO replica_history_records (
-                    tenant_id, mapped_source_id, origin_installation_id, origin_epoch,
-                    stream_kind, event_key, event_time, source_time, value_type, value_json,
-                    unit, source_quality, quality_reason, is_null, content_hash, applied_at
-                )
-                VALUES (
-                    :tid, :msid, :oiid, :epoch,
-                    :skind, :ek, :et, :st, :vt, CAST(:vj AS jsonb),
-                    :unit, :qual, :qreason, :isnull, :chash, :now
-                )
-                ON CONFLICT (tenant_id, mapped_source_id, stream_kind, event_key) DO NOTHING
-                """,
+                """SELECT k.tid,k.mid,k.rep
+                FROM unnest(CAST(:tids AS uuid[]),CAST(:mids AS uuid[]),CAST(:reps AS text[]),
+                            CAST(:oiids AS uuid[]),CAST(:otids AS uuid[])) AS k(tid,mid,rep,exp_oiid,exp_otid)
+                LEFT JOIN replica_latest l ON l.tenant_id=k.tid AND l.mapped_source_id=k.mid AND l.representation=k.rep
+                WHERE l.mapped_source_id IS NULL
+                   OR l.origin_installation_id IS DISTINCT FROM k.exp_oiid
+                   OR l.origin_tenant_id IS DISTINCT FROM k.exp_otid""",
                 {
-                    "tid": item["tid"],
-                    "msid": item["mapped_id"],
-                    "oiid": item["oiid"],
-                    "epoch": item["src_epoch"],
-                    "skind": item["skind"],
-                    "ek": r["event_key"],
-                    "et": item["et"],
-                    "st": item["st_time"],
-                    "vt": item["val_type"],
-                    "vj": item["val_json"],
-                    "unit": item["unit"],
-                    "qual": item["quality"],
-                    "qreason": (str(item["quality_reason"])[:128] if item.get("quality_reason") else None),
-                    "isnull": item.get("is_null"),
-                    "chash": r["content_hash"],
-                    "now": now,
+                    "tids": [p["tid"] for p in latest_writes],
+                    "mids": [p["msid"] for p in latest_writes],
+                    "reps": [p["rep"] for p in latest_writes],
+                    "oiids": [p["oiid"] for p in latest_writes],
+                    "otids": [p["otid"] for p in latest_writes],
                 },
             )
+            conflict_latest_keys = {
+                (as_uuid(row_c["tid"]), as_uuid(row_c["mid"]), str(row_c["rep"]))
+                for row_c in (conflict_rows or [])
+            }
+        else:
+            for params in latest_writes:
+                await execute(session, latest_sql, params)
+            conflict_latest_keys = set()
+        if conflict_latest_keys:
+            conflict_inbox_ids = {
+                inbox_id for inbox_id, latest_key in row_latest_keys.items() if latest_key in conflict_latest_keys
+            }
+            quarantine_ids.extend((inbox_id, MAPPING_ORIGIN_CONFLICT) for inbox_id in conflict_inbox_ids)
+            pending_live_ids = [entry for entry in pending_live_ids if entry[0] not in conflict_inbox_ids]
+            pending_history = [item for item in pending_history if item["row"]["id"] not in conflict_inbox_ids]
+            capability_writes = [entry for entry in capability_writes if entry[2] not in conflict_latest_keys]
+            fresh_live_events = [
+                event for event in fresh_live_events
+                if (event["tenant_id"], event["mapped_source_id"], event["source_kind"]) not in conflict_latest_keys
+            ]
+    if policy_excluded_ids or quarantine_ids:
+        grouped_exclusions: dict[str, list[Any]] = {}
+        for inbox_id, reason in [*policy_excluded_ids, *quarantine_ids]:
+            grouped_exclusions.setdefault(reason, []).append(inbox_id)
+        for reason, inbox_ids in grouped_exclusions.items():
+            await _mark_inbox_excluded(
+                session,
+                inbox_ids,
+                state="QUARANTINED" if reason == MAPPING_ORIGIN_CONFLICT else "POLICY_EXCLUDED",
+                reason=reason,
+            )
+    if capability_writes:
+        if _is_postgres(session):
+            await session.execute(text(capability_sql), [params for _, params, _ in capability_writes])
+        else:
+            for _, params, _ in capability_writes:
+                await execute(session, capability_sql, params)
+
+    normal_live_ids: list[tuple[Any, tuple[UUID, UUID, str, UUID], int]] = []
+    suppressed_live_ids: list[Any] = []
+    for inbox_id, stream_key, seq_val, scope in pending_live_ids:
+        if scope not in authorized_final_scopes:
+            unauthorized_ids.append(inbox_id)
+        elif scope in suppressed_scopes:
+            suppressed_live_ids.append(inbox_id)
+        else:
+            normal_live_ids.append((inbox_id, stream_key, seq_val))
+    if normal_live_ids and _is_postgres(session):
+        await execute(session, """UPDATE replication_inbox
+            SET state='APPLIED', reason_code=NULL, applied_at=:now
+            WHERE id=ANY(CAST(:ids AS uuid[]))""",
+            {"ids": [r[0] for r in normal_live_ids], "now": now})
+    for inbox_id, stream_key, seq_val in normal_live_ids:
+        if not _is_postgres(session):
             await execute(
                 session,
-                """
-                INSERT INTO replica_source_capabilities (
-                    tenant_id, mapped_source_id, policy_revision, effective_mode, history_modes_json,
-                    fidelity, coverage_start, coverage_end, replicated_from, replicated_to, updated_at
-                )
-                VALUES (:tid, :msid, :prev, 'FULL_HISTORY', CAST(:hmodes AS jsonb), 'operational_full', :et, :et, :et, :et, :now)
-                ON CONFLICT (tenant_id, mapped_source_id) DO UPDATE SET
-                    policy_revision = EXCLUDED.policy_revision,
-                    effective_mode = 'FULL_HISTORY',
-                    coverage_start = LEAST(COALESCE(replica_source_capabilities.coverage_start, EXCLUDED.coverage_start), EXCLUDED.coverage_start),
-                    coverage_end = GREATEST(COALESCE(replica_source_capabilities.coverage_end, EXCLUDED.coverage_end), EXCLUDED.coverage_end),
-                    replicated_from = LEAST(COALESCE(replica_source_capabilities.replicated_from, EXCLUDED.replicated_from), EXCLUDED.replicated_from),
-                    replicated_to = GREATEST(COALESCE(replica_source_capabilities.replicated_to, EXCLUDED.replicated_to), EXCLUDED.replicated_to),
-                    updated_at = EXCLUDED.updated_at
-                """,
-                {"tid": item["tid"], "msid": item["mapped_id"], "prev": item["policy_revision"], "hmodes": canonical_json([item["skind"]]), "et": item["et"], "now": now},
+                "UPDATE replication_inbox SET state = 'APPLIED', reason_code = NULL, applied_at = :now WHERE id = :id",
+                {"id": inbox_id, "now": now},
             )
-            if item["skind"] == "model_snapshot":
-                await _record_replica_model_snapshot(
+        applied += 1
+        touched_seqs.setdefault(stream_key, []).append(seq_val)
+        touched_edges.add((stream_key[0], stream_key[1]))
+    if suppressed_live_ids:
+        if _is_postgres(session):
+            await execute(
+                session,
+                """UPDATE replication_inbox
+                SET state='POLICY_EXCLUDED', reason_code='LEGACY_LATEST_SUPPRESSED', applied_at=NULL
+                WHERE id=ANY(CAST(:ids AS uuid[]))""",
+                {"ids": suppressed_live_ids},
+            )
+        else:
+            for inbox_id in suppressed_live_ids:
+                await execute(
                     session,
-                    tenant_id=item["tid"],
-                    mapped_id=item["mapped_id"],
-                    origin_installation_id=item["oiid"],
-                    payload=dict(r.get("payload_json") or {}),
-                    epoch=int(item["src_epoch"]),
+                    """UPDATE replication_inbox
+                    SET state='POLICY_EXCLUDED', reason_code='LEGACY_LATEST_SUPPRESSED', applied_at=NULL
+                    WHERE id = :id""",
+                    {"id": inbox_id},
                 )
+    if unauthorized_ids:
+        unauthorized_ids = list(dict.fromkeys(unauthorized_ids))
+        if _is_postgres(session):
             await execute(
                 session,
-                "UPDATE replication_inbox SET state = 'APPLIED', td_applied = :tda, reason_code = NULL, applied_at = :now WHERE id = :id",
-                {"id": r["id"], "tda": td_client is not None, "now": now},
+                f"""UPDATE replication_inbox
+                SET state='POLICY_EXCLUDED', reason_code='{PEER_TRANSPORT_UNAUTHORIZED}', applied_at=NULL
+                WHERE id=ANY(CAST(:ids AS uuid[]))""",
+                {"ids": unauthorized_ids},
             )
-            applied += 1
+        else:
+            for inbox_id in unauthorized_ids:
+                await execute(
+                    session,
+                    f"""UPDATE replication_inbox
+                    SET state='POLICY_EXCLUDED', reason_code='{PEER_TRANSPORT_UNAUTHORIZED}', applied_at=NULL
+                    WHERE id = :id""",
+                    {"id": inbox_id},
+                )
+
+    # Only confirmed writes may advance the checkpoint. Retryable failures remain pending.
+    confirmed = []
+    for item in pending_history:
+        inbox_id = item["row"]["id"]
+        failure = td_perm_failed_ids.get(str(inbox_id))
+        if failure:
+            await execute(
+                session,
+                "UPDATE replication_inbox SET state = 'QUARANTINED', reason_code = :rc, applied_at = :now WHERE id = :id",
+                {"id": inbox_id, "rc": failure[:120], "now": now},
+            )
+        elif str(inbox_id) in td_succeeded_inbox_ids:
+            confirmed.append(item)
+    if confirmed:
+        await _write_history_batch(session, confirmed, now=now, td_applied=td_client is not None)
+        applied += len(confirmed)
+        for item in confirmed:
             touched_seqs.setdefault(item["stream_key"], []).append(item["seq"])
             touched_edges.add((item["tid"], item["oiid"]))
 
@@ -1553,11 +2351,26 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
             from factorix.modules.recording_policy import DefaultRecordingPolicyEvaluator
 
             evaluator = DefaultRecordingPolicyEvaluator()
+            active_recording = None
+            if _is_postgres(session):
+                active_recording = set()
+                per_tenant = {}
+                for ev in fresh_live_events:
+                    if ev["source_kind"] == "signal":
+                        per_tenant.setdefault(ev["tenant_id"],set()).add(ev["mapped_source_id"])
+                for tid, ids in per_tenant.items():
+                    matched = await fetch_all(session,"""SELECT k.id FROM unnest(CAST(:ids AS uuid[])) AS k(id)
+                        WHERE EXISTS (SELECT 1 FROM storage_bindings sb WHERE sb.tenant_id=:tid
+                            AND sb.status='ACTIVE' AND (sb.signal_id=k.id OR sb.canonical_source_id='sig:'||k.id::text))""",
+                        {"tid":tid,"ids":list(ids)})
+                    active_recording.update((tid,as_uuid(r["id"])) for r in matched)
             for ev in fresh_live_events:
                 if str(ev["source_kind"]) != "signal":
                     continue
                 tid = ev["tenant_id"]
                 msid = ev["mapped_source_id"]
+                if active_recording is not None and (tid,msid) not in active_recording:
+                    continue
                 edge_row = await fetch_one(
                     session,
                     """
@@ -1639,7 +2452,96 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
         except Exception:
             logger.debug("Central managed recording live hook skipped", exc_info=True)
 
+    if fresh_live_events and _is_postgres(session):
+        from factorix.application.ingestion.notify import NOTIFY_CHANNEL_STREAM, _latest_ids_payloads
+
+        # v2 notifications carry only committed IDs; the bridge reloads the canonical latest
+        # values after transaction commit. Never announce denied or retired mirror definitions.
+        changed_by_tenant: dict[UUID, set[UUID]] = {}
+        for ev in fresh_live_events:
+            if ev["source_kind"] == "signal":
+                changed_by_tenant.setdefault(ev["tenant_id"], set()).add(ev["mapped_source_id"])
+        for tid, changed_ids in changed_by_tenant.items():
+            visible = await fetch_all(session, """
+                SELECT rs.center_id FROM replica_signals rs JOIN fleet_installations fi
+                  ON fi.tenant_id=rs.tenant_id AND fi.origin_installation_id=rs.origin_installation_id
+                WHERE rs.tenant_id=:tid AND rs.center_id=ANY(CAST(:ids AS uuid[]))
+                  AND rs.accessible=TRUE AND rs.status='ACTIVE' AND fi.enrollment_state <> 'REVOKED'
+                """, {"tid":tid,"ids":list(changed_ids)})
+            payloads = _latest_ids_payloads(tid, sorted(str(r["center_id"]) for r in visible), [], None)
+            if payloads:
+                await execute(session, "SELECT pg_notify(:channel, payload) FROM unnest(CAST(:payloads AS text[])) AS chunks(payload)",
+                              {"channel":NOTIFY_CHANNEL_STREAM,"payloads":payloads})
+
     return {"applied": applied, "waiting_metadata": waiting_meta, "fenced": fenced, "td_failed": td_failed}
+
+
+async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any = None) -> dict[str, int]:
+    """Process durable inbox peers one per independent transaction with bounded re-read and per-peer locking."""
+    profile = await get_profile(session)
+    if profile is None or str(profile["role"]).upper() != "CENTER":
+        return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+
+    now = utcnow()
+    # Fair per-Edge selection for RECEIVED + exponential-backoff retry for WAITING_METADATA (EDGE-021)
+    if _is_postgres(session):
+        received_rows = await fetch_all(
+            session,
+            """
+            SELECT * FROM (
+                SELECT *, ROW_NUMBER() OVER (PARTITION BY origin_installation_id ORDER BY received_at ASC, seq ASC) AS rn
+                FROM replication_inbox
+                WHERE state = 'RECEIVED'
+            ) ranked
+            WHERE rn <= 500
+            ORDER BY received_at ASC, seq ASC
+            LIMIT 1000
+            """,
+            {},
+        )
+    else:
+        received_rows = await fetch_all(
+            session,
+            "SELECT * FROM replication_inbox WHERE state = 'RECEIVED' ORDER BY received_at ASC, seq ASC LIMIT 1000",
+            {},
+        )
+    waiting_rows = await fetch_all(
+        session,
+        """
+        SELECT * FROM replication_inbox
+        WHERE state = 'WAITING_METADATA' AND (retry_after IS NULL OR retry_after <= :now)
+        ORDER BY retry_after ASC NULLS FIRST, received_at ASC, seq ASC
+        LIMIT 100
+        """,
+        {"now": now},
+    )
+    rows = [*received_rows, *waiting_rows]
+    if not rows:
+        return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+    peer_rows_by_key: dict[tuple[UUID, UUID], list[Any]] = {}
+    for r in rows:
+        key = (as_uuid(r["tenant_id"]), as_uuid(r["origin_installation_id"]))
+        peer_rows_by_key.setdefault(key, []).append(r["id"])
+    totals = {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
+    for (tenant_id, origin_installation_id), row_ids in peer_rows_by_key.items():
+        # One peer per independent transaction: permission mutations for this peer wait here,
+        # while other peers, Live frames, and heartbeats remain independent.
+        await lock_replica_peer(session, tenant_id=tenant_id, origin_installation_id=origin_installation_id)
+        await _sync_tx(session)
+        peer_now = utcnow()
+        peer_rows = await _reload_peer_inbox_rows(
+            session,
+            tenant_id=tenant_id,
+            origin_installation_id=origin_installation_id,
+            row_ids=row_ids,
+            now=peer_now,
+        )
+        if peer_rows:
+            result = await _materialize_peer_rows(session, peer_rows, td_client=td_client)
+            for key in totals:
+                totals[key] += result[key]
+        await session.commit()
+    return totals
 
 
 # ---------------------------------------------------------------------------
@@ -1657,6 +2559,7 @@ async def handle_epoch_transition(session: AsyncSession, *, peer: dict[str, Any]
     oiid = peer["origin_installation_id"]
     otid = peer["origin_tenant_id"]
 
+    await lock_replica_peer(session, tenant_id=tid, origin_installation_id=oiid)
     await _sync_tx(session, lock_key=74200404)
     now = utcnow()
     await execute(
@@ -2068,8 +2971,8 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
             b_sql += _selector_field_filter(sel, "b.model_id", "b.model_field_path", b_params)
         filtered_b = await fetch_all(session, b_sql + " ORDER BY b.id ASC", b_params)
         if td_client is not None and filtered_b:
-            start_us = to_td_timestamp_us(from_ts)
-            end_us = to_td_timestamp_us(to_ts)
+            start_sql = ts_iso_literal(from_ts)
+            end_sql = ts_iso_literal(to_ts)
             col_cache: dict[tuple[str, str], set[str]] = {}
             while src_idx < len(filtered_b) and len(records) < page_limit:
                 br = filtered_b[src_idx]
@@ -2093,22 +2996,26 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                     cols = set(probe[0].keys()) if probe else set()
                     col_cache[tkey] = cols
                 has_key = "event_key" in cols
+                # The durable cursor uses UTC microseconds, while the user's
+                # database controls the unit of numeric SQL literals.
+                if last_ts_us is not None:
+                    cursor_sql = ts_iso_literal(to_utc_datetime(int(last_ts_us)))
                 if last_ts_us is not None and last_ek and has_key:
                     safe_ek = last_ek.replace("\\", "").replace("'", "")
                     ts_cond = (
-                        f"(`ts` > {int(last_ts_us)} OR (`ts` = {int(last_ts_us)} "
+                        f"(`ts` > {cursor_sql} OR (`ts` = {cursor_sql} "
                         f"AND `event_key` > '{safe_ek}'))"
                     )
                 elif last_ts_us is not None:
                     # Legacy cursor/subtable without event_key: strict `>` keeps the page moving
                     # (rows sharing that exact timestamp are not re-read and cannot stall the job).
-                    ts_cond = f"`ts` > {int(last_ts_us)}"
+                    ts_cond = f"`ts` > {cursor_sql}"
                 else:
-                    ts_cond = f"`ts` >= {start_us}"
+                    ts_cond = f"`ts` >= {start_sql}"
                 order = "`ts` ASC, `event_key` ASC" if has_key else "`ts` ASC"
                 try:
                     trows = await td_client.query_rows(
-                        f"SELECT * FROM {fq} WHERE {ts_cond} AND `ts` < {end_us} "
+                        f"SELECT * FROM {fq} WHERE {ts_cond} AND `ts` < {end_sql} "
                         f"ORDER BY {order} LIMIT {rem + 1}"
                     )
                 except TDEngineError as exc:
@@ -2252,6 +3159,12 @@ async def report_backfill_progress_from_edge(
     st = str(body.get("status") or "RUNNING").upper()
     if st not in {"RUNNING", "COMPLETE", "PARTIAL", "FAILED"}:
         st = "RUNNING"
+    # Older Edges do not report the number of rows examined. Preserve unknown
+    # separately from a verified empty window or from the number enqueued.
+    produced = body.get("produced_count", 0)
+    known = body.get("known_count")
+    if type(produced) is not int or produced < 0 or (known is not None and (type(known) is not int or known < 0)):
+        raise AppError(422, "INVALID_BACKFILL_COUNTS", "Backfill counts must be nonnegative integers.")
     row = await fetch_one(
         session,
         """
@@ -2259,6 +3172,7 @@ async def report_backfill_progress_from_edge(
         SET status = :st,
             cursor_json = CAST(:cjson AS jsonb),
             produced_count = :pcount,
+            known_count = COALESCE(CAST(:known AS bigint), known_count),
             error_message = :err,
             updated_at = :now
         WHERE id = :id AND tenant_id = :tid AND origin_installation_id = :oiid
@@ -2267,7 +3181,8 @@ async def report_backfill_progress_from_edge(
         {
             "st": st,
             "cjson": canonical_json(body.get("cursor") or {}),
-            "pcount": int(body.get("produced_count") or 0),
+            "pcount": produced,
+            "known": known,
             "err": body.get("error_message"),
             "now": utcnow(),
             "id": job_id,
@@ -2345,6 +3260,7 @@ async def poll_and_run_backfill_jobs_on_edge(session: AsyncSession) -> int:
                 "status": updated["status"],
                 "cursor": updated.get("cursor_json") or {},
                 "produced_count": int(updated.get("produced_count") or 0),
+                **({"known_count": updated["known_count"]} if updated.get("known_count") is not None else {}),
                 "error_message": updated.get("error_message"),
             },
             headers={"Authorization": f"Bearer {token}"},
@@ -2515,10 +3431,10 @@ async def preview_backfill_coverage(
             """
             SELECT COALESCE(SUM(estimated_count), 0) AS est
             FROM replication_gap_ranges
-            WHERE tenant_id = :tid AND resolution = 'UNRESOLVED'
+            WHERE tenant_id = :tid AND stream_kind = :hm AND resolution = 'UNRESOLVED'
               AND (from_ts IS NULL OR from_ts < :tts) AND (to_ts IS NULL OR to_ts >= :fts)
             """ + gap_filter,
-            {**params, "fts": from_ts, "tts": to_ts},
+            {**params, "hm": history_mode, "fts": from_ts, "tts": to_ts},
         )
         estimated_missing = int((gap_row or {}).get("est") or 0)
 

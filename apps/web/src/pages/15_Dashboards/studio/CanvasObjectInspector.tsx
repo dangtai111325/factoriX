@@ -3,9 +3,11 @@
  */
 import React from 'react';
 import { Copy, Trash2 } from 'lucide-react';
-import type { Binding, CanvasObject, DashboardDocument, PropertySpec, SymbolManifest } from '../../../features/dashboard/types';
+import type { Binding, CanvasObject, DashboardDocument, PropertySpec, SourceItem, SourceRef, SymbolManifest } from '../../../features/dashboard/types';
 import { removeObjectBinding } from '../../../features/dashboard/document';
+import { diagnosticFromResolved, sourceErrorDetail } from '../../../features/dashboard/diagnostics';
 import { PAGE_ROUTES } from '../../../features/dashboard/nav';
+import { useRuntime, useRuntimeVersion } from '../../../features/dashboard/runtime/RuntimeProvider';
 import { PropertyBindingsEditor } from './PropertyBindingsEditor';
 
 const inputCls =
@@ -35,11 +37,15 @@ export const CanvasObjectInspector: React.FC<{
   propertySpecs?: PropertySpec[];
   /** Server advertises PID readouts (custom symbol library present). */
   pidFeatures: boolean;
+  catalogItems?: SourceItem[];
+  onChangeSource?: (bindingId: string, source: SourceRef) => void;
   onChangeObject: (patch: (o: CanvasObject) => CanvasObject, coalesce?: string) => void;
   onAddSource: () => void;
   onDuplicate: () => void;
   onDelete: () => void;
-}> = ({ object, doc, symbolManifest, propertySpecs, pidFeatures, onChangeObject, onAddSource, onDuplicate, onDelete }) => {
+}> = ({ object, doc, symbolManifest, propertySpecs, pidFeatures, catalogItems, onChangeSource, onChangeObject, onAddSource, onDuplicate, onDelete }) => {
+  const { store } = useRuntime();
+  useRuntimeVersion();
   const g = object.geometry;
   const s = object.style;
   const canDisplayRefs = object.kind === 'symbol' || (object.kind === 'image' && !!object.custom_symbol_id);
@@ -188,39 +194,73 @@ export const CanvasObjectInspector: React.FC<{
               const checked = !!refs && refs.includes(b.id);
               const full = !!refs && refs.length >= 3 && !checked;
               const usedByProps = object.property_bindings.some((pb) => pb.binding_id === b.id);
+              const resolved = store.getResolved(b.source);
+              const diag = resolved ? diagnosticFromResolved(b.source, resolved, catalogItems || []) : null;
+              const errorDetail = sourceErrorDetail(resolved?.error);
+              const mirror = Boolean(resolved?.read_only || resolved?.provenance);
               return (
-                <div key={b.id} className="flex items-start justify-between gap-1 text-[11px] bg-slate-50 px-2 py-1 rounded border border-[#E3EAF3]">
-                  <div className="min-w-0 flex items-start gap-1.5">
-                    {canConfigureReadouts && (
-                      <input
-                        type="checkbox"
-                        className="mt-0.5"
-                        checked={checked}
-                        disabled={full}
-                        aria-label={`Show ${bindingTitle(b)} under the object`}
-                        onChange={(e) => {
-                          const next = refs || [];
-                          onChangeObject((o) => ({
-                            ...o,
-                            display_binding_ids: e.target.checked ? [...next, b.id].slice(0, 3) : next.filter((id) => id !== b.id),
-                          }));
-                        }}
-                      />
-                    )}
-                    <span className="min-w-0">
-                      <span className="block truncate font-semibold">{bindingTitle(b)}</span>
-                      <span className="block text-[10px] text-[#94A3B8] truncate">{bindingSource(b)}</span>
-                      {usedByProps && <span className="block text-[10px] text-amber-700">Used by a dynamic property</span>}
-                    </span>
+                <div key={b.id} className="text-[11px] bg-slate-50 px-2 py-1 rounded border border-[#E3EAF3] space-y-1">
+                  <div className="flex items-start justify-between gap-1">
+                    <div className="min-w-0 flex items-start gap-1.5">
+                      {canConfigureReadouts && (
+                        <input
+                          type="checkbox"
+                          className="mt-0.5"
+                          checked={checked}
+                          disabled={full}
+                          aria-label={`Show ${bindingTitle(b)} under the object`}
+                          onChange={(e) => {
+                            const next = refs || [];
+                            onChangeObject((o) => ({
+                              ...o,
+                              display_binding_ids: e.target.checked ? [...next, b.id].slice(0, 3) : next.filter((id) => id !== b.id),
+                            }));
+                          }}
+                        />
+                      )}
+                      <span className="min-w-0">
+                        <span className="block truncate font-semibold">{bindingTitle(b)}</span>
+                        <span className="block text-[10px] text-[#94A3B8] truncate">
+                          {bindingSource(b)}
+                          {mirror ? ` · read-only Edge mirror${resolved?.provenance?.origin_label ? ` (${resolved.provenance.origin_label})` : ''}` : ''}
+                        </span>
+                        {usedByProps && <span className="block text-[10px] text-amber-700">Used by a dynamic property</span>}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => onChangeObject((o) => removeObjectBinding(o, b.id))}
+                      className="text-red-500 hover:text-red-700"
+                      aria-label={`Remove ${bindingTitle(b)}`}
+                    >
+                      ×
+                    </button>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onChangeObject((o) => removeObjectBinding(o, b.id))}
-                    className="text-red-500 hover:text-red-700"
-                    aria-label={`Remove ${bindingTitle(b)}`}
-                  >
-                    ×
-                  </button>
+                  {resolved && !resolved.ok && (
+                    <div className="text-[10px] text-red-700 space-y-0.5">
+                      <div>{resolved.error?.message || 'This source cannot be used.'} {resolved.error?.code ? <span className="opacity-70">({resolved.error.code})</span> : null}</div>
+                      {errorDetail.length > 0 && <div className="text-red-900/80">{errorDetail.join(' · ')}</div>}
+                    </div>
+                  )}
+                  {diag && diag.candidates.length > 0 && onChangeSource && (
+                    <div className="rounded border border-amber-200 bg-amber-50/80 px-1.5 py-1 space-y-1 text-[10px] text-amber-950">
+                      <div className="font-semibold uppercase tracking-wide text-amber-900/70">Candidate replacements (draft only)</div>
+                      {diag.candidates.map((c) => (
+                        <button
+                          key={c.token}
+                          type="button"
+                          onClick={() => onChangeSource(b.id, c.source)}
+                          className="block w-full text-left rounded border border-amber-200 bg-white px-1.5 py-0.5 hover:bg-amber-100"
+                          title="Use this candidate in the draft; published revision stays unchanged until Publish"
+                        >
+                          <span className="font-semibold">{c.label}</span>
+                          {c.unit ? <span className="opacity-70"> ({c.unit})</span> : null}
+                          {c.readOnly ? <span className="text-indigo-700"> · Edge mirror</span> : null}
+                        </button>
+                      ))}
+                      <div className="text-amber-900/80">Changes stay in the draft until you Publish.</div>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -261,7 +301,6 @@ export const CanvasObjectInspector: React.FC<{
               ))}
             </select>
           )}
-          <div className="text-[10px] text-[#94A3B8]">Schema v{doc.schema_version} Canvas object</div>
         </div>
       </div>
     </div>

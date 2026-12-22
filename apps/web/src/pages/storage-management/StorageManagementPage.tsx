@@ -4,6 +4,7 @@ import { ChevronDown, Database, Layers, LayoutGrid, List, Plus, RefreshCw, Table
 import { Button } from '../../components/common/Button';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { StorageEngineSwitcher, StorageEngine } from './StorageEngineSwitcher';
+import { RecordingOverview } from './RecordingOverview';
 import { StorageHealthStrip } from './StorageHealthStrip';
 import { StorageObjectGraph } from './StorageObjectGraph';
 import { ObjectTypeFilter, StorageObjectsTable } from './StorageObjectsTable';
@@ -223,7 +224,8 @@ export const StorageManagementPage: React.FC = () => {
   const { toast, show: showToast, dismiss: dismissToast } = useActionToast();
 
   const engine: StorageEngine = searchParams.get('engine') === 'postgresql' ? 'postgresql' : 'tdengine';
-  const activeTab = searchParams.get('tab') === 'objects' ? 'objects' : 'topology';
+  const tab = searchParams.get('tab');
+  const activeTab = tab === 'objects' || tab === 'topology' ? tab : 'recording';
   const typeFilter = (['database', 'stable', 'subtable'].includes(searchParams.get('type') || '') ? searchParams.get('type') : 'all') as ObjectTypeFilter;
   const [statusFilter, setStatusFilter] = useState('all');
   const [errorsOpen, setErrorsOpen] = useState(false);
@@ -237,7 +239,7 @@ export const StorageManagementPage: React.FC = () => {
     [searchParams, setSearchParams],
   );
   const setEngine = (e: StorageEngine) => patchParams({ engine: e === 'postgresql' ? 'postgresql' : null });
-  const setActiveTab = (tab: 'topology' | 'objects') => patchParams({ tab: tab === 'objects' ? 'objects' : null });
+  const setActiveTab = (tab: 'recording' | 'topology' | 'objects') => patchParams({ tab });
   const setTypeFilter = (t: ObjectTypeFilter) => patchParams({ type: t === 'all' ? null : t, tab: 'objects' });
 
   const [loading, setLoading] = useState(false);
@@ -368,7 +370,7 @@ export const StorageManagementPage: React.FC = () => {
   const newItems: NewItem[] = [
     { key: 'db', label: 'Database', hint: 'Precision and retention', icon: <Database className="w-4 h-4 text-[#111B37]" />, to: '/historian/storage/create?kind=database' },
     { key: 'st', label: 'Supertable', hint: 'Columns and tags for a family of tables', icon: <Layers className="w-4 h-4 text-[#2A82E7]" />, to: '/historian/storage/create?kind=stable' },
-    { key: 'sub', label: 'Subtable', hint: 'One table bound to a Data Model field', icon: <Table className="w-4 h-4 text-[#8858EA]" />, to: '/historian/storage/create?kind=subtable' },
+    { key: 'sub', label: 'Subtable', hint: 'Record Signals or Data Model fields', icon: <Table className="w-4 h-4 text-[#8858EA]" />, to: '/historian/storage/create?kind=subtable' },
     { key: 'bulk', label: 'Subtables from Data Models', hint: 'Resources × fields in one go', icon: <Rows3 className="w-4 h-4 text-[#657794]" />, to: '/historian/storage/bulk' },
   ];
   const draftCount = localDrafts.length + serverDrafts.length;
@@ -378,11 +380,7 @@ export const StorageManagementPage: React.FC = () => {
       <ActionToast toast={toast} onDismiss={dismissToast} />
       <PageHeader
         title="Storage Management"
-        subtitle={
-          engine === 'postgresql'
-            ? 'Read-only PostgreSQL schemas, tables, relationships and sanitized data preview.'
-            : 'TDengine databases, supertables and subtables, and the Data Model fields recorded into them.'
-        }
+        subtitle={engine === 'postgresql' ? 'Read-only' : undefined}
         actions={
           <>
             <StorageEngineSwitcher activeEngine={engine} onChange={setEngine} />
@@ -425,11 +423,12 @@ export const StorageManagementPage: React.FC = () => {
           )}
 
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <Segmented<'topology' | 'objects'>
+            <Segmented<'recording' | 'topology' | 'objects'>
               ariaLabel="View"
               value={activeTab}
               onChange={setActiveTab}
               options={[
+                { id: 'recording', label: 'Recording', icon: <Rows3 className="w-3.5 h-3.5" /> },
                 { id: 'topology', label: 'Topology', icon: <LayoutGrid className="w-3.5 h-3.5" /> },
                 { id: 'objects', label: 'Objects table', icon: <List className="w-3.5 h-3.5" /> },
               ]}
@@ -441,7 +440,13 @@ export const StorageManagementPage: React.FC = () => {
             )}
           </div>
 
-          {activeTab === 'objects' ? (
+          {activeTab === 'recording' ? (
+            <RecordingOverview
+              refreshVersion={refreshVersion}
+              onSelectObject={setSelectedObjectId}
+              onOpenErrors={() => setErrorsOpen(true)}
+            />
+          ) : activeTab === 'objects' ? (
             <StorageObjectsTable
               selectedObjectId={selectedObjectId}
               onSelectObject={setSelectedObjectId}

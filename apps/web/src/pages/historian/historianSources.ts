@@ -27,6 +27,10 @@ export interface HistorianSourceColumn {
   unit: string | null;
   source_label: string | null;
   binding_status: string | null;
+  source_origin?: string | null;
+  read_only?: boolean;
+  origin_label?: string | null;
+  origin_installation_id?: string | null;
 }
 
 export interface HistorianSourceSubtable {
@@ -88,6 +92,10 @@ export async function getHistorianDatabaseSources(opts: { includeSystem?: boolea
                           unit: strOrNull(c.unit),
                           source_label: strOrNull(c.source_label),
                           binding_status: strOrNull(c.binding_status),
+                          source_origin: strOrNull(c.source_origin),
+                          read_only: c.read_only === true || Boolean(c.provenance),
+                          origin_label: strOrNull(c.origin_label),
+                          origin_installation_id: strOrNull(c.origin_installation_id),
                         };
                       })
                       .filter((c) => c.column && c.token),
@@ -106,6 +114,7 @@ export async function getHistorianDatabaseSources(opts: { includeSystem?: boolea
 
 function modelField(raw: Raw, modelId: string): ModelCatalogField {
   const fieldPath = str(raw.field_path);
+  const prov = raw.provenance && typeof raw.provenance === 'object' ? (raw.provenance as Record<string, unknown>) : null;
   return {
     id: str(raw.id) || (fieldPath ? `mod:${modelId}:${fieldPath}` : ''),
     label: str(raw.label || fieldPath || raw.id),
@@ -116,6 +125,10 @@ function modelField(raw: Raw, modelId: string): ModelCatalogField {
     last_value: raw.last_value === undefined ? null : raw.last_value,
     quality: strOrNull(raw.quality),
     state: strOrNull(raw.state),
+    provenance: prov ? ({ ...prov, read_only: true } as unknown as ModelCatalogField['provenance']) : null,
+    read_only: raw.read_only === true || Boolean(prov),
+    origin_label: strOrNull(raw.origin_label ?? prov?.origin_label),
+    link_status: strOrNull(raw.link_status ?? prov?.link_status),
   };
 }
 

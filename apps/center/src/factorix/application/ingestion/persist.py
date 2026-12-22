@@ -8,17 +8,20 @@ import time
 from typing import Any
 from uuid import UUID, uuid4
 
+from factorix.application import live_trace
 from factorix.domain.canonical import CanonicalObservation, intern_uuid, measure_latency_slis
 from factorix.modules.providers import LiveSignalRecord, RecordingDecision
 from factorix.modules.recording_policy import (
     DefaultRecordingPolicyEvaluator,
     ManagedBindingTarget,
     ManagedSubtableWrite,
+    global_operational_recording_enabled,
 )
 from factorix.application.live.latest_api import latest_stream_payload
 from factorix.platform.broker import ConsumeOutcome
 
 from factorix.application.ingestion.common import _WorkerStoppingRetry, _utcnow, logger
+from factorix.application.ingestion.catalog import raw_recording_enabled
 from factorix.application.ingestion.envelope import _PendingEnvelope, _PreparedObs
 
 
@@ -127,16 +130,22 @@ class _PersistStage:
 
         td_records: list[dict[str, Any]] = []
         env_by_uid: dict[str, tuple[_PendingEnvelope, _PreparedObs]] = {}
+        global_raw = global_operational_recording_enabled()
         for env, prep in still_items:
             obs = prep.obs
             env_by_uid[obs.event_uid] = (env, prep)
+            raw_allowed = raw_recording_enabled(cat, obs.signal_id)
             if not is_default_eval:
                 decision: RecordingDecision = self.recording_evaluator.evaluate(
                     obs, previous_live=custom_prev_live.get(obs.signal_id)
                 )
-                op_write = bool(decision.write_operational)
+                op_write = global_raw and bool(decision.write_operational) and raw_allowed
             else:
-                op_write = getattr(self.recording_evaluator, "write_operational", True)
+                op_write = (
+                    global_raw
+                    and bool(getattr(self.recording_evaluator, "write_operational", True))
+                    and raw_allowed
+                )
             if op_write:
                 td_records.append(
                     {
@@ -326,9 +335,10 @@ class _PersistStage:
 
         # Evaluate synchronous published formulas (depth <= 4) & write calculated outputs to TDengine before PG commit
         calc_td: list[dict[str, Any]] = []
+        calc_outputs: list[dict[str, Any]] = []
         if formula_triggers:
             formula_started_at = time.monotonic()
-            calc_td, calc_latest, calc_shadow, calc_stopped = await self._evaluate_formulas(
+            calc_td, calc_outputs, calc_latest, calc_shadow, calc_stopped = await self._evaluate_formulas(
                 tenant_id, cat, formula_triggers, newest_map,
                 **({"intent_hooks": (stage, abort, renew)} if pool is not None else {}),
             )
@@ -366,7 +376,7 @@ class _PersistStage:
                 targets = cat.managed_targets_by_signal.get(prep.obs.signal_id)
                 if targets:
                     managed_inputs.append((prep.obs, prep.norm_quality, prep.reason_code, targets))
-            for crec in calc_td:
+            for crec in calc_outputs:
                 calc_sig = UUID(str(crec["signal_id"]))
                 targets = cat.managed_targets_by_signal.get(calc_sig)
                 if targets:
@@ -411,7 +421,7 @@ class _PersistStage:
 
                     if pool is not None and all_managed_writes:
                         resources = {str(p.obs.signal_id): str(p.owned["resource_id"]) for _e, p in committed_items if p.owned.get("resource_id")}
-                        resources.update({str(r["signal_id"]): str(r["resource_id"]) for r in calc_td if r.get("resource_id")})
+                        resources.update({str(r["signal_id"]): str(r["resource_id"]) for r in calc_outputs if r.get("resource_id")})
                         await stage([build_managed_capture_intent(w, resources) for w in all_managed_writes])
                     m_succ, m_perm, m_stopped = await self._write_managed_td_with_retry(
                         tenant_id, all_managed_writes, **({"on_retry_wait": renew} if owned_keys else {}),
@@ -431,7 +441,7 @@ class _PersistStage:
                     ]
                     redelivered_uids = {p.obs.event_uid for e, p in committed_items if e.delivery_count > 0}
                     if redelivered_uids:
-                        redelivered_uids.update(str(row["event_uid"]) for row in calc_td)
+                        redelivered_uids.update(str(row["event_uid"]) for row in calc_outputs)
                         await self._recover_managed_redelivery(managed_inputs, redelivered_uids, committed_managed_writes)
                     self.metrics.managed_writes += len(m_succ)
                     self._sync_policy_metrics()
@@ -519,7 +529,7 @@ class _PersistStage:
         committed_td_records = [r for r in td_records if str(r["event_uid"]) in succeeded_uids]
         outbox_payload = None
         if pool is not None and (
-            latest_list or committed_td_records or calc_td or committed_managed_writes or owned_keys
+            latest_list or committed_td_records or calc_outputs or committed_managed_writes or owned_keys
         ):
             outbox_payload = {
                 "latest_rows": latest_list,
@@ -570,6 +580,8 @@ class _PersistStage:
                     self.metrics.retried_total += 1
             return
         self.hist.record_batch_stage("postgres_metadata_commit", metadata_started_at)
+        if live_trace.ENABLED:
+            live_trace.edge_commit(tenant_id, latest_list, replaced_signals)
 
         t_cache = self._live_cache.setdefault(tenant_id, {})
         for sig_id, row in newest_map.items():
@@ -646,7 +658,7 @@ class _PersistStage:
                 expected_interval_ms=prep.owned.get("expected_interval_ms"),
                 null_allowed=bool(prep.owned.get("nullable")),
             )
-        for crec in calc_td:
+        for crec in calc_outputs:
             calc_obs = self._build_calc_obs(tenant_id, crec)
             await self.live_provider.apply_observation(calc_obs)
 

@@ -33,6 +33,8 @@ except ImportError:
 from factorix.application.history.query_service import pg_fallback_enabled
 from factorix.application.live.freshness_service import freshness_service
 from factorix.application.replication.adapters import enrich_replica_historian_sources, query_replica_history
+from factorix.application.replication.read_access import replica_grants
+from factorix_core.tdengine.naming import REPLICA_STABLES, is_replica_subtable
 from factorix.domain.signal_state import canonical_stale_after_ms  # noqa: F401
 from factorix.modules.common import (
     as_uuid,
@@ -560,7 +562,9 @@ async def _read_table_series(
     names = [c[0] for c in schema]
     types = {c[0]: c[1] for c in schema}
     ts_col = names[0]
-    if value_col is None or value_col not in types:
+    if value_col is not None and value_col not in types:
+        return {"points": [], "total": 0, "status": "NO_VALUE_COLUMN"}
+    if value_col is None:
         value_col = next(
             (n for n, t, note in schema[1:] if "COMPOSITE" not in note and n not in _WRITER_COLUMNS and n != "val"),
             "val" if "val" in types else None,
@@ -629,12 +633,39 @@ _WRITER_COLUMNS = frozenset({
 TD_PARALLEL = 4
 
 
+async def _authorize_subtable(session: AsyncSession, tenant_id: UUID, src: HSRC.SeriesSource) -> set[str]:
+    """Only canonical sources may address internal replica storage, never a raw model body."""
+    if (is_replica_subtable(src.table) or src.table.lower() in REPLICA_STABLES.values()
+            or not await _tenant_owns_database(session, tenant_id, src.database)):
+        raise AppError(404, "NOT_FOUND", "Recorded table not found.")
+    bindings = await fetch_all(session, """
+        SELECT b.canonical_source_id, b.target_column, b.physical_subtable FROM storage_bindings b
+        WHERE b.tenant_id=:tid AND lower(b.physical_db)=lower(:db)
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND (CAST(:column AS text) IS NULL OR lower(b.target_column)=lower(:column))
+          AND (lower(b.physical_subtable)=lower(:sub) OR EXISTS (
+              SELECT 1 FROM storage_objects o
+              WHERE o.tenant_id=b.tenant_id AND o.physical_db=b.physical_db AND o.object_type='subtable'
+                AND o.physical_name=b.physical_subtable AND lower(o.parent_name)=lower(:sub)
+          ))
+    """, {"tid": tenant_id, "db": src.database, "sub": src.table, "column": src.column})
+    refs = {row["canonical_source_id"] for row in bindings}
+    if refs:
+        allowed = await SB.replica_recorded_targets(session, tenant_id, list(refs))
+        for row in bindings:
+            if not any(t["database"] == src.database and t["subtable"] == row.get("physical_subtable", src.table) and t["column"] == row["target_column"]
+                       for t in allowed.get(row["canonical_source_id"], [])):
+                raise AppError(404, "NOT_FOUND", "Recorded mirror source is no longer shared.")
+    return refs
+
+
 async def query_historian(
     session: AsyncSession,
     tenant_id: UUID,
     payload: Mapping[str, Any],
     *,
     history_provider: TDengineHistoryRepository | None = None,
+    _export_refs: set[str] | None = None,
 ) -> dict[str, Any]:
     """Multi-series Historian query over signals, Data Model fields and user subtables.
 
@@ -642,8 +673,8 @@ async def query_historian(
     reads of every series — and of the compare window — run concurrently (bounded by ``TD_PARALLEL``),
     one round trip per series in the common case, long ranges aggregated by TDengine (INTERVAL).
     Points are compact (``ts, value, quality, record_kind`` + bucket/lineage extras when present) and the
-    response carries them once, in ``series_list``. Without a TDengine provider the labelled
-    PostgreSQL fallback is used; nothing is synthesized (P0-6).
+    response carries them once, in ``series_list``. Recorded mode requires stored rows. Operational history may
+    use the labelled PostgreSQL fallback when configured.
     """
     payload_dict = dict(payload)
     sources = _collect_sources(payload_dict)
@@ -675,9 +706,23 @@ async def query_historian(
     # ---- PostgreSQL phase (one session, sequential)
     await _enrich_sources(session, tenant_id, sources)
     replica_meta = await enrich_replica_historian_sources(session, tenant_id, sources)
+    canonical = {src.key: (f"sig:{src.signal_id}" if src.kind == "signal" else f"mod:{src.model_id}:{src.field_path}")
+                 for src in sources if src.key in replica_meta}
+    if _export_refs is not None:
+        _export_refs.update(canonical.values())
+    recorded_targets = await SB.replica_recorded_targets(session, tenant_id, list(canonical.values())) if mode == "recorded" else {}
+    center_targets = {key: recorded_targets.get(can, []) for key, can in canonical.items()}
+    direct = await HR.direct_signal_targets(session, tenant_id, [
+        src.signal_id for src in sources
+        if src.kind == "signal" and src.signal_id and src.value_type and src.key not in replica_meta
+    ]) if mode == "recorded" else {}
     for src in sources:
-        if src.kind == "subtable" and src.database and src.table and not await _tenant_owns_database(session, tenant_id, src.database):
-            raise AppError(404, "NOT_FOUND", f"Subtable '{src.database}.{src.table}' not found")
+        if src.kind != "subtable" or not src.database or not src.table:
+            continue
+        refs = await _authorize_subtable(session, tenant_id, src)
+        if _export_refs is not None:
+            _export_refs.update(refs)
+        src.subtable_units = await HR.subtable_column_units(session, tenant_id, src.database, src.table, src.column)
     active_epoch_num = await _active_epoch(session, tenant_id)
     provider = history_provider or get_history_provider()
     ctx = _SeriesContext(
@@ -687,16 +732,54 @@ async def query_historian(
     )
     # Session-bound series (PG fallback, designer recorded/reconstructed, or Edge replica) cannot run concurrently.
     session_bound: dict[str, dict[str, Any]] = {}
+    managed_reads: dict[str, dict[str, Any]] = {}
+    # One permission check for both windows and every series, isolated to this request.
+    grants = await replica_grants(session, tenant_id, list({m["mapped_source_id"] for m in replica_meta.values()}))
     for window in [(start_dt, end_dt)] + ([(start_dt - timedelta(milliseconds=compare_ms),
                                             end_dt - timedelta(milliseconds=compare_ms))] if compare_ms else []):
         for src in sources:
             if src.key in replica_meta:
                 key = f"{src.key}|{window[0].isoformat()}"
-                session_bound[key] = await query_replica_history(
-                    session, tenant_id, src, replica_meta[src.key], window[0], window[1], max_points, mode=mode
-                )
+                targets = center_targets.get(src.key, [])
+                meta = replica_meta[src.key]
+                grant = grants.get(meta["mapped_source_id"])
+                if not grant or grant.origin != meta["origin_installation_id"] or not grant.allows(meta.get("field_path")):
+                    raise AppError(404, "NOT_FOUND", "Recorded mirror source is no longer shared.")
+                origin_history = bool(meta.get("capabilities", {}).get("historical"))
+                if mode == "recorded" and targets and not origin_history:
+                    if len(targets) != 1:
+                        session_bound[key] = {"points": [], "total": 0, "notes": ["Choose a recorded table; multiple Center Managed targets exist."], "recorded_in": targets}
+                    elif ctx.reader is None:
+                        session_bound[key] = {"points": [], "total": 0, "status": "UNAVAILABLE", "recorded_in": targets}
+                    else:
+                        managed_reads[key] = targets[0]
+                else:
+                    info = await query_replica_history(
+                        session, tenant_id, src, meta, window[0], window[1], max_points,
+                        mode=mode, _request_grants=grants, bucket_ms=bucket_ms,
+                        resolution=resolution if str(quality_filter or "ALL").upper() == "ALL" else "raw",
+                    )
+                    if targets:
+                        info['recorded_in'] = targets
+                    session_bound[key] = info
             elif src.kind == "signal" and src.value_type and (provider is None or mode in ("recorded", "reconstructed")):
                 key = f"{src.key}|{window[0].isoformat()}"
+                local = direct.get(src.signal_id, [])
+                if local and (len(local) > 1 or local[0]["has_legacy"]):
+                    session_bound[key] = {
+                        "points": [], "total": 0, "status": "NO_DATA", "fidelity": "managed_recorded",
+                        "notes": ["Multiple Managed targets exist. Choose a specific recorded table."],
+                    }
+                    continue
+                if provider is None and mode == "recorded":
+                    session_bound[key] = {
+                        "points": [], "total": 0, "status": "UNAVAILABLE", "fidelity": "managed_recorded",
+                        "notes": ["Stored history requires TDengine. No operational values were substituted."],
+                    }
+                    continue
+                if local:
+                    managed_reads[key] = local[0]
+                    continue
                 if provider is None and not pg_fallback_enabled():
                     info = {"status": "NO_DATA", "points": [], "total": 0, "fidelity": "operational",
                             "notes": ["TDengine history is not configured and the PostgreSQL observations fallback is disabled."]}
@@ -718,7 +801,24 @@ async def query_historian(
         if pre is not None:
             return pre
         async with sem:
-            return await _series_info(ctx, src, w_start, w_end)
+            target = managed_reads.get(f"{src.key}|{w_start.isoformat()}")
+            if target is None:
+                return await _series_info(ctx, src, w_start, w_end)
+            try:
+                info = await _read_table_series(
+                    ctx.reader, src, db=target["database"], table=target["subtable"], value_col=target["column"],
+                    start_dt=w_start, end_dt=w_end, epoch=ctx.epoch, resolution=ctx.resolution,
+                    max_points=ctx.max_points, cursor=ctx.cursor, bucket_ms=ctx.bucket_ms, record_kind="MANAGED_RECORDED",
+                )
+            except TDEngineError:
+                info = {"points": [], "total": 0, "status": "ERROR", "notes": ["Managed history query failed."]}
+            if src.key not in replica_meta:
+                info.update(fidelity="managed_recorded",
+                            recorded_in=[{k: v for k, v in target.items() if k != "has_legacy"}])
+                return info
+            info.update(fidelity="managed_recorded", provenance={**replica_meta[src.key]["provenance"], "fidelity": "center_managed_latest"}, recorded_in=center_targets[src.key])
+            info.setdefault("notes", []).append("Center Managed · recorded from received Latest, not every Edge sample.")
+            return info
 
     windows = [(start_dt, end_dt)]
     if compare_ms:
@@ -773,7 +873,7 @@ async def _add_recorded_in(session: AsyncSession, tenant_id: UUID, sources: list
     where = await HR.recorded_for_signals(session, tenant_id, [str(src.signal_id) for src, _ in empty])
     for src, sr in empty:
         hits = where.get(str(src.signal_id).lower()) or []
-        sr["recorded_in"] = hits
+        sr["recorded_in"] = sr.get("recorded_in") or hits
         if hits:
             sr["coverage_notes"].append(
                 "This signal is recorded in " + ", ".join(h["label"] for h in hits[:3])
@@ -810,14 +910,19 @@ async def _series_info(ctx: _SeriesContext, src: HSRC.SeriesSource, start_dt: da
                 ctx.reader, src, db=ctx.tenant_db, table=op_subtable_name(src.signal_id, src.value_type), value_col="val",
                 record_kind="RAW_OPERATIONAL", schema=HSRC.operational_schema(src.value_type), **kw))
         elif src.kind == "model_field" and src.model_id:
+            if not src.value_type:
+                return {**info, "status": "NO_DATA"}
             if ctx.reader is None:
                 info["notes"].append("TDengine history is not configured.")
                 return {**info, "status": "UNAVAILABLE"}
             if src.table and src.database:
                 info["fidelity"] = "managed_recorded"
-                info["notes"].append(f"Recorded in {src.database}.{src.table} ({src.column}); rows are changes only.")
+                info["notes"].append(f"Recorded in {src.database}.{src.table} ({src.column}) according to its recording policy.")
                 info.update(await _read_table_series(ctx.reader, src, db=src.database, table=src.table,
                                                      value_col=src.column, record_kind="MANAGED_RECORDED", **kw))
+            elif ctx.mode == "recorded":
+                info["notes"].append("No Managed binding for this field. Use operational mode to check for recent snapshots.")
+                return {**info, "status": "NO_DATA", "fidelity": "managed_recorded"}
             else:
                 info["fidelity"] = "model_snapshots"
                 snap = get_model_snapshot_provider()
@@ -827,10 +932,10 @@ async def _series_info(ctx: _SeriesContext, src: HSRC.SeriesSource, start_dt: da
                                      f"({len(records)} available); record it in Storage Management for full history.")
                 info.update(points=[_point(src, p["ts"], p["value"], p["quality"], "MODEL_SAMPLE") for p in pts], total=len(pts))
         elif src.kind == "subtable" and src.database and src.table:
+            info["fidelity"] = "managed_recorded"
             if ctx.reader is None:
                 info["notes"].append("TDengine history is not configured.")
                 return {**info, "status": "UNAVAILABLE"}
-            info["fidelity"] = "managed_recorded"
             info.update(await _read_table_series(ctx.reader, src, db=src.database, table=src.table,
                                                  value_col=src.column, record_kind="MANAGED_RECORDED", **kw))
         else:
@@ -886,9 +991,20 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
         gap_threshold = None
     gaps = HSRC.gap_stats([t for t in times if t is not None], start_dt, end_dt, gap_threshold) if status != "ERROR" else {}
     total = info.get("total")
+    label = src.label or src.key
+    unit = src.unit
+    value_type = src.value_type
+    series_mode = mode
+    if src.kind == "subtable":
+        series_mode = "recorded"
+        actual_column = info.get("column")
+        unit = src.subtable_units.get(actual_column) if actual_column else None
+        value_type = info.get("column_type")
+        if actual_column or src.column:
+            label = f"{label}.{actual_column or src.column}"
     stats = {
-        "signal_id": src.key, "series_key": src.key, "key": src.label or src.key, "display_name": src.label or src.key,
-        "unit": src.unit, "value_type": src.value_type, "min": min_val, "max": max_val, "avg": avg_val,
+        "signal_id": src.key, "series_key": src.key, "key": label, "display_name": label,
+        "unit": unit, "value_type": value_type, "min": min_val, "max": max_val, "avg": avg_val,
         "last": points[-1]["value"] if points else None, "last_ts": points[-1]["ts"] if points else None,
         "count": count, "total": total if total is not None else count, "good_count": good_count, "good_pct": good_pct,
         "fidelity": info.get("fidelity"), "first": points[0]["value"] if points else None,
@@ -899,9 +1015,9 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
     notes = list(info.get("notes") or [])
     info.pop("times", None)
     out = {
-        "signal_id": src.key, "series_key": src.key, "source_kind": src.kind, "key": src.label or src.key,
-        "display_name": src.label or src.key, "resource_id": src.resource_id, "resource_name": src.resource_name,
-        "value_type": src.value_type, "unit": src.unit, "mode": mode, "fidelity": info.get("fidelity"),
+        "signal_id": src.key, "series_key": src.key, "source_kind": src.kind, "key": label,
+        "display_name": label, "resource_id": src.resource_id, "resource_name": src.resource_name,
+        "value_type": value_type, "unit": unit, "mode": series_mode, "fidelity": info.get("fidelity"),
         "status": status, "points": points, "total": total if total is not None else len(points),
         "downsampled": downsampled, "bucket_ms": info.get("bucket_ms"), "truncated": bool(info.get("truncated")),
         "next_cursor": info.get("next_cursor"), "column": info.get("column"), "stats": stats,
@@ -911,6 +1027,8 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
                 src.signal_id, expected_interval_ms=src.expected_interval_ms))),
         "coverage_notes": notes,
     }
+    if "recorded_in" in info:
+        out["recorded_in"] = info["recorded_in"]
     if "coverage" in info:
         out["coverage"] = info["coverage"]
     if "gap_ranges" in info:
@@ -1252,7 +1370,8 @@ async def create_export_job(
     export_payload = {**payload_dict, "resolution": "raw", "max_points": EXPORT_MAX_ROWS_PER_SERIES,
                       "_max_points_cap": EXPORT_MAX_ROWS_PER_SERIES}
     export_payload.pop("cursor", None)
-    query_res = await query_historian(session, tenant_id, export_payload, history_provider=history_provider)
+    refs: set[str] = set()
+    query_res = await query_historian(session, tenant_id, export_payload, history_provider=history_provider, _export_refs=refs)
     labels = payload_dict.get("labels") if isinstance(payload_dict.get("labels"), dict) else {}
     pts = []
     for sr in query_res.get("series_list", []):
@@ -1326,6 +1445,7 @@ async def create_export_job(
             "tenant_id": tenant_id,
             "actor_id": actor_id,
             "query_json": _dump_json({**payload_dict, "_result": {
+                "mirrors": sorted(refs),
                 "series": [sr["display_name"] for sr in query_res.get("series_list", [])],
                 "truncated_series": truncated_series, "start": query_res.get("start"), "end": query_res.get("end"),
             }}),
@@ -1378,7 +1498,7 @@ def _export_item(r: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     status_val = str(r.get("status") or "COMPLETED").upper()
     if exp_at and exp_at < now and status_val != "EXPIRED":
         status_val = "EXPIRED"
-    spec = _safe_json_dict(r.get("query_json"))
+    spec = dict(_safe_json_dict(r.get("query_json")))
     result = spec.pop("_result", {}) if isinstance(spec.get("_result"), dict) else {}
     series = result.get("series") or []
     title = str(spec.get("title") or "").strip()[:300] or (
@@ -1411,6 +1531,50 @@ def _export_item(r: Mapping[str, Any], now: datetime) -> dict[str, Any]:
     }
 
 
+async def _shared_exports(
+    session: AsyncSession, tenant_id: UUID, jobs: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Reauthorize saved requests, including pre-manifest jobs and mixed local/mirror exports."""
+    requests = []
+    ids: set[UUID] = set()
+    for job in jobs:
+        spec = _safe_json_dict(job.get("query_json"))
+        sources = _collect_sources(spec)
+        # New jobs retain canonical mirror references even if a physical binding disappears.
+        refs = (spec.get("_result") or {}).get("mirrors", [])
+        saved = _collect_sources({"sources": refs})
+        if not sources and job.get("row_count") != 0:
+            continue
+        requests.append((job, sources, saved))
+        ids.update(src.signal_id or src.model_id for src in sources + saved if src.signal_id or src.model_id)
+    grants = await replica_grants(session, tenant_id, list(ids))
+    shared = []
+    tables: dict[str, bool] = {}
+    for job, sources, saved in requests:
+        for src in sources + saved:
+            if src.kind == "subtable":
+                if src.key not in tables:
+                    try:
+                        await _authorize_subtable(session, tenant_id, src)
+                        tables[src.key] = True
+                    except AppError as error:
+                        if error.status != 404:
+                            raise
+                        tables[src.key] = False
+                if not tables[src.key]:
+                    break
+                continue
+            sid = src.signal_id or src.model_id
+            if sid not in grants and src not in saved:
+                continue  # Local definition, no mirror identity.
+            grant = grants.get(sid)
+            if not grant or not grant.allows(src.field_path):
+                break
+        else:
+            shared.append(job)
+    return shared
+
+
 async def list_export_jobs(
     session: AsyncSession,
     tenant_id: UUID,
@@ -1430,7 +1594,7 @@ async def list_export_jobs(
          "status": str(status).strip().upper() if status else None},
     )
     now = utcnow()
-    return [_export_item(r, now) for r in rows]
+    return [_export_item(r, now) for r in await _shared_exports(session, tenant_id, rows)]
 
 
 async def get_export_job(
@@ -1442,7 +1606,7 @@ async def get_export_job(
 ) -> dict[str, Any]:
     r = await fetch_one(session, _EXPORT_COLUMNS + " WHERE tenant_id = :tenant_id AND id = :id",
                         {"tenant_id": tenant_id, "id": export_id})
-    if not r:
+    if not r or not await _shared_exports(session, tenant_id, [r]):
         raise AppError(404, "NOT_FOUND", f"Export job {export_id} not found.")
     return _export_item(r, utcnow())
 
@@ -1507,7 +1671,7 @@ async def download_export_csv(
     r = await fetch_one(
         session,
         """
-        SELECT id, file_name, csv_text, status, expires_at
+        SELECT id, file_name, csv_text, status, expires_at, query_json, row_count
         FROM export_jobs
         WHERE tenant_id = :tenant_id AND id = :id
         """,
@@ -1523,6 +1687,9 @@ async def download_export_csv(
 
     if status_val not in {"COMPLETED", "READY"}:
         raise AppError(409, "EXPORT_NOT_READY", f"Export job is in status {status_val}.")
+
+    if not await _shared_exports(session, tenant_id, [r]):
+        raise AppError(404, "NOT_FOUND", f"Export job {export_id} not found.")
 
     csv_text = str(r.get("csv_text") or r.get("csv_content") or "")
     file_name = str(r.get("file_name") or f"export-{str(export_id)[:8]}.csv")

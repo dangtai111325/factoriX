@@ -356,6 +356,8 @@ async def _pg_notify_bridge_loop() -> None:
                     msg = parse_stream_events(payload) if channel == Channel.STREAM_EVENTS else parse_health_changed(payload)
                     if isinstance(msg, LatestIdsV2):
                         request = _latest_ids_request(msg)
+                        from factorix.transport.background.live_worker import note_committed_ids
+                        note_committed_ids(request[0], "signal", request[1])
                         try:
                             ids_queue.put_nowait(request)
                         except asyncio.QueueFull:

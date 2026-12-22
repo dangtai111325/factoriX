@@ -78,6 +78,13 @@ export type CapabilityBadge = { label: string; tone: 'good' | 'info' | 'warning'
 export function capabilityBadge(c: SourceCapabilities | null | undefined): CapabilityBadge {
   if (!c) return { label: 'Capabilities unknown', tone: 'neutral', title: 'The server did not report what this source supports.' };
   const notes = c.notes.join(' ');
+  if (c.fidelity === 'latest_only') {
+    return {
+      label: 'Latest only',
+      tone: 'warning',
+      title: notes || 'Edge replication policy is LATEST: only the latest synchronized value is mirrored; history is not replicated.',
+    };
+  }
   if (!c.historical || c.fidelity === 'unavailable') return { label: 'No history', tone: 'warning', title: notes || 'Only the latest value is available.' };
   if (c.fidelity === 'model_snapshots') return { label: 'Recent snapshots only', tone: 'warning', title: notes || 'Only recent model snapshots are kept.' };
   if (c.fidelity === 'managed_recorded') return { label: 'Recorded history', tone: 'good', title: notes || 'Recorded by a storage binding.' };

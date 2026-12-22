@@ -55,12 +55,47 @@ def sync_quota_bytes() -> int:
     return max(1, mb) * 1024 * 1024
 
 
+_CAPTURE_ADVISORY_LOCK_KEY = 74200401
+
+
 def _is_postgres(session: AsyncSession) -> bool:
     try:
         bind = session.get_bind()
         return getattr(getattr(bind, "dialect", None), "name", "") == "postgresql"
     except Exception:
         return False
+
+
+def _peer_live_transport(trust: Any) -> str:
+    if trust is None:
+        return "LEGACY"
+    if isinstance(trust, dict):
+        value = trust.get("live_transport")
+    else:
+        try:
+            value = trust["live_transport"]
+        except (KeyError, TypeError):
+            value = None
+    return str(value or "LEGACY").strip().upper()
+
+
+def _records_for_live_transport(records: list[dict[str, Any]], trust: Any) -> list[dict[str, Any]]:
+    """After WSS_V1 cutover, keep durable History/Event capture but create no new Live rows."""
+    if _peer_live_transport(trust) != "WSS_V1":
+        return records
+    return [record for record in records if str(record.get("stream_kind") or "") not in LIVE_STREAMS]
+
+
+async def _lock_capture_session(session: AsyncSession) -> None:
+    if not _is_postgres(session):
+        return
+    await session.execute(text("SET LOCAL synchronous_commit = on"))
+    await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _CAPTURE_ADVISORY_LOCK_KEY})
+
+
+async def _lock_capture_conn(conn: Any) -> None:
+    await conn.execute("SET LOCAL synchronous_commit = on")
+    await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", _CAPTURE_ADVISORY_LOCK_KEY)
 
 
 def _eligible_for_policy(stream_kind: str, eff_mode: str, history_modes: list[str]) -> bool:
@@ -145,19 +180,27 @@ async def capture_records(
     if profile is None or str(profile["role"]).upper() != "EDGE":
         return {"captured": 0, "skipped_policy": len(records), "quota_gaps": 0}
     inst_id = as_uuid(profile["installation_id"])
+    await _lock_capture_session(session)
 
+    # Serialize quota and checkpoint updates in the same order as the asyncpg
+    # capture and ACK paths. The advisory lock only coordinates capture writers.
     trust = await fetch_one(
         session,
         """
-        SELECT id, peer_installation_id, export_scope_json, COALESCE(pending_outbox_bytes, 0) AS pending_outbox_bytes
+        SELECT id, peer_installation_id, export_scope_json,
+               COALESCE(pending_outbox_bytes, 0) AS pending_outbox_bytes,
+               COALESCE(live_transport, 'LEGACY') AS live_transport
         FROM peer_trust
         WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING')
         LIMIT 1
-        """,
+        """ + (" FOR UPDATE" if _is_postgres(session) else ""),
         {"tid": tenant_id},
     )
     if trust is None:
         return {"captured": 0, "skipped_policy": len(records), "quota_gaps": 0}
+    records = _records_for_live_transport(records, trust)
+    if not records:
+        return {"captured": 0, "skipped_policy": 0, "quota_gaps": 0}
 
     peer_trust_id = as_uuid(trust["id"])
     export_scope = dict(trust.get("export_scope_json") or {"mode": "ALL"})
@@ -229,10 +272,6 @@ async def capture_records(
                 },
             )
         return {"captured": 0, "skipped_policy": 0, "quota_gaps": len(records)}
-
-    if _is_postgres(session):
-        await session.execute(text("SET LOCAL synchronous_commit = on"))
-        await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": 74200401})
 
     ancestors_map = await load_resource_ancestors(session, tenant_id)
     captured = 0
@@ -639,6 +678,35 @@ async def _insert_gap_groups_in_conn(
     return len(groups)
 
 
+def _history_candidates(policy: dict[str, Any], records: list, *, intent: bool = False) -> list:
+    """Exclude only streams provably outside the active history policy.
+
+    A broad selector may cover an entire subtree, so leave such batches to
+    normal scope resolution. Narrow opt-ins only need intents for those IDs.
+    This is a filter, never an authorization grant. Commit and send still
+    revalidate the then-current policy, scope and epoch.
+    """
+    if policy.get("default_mode") not in ("LATEST", "LOCAL_ONLY"):
+        return records
+    rules = policy.get("rules_json")
+    if isinstance(rules, str):
+        rules = json.loads(rules)
+    if not isinstance(rules, list):
+        return records
+    sources = set()
+    for rule in rules:
+        if rule.get("mode") != "FULL_HISTORY":
+            continue
+        if rule.get("selector_kind") not in ("signal", "model", "field"):
+            return records
+        sources.add(str(rule["selector_id"]))
+
+    def needed(record):
+        return record["stream_kind"] not in HISTORY_STREAMS or str(record["source_id"]) in sources
+
+    return [item for item in records if needed(item[0] if intent else item)]
+
+
 async def stage_capture_intents_in_pool(
     pool: Any, *, tenant_id: UUID, batch_id: UUID, owner_id: str, owner_lock_key: int | None,
     intents: list[tuple[dict[str, Any], dict[str, Any]]], lease_seconds: int = 120,
@@ -646,6 +714,8 @@ async def stage_capture_intents_in_pool(
     if pool is None or not intents:
         return []
     async with pool.acquire() as conn:
+        # Avoid a separate capture transaction on installations without a paired Edge.
+        # A positive preflight grants nothing; the locked query below remains authoritative.
         if not await conn.fetchval("""
             SELECT EXISTS (SELECT 1 FROM installation_profile WHERE singleton_id = 1 AND role = 'EDGE')
                AND EXISTS (SELECT 1 FROM peer_trust WHERE tenant_id = $1
@@ -653,26 +723,50 @@ async def stage_capture_intents_in_pool(
         """, tenant_id):
             return []
         async with conn.transaction():
-            await conn.execute("SET LOCAL synchronous_commit = on")
-            owned = []
-            for record, probe in intents:
-                key = await conn.fetchrow("""
-                    INSERT INTO replication_capture_intents (
-                        id, tenant_id, batch_id, owner_id, owner_lock_key, stream_kind, source_kind,
-                        source_id, resource_id, source_epoch, event_key, event_time, record_json,
-                        td_probe_json, lease_until
-                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13::jsonb,$14::jsonb,
-                              now() + $15::double precision * interval '1 second')
-                    ON CONFLICT (tenant_id, stream_kind, event_key) DO NOTHING
-                    RETURNING stream_kind, event_key
-                """, uuid4(), tenant_id, batch_id, owner_id, owner_lock_key, record["stream_kind"],
-                    record["source_kind"], as_uuid(record["source_id"]),
-                    as_uuid(record["resource_id"]) if record.get("resource_id") else None,
-                    record["source_epoch"], record["event_key"], record["event_time"],
-                    canonical_json(record), canonical_json(probe), lease_seconds)
-                if key is not None:
-                    owned.append((key["stream_kind"], key["event_key"]))
-            return owned
+            await _lock_capture_conn(conn)
+            state = await conn.fetchrow("""
+                SELECT COALESCE(pt.live_transport, 'LEGACY') AS live_transport,
+                       p.default_mode, p.rules_json
+                FROM installation_profile ip
+                JOIN peer_trust pt ON pt.tenant_id = $1
+                LEFT JOIN sync_policies p ON p.tenant_id = pt.tenant_id
+                    AND p.origin_installation_id = ip.installation_id
+                WHERE ip.singleton_id = 1 AND ip.role = 'EDGE'
+                  AND pt.direction = 'EDGE_TO_CENTER'
+                  AND pt.state IN ('ACTIVE', 'ROTATING')
+                LIMIT 1
+            """, tenant_id)
+            if state is None:
+                return []
+            if _peer_live_transport(state) == "WSS_V1":
+                intents = [
+                    (record, probe) for record, probe in intents
+                    if str(record.get("stream_kind") or "") not in LIVE_STREAMS
+                ]
+                # Raw is always written locally according to its own policy.
+                # Only replicated history needs the extra pre-TD crash journal.
+                intents = _history_candidates(dict(state), intents, intent=True)
+                if not intents:
+                    return []
+            rows = [dict(id=uuid4(), stream_kind=r["stream_kind"], source_kind=r["source_kind"],
+                         source_id=r["source_id"], resource_id=r.get("resource_id"), source_epoch=r["source_epoch"],
+                         event_key=r["event_key"], event_time=r["event_time"], record_json=r, td_probe_json=probe)
+                    for r, probe in intents]
+            owned = await conn.fetch("""
+                INSERT INTO replication_capture_intents (
+                    id, tenant_id, batch_id, owner_id, owner_lock_key, stream_kind, source_kind,
+                    source_id, resource_id, source_epoch, event_key, event_time, record_json,
+                    td_probe_json, lease_until)
+                SELECT r.id, $1, $2, $3, $4, r.stream_kind, r.source_kind, r.source_id,
+                    r.resource_id, r.source_epoch, r.event_key, r.event_time, r.record_json,
+                    r.td_probe_json, now() + $5::double precision * interval '1 second'
+                FROM jsonb_to_recordset($6::jsonb) AS r(id uuid, stream_kind text, source_kind text,
+                    source_id uuid, resource_id uuid, source_epoch bigint, event_key text,
+                    event_time timestamptz, record_json jsonb, td_probe_json jsonb)
+                ON CONFLICT (tenant_id, stream_kind, event_key) DO NOTHING
+                RETURNING stream_kind, event_key
+            """, tenant_id, batch_id, owner_id, owner_lock_key, lease_seconds, canonical_json(rows))
+            return [(r["stream_kind"], r["event_key"]) for r in owned]
 
 
 async def renew_capture_intent_leases_in_pool(
@@ -793,7 +887,8 @@ async def reconcile_capture_intents(session: AsyncSession, *, td_client: Any, li
         SELECT i.* FROM replication_capture_intents i
         WHERE i.state = 'PENDING' AND (i.owner_lock_key IS NOT NULL OR i.lease_until <= now())
           AND EXISTS (SELECT 1 FROM peer_trust pt WHERE pt.tenant_id = i.tenant_id
-                      AND pt.direction = 'EDGE_TO_CENTER' AND pt.state IN ('ACTIVE', 'ROTATING'))
+                      AND pt.direction = 'EDGE_TO_CENTER' AND pt.state IN ('ACTIVE', 'ROTATING')
+                      AND (pt.live_transport = 'LEGACY' OR i.stream_kind NOT IN ('latest_signal','latest_model')))
           AND (i.owner_lock_key IS NULL OR NOT EXISTS (
               SELECT 1 FROM pg_locks l WHERE l.locktype = 'advisory' AND l.objsubid = 1 AND l.granted
                   AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())
@@ -833,12 +928,21 @@ async def reconcile_capture_intents(session: AsyncSession, *, td_client: Any, li
             result["deferred"] += 1
             continue
         await session.execute(text("SET LOCAL synchronous_commit = on"))
+        if _is_postgres(session):
+            await session.execute(
+                text("SELECT pg_advisory_xact_lock(:k)"), {"k": _CAPTURE_ADVISORY_LOCK_KEY}
+            )
         epoch = await fetch_one(session, "SELECT active_epoch FROM telemetry_generations WHERE tenant_id = :tid FOR SHARE", {"tid": tid})
         current = await fetch_one(session, """
-            SELECT id FROM peer_trust WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER'
+            SELECT id, COALESCE(live_transport, 'LEGACY') AS live_transport
+            FROM peer_trust WHERE tenant_id = :tid AND direction = 'EDGE_TO_CENTER'
             AND state IN ('ACTIVE', 'ROTATING') LIMIT 1
         """, {"tid": tid})
         if not current:
+            await session.rollback()
+            result["deferred"] += 1
+            continue
+        if _peer_live_transport(current) == "WSS_V1" and str(row["stream_kind"] or "") in LIVE_STREAMS:
             await session.rollback()
             result["deferred"] += 1
             continue
@@ -888,25 +992,25 @@ async def capture_ingestion_batch_in_conn(
     profile = await conn.fetchrow("SELECT installation_id, role FROM installation_profile WHERE singleton_id = 1")
     if profile is None or str(profile["role"]).upper() != "EDGE":
         return zero
-    trust = await conn.fetchrow(
-        """SELECT id FROM peer_trust WHERE tenant_id = $1
-           AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1""", tenant_id,
-    )
-    if trust is None:
-        return zero
     records = _build_ingestion_capture_records(
         latest_rows, td_records, calc_records=calc_records, managed_writes=managed_writes,
         signal_resource_map=signal_resource_map,
     )
     if not records:
         return zero
-    await conn.execute("SET LOCAL synchronous_commit = on")
-    await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", 74200401)
+    await _lock_capture_conn(conn)
     trust = await conn.fetchrow(
-        """SELECT id, peer_installation_id, export_scope_json, COALESCE(pending_outbox_bytes, 0) AS pending_outbox_bytes
-           FROM peer_trust WHERE id = $1 AND state IN ('ACTIVE', 'ROTATING') FOR UPDATE""", trust["id"],
+        """SELECT id, peer_installation_id, export_scope_json,
+                  COALESCE(pending_outbox_bytes, 0) AS pending_outbox_bytes,
+                  COALESCE(live_transport, 'LEGACY') AS live_transport
+           FROM peer_trust WHERE tenant_id = $1
+             AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING')
+           LIMIT 1 FOR UPDATE""", tenant_id,
     )
     if trust is None:
+        return zero
+    records = _records_for_live_transport(records, trust)
+    if not records:
         return zero
     installation_id = profile["installation_id"]
     export_scope = trust["export_scope_json"] or {"mode": "ALL"}
@@ -919,14 +1023,25 @@ async def capture_ingestion_batch_in_conn(
     if policy and isinstance(policy.get("rules_json"), str):
         policy["rules_json"] = json.loads(policy["rules_json"])
     revision = int((policy or {}).get("revision") or 1)
+    skipped = 0
+    if _peer_live_transport(trust) == "WSS_V1":
+        candidates = _history_candidates(policy or {}, records)
+        skipped = len(records) - len(candidates)
+        if not candidates:
+            return {**zero, "skipped_policy": skipped}
+        records = candidates
     parents = {
         str(r["id"]): str(r["parent_id"]) if r["parent_id"] else None
         for r in await conn.fetch("SELECT id, parent_id FROM resources WHERE tenant_id = $1", tenant_id)
     }
-    captured = skipped = added_bytes = 0
+    captured = added_bytes = 0
     overflow: list[dict[str, Any]] = []
     quota = sync_quota_bytes()
     now = utcnow()
+    # Authorize first. A LATEST-only WSS peer has no history to dispatch;
+    # looking up hundreds of rejected event keys would hold the capture lock
+    # across random reads of the entire legacy outbox index.
+    authorized = []
     for record in records:
         kind, source_kind = record["stream_kind"], record["source_kind"]
         source_id = as_uuid(record["source_id"])
@@ -946,19 +1061,33 @@ async def capture_ingestion_batch_in_conn(
         ):
             skipped += 1
             continue
+        authorized.append(record)
+    if not authorized:
+        return {**zero, "skipped_policy": skipped}
+
+    keys = sorted({(r["stream_kind"], r["event_key"]) for r in authorized})
+    existing = await conn.fetch("""
+        SELECT o.id, o.state, o.stream_kind, o.event_key FROM
+        unnest($3::text[], $4::text[]) AS k(stream_kind,event_key)
+        JOIN replication_outbox o ON o.tenant_id=$1 AND o.peer_trust_id=$2
+          AND o.stream_kind=k.stream_kind AND o.event_key=k.event_key
+    """, tenant_id, trust["id"], [k[0] for k in keys], [k[1] for k in keys])
+    duplicates = {(r["stream_kind"], r["event_key"]): r for r in existing}
+    pending = {}
+    promote = []
+    for record in authorized:
+        kind, source_kind = record["stream_kind"], record["source_kind"]
+        source_id = as_uuid(record["source_id"])
+        resource = record.get("resource_id")
+        path = record.get("field_path")
         key = record["event_key"]
-        duplicate = await conn.fetchrow(
-            """SELECT id, state FROM replication_outbox
-               WHERE tenant_id = $1 AND peer_trust_id = $2 AND stream_kind = $3 AND event_key = $4""",
-            tenant_id, trust["id"], kind, key,
-        )
-        if duplicate is not None:
+        identity = (kind, key)
+        if identity in duplicates:
+            duplicate = duplicates[identity]
             if duplicate["state"] == "PREPARED":
-                await conn.execute(
-                    "UPDATE replication_outbox SET state = 'READY', updated_at = $2 WHERE id = $1 AND state = 'PREPARED'",
-                    duplicate["id"], now,
-                )
+                promote.append(duplicate["id"])
                 captured += 1
+                duplicates[identity] = {"state": "READY"}
             continue
         envelope = canonical_record_envelope(
             installation_id=installation_id, tenant_id=tenant_id, stream_kind=kind, source_kind=source_kind,
@@ -973,26 +1102,37 @@ async def capture_ingestion_batch_in_conn(
         if trust["pending_outbox_bytes"] + added_bytes + size > quota:
             overflow.append(record)
             continue
+        pending.setdefault(kind, []).append((source_kind, source_id, record["source_epoch"], key,
+                                             revision, payload, size, as_uuid(resource) if resource else None,
+                                             path, canonical_hash(envelope)))
+        duplicates[identity] = {"state": "READY"}
+        captured += 1
+        added_bytes += size
+    if promote:
+        await conn.execute("UPDATE replication_outbox SET state='READY', updated_at=$2 WHERE id=ANY($1::uuid[]) AND state='PREPARED'", promote, now)
+    # Reserve sequence ranges once per stream, inside the existing durable transaction.
+    inserts = []
+    for kind, batch in sorted(pending.items()):
         generation = default_stream_generation(trust["id"], kind)
-        seq = await conn.fetchval(
+        first = await conn.fetchval(
             """INSERT INTO replication_checkpoints (tenant_id, peer_installation_id, stream_kind, stream_generation,
                        contiguous_received, contiguous_applied, next_send_seq, updated_at)
-               VALUES ($1, $2, $3, $4, 0, 0, 2, $5)
+               VALUES ($1, $2, $3, $4, 0, 0, 1+$6::bigint, $5)
                ON CONFLICT (tenant_id, peer_installation_id, stream_kind, stream_generation) DO UPDATE
-               SET next_send_seq = replication_checkpoints.next_send_seq + 1, updated_at = EXCLUDED.updated_at
-               RETURNING next_send_seq - 1""",
-            tenant_id, trust["peer_installation_id"], kind, generation, now,
+               SET next_send_seq = replication_checkpoints.next_send_seq + $6::bigint, updated_at = EXCLUDED.updated_at
+               RETURNING next_send_seq - $6::bigint""",
+            tenant_id, trust["peer_installation_id"], kind, generation, now, len(batch),
         )
-        await conn.execute(
+        for offset, row in enumerate(batch):
+            inserts.append((uuid4(), tenant_id, trust["id"], kind, generation, first + offset, *row, now))
+    if inserts:
+        await conn.executemany(
             """INSERT INTO replication_outbox (id, tenant_id, peer_trust_id, stream_kind, stream_generation, seq,
                      source_kind, source_id, source_epoch, event_key, metadata_revision, policy_revision, payload_json,
                      payload_bytes, resource_id, field_path, content_hash, state, created_at, updated_at)
                VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 1, $11, $12::jsonb, $13, $14, $15, $16, 'READY', $17, $17)""",
-            uuid4(), tenant_id, trust["id"], kind, generation, seq, source_kind, source_id, record["source_epoch"],
-            key, revision, payload, size, as_uuid(resource) if resource else None, path, canonical_hash(envelope), now,
+            inserts,
         )
-        captured += 1
-        added_bytes += size
     if added_bytes:
         await conn.execute("UPDATE peer_trust SET pending_outbox_bytes = pending_outbox_bytes + $2 WHERE id = $1", trust["id"], added_bytes)
     if overflow:

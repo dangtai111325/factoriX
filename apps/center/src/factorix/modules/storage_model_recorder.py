@@ -25,6 +25,11 @@ Semantics (guide D3/D4, plan §5.3):
   deduplicated. Limitation (guide D4/G-07): the source is the sampled model body, so two completions
   between two samples cannot be told apart; the UI states this.
 * EVERY_ACQUISITION: every model sample writes a row.
+* INTERVAL (row assembly ``ATOMIC_EVENT``, Data Model fields from one model): one atomic row holding
+  all bound fields from the same model body per UTC interval bucket (``interval_ms``); the first body
+  of a bucket wins and the bucket frontier is kept in the existing durable ``storage_field_state``
+  identity, so a restart does not duplicate a bucket. Only coherent single-model atomic targets are
+  written; other periodic model targets are skipped until corrected.
 * ``ts`` (guide D2): a ``mapping`` field's own source time (its signal sample's source time, else
   received time; ``field_source_timestamp`` = the same, ``time_basis=FIELD_SOURCE``); otherwise the
   body ``source_timestamp`` (``time_basis=MODEL_BODY``). The body ``source_timestamp`` is
@@ -59,6 +64,8 @@ from factorix_core.tdengine.sql import parse_aware_ts, quote_str, ts_int_literal
 
 from factorix.modules import storage_bindings as SB
 from factorix.modules.common import execute, execute_rowcount, fetch_all, fetch_one, iso_ms, queue_stream_event, utcnow
+from factorix.modules.storage_dsl import StorageDslError, parse_duration_ms
+from factorix.platform.tdengine import to_td_timestamp_us, to_utc_datetime
 
 log = logging.getLogger(__name__)
 
@@ -102,10 +109,17 @@ class RecordingTarget:
     identity_paths: tuple[str, ...]
     quality_transitions: bool
     bindings: list[FieldBinding] = field(default_factory=list)
+    interval_ms: int | None = None
 
     @property
     def key(self) -> str:
         return f"{self.database}.{self.subtable}"
+
+    @property
+    def atomic_model_id(self) -> str | None:
+        """The single model id shared by every bound field, or None when the target is not coherent."""
+        model_ids = {b.model_id for b in self.bindings}
+        return next(iter(model_ids)) if len(model_ids) == 1 else None
 
 
 _targets: dict[str, tuple[float, dict[str, list[RecordingTarget]]]] = {}
@@ -127,6 +141,36 @@ def _json(raw: Any) -> Any:
     return raw
 
 
+def _parse_interval_ms(cfg: Mapping[str, Any], rec: Mapping[str, Any]) -> int | None:
+    """Resolve the stored periodic period (ms) from policy_config_json / recording_json."""
+    for container in (cfg, rec):
+        if not isinstance(container, Mapping):
+            continue
+        raw = container.get("interval_ms")
+        if raw is not None and raw != "":
+            if isinstance(raw, bool):
+                return None
+            try:
+                value = float(raw)
+            except (TypeError, ValueError):
+                return None
+            if not math.isfinite(value) or value <= 0 or not value.is_integer():
+                return None
+            return int(value)
+        raw = container.get("interval")
+        if raw is not None and raw != "":
+            if isinstance(raw, bool):
+                return None
+            if isinstance(raw, (int, float)):
+                value = float(raw)
+                return int(round(value * 1000.0)) if math.isfinite(value) and value > 0 else None
+            try:
+                return parse_duration_ms(raw)
+            except StorageDslError:
+                return None
+    return None
+
+
 def targets_from_rows(rows: Iterable[Mapping[str, Any]]) -> dict[str, list[RecordingTarget]]:
     """Group active model-field bindings into one recording target per subtable, keyed by model id."""
     by_sub: dict[str, RecordingTarget] = {}
@@ -145,6 +189,7 @@ def targets_from_rows(rows: Iterable[Mapping[str, Any]]) -> dict[str, list[Recor
                 row_assembly=str(r.get("row_assembly_policy") or "INDEPENDENT_EVENTS").upper(),
                 identity_paths=tuple(cfg.get("identity_paths") or rec.get("identity_paths") or ()),
                 quality_transitions=bool(cfg.get("quality_transitions", True)),
+                interval_ms=_parse_interval_ms(cfg, rec),
             )
         tgt.bindings.append(FieldBinding(
             binding_id=str(r["id"]),
@@ -182,10 +227,33 @@ async def ensure_targets(session: Any, tenant_id: UUID) -> None:
         log.warning("Recording bindings could not be loaded for %s: %s", tenant_id, exc)
 
 
-async def load_targets(session: AsyncSession, tenant_id: UUID) -> dict[str, list[RecordingTarget]]:
+async def load_targets(session: AsyncSession, tenant_id: UUID, *, fresh: bool = False) -> dict[str, list[RecordingTarget]]:
     cached = _targets.get(str(tenant_id))
-    if cached is not None and time.monotonic() - cached[0] < BINDING_TTL_S:
+    if not fresh and cached is not None and time.monotonic() - cached[0] < BINDING_TTL_S:
         return cached[1]
+    if fresh:
+        rows = await fetch_all(session, """
+            SELECT sb.id, sb.physical_db, sb.physical_subtable, sb.target_column, rm.center_id AS model_id,
+                   sb.model_field_path, sb.row_assembly_policy, sb.policy_config_json, sb.source_data_type,
+                   so.parent_name, so.recording_json
+            FROM storage_bindings sb
+            JOIN replica_models rm ON rm.tenant_id=sb.tenant_id AND rm.accessible AND rm.status='ACTIVE'
+              AND sb.canonical_source_id=concat('mod:', rm.center_id::text, chr(58), sb.model_field_path)
+              AND sb.policy_config_json->>'origin_installation_id'=rm.origin_installation_id::text
+            JOIN fleet_installations fi ON fi.tenant_id=rm.tenant_id AND fi.origin_installation_id=rm.origin_installation_id
+              AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
+            JOIN replica_identity_map im ON im.tenant_id=rm.tenant_id AND im.center_id=rm.center_id
+              AND im.origin_installation_id=rm.origin_installation_id AND im.origin_id=rm.origin_id
+              AND im.origin_tenant_id=fi.origin_tenant_id AND im.kind='model'
+            JOIN storage_objects so ON so.tenant_id=sb.tenant_id AND so.object_type='subtable'
+              AND so.physical_db=sb.physical_db AND so.physical_name=sb.physical_subtable AND so.status='ACTIVE'
+            JOIN storage_objects st ON st.tenant_id=so.tenant_id AND st.object_type='stable'
+              AND st.physical_db=so.physical_db AND st.physical_name=so.parent_name AND st.status='ACTIVE'
+            WHERE sb.tenant_id=:tenant_id AND sb.status='ACTIVE' AND sb.source_kind='model_field'
+              AND sb.model_id IS NULL AND sb.policy_config_json->>'source_origin'='REPLICA'
+            ORDER BY sb.physical_db,sb.physical_subtable,sb.target_column
+        """, {"tenant_id": tenant_id})
+        return targets_from_rows(rows)
     rows = await fetch_all(
         session,
         """
@@ -276,20 +344,38 @@ def event_key_for(tenant_id: str, binding_key: str, epoch: int, sequence: int) -
     return f"{int(epoch) % 0x1000000:06x}{int(sequence) % 0x10000000000:010x}{digest}"
 
 
-def field_source_times(compiled: Any, samples: Mapping[str, Any]) -> dict[str, datetime]:
+def field_source_times(
+    compiled: Any,
+    samples: Mapping[str, Any],
+    *,
+    strict_readings: Mapping[str, Any] | None = None,
+    strict_body: Mapping[str, Any] | None = None,
+) -> dict[str, datetime]:
     """Real per-field provenance (guide D2) for the recorder: a ``mapping`` field's value IS the
     latest sample of its signal, so its own time is that sample's ``ts`` (source time, else received
     time — the same time ``latest_ts()`` takes the maximum of for the body ``source_timestamp``).
-    Calculated fields get none (their value is derived; the body time is kept, ``MODEL_BODY``)."""
+    Strict models use the per-source canonical observed time (Edge acquired_at), never Center receive
+    time; strict fields that are null/incomplete get no field time so the strict tick's publish time
+    is used for the gap/null row. Calculated fields get none (body time is kept, ``MODEL_BODY``)."""
     out: dict[str, datetime] = {}
     for item in getattr(compiled, "fields", []) or []:
         if getattr(item, "mode", None) != "mapping" or not getattr(item, "signal_id", None):
             continue
         sid = str(item.signal_id)
-        sample = samples.get(sid) or samples.get(sid.lower())
-        ts = _parse_ts(getattr(sample, "ts", None)) if sample is not None else None
+        path = SB.normalize_field_path(item.path)
+        if strict_readings is not None:
+            reading = strict_readings.get(sid.lower()) or strict_readings.get(sid)
+            observed = getattr(reading, "observed_at", None) if reading is not None else None
+            ts = _parse_ts(observed) if reading is not None and getattr(reading, "authorized", False) and observed is not None else None
+            if ts is not None and strict_body is not None:
+                found, value = SB.extract_field(strict_body, path)
+                if not found or value is None:
+                    ts = None
+        else:
+            sample = samples.get(sid) or samples.get(sid.lower())
+            ts = _parse_ts(getattr(sample, "ts", None)) if sample is not None else None
         if ts is not None:
-            out[SB.normalize_field_path(item.path)] = ts
+            out[path] = ts
     return out
 
 
@@ -331,6 +417,19 @@ def _audit_columns(
     return cols
 
 
+def _bucket_marker(bucket_idx: int) -> str:
+    return f"bucket:{bucket_idx}"
+
+
+def _last_bucket_idx(last_identity: str | None) -> int | None:
+    if not last_identity or not last_identity.startswith("bucket:"):
+        return None
+    try:
+        return int(last_identity.split(":", 1)[1])
+    except ValueError:
+        return None
+
+
 def plan_records(
     tenant_id: str,
     epoch: int,
@@ -349,6 +448,57 @@ def plan_records(
 
     for result in results:
         for target in targets_by_model.get(result.model_id, []):
+            if target.mode == "INTERVAL":
+                # Periodic Data Model fields are only written as one atomic row per UTC bucket from
+                # one coherent model body (legacy/incoherent configurations are skipped, never split).
+                if target.row_assembly != "ATOMIC_EVENT" or target.atomic_model_id != result.model_id:
+                    continue
+                values: dict[str, Any] = {}
+                found_any = False
+                for b in target.bindings:
+                    found, val = SB.extract_field(result.body, b.path)
+                    if found:
+                        found_any = True
+                    values[b.column] = val if found else None
+                if not found_any or all(v is None for v in values.values()):
+                    continue
+                src_ts = (
+                    _parse_ts(SB.extract_field(result.body, "source_timestamp")[1])
+                    if isinstance(result.body, dict)
+                    else None
+                )
+                sample_ts = src_ts or result.sampled_at
+                intv_ms = max(100, int(target.interval_ms or 60_000))
+                intv_us = intv_ms * 1000
+                bucket_idx = to_td_timestamp_us(sample_ts) // intv_us
+                bucket_ts = to_utc_datetime(bucket_idx * intv_us) or sample_ts
+                bkey = f"{target.key}:interval"
+                st = state_of(bkey)
+                same_epoch = st is not None and st.data_epoch == epoch
+                marker = _bucket_marker(bucket_idx)
+                if same_epoch and st is not None:
+                    last_idx = _last_bucket_idx(st.last_identity)
+                    if (last_idx is not None and bucket_idx <= last_idx) or (
+                        last_idx is None and st.last_identity == marker
+                    ):
+                        continue  # one atomic row per bucket; a replayed/late body does not rewrite it
+                seq = (st.sequence + 1) if same_epoch and st is not None else 1
+                ekey = event_key_for(tenant_id, bkey, epoch, seq)
+                qual = worst_quality([
+                    result.field_quality.get(b.path, ("GOOD", None))[0] for b in target.bindings
+                ])
+                cols = _audit_columns(tenant_id, target, result, epoch, bucket_ts, ekey, qual, None, None, None)
+                cols.update(values)
+                records.append(PlannedRecord(tenant_id, target.database, target.subtable, ekey, bucket_ts, epoch, cols))
+                body_canon = json.dumps(
+                    {b.column: canonical(values.get(b.column)) for b in target.bindings},
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
+                new_states[bkey] = FieldState(
+                    epoch, body_canon, qual, all(v is None for v in values.values()), marker, seq,
+                )
+                continue
             if target.row_assembly == "ATOMIC_EVENT":
                 if target.key in seen_targets:
                     continue
@@ -445,6 +595,16 @@ def field_quality_map(compiled: Any, result: Any, qualities: Mapping[str, str | 
             continue
         q = worst_quality(qualities.get(str(s).lower()) or "NO_DATA" for s in sids)
         out[path] = (q, None if q == "GOOD" else f"source {q.lower()}")
+    if getattr(compiled, "strict", None) is not None and isinstance(result.body, Mapping):
+        # Strict outputs may be generated without explicit fields in the template.
+        for key in ("total_production_rate", "total_power", "specific_energy_rate"):
+            if key in result.body:
+                reason = errors.get(f"/{key}")
+                out[SB.normalize_field_path(key)] = ("BAD", reason) if reason else ("GOOD", None)
+        for key in ("status", "reason", "evaluated_at", "publish_timestamp", "source_timestamp", "coverage", "inputs"):
+            path = SB.normalize_field_path(key)
+            if path not in out and key in result.body:
+                out[path] = ("GOOD", None)
     return out
 
 
@@ -454,9 +614,11 @@ async def capture_model_results(
     results: Sequence[ModelResult] | Any,
     *,
     epoch: int | None = None,
+    targets: dict[str, list[RecordingTarget]] | None = None,
 ) -> int:
     """Record changed bound fields of ``results`` (same transaction as model_state). Returns rows queued."""
-    targets = await load_targets(session, tenant_id)
+    if targets is None:
+        targets = await load_targets(session, tenant_id)
     if not targets:
         return 0
     results = [r for r in results if r.model_id in targets]
@@ -469,7 +631,10 @@ async def capture_model_results(
     keys: list[str] = []
     for r in results:
         for tgt in targets[r.model_id]:
-            if tgt.row_assembly == "ATOMIC_EVENT":
+            if tgt.mode == "INTERVAL":
+                if tgt.row_assembly == "ATOMIC_EVENT" and tgt.atomic_model_id == r.model_id:
+                    keys.append(f"{tgt.key}:interval")
+            elif tgt.row_assembly == "ATOMIC_EVENT":
                 keys.append(f"{tgt.key}:event")
             else:
                 keys.extend(f"{tgt.key}:{b.column}" for b in tgt.bindings if b.model_id == r.model_id)

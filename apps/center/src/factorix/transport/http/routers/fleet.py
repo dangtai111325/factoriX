@@ -32,6 +32,7 @@ from factorix.application.replication import (
     get_edge_policy,
     get_mounted_factory_tree,
     list_mounts,
+    preview_mount,
     save_desired_policy,
 )
 from factorix.modules.common import parse_uuid
@@ -73,6 +74,15 @@ class MountIn(BaseModel):
     origin_root_id: str | None = None
     alias: str | None = None
     expected_version: int | None = Field(default=None, ge=1)
+    expected_catalog_revision: int | None = Field(default=None, ge=0)
+    expected_scope_revision: int | None = Field(default=None, ge=1)
+
+
+class MountPreviewIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    center_parent_id: str | None = None
+    origin_root_id: str | None = None
+    expected_catalog_revision: int | None = Field(default=None, ge=0)
 
 
 class DetachIn(BaseModel):
@@ -297,6 +307,25 @@ async def fleet_mounted_tree(
     return await get_mounted_factory_tree(session, tenant_id=tenant_id)
 
 
+@router.post("/api/v1/fleet/edges/{edge_id}/mount/preview")
+async def fleet_mount_preview(
+    edge_id: str,
+    body: MountPreviewIn,
+    principal: dict[str, Any] = Depends(admin),
+    session: AsyncSession = Depends(db_session),
+    _cap: dict[str, Any] = Depends(_require_fleet),
+) -> dict[str, Any]:
+    tenant_id, _ = _ids(principal)
+    return await preview_mount(
+        session,
+        tenant_id=tenant_id,
+        fleet_id=parse_uuid(edge_id),
+        center_parent_id=parse_uuid(body.center_parent_id) if body.center_parent_id else None,
+        origin_root_id=parse_uuid(body.origin_root_id) if body.origin_root_id else None,
+        expected_catalog_revision=body.expected_catalog_revision,
+    )
+
+
 @router.post("/api/v1/fleet/edges/{edge_id}/mount")
 async def fleet_mount_attach(
     edge_id: str,
@@ -315,6 +344,8 @@ async def fleet_mount_attach(
         origin_root_id=parse_uuid(body.origin_root_id) if body.origin_root_id else None,
         alias=body.alias,
         expected_version=body.expected_version,
+        expected_catalog_revision=body.expected_catalog_revision,
+        expected_scope_revision=body.expected_scope_revision,
     )
 
 

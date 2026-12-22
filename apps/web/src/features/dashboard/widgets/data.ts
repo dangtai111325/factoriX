@@ -8,7 +8,7 @@
  *   a mode label ("Avg · 1h") plus fidelity notes (downsampled → bucket averages, truncated, server notes).
  */
 import type { DataState, HistoryData, HistoryPoint, SeriesData } from '../types';
-import { isNumber, reduce, type ValueMode } from '../format';
+import { edgeDisplayName, isNumber, reduce, type ValueMode } from '../format';
 
 export interface NumPoint {
   t: number;
@@ -263,6 +263,100 @@ export function unitOf(s: SeriesData): string | null {
 /** Distinct non-empty units of the given series, in order. */
 export function unitsOf(list: SeriesData[]): string[] {
   return Array.from(new Set(list.map(unitOf).map((u) => u || '')));
+}
+
+/** Provenance note of a series: mirrored Edge sources are read-only and name their origin. */
+export function seriesProvenance(s: SeriesData): {
+  mirror: boolean;
+  originLabel: string | null;
+  linkStatus: string | null;
+  effectiveMode: string | null;
+  note: string | null;
+} {
+  const prov = s.provenance ?? s.resolved?.provenance ?? s.latest?.provenance ?? s.history?.provenance ?? null;
+  const res = s.resolved?.resource as { origin_label?: string | null; origin_installation_id?: string | null; link_status?: string | null } | null | undefined;
+  const origin = prov?.origin_label || res?.origin_label || null;
+  const link = prov?.link_status || res?.link_status || null;
+  const mode = prov?.effective_mode || null;
+  const mirror = Boolean(s.readOnly || s.resolved?.read_only || prov || res?.origin_installation_id);
+  return {
+    mirror,
+    originLabel: origin ?? prov?.origin_installation_id ?? res?.origin_installation_id ?? null,
+    linkStatus: link,
+    effectiveMode: mode,
+    note: prov?.note ?? null,
+  };
+}
+
+/**
+ * Legend/tooltip label of a series: Factory / Machine / Signal path (from the resolved resource and
+ * source key) plus unit, and the Edge origin when the source is a read-only mirror.
+ */
+export function seriesLegendParts(s: SeriesData): string[] {
+  const parts: string[] = [];
+  const prov = seriesProvenance(s);
+  if (prov.mirror) parts.push(prov.originLabel ? `Edge: ${prov.originLabel}` : 'Edge mirror');
+  const custom = (s.binding?.label || '').trim();
+  if (custom) parts.push(custom);
+  const res = s.resolved;
+  const src = s.binding?.source;
+  const path = Array.isArray(res?.resource?.path) ? res!.resource!.path! : [];
+  const resourceParts = [...path, res?.resource?.name || ''].map((p) => String(p || '').trim()).filter(Boolean);
+  if (resourceParts.length) parts.push(...resourceParts);
+  if (res?.kind === 'signal' || src?.kind === 'signal' || src?.kind === 'signal_key') {
+    const key = res?.key || (src?.kind === 'signal_key' ? src.key : '') || res?.label || s.label;
+    if (key && key !== custom && !resourceParts.includes(key)) parts.push(key);
+  } else if (res?.kind === 'model_field' || src?.kind === 'model_field') {
+    const fieldPath = res?.field_path || (src?.kind === 'model_field' ? src.field_path : '');
+    const fallback = res?.label || s.label;
+    const modelField = fieldPath || fallback;
+    if (modelField && modelField !== custom) parts.push(modelField);
+  } else if (!custom && !resourceParts.length) {
+    if (s.label) parts.push(s.label);
+  }
+  if (!parts.length && s.label) parts.push(s.label);
+  const unit = unitOf(s);
+  if (unit) parts.push(unit);
+  return parts.filter(Boolean);
+}
+
+/** Unique legend label of one series: "Edge: Plant A / Line 1 / Machine A / speed_1 (rpm)". */
+export function seriesLegendLabel(s: SeriesData): string {
+  return seriesLegendParts(s).join(' / ');
+}
+
+// Reserve user-authored labels before assigning suffixes (e.g. "A", "A", "A (2)").
+function uniqueLabels(labels: string[]): string[] {
+  const reserved = new Set(labels);
+  const counts = new Map<string, number>();
+  return labels.map((base) => {
+    let n = (counts.get(base) ?? 0) + 1;
+    while (n > 1 && reserved.has(`${base} (${n})`)) n++;
+    counts.set(base, n);
+    return n === 1 ? base : `${base} (${n})`;
+  });
+}
+
+export function seriesLegendLabels(list: SeriesData[]): string[] {
+  return uniqueLabels(list.map(seriesLegendLabel));
+}
+
+/** Compact explicit aliases only. Keep origin and unit visible and full paths for ambiguous aliases. */
+export function seriesLegendCaptions(list: SeriesData[]): string[] {
+  const captions = list.map((s) => {
+    const alias = s.binding?.label?.trim();
+    if (!alias) return seriesLegendLabel(s);
+    const prov = seriesProvenance(s);
+    const origin = prov.mirror ? edgeDisplayName(prov.originLabel || 'mirror') : '';
+    return [origin, alias, unitOf(s)].filter(Boolean).join(' · ');
+  });
+  const seen = new Set<string>();
+  const ambiguous = new Set<string>();
+  for (const caption of captions) {
+    if (seen.has(caption)) ambiguous.add(caption);
+    seen.add(caption);
+  }
+  return uniqueLabels(captions.map((caption, i) => ambiguous.has(caption) ? seriesLegendLabel(list[i]) : caption));
 }
 
 export function isNumericSeries(s: SeriesData): boolean {

@@ -113,7 +113,44 @@ async def _stream_subscribe_signals(
                 "SELECT id FROM signal_definitions WHERE tenant_id = :tenant_id AND id = ANY(:ids)",
                 {"tenant_id": tenant_id, "ids": requested},
             )
-            valid = [as_uuid(row["id"]) for row in rows]
+            accepted_ids = {as_uuid(row["id"]) for row in rows}
+            unresolved = [item for item in requested if item not in accepted_ids]
+            if unresolved:
+                # Mirrored Edge signals live in replica_signals (mapped center_id), not in local
+                # signal_definitions. Accept only active, accessible mirrors of a same-tenant,
+                # enrolled, non-revoked Edge installation; revoked mirrors are re-evaluated on
+                # every (re)subscribe and dropped from live fanout via channel.signals below.
+                try:
+                    mirror_rows = await fetch_all(
+                        session,
+                        """
+                        SELECT rs.center_id AS id
+                        FROM replica_signals rs
+                        JOIN fleet_installations fi
+                          ON fi.tenant_id = rs.tenant_id
+                         AND fi.origin_installation_id = rs.origin_installation_id
+                        WHERE rs.tenant_id = :tenant_id
+                          AND rs.center_id = ANY(:ids)
+                          AND rs.status = 'ACTIVE'
+                          AND rs.accessible = TRUE
+                          AND fi.enrollment_state <> 'REVOKED'
+                        """,
+                        {"tenant_id": tenant_id, "ids": unresolved},
+                    )
+                    for row in mirror_rows:
+                        try:
+                            accepted_ids.add(as_uuid(row["id"]))
+                        except Exception:  # noqa: BLE001 - ignore malformed mirror rows
+                            continue
+                except Exception:  # noqa: BLE001 - missing replica schema keeps local subscriptions working
+                    pass
+            ordered: list[UUID] = []
+            seen_requested: set[UUID] = set()
+            for item in requested:
+                if item in accepted_ids and item not in seen_requested:
+                    seen_requested.add(item)
+                    ordered.append(item)
+            valid = ordered
         if principal is not None:
             valid = [
                 item

@@ -166,6 +166,7 @@ export const Sidebar: React.FC = () => {
   }, [capabilities.can_manage_fleet]);
   // R3-UI-01: below 768 px the sidebar is an off-canvas drawer opened from the top bar.
   const drawerOpen = useSidebarOpen();
+  const studioOpen = /^\/dashboards\/[^/]+\/edit\/?$/.test(location.pathname);
   const asideRef = useRef<HTMLElement>(null);
   const [isMobile, setIsMobile] = useState(() =>
     typeof window !== 'undefined' && typeof window.matchMedia === 'function' ? window.matchMedia(MOBILE_QUERY).matches : false,
@@ -384,8 +385,8 @@ export const Sidebar: React.FC = () => {
         className="fx-sidebar select-none flex flex-col"
         data-open={drawerOpen ? 'true' : 'false'}
         aria-label="Main navigation"
-        // Off-canvas and closed on a phone: keep it out of the tab order and the accessibility tree.
-        {...(isMobile && !drawerOpen ? { 'aria-hidden': true, inert: '' } : {})}
+        // The desktop Studio covers the sidebar. Mobile can still open its drawer.
+        {...((isMobile ? !drawerOpen : studioOpen) ? { 'aria-hidden': true, inert: '' } : {})}
       >
         {/* Brand Header: Logo only in red/white tone per user request */}
         <div className="flex-1 min-h-0 flex flex-col">

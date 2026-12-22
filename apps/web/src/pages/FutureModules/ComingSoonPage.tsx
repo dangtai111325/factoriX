@@ -1,5 +1,5 @@
 import React from 'react';
-import { useLocation, Link } from 'react-router-dom';
+import { useLocation } from 'react-router-dom';
 import {
   LayoutDashboard,
   Database,
@@ -7,9 +7,7 @@ import {
   FileText,
   Settings,
   LineChart,
-  ArrowRight,
   Clock,
-  CheckCircle2,
 } from 'lucide-react';
 
 interface ComingSoonModule {
@@ -197,42 +195,10 @@ export const ComingSoonPage: React.FC = () => {
             <h1 className="text-[24px] font-extrabold text-[#111B37] tracking-tight">
               {subFeature ? subFeature.name : moduleInfo.title}
             </h1>
-            <p className="text-[15px] text-[#475569] mt-2 leading-relaxed font-medium">
-              {moduleInfo.valueProp}
-            </p>
           </div>
         </div>
 
-        <div className="mt-8 pt-6 border-t border-[#E2E8F0]">
-          <h2 className="text-[13px] font-bold uppercase tracking-wider text-[#94A3B8] mb-4">
-            Planned Capabilities
-          </h2>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {moduleInfo.projectedFeatures.map((feature, idx) => (
-              <div
-                key={idx}
-                className="flex items-start gap-2.5 p-3 rounded-xl bg-[#F8FAFC] border border-[#E2E8F0] text-[13px] text-[#334568]"
-              >
-                <CheckCircle2 className="w-4 h-4 text-[#0B2545] shrink-0 mt-0.5" />
-                <span>{feature}</span>
-              </div>
-            ))}
-          </div>
-        </div>
 
-        <div className="mt-8 pt-6 border-t border-[#E2E8F0] bg-[#F8FAFC] -mx-8 -mb-8 p-6 rounded-b-2xl flex flex-col sm:flex-row items-center justify-between gap-4">
-          <div className="text-[13px] text-[#475569]">
-            <span className="font-semibold text-[#111B37] mr-1.5">In the meantime:</span>
-            <span>{moduleInfo.inTheMeantime.text}</span>
-          </div>
-          <Link
-            to={moduleInfo.inTheMeantime.path}
-            className="inline-flex items-center gap-2 px-4 py-2 text-[13px] font-semibold bg-white border border-[#CBD5E1] text-[#0B2545] hover:bg-[#F1F5F9] rounded-lg shadow-2xs transition-colors shrink-0"
-          >
-            <span>{moduleInfo.inTheMeantime.actionText}</span>
-            <ArrowRight className="w-4 h-4" />
-          </Link>
-        </div>
       </div>
     </div>
   );

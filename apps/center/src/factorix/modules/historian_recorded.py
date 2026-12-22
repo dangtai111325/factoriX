@@ -17,6 +17,7 @@ import json
 from typing import Any
 from uuid import UUID
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules import storage_bindings as SB
@@ -43,24 +44,96 @@ def _tag_map(raw: Any) -> dict[str, Any]:
 
 
 async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
-    return await fetch_all(
+    rows = await fetch_all(
         session,
         """
-        SELECT b.id AS binding_id, b.source_kind, b.model_id, b.model_field_path, b.signal_id, b.target_column,
+        SELECT b.id AS binding_id, b.source_kind, b.canonical_source_id, b.policy_config_json->>'source_origin' AS source_origin,
+               COALESCE(b.model_id, rm.center_id) AS model_id, b.model_field_path,
+               COALESCE(b.signal_id, rs.center_id) AS signal_id, b.target_column,
                b.status AS binding_status, b.source_data_type,
+               b.policy_config_json, o.recording_json, s.raw_inherit, s.raw_policy_changed_at,
                o.physical_db, o.physical_name, o.parent_name, o.display_name, o.status AS object_status, o.tags_json,
-               m.display_name AS model_name, m.resource_id AS model_resource_id, m.spec_json,
-               s.key AS signal_key, s.resource_id AS signal_resource_id, s.unit
+               COALESCE(m.display_name, rm.name) AS model_name,
+               COALESCE(m.resource_id, rm.mapped_resource_id) AS model_resource_id,
+               COALESCE(m.spec_json, rm.safe_spec_json) AS spec_json,
+               COALESCE(s.key, rs.key) AS signal_key,
+               COALESCE(s.resource_id, rs.mapped_resource_id) AS signal_resource_id,
+               COALESCE(s.unit, rs.unit) AS unit,
+               rm.center_id AS replica_model_id, rs.center_id AS replica_signal_id,
+               COALESCE(rm.origin_installation_id, rs.origin_installation_id) AS origin_installation_id,
+               COALESCE(fim.label, fis.label) AS origin_label
         FROM storage_bindings b
         JOIN storage_objects o ON o.tenant_id = b.tenant_id AND o.object_type = 'subtable'
          AND o.physical_db = b.physical_db AND o.physical_name = b.physical_subtable AND o.status <> 'PURGED'
-        LEFT JOIN output_groups m ON m.id = b.model_id
-        LEFT JOIN signal_definitions s ON s.id = b.signal_id
+        LEFT JOIN output_groups m ON m.id=b.model_id AND m.tenant_id=b.tenant_id
+        LEFT JOIN signal_definitions s ON s.id=b.signal_id AND s.tenant_id=b.tenant_id
+        LEFT JOIN replica_models rm ON rm.tenant_id=b.tenant_id AND b.model_id IS NULL
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND b.canonical_source_id=concat('mod:',rm.center_id::text,chr(58),b.model_field_path)
+        LEFT JOIN replica_signals rs ON rs.tenant_id=b.tenant_id AND b.signal_id IS NULL
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND b.canonical_source_id=concat('sig:',rs.center_id::text)
+        LEFT JOIN fleet_installations fim ON fim.tenant_id = b.tenant_id
+         AND fim.origin_installation_id = rm.origin_installation_id
+        LEFT JOIN fleet_installations fis ON fis.tenant_id = b.tenant_id
+         AND fis.origin_installation_id = rs.origin_installation_id
         WHERE b.tenant_id = :tenant_id AND b.status <> 'RETIRED'
         ORDER BY o.physical_name, b.target_column
         """,
         {"tenant_id": tenant_id},
     )
+    return await SB.visible_recording_rows(session, tenant_id, rows)
+
+
+async def subtable_column_units(
+    session: AsyncSession, tenant_id: UUID, database: str, subtable: str, column: str | None,
+) -> dict[str, str]:
+    """Unit metadata of exact registered bindings, by physical target column.
+
+    Call only after the normal database and mirror-target authorization. In particular a
+    table-only Historian token must use the unit of the column actually resolved by DESCRIBE,
+    not the first registered binding or a same-named signal.
+    """
+    sql = """
+        SELECT b.target_column,
+               CASE WHEN b.source_kind='signal' THEN COALESCE(s.unit, rs.unit) ELSE NULL END AS unit
+        FROM storage_bindings b
+        JOIN storage_objects o ON o.tenant_id=b.tenant_id AND o.id=b.subtable_id
+          AND o.object_type='subtable' AND o.physical_db=b.physical_db
+          AND o.physical_name=b.physical_subtable AND o.status <> 'PURGED'
+        LEFT JOIN signal_definitions s ON s.tenant_id=b.tenant_id AND s.id=b.signal_id
+          AND b.canonical_source_id=concat('sig:',s.id::text)
+          AND COALESCE(b.policy_config_json->>'source_origin','LOCAL')='LOCAL'
+        LEFT JOIN replica_signals rs ON rs.tenant_id=b.tenant_id AND b.signal_id IS NULL
+          AND b.canonical_source_id=concat('sig:',rs.center_id::text)
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND b.policy_config_json->>'origin_installation_id'=rs.origin_installation_id::text
+          AND rs.accessible AND rs.status='ACTIVE'
+        WHERE b.tenant_id=:tid AND b.physical_db=:db AND b.physical_subtable=:sub
+          AND b.status IN ('ACTIVE','PAUSED')
+          AND (CAST(:column AS text) IS NULL OR b.target_column=:column)
+    """
+    params = {"tid": tenant_id, "db": database, "sub": subtable, "column": column}
+    try:
+        if hasattr(session, "begin_nested"):
+            async with session.begin_nested():
+                rows = await fetch_all(session, sql, params)
+        else:
+            rows = await fetch_all(session, sql, params)
+    except SQLAlchemyError:
+        # Optional unit metadata must not block reads of the physical history itself.
+        return {}
+
+    seen: set[str] = set()
+    units: dict[str, str] = {}
+    for row in rows:
+        target = str(row["target_column"])
+        if target in seen:
+            units.pop(target, None)
+        elif isinstance(row.get("unit"), str) and row["unit"].strip():
+            units[target] = row["unit"].strip()
+        seen.add(target)
+    return units
 
 
 def _machine_of(r: dict[str, Any], resources: dict[str, dict[str, Any]], signal_res: dict[str, str],
@@ -84,12 +157,34 @@ def _machine_of(r: dict[str, Any], resources: dict[str, dict[str, Any]], signal_
     return None
 
 
+def _origin_fields(r: dict[str, Any]) -> dict[str, Any]:
+    replica = bool(r.get("replica_model_id") or r.get("replica_signal_id"))
+    if not replica and not r.get("origin_installation_id") and not r.get("origin_label"):
+        return {}
+    origin_id = str(r["origin_installation_id"]) if r.get("origin_installation_id") else None
+    origin_label = str(r.get("origin_label") or "") or origin_id
+    return {
+        "source_origin": "REPLICA" if replica else "LOCAL",
+        "read_only": bool(replica),
+        "origin_installation_id": origin_id,
+        "origin_label": origin_label,
+        "provenance": {
+            "owner_kind": "EDGE_MIRROR" if replica else "LOCAL",
+            "origin_installation_id": origin_id,
+            "origin_label": origin_label,
+            "effective_mode": "LATEST",
+            "note": ("Recorded on Center from a mirrored Edge source. Replicated history follows the "
+                     "Edge replication policy (LATEST = latest snapshot only)." if replica else None),
+        } if replica else None,
+    }
+
+
 def _item(r: dict[str, Any], machine: dict[str, Any] | None) -> dict[str, Any]:
     db, name, col = r["physical_db"], r["physical_name"], r["target_column"]
     source = (f"mod:{r['model_id']}:{SB.normalize_field_path(r.get('model_field_path'))}" if r.get("model_id")
               else (str(r["signal_id"]) if r.get("signal_id") else None))
     label = r.get("display_name") or name
-    return {
+    item = {
         "kind": "subtable",
         "token": f"subtable:{db}.{name}:{col}",
         "label": label,
@@ -110,9 +205,15 @@ def _item(r: dict[str, Any], machine: dict[str, Any] | None) -> dict[str, Any]:
         "signal_key": r.get("signal_key"),
         "machine": machine,
     }
+    origin = _origin_fields(r)
+    if origin:
+        item.update(origin)
+    return item
 
 
-async def recorded_items(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
+async def recorded_items(
+    session: AsyncSession, tenant_id: UUID, *, include_policy: bool = False,
+) -> list[dict[str, Any]]:
     rows = await _rows(session, tenant_id)
     if not rows:
         return []
@@ -124,7 +225,17 @@ async def recorded_items(session: AsyncSession, tenant_id: UUID) -> list[dict[st
         rid = _machine_of(r, resources, signal_res, model_cache)
         res = resources.get(rid) if rid else None
         machine = {"id": res["id"], "name": res["name"], "code": res["code"], "type_key": res["type_key"]} if res else None
-        out.append(_item(r, machine))
+        item = _item(r, machine)
+        if include_policy:
+            cfg = _json(r.get("policy_config_json"), {})
+            rec = _json(r.get("recording_json"), {})
+            item.update(
+                mode=cfg.get("mode") or rec.get("mode"),
+                interval_ms=cfg.get("interval_ms") or rec.get("interval_ms"),
+                raw_inherit=r.get("raw_inherit"),
+                raw_changed_at=iso_ms(r["raw_policy_changed_at"]) if r.get("raw_policy_changed_at") else None,
+            )
+        out.append(item)
     return out
 
 
@@ -161,7 +272,7 @@ def _source_label(row: dict[str, Any]) -> str:
 def _column_entry(row: dict[str, Any]) -> dict[str, Any]:
     """One recorded value column, with the Historian series token the browser plots."""
     db, name, col = str(row["physical_db"]), str(row["physical_name"]), str(row["target_column"])
-    return {
+    entry = {
         "column": col,
         "token": f"subtable:{db}.{name}:{col}",
         "value_type": row.get("source_data_type"),
@@ -169,6 +280,10 @@ def _column_entry(row: dict[str, Any]) -> dict[str, Any]:
         "source_label": _source_label(row),
         "binding_status": row.get("binding_status"),
     }
+    origin = _origin_fields(row)
+    if origin:
+        entry.update(origin)
+    return entry
 
 
 async def database_tree(session: AsyncSession, tenant_id: UUID, *, include_system: bool = False) -> dict[str, Any]:
@@ -309,6 +424,39 @@ async def search_recorded(
         "machines": sorted(machines.values(), key=lambda m: (m["name"] is None, m["name"] or "")),
         "observed_at": iso_ms(utcnow()),
     }
+
+
+async def direct_signal_targets(
+    session: AsyncSession, tenant_id: UUID, signal_ids: list[UUID],
+) -> dict[UUID, list[dict[str, Any]]]:
+    """Return only direct local recordings. Never infer a signal from a model expression."""
+    if not signal_ids:
+        return {}
+    rows = await fetch_all(session, """
+        SELECT b.signal_id, b.physical_db, b.physical_subtable, b.target_column,
+               o.display_name, o.status,
+               EXISTS (SELECT 1 FROM storage_physical_registry p
+                       WHERE p.tenant_id=b.tenant_id AND p.signal_id=b.signal_id
+                         AND p.tier='MANAGED' AND p.status IN ('ACTIVE','PAUSED')) AS has_legacy
+        FROM storage_bindings b
+        JOIN storage_objects o ON o.tenant_id=b.tenant_id AND o.id=b.subtable_id
+          AND o.object_type='subtable' AND o.physical_name=b.physical_subtable
+          AND o.physical_db=b.physical_db AND o.status IN ('ACTIVE','PAUSED')
+        JOIN signal_definitions s ON s.tenant_id=b.tenant_id AND s.id=b.signal_id AND s.status='ACTIVE'
+        WHERE b.tenant_id=:tid AND b.source_kind='signal' AND b.status IN ('ACTIVE','PAUSED')
+          AND b.signal_id=ANY(CAST(:ids AS uuid[]))
+          AND b.canonical_source_id=concat('sig:',s.id::text)
+          AND b.policy_config_json->>'source_origin' IS DISTINCT FROM 'REPLICA'
+        ORDER BY b.physical_db, b.physical_subtable, b.target_column
+    """, {"tid": tenant_id, "ids": signal_ids})
+    out: dict[UUID, list[dict[str, Any]]] = {}
+    for r in rows:
+        db, table, col = r["physical_db"], r["physical_subtable"], r["target_column"]
+        out.setdefault(r["signal_id"], []).append({
+            "database": db, "subtable": table, "column": col, "token": f"subtable:{db}.{table}:{col}",
+            "label": r["display_name"] or table, "recording": r["status"], "has_legacy": r["has_legacy"],
+        })
+    return out
 
 
 async def recorded_for_signals(session: AsyncSession, tenant_id: UUID, signal_ids: list[str]) -> dict[str, list[dict[str, Any]]]:

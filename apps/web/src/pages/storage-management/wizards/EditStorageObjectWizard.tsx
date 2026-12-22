@@ -34,6 +34,8 @@ import {
   SubtableRowAssemblyStep,
   SubtableReviewStep,
   SubtableWizardData,
+  bindingColumnOf,
+  normalizeBindingIntent,
 } from './SubtableWizardSteps';
 import {
   getStorageObject,
@@ -45,6 +47,8 @@ import {
   TDSubtable,
   StorageOperation,
   ApiError,
+  RecordingMode,
+  RowAssemblyPolicy,
   isSystemStorageName,
 } from '../../../lib/storagePhysicalApi';
 import { displayLabelOf } from '../objectViews';
@@ -136,6 +140,7 @@ export const EditStorageObjectWizard: React.FC = () => {
     bindings: [],
     row_assembly_policy: 'INDEPENDENT_EVENTS',
     recording_mode: 'ON_CHANGE',
+    interval_ms: 5000,
     max_age_seconds: 5,
     time_bucket_seconds: 5,
     start_recording: true,
@@ -175,6 +180,11 @@ export const EditStorageObjectWizard: React.FC = () => {
         });
       } else if (isSubtable(obj)) {
         setObjectKind('subtable');
+        const recMode = (obj.recording?.mode as RecordingMode | undefined) || obj.recording_mode || 'ON_CHANGE';
+        const recInterval = typeof obj.recording?.interval_ms === 'number' ? obj.recording.interval_ms : 5000;
+        const recAssembly = (obj.recording?.row_assembly as RowAssemblyPolicy | undefined)
+          || obj.row_assembly_policy
+          || 'INDEPENDENT_EVENTS';
         subtableDraft.resetData({
           stable_id: obj.stable_id,
           stable_name: obj.stable_name,
@@ -186,14 +196,10 @@ export const EditStorageObjectWizard: React.FC = () => {
             tag_name: t.name,
             value: t.value || '',
           })),
-          bindings: (obj.bindings || []).map((b) => ({
-            column_name: b.destination_column,
-            source_kind: b.source_kind,
-            source_id: b.source_id,
-            source_path: b.source_path,
-          })),
-          row_assembly_policy: obj.row_assembly_policy || 'INDEPENDENT_EVENTS',
-          recording_mode: obj.recording_mode || 'ON_CHANGE',
+          bindings: (obj.bindings || []).map((b) => normalizeBindingIntent(b as unknown as Record<string, unknown>)),
+          row_assembly_policy: recAssembly,
+          recording_mode: recMode,
+          interval_ms: recInterval,
           max_age_seconds: 5,
           time_bucket_seconds: 5,
           start_recording: obj.write_active,
@@ -689,8 +695,18 @@ export const EditStorageObjectWizard: React.FC = () => {
     const sub = originalObject as TDSubtable;
     const tagsBefore = JSON.stringify((sub.tag_values || []).map((t) => [t.name, t.value || '']));
     const tagsNow = JSON.stringify(subtableDraft.data.tag_values.map((t) => [t.tag_name, t.value || '']));
-    const bindingsBefore = JSON.stringify((sub.bindings || []).map((b) => [b.destination_column, b.source_kind, b.source_id]));
-    const bindingsNow = JSON.stringify(subtableDraft.data.bindings.map((b) => [b.column_name, b.source_kind, b.source_id]));
+    const bindingsBefore = JSON.stringify(
+      (sub.bindings || []).map((b) => {
+        const n = normalizeBindingIntent(b as unknown as Record<string, unknown>);
+        return [bindingColumnOf(n as unknown as Record<string, unknown>), n.source_kind, n.source_id];
+      }),
+    );
+    const bindingsNow = JSON.stringify(
+      subtableDraft.data.bindings.map((b) => {
+        const n = normalizeBindingIntent(b as unknown as Record<string, unknown>);
+        return [bindingColumnOf(n as unknown as Record<string, unknown>), n.source_kind, n.source_id];
+      }),
+    );
     // PATCH changes display name / description; tag values and bindings are sent only when they changed
     // (the server then explains that they need a corrected copy) instead of failing every metadata edit.
     handleSave({
@@ -700,6 +716,7 @@ export const EditStorageObjectWizard: React.FC = () => {
       ...(bindingsNow !== bindingsBefore ? { bindings: subtableDraft.data.bindings } : {}),
       row_assembly_policy: subtableDraft.data.row_assembly_policy,
       recording_mode: subtableDraft.data.recording_mode,
+      ...(subtableDraft.data.recording_mode === 'INTERVAL' ? { interval_ms: subtableDraft.data.interval_ms } : {}),
       start_recording: subtableDraft.data.start_recording,
     });
   };
@@ -773,6 +790,7 @@ export const EditStorageObjectWizard: React.FC = () => {
           data={subtableDraft.data}
           onChange={subtableDraft.updateData}
           errors={errors}
+          parentStable={parentStable}
         />
       )}
       {currentStep === 4 && (

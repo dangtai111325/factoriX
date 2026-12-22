@@ -89,6 +89,7 @@ class SeriesSource:
     notes: list[str] = field(default_factory=list)
     snapshot_group: UUID | None = None
     expected_interval_ms: int | None = None
+    subtable_units: dict[str, str] = field(default_factory=dict)
 
 
 def parse_source_token(token: Any, kind_hint: str | None = None) -> SeriesSource | None:

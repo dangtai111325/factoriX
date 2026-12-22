@@ -16,6 +16,11 @@ def listen(listener: Listener) -> None:
         _listeners.append(listener)
 
 
+def unlisten(listener: Listener) -> None:
+    if listener in _listeners:
+        _listeners.remove(listener)
+
+
 def queue(session: AsyncSession, event: dict[str, Any]) -> None:
     session.info.setdefault("fx_events", []).append(event)
 

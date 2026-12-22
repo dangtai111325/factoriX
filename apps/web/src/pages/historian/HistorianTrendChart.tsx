@@ -42,6 +42,7 @@ interface Props {
   markers: ChartMarker[];
   gapsBySeries: Map<string, Gap[]>;
   loading?: boolean;
+  tableHint?: boolean;
   onBrush: (startMs: number, endMs: number) => void;
   onPick: (s: Series, p: Pt) => void;
 }
@@ -150,6 +151,7 @@ export const HistorianTrendChart: React.FC<Props> = ({
   markers,
   gapsBySeries,
   loading,
+  tableHint = true,
   onBrush,
   onPick,
 }) => {
@@ -376,7 +378,7 @@ export const HistorianTrendChart: React.FC<Props> = ({
       : [];
 
   const tipLeft = hoverX != null ? (hoverX > width - 300 ? Math.max(4, hoverX - 290) : hoverX + 14) : 0;
-  const svgLabel = `Trend of ${series.length} series from ${formatDateTime(startMs)} to ${formatDateTime(endMs)} (${TZ_LABEL}). Use the Records tab for the values as a table.`;
+  const svgLabel = `Trend of ${series.length} series from ${formatDateTime(startMs)} to ${formatDateTime(endMs)} (${TZ_LABEL}).${tableHint ? ' Use the Records tab for the values as a table.' : ''}`;
 
   return (
     <div ref={wrapRef} className="relative w-full select-none" onPointerLeave={() => setHoverX(null)}>

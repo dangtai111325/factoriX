@@ -52,6 +52,12 @@ _DEFAULT_STRING_MAX_LEN = 1024
 _DEFAULT_JSON_MAX_LEN = 16384
 
 
+def global_operational_recording_enabled() -> bool:
+    """Installation-wide Raw operational recording policy: default on, explicit false stays off."""
+    raw_env = os.environ.get("FACTORIX_RECORD_OPERATIONAL", "").strip().lower()
+    return raw_env not in {"false", "0", "no"}
+
+
 INTERVAL_SILENCE_GRACE_US = 60_000_000  # 60 s
 
 
@@ -310,6 +316,22 @@ def build_managed_target_from_storage_binding(row: Mapping[str, Any]) -> Managed
         mode = RecordingMode(mode_str)
     except ValueError:
         mode = RecordingMode.ON_CHANGE
+    intv_ms: int | None = None
+    raw_intv = pol_cfg.get("interval_ms")
+    if raw_intv is not None and not isinstance(raw_intv, bool):
+        try:
+            intv_ms = int(raw_intv)
+        except (TypeError, ValueError):
+            intv_ms = None
+    if intv_ms is None and pol_cfg.get("interval") is not None:
+        raw_alt = pol_cfg.get("interval")
+        if isinstance(raw_alt, (int, float)) and not isinstance(raw_alt, bool):
+            intv_ms = max(0, int(round(float(raw_alt) * 1000.0)))
+        else:
+            try:
+                intv_ms = parse_duration_ms(raw_alt, allow_none=True)
+            except Exception:  # noqa: BLE001 - an invalid stored interval falls back to the evaluator default
+                intv_ms = None
     v_type = str(row.get("data_type") or "FLOAT64").upper()
     series_k = f"{p_sub}:{col}"
     stable_cols = _json_obj(row.get("stable_columns_json"))
@@ -349,6 +371,7 @@ def build_managed_target_from_storage_binding(row: Mapping[str, Any]) -> Managed
         transform_expr=None,
         transform_ast=None,
         mode=mode,
+        interval_ms=intv_ms,
         policy_enabled=True,
         user_columns=user_columns,
         user_tag_values=user_tag_values,
@@ -479,6 +502,7 @@ def _user_stable_item(self: ManagedSubtableWrite, write_ts: datetime, val_out: A
         columns=tuple(cols),
         values=tuple(vals),
         value_types=tuple(types),
+        use_iso_timestamps=True,
     )
 
 
@@ -773,14 +797,7 @@ class DefaultRecordingPolicyEvaluator:
         self._event_watermark_us: dict[UUID, int] = {}
         self.metrics = metrics or PolicyMetricsCounter()
         if write_operational is None:
-            raw_env = os.environ.get("FACTORIX_RECORD_OPERATIONAL", "").strip().lower()
-            env_mode = os.environ.get("FACTORIX_ENVIRONMENT", "").strip().lower()
-            if env_mode == "test":
-                self.write_operational = True
-            elif raw_env in ("false", "0", "no"):
-                self.write_operational = False
-            else:
-                self.write_operational = True
+            self.write_operational = global_operational_recording_enabled()
         else:
             self.write_operational = bool(write_operational)
 
@@ -789,6 +806,10 @@ class DefaultRecordingPolicyEvaluator:
 
     def has_series_state(self, tenant_id: UUID, dataset_id: UUID, series_key: str) -> bool:
         return (tenant_id, dataset_id, series_key) in self._states
+
+    def get_series_state(self, tenant_id: UUID, dataset_id: UUID, series_key: str) -> ManagedSeriesState | None:
+        """Expose the current series state for transactional persistence."""
+        return self._states.get((tenant_id, dataset_id, series_key))
 
     def seed_series_state_from_row(
         self,

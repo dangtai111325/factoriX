@@ -45,3 +45,9 @@ The judgement of whether a value can be trusted right now. Freshness is computed
 - There is one threshold function. A second copy of the arithmetic will drift.
 - Precedence is deliberate: offline connection and stalled delivery outrank a merely old timestamp.
 - The browser must not promote a value to good on its own.
+
+## Delivery evidence
+
+Measure source clock, acquisition, Edge commit, WSS delivery, Center commit and visible render independently. Keep missing clocks and unmatched samples visible in the results. A fresh heartbeat can coexist with paused replication, expired measurements and an incomplete aggregate. See [distributed acceptance](../../runbooks/edge-center-acceptance.md).
+
+The browser stream hub coalesces a burst for 50 ms. The application store batches React updates for 80 ms. These are scheduling windows, not latency guarantees. Signals table and Live bound the rendered page to 100 rows. Measure visible rows and real acquisition times under load and on background tabs separately. The host-to-host clock offset matters when matching browser observations to server time.

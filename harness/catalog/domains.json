@@ -178,6 +178,7 @@
     "title": "Signal quality, freshness, effective status and live push",
     "paths": [
       "apps/center/src/factorix/domain/signal_state.py",
+      "apps/center/src/factorix/application/live_trace.py",
       "apps/center/src/factorix/domain/quality.py",
       "apps/center/src/factorix/application/live/*.py",
       "apps/center/src/factorix/transport/hub.py",
@@ -270,6 +271,7 @@
     "title": "TDengine storage objects, storage DSL, compiler and topology",
     "paths": [
       "apps/center/src/factorix/modules/storage_*.py",
+      "apps/center/src/factorix/modules/recording_overview.py",
       "apps/center/src/factorix/transport/http/routers/storage/*.py",
       "apps/center/src/factorix/transport/storage_api.py",
       "apps/center/migrations/versions/0009_storage_drafts_lifecycle.py",
@@ -284,6 +286,7 @@
       "apps/center/src/factorix/modules/storage_dsl.py",
       "apps/center/src/factorix/modules/storage_compiler.py",
       "apps/center/src/factorix/modules/storage_topology.py",
+      "apps/center/src/factorix/modules/recording_overview.py",
       "apps/center/src/factorix/transport/http/routers/storage/router.py"
     ],
     "tests": [
@@ -336,6 +339,7 @@
     "title": "Data Model v2: spec body, Custom Rules and sampling engine",
     "paths": [
       "apps/center/src/factorix/domain/body.py",
+      "apps/center/src/factorix/domain/strict_model.py",
       "apps/center/src/factorix/domain/rules.py",
       "apps/center/src/factorix/domain/formula.py",
       "apps/center/src/factorix/modules/data_models.py",
@@ -401,6 +405,9 @@
       "apps/center/tests/unit/test_dashboard_properties.py",
       "apps/center/tests/unit/test_dashboard_product_catalog.py",
       "apps/center/tests/integration/dashboards/test_dashboards_api.py",
+      "apps/web/tests/symbolLibrary.test.ts",
+      "apps/web/tests/portableDashboard.test.ts",
+      "apps/web/tests/sourceSearch.test.ts",
       "apps/web/tests/dashboardExtra.test.ts"
     ],
     "summary": "A read-side context that stores metadata only. `documents.py` is the strict schema v1 model plus legacy upgrade; `registry.py` is the single source of truth for widget types, option specs, themes and limits; `validation.py` separates structural validation (every save) from full validation (publish, when every binding must resolve and fit the widget); `sources.py` resolves the three binding kinds (signal, model field, signal key) and returns capabilities. Lifecycle operations use optimistic concurrency on `version` and publish immutable revisions.",

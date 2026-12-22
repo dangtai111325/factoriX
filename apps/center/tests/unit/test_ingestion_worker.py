@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import replace
 from datetime import datetime, timedelta, timezone
 import time
 from typing import Any
@@ -302,6 +303,9 @@ async def test_oversize_malformed_test_and_calculated_handling() -> None:
         ConsumeOutcome.DEAD_LETTER,
     ]
     assert len(pg.quarantined) == 3
+    assert pg.quarantined[0]["reason"].startswith("OVERSIZE_PAYLOAD:")
+    assert pg.quarantined[1]["reason"].startswith("INVALID_JSON:")
+    assert pg.quarantined[2]["reason"] == "CALCULATED observations are produced by Center."
     assert td.writes == []
     assert w.metrics.test_dropped == 1
     assert w.metrics.dlq_total == 3
@@ -342,6 +346,18 @@ async def test_epoch_fencing_and_resetting_lifecycle_hold() -> None:
     assert out == [ConsumeOutcome.ACK, ConsumeOutcome.DEAD_LETTER]
     assert w.metrics.epoch_fenced_dropped == 1
     assert td.writes == []
+    fenced_audits = [entry for entry in pg.audits if entry["event_type"] == "EPOCH_FENCED_DROP"]
+    assert len(fenced_audits) == 1
+    assert fenced_audits[0]["after"]["data_epoch"] == 4
+    assert fenced_audits[0]["after"]["active_epoch"] == 5
+    ahead_quarantine = [entry for entry in pg.quarantined if entry["event_uid"] == ahead_obs.event_uid]
+    assert len(ahead_quarantine) == 1
+    assert ahead_quarantine[0]["reason"] == "EPOCH_AHEAD: observation epoch 6 > active_epoch 5"
+    assert ahead_quarantine[0]["payload"] == {
+        "signal_id": str(ids["signal_id"]),
+        "data_epoch": 6,
+        "active_epoch": 5,
+    }
 
     # 2. Active epoch holds cleanly while RESETTING, then commits as soon as lifecycle returns to ACTIVE
     cur_obs = _make_obs(
@@ -403,16 +419,83 @@ async def test_unbound_and_scope_mismatch_quarantined_and_dead_lettered() -> Non
         source_field_id=ids["field_id"],
         site_id=ids["site_id"],
     )
+    wrong_field = _make_obs(
+        tenant_id=ids["tenant_id"],
+        signal_id=ids["signal_id"],
+        resource_id=ids["resource_id"],
+        connection_id=ids["connection_id"],
+        source_field_id=uuid4(),
+        site_id=ids["site_id"],
+    )
+    wrong_site = _make_obs(
+        tenant_id=ids["tenant_id"],
+        signal_id=ids["signal_id"],
+        resource_id=ids["resource_id"],
+        connection_id=ids["connection_id"],
+        source_field_id=ids["field_id"],
+        site_id=uuid4(),
+    )
+    wrong_provenance = replace(
+        _make_obs(
+            tenant_id=ids["tenant_id"],
+            signal_id=ids["signal_id"],
+            resource_id=ids["resource_id"],
+            connection_id=ids["connection_id"],
+            source_field_id=ids["field_id"],
+            site_id=ids["site_id"],
+        ),
+        provenance=CanonicalProvenance(
+            protocol="modbus_tcp",
+            connection_id=ids["connection_id"],
+            source_field_id=uuid4(),
+            config_revision=1,
+        ),
+    )
 
     outcomes = await w.ingest_direct_bytes(
         [
             (wrong_signal.to_json_bytes(), {}, wrong_signal.event_uid, False),
             (wrong_resource.to_json_bytes(), {}, wrong_resource.event_uid, False),
             (wrong_conn.to_json_bytes(), {}, wrong_conn.event_uid, False),
+            (wrong_field.to_json_bytes(), {}, wrong_field.event_uid, False),
+            (wrong_site.to_json_bytes(), {}, wrong_site.event_uid, False),
+            (wrong_provenance.to_json_bytes(), {}, wrong_provenance.event_uid, False),
         ]
     )
-    assert outcomes == [ConsumeOutcome.DEAD_LETTER] * 3
-    assert len(pg.quarantined) == 3
+    assert outcomes == [ConsumeOutcome.DEAD_LETTER] * 6
+    assert [q["reason"].split(":", 1)[0] for q in pg.quarantined] == [
+        "OWNERSHIP_NOT_BOUND",
+        "OWNERSHIP_RESOURCE_MISMATCH",
+        "OWNERSHIP_CONNECTION_MISMATCH",
+        "OWNERSHIP_SOURCE_FIELD_MISMATCH",
+        "OWNERSHIP_SITE_MISMATCH",
+        "OWNERSHIP_SOURCE_FIELD_MISMATCH",
+    ]
+    assert str(wrong_resource.resource_id) in pg.quarantined[1]["reason"]
+    assert str(ids["resource_id"]) in pg.quarantined[1]["reason"]
+    assert pg.quarantined[-1]["reason"].startswith("OWNERSHIP_SOURCE_FIELD_MISMATCH: provenance ")
+    assert pg.quarantined[0]["payload"]["reason_code"] == "OWNERSHIP_NOT_BOUND"
+    assert pg.quarantined[1]["payload"]["resource_id"] == str(wrong_resource.resource_id)
+    assert any(
+        entry["event_type"] == "INGEST_REJECTED"
+        and str(entry["after"].get("reason", "")).startswith("OWNERSHIP_RESOURCE_MISMATCH")
+        for entry in pg.audits
+    )
+
+    # A binding that exists but is not valid at received_time is distinguishable from 'never bound'.
+    cat.bindings[ids["signal_id"]][0]["valid_from"] = _now() + timedelta(hours=1)
+    expired_window = _make_obs(
+        tenant_id=ids["tenant_id"],
+        signal_id=ids["signal_id"],
+        resource_id=ids["resource_id"],
+        connection_id=ids["connection_id"],
+        source_field_id=ids["field_id"],
+        site_id=ids["site_id"],
+    )
+    out = await w.ingest_direct_bytes([(expired_window.to_json_bytes(), {}, expired_window.event_uid, False)])
+    assert out == [ConsumeOutcome.DEAD_LETTER]
+    assert pg.quarantined[-1]["reason"].startswith("OWNERSHIP_BINDING_WINDOW_MISMATCH:")
+    assert pg.quarantined[-1]["payload"]["reason_code"] == "OWNERSHIP_BINDING_WINDOW_MISMATCH"
     assert td.writes == []
 
 
@@ -732,10 +815,14 @@ async def test_overview_and_ready_report_degraded_or_503_when_ingestion_missing_
     monkeypatch.setattr(transport_app, "fetch_one", _fake_fetch_one)
     monkeypatch.setattr(transport_app, "fetch_all", _fake_fetch_all)
     monkeypatch.setattr(transport_app.collect, "list_connections", AsyncMock(return_value=[]))
-    monkeypatch.setattr(transport_app.telemetry, "storage_overview", AsyncMock(return_value={"ingest_per_minute": 12}))
+    monkeypatch.setattr(transport_app.telemetry, "storage_overview", AsyncMock(return_value={"ingest_per_minute": 12, "backlog": 0}))
+    from factorix.application.health import broker_depth
+    monkeypatch.setattr(broker_depth, "queue_totals", lambda: (1650, 32))
 
     ov = await transport_app.overview(principal={"tenant_id": str(uuid4()), "admin_id": str(uuid4())}, session=_FakeSession())  # type: ignore[arg-type]
     assert ov["collector_status"] == "DEGRADED"
+    assert ov["infrastructure_health"]["backlog_messages"] == 1650
+    assert ov["infrastructure_health"]["unacked_messages"] == 32
 
 
 @pytest.mark.asyncio
@@ -1018,6 +1105,7 @@ async def test_batch_envelope_isolates_bad_items_and_keeps_old_single_format_wor
     outcome = await _run_lanes(worker, worker.handle_live_message(_batch_message([good, unbound])))
     assert outcome == ConsumeOutcome.ACK
     assert [q["event_uid"] for q in pg.quarantined] == [unbound.event_uid]
+    assert pg.quarantined[0]["reason"].startswith("OWNERSHIP_NOT_BOUND")
     assert len(td.writes) == 1 and td.writes[0][0]["event_uid"] == good.event_uid
 
     # Quarantine evidence could not be written -> the envelope is retried (never silently dropped).
@@ -1042,6 +1130,32 @@ async def test_batch_envelope_isolates_bad_items_and_keeps_old_single_format_wor
     worker4 = IngestionWorker(pg_store=_FakePgStore(cat), tdengine=_FakeTDEngine(), batch_size=500, flush_ms=10)  # type: ignore[arg-type]
     single = MagicMock(body=good.to_json_bytes(), message_id=good.event_uid, headers={}, redelivered=False)
     assert await _run_lanes(worker4, worker4.handle_legacy_message(single)) == ConsumeOutcome.ACK
+
+
+@pytest.mark.asyncio
+async def test_validation_quarantine_keeps_observation_error_code() -> None:
+    cat, ids = _catalog_with_signal()
+    pg = _FakePgStore(cat)
+    td = _FakeTDEngine()
+    worker = IngestionWorker(pg_store=pg, tdengine=td, batch_size=500, flush_ms=10)  # type: ignore[arg-type]
+    good = _make_obs(
+        tenant_id=ids["tenant_id"], signal_id=ids["signal_id"], resource_id=ids["resource_id"],
+        connection_id=ids["connection_id"], source_field_id=ids["field_id"], site_id=ids["site_id"],
+        acquired_at=datetime.now(timezone.utc),
+    )
+    raw = json.loads(_batch_message([good], message_id="fxb-tenant-mismatch").body)
+    raw["observations"][0]["tenant_id"] = str(uuid4())
+    outcome = await _run_lanes(
+        worker,
+        worker.handle_live_message(
+            _batch_message([good], message_id="fxb-tenant-mismatch", body=json.dumps(raw).encode())
+        ),
+    )
+    assert outcome == ConsumeOutcome.ACK
+    assert [q["reason"] for q in pg.quarantined] == [
+        "TENANT_MISMATCH: Batch item tenant differs from its envelope tenant."
+    ]
+    assert td.writes == []
 
 
 @pytest.mark.asyncio

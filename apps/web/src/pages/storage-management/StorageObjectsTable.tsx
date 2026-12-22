@@ -1,3 +1,4 @@
+import { formatRetention } from './recordingFormat';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -216,7 +217,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
   const [showSystemObjects, setShowSystemObjects] = useState(false);
 
   // Tree browse mode state (Database -> Supertable -> Subtable)
-  const [databases, setDatabases] = useState<TDDatabase[]>([]);
+  const [allDatabases, setDatabases] = useState<TDDatabase[]>([]);
   const [dbsLoaded, setDbsLoaded] = useState(false);
   const [dbsLoading, setDbsLoading] = useState(true);
   const [dbsError, setDbsError] = useState<unknown>(null);
@@ -245,6 +246,11 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
   const [bulkBusy, setBulkBusy] = useState<{ action: 'pause' | 'resume'; done: number; total: number } | null>(null);
 
   const filtersActive = Boolean(search.trim() || typeFilter !== 'all' || statusFilter !== 'all');
+
+  const databases = useMemo(
+    () => allDatabases.filter((db) => filtersActive || showSystemObjects || !(db.is_system || db.is_tenant_default)),
+    [allDatabases, filtersActive, showSystemObjects],
+  );
 
   useEffect(() => setPage(1), [typeFilter, statusFilter]);
 
@@ -352,8 +358,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
         let openDbs = expandedDbsRef.current;
         if (!defaultDbExpandedRef.current && dbs.length > 0) {
           defaultDbExpandedRef.current = true;
-          const primary =
-            dbs.find((d) => d.is_tenant_default || d.is_system || d.physical_name.startsWith('fx_t_')) || dbs[0];
+          const primary = dbs.find((d) => !d.is_tenant_default && !d.is_system);
           if (primary) {
             openDbs = new Set([primary.physical_name]);
             setExpandedDbs(openDbs);
@@ -789,10 +794,13 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
               <input
                 type="checkbox"
                 checked={showSystemObjects}
-                onChange={(e) => setShowSystemObjects(e.target.checked)}
+                onChange={(e) => {
+                  setSelection(new Map());
+                  setShowSystemObjects(e.target.checked);
+                }}
                 className="rounded border-[#D4DFEC] text-[#2A82E7] focus:ring-[#2A82E7]"
               />
-              <span>Show system objects</span>
+              <span>Show system storage</span>
             </label>
             <Button size="sm" variant="outline" onClick={expandAllStables}>
               Expand STables
@@ -820,7 +828,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
         <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
           {filtersActive
             ? catalogLoaded
-              ? `${total.toLocaleString()} object${total === 1 ? '' : 's'} match`
+              ? `${total.toLocaleString()} object${total === 1 ? '' : 's'} match · includes system storage`
               : ''
             : dbsLoaded
               ? treeTotalLabel
@@ -1037,8 +1045,8 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
           <LoadingBlock label="Loading storage hierarchy…" />
         </div>
       ) : databases.length === 0 ? (
-        <EmptyState dashed title="No storage objects yet">
-          Create a database, then a supertable and its subtables.
+        <EmptyState dashed title="No user databases yet">
+          Create a database for Managed recording or show system storage to inspect Operational History.
         </EmptyState>
       ) : (
         <div className="bg-white border border-[#E3EAF3] rounded-xl overflow-hidden">
@@ -1059,7 +1067,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
                 {databases.map((db) => {
                   const dbObjId = db.object_id || `db:${db.physical_name}`;
                   const dbExpanded = expandedDbs.has(db.physical_name);
-                  const dbLabel = displayLabelOf(db, db.physical_name);
+                  const dbLabel = db.is_system ? 'Operational History' : displayLabelOf(db, db.physical_name);
                   const dbDiffers = Boolean(db.physical_name && db.physical_name !== dbLabel);
                   const stBranch = stablesByDb[db.physical_name];
                   const visibleStables = visibleStablesForDb(db.physical_name);
@@ -1104,12 +1112,14 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
                             </div>
                           </div>
                         </td>
-                        <td className="whitespace-nowrap text-[12px] font-semibold text-[#334568]">Database</td>
+                        <td className="whitespace-nowrap text-[12px] font-semibold text-[#334568]">
+                          {db.is_system ? 'System · Read-only' : 'User database'}
+                        </td>
                         <td className="text-[12px] text-[#657794] whitespace-nowrap font-mono">
-                          {db.keep ? `KEEP ${db.keep}` : db.retention_days ? `KEEP ${db.retention_days}d` : 'KEEP —'} · {db.precision || 'us'}
+                          KEEP {formatRetention(db.keep, db.retention_days)} · {db.precision || 'us'}
                         </td>
                         <td className="text-right tabular-nums text-[12px] text-[#334568] whitespace-nowrap">
-                          {db.stable_count ?? 0} supertables · {(db.subtable_count ?? 0).toLocaleString()} subtables
+                          {db.stable_count ?? '—'} {db.stable_count === 1 ? 'supertable' : 'supertables'} · {db.subtable_count?.toLocaleString() ?? '—'} {db.subtable_count === 1 ? 'subtable' : 'subtables'}
                         </td>
                         <td className="whitespace-nowrap">
                           <StorageStatusBadge status={db.status} />

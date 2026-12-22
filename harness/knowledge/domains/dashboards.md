@@ -48,6 +48,9 @@ The dashboard document: widgets, bindings to signals or model fields, layout, th
 - The editor edits a draft; the view page reads the published revision. They are not the same document.
 - Publication is blocked while validation reports errors, and no revision number is consumed by a failed publish.
 - A widget that needs history is validated differently from a live-only widget.
+- Portable dashboard export is an opt-in client envelope `factorix.dashboard.roles` v1. Direct signal and model references become roles. Resource defaults reset. Existing role and variable references are counted, not resolved. The import preview compares only authorized catalog entries within the selected origin by exact asset code, source key, field, type and unit, then repeats discovery before submission. Unresolved and many-to-one proposals remain roles. The existing import endpoint validates a standard draft, with full checks required at publish. Test `portableDashboard.test.ts` and `sourceSearch.test.ts` alongside the saved document tests.
+- Native catalog has 82 symbols across 11 categories. The 13 Edge 02 designs use reviewed declarative primitives with user-supplied provenance. Eight additional bulk handling and dust control designs use native geometry. Never ingest arbitrary SVG into the renderer or replace dashboard images on load.
+- Symbol ports marked `view_box_v1` are in viewBox units. Both the editor and connector resolver use `normalizedPort`. Unversioned normalized client ports, explicit coordinates and bbox anchors retain their own conventions. Regression tests cover rotation, resizing, bilingual lookup and scoped browser preferences in `apps/web/tests/symbolLibrary.test.ts`.
 - Canvas v2 documents may carry `custom_symbols` (dashboard-scoped PNG definitions, ≤ 24, ≤ 512 px, PNG data URL only),
   `custom_symbol_id` on `kind: "image"`, `display_binding_ids` (symbol or custom image; ≤ 3; absent = legacy default
   readout, `[]` = none) and connector `anchor_geometry` with reserved `bbox_00`…`bbox_15` endpoints (four corners plus
@@ -57,3 +60,17 @@ The dashboard document: widgets, bindings to signals or model fields, layout, th
   subscribed value, not history. A dangling bbox anchor keeps the draft warning and blocks publish via completeness.
 - An older strict backend may reject a document that uses these fields at write/validation time, so a partial
   backend/frontend rollback after such a document is saved is not supported.
+
+## Remote published dashboard reads
+
+Remote routes require dashboard read permission and resolve tenant-owned, accessible published mirrors from confirmed Edge enrollments. The viewer maps fixed references to active identities of that Edge, never guesses a local replacement, and falls back to metadata for unsupported documents or dynamic/unmapped sources. A manual draft rebind does not change a published revision.
+
+## Live multi-origin sources
+
+The latest table can show Edge health for its bound origins. Per-origin counts describe all accessible active signals there. The dashboard freshness banner counts its own bindings. Never use link status as a freshness verdict. Re-resolve sources after catalog changes and reconnect, and avoid claiming a cached ONLINE status when disconnected. Timeseries legend aliases retain origin and unit, with full paths for ambiguous captions. Check an open viewer through revocation and recovery using [distributed acceptance](../../runbooks/edge-center-acceptance.md).
+
+## Single-panel editing and source selection
+
+Local viewers with `dashboard.write` can open **Edit panel** from a grid or canvas widget menu. Kiosk mode and remote mirrors exclude the editor. [PanelEditor](../../../apps/web/src/pages/15_Dashboards/studio/PanelEditor.tsx) reads the current draft. Match exactly one widget by ID and type, refuse missing or replaced widgets, and preserve the raw draft outside the selected panel. PATCH with that draft's version. A conflict requires a fresh read, never an overwrite. Saving does not publish. Verify duplicate titles, discard, two concurrent editors, unchanged sibling widgets, and the published revision. Layout changes and publishing remain in Studio.
+
+Batch source selection respects role, widget and document limits. Portable mappings use explicit prefixes, longest matching prefix once, scoped to one destination. Changing destination invalidates approval. Compare types and configured units. Never guess missing units. Count canvas objects and widgets separately. The import summary groups repeated unbound roles by looking up the owner and binding IDs. Keep per-location validation in Studio. In recorded mode ignore saved live-append flags, including during pending requests. Use two widgets to compare operational and recorded data in the same dashboard.

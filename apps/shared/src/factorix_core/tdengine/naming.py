@@ -21,6 +21,34 @@ TENANT_DB_RE = re.compile(r"^fx_t_[0-9a-f]{32}$")
 DB_PREFIX_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,15}$")
 
 
+REPLICA_STABLES: dict[str, str] = {
+    "float64": "rep_float64",
+    "int64": "rep_int64",
+    "bool": "rep_bool",
+    "string": "rep_string",
+    "enum": "rep_string",
+    "json": "rep_json",
+    "timestamp": "rep_int64",
+}
+
+def replica_subtable_name(stream_kind: str, value_type: str, mapped_id: UUID | str) -> str:
+    """Deterministic, stream-kind and value-type isolated subtable name for Central TDengine replicas."""
+    sk_clean = re.sub(r"[^a-z0-9_]", "_", str(stream_kind or "signal_operational").lower())
+    st = REPLICA_STABLES.get(str(value_type or "float64").lower(), "rep_string")
+    vt_short = st.removeprefix("rep_")
+    mid = UUID(str(mapped_id)).hex
+    return f"rep_{sk_clean}_{vt_short}_{mid}"
+
+
+def is_replica_subtable(name: str) -> bool:
+    """Reserve generated physical names without hiding user tables such as rep_daily."""
+    prefix, _, suffix = name.lower().rpartition("_")
+    if not re.fullmatch(r"[0-9a-f]{32}", suffix):
+        return False
+    stream, _, kind = prefix.rpartition("_")
+    return stream.startswith("rep_") and len(stream) > 4 and f"rep_{kind}" in REPLICA_STABLES.values()
+
+
 def _invalid_prefix(prefix: Any) -> Exception:
     return ValueError(f"Invalid TDengine db prefix {prefix!r}")
 

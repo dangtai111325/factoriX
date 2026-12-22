@@ -167,6 +167,7 @@ async def _harden_sync_transaction(session: AsyncSession, *, lock_setup: bool = 
 
 
 def _serialize_profile(row: dict[str, Any], *, data_dir: Path | str | None = None) -> dict[str, Any]:
+    from factorix.platform.settings import get_settings
     role = str(row["role"]).upper()
     tls_fp = row.get("tls_fingerprint") or read_tls_fingerprint(data_dir)
     return {
@@ -182,7 +183,7 @@ def _serialize_profile(row: dict[str, Any], *, data_dir: Path | str | None = Non
         "version": int(row.get("version") or 1),
         "initialized_at": row["initialized_at"],
         "updated_at": row["updated_at"],
-        "capabilities": capabilities_for_role(role),
+        "capabilities": {**capabilities_for_role(role), "can_permanent_delete": get_settings().permanent_delete_enabled},
     }
 
 

@@ -15,6 +15,8 @@ import { AppProvider } from './store/AppContext';
 import { Sidebar } from './components/shell/Sidebar';
 import { Topbar } from './components/shell/Topbar';
 import { SearchModal } from './components/shell/SearchModal';
+import { RouteContentBoundary } from './components/common/RouteContentBoundary';
+import { loadLazyModule } from './lib/lazyModuleLoad';
 
 import { OverviewPage } from './pages/01_Overview/OverviewPage';
 import { NotFoundPage } from './pages/NotFound/NotFoundPage';
@@ -22,7 +24,7 @@ import { NotFoundPage } from './pages/NotFound/NotFoundPage';
 // Every page except the landing Overview is code-split, so the first load only carries the shell and Overview.
 // Heavy libraries (graph, grid, charts) are pulled in by the page that uses them.
 function lazyNamed<K extends string>(load: () => Promise<Record<K, React.ComponentType>>, name: K) {
-  return React.lazy(() => load().then((m) => ({ default: m[name] })));
+  return React.lazy(() => loadLazyModule(load).then((m) => ({ default: m[name] })));
 }
 const FactoryStructurePage = lazyNamed(() => import('./pages/02_FactoryStructure/FactoryStructurePage'), 'FactoryStructurePage');
 const KnowledgeGraphPage = lazyNamed(() => import('./pages/04_KnowledgeGraph/KnowledgeGraphPage'), 'KnowledgeGraphPage');
@@ -124,6 +126,7 @@ const ProtectedAppShell: React.FC = () => (
         <Topbar />
         <main id="fx-main-content" tabIndex={-1} className="fx-main outline-none">
           <div className="fx-content">
+            <RouteContentBoundary>
             <React.Suspense fallback={<PageLoading />}>
             <Routes>
               {/* Canonical Routes */}
@@ -209,6 +212,7 @@ const ProtectedAppShell: React.FC = () => (
               <Route path="*" element={<NotFoundPage />} />
             </Routes>
             </React.Suspense>
+            </RouteContentBoundary>
           </div>
         </main>
       </div>

@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
 
@@ -59,15 +59,7 @@ OP_STABLE_COL_TYPES: dict[str, str] = {
     "op_json": "VARCHAR(32768)",
 }
 
-REPLICA_STABLES: dict[str, str] = {
-    "float64": "rep_float64",
-    "int64": "rep_int64",
-    "bool": "rep_bool",
-    "string": "rep_string",
-    "enum": "rep_string",
-    "json": "rep_json",
-    "timestamp": "rep_int64",
-}
+REPLICA_STABLES = _td_naming.REPLICA_STABLES
 
 REPLICA_STABLE_COL_TYPES: dict[str, str] = {
     "rep_float64": "DOUBLE",
@@ -80,13 +72,7 @@ REPLICA_STABLE_COL_TYPES: dict[str, str] = {
 MODEL_SNAPSHOTS_STABLE = "model_snapshots"
 
 
-def replica_subtable_name(stream_kind: str, value_type: str, mapped_id: UUID | str) -> str:
-    """Deterministic, stream-kind and value-type isolated subtable name for Central TDengine replicas."""
-    sk_clean = re.sub(r"[^a-z0-9_]", "_", str(stream_kind or "signal_operational").lower())
-    st = REPLICA_STABLES.get(str(value_type or "float64").lower(), "rep_string")
-    vt_short = st.removeprefix("rep_")
-    mid = UUID(str(mapped_id)).hex
-    return f"rep_{sk_clean}_{vt_short}_{mid}"
+replica_subtable_name = _td_naming.replica_subtable_name
 
 
 class TDEngineError(RuntimeError):
@@ -213,6 +199,12 @@ def to_td_timestamp_us(dt: datetime) -> int:
     return _td_sql.to_td_timestamp_us(dt, error=TDEngineError)
 
 
+def _query_timestamp(dt: datetime) -> str:
+    """Validate as before, but let TDengine interpret the time in the target DB precision."""
+    to_td_timestamp_us(dt)
+    return _td_sql.ts_iso_literal(dt)
+
+
 def to_utc_datetime(val: Any) -> datetime | None:
     return _td_sql.to_utc_datetime(val, error=TDEngineError)
 
@@ -250,6 +242,9 @@ class SubtableWriteItem:
     value_types: tuple[str, ...] = ()
     # Optional pre-rendered "(v1, v2, ...)" literal built by a typed fast path from ``values``.
     values_sql: str | None = None
+    # User databases may have ms, us or ns precision. Typed UTC strings let
+    # TDengine convert to the actual destination unit without a metadata query.
+    use_iso_timestamps: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -745,7 +740,9 @@ class TDEngineClient:
             return item.values_sql
         if item.value_types:
             val_sql = ", ".join(
-                sql_literal(v, value_type=vt) for v, vt in zip(item.values, item.value_types, strict=True)
+                _td_sql.ts_iso_literal(v) if item.use_iso_timestamps and isinstance(v, datetime)
+                else sql_literal(v, value_type=vt)
+                for v, vt in zip(item.values, item.value_types, strict=True)
             )
         else:
             val_sql = ", ".join(sql_literal(v) for v in item.values)
@@ -1052,12 +1049,12 @@ class TDEngineClient:
     ) -> list[dict[str, Any]]:
         fq = quote_fq_table(database, table)
         cols_sql = ", ".join(quote_ident(c, kind="column") for c in columns)
-        start_us = to_td_timestamp_us(start)
-        end_us = to_td_timestamp_us(end)
-        where = f"`ts` >= {start_us} AND `ts` <= {end_us}"
+        start_sql = _query_timestamp(start)
+        end_sql = _query_timestamp(end)
+        where = f"`ts` >= {start_sql} AND `ts` <= {end_sql}"
         if cursor_ts is not None:
-            cur_us = to_td_timestamp_us(cursor_ts)
-            where += f" AND `ts` {'>' if ascending else '<'} {cur_us}"
+            cursor_sql = _query_timestamp(cursor_ts)
+            where += f" AND `ts` {'>' if ascending else '<'} {cursor_sql}"
         order = "ASC" if ascending else "DESC"
         bounded_limit = min(max(1, int(limit)), 10_000)
         return await self.query_rows(f"SELECT {cols_sql} FROM {fq} WHERE {where} ORDER BY `ts` {order} LIMIT {bounded_limit}")
@@ -1074,17 +1071,19 @@ class TDEngineClient:
         fq = quote_fq_table(database, table)
         at_us = to_td_timestamp_us(at)
         min_us = max(0, at_us - int(lookback_ms) * 1000)
+        at_sql = _td_sql.ts_iso_literal(at)
+        min_sql = _td_sql.ts_iso_literal(_EPOCH_UTC + timedelta(microseconds=min_us))
         if axis == "source":
             rows = await self.query_rows(
                 f"SELECT `ts`, `val`, `raw_quality`, `reason_code`, `source_time`, `acquired_at`, `data_epoch` "
-                f"FROM {fq} WHERE `source_time` IS NOT NULL AND `source_time` <= {at_us} "
-                f"AND `source_time` >= {min_us} AND `ts` >= {min_us} "
+                f"FROM {fq} WHERE `source_time` IS NOT NULL AND `source_time` <= {at_sql} "
+                f"AND `source_time` >= {min_sql} AND `ts` >= {min_sql} "
                 "ORDER BY `source_time` DESC, `ts` DESC LIMIT 1"
             )
         else:
             rows = await self.query_rows(
                 f"SELECT `ts`, `val`, `raw_quality`, `reason_code`, `source_time`, `acquired_at`, `data_epoch` "
-                f"FROM {fq} WHERE `ts` >= {min_us} AND `ts` <= {at_us} "
+                f"FROM {fq} WHERE `ts` >= {min_sql} AND `ts` <= {at_sql} "
                 "ORDER BY `ts` DESC LIMIT 1"
             )
         return rows[0] if rows else None
@@ -1103,12 +1102,12 @@ class TDEngineClient:
             raise TDEngineError("INVALID_AGGREGATE", f"Unsupported aggregate function: {fn!r}")
         bms = max(100, int(bucket_ms))
         fq = quote_fq_table(database, table)
-        start_us = to_td_timestamp_us(start)
-        end_us = to_td_timestamp_us(end)
+        start_sql = _query_timestamp(start)
+        end_sql = _query_timestamp(end)
         fn_sql = f"{fn.upper()}(`val`)"
         return await self.query_rows(
             f"SELECT _WSTART AS `bucket_start`, {fn_sql} AS `agg_val`, COUNT(`val`) AS `sample_count` "
-            f"FROM {fq} WHERE `ts` >= {start_us} AND `ts` <= {end_us} "
+            f"FROM {fq} WHERE `ts` >= {start_sql} AND `ts` <= {end_sql} "
             f"INTERVAL({bms}a) FILL(NONE) ORDER BY `bucket_start` ASC"
         )
 

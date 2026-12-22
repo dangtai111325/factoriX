@@ -16,10 +16,12 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronRight, Database as DatabaseIcon, HardDrive, Layers, RefreshCw, Table2 } from 'lucide-react';
 import { useApp } from '../../store/AppContext';
 import { buildResourceTree, ResourceTreeNode, resourceTypeGlyph } from '../../components/tree/resourceTree';
+import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, EdgeBranchBadge, type EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
+import { useInstallation } from '../../features/installation';
 import { useCatalogSync } from '../../lib/catalogSync';
 import type { ModelCatalogEntry } from '../../features/dashboard/types';
 import { getHistorianDatabaseSources, getModelSources, type HistorianSourceDatabase } from './historianSources';
-import { MAX_SERIES, SeriesKind } from './historianModel';
+import { MAX_SERIES, onlySubtableSources, subtableKeyOfToken, SeriesKind } from './historianModel';
 import { SearchInput, Segmented } from './hsUi';
 
 export interface PickItem {
@@ -42,6 +44,10 @@ export interface PickItem {
   physical?: string;
   /** Data Model field: `mapping` = reads a mapped signal, `calculated` = computed by the model. */
   fieldMode?: 'mapping' | 'calculated' | null;
+  originLabel?: string | null;
+  readOnly?: boolean;
+  linkStatus?: string | null;
+  latestOnly?: boolean;
 }
 
 type PickerTab = 'signal' | 'model' | 'database';
@@ -85,8 +91,10 @@ export const SeriesPicker: React.FC<{
   className?: string;
 }> = ({ selected, colorOf, onToggle, onClear, onCatalog, className = '' }) => {
   const { resources, signals, loadState, refresh } = useApp();
+  const { profile } = useInstallation();
+  const edgeBranches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
   const [query, setQuery] = useState('');
-  const [tab, setTab] = useState<PickerTab>('signal');
+  const [tab, setTab] = useState<PickerTab>(() => onlySubtableSources(selected) ? 'database' : 'signal');
   const [models, setModels] = useState<ModelCatalogEntry[] | null>(null);
   const [modelsError, setModelsError] = useState<string | null>(null);
   const [databases, setDatabases] = useState<HistorianSourceDatabase[] | null>(null);
@@ -132,7 +140,11 @@ export const SeriesPicker: React.FC<{
         const res = rid ? resById.get(rid) : undefined;
         const key = s.key || s.name || s.tag;
         const vt = String(s.data_type || s.dataType || '');
-        const origin = s.originLabel ? `Edge: ${s.originLabel}` : '';
+        const extra = s as typeof s & { originLabel?: string | null; origin_label?: string | null; readOnly?: boolean; read_only?: boolean; linkStatus?: string | null; link_status?: string | null; effectiveMode?: string | null };
+        const originLabel = extra.originLabel || extra.origin_label || null;
+        const readOnly = Boolean(extra.readOnly || extra.read_only || originLabel);
+        const linkStatus = extra.linkStatus || extra.link_status || null;
+        const origin = originLabel ? `Edge: ${originLabel}${readOnly ? ' (read-only)' : ''}` : '';
         return {
           token: s.id,
           kind: 'signal' as const,
@@ -145,6 +157,10 @@ export const SeriesPicker: React.FC<{
           quality: String(s.quality || ''),
           freshness: s.freshness || null,
           group: origin || 'Unassigned signals',
+          originLabel,
+          readOnly,
+          linkStatus,
+          latestOnly: String(extra.effectiveMode || '').toUpperCase() === 'LATEST',
         };
       }),
     [signals, resById],
@@ -199,22 +215,38 @@ export const SeriesPicker: React.FC<{
           name: m.display_name,
           description: m.description || '',
           state: m.state || null,
-          fields: m.fields.map((f) => ({
-            token: f.id,
-            kind: 'model_field' as const,
-            label: `${m.display_name} · ${f.field_path}`,
-            name: f.field_path || f.label,
-            sub: [String(f.value_type || '').toLowerCase(), f.unit, f.field_mode === 'calculated' ? 'formula' : f.field_mode === 'mapping' ? 'mapped' : '']
-              .filter(Boolean)
-              .join(' · '),
-            unit: f.unit || '',
-            valueType: String(f.value_type || ''),
-            resourceId: null,
-            quality: f.quality || null,
-            freshness: null,
-            group: m.display_name,
-            fieldMode: f.field_mode,
-          })),
+          fields: m.fields.map((f) => {
+            const originLabel = f.origin_label || f.provenance?.origin_label || null;
+            const readOnly = Boolean(f.read_only || f.provenance);
+            const linkStatus = f.link_status || f.provenance?.link_status || null;
+            const latestOnly = String(f.provenance?.effective_mode || '').toUpperCase() === 'LATEST';
+            return {
+              token: f.id,
+              kind: 'model_field' as const,
+              label: `${m.display_name} · ${f.field_path}`,
+              name: f.field_path || f.label,
+              sub: [
+                String(f.value_type || '').toLowerCase(),
+                f.unit,
+                f.field_mode === 'calculated' ? 'formula' : f.field_mode === 'mapping' ? 'mapped' : '',
+                readOnly ? `read-only Edge mirror${originLabel ? `: ${originLabel}` : ''}` : '',
+                latestOnly ? 'replication LATEST (snapshot only)' : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
+              unit: f.unit || '',
+              valueType: String(f.value_type || ''),
+              resourceId: null,
+              quality: f.quality || null,
+              freshness: null,
+              group: m.display_name,
+              fieldMode: f.field_mode,
+              originLabel,
+              readOnly,
+              linkStatus,
+              latestOnly,
+            };
+          }),
         }))
         .filter((m) => m.fields.length > 0),
     [models],
@@ -243,7 +275,16 @@ export const SeriesPicker: React.FC<{
               kind: 'subtable',
               label: `${sub.display_name}.${col.column}`,
               name: col.column,
-              sub: [db.database, stable.stable, String(col.value_type || '').toLowerCase(), col.unit, col.source_label || ''].filter(Boolean).join(' · '),
+              sub: [
+                db.database,
+                stable.stable,
+                String(col.value_type || '').toLowerCase(),
+                col.unit,
+                col.source_label || '',
+                col.read_only ? `read-only Edge mirror${col.origin_label ? `: ${col.origin_label}` : ''}` : '',
+              ]
+                .filter(Boolean)
+                .join(' · '),
               unit: col.unit || '',
               valueType: col.value_type || '',
               resourceId: null,
@@ -253,6 +294,8 @@ export const SeriesPicker: React.FC<{
               source: null,
               physical: `${db.database}.${sub.subtable}`,
               group: db.display_name,
+              originLabel: col.origin_label || null,
+              readOnly: Boolean(col.read_only || col.origin_label),
             });
           }
         }
@@ -261,22 +304,29 @@ export const SeriesPicker: React.FC<{
     return out;
   }, [databases]);
 
-  // Open the databases/supertables that hold a selected column.
+  // A physical deep link keeps its original token; expand its actual database/table hierarchy.
+  useEffect(() => {
+    if (onlySubtableSources(selected)) setTab('database');
+  }, [selected]);
+
   useEffect(() => {
     if (!databases) return;
+    const selectedTables = new Set(selected.map((token) => subtableKeyOfToken(token)?.key).filter(Boolean));
+    if (!selectedTables.size) return;
     setOpenNodes((prev) => {
-      if (prev.size) return prev;
-      const open = new Set<string>();
-      for (const token of selected) {
-        if (!token.startsWith('subtable:')) continue;
-        const key = token.slice('subtable:'.length).replace(/:[^:]*$/, '');
-        const dot = key.lastIndexOf('.');
-        if (dot > 0) {
-          open.add(`db:${key.slice(0, key.indexOf('.'))}`);
-          open.add(`st:${key.slice(0, dot)}`);
+      const open = new Set(prev);
+      for (const db of databases) {
+        for (const stable of db.stables) {
+          for (const sub of stable.subtables) {
+            const table = `${db.database}.${sub.subtable}`;
+            if (!selectedTables.has(table)) continue;
+            open.add(`db:${db.database}`);
+            open.add(`st:${db.database}.${stable.stable}`);
+            open.add(`sub:${table}`);
+          }
         }
       }
-      return open;
+      return open.size === prev.size ? prev : open;
     });
   }, [databases, selected]);
 
@@ -287,7 +337,7 @@ export const SeriesPicker: React.FC<{
   }, [allItems]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // ------------------------------------------------------------------ shared rows
-  const leaf = (it: PickItem, depth: number) => {
+  const leaf = (it: PickItem, depth: number, branch?: EdgeBranchPresentation) => {
     const on = selected.includes(it.token);
     const color = on ? colorOf(it.token) : undefined;
     const dot = qualityDot(it.quality, it.freshness);
@@ -298,13 +348,13 @@ export const SeriesPicker: React.FC<{
         type="button"
         role="checkbox"
         aria-checked={on}
-        aria-label={`${it.label}${it.sub ? ` (${it.sub})` : ''}`}
-        title={full ? `At most ${MAX_SERIES} series. Remove one first.` : `${it.label}${it.sub ? ` · ${it.sub}` : ''} · ${dot.title}`}
+        aria-label={`${it.label}${it.sub ? ` (${it.sub})` : ''}${branch ? `, origin Edge: ${branch.label}` : ''}`}
+        title={`${full ? `At most ${MAX_SERIES} series. Remove one first.` : `${it.label}${it.sub ? ` · ${it.sub}` : ''} · ${dot.title}`}${branch ? ` · Origin Edge: ${branch.label}` : ''}`}
         onClick={() => onToggle(it)}
-        style={{ paddingLeft: 8 + depth * 14 }}
+        style={{ paddingLeft: 8 + depth * 14 - (branch ? 3 : 0), ...edgeBranchRowStyle(branch, on) }}
         className={`w-full flex items-center gap-2 pr-2 py-1 rounded-md text-left text-[12px] transition-colors ${
           on ? 'bg-[#F1F5FA] text-[#111B37] font-semibold' : 'text-[#334568] hover:bg-[#F8FAFC]'
-        } ${full ? 'opacity-60' : ''}`}
+        } ${full ? 'opacity-60' : ''} ${branch ? 'focus-visible:ring-2 focus-visible:ring-[#111B37]/70' : ''}`}
       >
         <span
           className={`w-3.5 h-3.5 rounded-[4px] border shrink-0 flex items-center justify-center ${on ? 'border-transparent' : 'border-[#CBD5E1] bg-white'}`}
@@ -321,6 +371,22 @@ export const SeriesPicker: React.FC<{
           <span className="flex items-center gap-1.5 min-w-0">
             <span className="block truncate">{it.name}</span>
             {it.fieldMode && <FieldModeChip mode={it.fieldMode} />}
+            {!branch && (it.readOnly || it.originLabel) && (
+              <span
+                className="shrink-0 inline-flex items-center rounded-full border border-indigo-200 bg-indigo-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide text-indigo-800"
+                title={`Read-only Edge mirror${it.originLabel ? ` from ${it.originLabel}` : ''}${it.linkStatus ? ` · link ${it.linkStatus}` : ''}`}
+              >
+                Edge{it.originLabel ? `: ${it.originLabel}` : ''}
+              </span>
+            )}
+            {it.latestOnly && (
+              <span
+                className="shrink-0 inline-flex items-center rounded-full border border-amber-200 bg-amber-50 px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide text-amber-900"
+                title="Edge replication policy LATEST: snapshot only; history is not replicated."
+              >
+                Latest only
+              </span>
+            )}
           </span>
           {it.sub && <span className="block truncate text-[10px] font-normal text-[#94A3B8] font-mono">{it.sub}</span>}
         </span>
@@ -369,11 +435,13 @@ export const SeriesPicker: React.FC<{
     const ownSignals = signalsByResource.get(n.resource.id) || [];
     const open = expanded?.has(n.resource.id);
     const selectedHere = signalItems.filter((i) => i.resourceId === n.resource.id && selected.includes(i.token)).length;
+    const branch = edgeBranches.get(n.resource.id);
     return (
-      <div key={n.resource.id}>
+      <div key={n.resource.id} style={edgeBranchContainerStyle(branch)}>
         <button
           type="button"
           aria-expanded={open}
+          aria-label={branch ? `${n.resource.name}, origin Edge: ${branch.label}, ${count} signals` : undefined}
           onClick={() =>
             setExpanded((prev) => {
               const next = new Set(prev || []);
@@ -382,19 +450,20 @@ export const SeriesPicker: React.FC<{
               return next;
             })
           }
-          style={{ paddingLeft: 4 + depth * 14 }}
-          className="w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-md text-left hover:bg-[#F8FAFC]"
-          title={`${n.resource.name} (${n.resource.code})`}
+          style={{ paddingLeft: 4 + depth * 14 - (branch ? 3 : 0), ...edgeBranchRowStyle(branch) }}
+          className={`w-full flex items-center gap-1.5 pr-2 py-1.5 rounded-md text-left hover:bg-[#F8FAFC] ${branch ? 'focus-visible:ring-2 focus-visible:ring-[#111B37]/70' : ''}`}
+          title={`${n.resource.name} (${n.resource.code})${branch ? ` · Origin Edge: ${branch.label}` : ''}`}
         >
           {open ? <ChevronDown className="w-3.5 h-3.5 text-[#657794] shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 text-[#657794] shrink-0" />}
           {resourceTypeGlyph(n.resource.type)}
           <span className="text-[12px] font-semibold text-[#111B37] truncate flex-1">{n.resource.name}</span>
+          {branch?.isRoot && <EdgeBranchBadge branch={branch} />}
           {selectedHere > 0 && <span className="text-[10px] font-bold text-[#2A82E7]">{selectedHere}✓</span>}
           <span className={`text-[10px] font-semibold bg-[#F1F5FA] px-1.5 rounded ${count ? 'text-[#657794]' : 'text-[#94A3B8]'}`}>{count}</span>
         </button>
         {open && (
           <div>
-            {ownSignals.map((s) => leaf(s, depth + 1))}
+            {ownSignals.map((s) => leaf(s, depth + 1, branch))}
             {!ownSignals.length && !n.children.length && (
               <div className="py-1 text-[11px] italic text-[#94A3B8]" style={{ paddingLeft: 26 + depth * 14 }}>
                 No signals yet

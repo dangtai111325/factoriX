@@ -25,7 +25,9 @@ from factorix.application.collector.signals import (
     _set_binding_enabled,
     _source_view,
     check_address_change,
+    delete_signal,
 )
+from factorix.application.replication.mounts import assert_not_mirrored_id
 
 
 async def bulk_signals(
@@ -38,6 +40,7 @@ async def bulk_signals(
     if not body.items or len(body.items) > 500:
         raise AppError(422, "LIMIT", "Create between 1 and 500 signals at a time.")
     resource_id = parse_uuid(body.resource_id)
+    await assert_not_mirrored_id(session, tenant_id, resource_id)
     resource = await fetch_one(session, "SELECT id, archived_at, site_id FROM resources WHERE id = :id AND tenant_id = :tenant_id", {"id": resource_id, "tenant_id": tenant_id})
     if resource is None:
         raise AppError(404, "NOT_FOUND", "Resource not found.")
@@ -135,10 +138,12 @@ async def bulk_signals(
             """
             INSERT INTO signal_definitions (
                 id, tenant_id, resource_id, key, display_name, data_type, unit, category,
-                expected_interval_ms, status, version, created_at, updated_at
+                expected_interval_ms, raw_inherit, raw_policy_changed_at,
+                status, version, created_at, updated_at
             ) VALUES (
                 :id, :tenant_id, :resource_id, :key, :display_name, :data_type, :unit, 'COLLECTED',
-                :interval, 'ACTIVE', 1, :now, :now
+                :interval, :raw_inherit, :raw_policy_changed_at,
+                'ACTIVE', 1, :now, :now
             )
             """,
             {
@@ -150,6 +155,8 @@ async def bulk_signals(
                 "data_type": item["data_type"],
                 "unit": item["unit"],
                 "interval": item["expected_interval_ms"],
+                "raw_inherit": bool(item.get("raw_inherit", True)),
+                "raw_policy_changed_at": None if item.get("raw_inherit", True) else now,
                 "now": now,
             },
         )
@@ -203,6 +210,7 @@ async def bulk_signals(
                 "data_type": item["data_type"],
                 "unit": item["unit"],
                 "expected_interval_ms": item["expected_interval_ms"],
+                "raw_inherit": bool(item.get("raw_inherit", True)),
                 "origin_resource_id": str(resource_id),
                 "status": "ACTIVE",
                 "version": 1,
@@ -302,16 +310,16 @@ async def bulk_address_signals(session: AsyncSession, tenant_id: UUID, actor: UU
     return {"updated": updated, "unchanged": unchanged, "count": len(updated)}
 
 
-BULK_PROPERTY_KEYS = ("unit", "expected_interval_ms", "round_digits")
+BULK_PROPERTY_KEYS = ("unit", "expected_interval_ms", "round_digits", "raw_inherit")
 NUMERIC_SIGNAL_TYPES = frozenset({"int64", "float64"})
 
 
 async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor: UUID, body: SignalBulkPropertiesIn, correlation_id: str) -> dict[str, Any]:
-    """Set unit, expected interval (Stale timeout) and/or round digits on many signals at once,
+    """Set unit, expected interval (Stale timeout), round digits and/or Raw inherit on many signals at once,
     all or nothing (R4-SG-02). Runs in the request transaction: every item is validated first and a
     422 lists the errors per item; otherwise each changed signal gets one version bump and one audit
-    entry, a changed rounding re-addresses the source (as the single edit does) and one configuration
-    release per affected edge is published."""
+    entry, a changed rounding re-addresses the source (as the single edit does), a changed Raw inherit
+    notifies the ingestion catalog and one configuration release per affected edge is published."""
     from factorix.application.replication.catalog_export import emit_catalog_change_safely
 
     sent = [key for key in BULK_PROPERTY_KEYS if key in body.model_fields_set]
@@ -325,7 +333,11 @@ async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor:
         raise AppError(422, "INTERVAL", "Expected interval must be between 100 ms and one day.", field_errors=[{"path": "expected_interval_ms", "code": "RANGE"}])
     if "round_digits" in sent and body.round_digits is not None and not 0 <= body.round_digits <= 10:
         raise AppError(422, "RANGE", "Round digits must be a whole number from 0 to 10.", field_errors=[{"path": "round_digits", "code": "RANGE"}])
+    if "raw_inherit" in sent and body.raw_inherit is None:
+        raise AppError(422, "RAW_INHERIT", "Raw inherit must be true or false.", field_errors=[{"path": "raw_inherit", "code": "RAW_INHERIT"}])
     unit = (body.unit or "").strip() if "unit" in sent else None
+    raw_provided = "raw_inherit" in sent
+    raw_target = bool(body.raw_inherit) if raw_provided else None
 
     item_errors: list[dict[str, Any]] = []
     ids: list[UUID | None] = []
@@ -342,11 +354,13 @@ async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor:
         seen.add(signal_id)
         ids.append(signal_id)
     known = [sid for sid in ids if sid is not None]
+    for sid in dict.fromkeys(known):
+        await assert_not_mirrored_id(session, tenant_id, sid)
     signals = {
         as_uuid(row["id"]): row
         for row in await fetch_all(
             session,
-            "SELECT id, version, status, key, resource_id, data_type, display_name, unit, expected_interval_ms FROM signal_definitions WHERE tenant_id = :tenant_id AND id = ANY(:ids)",
+            "SELECT id, version, status, key, resource_id, data_type, display_name, unit, expected_interval_ms, raw_inherit FROM signal_definitions WHERE tenant_id = :tenant_id AND id = ANY(:ids)",
             {"tenant_id": tenant_id, "ids": known},
         )
     } if known else {}
@@ -396,10 +410,12 @@ async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor:
     unchanged: list[str] = []
     edges: set[UUID] = set()
     local_changed = False
+    raw_notify = False
     now = utcnow()
     for signal_id, signal, check in planned:
         before: dict[str, Any] = {}
         after: dict[str, Any] = {}
+        current_raw = True if signal.get("raw_inherit") is None else bool(signal.get("raw_inherit"))
         if unit is not None and (signal.get("unit") or "") != unit:
             before["unit"], after["unit"] = signal.get("unit"), unit
         if "expected_interval_ms" in sent and signal.get("expected_interval_ms") != body.expected_interval_ms:
@@ -407,19 +423,30 @@ async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor:
         if check is not None:
             before["round_digits"] = (sources[signal_id].get("address_json") or {}).get("round_digits")
             after["round_digits"] = body.round_digits
+        if raw_provided and current_raw != raw_target:
+            before["raw_inherit"], after["raw_inherit"] = current_raw, raw_target
         if not after:
             unchanged.append(str(signal_id))
             continue
+        new_raw = after.get("raw_inherit", current_raw)
+        raw_changed = "raw_inherit" in after
+        if raw_changed:
+            raw_notify = True
         bumped = await fetch_one(
             session,
             """
             UPDATE signal_definitions
-            SET unit = :unit, expected_interval_ms = :interval, version = version + 1, updated_at = :now
+            SET unit = :unit, expected_interval_ms = :interval,
+                raw_inherit = :raw_inherit,
+                raw_policy_changed_at = CASE WHEN :raw_changed THEN :now ELSE raw_policy_changed_at END,
+                version = version + 1, updated_at = :now
             WHERE id = :id AND tenant_id = :tenant_id AND version = :version RETURNING version
             """,
             {
                 "unit": after.get("unit", signal.get("unit")),
                 "interval": after.get("expected_interval_ms", signal.get("expected_interval_ms")),
+                "raw_inherit": new_raw,
+                "raw_changed": raw_changed,
                 "now": now,
                 "id": signal_id,
                 "tenant_id": tenant_id,
@@ -444,6 +471,7 @@ async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor:
                 "data_type": signal.get("data_type"),
                 "unit": after.get("unit", signal.get("unit")),
                 "expected_interval_ms": after.get("expected_interval_ms", signal.get("expected_interval_ms")),
+                "raw_inherit": new_raw,
                 "origin_resource_id": str(signal["resource_id"]) if signal.get("resource_id") else None,
                 "status": "ACTIVE",
                 "version": int(bumped["version"]),
@@ -451,7 +479,7 @@ async def bulk_properties_signals(session: AsyncSession, tenant_id: UUID, actor:
             },
         )
         updated.append({"signal_id": str(signal_id), "version": int(bumped["version"]), "changed": sorted(k for k in after if k != "version")})
-    if local_changed:
+    if local_changed or raw_notify:
         await _notify_config_changed(session, tenant_id)
     return {"updated": updated, "unchanged": unchanged, "count": len(updated)}
 
@@ -474,6 +502,12 @@ async def bulk_action_signals(session: AsyncSession, tenant_id: UUID, actor: UUI
     ids = [as_uuid(row["id"]) for row in owned]
     if not ids:
         return {"affected": 0, "action": action}
+    if action == "delete":
+        if len(set(requested)) != len(ids) or not body.versions:
+            raise AppError(409,"DELETE_SCOPE_CHANGED","Reload the selected signals before deleting.")
+        for sid in sorted(ids):
+            await delete_signal(session,tenant_id,actor,sid,correlation_id,version=body.versions.get(str(sid)))
+        return {"affected":len(ids),"action":action}
     now = utcnow()
     if action == "enable":
         await _set_binding_enabled(session, ids, True)
@@ -481,18 +515,11 @@ async def bulk_action_signals(session: AsyncSession, tenant_id: UUID, actor: UUI
     elif action == "disable":
         await _set_binding_enabled(session, ids, False)
         await execute(session, "UPDATE signal_definitions SET version = version + 1, updated_at = :now WHERE id = ANY(:ids) AND tenant_id = :tenant_id", {"now": now, "ids": ids, "tenant_id": tenant_id})
-    else:
-        await execute(session, "UPDATE signal_definitions SET status = 'ARCHIVED', archived_at = COALESCE(archived_at, :now), version = version + 1, updated_at = :now WHERE id = ANY(:ids) AND tenant_id = :tenant_id", {"now": now, "ids": ids, "tenant_id": tenant_id})
-        await _set_binding_enabled(session, ids, False)
     await _notify_config_changed(session, tenant_id)
     from factorix.application.replication.catalog_export import emit_catalog_change_safely
 
     for row in owned:
         sid = as_uuid(row["id"])
-        if action == "delete":
-            await emit_catalog_change_safely(session, tenant_id=tenant_id, entity_kind="signal", entity_id=sid,
-                                             operation="TOMBSTONE", payload={"status": "ARCHIVED"})
-            continue
         await emit_catalog_change_safely(
             session,
             tenant_id=tenant_id,

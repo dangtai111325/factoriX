@@ -128,7 +128,15 @@ async def test_samples_every_period_even_when_nothing_changes(world: World) -> N
     assert [rows[0]["body"] for rows in world.writes][-1] == '{"t":21.5,"p":"2026-11-09T10:00:01.000Z"}'
     message = world.flushed[-1]
     assert message["kind"] == "model_body" and message["group_id"] == model
-    assert message["payload"] == {"type": "model_body", "group_id": model, "body": '{"t":21.5,"p":"2026-11-09T10:00:01.000Z"}', "sampled_at": "2026-11-09T10:00:01.000Z", "errors": []}
+    assert message["payload"] == {
+        "type": "model_body",
+        "group_id": model,
+        "body": '{"t":21.5,"p":"2026-11-09T10:00:01.000Z"}',
+        "sampled_at": "2026-11-09T10:00:01.000Z",
+        "errors": [],
+        # The fixture provides a temperature value without a quality verdict.
+        "fields": [{"path": "t", "quality": "no_data", "reason": "source no_data"}, {"path": "p", "quality": "good"}],
+    }
     assert world.log.count("commit") == 2 and world.latest_queries == 2  # one latest query per tick
 
 

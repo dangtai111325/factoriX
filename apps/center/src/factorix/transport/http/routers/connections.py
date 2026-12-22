@@ -11,7 +11,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.installation import require_capability
-from factorix.application.replication.adapters import list_replica_connections
+from factorix.application.replication.adapters import (
+    get_replica_connection,
+    list_replica_connections,
+    list_unified_connections,
+)
 from factorix.modules import collect
 from factorix.modules.collect import CaptureIn, ConnectionIn, ConnectionPatch, TestIn
 from factorix.modules.common import execute, fetch_all, fetch_one, jsonb, parse_uuid
@@ -59,18 +63,43 @@ async def connections(
     site_id: str | None = None,
     status: str | None = None,
     origin_installation_id: str | None = None,
+    q: str | None = None,
+    limit: int | None = None,
+    cursor: str | None = None,
+    offset: int | None = None,
     principal: dict[str, Any] = Depends(admin),
     session: AsyncSession = Depends(db_session),
 ) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
-    items = [] if origin_installation_id else list(await collect.list_connections(session, tenant_id, protocol=protocol, site_id=site_id, status=status))
-    if not site_id:
-        items.extend(
-            await list_replica_connections(
-                session, tenant_id, protocol=protocol, status=status, origin_installation_id=origin_installation_id
+    paginated = any(value is not None for value in (q, limit, cursor, offset))
+    if not paginated:
+        # Preserve the legacy exact response shape (`{"items": [...]}`) for existing clients/tests.
+        items = [] if origin_installation_id else list(await collect.list_connections(session, tenant_id, protocol=protocol, site_id=site_id, status=status))
+        if not site_id:
+            items.extend(
+                await list_replica_connections(
+                    session, tenant_id, protocol=protocol, status=status, origin_installation_id=origin_installation_id
+                )
             )
-        )
-    return {"items": items}
+        return {"items": items}
+    local_items = (
+        []
+        if origin_installation_id
+        else list(await collect.list_connections(session, tenant_id, protocol=protocol, site_id=site_id, status=status))
+    )
+    return await list_unified_connections(
+        session,
+        tenant_id,
+        local_items=local_items,
+        include_replica=not site_id,
+        protocol=protocol,
+        status=status,
+        origin_installation_id=origin_installation_id,
+        query=q,
+        limit=200 if limit is None else limit,
+        offset=offset,
+        cursor=cursor,
+    )
 
 
 @router.post("/api/v1/connections", status_code=201)
@@ -83,7 +112,15 @@ async def create_connection(body: ConnectionIn, request: Request, principal: dic
 @router.get("/api/v1/connections/{connection_id}")
 async def connection_detail(connection_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
-    return await collect.get_connection(session, tenant_id, parse_uuid(connection_id))
+    cid = parse_uuid(connection_id)
+    try:
+        return await collect.get_connection(session, tenant_id, cid)
+    except AppError as exc:
+        if exc.status == 404:
+            replica = await get_replica_connection(session, tenant_id, cid)
+            if replica is not None:
+                return replica
+        raise
 
 
 @router.patch("/api/v1/connections/{connection_id}")
@@ -230,7 +267,22 @@ def _job_config(conn: dict[str, Any], mode: str, interval: int | None, source: d
 @router.get("/api/v1/connections/{connection_id}/jobs")
 async def connection_jobs(connection_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
-    conn = await collect.get_connection(session, tenant_id, parse_uuid(connection_id))
+    cid = parse_uuid(connection_id)
+    try:
+        conn = await collect.get_connection(session, tenant_id, cid)
+    except AppError as exc:
+        if exc.status == 404:
+            replica = await get_replica_connection(session, tenant_id, cid)
+            if replica is not None:
+                return {
+                    "items": [],
+                    "read_only": True,
+                    "mirrored": True,
+                    "origin_installation_id": replica.get("origin_installation_id"),
+                    "origin_label": replica.get("origin_label"),
+                    "link_status": replica.get("link_status"),
+                }
+        raise
     return {"items": conn["jobs"]}
 
 

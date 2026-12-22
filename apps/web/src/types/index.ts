@@ -23,10 +23,42 @@ export interface ResourceNode {
   pathCode?: string;
   path_code?: string;
   plantId?: string;
+  siteId?: string;
+  site_id?: string;
+  typeKey?: string;
+  type_key?: string;
   childrenCount?: number;
   signalsCount?: number;
   description?: string;
-  attributes?: Record<string, string>;
+  attributes?: Record<string, any>;
+  /** Read-only Edge mirror attribution (Center unified catalog). */
+  readOnly?: boolean;
+  read_only?: boolean;
+  mirrored?: boolean;
+  ownerKind?: string;
+  owner_kind?: string;
+  originKind?: string;
+  origin_kind?: string;
+  originId?: string;
+  origin_id?: string;
+  originInstallationId?: string;
+  origin_installation_id?: string;
+  originLabel?: string;
+  origin_label?: string;
+  edgeLabel?: string;
+  edge_label?: string;
+  fleetInstallationId?: string;
+  fleet_installation_id?: string;
+  linkStatus?: string;
+  link_status?: string;
+  mountId?: string;
+  mount_id?: string;
+  mountAlias?: string | null;
+  mount_alias?: string | null;
+  isMountRoot?: boolean;
+  is_mount_root?: boolean;
+  readonlyReason?: string;
+  readonly_reason?: string;
   createdAt?: string;
   updatedAt?: string;
 }
@@ -111,6 +143,11 @@ export interface ConnectionItem {
   edgeId?: string;
   edge_id?: string;
   readOnly?: boolean;
+  mirrored?: boolean;
+  ownerKind?: string;
+  originKind?: string;
+  fleetInstallationId?: string;
+  originId?: string;
   originLabel?: string;
   originInstallationId?: string;
   linkStatus?: string;
@@ -137,6 +174,9 @@ export type SignalDataType = 'analog' | 'boolean' | 'integer' | 'string' | 'calc
 
 export type SignalBindingType = StructuredProtocol | 'modbus_register' | 'opcua_node' | 'mqtt_jsonpath' | 'http_json' | 'http_jsonpath' | 'websocket_jsonpath' | 'calculated_ast';
 
+export type EdgeSignalState = Pick<SignalItem,
+  'id' | 'quality' | 'freshness' | 'originInstallationId' | 'originLabel' | 'linkStatus' | 'lastAcquiredAt' | 'receivedTime'>;
+
 export interface SignalItem {
   id: string;
   name: string;
@@ -148,6 +188,9 @@ export interface SignalItem {
   enabled?: boolean;
   qualityReason?: string;
   expectedIntervalMs?: number;
+  /** Per-signal Raw operational history inherit (default true). Mirrored Edge signals are managed on the origin Edge. */
+  rawInherit?: boolean;
+  rawPolicyChangedAt?: string;
   description?: string;
   connectionId?: string;
   connection_id?: string;
@@ -196,6 +239,11 @@ export interface SignalItem {
   listIndex?: number;
   edgeName?: string;
   readOnly?: boolean;
+  mirrored?: boolean;
+  ownerKind?: string;
+  originKind?: string;
+  fleetInstallationId?: string;
+  originId?: string;
   originLabel?: string;
   originInstallationId?: string;
   linkStatus?: string;

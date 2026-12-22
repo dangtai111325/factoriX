@@ -19,6 +19,7 @@ const labelCls = 'block text-[11px] font-semibold text-[#657794] uppercase mb-1'
 const inputCls = 'w-full px-3 py-2 border border-slate-300 rounded text-[13px] focus:outline-none focus:border-blue-500 disabled:bg-slate-100 disabled:text-slate-400';
 
 type RoundMode = 'keep' | 'set' | 'remove';
+type RawMode = 'keep' | 'inherit' | 'off';
 
 const NUMERIC = new Set([
   'analog',
@@ -68,6 +69,7 @@ export const BulkPropertiesDialog: React.FC<BulkPropertiesDialogProps> = ({ isOp
   const [intervalMs, setIntervalMsValue] = useState('1000');
   const [roundMode, setRoundMode] = useState<RoundMode>('keep');
   const [roundDigits, setRoundDigits] = useState('1');
+  const [rawMode, setRawMode] = useState<RawMode>('keep');
   const [saving, setSaving] = useState(false);
   const savingRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
@@ -88,6 +90,7 @@ export const BulkPropertiesDialog: React.FC<BulkPropertiesDialogProps> = ({ isOp
     setRoundMode('keep');
     const sharedRound = common(signals.map((s) => (s.addressJson as Record<string, unknown> | undefined)?.round_digits ?? null));
     setRoundDigits(sharedRound === null || sharedRound === undefined ? '1' : String(sharedRound));
+    setRawMode('keep');
     setError(null);
     setItemErrors([]);
     // Initialise once per opening; later changes of the live signal list must not reset the form.
@@ -106,7 +109,7 @@ export const BulkPropertiesDialog: React.FC<BulkPropertiesDialogProps> = ({ isOp
   if (!isOpen) return null;
 
   const names = new Map(signals.map((s) => [s.id, s.displayName || s.key || s.name]));
-  const nothingChosen = !setUnit && !changeInterval && roundMode === 'keep';
+  const nothingChosen = !setUnit && !changeInterval && roundMode === 'keep' && rawMode === 'keep';
 
   const validate = (): string | null => {
     if (nothingChosen) return 'Tick at least one property to change.';
@@ -142,6 +145,8 @@ export const BulkPropertiesDialog: React.FC<BulkPropertiesDialogProps> = ({ isOp
       if (changeInterval) body.expected_interval_ms = Number(intervalMs);
       if (roundMode === 'set') body.round_digits = Number(roundDigits);
       if (roundMode === 'remove') body.round_digits = null;
+      if (rawMode === 'inherit') body.raw_inherit = true;
+      if (rawMode === 'off') body.raw_inherit = false;
       const result = await api<{ count?: number; unchanged?: string[] }>('/api/v1/signals/bulk-properties', {
         method: 'POST',
         body: JSON.stringify(body),
@@ -278,6 +283,34 @@ export const BulkPropertiesDialog: React.FC<BulkPropertiesDialogProps> = ({ isOp
                   {roundBlocked
                     ? `Not available: ${nonNumeric.length ? `${nonNumeric.length} selected signal${nonNumeric.length === 1 ? ' is' : 's are'} not numeric` : ''}${nonNumeric.length && unbound.length ? '; ' : ''}${unbound.length ? `${unbound.length} ${unbound.length === 1 ? 'has' : 'have'} no source` : ''}.`
                     : 'Rounding is part of the source address: the collector receives a new configuration and rounds new values.'}
+                </p>
+              </fieldset>
+
+              <fieldset className="border border-slate-200 rounded-lg p-3 space-y-2">
+                <legend className="px-1 text-[11px] font-semibold text-[#657794] uppercase">Raw operational history</legend>
+                <div className="flex flex-wrap gap-x-4 gap-y-1.5">
+                  {(
+                    [
+                      ['keep', 'Keep as is'],
+                      ['inherit', 'Inherit (follow installation Raw policy)'],
+                      ['off', 'Off (stop new Raw history)'],
+                    ] as Array<[RawMode, string]>
+                  ).map(([value, label]) => (
+                    <label key={value} className="inline-flex items-center gap-1.5 cursor-pointer">
+                      <input
+                        type="radio"
+                        name={`${titleId}-raw`}
+                        value={value}
+                        checked={rawMode === value}
+                        onChange={() => setRawMode(value)}
+                      />
+                      <span>{label}</span>
+                    </label>
+                  ))}
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  Off stops new Raw operational history for the selected signals. Live values, data models and Managed recording continue;
+                  existing Raw history is kept until retention, and Raw Historian/Dashboard views and replication history may show a gap while off.
                 </p>
               </fieldset>
             </div>

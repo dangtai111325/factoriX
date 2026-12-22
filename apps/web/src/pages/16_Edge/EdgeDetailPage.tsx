@@ -1,4 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import { useStatusRefresh } from './useStatusRefresh';
+import React, { useCallback, useState } from 'react';
 import {
   ArrowLeft,
   Loader2,
@@ -14,10 +15,9 @@ import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
-import { ModalPortal } from '../../components/modals/ModalPortal';
 import { useApp } from '../../store/AppContext';
+import { EdgeMountPreview } from '../../features/edge/EdgeMountPreview';
 import {
-  attachOrMoveMount,
   detachMount,
   getFleetEdgeDetail,
   getFleetEdgeMirrors,
@@ -43,39 +43,22 @@ export const EdgeDetailPage: React.FC = () => {
   const tab = (searchParams.get('tab') as DetailTab) || 'overview';
   const [edge, setEdge] = useState<FleetEdgeItem | null>(null);
   const [mirrors, setMirrors] = useState<EdgeMirrorTabsResponse | null>(null);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   const [mountOpen, setMountOpen] = useState(false);
-  const [mountParentId, setMountParentId] = useState('');
-  const [mountAlias, setMountAlias] = useState('');
   const [revokeOpen, setRevokeOpen] = useState(false);
 
-  const load = useCallback(async () => {
-    if (!edgeId) return;
-    setLoading(true);
-    setError(null);
-    try {
-      const [detail, mir] = await Promise.all([
-        getFleetEdgeDetail(edgeId),
-        getFleetEdgeMirrors(edgeId),
-      ]);
+  const read = useCallback(async () => {
+    if (!edgeId) throw new Error('Select an Edge to load its details.');
+    const [detail, mir] = await Promise.all([getFleetEdgeDetail(edgeId), getFleetEdgeMirrors(edgeId)]);
+    return () => {
       setEdge(detail);
       setMirrors(mir);
-      setMountParentId(detail.center_parent_id || '');
-      setMountAlias(detail.mount_alias || '');
-    } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Could not load Edge detail.');
-    } finally {
-      setLoading(false);
-    }
+    };
   }, [edgeId]);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { load, loading, refreshStatus } = useStatusRefresh(read, busy || mountOpen || revokeOpen);
 
   const setTab = (next: DetailTab) => setSearchParams({ tab: next });
 
@@ -139,27 +122,6 @@ export const EdgeDetailPage: React.FC = () => {
     }
   };
 
-  const handleSaveMount = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!edgeId) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await attachOrMoveMount(edgeId, {
-        center_parent_id: mountParentId || null,
-        alias: mountAlias.trim() || null,
-      });
-      notifyCatalogChanged('edge');
-      setMountOpen(false);
-      setNotice('Edge hierarchy mount updated cleanly with stable mapped IDs.');
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Mount update failed.');
-    } finally {
-      setBusy(false);
-    }
-  };
-
   const handleDetach = async () => {
     if (!edgeId) return;
     setBusy(true);
@@ -195,6 +157,36 @@ export const EdgeDetailPage: React.FC = () => {
     health.center_paused && 'Center Paused',
     health.security_suspended && 'Security Suspended',
   ].filter(Boolean);
+  const syncAxes = (axes?.sync_health ?? {}) as Record<string, unknown>;
+  const metricNumber = (value: unknown): number | null =>
+    typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
+  const pendingCount = metricNumber(syncAxes.pending_outbox);
+  const pendingStreams = metricNumber(syncAxes.pending_streams);
+  const oldestPending = metricNumber(syncAxes.oldest_pending_s);
+  const pendingDisplay =
+    pendingCount !== null
+      ? String(pendingCount)
+      : pendingStreams !== null && pendingStreams > 0
+        ? `${String(pendingStreams)} stream${pendingStreams === 1 ? '' : 's'}`
+        : '—';
+  const syncProgress = edge?.sync_progress;
+  const syncProgressText = (() => {
+    if (!syncProgress || syncProgress === 'UNKNOWN') return 'Unknown — not measured yet';
+    if (syncProgress === 'REVOKED') return 'Revoked — trust is revoked';
+    if (syncProgress === 'PAUSED') return 'Paused — synchronization is paused';
+    if (syncProgress === 'EMPTY') return 'Empty — no pending queue measured';
+    if (syncProgress === 'CATCHING_UP') {
+      const reasons: string[] = [];
+      if (oldestPending !== null && oldestPending > 12) reasons.push(`oldest pending ${oldestPending.toFixed(1)} s > 12 s`);
+      if (pendingCount !== null && pendingCount > 500) reasons.push(`${pendingCount} pending > 500`);
+      return `Catching up — ${reasons.length ? reasons.join('; ') : 'delivery is behind'}`;
+    }
+    const details: string[] = [];
+    if (pendingCount !== null) details.push(`${pendingCount} pending`);
+    else if (pendingStreams !== null && pendingStreams > 0) details.push(`${pendingStreams} stream${pendingStreams === 1 ? '' : 's'} with pending head`);
+    if (oldestPending !== null) details.push(`oldest ${oldestPending.toFixed(1)} s`);
+    return `Transmitting normally${details.length ? ` — ${details.join(', ')}` : ''}`;
+  })();
 
   return (
     <div className="space-y-5 pb-10 animate-in fade-in duration-200">
@@ -244,6 +236,7 @@ export const EdgeDetailPage: React.FC = () => {
       </div>
 
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">{notice}</div>}
+      {refreshStatus}
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
 
       {/* Tabs */}
@@ -278,9 +271,12 @@ export const EdgeDetailPage: React.FC = () => {
             <div><strong>Runtime Health:</strong> {edge.runtime_health} · Acquisition {axisHealth('runtime_health', 'acquisition_ok')} · Ingestion {axisHealth('runtime_health', 'ingestion_ok')}</div>
             <div><strong>OT Connections:</strong> {axisValue('ot_connection_health', 'healthy', health.healthy_connections)} / {axisValue('ot_connection_health', 'total', health.local_connections)} healthy</div>
             <div><strong>Storage Health:</strong> PostgreSQL {axisHealth('storage_health', 'postgres_ok')} · TDengine {axisHealth('storage_health', 'tdengine_ok')}</div>
-            <div><strong>Sync Health:</strong> {axisValue('sync_health', 'pending_outbox')} pending · {axisValue('sync_health', 'pending_bytes')} bytes · {axisValue('sync_health', 'quarantined')} quarantined</div>
+            <div><strong>Sync Progress:</strong> {syncProgressText}</div>
+            <div><strong>Sync Health:</strong> {pendingDisplay} pending · {axisValue('sync_health', 'pending_bytes')} bytes · {axisValue('sync_health', 'quarantined')} quarantined</div>
             <div><strong>Metadata Health:</strong> Catalog revision {mirrors?.catalog_revision ?? edge.catalog_revision} · {axisValue('metadata_health', 'pushed_catalog_rev')} pushed</div>
-            <div><strong>Data Freshness:</strong> {axisValue('data_freshness', 'good_signals')} good · {axisValue('data_freshness', 'stale_or_bad_signals')} stale / bad</div>
+            <div><strong>Data Freshness (Edge report):</strong> {axisValue('data_freshness', 'good_signals')} fresh good · {axisValue('data_freshness', 'delayed_signals')} delayed · {axisValue('data_freshness', 'stale_or_bad_signals')} stale / bad · {axisValue('data_freshness', 'no_data_signals')} no data</div>
+            <div><strong>Source Quality:</strong> {axisValue('data_freshness', 'source_good_signals')} Good before transport freshness checks</div>
+            <div><strong>Oldest Pending:</strong> {oldestPending !== null ? `${oldestPending.toFixed(1)} s` : '—'}</div>
             <div><strong>Pause State:</strong> {pauseReasons.join(' · ') || (health.effective_paused ? 'Paused' : 'Active')}</div>
             <div><strong>Mount Status:</strong> {edge.mount_status} {edge.mount_alias ? `(${edge.mount_alias})` : ''}</div>
             <div><strong>Last Seen:</strong> {edge.last_seen_at ? new Date(edge.last_seen_at).toLocaleString() : 'Never'}</div>
@@ -302,7 +298,12 @@ export const EdgeDetailPage: React.FC = () => {
                   Detach mount
                 </Button>
               )}
-              <Button variant="primary" size="sm" onClick={() => setMountOpen(true)}>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={() => setMountOpen(true)}
+                disabled={!edge || edge.enrollment_state === 'REVOKED'}
+              >
                 {edge?.mount_status === 'ACTIVE' ? 'Move / Edit Mount' : 'Attach to Asset Hierarchy'}
               </Button>
             </div>
@@ -426,33 +427,17 @@ export const EdgeDetailPage: React.FC = () => {
         </Card>
       )}
 
-      {mountOpen && (
-        <ModalPortal>
-          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
-          <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-md shadow-xl space-y-4">
-            <h2 className="text-[17px] font-bold text-[#111B37]">Attach or Move Edge Mount</h2>
-            <form onSubmit={(e) => void handleSaveMount(e)} className="space-y-3">
-              <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center Parent Resource</label>
-                <select value={mountParentId} onChange={(e) => setMountParentId(e.target.value)} className="fx-input w-full">
-                  <option value="">Virtual enterprise root</option>
-                  {centerResources.map((r) => (
-                    <option key={r.id} value={r.id}>{r.name} ({r.code})</option>
-                  ))}
-                </select>
-              </div>
-              <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Mount Alias (optional)</label>
-                <input value={mountAlias} onChange={(e) => setMountAlias(e.target.value)} className="fx-input w-full" maxLength={100} />
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="secondary" type="button" onClick={() => setMountOpen(false)}>Cancel</Button>
-                <Button variant="primary" type="submit" disabled={busy}>Save mount</Button>
-              </div>
-            </form>
-          </div>
-          </div>
-        </ModalPortal>
+      {mountOpen && edgeId && (
+        <EdgeMountPreview
+          edgeId={edgeId}
+          centerResources={centerResources}
+          onClose={() => setMountOpen(false)}
+          onSaved={async () => {
+            notifyCatalogChanged('edge');
+            setNotice('Edge hierarchy updated.');
+            await load();
+          }}
+        />
       )}
 
       {revokeOpen && edge && (

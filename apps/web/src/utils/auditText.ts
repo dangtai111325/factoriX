@@ -44,6 +44,14 @@ const EVENTS: Record<string, Verb> = {
   RESOURCE_CREATE: { verb: 'added', noun: 'resource' },
   RESOURCE_UPDATE: { verb: 'updated', noun: 'resource' },
   RESOURCE_MOVE: { verb: 'moved', noun: 'resource' },
+  RESOURCE_INSERT: { verb: 'inserted a hierarchy level at', noun: 'resource' },
+  RESOURCE_PROMOTE: { verb: 'archived', noun: 'resource', tone: 'warning' },
+  RESOURCE_DELETE: { verb: 'permanently deleted', noun: 'resource', tone: 'warning' },
+  RESOURCE_DELETE_LINEAGE: { verb: 'recorded containment history for', noun: 'resource' },
+  RESOURCE_REFERENCE_ADD: { verb: 'added a reference on', noun: 'resource' },
+  RESOURCE_REFERENCE_REMOVE: { verb: 'removed a reference from', noun: 'resource' },
+  RESOURCE_ATTRIBUTE_RESET: { verb: 'reset an inherited property on', noun: 'resource' },
+  RESOURCE_CLONE: { verb: 'created a copy as', noun: 'resource' },
   RESOURCE_ARCHIVE: { verb: 'archived', noun: 'resource', tone: 'warning' },
   RESOURCE_RESTORE: { verb: 'restored', noun: 'resource', tone: 'success' },
   SITE_CREATE: { verb: 'added site', noun: '' },
@@ -483,7 +491,7 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
   }
 
   const noun = spec.noun === undefined ? '' : spec.noun;
-  const targetText = NO_TARGET.has(eventType) ? '' : target || (noun ? `a ${noun}` : '');
+  const targetText = NO_TARGET.has(eventType) ? '' : target || (noun ? `${article(noun)} ${noun}` : '');
   let action = targetText ? `${spec.verb} ${targetText}` : spec.verb;
 
   let detail: string | undefined;
@@ -494,6 +502,39 @@ export function describeAudit(row: AuditRow, lookups: AuditLookups): AuditText {
     case 'RESOURCE_MOVE': {
       const parentName = lookups.names.get(str(after.parent_id));
       detail = parentName ? `now under ${parentName}` : undefined;
+      break;
+    }
+    case 'RESOURCE_INSERT': {
+      const inserted = clean(str(after.new_resource_name)) || 'a hierarchy level';
+      const placement = before.mode === 'wrap_resource' ? 'above' : before.mode === 'under_parent' ? 'under' : 'at';
+      action = `inserted ${inserted} ${placement} ${targetText}`;
+      break;
+    }
+    case 'RESOURCE_PROMOTE':
+    case 'RESOURCE_DELETE': {
+      const promoted = countOf(after.promoted_children);
+      if (promoted > 0) detail = `Promoted ${plural(promoted, 'direct child', 'direct children')}`;
+      break;
+    }
+    case 'RESOURCE_REFERENCE_ADD': {
+      const referenceName = lookups.names.get(str(after.target_id)) || clean(str(after.target_name));
+      if (referenceName) detail = `References ${referenceName}`;
+      break;
+    }
+    case 'RESOURCE_REFERENCE_REMOVE': {
+      const otherId = str(before.from_id) === entityId ? str(before.to_id) : str(before.from_id);
+      const referenceName = lookups.names.get(otherId);
+      if (referenceName) detail = `Reference to ${referenceName} removed`;
+      break;
+    }
+    case 'RESOURCE_ATTRIBUTE_RESET': {
+      const attribute = clean(str(after.attribute || before.attribute));
+      if (attribute) detail = `${attribute} now uses its inherited value`;
+      break;
+    }
+    case 'RESOURCE_CLONE': {
+      const sourceName = lookups.names.get(str(after.source_id || before.source_id));
+      if (sourceName) detail = `Copied from ${sourceName}`;
       break;
     }
     case 'RESOURCE_ARCHIVE': {

@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.live.freshness_service import freshness_service
+from factorix.application.replication.mounts import assert_not_mirrored_id
 from factorix.domain.source_address import AddressCheck, validate_address_patch
 from factorix.modules.common import (
     as_uuid,
@@ -236,11 +237,18 @@ def _source_view(source: dict[str, Any] | None, *, address: dict[str, Any] | Non
 
 
 async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, signal_id: UUID, body: SignalPatch, correlation_id: str) -> dict[str, Any]:
+    await assert_not_mirrored_id(session, tenant_id, signal_id)
     current = await _signal(session, tenant_id, signal_id)
     if int(current["version"]) != body.version:
         raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This signal was modified elsewhere. Reload it and try again.")
     if current["status"] != "ACTIVE":
         raise AppError(409, "ARCHIVED", "Archived signals cannot be modified.")
+    if "raw_inherit" in body.model_fields_set and body.raw_inherit is None:
+        raise AppError(422, "RAW_INHERIT", "Raw inherit must be true or false.", field_errors=[{"path": "raw_inherit", "code": "RAW_INHERIT"}])
+    raw_inherit_provided = "raw_inherit" in body.model_fields_set
+    previous_raw_inherit = True if current.get("raw_inherit") is None else bool(current.get("raw_inherit"))
+    new_raw_inherit = bool(body.raw_inherit) if raw_inherit_provided else previous_raw_inherit
+    raw_changed = raw_inherit_provided and new_raw_inherit != previous_raw_inherit
     if body.expected_interval_ms is not None and not (100 <= body.expected_interval_ms <= 86_400_000):
         raise AppError(422, "INTERVAL", "Expected interval must be between 100 ms and one day.", field_errors=[{"path": "expected_interval_ms", "code": "RANGE"}])
     if body.address_patch is not None and body.connection_id:
@@ -259,12 +267,16 @@ async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sign
             )
         if address_check.address == (source or {}).get("address_json"):
             address_check = None  # nothing to change
+    now = utcnow()
     updated = await execute_rowcount(
         session,
         """
         UPDATE signal_definitions
         SET display_name = :display_name, description = :description, unit = :unit,
-            expected_interval_ms = :interval, version = version + 1, updated_at = :now
+            expected_interval_ms = :interval,
+            raw_inherit = :raw_inherit,
+            raw_policy_changed_at = CASE WHEN :raw_changed THEN :now ELSE raw_policy_changed_at END,
+            version = version + 1, updated_at = :now
         WHERE id = :id AND tenant_id = :tenant_id AND version = :version
         """,
         {
@@ -272,7 +284,9 @@ async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sign
             "description": body.description if body.description is not None else current["description"],
             "unit": body.unit if body.unit is not None else current["unit"],
             "interval": body.expected_interval_ms if body.expected_interval_ms is not None else current["expected_interval_ms"],
-            "now": utcnow(),
+            "raw_inherit": new_raw_inherit,
+            "raw_changed": raw_changed,
+            "now": now,
             "id": signal_id,
             "tenant_id": tenant_id,
             "version": body.version,
@@ -281,7 +295,7 @@ async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sign
     if updated != 1:
         raise AppError(409, "RESOURCE_VERSION_CONFLICT", "This signal was modified elsewhere. Reload it and try again.")
     edges: set[UUID] = set()
-    config_changed = False
+    config_changed = raw_changed
     new_field_id: UUID | None = None
     if address_check is not None and source is not None:
         new_field_id = await _readdress(session, signal_id, source, address_check)
@@ -302,10 +316,11 @@ async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sign
         actor_id=actor,
         entity_type="signal",
         entity_id=signal_id,
-        before={"display_name": current["display_name"], "version": current["version"]},
+        before={"display_name": current["display_name"], "version": current["version"], **({"raw_inherit": previous_raw_inherit} if raw_inherit_provided else {})},
         after={
             "display_name": (body.display_name or "").strip() or current["display_name"],
             "version": int(current["version"]) + 1,
+            **({"raw_inherit": new_raw_inherit} if raw_inherit_provided else {}),
             **({"enabled": body.enabled} if body.enabled is not None else {}),
             **({"connection_id": body.connection_id} if body.connection_id else {}),
             **({"address": address_check.address} if address_check is not None else {}),
@@ -343,6 +358,7 @@ async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sign
             "data_type": result.get("data_type"),
             "unit": result.get("unit"),
             "expected_interval_ms": result.get("expected_interval_ms"),
+            "raw_inherit": result.get("raw_inherit", new_raw_inherit),
             "origin_resource_id": result.get("resource_id"),
             "status": result.get("status"),
             "version": result.get("version"),
@@ -351,17 +367,40 @@ async def patch_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, sign
     return result
 
 
-async def delete_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, signal_id: UUID, correlation_id: str) -> dict[str, Any]:
-    sig = await _signal(session, tenant_id, signal_id)
-    now = utcnow()
-    await execute(session, "UPDATE signal_definitions SET status = 'ARCHIVED', archived_at = COALESCE(archived_at, :now), version = version + 1, updated_at = :now WHERE id = :id AND tenant_id = :tenant_id", {"now": now, "id": signal_id, "tenant_id": tenant_id})
-    await _set_binding_enabled(session, [signal_id], False)
-    await _notify_config_changed(session, tenant_id)
-    await audit(session, tenant_id=tenant_id, event_type="SIGNAL_DELETE", actor_id=actor, entity_type="signal", entity_id=signal_id, before={"status": sig["status"]}, after={"status": "ARCHIVED"}, correlation_id=correlation_id)
-    from factorix.application.replication.catalog_export import emit_catalog_change_safely
-
-    await emit_catalog_change_safely(session, tenant_id=tenant_id, entity_kind="signal", entity_id=signal_id, operation="TOMBSTONE", payload={"status": "ARCHIVED"})
-    return {"id": str(signal_id), "status": "ARCHIVED"}
+async def delete_signal(session: AsyncSession, tenant_id: UUID, actor: UUID, signal_id: UUID, correlation_id: str, *, version: int | None = None) -> dict[str, Any]:
+    params = {"tenant_id":tenant_id,"id":signal_id,"needle":f"%{signal_id}%"}
+    sig = await fetch_one(session,"SELECT * FROM signal_definitions WHERE tenant_id=:tenant_id AND id=:id FOR UPDATE",params)
+    if sig is None:
+        raise AppError(404,"NOT_FOUND","Signal not found.")
+    if version is None or int(sig["version"]) != version:
+        raise AppError(409,"VERSION_CONFLICT","Reload the signal before deleting it.")
+    checks = (
+        ("Bindings", "SELECT 1 FROM signal_bindings WHERE signal_id=:id"),
+        ("Formula", "SELECT 1 FROM formula_definitions WHERE signal_id=:id"),
+        ("Formula dependency", "SELECT 1 FROM formula_dependencies WHERE dependency_signal_id=:id"),
+        ("Model references", "SELECT 1 FROM model_refs WHERE tenant_id=:tenant_id AND ref_kind='signal' AND ref_id=:id"),
+        ("Recording bindings", "SELECT 1 FROM storage_bindings WHERE tenant_id=:tenant_id AND signal_id=:id"),
+        ("Storage field bindings", "SELECT 1 FROM storage_field_bindings WHERE tenant_id=:tenant_id AND signal_id=:id"),
+        ("Storage physical registry", "SELECT 1 FROM storage_physical_registry WHERE tenant_id=:tenant_id AND signal_id=:id"),
+        ("Storage dependencies", "SELECT 1 FROM storage_dependencies WHERE tenant_id=:tenant_id AND target_id=:id"),
+        ("Dashboard references", "SELECT 1 FROM dashboards WHERE tenant_id=:tenant_id AND draft_json::text ILIKE :needle"),
+        ("Dashboard history", "SELECT 1 FROM dashboard_revisions r JOIN dashboards d ON d.id=r.dashboard_id WHERE d.tenant_id=:tenant_id AND COALESCE(r.document_json::text,r.widget_configs_json::text) ILIKE :needle"),
+        ("Templates", "SELECT 1 FROM dashboard_templates WHERE tenant_id=:tenant_id AND document_json::text ILIKE :needle"),
+        ("Storage drafts", "SELECT 1 FROM storage_object_drafts WHERE tenant_id=:tenant_id AND spec_json::text ILIKE :needle"),
+        ("Pending capture", "SELECT 1 FROM replication_capture_intents WHERE tenant_id=:tenant_id AND source_id=:id AND source_kind='signal' AND state='PENDING'"),
+        ("Pending replication", "SELECT 1 FROM replication_outbox WHERE tenant_id=:tenant_id AND source_id=:id AND source_kind='signal' AND state IN ('PREPARED','READY','IN_FLIGHT','RECEIPTED','REPAIR','GAP')"),
+    )
+    blockers = [label for label,sql in checks if await fetch_one(session,sql+" LIMIT 1",params)]
+    if blockers:
+        raise AppError(409,"DELETE_BLOCKED","Signal has retained dependencies: "+", ".join(blockers))
+    await execute(session,"DELETE FROM latest_signal_state WHERE tenant_id=:tenant_id AND signal_id=:id",params)
+    if await execute_rowcount(session,"DELETE FROM signal_definitions WHERE tenant_id=:tenant_id AND id=:id AND version=:version",{**params,"version":version}) != 1:
+        raise AppError(409,"VERSION_CONFLICT","Signal changed during deletion.")
+    from factorix.application.replication.catalog_export import record_catalog_change
+    await record_catalog_change(session,tenant_id=tenant_id,entity_kind="signal",entity_id=signal_id,operation="TOMBSTONE",payload={"status":"DELETED"})
+    await _notify_config_changed(session,tenant_id)
+    await audit(session,tenant_id=tenant_id,event_type="SIGNAL_DELETE",actor_id=actor,entity_type="signal",entity_id=signal_id,before={"status":sig["status"],"version":version},after={"status":"DELETED"},correlation_id=correlation_id)
+    return {"id":str(signal_id),"status":"DELETED"}
 
 
 async def _signal(session: AsyncSession, tenant_id: UUID, signal_id: UUID) -> dict[str, Any]:
@@ -388,6 +427,7 @@ async def list_signals(session: AsyncSession, tenant_id: UUID, *, resource_id: s
         session,
         f"""
         SELECT s.id, s.key, s.display_name, s.data_type, s.unit, s.category, s.resource_id, s.version, s.expected_interval_ms,
+               s.raw_inherit, s.raw_policy_changed_at,
                r.code AS resource_code, r.name AS resource_name, r.path_code,
                c.id AS connection_id, c.name AS connection_name, c.protocol AS connection_protocol, c.status AS connection_status,
                c.edge_id AS edge_id, NULL::text AS edge_name,
@@ -417,6 +457,7 @@ async def list_signals(session: AsyncSession, tenant_id: UUID, *, resource_id: s
     for row in rows:
         if row.get("data_type") == "bool":
             row["data_type"] = "boolean"
+        row["raw_inherit"] = True if row.get("raw_inherit") is None else bool(row["raw_inherit"])
         row["signal_id"] = str(row["id"])
         # Server-side stale threshold (R2-E C1): signal interval, falling back to the job interval. The
         # browser uses this instead of deriving its own threshold from expected_interval_ms.

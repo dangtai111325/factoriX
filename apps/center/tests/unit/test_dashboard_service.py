@@ -428,6 +428,7 @@ async def test_publish_archive_delete_emit_catalog_changes(
         return len(calls)
 
     monkeypatch.setattr(catalog_export, "emit_catalog_change_safely", spy)
+    monkeypatch.setattr(catalog_export, "record_catalog_change", spy)
     d = await publish(await patch(await create(), document=document(kpi())))
     assert calls == [("dashboard", "UPSERT", {
         "name": d["name"], "description": "", "published_revision": 1, "document": d["document"]})]
@@ -542,3 +543,14 @@ async def test_canvas_v2_dangling_bbox_anchor_blocks_publish_without_a_revision(
     blocked = await raises(publish(d))
     assert blocked.code == "PUBLISH_BLOCKED"
     assert store.revisions.get(d["id"], []) == [] and d["published_revision"] is None
+
+
+async def test_delete_journal_failure_retains_dashboard(env,monkeypatch):
+    from factorix.application.replication import catalog_export
+    store,_=env
+    d=await create()
+    async def fail(_s,**kwargs): raise RuntimeError("journal failed")
+    monkeypatch.setattr(catalog_export,"record_catalog_change",fail)
+    with pytest.raises(RuntimeError):
+        await svc.delete_dashboard(SESSION,TENANT,ACTOR,UUID(d["id"]),CID,force=True)
+    assert d["id"] in store.dashboards

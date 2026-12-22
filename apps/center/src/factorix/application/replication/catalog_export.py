@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+from dataclasses import dataclass
+from time import monotonic
 from typing import Any
 from urllib.parse import urlsplit
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -57,34 +59,49 @@ def _allowed_resource_set(
     denied = {str(x) for x in (export_scope.get("denied_resource_ids") or [])}
     mode = str(export_scope.get("mode") or "ALL").upper()
 
-    # Build CONTAINS parent->children adjacency to propagate subtree inclusion/denial cleanly
-    children_of: dict[str, list[str]] = {}
+    children: dict[str, set[str]] = {}
+    for row in resources_rows:
+        if row.get("parent_id"):
+            children.setdefault(str(row["parent_id"]), set()).add(str(row["id"]))
     for rel in relations_rows:
-        if str(rel.get("relation_code")) == "CONTAINS":
-            children_of.setdefault(str(rel["from_id"]), []).append(str(rel["to_id"]))
+        if rel.get("relation_code") == "CONTAINS":
+            children.setdefault(str(rel["from_id"]), set()).add(str(rel["to_id"]))
 
-    if mode == "SELECTED":
-        roots = {str(x) for x in (export_scope.get("resource_ids") or [])} & all_ids
-        allowed: set[str] = set()
-        stack = list(roots)
+    def descendants(roots: set[str]) -> set[str]:
+        seen: set[str] = set()
+        stack = list(roots & all_ids)
         while stack:
-            cur = stack.pop()
-            if cur in allowed or cur in denied:
+            current = stack.pop()
+            if current in seen or current not in all_ids:
                 continue
-            allowed.add(cur)
-            stack.extend(children_of.get(cur, []))
-        return allowed
+            seen.add(current)
+            stack.extend(children.get(current, ()))
+        return seen
 
-    # Mode ALL minus denied subtrees
-    blocked: set[str] = set()
-    stack = [d for d in denied if d in all_ids]
-    while stack:
-        cur = stack.pop()
-        if cur in blocked:
-            continue
-        blocked.add(cur)
-        stack.extend(children_of.get(cur, []))
-    return all_ids - blocked
+    roots = set(_scope_ids(export_scope))
+    included = descendants(roots) if mode == "SELECTED" else all_ids
+    # A selected child cannot override an explicit deny on its parent.
+    return included - descendants(denied)
+
+
+def _scope_ids(scope: dict[str, Any]) -> list[str]:
+    return sorted({str(x) for x in (scope.get("resource_ids") or [])})
+
+
+def _restricted(scope: dict[str, Any]) -> bool:
+    return scope.get("mode") == "SELECTED" or any(
+        scope.get(key) for key in ("denied_resource_ids", "denied_signal_ids", "denied_field_paths")
+    )
+
+
+def _requires_snapshot(scope: dict[str, Any], changes: list[dict[str, Any]]) -> bool:
+    # A redacted snapshot reconciles additions AND removals after a scope change,
+    # subtree operation or restore. Never post unfiltered journal events in a restricted scope.
+    # The connection of a signal lives in a derived COLLECTED_VIA relation. Neither
+    # entity delta is sufficient to create or retire a binding on its own.
+    return _restricted(scope) or any(
+        change["entity_kind"] in {"catalog_snapshot", "signal", "connection"} for change in changes
+    )
 
 
 async def build_catalog_snapshot(
@@ -184,6 +201,8 @@ async def build_catalog_snapshot(
             safe_relations.append(
                 {
                     "origin_id": str(rel["id"]),
+                    "from_kind": "resource",
+                    "to_kind": "resource",
                     "from_origin_id": f_id,
                     "to_origin_id": t_id,
                     "relation_code": str(rel["relation_code"]),
@@ -294,6 +313,91 @@ async def build_catalog_snapshot(
             }
         )
 
+    # Safe cross-entity relations (origin-attributed, allowlist scoped): signal -> connection and
+    # signal -> model. Stable relation origin IDs let snapshots/deltas refresh the same mapped rows.
+    safe_signal_ids = {str(item["origin_id"]) for item in safe_signals}
+    safe_connection_ids = {str(item["origin_id"]) for item in safe_connections}
+    safe_model_ids = {str(item["origin_id"]) for item in safe_models}
+
+    binding_rows = await fetch_all(
+        session,
+        """
+        SELECT b.id AS origin_id, b.signal_id, aj.connection_id
+        FROM signal_bindings b
+        JOIN signal_definitions sd ON sd.id = b.signal_id
+        JOIN source_fields sf ON sf.id = b.source_field_id
+        JOIN acquisition_jobs aj ON aj.id = sf.acquisition_job_id
+        JOIN connections c ON c.id = aj.connection_id
+        WHERE b.valid_to IS NULL
+          AND sd.tenant_id = :tid
+          AND sd.status <> 'ARCHIVED'
+          AND c.tenant_id = :tid
+          AND c.status <> 'ARCHIVED'
+        ORDER BY b.id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    seen_collected: set[tuple[str, str]] = set()
+    for bind in binding_rows:
+        signal_id = str(bind.get("signal_id") or "")
+        connection_id = str(bind.get("connection_id") or "")
+        if signal_id not in safe_signal_ids or connection_id not in safe_connection_ids:
+            continue
+        pair = (signal_id, connection_id)
+        if pair in seen_collected:
+            continue
+        seen_collected.add(pair)
+        safe_relations.append(
+            {
+                "origin_id": str(bind["origin_id"]),
+                "from_kind": "signal",
+                "to_kind": "connection",
+                "from_origin_id": signal_id,
+                "to_origin_id": connection_id,
+                "relation_code": "COLLECTED_VIA",
+                "valid_from": None,
+                "valid_to": None,
+            }
+        )
+
+    model_ref_rows = await fetch_all(
+        session,
+        """
+        SELECT mr.model_id, mr.ref_id AS signal_id
+        FROM model_refs mr
+        JOIN output_groups og ON og.id = mr.model_id
+        WHERE mr.tenant_id = :tid
+          AND og.tenant_id = :tid
+          AND og.status <> 'ARCHIVED'
+          AND mr.ref_kind = 'signal'
+        ORDER BY mr.model_id ASC, mr.ref_id ASC
+        """,
+        {"tid": tenant_id},
+    )
+    for ref in model_ref_rows:
+        model_id = str(ref.get("model_id") or "")
+        signal_id = str(ref.get("signal_id") or "")
+        if model_id not in safe_model_ids or signal_id not in safe_signal_ids:
+            continue
+        relation_origin_id = str(uuid5(NAMESPACE_URL, f"factorix:model_ref:{model_id}:{signal_id}"))
+        safe_relations.append(
+            {
+                "origin_id": relation_origin_id,
+                "from_kind": "signal",
+                "to_kind": "model",
+                "from_origin_id": signal_id,
+                "to_origin_id": model_id,
+                "relation_code": "USED_IN",
+                "valid_from": None,
+                "valid_to": None,
+            }
+        )
+
+    if _restricted(scope):
+        # Show connection metadata only for connections used by permitted signals.
+        visible_connections = {connection_id for _, connection_id in seen_collected}
+        safe_connections = [row for row in safe_connections if row["origin_id"] in visible_connections]
+
     # Published dashboards ONLY (drafts are never mirrored)
     dashboards = await fetch_all(
         session,
@@ -356,6 +460,12 @@ async def build_catalog_snapshot(
                 "recorded_sources_count": binding_counts.get((str(st.get("physical_db") or ""), str(st.get("physical_name") or "")), 0),
             }
         )
+
+    if _restricted(scope):
+        # Whole documents and storage schemas can embed labels, IDs and expressions
+        # from outside the selected branch. They have no independent allowlist.
+        safe_dashboards = []
+        safe_storage = []
 
     safe_types = [
         {
@@ -438,7 +548,12 @@ async def build_catalog_snapshot(
         "snapshot_id": str(snapshot_id),
         "origin_installation_id": str(origin_installation_id),
         "origin_tenant_id": str(tenant_id),
-        "scope_revision": 1,
+        "scope_revision": int(scope.get("scope_revision") or 1),
+        "sharing": {
+            "mode": scope.get("mode", "ALL"),
+            "resource_ids": _scope_ids(scope) if scope.get("mode") == "SELECTED" else [],
+            "restricted": _restricted(scope),
+        },
         "catalog_revision": catalog_revision,
         "high_water_seq": high_water,
         "schema_version": 1,
@@ -537,6 +652,19 @@ async def emit_catalog_change_safely(
         return None
 
 
+def _require_catalog_ack(response: Any, revision: int) -> None:
+    """A staged chunk or an unrelated successful response is not an applied revision."""
+    if isinstance(response, dict):
+        applied = response.get("applied_revision")
+        status = response.get("status")
+        if type(applied) is int and (
+            (status == "APPLIED" and applied == revision)
+            or (status == "DUPLICATE_APPLIED" and applied >= revision)
+        ):
+            return
+    raise AppError(502, "CATALOG_ACK_MISMATCH", "Center did not confirm the requested catalog revision.")
+
+
 async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, Any]:
     """Export permitted catalog snapshot from local Edge and push over pinned HTTPS to Center."""
     profile = await get_profile(session)
@@ -549,6 +677,8 @@ async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, An
     )
     if trust is None:
         raise AppError(409, "NOT_PAIRED", "Edge must be paired to push catalog.")
+    if trust.get("security_suspended") or trust.get("sync_paused"):
+        raise AppError(409, "SYNC_PAUSED", "Check the pairing and resume synchronization before sending the catalog.")
 
     cfg = get_settings()
     token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
@@ -574,6 +704,7 @@ async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, An
             raise AppError(502, str(err.get("code") or "CATALOG_PUSH_FAILED"), str(err.get("message") or f"Center returned {status}"))
         last_resp = body
     cat_rev = int(snapshot["manifest"]["catalog_revision"])
+    _require_catalog_ack(last_resp, cat_rev)
     await execute(
         session,
         "UPDATE peer_trust SET last_pushed_catalog_rev = GREATEST(COALESCE(last_pushed_catalog_rev, 0), :rev) WHERE id = :id",
@@ -582,8 +713,34 @@ async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, An
     return last_resp
 
 
-async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
-    """Push any un-synced local `replica_catalog_changes` deltas to Center (falling back to snapshot on gap) (EDGE-011)."""
+@dataclass
+class EdgeCatalogWorker:
+    """Reconcile once per leader and trust, including same-revision schema upgrades.
+
+    A previous release may have acknowledged the same business revision without
+    derived relations. Keep retries bounded and independent of Live and history.
+    """
+
+    active_peer: str | None = None
+    retry_at: float = 0.0
+    retry_delay: float = 1.0
+
+    async def __call__(self, session: AsyncSession) -> int:
+        if monotonic() < self.retry_at:
+            return 0
+        try:
+            sent = await run_edge_catalog_sync_cycle(session, worker=self)
+        except Exception:
+            self.retry_at = monotonic() + self.retry_delay
+            self.retry_delay = min(60.0, self.retry_delay * 2)
+            raise
+        self.retry_at = 0.0
+        self.retry_delay = 1.0
+        return sent
+
+
+async def run_edge_catalog_sync_cycle(session: AsyncSession, *, worker: EdgeCatalogWorker | None = None) -> int:
+    """Push an authorized baseline before subsequent catalog changes (EDGE-011)."""
     profile = await get_profile(session)
     if profile is None or str(profile["role"]).upper() != "EDGE":
         return 0
@@ -592,8 +749,13 @@ async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
         "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
         {},
     )
-    if trust is None or trust.get("sync_paused"):
+    if trust is None or trust.get("sync_paused") or trust.get("security_suspended"):
         return 0
+    if worker is not None and worker.active_peer != str(trust["id"]):
+        await push_catalog_snapshot_from_edge(session)
+        await session.commit()
+        worker.active_peer = str(trust["id"])
+        return 1
     last_rev = int(trust.get("last_pushed_catalog_rev") or 0)
     changes = await fetch_all(
         session,
@@ -607,6 +769,11 @@ async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
     )
     if not changes:
         return 0
+    scope = dict(trust.get("export_scope_json") or {})
+    if _requires_snapshot(scope, changes):
+        await push_catalog_snapshot_from_edge(session)
+        await session.commit()
+        return len(changes)
     cfg = get_settings()
     token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
     expected = last_rev + 1
@@ -633,12 +800,13 @@ async def run_edge_catalog_sync_cycle(session: AsyncSession) -> int:
         str(trust["peer_endpoint"]),
         "/api/v1/replication/catalog/deltas",
         method="POST",
-        json_body={"from_revision": from_rev, "to_revision": to_rev, "changes": deltas},
+        json_body={"from_revision": from_rev, "to_revision": to_rev, "scope_revision": int(scope.get("scope_revision") or 1), "changes": deltas},
         headers={"Authorization": f"Bearer {token}"},
         expected_fingerprint=str(trust["peer_tls_fingerprint"]),
         timeout_s=10.0,
     )
     if code == 200:
+        _require_catalog_ack(_body, to_rev)
         max_rev = to_rev
         await execute(
             session,

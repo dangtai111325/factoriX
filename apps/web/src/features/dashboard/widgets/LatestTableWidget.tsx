@@ -1,15 +1,16 @@
 /**
  * Latest values table body: one row per binding.
  *
- * - Columns: resource (`show_resource`), label, value, unit (`show_unit`), quality (`show_quality`, server
+ * - Columns: resource (`show_resource`), label, value, unit (inline when `show_unit` is enabled), quality (`show_quality`, server
  *   state → badge; missing quality = unknown, never good), freshness (`show_freshness`, server freshness +
- *   age), time (`show_time`). Narrow boxes drop time → resource → freshness → unit → quality (the unit is
- *   then appended to the value).
+ *   age), time (`show_time`). Narrow boxes drop time → resource → freshness → quality.
  * - Value: `mappings` first (label + color dot), else numbers formatted with decimals and colored by
  *   `thresholds`; booleans/strings shown as-is; null → "—". Stale/bad/no-data values are dimmed and never
  *   threshold-colored. Resolution errors are shown in the value cell.
  * - `sort` none/label (A→Z)/value (high→low, non-numeric and empty last), `density`, sticky header, scroll.
  */
+import { useApp } from '../../../store/AppContext';
+import { summarizeEdges } from './edgeHealth';
 import React, { useMemo } from 'react';
 import type { SeriesData, WidgetRendererProps } from '../types';
 import { formatAge, formatTime, formatValue, isNumber, mapValue, thresholdColor } from '../format';
@@ -22,8 +23,37 @@ function freshnessLabel(f: string | null | undefined): string {
   return u === 'NO_DATA' ? 'No data' : u.charAt(0) + u.slice(1).toLowerCase();
 }
 
+function EdgeHealthRows({ rows, theme, columns, now }: { now: number; rows: SeriesData[]; theme: WidgetRendererProps['theme']; columns: number }) {
+  const { installationSignalStates } = useApp();
+  const ids = rows.flatMap(({ error, resolved }) => {
+    if (error || !resolved?.ok) return [];
+    const id = resolved.signal_id ?? (resolved.source.kind === 'signal' ? resolved.source.signal_id : null);
+    return id ? [id] : [];
+  });
+  const edges = summarizeEdges(installationSignalStates, ids);
+  if (!edges.length) return <tr><td colSpan={columns}>Waiting for a shared Edge signal</td></tr>;
+  return <>{edges.map(edge => (
+    <tr key={edge.id}>
+      <td colSpan={columns} style={{ padding: '6px 10px', borderBottom: `1px solid ${theme.border}` }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 14px', alignItems: 'baseline' }}>
+          <strong title={edge.id}>{edge.label}{edges.some(e => e.id !== edge.id && e.label === edge.label) && ` · ${edge.id.slice(0, 8)}`}</strong>
+          <span style={{ color: edge.link === 'ONLINE' ? theme.good : theme.warning }}>{edge.link}</span>
+          <span style={{ color: edge.fresh === edge.total ? theme.text : theme.warning }}>
+            {edge.fresh}/{edge.total} fresh
+          </span>
+          <span style={{ color: theme.text_muted }}>Oldest reading {edge.oldest === null ? '—' : formatAge(edge.oldest, now)}
+            {edge.missingTime > 0 && ` · ${edge.missingTime} without timestamps`}
+          </span>
+        </div>
+      </td>
+    </tr>
+  ))}</>;
+}
+
 export function LatestTableWidget({ options: o, data, theme, size, mode }: WidgetRendererProps) {
-  const now = useNow();
+  const showEdges = optBool(o, 'show_edge_health', false);
+  const showUnit = optBool(o, 'show_unit', true);
+  const now = useNow(1000);
   const showResource = optBool(o, 'show_resource', true);
   const showQuality = optBool(o, 'show_quality', true);
   const showFreshness = optBool(o, 'show_freshness', true);
@@ -89,7 +119,7 @@ export function LatestTableWidget({ options: o, data, theme, size, mode }: Widge
           );
         }
         const color = degraded ? theme.text_muted : isNumber(v) ? thresholdColor(v, thresholds, theme.text) : theme.text;
-        return <span style={{ ...style, color }}>{formatValue(v, { decimals, unit: null, showUnit: false })}</span>;
+        return <span style={{ ...style, color }}>{formatValue(v, { decimals, unit: s.unit, showUnit })}</span>;
       }
       case 'quality':
         return <QualityBadge state={state} theme={theme} now={now} always fontSize={Math.max(10, fontSize - 1)} />;
@@ -123,6 +153,7 @@ export function LatestTableWidget({ options: o, data, theme, size, mode }: Widge
         </tr>
       </thead>
       <tbody>
+        {showEdges && <EdgeHealthRows now={now} rows={rows} theme={theme} columns={cols.length} />}
         {rows.map((s, i) => (
           <tr key={s.binding?.id ?? i}>
             {cols.map((c) => (

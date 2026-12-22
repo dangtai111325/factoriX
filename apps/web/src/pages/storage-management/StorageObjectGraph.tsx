@@ -1,3 +1,4 @@
+import { formatRetention } from './recordingFormat';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
@@ -103,6 +104,11 @@ const DatabaseNode: React.FC<{ data: NodeDataProps }> = ({ data }) => {
         <div className="flex items-center gap-2">
           <StorageTypeIcon kind="database" />
           <span className="text-[11px] font-bold tracking-wider text-[#657794] uppercase">Database</span>
+          {data.isSystem && (
+            <span className="inline-flex items-center gap-1 text-[11px] text-slate-600" title="FactoriX system storage">
+              <Shield className="h-3 w-3" /> System
+            </span>
+          )}
           <div className="ml-auto">
             <StorageStatusBadge status={data.status} />
           </div>
@@ -127,7 +133,7 @@ const DatabaseNode: React.FC<{ data: NodeDataProps }> = ({ data }) => {
           {data.keep && (
             <>
               <span>·</span>
-              <span className="font-mono text-[#334568]">KEEP {data.keep}</span>
+              <span className="font-mono text-[#334568]">KEEP {formatRetention(data.keep)}</span>
             </>
           )}
         </div>
@@ -321,7 +327,7 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
 
   const [search, setSearch] = useState('');
   const [showBindings, setShowBindings] = useState(false);
-  const [showSystem, setShowSystem] = useState(true);
+  const [showSystem, setShowSystem] = useState(false);
   const [showMinimap, setShowMinimap] = useState(false);
   const [selectedDb, setSelectedDb] = useState<string>('all');
   // Subtables collapsed by default
@@ -343,7 +349,11 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
   const canvasRef = useRef<HTMLDivElement | null>(null);
   const pendingReveal = useRef<string[] | null>(null);
 
-  const databases = useMemo(() => rawNodes.filter((n) => n.object_type === 'database'), [rawNodes]);
+  const allDatabases = useMemo(() => rawNodes.filter((n) => n.object_type === 'database'), [rawNodes]);
+  const databases = useMemo(
+    () => allDatabases.filter((db) => showSystem || !db.metadata?.is_system),
+    [allDatabases, showSystem],
+  );
   const stables = useMemo(() => rawNodes.filter((n) => n.object_type === 'stable'), [rawNodes]);
   const snapshotSubtables = useMemo(() => rawNodes.filter((n) => n.object_type === 'subtable'), [rawNodes]);
 
@@ -660,12 +670,14 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
     const moreIds: string[] = [];
 
     dbs.forEach((db) => {
-      const dbStables = stables.filter((s) => {
+      const allStables = stables.filter((s) => {
         const belongs =
           s.parent_id === db.node_id ||
           (s.metadata?.database_name as string) === db.physical_name ||
           s.node_id.startsWith(`stable:${db.physical_name}.`);
-        if (!belongs) return false;
+        return belongs;
+      });
+      const dbStables = allStables.filter((s) => {
         const isSys = Boolean(s.metadata?.is_system) || isSystemStorageName(s.physical_name);
         return showSystem || !isSys;
       });
@@ -676,12 +688,12 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
       });
       if (q && !matches(db) && visibleStables.length === 0) return;
 
-      const dbLabel = displayLabelOf(db, db.physical_name);
+      const dbLabel = db.metadata?.is_system ? 'Operational History' : displayLabelOf(db, db.physical_name);
       nodeLabels.set(db.node_id, dbLabel);
-      const stableCount = (db.metadata?.stable_count as number | undefined) ?? dbStables.length;
+      const stableCount = (db.metadata?.stable_count as number | undefined) ?? allStables.length;
       const subtableCount =
         (db.metadata?.subtable_count as number | undefined) ??
-        dbStables.reduce((acc, st) => acc + ((st.metadata?.subtable_count as number | undefined) ?? snapshotChildrenOf(st).length), 0);
+        allStables.reduce((acc, st) => acc + ((st.metadata?.subtable_count as number | undefined) ?? snapshotChildrenOf(st).length), 0);
       const keepStr =
         (db.metadata?.keep as string | undefined) ||
         (db.metadata?.keep_days != null ? `${db.metadata.keep_days}d` : undefined);
@@ -692,6 +704,7 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
         position: { x: 0, y: 0 },
         data: {
           label: dbLabel,
+          isSystem: Boolean(db.metadata?.is_system),
           physicalName: db.physical_name,
           status: db.status,
           stableCount,
@@ -872,6 +885,7 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
     void (async () => {
       try {
         if (latestNodes.length === 0) {
+          setIsLayouting(false);
           setNodes([]);
           setEdges([]);
           return;
@@ -981,12 +995,17 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
           <Button
             size="sm"
             variant="outline"
-            aria-pressed={!showSystem}
+            aria-pressed={showSystem}
             icon={showSystem ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-            onClick={() => setShowSystem((v) => !v)}
-            title="Show or hide FactoriX system supertables"
+            onClick={() => {
+              if (showSystem && databases.some((db) => db.node_id === selectedDb && db.metadata?.is_system)) {
+                setSelectedDb('all');
+              }
+              setShowSystem((v) => !v);
+            }}
+            title="Include the read-only Operational History database and system tables"
           >
-            {showSystem ? 'Hide system tables' : 'Show system tables'}
+            {showSystem ? 'Hide system storage' : 'Show system storage'}
           </Button>
           <Button
             size="sm"
@@ -1058,8 +1077,8 @@ export const StorageObjectGraph: React.FC<StorageObjectGraphProps> = ({
 
       {rawRfNodes.length === 0 && !loading && !isLayouting && (
         <div className="absolute inset-0 z-10 flex items-center justify-center p-6 pointer-events-none">
-          <EmptyState title={search ? 'Nothing matches the search' : 'No storage objects yet'} className="pointer-events-auto max-w-md">
-            {search ? 'Try another name.' : 'Create a TDengine database to start.'}
+          <EmptyState title={search ? 'Nothing matches the search' : 'No user databases yet'} className="pointer-events-auto max-w-md">
+            {search ? 'Try another name or show system storage.' : 'Create a user database for Managed recording, or show system storage to inspect Operational History.'}
           </EmptyState>
         </div>
       )}

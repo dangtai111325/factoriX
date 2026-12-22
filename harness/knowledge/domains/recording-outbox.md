@@ -40,3 +40,7 @@ The policy layer that decides which incoming samples become recorded history, an
 - ON_CHANGE suppresses identical value-and-quality pairs. If a signal looks frozen, check whether the policy is doing exactly that.
 - An interval fill is capped per step, so a very long silence produces several steps rather than one enormous insert.
 - Every-acquisition mode is the expensive one; it writes once per sample with no deduplication by value.
+
+## Reconciliation across installations
+
+Separate required Edge history from Center recordings of received values and stored model snapshots. A replayed history record does not reconstruct missed Center calculations. Verify physical values and quality after durable confirmation, including null totals during partial coverage. See [distributed acceptance](../../runbooks/edge-center-acceptance.md).

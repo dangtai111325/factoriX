@@ -1,3 +1,4 @@
+import { serverNowMs } from '../../../lib/serverClock';
 /**
  * Shared building blocks for widget bodies (no ECharts here, so value/table/content widgets stay light).
  *
@@ -173,9 +174,9 @@ export function stateText(state: DataState, ts: number | null | undefined, now: 
 
 /** Re-render periodically so relative ages ("3m ago") keep moving without new data. */
 export function useNow(intervalMs = 15000): number {
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => serverNowMs());
   useEffect(() => {
-    const id = window.setInterval(() => setNow(Date.now()), intervalMs);
+    const id = window.setInterval(() => setNow(serverNowMs()), intervalMs);
     return () => window.clearInterval(id);
   }, [intervalMs]);
   return now;

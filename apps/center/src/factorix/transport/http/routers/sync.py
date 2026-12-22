@@ -278,7 +278,7 @@ async def sync_backfill_create(
     local_id = as_uuid(prof["installation_id"])
     is_edge = str(prof["role"]).upper() == "EDGE"
     oiid = parse_uuid(body.origin_installation_id) if body.origin_installation_id else local_id
-    if (is_edge and oiid != local_id) or (not is_edge and body.selector and oiid == local_id):
+    if (is_edge and oiid != local_id) or (not is_edge and oiid == local_id):
         raise AppError(422, "INVALID_BACKFILL_ORIGIN", "Choose an Origin Edge for this backfill.")
     job = await create_backfill_job(
         session,

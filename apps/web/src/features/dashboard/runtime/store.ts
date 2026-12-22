@@ -43,10 +43,13 @@ import type {
   RefreshPolicy,
   RegistryLimits,
   ResolvedSource,
+  SourceProvenance,
   SourceRef,
   TimeRange,
 } from '../types';
-import { extractField, parseModelToken, samePath } from './modelPath';
+import { summarizeFreshness, type FreshnessSummary } from './freshness';
+export type { FreshnessState, FreshnessSummary } from './freshness';
+import { acceptModelSample, extractField, modelFieldQuality, parseModelToken, samePath } from './modelPath';
 
 // ------------------------------------------------------------------ public shapes
 
@@ -59,6 +62,9 @@ export interface RawLatest {
   effective_status: string | null;
   reason_code: string | null;
   epoch: number | null;
+  unit?: string | null;
+  provenance?: SourceProvenance | null;
+  read_only?: boolean;
 }
 
 export interface RawPoint {
@@ -77,6 +83,9 @@ export interface RawHistory {
   notes: string[];
   bucket_ms: number | null;
   next_cursor: string | null;
+  provenance?: SourceProvenance | null;
+  read_only?: boolean;
+  coverage?: Record<string, unknown> | null;
 }
 
 export interface HistoryParams {
@@ -169,6 +178,7 @@ function numOrNull(v: unknown): number | null {
 function latestFromRow(row: Record<string, unknown>): RawLatest {
   const vj = row.value_json as { v?: unknown } | null | undefined;
   const value = row.value !== undefined ? row.value : vj && typeof vj === 'object' ? vj.v : null;
+  const prov = row.provenance && typeof row.provenance === 'object' ? (row.provenance as SourceProvenance) : null;
   return {
     value: value === undefined ? null : value,
     found: value !== undefined && value !== null,
@@ -178,6 +188,9 @@ function latestFromRow(row: Record<string, unknown>): RawLatest {
     effective_status: str(row.effective_status)?.toUpperCase() ?? null,
     reason_code: str(row.reason_code),
     epoch: numOrNull(row.data_epoch),
+    unit: str(row.unit),
+    provenance: prov,
+    read_only: row.read_only === true || Boolean(prov),
   };
 }
 
@@ -192,6 +205,8 @@ function modelFieldVerdict(q: string | undefined): Pick<RawLatest, 'quality' | '
       return { quality: 'BAD', freshness: null, effective_status: 'BAD', reason_code: null };
     case 'missing':
       return { quality: 'BAD', freshness: null, effective_status: 'BAD', reason_code: 'SOURCE_MISSING' };
+    case 'delayed':
+      return { quality: null, freshness: 'DELAYED', effective_status: 'DELAYED', reason_code: null };
     case 'stale':
       return { quality: null, freshness: 'STALE', effective_status: 'STALE', reason_code: null };
     case 'paused':
@@ -268,6 +283,56 @@ export class DashboardRuntimeStore {
    */
   get contactLost(): boolean {
     return getStreamStatus() !== 'open' && Date.now() - this.lastContactAt > CONTACT_LOST_MS;
+  }
+
+  /**
+   * Data freshness of the values currently retained by this dashboard (independent of the live socket's
+   * open/closed state): FRESH / MIXED / STALE / BAD / NO DATA / UNKNOWN. Never reports fresh while the
+   * appliance stopped answering (contactLost) or a signal's last freshness is STALE.
+   */
+  freshnessSummary(): FreshnessSummary {
+    let fresh = 0, stale = 0, delayed = 0, noData = 0, bad = 0, unknown = 0;
+    const lost = this.contactLost;
+    const now = serverNowMs();
+    const classify = (raw: RawLatest | null): void => {
+      if (!raw) {
+        unknown++;
+        return;
+      }
+      if (lost && raw.found) {
+        stale++;
+        return;
+      }
+      if ((raw.quality || '').toUpperCase() === 'BAD') {
+        bad++;
+        return;
+      }
+      const f = (raw.freshness || '').toUpperCase();
+      if (f === 'STALE') stale++;
+      else if (f === 'DELAYED') delayed++;
+      else if (f === 'NO_DATA' || !raw.found) noData++;
+      else if (f === 'FRESH' || (raw.quality || '').toUpperCase() === 'GOOD') fresh++;
+      else unknown++;
+    };
+    for (const id of this.signalRefs.keys()) classify(this.latest.get(id) ?? null);
+    for (const st of this.models.values()) {
+      if (st.refs <= 0) continue;
+      if (st.loadError) bad++;
+      else if (!st.loaded) unknown++;
+      else if (lost && st.hasBody) stale++;
+      else if (!st.hasBody || st.sampledAt === null) noData++;
+      else if (now - st.sampledAt > 120_000) stale++;
+      else if (st.errors.length) bad++;
+      else fresh++;
+    }
+    let unresolved = 0;
+    for (const source of this.resolved.values()) if (!source.ok) unresolved++;
+    return summarizeFreshness({ fresh, stale, delayed, noData, bad, unresolved, unknown, contactLost: lost });
+  }
+
+  freshnessSignature(): string {
+    const f = this.freshnessSummary();
+    return `${f.state}|${f.total}|${f.fresh}|${f.stale}|${f.delayed}|${f.noData}|${f.bad}|${f.unresolved}|${f.unknown}|${f.contactLost ? 1 : 0}`;
   }
 
   private contact(): void {
@@ -374,6 +439,10 @@ export class DashboardRuntimeStore {
 
   get limits(): RegistryLimits | null {
     return this.inputs?.limits ?? null;
+  }
+
+  getDocument(): DashboardDocument | null {
+    return this.inputs?.document ?? null;
   }
 
   // ---------------------------------------------------------------- resolution
@@ -593,13 +662,14 @@ export class DashboardRuntimeStore {
     if (!st || st.fetching) return;
     st.fetching = true;
     st.lastFetch = Date.now();
+    const requestedVersion = st.version;
     try {
       const res = await getModelLatest(modelId);
       this.contact();
       const cur = this.models.get(modelId);
-      if (!cur) return;
+      if (cur !== st) return;
       const at = parseTs(res.sampled_at);
-      if (!cur.hasBody || cur.sampledAt === null || (at !== null && at >= cur.sampledAt)) {
+      if (!cur.hasBody || acceptModelSample(cur.sampledAt, at, false)) {
         let body: unknown = null;
         let ok = false;
         if (res.body !== null) {
@@ -614,22 +684,22 @@ export class DashboardRuntimeStore {
         cur.hasBody = ok;
         cur.sampledAt = at;
         cur.errors = res.errors;
+        cur.fieldQuality = modelFieldQuality(res.fields);
       }
-      if (res.fields) cur.fieldQuality = new Map(res.fields.map((f) => [f.path, { quality: f.quality, reason: f.reason ?? null }]));
       cur.loaded = true;
       cur.loadError = null;
       cur.version++;
       if (cur.sampledAt !== null) this.lastUpdateAt = Math.max(this.lastUpdateAt ?? 0, cur.sampledAt);
     } catch (error) {
       const cur = this.models.get(modelId);
-      if (cur) {
+      if (cur === st && cur.version === requestedVersion) {
         cur.loaded = true;
         cur.loadError = errorLine(error, 'Could not read the latest model sample.');
         cur.version++;
       }
     } finally {
       const cur = this.models.get(modelId);
-      if (cur) cur.fetching = false;
+      if (cur === st) cur.fetching = false;
       this.emit();
     }
   }
@@ -645,11 +715,13 @@ export class DashboardRuntimeStore {
       return;
     }
     const at = parseTs(msg.sampled_at) ?? serverNowMs();
-    if (st.sampledAt !== null && at < st.sampledAt) return;
+    if (!acceptModelSample(st.sampledAt, at, true)) return;
     st.body = body;
     st.hasBody = true;
     st.sampledAt = at;
-    if (msg.errors !== undefined) st.errors = Array.isArray(msg.errors) ? msg.errors : [];
+    st.errors = Array.isArray(msg.errors) ? msg.errors : [];
+    st.fieldQuality = modelFieldQuality(msg.fields);
+    st.loadError = null;
     st.loaded = true;
     st.version++;
     this.lastUpdateAt = Math.max(this.lastUpdateAt ?? 0, at);
@@ -927,8 +999,11 @@ export class DashboardRuntimeStore {
             notes: [...(sr.coverage_notes || []), ...topNotes],
             bucket_ms: sr.bucket_ms ?? null,
             next_cursor: sr.next_cursor ?? null,
+            provenance: sr.provenance ?? null,
+            read_only: sr.read_only === true || Boolean(sr.provenance),
+            coverage: sr.coverage ?? null,
           }
-        : { status: 'NOT_FOUND', points: [], downsampled: false, truncated: false, fidelity: '', notes: ['The Historian did not return this series.'], bucket_ms: null, next_cursor: null };
+        : { status: 'NOT_FOUND', points: [], downsampled: false, truncated: false, fidelity: '', notes: ['The Historian did not return this series.'], bucket_ms: null, next_cursor: null, provenance: null, read_only: false, coverage: null };
       // Pushes that arrived while the request ran: keep those newer than the answer's last point.
       const pending = e.pending;
       e.pending = [];
@@ -962,7 +1037,8 @@ export class DashboardRuntimeStore {
   }
 
   private appendTo(e: HistoryEntry, t: number, v: unknown, q: string | null, epoch: number | null): void {
-    if (e.params.range.kind !== 'relative') return;
+    // A recorded series can only change after a history read, even during a refresh.
+    if (e.params.mode === 'recorded' || e.params.range.kind !== 'relative') return;
     if (e.inflight) {
       // Not lost: merged when the answer arrives (bounded).
       if (e.pending.length < 5000) e.pending.push({ t, v, q, epoch });

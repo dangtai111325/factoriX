@@ -1,3 +1,4 @@
+import type { EdgeBranchPresentation } from '../../components/tree/edgeBranchPresentation';
 import React from 'react';
 import { Handle, Position, NodeProps } from '@xyflow/react';
 import { Radio, Server, Braces, Activity, Cable } from 'lucide-react';
@@ -8,6 +9,13 @@ export const ResourceNodeComponent: React.FC<NodeProps> = ({ data, selected }) =
   const typeKey = String(data?.type_key || data?.type || 'resource');
   const name = String(data?.label || data?.name || 'Resource');
   const code = String(data?.code || '');
+  const mirrored = Boolean(data?.mirrored || data?.readOnly);
+  const originLabel = String(data?.originLabel || '');
+  const linkStatus = String(data?.linkStatus || '');
+  const branch = data?.branch as EdgeBranchPresentation | undefined;
+  const mirrorTitle = mirrored
+    ? `Read-only Edge mirror${originLabel ? ` · ${originLabel}` : ''}${linkStatus ? ` · ${linkStatus}` : ''}`
+    : undefined;
 
   return (
     <div
@@ -22,8 +30,12 @@ export const ResourceNodeComponent: React.FC<NodeProps> = ({ data, selected }) =
           ? 'ring-2 ring-[#0B2545] border-[#0B2545] shadow-md'
           : isCenter
           ? 'ring-2 ring-[#134074] border-[#134074] shadow-md bg-[#F8FAFC]'
-          : 'border-[#E2E8F0] hover:border-[#134074]'
+          : mirrored
+            ? 'border-dashed border-slate-400 bg-slate-50/80 hover:border-[#134074]'
+            : 'border-[#E2E8F0] hover:border-[#134074]'
       }`}
+      style={branch ? { backgroundColor: branch.colors.background, borderColor: branch.colors.accent } : undefined}
+      title={mirrorTitle}
     >
       <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-[#134074]" />
       <div className="flex items-center justify-between gap-1 mb-1">
@@ -31,6 +43,12 @@ export const ResourceNodeComponent: React.FC<NodeProps> = ({ data, selected }) =
           <ResourceTypeIcon type={typeKey} size={12} />
           {resourceTypeLabel(typeKey)}
         </span>
+        {mirrored && (
+          <span className="text-[10px] font-bold px-1 py-0.5 rounded bg-slate-200 text-slate-700 max-w-[95px] truncate"
+            style={branch ? { color: branch.colors.label, backgroundColor: branch.colors.selectedBackground } : undefined}>
+            {branch?.label || originLabel || 'Edge'}{linkStatus && linkStatus !== 'ONLINE' ? ` · ${linkStatus}` : ''}
+          </span>
+        )}
         {code && (
           <span className="text-[11px] font-mono text-[#64748B] truncate" title={code}>
             {code}
@@ -49,6 +67,7 @@ export const SignalNodeComponent: React.FC<NodeProps> = ({ data, selected }) => 
   const name = String(data?.label || data?.key || 'Signal');
   const quality = String(data?.quality || 'UNKNOWN').toUpperCase();
   const value = data?.value !== undefined && data?.value !== null ? String(data.value) : '—';
+  const mirrored = Boolean(data?.mirrored || data?.readOnly);
 
   const dotColor =
     quality === 'GOOD'
@@ -64,8 +83,11 @@ export const SignalNodeComponent: React.FC<NodeProps> = ({ data, selected }) => 
       className={`rounded-lg bg-white border p-2 shadow-sm select-none transition-all min-w-[150px] max-w-[180px] ${
         selected
           ? 'ring-2 ring-[#134074] border-[#134074] shadow-md'
-          : 'border-[#E2E8F0] hover:border-[#134074]'
+          : mirrored
+            ? 'border-dashed border-slate-400 bg-slate-50/80 hover:border-[#134074]'
+            : 'border-[#E2E8F0] hover:border-[#134074]'
       }`}
+      title={mirrored ? 'Read-only mirrored Edge signal' : undefined}
     >
       <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-[#134074]" />
       <div className="flex items-center justify-between gap-1 mb-0.5">
@@ -85,6 +107,8 @@ export const ConnectionNodeComponent: React.FC<NodeProps> = ({ data, selected })
   const name = String(data?.label || data?.name || 'Connection');
   const protocol = String(data?.protocolLabel || data?.protocol || '');
   const health = String(data?.health || 'UNKNOWN').toUpperCase();
+  const mirrored = Boolean(data?.mirrored || data?.readOnly);
+  const linkStatus = String(data?.linkStatus || '');
 
   const isOnline = health === 'ONLINE' || health === 'HEALTHY' || health === 'ACTIVE';
   const isIdle = health === 'IDLE' || health === 'UNKNOWN' || health === 'PAUSED';
@@ -94,13 +118,19 @@ export const ConnectionNodeComponent: React.FC<NodeProps> = ({ data, selected })
       className={`rounded-full bg-white border px-3 py-1.5 shadow-sm select-none transition-all flex items-center gap-2 min-w-[140px] ${
         selected
           ? 'ring-2 ring-[#134074] border-[#134074] shadow-md'
-          : 'border-[#CBD5E1] hover:border-[#134074]'
+          : mirrored
+            ? 'border-dashed border-slate-400 bg-slate-50/80 hover:border-[#134074]'
+            : 'border-[#CBD5E1] hover:border-[#134074]'
       }`}
+      title={mirrored ? `Read-only Edge mirror connection${linkStatus ? ` · ${linkStatus}` : ''}` : undefined}
     >
       <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-[#134074]" />
       <Cable className="w-3.5 h-3.5 text-[#134074] shrink-0" aria-hidden="true" />
       {protocol && (
         <span className="text-[9px] font-semibold px-1.5 py-0.5 rounded bg-[#EFF6FF] text-[#134074] shrink-0">{protocol}</span>
+      )}
+      {mirrored && (
+        <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-slate-200 text-slate-700 shrink-0">Edge</span>
       )}
       <span className="text-[11px] font-bold text-[#0B2545] truncate flex-1" title={name}>
         {name}
@@ -137,14 +167,19 @@ export const EdgeInfraNodeComponent: React.FC<NodeProps> = ({ data, selected }) 
 
 export const ModelNodeComponent: React.FC<NodeProps> = ({ data, selected }) => {
   const name = String(data?.label || data?.name || 'Data Model');
+  const mirrored = Boolean(data?.mirrored || data?.readOnly);
+  const linkStatus = String(data?.linkStatus || '');
 
   return (
     <div
       className={`rounded-xl bg-white border p-2.5 shadow-sm select-none transition-all min-w-[150px] ${
         selected
           ? 'ring-2 ring-[#7C3AED] border-[#7C3AED] shadow-md'
-          : 'border-[#DDD6FE] hover:border-[#7C3AED]'
+          : mirrored
+            ? 'border-dashed border-slate-400 bg-slate-50/80 hover:border-[#7C3AED]'
+            : 'border-[#DDD6FE] hover:border-[#7C3AED]'
       }`}
+      title={mirrored ? `Read-only Edge mirror data model${linkStatus ? ` · ${linkStatus}` : ''}` : undefined}
     >
       <Handle type="target" position={Position.Left} className="!w-2 !h-2 !bg-[#7C3AED]" />
       <div className="flex items-center gap-1.5">
@@ -152,6 +187,9 @@ export const ModelNodeComponent: React.FC<NodeProps> = ({ data, selected }) => {
         <span className="text-xs font-bold text-[#0B2545] truncate" title={name}>
           {name}
         </span>
+        {mirrored && (
+          <span className="text-[9px] font-bold px-1 py-0.5 rounded bg-slate-200 text-slate-700 ml-auto shrink-0">Edge</span>
+        )}
       </div>
     </div>
   );

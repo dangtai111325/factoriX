@@ -1,5 +1,6 @@
+import { useBackgroundRefresh, useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Loader2, Pause, Play, Plus, RefreshCw, RotateCcw, Save, ShieldAlert, Trash2, Zap } from 'lucide-react';
+import { CheckCircle2, Loader2, Pause, Play, RefreshCw, RotateCcw, Save, ShieldAlert, Zap } from 'lucide-react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
@@ -34,6 +35,8 @@ import {
 import { translateApiError } from '../../utils/apiErrors';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
 
+import { PolicyOverrides } from './PolicyOverrides';
+import { sourceMatches } from './syncCatalog';
 import { backfillSelector, listBackfillSources, sourceKey, sourceKinds, sourceLabels, type BackfillMode, type SourceOption, type SourceScope } from './backfillSources';
 
 function localDateTime(time: number) {
@@ -67,9 +70,10 @@ export const SynchronizationPage: React.FC = () => {
   const [policy, setPolicy] = useState<EdgeSyncPolicyResponse | null>(null);
   const [draftMode, setDraftMode] = useState<PolicyMode>('LATEST');
   const [draftRules, setDraftRules] = useState<SyncPolicyRule[]>([]);
-  const [ruleKind, setRuleKind] = useState<'resource' | 'signal' | 'model'>('signal');
-  const [ruleId, setRuleId] = useState('');
-  const [ruleMode, setRuleMode] = useState<PolicyMode>('FULL_HISTORY');
+  const selectedFleet = useRef('');
+  const loadGeneration = useRef(0);
+  const policyEdge = status?.edges?.find((edge) => edge.id === selectedEdgeId);
+  const correctOrigin = policy && policyEdge && policy.origin_installation_id === policyEdge.origin_installation_id;
   const [bfOriginChoice, setBfOriginChoice] = useState('');
   const [bfHistoryMode, setBfHistoryMode] = useState<BackfillMode>('signal_operational');
   const [bfFromDate, setBfFromDate] = useState(() => localDateTime(Date.now() - 24 * 3600_000));
@@ -86,55 +90,65 @@ export const SynchronizationPage: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const loadPolicy = useCallback(async (edgeId: string) => {
-    if (!edgeId) return;
-    try {
-      const p = await getEdgePolicy(edgeId);
-      setPolicy(p);
-      setDraftMode(p.default_mode);
-      setDraftRules(p.rules || []);
-    } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Failed to load Edge policy.');
-    }
-  }, []);
-
   const load = useCallback(async () => {
+    const generation = ++loadGeneration.current;
     setLoading(true);
     setError(null);
     try {
-      const [s, prog, bf] = await Promise.all([
-        getSyncStatus(),
-        getSyncProgress(),
-        listBackfillJobs(),
-      ]);
+      const [s, prog, bf] = await Promise.all([getSyncStatus(), getSyncProgress(), listBackfillJobs()]);
+      if (generation !== loadGeneration.current) return;
       setStatus(s);
       setProgress(prog);
       setBackfills(bf.items || []);
-      const edges = s.edges || [];
-      const firstId = selectedEdgeId && edges.some((e) => e.id === selectedEdgeId) ? selectedEdgeId : edges[0]?.id || '';
-      if (firstId) {
-        setSelectedEdgeId(firstId);
-        await loadPolicy(firstId);
+      const edge = s.edges?.find((e) => e.id === selectedFleet.current) ?? s.edges?.[0];
+      selectedFleet.current = edge?.id || '';
+      setSelectedEdgeId(selectedFleet.current);
+      setPolicy(null);
+      if (edge) {
+        const current = await getEdgePolicy(edge.id);
+        if (generation !== loadGeneration.current) return;
+        if (current.origin_installation_id !== edge.origin_installation_id) throw new Error('Policy and selected Edge do not match.');
+        setDraftMode(current.default_mode);
+        setDraftRules(current.rules || []);
+        setPolicy(current);
       }
     } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Failed to load synchronization status.');
+      if (generation === loadGeneration.current) {
+        setError(err instanceof Error ? translateApiError(err) : 'Failed to load synchronization status.');
+      }
     } finally {
-      setLoading(false);
+      if (generation === loadGeneration.current) setLoading(false);
     }
-  }, [selectedEdgeId, loadPolicy]);
+  }, []);
 
   useEffect(() => {
     void load();
+    return () => { loadGeneration.current++; };
   }, [load]);
 
-  const handleEdgeSelect = async (edgeId: string) => {
+  // Read moving status only. A full load also initializes policy and backfill editors.
+  const readProgress = useCallback(async () => {
+    const [s, prog, bf] = await Promise.all([getSyncStatus(), getSyncProgress(), listBackfillJobs()]);
+    return () => {
+      setStatus(s);
+      setProgress(prog);
+      setBackfills(bf.items || []);
+    };
+  }, []);
+  const progressStatus = useBackgroundRefresh(
+    !loading && !busy && (tab === 'progress' || tab === 'backfill'), readProgress,
+  );
+
+  const handleEdgeSelect = (edgeId: string) => {
+    selectedFleet.current = edgeId;
     setSelectedEdgeId(edgeId);
-    setError(null);
-    await loadPolicy(edgeId);
+    setPolicy(null);
+    setNotice(null);
+    void load();
   };
 
   const handleSavePolicy = async () => {
-    if (!selectedEdgeId || !policy) return;
+    if (!selectedEdgeId || !policy || !correctOrigin || loading || busy) return;
     setBusy(true);
     setError(null);
     setNotice(null);
@@ -155,16 +169,6 @@ export const SynchronizationPage: React.FC = () => {
     } finally {
       setBusy(false);
     }
-  };
-
-  const handleAddRule = () => {
-    const id = ruleId.trim();
-    if (!id) return;
-    setDraftRules((prev) => [
-      ...prev.filter((r) => !(r.selector_kind === ruleKind && r.selector_id === id)),
-      { selector_kind: ruleKind, selector_id: id, mode: ruleMode },
-    ]);
-    setRuleId('');
   };
 
   const handleEdgePauseToggle = async () => {
@@ -219,7 +223,7 @@ export const SynchronizationPage: React.FC = () => {
   const bfOptions = sourceCatalog?.options ?? [];
   const selectedKeys = new Set(bfSelected.map(sourceKey));
   const options = bfOptions.filter((option) =>
-    selectedKeys.has(sourceKey(option)) || option.label.toLowerCase().includes(bfSearch.trim().toLowerCase()),
+    selectedKeys.has(sourceKey(option)) || sourceMatches(option, bfSearch),
   );
   const selector = bfScope ? backfillSelector(bfScope, bfSelected) : null;
   const canSubmitBackfill = (!isCenter || !!bfOriginId) && selector !== null &&
@@ -232,6 +236,7 @@ export const SynchronizationPage: React.FC = () => {
 
   const selectTab = (next: SyncTab) => {
     clearPreview();
+    setNotice(null);
     setSearchParams(next === 'policies' ? {} : { tab: next }, { replace: true });
   };
 
@@ -283,7 +288,7 @@ export const SynchronizationPage: React.FC = () => {
     setError(null);
     try {
       await createBackfillJob(backfillRequest());
-      setNotice(`Created ${bfHistoryMode} backfill job.`);
+      setNotice(`Created ${bfHistoryMode} backfill job${isCenter ? ' for ' + bfEdge?.label : ''}.`);
       notifyCatalogChanged('edge');
       await load();
     } catch (err) {
@@ -312,11 +317,6 @@ export const SynchronizationPage: React.FC = () => {
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="fx-page-title">Synchronization</h1>
-          <p className="fx-page-subtitle">
-            {isCenter
-              ? 'Fleet replication policies, checkpoints, and historical backfill jobs.'
-              : 'Local Edge replication scope, catalog synchronization, and delivery checkpoints.'}
-          </p>
         </div>
         <div className="flex items-center gap-2">
           <Button variant="primary" size="sm" icon={<Zap className="w-3.5 h-3.5" />} onClick={() => void handleRunSyncNow()} disabled={busy}>
@@ -331,7 +331,7 @@ export const SynchronizationPage: React.FC = () => {
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">{notice}</div>}
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
 
-      <div className="flex gap-2 border-b border-[#E3EAF3]" role="tablist">
+      <div className="flex flex-wrap gap-2 border-b border-[#E3EAF3]" role="tablist">
         {SYNC_TABS.map(({ id, label }) => (
           <button
             key={id}
@@ -348,6 +348,7 @@ export const SynchronizationPage: React.FC = () => {
         ))}
       </div>
 
+      {progressStatus}
       {loading && !status && tab !== 'health' ? (
         <Card className="p-8 flex items-center justify-center gap-2 text-[13px] text-[#657794]">
           <Loader2 className="w-4 h-4 animate-spin" /> Loading synchronization summary…
@@ -384,6 +385,7 @@ export const SynchronizationPage: React.FC = () => {
                   <Button
                     variant="secondary"
                     size="sm"
+                    aria-label={status.local_paused ? 'Resume' : 'Pause'}
                     icon={status.local_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
                     onClick={() => void handleEdgePauseToggle()}
                     disabled={busy}
@@ -409,6 +411,7 @@ export const SynchronizationPage: React.FC = () => {
                 </div>
                 <select
                   aria-label="Select Edge installation"
+                  disabled={busy}
                   value={selectedEdgeId}
                   onChange={(e) => void handleEdgeSelect(e.target.value)}
                   className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
@@ -419,7 +422,7 @@ export const SynchronizationPage: React.FC = () => {
                 </select>
               </div>
 
-              {policy ? (
+              {policy && correctOrigin ? (
                 <div className="space-y-4 pt-2 border-t border-[#E3EAF3]">
                   <div className="flex flex-wrap items-center gap-4 text-[12px] text-[#657794]">
                     <span>Desired revision: <strong className="text-[#111B37]">R{policy.desired_revision}</strong></span>
@@ -432,6 +435,7 @@ export const SynchronizationPage: React.FC = () => {
                       <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">Default Mode</label>
                       <select
                         aria-label="Default policy mode"
+                        disabled={busy || loading}
                         value={draftMode}
                         onChange={(e) => setDraftMode(e.target.value as PolicyMode)}
                         className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
@@ -441,49 +445,18 @@ export const SynchronizationPage: React.FC = () => {
                         <option value="FULL_HISTORY">FULL_HISTORY</option>
                       </select>
                     </div>
-                    <Button variant="primary" size="sm" icon={<Save className="w-3.5 h-3.5" />} onClick={() => void handleSavePolicy()} disabled={busy}>
+                    <Button variant="primary" size="sm" icon={<Save className="w-3.5 h-3.5" />} onClick={() => void handleSavePolicy()} disabled={busy || loading || (draftMode === policy.default_mode && JSON.stringify(draftRules) === JSON.stringify(policy.rules || []))}>
                       Save Policy
                     </Button>
                   </div>
 
-                  <div className="space-y-2 pt-2 border-t border-[#EEF2F7]">
-                    <div className="text-[12px] font-bold text-[#111B37]">Selector Overrides ({draftRules.length})</div>
-                    <div className="flex flex-wrap gap-2">
-                      <select value={ruleKind} onChange={(e) => setRuleKind(e.target.value as 'resource' | 'signal' | 'model')} className="px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]">
-                        <option value="signal">Signal UUID</option>
-                        <option value="resource">Resource UUID</option>
-                        <option value="model">Model UUID</option>
-                      </select>
-                      <input
-                        type="text"
-                        placeholder="Target UUID"
-                        value={ruleId}
-                        onChange={(e) => setRuleId(e.target.value)}
-                        className="px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px] font-mono w-72"
-                      />
-                      <select value={ruleMode} onChange={(e) => setRuleMode(e.target.value as PolicyMode)} className="px-2.5 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]">
-                        <option value="LOCAL_ONLY">LOCAL_ONLY</option>
-                        <option value="LATEST">LATEST</option>
-                        <option value="FULL_HISTORY">FULL_HISTORY</option>
-                      </select>
-                      <Button variant="secondary" size="sm" icon={<Plus className="w-3.5 h-3.5" />} onClick={handleAddRule}>
-                        Add Rule
-                      </Button>
-                    </div>
-                    {draftRules.length > 0 && (
-                      <div className="divide-y divide-[#EEF2F7] border border-[#E3EAF3] rounded-lg">
-                        {draftRules.map((r, idx) => (
-                          <div key={`${r.selector_kind}:${r.selector_id}:${idx}`} className="px-3 py-2 flex items-center justify-between text-[12px]">
-                            <span className="font-mono">{r.selector_kind}: {r.selector_id} {'->'} <strong>{r.mode}</strong></span>
-                            <button type="button" onClick={() => setDraftRules((p) => p.filter((_, i) => i !== idx))} className="text-red-600 hover:underline flex items-center gap-1">
-                              <Trash2 className="w-3.5 h-3.5" /> Remove
-                            </button>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
+                  <PolicyOverrides key={selectedEdgeId} fleetId={selectedEdgeId} origin={policy.origin_installation_id}
+                    rules={draftRules} setRules={setDraftRules} busy={busy || loading} />
                 </div>
+              ) : loading ? (
+                <div role="status">Loading policy…</div>
+              ) : selectedEdgeId ? (
+                <div role="status">Policy unavailable. Refresh to retry.</div>
               ) : (
                 <div className="text-[13px] text-[#94A3B8]">No paired Edge nodes available yet.</div>
               )}
@@ -586,7 +559,7 @@ export const SynchronizationPage: React.FC = () => {
                 {isCenter && (
                   <div>
                     <label htmlFor="bf-origin" className="block text-[12px] font-semibold text-[#465772] mb-1">Origin Edge</label>
-                    <select id="bf-origin" value={bfOriginId} onChange={(e) => { resetBackfillSources(); setBfScope(''); setBfOriginChoice(e.target.value); }} className="fx-input w-full" disabled={busy || !status?.edges?.length}>
+                    <select id="bf-origin" value={bfOriginId} onChange={(e) => { setNotice(null); resetBackfillSources(); setBfScope(''); setBfOriginChoice(e.target.value); }} className="fx-input w-full" disabled={busy || !status?.edges?.length}>
                       {!bfEdge && <option value="">{status?.edges?.length ? 'Choose an available Edge' : 'No paired Edge'}</option>}
                       {(status?.edges || []).map((ed) => (
                         <option key={ed.origin_installation_id} value={ed.origin_installation_id}>{ed.label}</option>
@@ -706,7 +679,7 @@ export const SynchronizationPage: React.FC = () => {
 
             {bfPreview && (
               <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-[12px] grid grid-cols-2 md:grid-cols-4 gap-3" role="status">
-                {bfScope !== 'all' && <p className="col-span-full text-[#465772]">Preview shows confirmed replication evidence for the selected sources and time window. A dash means no scoped evidence is available.</p>}
+                {bfScope !== 'all' && <p className="col-span-full text-[#465772]">Preview shows confirmed replication evidence for the selected sources and time window. Unknown means no scoped evidence is available; it is not zero or confirmation of complete coverage.</p>}
                 <div>
                   <div className="text-[11px] font-bold uppercase text-[#657794]">Local Retained Range</div>
                   <div className="font-mono text-[#111B37]">
@@ -725,11 +698,11 @@ export const SynchronizationPage: React.FC = () => {
                 </div>
                 <div>
                   <div className="text-[11px] font-bold uppercase text-[#657794]">Estimated Missing Records</div>
-                  <div className="font-mono font-bold text-[#0B2545]">{bfPreview.estimated_missing_records ?? '—'}</div>
+                  <div className="font-mono font-bold text-[#0B2545]">{bfPreview.estimated_missing_records ?? 'Unknown'}</div>
                 </div>
                 <div>
                   <div className="text-[11px] font-bold uppercase text-[#657794]">Policy Exclusions</div>
-                  <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions ?? '—'}</div>
+                  <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions ?? 'Unknown'}</div>
                 </div>
               </div>
             )}
@@ -738,21 +711,30 @@ export const SynchronizationPage: React.FC = () => {
           <Card className="overflow-hidden">
             <div className="px-5 py-3.5 border-b border-[#E3EAF3]">
               <h2 className="text-[15px] font-bold text-[#111B37]">Backfill Jobs</h2>
+              <p className="mt-1 text-xs text-slate-600">Produced counts rows queued by the Edge. Scanned counts source rows examined. Verify stored rows in Historian.</p>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[12px]">
                 <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase text-[#657794]">
                   <tr>
+                    <th className="px-4 py-2.5">Origin Edge</th>
                     <th className="px-4 py-2.5">Mode</th>
                     <th className="px-4 py-2.5">Window</th>
                     <th className="px-4 py-2.5">Status</th>
-                    <th className="px-4 py-2.5">Produced / Known</th>
+                    <th className="px-4 py-2.5">Produced / Scanned</th>
                     <th className="px-4 py-2.5 text-right">Action</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#EEF2F7]">
                   {backfills.map((j) => (
                     <tr key={j.id}>
+                      <td className="px-4 py-2.5">
+                        {status?.edges?.find((edge) => edge.origin_installation_id === j.origin_installation_id)?.label
+                          || (!isCenter ? profile?.display_name : null) || 'Unavailable'}
+                        <span className="block font-mono text-xs text-slate-500" title={j.origin_installation_id}>
+                          {j.origin_installation_id.slice(0, 8)}
+                        </span>
+                      </td>
                       <td className="px-4 py-2.5 font-mono">{j.history_mode}</td>
                       <td className="px-4 py-2.5">{new Date(j.from_ts).toLocaleString()} {'->'} {new Date(j.to_ts).toLocaleString()}</td>
                       <td className="px-4 py-2.5"><Badge variant={j.status === 'COMPLETE' ? 'good' : j.status === 'FAILED' ? 'error' : 'info'}>{j.status}</Badge></td>
@@ -765,7 +747,7 @@ export const SynchronizationPage: React.FC = () => {
                     </tr>
                   ))}
                   {backfills.length === 0 && (
-                    <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">No backfill jobs created yet.</td></tr>
+                    <tr><td colSpan={6} className="px-4 py-6 text-center text-[#94A3B8]">No backfill jobs created yet.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -789,27 +771,15 @@ const EMPTY_HEALTH: HealthState = { status: null, gaps: [], quarantine: [] };
 
 const ReplicationHealthPanel: React.FC = () => {
   const [health, setHealth] = useState<HealthState>(EMPTY_HEALTH);
-  const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [st, gp, qt] = await Promise.all([getSyncStatus(), listGaps(), listQuarantine()]);
-      setHealth({ status: st, gaps: gp.items || [], quarantine: qt.items || [] });
-    } catch (err) {
-      setError(err instanceof Error ? translateApiError(err) : 'Could not load replication health.');
-    } finally {
-      setLoading(false);
-    }
+  const read = useCallback(async () => {
+    const [st, gp, qt] = await Promise.all([getSyncStatus(), listGaps(), listQuarantine()]);
+    return () => setHealth({ status: st, gaps: gp.items || [], quarantine: qt.items || [] });
   }, []);
-
-  useEffect(() => {
-    void load();
-  }, [load]);
+  const { load, loading, refreshStatus } = useStatusRefresh(read, !!busyId);
 
   const handleRetryQuarantine = async (itemId: string) => {
     setBusyId(itemId);
@@ -838,6 +808,7 @@ const ReplicationHealthPanel: React.FC = () => {
   return (
     <div className="space-y-4">
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">{notice}</div>}
+      {refreshStatus}
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
 
       <Card className="p-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">

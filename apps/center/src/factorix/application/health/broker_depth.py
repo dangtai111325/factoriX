@@ -49,6 +49,23 @@ def latest() -> dict[str, Any] | None:
     return {**_latest, "age_s": round(max(0.0, time.monotonic() - _latest_mono), 1)}
 
 
+def queue_totals() -> tuple[int | None, int | None]:
+    """Ready and in-flight RabbitMQ messages across both lanes, or unknown if not measured."""
+    snapshot = latest()
+    if not snapshot or not snapshot["broker_ok"] or snapshot["age_s"] > 2 * PROBE_EVERY_S:
+        return None, None
+
+    def total(live: str, ingest: str) -> int | None:
+        live_count, ingest_count = snapshot.get(live), snapshot.get(ingest)
+        if snapshot.get("shared_queue"):
+            return live_count if live_count is not None else ingest_count
+        if live_count is None or ingest_count is None:
+            return None
+        return live_count + ingest_count
+
+    return total("live_q_depth", "ingest_q_depth"), total("live_q_unacked", "ingest_q_unacked")
+
+
 def due(now_mono: float | None = None) -> bool:
     now_mono = time.monotonic() if now_mono is None else now_mono
     return _latest is None or (now_mono - _latest_mono) >= PROBE_EVERY_S
@@ -67,7 +84,7 @@ async def refresh(settings: Any, *, probe: Any = probe_broker_health) -> dict[st
     except Exception as exc:  # noqa: BLE001 - observability must never break the health loop
         logger.debug("Broker depth probe failed: %s", type(exc).__name__)
         return latest()
-    _latest = snapshot_to_dict(snap)
+    _latest = {**snapshot_to_dict(snap), "shared_queue": cfg.queue_name == cfg.live_queue_name}
     _latest_mono = time.monotonic()
     return latest()
 

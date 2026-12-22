@@ -99,4 +99,24 @@ async def test_recorded_backfill_keeps_identity_quality_and_pages_tied_timestamp
     assert third["value"] == {"power": 3.0}
     # The second run must resume from the last delivered event at the shared timestamp.
     page_sql = [q for q in td.queries if "WHERE" in q]
+    assert start.isoformat(timespec="microseconds") in page_sql[0]
+    assert ts.isoformat(timespec="microseconds") in page_sql[1]
     assert "`event_key` > 'b'" in page_sql[1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("known", [None, 0, 27])
+async def test_backfill_progress_separates_scanned_and_produced(monkeypatch, known):
+    job = uuid4()
+    peer = {"tenant_id": uuid4(), "origin_installation_id": uuid4()}
+    produced = 2 if known else 0
+    query = AsyncMock(return_value={"id": job, "status": "COMPLETE", "produced_count": produced})
+    monkeypatch.setattr(delivery, "fetch_one", query)
+    body = {"status": "COMPLETE", "produced_count": produced}
+    if known is not None:
+        body["known_count"] = known
+    await delivery.report_backfill_progress_from_edge(object(), peer=peer, job_id=job, body=body)
+    _, sql, params = query.await_args.args
+    assert "COALESCE(CAST(:known AS bigint), known_count)" in sql
+    assert params["known"] == known and params["pcount"] == produced
+    assert params["oiid"] == peer["origin_installation_id"]

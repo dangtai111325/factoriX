@@ -11,7 +11,7 @@ import type { DatabaseWizardData } from './DatabaseWizardSteps';
 import type { StableWizardData } from './StableWizardSteps';
 import { stableSpecFromWizard } from './StableWizardSteps';
 import type { SubtableWizardData } from './SubtableWizardSteps';
-import { buildSubtableSpec } from './SubtableWizardSteps';
+import { buildSubtableSpec, normalizeBindingIntent } from './SubtableWizardSteps';
 import type {
   ColumnDefinition,
   CreateDatabaseIntent,
@@ -173,21 +173,13 @@ export function wizardDataFromSpec<T extends AnyWizardData>(kind: WizardKind, sp
     display_name: str(spec.display_name),
     description: str(spec.description),
     tag_values: tv.map((t) => ({ tag_name: str(t.name || t.tag_name), value: str(t.value) })),
-    bindings: binds.map(
-      (x) =>
-        ({
-          column_name: str(x.column_name),
-          source_kind: (str(x.source_kind) || 'model_field') as FieldBindingIntent['source_kind'],
-          source_id: str(x.source_id),
-          source_path: str(x.source_path || x.field_path || x.source_id),
-          model_id: x.model_id ? str(x.model_id) : null,
-          field_path: x.field_path ? str(x.field_path) : null,
-          signal_id: x.signal_id ? str(x.signal_id) : null,
-        }) as FieldBindingIntent,
-    ),
+    bindings: binds.map((x) => normalizeBindingIntent(x) as FieldBindingIntent),
     no_binding: !!spec.no_binding,
     recording_mode: mode,
-    row_assembly_policy: mode === 'ON_NEW_EVENT' ? 'ATOMIC_EVENT' : b.row_assembly_policy,
+    interval_ms: num(rec.interval_ms ?? spec.interval_ms) ?? b.interval_ms ?? null,
+    row_assembly_policy: mode === 'ON_NEW_EVENT' || rec.row_assembly === 'ATOMIC_EVENT'
+      ? 'ATOMIC_EVENT'
+      : b.row_assembly_policy,
     start_recording: !!(rec.start_recording ?? spec.start_recording),
     identity_paths: Array.isArray(rec.identity_paths) ? (rec.identity_paths as string[]) : b.identity_paths,
     confirmed: false,

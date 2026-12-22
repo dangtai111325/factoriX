@@ -72,6 +72,20 @@ def test_stable_validation_rejects_bad_composite_keys_and_lengths(columns, code)
     assert not res.valid and any(e["code"] == code for e in res.errors)
 
 
+def test_replica_tables_are_system_owned_across_all_physical_types():
+    from uuid import uuid4
+
+    from factorix_core.tdengine.naming import REPLICA_STABLES, replica_subtable_name
+
+    for kind, stable in REPLICA_STABLES.items():
+        sub = SO.SubtableSpec(DB, stable, "zz_x", {"m": "1"})
+        assert SO.is_system_stable(stable.upper())
+        assert any(e["code"] == "SYSTEM_PARENT" for e in SO.validate_subtable_spec(sub, [SO.TagSpec("m", "VARCHAR", 8)]).errors)
+        assert SO.is_system_subtable(replica_subtable_name("signal_operational", kind, uuid4()))
+    assert not SO.is_system_subtable("rep_daily")
+    assert not SO.is_system_subtable("rep_signal_recorded_bool_summary")
+
+
 def test_system_objects_and_reserved_names_are_rejected():
     assert any(e["code"] == "SYSTEM_OBJECT" for e in SO.validate_stable_spec(
         SR.stable_spec_from({"database": DB, "name": "op_int64", "columns": E1_COLUMNS, "tags": TAGS})).errors)

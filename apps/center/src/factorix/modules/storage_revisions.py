@@ -26,12 +26,15 @@ from datetime import timedelta
 import hashlib
 import json
 import logging
+import math
+import re
 from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules import storage_bindings as SB
+from factorix.modules.recording_policy import global_operational_recording_enabled
 from factorix.modules.common import (
     execute,
     fetch_all,
@@ -40,6 +43,7 @@ from factorix.modules.common import (
     jsonb,
     utcnow,
 )
+from factorix.modules.storage_dsl import StorageDslError, parse_duration_ms
 from factorix.modules.storage_objects import (
     MAX_DISPLAY_NAME_LEN,
     ColumnSpec,
@@ -77,8 +81,10 @@ WRITER_COLUMNS = frozenset({
     "quality_reason", "is_null", "model_ref", "model_field_path", "model_revision", "data_epoch",
     "source_event_uid", "time_basis",
 })
-RECORDING_MODES = ("ON_CHANGE", "ON_NEW_EVENT", "EVERY_ACQUISITION")
+RECORDING_MODES = ("ON_CHANGE", "ON_NEW_EVENT", "EVERY_ACQUISITION", "INTERVAL")
 ROW_ASSEMBLY = ("INDEPENDENT_EVENTS", "ATOMIC_EVENT")
+MIN_INTERVAL_MS = 100
+MAX_INTERVAL_MS = 86_400_000
 IN_PROGRESS = ("PREPARING", "APPLYING", "VERIFYING")
 STUCK_AFTER = timedelta(minutes=5)
 
@@ -226,21 +232,114 @@ def subtable_spec_from(data: dict[str, Any]) -> SubtableSpec:
     )
 
 
+def _recording_interval(data: dict[str, Any]) -> tuple[int | None, str | None, str]:
+    """Parse the INTERVAL recording period from ``recording.interval_ms`` (or DSL ``recording.interval``).
+
+    The wizard sends whole milliseconds; the DSL duration string/seconds form is accepted for compatibility.
+    Returns ``(interval_ms, error_code, field)`` where ``error_code`` is ``MISSING_INTERVAL`` / ``INVALID_INTERVAL``.
+    """
+    rec = data.get("recording") if isinstance(data.get("recording"), dict) else {}
+    raw: Any = None
+    field = "recording.interval_ms"
+    from_duration = False
+    found = False
+    for container in (rec, data):
+        for key in ("interval_ms", "interval"):
+            if key not in container:
+                continue
+            value = container.get(key)
+            if value is None or value == "":
+                continue
+            raw, field, from_duration, found = value, f"recording.{key}", key == "interval", True
+            break
+        if found:
+            break
+    if not found:
+        return None, "MISSING_INTERVAL", field
+    if from_duration:
+        try:
+            ms = parse_duration_ms(raw, field_path=field)
+        except StorageDslError:
+            return None, "INVALID_INTERVAL", field
+        if ms is None:
+            return None, "MISSING_INTERVAL", field
+    else:
+        if isinstance(raw, bool):
+            return None, "INVALID_INTERVAL", field
+        if isinstance(raw, (int, float)):
+            if isinstance(raw, float) and (not math.isfinite(raw) or not raw.is_integer()):
+                return None, "INVALID_INTERVAL", field
+            ms = int(raw)
+        elif isinstance(raw, str):
+            text = raw.strip()
+            if not text:
+                return None, "MISSING_INTERVAL", field
+            if not re.fullmatch(r"[+-]?\d+", text):
+                return None, "INVALID_INTERVAL", field
+            ms = int(text)
+        else:
+            return None, "INVALID_INTERVAL", field
+    if ms < MIN_INTERVAL_MS or ms > MAX_INTERVAL_MS:
+        return None, "INVALID_INTERVAL", field
+    return ms, None, field
+
+
+def _bindings_are_single_model(data: dict[str, Any]) -> bool:
+    """True when the spec binds only Data Model fields from one model (coherent atomic body)."""
+    raw = data.get("bindings")
+    if not isinstance(raw, list) or not raw:
+        return False
+    mids: set[str] = set()
+    for b in raw:
+        if not isinstance(b, dict):
+            return False
+        kind = str(b.get("source_kind") or b.get("kind") or "").lower()
+        can = str(b.get("canonical_id") or b.get("source_id") or "")
+        if not kind:
+            kind = "model_field" if can.startswith("mod:") or b.get("model_id") else (
+                "signal" if can.startswith("sig:") or b.get("signal_id") else ""
+            )
+        if kind != "model_field":
+            return False
+        mid = b.get("model_id")
+        if not mid:
+            if can.startswith("mod:"):
+                mid = can.split(":", 2)[1] if can.count(":") >= 2 else ""
+            else:
+                try:
+                    mid = str(UUID(can))
+                except (TypeError, ValueError, AttributeError):
+                    return False
+        if not mid:
+            return False
+        mids.add(str(mid))
+    return len(mids) == 1
+
+
 def recording_from(data: dict[str, Any]) -> dict[str, Any]:
     rec = data.get("recording") if isinstance(data.get("recording"), dict) else {}
     mode = str(rec.get("mode") or data.get("recording_mode") or "ON_CHANGE").upper()
+    default_assembly = (
+        "ATOMIC_EVENT"
+        if mode == "ON_NEW_EVENT" or (mode == "INTERVAL" and _bindings_are_single_model(data))
+        else "INDEPENDENT_EVENTS"
+    )
     row_assembly = str(
-        rec.get("row_assembly") or data.get("row_assembly_policy") or ("ATOMIC_EVENT" if mode == "ON_NEW_EVENT" else "INDEPENDENT_EVENTS")
+        rec.get("row_assembly") or data.get("row_assembly_policy") or default_assembly
     ).upper()
     start = rec.get("start_recording", data.get("start_recording", False))
     identity = rec.get("identity_paths") or data.get("identity_paths") or []
-    return {
+    out = {
         "mode": mode,
         "row_assembly": row_assembly,
         "start_recording": bool(start),
         "identity_paths": [SB.normalize_field_path(p) for p in identity if str(p or "").strip()],
         "quality_transitions": bool(rec.get("quality_transitions", True)),
     }
+    interval_ms, _interval_err, _interval_field = _recording_interval(data)
+    if mode == "INTERVAL" or interval_ms is not None:
+        out["interval_ms"] = interval_ms
+    return out
 
 
 def _row_value(row: Any, key: str, index: int) -> Any:
@@ -585,10 +684,24 @@ class StorageRevisionService:
 
         if recording["mode"] not in RECORDING_MODES:
             err(None, "INVALID_MODE", f"Recording mode must be one of {', '.join(RECORDING_MODES)}.")
+        if recording["mode"] == "INTERVAL":
+            _interval_ms, interval_err, interval_field = _recording_interval(spec_data)
+            if interval_err:
+                errors.append({
+                    "field": interval_field,
+                    "code": interval_err,
+                    "message": (
+                        "INTERVAL recording mode requires recording.interval_ms (100 ms to 24 h)."
+                        if interval_err == "MISSING_INTERVAL"
+                        else "INTERVAL duration must be a whole number of milliseconds between 100 ms and 24 h."
+                    ),
+                })
         if recording["row_assembly"] not in ROW_ASSEMBLY:
             err(None, "INVALID_ROW_ASSEMBLY", f"Row assembly must be one of {', '.join(ROW_ASSEMBLY)}.")
-        if (recording["mode"] == "ON_NEW_EVENT") != (recording["row_assembly"] == "ATOMIC_EVENT"):
-            err(None, "EVENT_MODE_MISMATCH", "On new event recording writes one atomic row per event (row assembly ATOMIC_EVENT) and vice versa.")
+        if recording["mode"] == "ON_NEW_EVENT" and recording["row_assembly"] != "ATOMIC_EVENT":
+            err(None, "EVENT_MODE_MISMATCH", "On new event recording writes one atomic row per event (row assembly ATOMIC_EVENT).")
+        elif recording["row_assembly"] == "ATOMIC_EVENT" and recording["mode"] not in ("ON_NEW_EVENT", "INTERVAL"):
+            err(None, "EVENT_MODE_MISMATCH", "Atomic row assembly (ATOMIC_EVENT) is used by On new event and by Data Model Periodic interval only.")
         if not raw:
             if not spec_data.get("no_binding"):
                 err(None, "BINDING_REQUIRED", "Bind at least one source field, or choose 'Create without a binding' explicitly.")
@@ -669,6 +782,12 @@ class StorageRevisionService:
                     "model_field_path": path, "signal_id": None, "target_column": col,
                     "source_data_type": leaf["value_type"], "model_name": model["name"],
                     "model_revision": model["version"], "column_type": column.td_type,
+                    "source_origin": model.get("origin", "LOCAL"),
+                    **(
+                        {"origin_label": model["origin_label"], "origin_installation_id": model.get("origin_installation_id")}
+                        if model.get("origin") == "REPLICA"
+                        else {}
+                    ),
                 })
             elif kind == "signal":
                 sid = str(b.get("signal_id") or can.replace("sig:", ""))
@@ -679,39 +798,76 @@ class StorageRevisionService:
                     continue
                 sig = await fetch_one(
                     session,
-                    "SELECT id, key, data_type FROM signal_definitions WHERE tenant_id = :tenant_id AND id = :id AND status = 'ACTIVE'",
+                    "SELECT id, key, data_type, unit, raw_inherit FROM signal_definitions WHERE tenant_id = :tenant_id AND id = :id AND status = 'ACTIVE'",
                     {"tenant_id": tenant_id, "id": sid_uuid},
                 )
                 source_data_type: str | None = str(sig["data_type"]) if sig else None
+                signal_key: str | None = str(sig["key"]) if sig and sig.get("key") is not None else None
+                signal_unit: str | None = sig.get("unit") if sig else None
+                origin_label: str | None = None
+                origin_installation_id: str | None = None
                 if not sig:
                     # A replicated Edge signal is a first-class source (EDGE-026): resolve it in
                     # replica_signals, keep its mapped Center id as the identity and never fake a local id.
                     rep = await fetch_one(
                         session,
-                        "SELECT center_id, key, data_type, status, accessible FROM replica_signals "
-                        "WHERE tenant_id = :tenant_id AND center_id = :id",
+                        "SELECT rs.center_id, rs.key, rs.data_type, rs.unit, rs.status, rs.accessible, "
+                        "       rs.origin_installation_id, fi.label AS origin_label, fi.enrollment_state "
+                        "FROM replica_signals rs "
+                        "JOIN fleet_installations fi ON fi.tenant_id = rs.tenant_id "
+                        "  AND fi.origin_installation_id = rs.origin_installation_id "
+                        "JOIN replica_identity_map im ON im.tenant_id=rs.tenant_id AND im.center_id=rs.center_id "
+                        "AND im.origin_installation_id=rs.origin_installation_id AND im.origin_id=rs.origin_id AND im.kind='signal' "
+                        "AND im.origin_tenant_id=fi.origin_tenant_id "
+                        "WHERE rs.tenant_id = :tenant_id AND rs.center_id = :id AND fi.revoked_at IS NULL",
                         {"tenant_id": tenant_id, "id": sid_uuid},
                     )
                     if rep is None:
                         err(i, "SIGNAL_NOT_FOUND", "The selected signal does not exist or is not active.")
                         continue
-                    if not rep.get("accessible") or str(rep.get("status") or "") != "ACTIVE":
+                    if (not rep.get("accessible") or str(rep.get("status") or "") != "ACTIVE"
+                            or str(rep.get("enrollment_state") or "").upper() != "CONFIRMED"):
                         err(i, "REPLICA_SIGNAL_UNAVAILABLE",
                             "The replicated Edge signal is archived or no longer shared by its installation.")
                         continue
                     source_data_type = str(rep.get("data_type") or "float64")
+                    signal_key = str(rep.get("key")) if rep.get("key") is not None else None
+                    signal_unit = rep.get("unit")
+                    origin_label = str(rep.get("origin_label") or "") or None
+                    origin_installation_id = str(rep["origin_installation_id"]) if rep.get("origin_installation_id") else None
                 ok, msg = SB.StorageBindingService().validate_binding("signal", str(source_data_type), column.td_type)
                 if not ok:
                     err(i, "TYPE_MISMATCH", msg or "Type mismatch.")
                     continue
-                out.append({
+                binding_out = {
                     "source_kind": "signal", "canonical_id": f"sig:{sid_uuid}", "model_id": None,
                     "model_field_path": None, "signal_id": str(sid_uuid), "target_column": col,
                     "source_data_type": str(source_data_type), "column_type": column.td_type,
                     "source_origin": "LOCAL" if sig else "REPLICA",
-                })
+                    "signal_key": signal_key, "unit": signal_unit,
+                    "raw_inherit": sig.get("raw_inherit") if sig else None,
+                }
+                if origin_installation_id:
+                    binding_out["origin_installation_id"] = origin_installation_id
+                    binding_out["origin_label"] = origin_label or origin_installation_id
+                out.append(binding_out)
             else:
                 err(i, "SOURCE_KIND_REQUIRED", "Choose a Data Model field (or a signal) as the source.")
+        if not errors and recording["mode"] == "INTERVAL":
+            kinds = {b["source_kind"] for b in out}
+            if kinds == {"model_field"}:
+                if recording["row_assembly"] != "ATOMIC_EVENT":
+                    errors.append({
+                        "field": "recording.row_assembly",
+                        "code": "INTERVAL_ASSEMBLY",
+                        "message": "Periodic interval recording for Data Model fields requires atomic row assembly (ATOMIC_EVENT) of one Data Model body.",
+                    })
+            elif kinds != {"signal"}:
+                errors.append({
+                    "field": "recording.mode",
+                    "code": "INTERVAL_SOURCE",
+                    "message": "INTERVAL recording mode requires either direct Signal bindings or Data Model fields from one model body.",
+                })
         if not errors and recording["row_assembly"] == "ATOMIC_EVENT":
             mids = {b["model_id"] for b in out}
             if len(mids) != 1 or any(b["source_kind"] != "model_field" for b in out):
@@ -814,6 +970,18 @@ class StorageRevisionService:
             steps = build_create_subtable_plan(sub, tags)
             try:
                 bindings = await self.resolve_bindings(session, tenant_id, sub, cols, spec_data)
+                if global_operational_recording_enabled():
+                    raw_columns = [b["target_column"] for b in bindings if b.get("raw_inherit") is True]
+                    if raw_columns:
+                        warnings.append({
+                            "field": "bindings",
+                            "code": "RAW_AND_MANAGED",
+                            "message": (
+                                f"Raw history is enabled for the signals bound to {', '.join(raw_columns)}. "
+                                "Starting Managed recording stores them in both locations. "
+                                "Change Raw separately in Signals if you only need Managed history."
+                            ),
+                        })
             except StorageObjectError as exc:
                 warnings.extend(getattr(exc, "field_errors", []) or [])
         else:
@@ -1219,11 +1387,15 @@ class StorageRevisionService:
                     """,
                     {"id": uuid4(), "tenant_id": tenant_id, "subtable_id": obj_id, "db": db_name, "sub": obj_name,
                      "can": b["canonical_id"], "kind": b["source_kind"], "col": b["target_column"],
-                     "sig": UUID(b["signal_id"]) if b.get("signal_id") else None,
-                     "mid": UUID(b["model_id"]) if b.get("model_id") else None, "path": b.get("model_field_path"),
+                     "sig": UUID(b["signal_id"]) if b.get("signal_id") and b.get("source_origin") != "REPLICA" else None,
+                     "mid": UUID(b["model_id"]) if b.get("model_id") and b.get("source_origin") != "REPLICA" else None, "path": b.get("model_field_path"),
                      "row_pol": recording["row_assembly"],
-                     "cfg": jsonb({"mode": recording["mode"], "identity_paths": recording["identity_paths"],
-                                   "quality_transitions": recording["quality_transitions"]}),
+                     "cfg": jsonb({
+                         "mode": recording["mode"], "identity_paths": recording["identity_paths"],
+                         "quality_transitions": recording["quality_transitions"],
+                         **({"source_origin": "REPLICA", "origin_installation_id": b["origin_installation_id"]} if b.get("source_origin") == "REPLICA" else {}),
+                         **({"interval_ms": recording["interval_ms"]} if recording.get("interval_ms") is not None else {}),
+                     }),
                      "dtype": b.get("source_data_type"), "now": now},
                 )
         return obj_id
@@ -1417,9 +1589,16 @@ async def load_models(session: AsyncSession, tenant_id: UUID, model_ids: list[st
     replica_rows = await fetch_all(
         session,
         """
-        SELECT center_id AS id, name AS display_name, fields_json, mapped_resource_id AS resource_id
-        FROM replica_models
-        WHERE tenant_id = :tenant_id AND accessible = TRUE AND status <> 'ARCHIVED' AND center_id = ANY(:ids)
+        SELECT rm.center_id AS id, rm.name AS display_name, rm.fields_json, rm.mapped_resource_id AS resource_id,
+               rm.origin_installation_id, fi.label AS origin_label, rm.revision
+        FROM replica_models rm
+        JOIN fleet_installations fi ON fi.tenant_id = rm.tenant_id
+          AND fi.origin_installation_id = rm.origin_installation_id
+        JOIN replica_identity_map im ON im.tenant_id=rm.tenant_id AND im.center_id=rm.center_id
+          AND im.origin_installation_id=rm.origin_installation_id AND im.origin_id=rm.origin_id
+          AND im.kind='model' AND im.origin_tenant_id=fi.origin_tenant_id
+        WHERE rm.tenant_id = :tenant_id AND rm.accessible = TRUE AND rm.status='ACTIVE' AND rm.center_id = ANY(:ids)
+          AND fi.enrollment_state='CONFIRMED' AND fi.revoked_at IS NULL
         """,
         {"tenant_id": tenant_id, "ids": valid_ids},
     )
@@ -1443,9 +1622,11 @@ async def load_models(session: AsyncSession, tenant_id: UUID, model_ids: list[st
                 "unit": f.get("unit"),
             }
         models[mid] = {
-            "name": r["display_name"], "kind": "STATE", "version": 1,
+            "name": r["display_name"], "kind": "STATE", "version": int(r.get("revision") or 1),
             "leaves": leaves, "spec_json": None, "resource_id": r.get("resource_id"),
             "origin": "REPLICA",
+            "origin_installation_id": str(r["origin_installation_id"]) if r.get("origin_installation_id") else None,
+            "origin_label": str(r.get("origin_label") or r.get("origin_installation_id") or "") or None,
         }
     return models
 

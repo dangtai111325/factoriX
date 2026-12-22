@@ -133,6 +133,20 @@ async def import_dashboard(body: ImportIn, request: Request, principal: dict[str
     return await dashboard_service.import_dashboard(session, tenant_id, actor, body, correlation_id(request))
 
 
+@router.get(f"{_BASE}/remote")
+async def remote_dashboards(q: str | None = Query(None, max_length=160), principal: dict[str, Any] = Depends(admin),
+                            session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    tenant_id, _actor = _ids(principal)
+    return await dashboard_service.list_remote_dashboards(session, tenant_id, q=q)
+
+
+@router.get(f"{_BASE}/remote/{{remote_dashboard_id}}")
+async def remote_dashboard(remote_dashboard_id: str, principal: dict[str, Any] = Depends(admin),
+                           session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+    tenant_id, _actor = _ids(principal)
+    return await dashboard_service.get_remote_dashboard(session, tenant_id, parse_uuid(remote_dashboard_id))
+
+
 # ---- one dashboard
 
 

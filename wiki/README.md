@@ -409,6 +409,8 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 
 ## 7. Edge và Center
 
+Xem [vận hành nhiều Edge trên một Center](van-hanh-edge-center.md) để đối chiếu quyền từng thao tác, gỡ và khôi phục tài sản, kiểm tra phạm vi chia sẻ và đọc Dashboard khi gián đoạn.
+
 **Edge** thu thập tại cơ sở và vận hành ngay cả khi chưa ghép. **Center** quản lý Fleet và nhận dữ liệu được cho phép từ một hoặc nhiều Edge. Quickstart nội bộ không yêu cầu ghép nối. Ảnh 30–33 là **một Edge chưa ghép**; không minh họa Fleet trên Center hoặc chứng minh luồng hai node.
 
 ```mermaid

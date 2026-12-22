@@ -345,11 +345,16 @@ _add(
     "POST /api/v1/mappings/preview",
     "POST /api/v1/mappings/validate",
     "GET /api/v1/overview",
+    "GET /api/v1/resource-relations",
     "GET /api/v1/resource-types",
     "GET /api/v1/resources",
+    "GET /api/v1/resources/duplicates",
     "GET /api/v1/resources/neighbors",
     "GET /api/v1/resources/{resource_id}",
     "GET /api/v1/resources/{resource_id}/archive-impact",
+    "GET /api/v1/resources/{resource_id}/promote-impact",
+    "GET /api/v1/resources/{resource_id}/delete-impact",
+    "GET /api/v1/resources/{resource_id}/references",
     "GET /api/v1/search",
     "GET /api/v1/signals",
     "POST /api/v1/signals/usage",
@@ -394,6 +399,8 @@ _add(
 _add(
     DASHBOARD_READ,
     "GET /api/v1/dashboards",
+    "GET /api/v1/dashboards/remote",
+    "GET /api/v1/dashboards/remote/{remote_dashboard_id}",
     "POST /api/v1/dashboards/resolve",
     "GET /api/v1/dashboards/sources",
     "GET /api/v1/dashboards/symbol-types",
@@ -439,6 +446,7 @@ _add(
     "GET /api/v1/storage/pg/tables/{schema}/{table}",
     "GET /api/v1/storage/recording/failures",
     "GET /api/v1/storage/recording/status",
+    "GET /api/v1/storage/recording/streams",
     "POST /api/v1/storage/retention/preview",
     "GET /api/v1/storage/sources",
     "GET /api/v1/storage/td/bindings",
@@ -484,6 +492,7 @@ _add(
 # --- configuration edits (Engineer and Administrator) ---------------------------------------------
 _add(
     CONFIG_WRITE,
+    "GET /api/v1/resources/{resource_id}/factory-restructure-impact",
     "POST /api/v1/connections",
     "DELETE /api/v1/connections/{connection_id}",
     "PATCH /api/v1/connections/{connection_id}",
@@ -500,8 +509,15 @@ _add(
     "POST /api/v1/resources/import",
     "POST /api/v1/resources/import/from-topics",
     "PATCH /api/v1/resources/{resource_id}",
+    "DELETE /api/v1/resources/{resource_id}",
     "POST /api/v1/resources/{resource_id}/archive",
+    "POST /api/v1/resources/{resource_id}/attributes/reset",
+    "POST /api/v1/resources/{resource_id}/clone",
+    "POST /api/v1/resources/{resource_id}/insert",
     "POST /api/v1/resources/{resource_id}/move",
+    "POST /api/v1/resources/{resource_id}/promote",
+    "POST /api/v1/resources/{resource_id}/references",
+    "DELETE /api/v1/resources/{resource_id}/references/{reference_id}",
     "POST /api/v1/resources/{resource_id}/restore",
     "POST /api/v1/signals/bulk",
     "POST /api/v1/signals/bulk-action",
@@ -586,6 +602,7 @@ _add(
     "POST /api/v1/fleet/edges/{edge_id}/dashboards/{dashboard_id}/duplicate",
     "POST /api/v1/fleet/edges/{edge_id}/mount",
     "POST /api/v1/fleet/edges/{edge_id}/mount/detach",
+    "POST /api/v1/fleet/edges/{edge_id}/mount/preview",
     "POST /api/v1/fleet/edges/{edge_id}/pause",
     "PUT /api/v1/fleet/edges/{edge_id}/policy",
     "POST /api/v1/fleet/edges/{edge_id}/resume",
@@ -631,6 +648,7 @@ PATH_OBJECT_TABLES: dict[str, str] = {
     "signal_id": "signal_definitions",
     "site_id": "sites",
     "dashboard_id": "dashboards",
+    "remote_dashboard_id": "replica_dashboards",
     "template_id": "dashboard_templates",
     "model_id": "output_groups",
     "edge_id": "fleet_installations",
@@ -769,3 +787,10 @@ def stream_message_allowed(role: str | None, message: Mapping[str, Any]) -> bool
         )
     # Anything else (admin notices, secrets, future privileged event kinds) is denied.
     return False
+
+
+def require_permanent_delete() -> None:
+    from factorix.platform.settings import get_settings
+    from factorix.platform.errors import AppError
+    if not get_settings().permanent_delete_enabled:
+        raise AppError(409,"DELETE_UNAVAILABLE","Permanent deletion is unavailable until recovery and deletion checks are verified.")

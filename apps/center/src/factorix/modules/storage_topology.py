@@ -591,7 +591,7 @@ class StorageTopologyInspector:
         all_subtables: list[SubtableInfo] = []
         nodes: list[TopologyNode] = []
 
-        from factorix.modules.storage_objects import friendly_system_display_name, is_system_stable
+        from factorix.modules.storage_objects import friendly_system_display_name, is_system_stable, is_system_subtable
 
         for db in dbs:
             db_label = label_map.get(db.name) or friendly_system_display_name(
@@ -649,6 +649,7 @@ class StorageTopologyInspector:
                                 parent_id=f"stable:{db.name}.{st.name}",
                                 metadata={
                                     "tags": sub.tags,
+                                    "is_system": is_system_stable(st.name) or is_system_subtable(sub.name),
                                     "physical_name": sub.name,
                                     "display_name": display_label,
                                 },

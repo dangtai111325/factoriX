@@ -7,6 +7,8 @@
  * reload or overwrite; publishing validates first and is blocked by errors. Leaving with unsaved changes
  * asks first. The Studio covers the main navigation (it needs the width) and requires ≥ 1024 px.
  */
+import { useAuth } from '../../../features/auth';
+import { readShelf, updateShelf } from '../../../features/dashboard/symbolLibrary';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
@@ -65,7 +67,8 @@ import {
 import { DashboardCanvas, type CanvasEditProps } from '../../../features/dashboard/components/DashboardCanvas';
 import { type CanvasModeEditProps } from '../../../features/dashboard/canvas/CoordinateCanvas';
 import { PopupTrendDialog } from '../../../features/dashboard/components/PopupTrendDialog';
-import { DashboardStatusChip, LiveIndicator, RefreshSelect, TimeRangePicker, VariableBar } from '../../../features/dashboard/components/controls';
+import { DataFreshnessIndicator, DashboardStatusChip, LiveIndicator, RefreshSelect, TimeRangePicker, VariableBar } from '../../../features/dashboard/components/controls';
+import { MissingBindingsBanner } from '../../../features/dashboard/components/MissingBindingsBanner';
 import { WidgetDataDialog, WidgetFullscreenDialog } from '../../../features/dashboard/components/WidgetDialogs';
 import {
   applyGridLayout,
@@ -83,10 +86,11 @@ import {
   normalizeDocument,
   removeCanvasObjects,
   sourceFromToken,
+  sourceKey,
   structuredCloneSafe,
 } from '../../../features/dashboard/document';
 import { useSymbolTypes, useThemePresets, useWidgetRegistry } from '../../../features/dashboard/registry';
-import { DashboardRuntimeProvider, useRuntimeStatus } from '../../../features/dashboard/runtime/RuntimeProvider';
+import { DashboardRuntimeProvider, useRuntimeFreshness, useRuntimeStatus } from '../../../features/dashboard/runtime/RuntimeProvider';
 import { isUuid } from '../../../features/dashboard/nav';
 import { useSourceCatalog } from '../../../features/dashboard/sources';
 import { resolveTheme } from '../../../features/dashboard/theme';
@@ -108,6 +112,7 @@ import type {
 import { DuplicateDialog } from '../DashboardListPage';
 import { CanvasObjectInspector } from './CanvasObjectInspector';
 import { EmptyInspector, Inspector, type InspectorTab } from './Inspector';
+import { useSourceNavigation } from '../../../features/dashboard/components/SourcePicker';
 import { DataPanel, LayersPanel, SettingsPanel, ShapesPanel, SymbolsPanel, VariablesPanel, WidgetsPanel } from './LeftPanels';
 import { ConflictDialog, CustomSymbolDialog, PublishDialog, RevisionsDialog, SaveTemplateDialog, ValidateDialog } from './StudioDialogs';
 import { useEditorHistory } from './useEditorHistory';
@@ -264,6 +269,19 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   const dashboardId = initial.id;
   const { defs, limits, registry, error: regError, reload: reloadRegistry } = useWidgetRegistry();
   const { catalog: symbolCatalog } = useSymbolTypes();
+  const { state: auth } = useAuth();
+  const shelfKey = auth.status === 'authenticated' ? 'fx.symbols.v1.' + auth.user.admin_id : '';
+  const [shelf, setShelf] = useState(() => ({ key: shelfKey, items: readShelf(shelfKey) }));
+  const changeShelf = useCallback((id: string, action: 'toggle' | 'use') => {
+    if (!shelfKey) return;
+    const items = updateShelf(shelf.key === shelfKey ? shelf.items : readShelf(shelfKey), id, action);
+    setShelf({ key: shelfKey, items });
+    try {
+      localStorage.setItem(shelfKey, JSON.stringify(items));
+    } catch {
+      // Keep session preferences available when the browser disables persistence.
+    }
+  }, [shelfKey, shelf]);
   const { presets } = useThemePresets();
   const catalog = useSourceCatalog(true);
   const history = useEditorHistory({ name: initial.name, description: initial.description || '', document: normalizeDocument(initial.document) });
@@ -287,6 +305,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   }, []);
 
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const sourceNavigation = useSourceNavigation();
   const [leftTab, setLeftTab] = useState<LeftTab>('widgets');
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('general');
   const bp: Breakpoint = 'lg';
@@ -338,6 +357,27 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   // ---------------------------------------------------------------- mutations
 
   const updateDoc = useCallback((fn: (d: DashboardDocument) => DashboardDocument, coalesce?: string) => history.apply((s) => ({ document: fn(s.document) }), coalesce), [history]);
+  const approveBindingCandidate = useCallback(
+    (oldSource: import('../../../features/dashboard/types').SourceRef, newSource: import('../../../features/dashboard/types').SourceRef) => {
+      const oldKey = sourceKey(oldSource);
+      updateDoc(
+        (d) => ({
+          ...d,
+          widgets: d.widgets.map((w) => ({
+            ...w,
+            bindings: (w.bindings || []).map((b) => (sourceKey(b.source) === oldKey ? { ...b, source: newSource } : b)),
+          })),
+          objects: (d.objects || []).map((o) => ({
+            ...o,
+            bindings: (o.bindings || []).map((b) => (sourceKey(b.source) === oldKey ? { ...b, source: newSource } : b)),
+          })),
+        }),
+        `rebind:${oldKey}`,
+      );
+      show({ message: 'Replaced the missing source in the draft. The published revision is unchanged until you Publish.', tone: 'success' });
+    },
+    [updateDoc, show],
+  );
   const updateWidget = useCallback(
     (id: string, fn: (w: DashboardWidget) => DashboardWidget, coalesce?: string) =>
       updateDoc((d) => ({ ...d, widgets: d.widgets.map((w) => (w.id === id ? fn(w) : w)) }), coalesce),
@@ -357,13 +397,13 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         const wObj = createCanvasWidgetObject(doc, w, at?.canvasXY);
         updateDoc((d) => ({ ...d, widgets: [...d.widgets, w], objects: [...(d.objects || []), wObj] }));
         setSelectedObjectId(wObj.id);
-        setSelectedId(null);
+        setSelectedId(w.id);
       } else {
         updateDoc((d) => ({ ...d, widgets: [...d.widgets, w] }));
         setSelectedId(w.id);
       }
       setInspectorTab(def.data.max_bindings > 0 ? 'data' : 'general');
-      if (def.data.max_bindings > 0 && !isCanvas) setLeftTab('data');
+      if (def.data.max_bindings > 0) setLeftTab('data');
       setPanels((p) => ({ ...p, right: true }));
     },
     [doc, defs, maxWidgets, isCanvas, updateDoc, show],
@@ -446,6 +486,32 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
     },
     [selected, selectedDef, selectedObject, updateWidget, updateDoc, show, doc.widgets, doc.objects, limits.max_bindings_per_document],
   );
+
+  // Keep multi-add atomic so Undo removes the entire batch, with no partial changes at limits.
+  const batch = useMemo(() => {
+    if (!selected || !selectedDef || selectedDef.data.roles?.length || selectedDef.data.max_bindings < 2) return;
+    const total = [...doc.widgets, ...(doc.objects || [])].reduce((sum, owner) => sum + owner.bindings.length, 0);
+    const remaining = Math.max(0, Math.min(
+      selectedDef.data.max_bindings - selected.bindings.length,
+      (limits.max_bindings_per_document ?? 400) - total,
+    ));
+    return {
+      remaining,
+      add: (items: SourceItem[]) => {
+        if (!items.length || items.length > remaining) return;
+        updateWidget(selected.id, (widget) => {
+          const next = { ...widget, bindings: [...widget.bindings] };
+          for (const item of items) {
+            if (!item.source) return widget;
+            next.bindings.push(newBinding(next, item.source));
+          }
+          return next;
+        });
+        setInspectorTab('data');
+        setPanels((p) => ({ ...p, right: true }));
+      },
+    };
+  }, [selected, selectedDef, doc.widgets, doc.objects, limits.max_bindings_per_document, updateWidget]);
 
   const chooseData = useCallback((id: string) => {
     setSelectedId(id);
@@ -712,12 +778,13 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
       onChangeDocument: (next, coalesce) => updateDoc(() => next, coalesce),
       maxObjects: limits.max_canvas_objects,
       pidFeatures: customSymbolCap > 0,
+      onDropSymbol: (id) => changeShelf(id, 'use'),
       onDropWidgetType: (type, x, y) => {
         const def = defs.get(type);
         if (def) addWidget(def, { bp: 'lg', x: 0, y: 0, canvasXY: { x, y } });
       },
     }),
-    [selectedObjectId, doc.objects, updateDoc, defs, addWidget, limits.max_canvas_objects, customSymbolCap],
+    [selectedObjectId, doc.objects, updateDoc, defs, addWidget, limits.max_canvas_objects, customSymbolCap, changeShelf],
   );
 
   const hiddenHere = doc.widgets.filter((w) => w.hidden[bp]);
@@ -909,11 +976,14 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                     {leftTab === 'widgets' && <WidgetsPanel defs={defList} disabled={atCap} limit={maxWidgets} onAdd={(d) => addWidget(d)} />}
                     {leftTab === 'symbols' && (
                       <SymbolsPanel
+                        shelf={shelf.key === shelfKey ? shelf.items : readShelf(shelfKey)}
+                        onFavorite={(id) => changeShelf(id, 'toggle')}
                         customSymbols={doc.custom_symbols || []}
                         customLimitReached={customSymbolCap > 0 && (doc.custom_symbols || []).length >= customSymbolCap}
                         onImportClick={customSymbolCap > 0 ? () => setCustomDialogOpen(true) : undefined}
                         onAddCustomSymbol={addCustomSymbolObject}
                         onAddSymbol={(sym) => {
+                          changeShelf(sym.id, 'use');
                           const obj = createCanvasSymbolObject(doc, sym, undefined, customSymbolCap > 0);
                           updateDoc((d) => ({ ...d, objects: [...(d.objects || []), obj] }));
                           setSelectedObjectId(obj.id);
@@ -952,6 +1022,9 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                     )}
                     {leftTab === 'data' && (
                       <DataPanel
+                        navigation={sourceNavigation}
+                        batch={batch}
+                        document={doc}
                         selected={
                           selected ||
                           (dataHostObject
@@ -1024,6 +1097,8 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
               refresh={runRefresh || doc.settings.refresh}
               setRefresh={setRunRefresh}
               resources={catalog.catalog?.resources || []}
+              catalogItems={catalog.catalog?.items || []}
+              onApproveSelected={approveBindingCandidate}
               atCap={atCap}
               maxWidgets={maxWidgets}
               tooBig={tooBig}
@@ -1113,6 +1188,21 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                       }
                       propertySpecs={registry?.property_specs}
                       pidFeatures={customSymbolCap > 0}
+                      catalogItems={catalog.catalog?.items || []}
+                      onChangeSource={(bindingId, source) => {
+                        updateDoc(
+                          (d) => ({
+                            ...d,
+                            objects: (d.objects || []).map((o) =>
+                              o.id === selectedObject.id
+                                ? { ...o, bindings: (o.bindings || []).map((b) => (b.id === bindingId ? { ...b, source } : b)) }
+                                : o,
+                            ),
+                          }),
+                          `obj-src:${bindingId}`,
+                        );
+                        show({ message: 'Replaced the object source in the draft. The published revision is unchanged until you Publish.', tone: 'success' });
+                      }}
                       onChangeObject={(patch, coalesce) =>
                         updateDoc(
                           (d) => ({ ...d, objects: (d.objects || []).map((o) => (o.id === selectedObject.id ? patch(o) : o)) }),
@@ -1277,13 +1367,16 @@ const CanvasHeader: React.FC<{
   refresh: RefreshPolicy;
   setRefresh: (r: RefreshPolicy) => void;
   resources: import('../../../features/dashboard/types').SourceResource[];
+  catalogItems?: import('../../../features/dashboard/types').SourceItem[];
+  onApproveSelected?: (oldSource: import('../../../features/dashboard/types').SourceRef, newSource: import('../../../features/dashboard/types').SourceRef) => void;
   atCap: boolean;
   maxWidgets: number;
   tooBig: boolean;
-}> = ({ preview, doc, hidden, defs, onShow, runVars, setRunVar, range, setRange, refresh, setRefresh, resources, atCap, maxWidgets, tooBig }) => {
+}> = ({ preview, doc, hidden, defs, onShow, runVars, setRunVar, range, setRange, refresh, setRefresh, resources, catalogItems, onApproveSelected, atCap, maxWidgets, tooBig }) => {
   const status = useRuntimeStatus();
+  const freshness = useRuntimeFreshness();
   const now = useNow(5000);
-  const hasDataBindings = doc.widgets.some((w) => w.bindings.length > 0);
+  const hasDataBindings = doc.widgets.some((w) => w.bindings.length > 0) || (doc.objects || []).some((o) => (o.bindings || []).length > 0);
   const denseTimeseries = doc.widgets.filter((w) => w.type === 'timeseries').length > 12;
   return (
     <div className="shrink-0 px-3 pt-2.5 space-y-2">
@@ -1295,6 +1388,7 @@ const CanvasHeader: React.FC<{
               <TimeRangePicker value={range} onChange={setRange} ariaLabel="Preview time range" />
               <RefreshSelect value={refresh} onChange={setRefresh} onRefreshNow={status.refresh} busy={status.pending > 0} />
               <LiveIndicator stream={status.stream} lastUpdateAt={status.lastUpdateAt} now={now} />
+              <DataFreshnessIndicator freshness={freshness} />
             </>
           ) : (
             <span className="inline-flex items-center px-2.5 py-1 rounded-full text-[11px] font-semibold bg-slate-100 text-[#475569] border border-[#D4DFEC]">
@@ -1306,7 +1400,8 @@ const CanvasHeader: React.FC<{
       {!preview && (
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#657794]">
           <span className="font-semibold text-[#334568]">
-            Desktop canvas · 12 columns
+            {doc.settings.layout_mode === 'canvas'
+              ? `Process Canvas · ${doc.objects?.length ?? 0} objects` : 'Desktop grid · 12 columns'}
           </span>
           {doc.widgets.length > 20 && (
             <span className="text-[#475569]">Chart animations paused (&gt;20 widgets)</span>
@@ -1332,6 +1427,12 @@ const CanvasHeader: React.FC<{
       )}
       {preview && <p className="text-[11px] text-[#657794]">Preview: as viewers see it (with your unsaved changes). Variable and time choices here are not saved.</p>}
       {status.resolveError && <p className="text-[11px] text-red-700">Data sources could not be resolved: {status.resolveError}</p>}
+      <MissingBindingsBanner
+        catalogItems={catalogItems || []}
+        readOnly={preview}
+        onApprove={preview ? undefined : (d, c) => onApproveSelected?.(d.source, c.source)}
+        className="mb-1"
+      />
     </div>
   );
 };

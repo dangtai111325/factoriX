@@ -346,3 +346,20 @@ async def test_measured_disk_bytes_scopes_tenant_and_distinguishes_unknown(monke
         assert await client.measured_disk_bytes("fx_t_test") is None
     finally:
         await client.close()
+
+
+def test_managed_timestamps_are_utc_and_independent_of_database_precision():
+    from dataclasses import replace
+    from datetime import timedelta
+
+    timestamp = datetime(2026, 12, 21, 23, 43, 15, 123456, tzinfo=timezone(timedelta(hours=7)))
+    row = SubtableWriteItem(
+        "row", "analog_samples", "mill", (), ("ts", "source_timestamp", "value", "reason"),
+        (timestamp, timestamp, 3.5, None), ("timestamp", "timestamp", "float64", "string"),
+        use_iso_timestamps=True,
+    )
+    client = TDEngineClient("ws://localhost:6041")
+    literal = "'2026-12-21T16:43:15.123456+00:00'"
+    assert client._format_values_tuple(row) == f"({literal}, {literal}, 3.5, NULL)"
+    system = client._format_values_tuple(replace(row, use_iso_timestamps=False))
+    assert str(int(timestamp.timestamp() * 1_000_000)) in system

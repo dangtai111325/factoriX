@@ -25,7 +25,7 @@ export const MODES: { id: HistorianMode; label: string; short: string; explain: 
     id: 'operational',
     label: 'Raw',
     short: 'Raw',
-    explain: 'Every value the collector read, exactly as stored in the raw time-series store (kept for the raw retention period).',
+    explain: 'Every value the collector read, exactly as stored in the raw time-series store (kept for the raw retention period). For an Edge-mirrored source, this is whatever the Edge replication policy actually sent (LATEST = latest snapshot only, FULL_HISTORY = raw history).',
   },
   {
     id: 'recorded',
@@ -42,6 +42,22 @@ export const MODES: { id: HistorianMode; label: string; short: string; explain: 
       'The stored rows drawn as a continuous timeline: each value holds until the next stored change. Periods where the source was stale or bad stay empty instead of being filled in.',
   },
 ];
+
+/** Edge replication policy explanation: LATEST mirrors the current snapshot only; history is not replicated. */
+export const LATEST_POLICY_NOTE =
+  'Edge replication policy is LATEST: only the latest snapshot is mirrored to Center, so stored/reconstructed history and raw points over time are not replicated. Latest is the current snapshot, never counted as stored history.';
+
+export interface HistorianProvenance {
+  owner_kind?: string | null;
+  origin_installation_id?: string | null;
+  origin_label?: string | null;
+  link_status?: string | null;
+  effective_mode?: string | null;
+  fidelity?: string | null;
+  read_only?: boolean;
+  note?: string | null;
+  [key: string]: unknown;
+}
 
 export const RANGE_PRESETS: { id: string; label: string; ms: number }[] = [
   { id: '5m', label: '5m', ms: 5 * 60e3 },
@@ -73,13 +89,31 @@ export function kindOfToken(token: string): SeriesKind {
   return 'signal';
 }
 
+export function onlySubtableSources(sources: readonly string[]): boolean {
+  return sources.length > 0 && sources.every((token) => kindOfToken(token) === 'subtable');
+}
+
+/** Physical tables expose stored rows only; a mixed selection keeps its chosen mode. */
+export function modeForSources(sources: readonly string[], mode: HistorianMode): HistorianMode {
+  return onlySubtableSources(sources) ? 'recorded' : mode;
+}
+
+/** Storage detail/drawer/table links preserve the physical token, including any explicit column. */
+export function historianLinkForSubtable(objectId: string, range = '24h'): string {
+  const token = objectId.startsWith('subtable:') ? objectId : `subtable:${objectId}`;
+  const params = new URLSearchParams({ sources: token, mode: 'recorded', range });
+  return `/historian/historian?${params.toString()}`;
+}
+
 export function normalizeToken(raw: string, kindHint?: string | null): string | null {
   const t = (raw || '').trim();
   if (!t) return null;
   if (t.startsWith('sig:')) return t.slice(4);
   if (t.startsWith('mod:') || t.startsWith('subtable:')) return t;
-  if (kindHint === 'subtable') return `subtable:${t}`;
+  if (kindHint === 'subtable' || kindHint === 'table') return `subtable:${t}`;
   if (kindHint === 'model_field' && t.includes(':')) return `mod:${t}`;
+  // The Historian API has also accepted bare physical identifiers since its original contract.
+  if (/^[A-Za-z_][A-Za-z0-9_]{0,63}\.[A-Za-z_][A-Za-z0-9_]{0,63}(?::[A-Za-z_][A-Za-z0-9_]{0,63})?$/.test(t)) return `subtable:${t}`;
   return t;
 }
 
@@ -158,7 +192,8 @@ export function stateFromParams(p: URLSearchParams): ViewState {
     .map((t) => normalizeToken(t, many ? null : kind))
     .filter((t): t is string => Boolean(t));
   const sources = Array.from(new Set(tokens)).slice(0, MAX_SERIES);
-  const mode = (['operational', 'recorded', 'reconstructed'] as const).find((m) => m === p.get('mode')) || 'operational';
+  const requestedMode = (['operational', 'recorded', 'reconstructed'] as const).find((m) => m === p.get('mode')) || 'operational';
+  const mode = modeForSources(sources, requestedMode);
   const from = parseTime(p.get('from'));
   const to = parseTime(p.get('to'));
   let range: RangeState;
@@ -210,7 +245,7 @@ export function paramsFromState(s: ViewState): URLSearchParams {
     p.set('from', new Date(s.range.startMs).toISOString());
     p.set('to', new Date(s.range.endMs).toISOString());
   }
-  p.set('mode', s.mode);
+  p.set('mode', modeForSources(s.sources, s.mode));
   if (s.live && s.range.kind === 'preset') p.set('live', '1');
   else if (s.range.kind === 'preset' && !s.live) p.set('live', '0');
   if (s.compare) p.set('cmp', s.compare);
@@ -230,7 +265,7 @@ export function specFromState(s: ViewState, labels: Record<string, string>): His
     v: 1,
     sources: s.sources,
     labels: lab,
-    mode: s.mode,
+    mode: modeForSources(s.sources, s.mode),
     // Relative ranges stay relative, absolute ranges stay exact (plan §8.3 Saved Views).
     range: s.range.kind === 'preset' ? s.range.preset : null,
     start: s.range.kind === 'abs' ? new Date(s.range.startMs).toISOString() : null,
@@ -271,6 +306,42 @@ export function compareOffsetMs(c: CompareOffset, spanMs: number): number {
   if (c === '1d') return 86400e3;
   if (c === '7d') return 7 * 86400e3;
   return 0;
+}
+
+/** Stable cache key for query results, events and live pushes: representation + sources + range + comparison. */
+export function historianQueryKey(s: Pick<ViewState, 'sources' | 'mode' | 'range' | 'compare'>): string {
+  const range = s.range.kind === 'preset' ? `preset:${s.range.preset}` : `abs:${s.range.startMs}-${s.range.endMs}`;
+  return [s.mode, s.sources.join(','), range, s.compare].join('|');
+}
+
+/** Follow is allowed only for selected series on a relative "last …" range. */
+export function historianFollowOn(s: Pick<ViewState, 'sources' | 'range' | 'live'>): boolean {
+  return s.live && s.range.kind === 'preset' && s.sources.length > 0;
+}
+
+/**
+ * Only Raw mode consumes the live WebSocket stream. Stored/Reconstructed follow mode uses bounded query
+ * refresh so LATEST / model samples are never mixed into stored history.
+ */
+export function historianStreamOn(s: Pick<ViewState, 'sources' | 'mode' | 'range' | 'live'>): boolean {
+  return historianFollowOn(s) && s.mode === 'operational' && !onlySubtableSources(s.sources);
+}
+
+/** Event query for one representation: raw quality transitions are Raw-only; timestamps are fixed UTC. */
+export function historianEventQuery(
+  mode: HistorianMode,
+  sources: string[],
+  startMs: number,
+  endMs: number,
+): { start: string; end: string; types: string[]; signal_ids: string[]; limit: number } {
+  const signalIds = mode === 'operational' ? sources.filter((t) => kindOfToken(t) === 'signal') : [];
+  return {
+    start: new Date(startMs).toISOString(),
+    end: new Date(endMs).toISOString(),
+    types: ['EPOCH_RESET', 'STORAGE_OPERATION', ...(signalIds.length ? ['QUALITY_TRANSITION'] : [])],
+    signal_ids: signalIds,
+    limit: 500,
+  };
 }
 
 export function rangeLabel(r: RangeState): string {
@@ -415,6 +486,56 @@ export interface Series {
   /** Change-only data (recorded rows, model fields, subtables): silence is not a gap. */
   changeOnly: boolean;
   compare?: boolean;
+  provenance?: HistorianProvenance | null;
+  readOnly?: boolean;
+  coverage?: string | Record<string, unknown> | null;
+  sourceKind?: string | null;
+}
+
+/** Keep the origin readable even before the history query has completed. */
+export function historianSeriesLabel(
+  series: Pick<Series, 'label' | 'resourceName' | 'provenance'>,
+  fallbackOrigin?: string | null,
+): string {
+  const { label, resourceName, provenance } = series;
+  const origin = provenance?.origin_label || fallbackOrigin || provenance?.origin_installation_id;
+  const prefix = origin && !label.startsWith(`${origin} · `) && !label.startsWith(`Edge: ${origin} · `)
+    ? `${origin} · ` : '';
+  const resource = resourceName && !label.includes(resourceName) ? `${resourceName} / ` : '';
+  return `${prefix}${resource}${label}`;
+}
+
+/** Count the points available in Records before table filters, not the underlying raw readings. */
+export function historianRecordCount(series: readonly Pick<Series, 'points'>[]): number {
+  return series.reduce((count, s) => count + s.points.length, 0);
+}
+
+export function isReplicatedSeries(s: Pick<Series, 'provenance' | 'readOnly'> | null | undefined): boolean {
+  const p = s?.provenance;
+  return Boolean(p && (p.owner_kind === 'EDGE_MIRROR' || p.origin_installation_id || p.origin_label));
+}
+
+/** True when the Edge replication policy for this series is LATEST (snapshot only, no replicated history). */
+export function isLatestOnlySeries(s: Pick<Series, 'provenance' | 'fidelity'> | null | undefined): boolean {
+  if (!s) return false;
+  const mode = String(s.provenance?.effective_mode || '').toUpperCase();
+  if (mode === 'LATEST') return true;
+  const fid = String(s.fidelity || s.provenance?.fidelity || '').toLowerCase();
+  return fid === 'latest_only';
+}
+
+export function provenanceSummary(s: Pick<Series, 'provenance' | 'readOnly' | 'fidelity'> | null | undefined): string | null {
+  if (!s) return null;
+  const p = s.provenance;
+  if (!isReplicatedSeries(s) && !isLatestOnlySeries(s)) return null;
+  const parts: string[] = [];
+  const origin = p?.origin_label || p?.origin_installation_id;
+  if (origin) parts.push(`Edge ${origin}`);
+  if (p?.link_status) parts.push(`link ${p.link_status}`);
+  if (isLatestOnlySeries(s)) parts.push('replication LATEST (snapshot only; history not replicated)');
+  else if (p?.effective_mode) parts.push(`replication ${p.effective_mode}`);
+  if (s.readOnly || p?.read_only) parts.push('read-only mirror');
+  return parts.join(' · ');
 }
 
 function toNumber(v: unknown): number | null {
@@ -451,6 +572,12 @@ export function normalizeSeries(sr: HistorianSeriesResult, color: string, fallba
     .filter((p) => Number.isFinite(p.t))
     .sort((a, b) => a.t - b.t);
   const changeOnly = !(sr.source_kind === 'signal' && (sr.fidelity === 'operational_full' || sr.fidelity === 'postgres_fallback'));
+  const extra = sr as HistorianSeriesResult & {
+    provenance?: HistorianProvenance | null;
+    read_only?: boolean;
+    coverage?: string | Record<string, unknown> | null;
+    source_kind?: string | null;
+  };
   return {
     token: sr.series_key,
     label: sr.display_name || fallbackLabel,
@@ -473,6 +600,10 @@ export function normalizeSeries(sr: HistorianSeriesResult, color: string, fallba
     segments: compare ? null : serverSegments(sr, changeOnly),
     changeOnly,
     compare,
+    provenance: extra.provenance ?? null,
+    readOnly: Boolean(extra.read_only || extra.provenance),
+    coverage: extra.coverage ?? null,
+    sourceKind: extra.source_kind ?? null,
   };
 }
 
