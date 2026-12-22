@@ -39,6 +39,11 @@ def note_committed_ids(tenant: str, kind: str, ids) -> None:
         _pending_ready.set()
 
 
+def _next_read_deadline(previous: float, started: float, interval: float) -> float:
+    """Allow one extra start after idle, then resume one start per interval."""
+    return max(started, previous + interval)
+
+
 async def run_edge_live_worker() -> None:
     global _pending_ready
     db = session_factory()
@@ -61,19 +66,18 @@ async def run_edge_live_worker() -> None:
     async def feed():
         global _overflow
         loop = asyncio.get_running_loop()
-        next_read = 0.0
+        interval = sender.config.flush_interval_ms / 1000.0
+        next_read = loop.time() - interval
         while True:
             if not _pending and not _overflow:
                 ready.clear()
                 await ready.wait()
-            # Rate-limit starts rather than adding a full sleep to every DB
-            # read. A burst arriving on an idle worker starts immediately.
             delay = next_read - loop.time()
             if delay > 0:
                 await asyncio.sleep(delay)
-            next_read = loop.time() + sender.config.flush_interval_ms / 1000.0
+            next_read = _next_read_deadline(next_read, loop.time(), interval)
             try:
-                ctx = await context()
+                ctx = await read_pg_live_context(db, include_source_maps=False)
                 if ctx is None or ctx.paused:
                     _pending.clear()
                     _overflow = False

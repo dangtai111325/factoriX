@@ -68,6 +68,13 @@ Catalog activation rejects stale revisions, inconsistent staged manifests and re
 
 ## Live and durable transaction boundaries
 
+The Live notification reader can spend one unused interval on a second immediate read after idle.
+Sustained starts remain bounded at one per interval after the initial pair. No reads run in parallel
+within this worker. The keyed reader reloads trust, policy, ancestors and epoch. Its SQL already
+selects each resource, so it skips the two whole-catalog source maps. The sender still builds both
+maps for session validation, snapshot coverage and the authorization check before transmission.
+This pacing is independent of durable delivery and does not change WSS credit or OT polling.
+
 The Edge Live sender wakes on committed samples while both item and byte credit remain and the negotiated frame window has room. When the window is full it waits for the peer or the existing timeout. Only a terminal acknowledgement retires a frame. A socket message takes priority over a simultaneous wake. See the spare-credit, credit-stall and simultaneous-wake cases in `apps/center/tests/unit/replication/test_live_sender.py`.
 
 The authenticated Live route uses WSS on the pinned TLS listener. Snapshot activation and durable policy, catalog, trust and epoch mutations serialize per Center tenant and origin installation. Ordinary Live frames do not take that advisory lock. Lock the fleet before the credential, then validate the catalog, policy, source mapping and origin epoch in the same transaction as Latest. The first epoch has an explicit row before writes so a concurrent reset either fences the earlier commit or rejects the stale frame. A committed Live ACK never advances durable history coverage.

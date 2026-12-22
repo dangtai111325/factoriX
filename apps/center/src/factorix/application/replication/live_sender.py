@@ -755,7 +755,9 @@ def _is_postgres_session(session: Any) -> bool:
         return False
 
 
-async def load_edge_live_context(session: Any, *, now: datetime | None = None) -> EdgeLiveContext | None:
+async def load_edge_live_context(
+    session: Any, *, now: datetime | None = None, include_source_maps: bool = True,
+) -> EdgeLiveContext | None:
     """Read current Edge peer/scope/policy context using SELECTs only."""
     profile = await fetch_one(
         session,
@@ -834,18 +836,23 @@ async def load_edge_live_context(session: Any, *, now: datetime | None = None) -
 
     ancestor_rows = await load_resource_ancestors(session, tenant_uuid)
     ancestors = {str(k): tuple(str(item) for item in v) for k, v in ancestor_rows.items()}
-    signal_rows = await fetch_all(
-        session,
-        "SELECT id, resource_id FROM signal_definitions WHERE tenant_id = :tid AND status <> 'ARCHIVED'",
-        {"tid": tenant_uuid},
-    )
-    model_rows = await fetch_all(
-        session,
-        "SELECT id, resource_id FROM output_groups WHERE tenant_id = :tid AND status <> 'ARCHIVED'",
-        {"tid": tenant_uuid},
-    )
-    signal_resources = {str(r["id"]): str(r["resource_id"]) for r in signal_rows if r.get("resource_id")}
-    model_resources = {str(r["id"]): str(r["resource_id"]) for r in model_rows if r.get("resource_id")}
+    # Keyed reads already join the source and resource under the current tenant.
+    # Session validation and snapshot coverage still require the complete maps.
+    signal_resources: dict[str, str] = {}
+    model_resources: dict[str, str] = {}
+    if include_source_maps:
+        signal_rows = await fetch_all(
+            session,
+            "SELECT id, resource_id FROM signal_definitions WHERE tenant_id = :tid AND status <> 'ARCHIVED'",
+            {"tid": tenant_uuid},
+        )
+        model_rows = await fetch_all(
+            session,
+            "SELECT id, resource_id FROM output_groups WHERE tenant_id = :tid AND status <> 'ARCHIVED'",
+            {"tid": tenant_uuid},
+        )
+        signal_resources = {str(r["id"]): str(r["resource_id"]) for r in signal_rows if r.get("resource_id")}
+        model_resources = {str(r["id"]): str(r["resource_id"]) for r in model_rows if r.get("resource_id")}
 
     cat_row = await fetch_one(
         session,
@@ -887,12 +894,14 @@ async def load_edge_live_context(session: Any, *, now: datetime | None = None) -
     )
 
 
-async def read_pg_live_context(session_factory: Callable[[], Any]) -> EdgeLiveContext | None:
+async def read_pg_live_context(
+    session_factory: Callable[[], Any], *, include_source_maps: bool = True,
+) -> EdgeLiveContext | None:
     """Read trust, scope, policy and catalog from the same PostgreSQL snapshot."""
     async with session_factory() as session:
         if _is_postgres_session(session):
             await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
-        return await load_edge_live_context(session)
+        return await load_edge_live_context(session, include_source_maps=include_source_maps)
 
 
 async def _checked_live_epoch(session: Any, context: EdgeLiveContext) -> int:

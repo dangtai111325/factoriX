@@ -560,6 +560,12 @@ async def test_pg_committed_snapshot_is_read_only_consistent_and_scoped() -> Non
     model, signal = samples
     assert model.value == {"public": 1}
     assert model.received_time != model.acquired_at
+    # Keyed reads apply the same signal denials and model field filtering
+    # when the session-wide source maps are absent.
+    pending = replace(ctx, signal_resources={}, model_resources={})
+    keys = [LS.DirtyKey("signal", sid) for sid in (SIGNAL_ID, SIGNAL_ID_2)]
+    keys.append(LS.DirtyKey("model", MODEL_ID))
+    assert await LS.read_pg_latest_for_keys(factory, context=pending, keys=keys) == [signal, model]
     assert signal.event_uid == OBS_ID
     assert signal.received_time != signal.acquired_at
 
@@ -629,6 +635,49 @@ async def test_load_edge_live_context_reads_scope_policy_without_writes(monkeypa
     assert session.statements[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
     assert all(stmt.lstrip().upper().startswith("SELECT") for stmt in session.statements[1:])
 
+    # Dirty reads get the resource from the selected row. They still require
+    # the same current trust, scope, ancestors, policy and telemetry epoch.
+    pending = await LS.read_pg_live_context(factory, include_source_maps=False)
+    assert pending == replace(ctx, signal_resources={}, model_resources={})
+    statements = factory.sessions[-1].statements
+    assert statements == [
+        sql for sql in session.statements if "FROM signal_definitions" not in sql and "FROM output_groups" not in sql
+    ]
+    row = dict(
+        signal_id=SIGNAL_ID, resource_id=RESOURCE_ID, event_uid="denied", quality="GOOD",
+        value_json={"v": 1}, received_time=_dt("2026-12-18T03:00:05Z"), data_epoch=4,
+    )
+    factory.responses["FROM latest_signal_state"] = [
+        row, dict(row, signal_id=SIGNAL_ID_2, event_uid="allowed"),
+    ]
+    keys = [LS.DirtyKey("signal", sid) for sid in (SIGNAL_ID, SIGNAL_ID_2)]
+    full = await LS.read_pg_latest_for_keys(factory, context=ctx, keys=keys)
+    assert [sample.event_uid for sample in full] == ["allowed"]
+    assert await LS.read_pg_latest_for_keys(factory, context=pending, keys=keys) == full
+
+
+def test_live_read_schedule_banks_only_one_unused_interval() -> None:
+    from factorix.transport.background.live_worker import _next_read_deadline
+
+    # After idle, a second wave need not wait behind the first. A third
+    # requires a new slot. Even a long delay never banks an unlimited burst.
+    due = 0.0
+    starts = []
+    for arrival in (100, 100.05, 100.06, 100.10, 400, 400, 400):
+        start = max(due, arrival)
+        starts.append(start)
+        due = _next_read_deadline(due, start, 0.25)
+    assert starts == [100, 100.05, 100.25, 100.50, 400, 400, 400.25]
+
+
+def test_live_read_schedule_bounds_sustained_work() -> None:
+    from factorix.transport.background.live_worker import _next_read_deadline
+
+    due = 0.0
+    for index in range(1000):
+        start = max(due, 10.0)
+        assert start == 10.0 + max(0, index - 1) * 0.25
+        due = _next_read_deadline(due, start, 0.25)
 
 # --------------------------------------------------------------------------- snapshot checkpoint
 
