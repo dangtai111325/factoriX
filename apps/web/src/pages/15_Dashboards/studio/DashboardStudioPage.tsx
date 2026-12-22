@@ -10,7 +10,8 @@
 import { useAuth } from '../../../features/auth';
 import { readShelf, updateShelf } from '../../../features/dashboard/symbolLibrary';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
+import { useDashboardWrite } from '../../../features/dashboard/useDashboardWrite';
+import { Link, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import {
   Archive,
   ArchiveRestore,
@@ -134,6 +135,11 @@ function useMinWidth(px: number): boolean {
 }
 
 export const DashboardStudioPage: React.FC = () => {
+  const writable = useDashboardWrite();
+  return writable ? <StudioLoader /> : <Navigate to=".." relative="path" replace />;
+};
+
+const StudioLoader: React.FC = () => {
   const { dashboardId = '' } = useParams();
   const wide = useMinWidth(1024);
   const [state, setState] = useState<{ kind: 'loading' } | { kind: 'ready'; detail: DashboardDetail; key: number } | { kind: 'error'; error: unknown } | { kind: 'not_found' }>({

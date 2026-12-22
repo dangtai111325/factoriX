@@ -7,7 +7,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Archive, ArrowLeft, LayoutDashboard, Lock, Maximize, Minimize, Pencil } from 'lucide-react';
-import { useAuth } from '../../features/auth';
+import { useDashboardWrite } from '../../features/dashboard/useDashboardWrite';
 import { Button } from '../../components/common/Button';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { useNow } from '../13_DataModels/ui';
@@ -60,6 +60,7 @@ export const DashboardViewPage: React.FC = () => {
   const { dashboardId = '' } = useParams();
   const [searchParams] = useSearchParams();
   const remoteFlag = searchParams.get('remote') === '1';
+  const writable = useDashboardWrite(remoteFlag, searchParams.get('kiosk') === '1');
   const [state, setState] = useState<LoadState>({ kind: 'loading' });
   const [nonce, setNonce] = useState(0);
 
@@ -161,13 +162,13 @@ export const DashboardViewPage: React.FC = () => {
         <EmptyState
           icon={<LayoutDashboard className="w-6 h-6" />}
           title={`“${state.name}” is not published yet`}
-          action={
+          action={writable && (
             <Link to={`/dashboards/${dashboardId}/edit`} className="fx-btn fx-btn-primary">
               <Pencil className="w-4 h-4" aria-hidden="true" /> Edit in Studio
             </Link>
-          }
+          )}
         >
-          Operators see the published revision of a dashboard. Open it in the Studio, bind its widgets to data and publish it.
+          {writable ? 'Open the dashboard in Studio, bind its widgets to data and publish it.' : 'An editor must publish this dashboard before you can view it.'}
         </EmptyState>
       </div>
     );
@@ -370,8 +371,7 @@ const ViewBody: React.FC<{
   const [fullWidget, setFullWidget] = useState<DashboardWidget | null>(null);
   const kioskRef = useRef<HTMLDivElement>(null);
   // Stable identity: a new object per render would re-render every widget cell (WidgetCell is memoized).
-  const { state: auth } = useAuth();
-  const editable = !remote && !kiosk && auth.status === 'authenticated' && !!auth.user.permissions?.includes('dashboard.write');
+  const editable = useDashboardWrite(!!remote, kiosk);
   const [editing, setEditing] = useState<DashboardWidget | null>(null);
   const { toast, show, dismiss } = useActionToast();
   const navigate = useNavigate();

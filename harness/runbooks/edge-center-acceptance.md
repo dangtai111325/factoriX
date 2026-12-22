@@ -114,3 +114,13 @@ context lookup but before a snapshot or a key refresh. A mismatch requires a
 new session and snapshot. A complete periodic enumeration replaces the
 same-cycle key refresh, without suppressing the independent notification feed.
 See apps/center/tests/unit/replication/test_live_sender.py.
+
+### Dashboard access
+
+With only dashboard.read, check the list, draft card, templates and direct
+Studio URL. Keep Open and both JSON exports. Hide editing, import, duplicate,
+deletion and template writes. A direct Studio URL redirects to the viewer
+before loading the draft. Repeat with dashboard.write on a local dashboard.
+Panel editing stays unavailable in kiosk and remote views. Test UI affordances
+separately from API authorization. See apps/web/tests/dashboardAccess.test.ts
+and apps/center/tests/unit/test_authorization_and_audit.py.
