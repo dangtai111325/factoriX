@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::{fs, io::Read, path::Path, process::{Command,Stdio}, thread, time::{Duration,Instant}};
 use uuid::Uuid;
 
-const PUBLIC_BASE: &str = "https://dangtai111325.github.io/iiot-platform-releasse-demo/ota/";
+const PUBLIC_BASE: &str = "https://dangtai111325.github.io/factoriX/ota/";
 const TEST_BASE: &str = "http://127.0.0.1:18971/ota/";
 const AGENT_PATH: &str = "/api/software-updates/agent/poll";
 const STATE: &str = "update-status.json";

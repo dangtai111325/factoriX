@@ -1,0 +1,43 @@
+name: Publish signed FactoriX metadata
+
+on:
+  push:
+    tags:
+      - 'ota-pages-*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: factorix-ota-pages
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'dangtai111325/factoriX'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Isolate the public metadata tree
+        run: |
+          set -eu
+          test -d ota/internal/metadata
+          test -z "$(find ota -type l -print -quit)"
+          test -z "$(find ota -type f ! -name '*.json' -print -quit)"
+          mkdir -p site/ota
+          cp -R ota/internal site/ota/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - uses: actions/deploy-pages@v5
+        id: deployment

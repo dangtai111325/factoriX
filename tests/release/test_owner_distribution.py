@@ -253,9 +253,9 @@ def config_with_labels(version: str, commit: str) -> tuple[dict, bytes]:
 
 # --------------------------------------------------------------------------- fixed config / validation
 def test_fixed_distribution_coordinates_and_input_guards(monkeypatch, tmp_path):
-    assert dist.DISTRIBUTION_REPOSITORY == "dangtai111325/iiot-platform-releasse-demo"
+    assert dist.DISTRIBUTION_REPOSITORY == "dangtai111325/factoriX"
     assert dist.SOURCE_REPOSITORY == "dangtai111325/factoriX"
-    assert dist.DISTRIBUTION_BRANCH == "latest-release"
+    assert dist.DISTRIBUTION_BRANCH == "iiot-platform"
     assert dist.PACKAGE_STAGING == "ghcr.io/dangtai111325/factorix-appliance-staging"
     assert dist.PACKAGE_INTERNAL == "ghcr.io/dangtai111325/factorix-appliance"
     assert dist.PACKAGE_BY_CHANNEL == {
@@ -356,18 +356,15 @@ def test_process_task_approval_argument_has_no_bypass(monkeypatch, tmp_path):
 def test_preflight_distribution_ok_blockers_and_unavailable(monkeypatch):
     responses = {
         "user": {"login": "dangtai111325"},
-        "repos/dangtai111325/factoriX": {"full_name": "dangtai111325/factoriX", "private": True},
-        "repos/dangtai111325/iiot-platform-releasse-demo": {
-            "full_name": "dangtai111325/iiot-platform-releasse-demo",
-            "private": False,
-            "default_branch": "main",
+        "repos/dangtai111325/factoriX": {
+            "full_name": "dangtai111325/factoriX", "private": False,
+            "default_branch": "iiot-platform", "permissions": {"push": True},
         },
-        "repos/dangtai111325/iiot-platform-releasse-demo/git/ref/heads/latest-release": {
+        "repos/dangtai111325/factoriX/git/ref/heads/iiot-platform": {
             "object": {"sha": "a" * 40}
         },
-        "repos/dangtai111325/iiot-platform-releasse-demo/pages": {
-            "build_type": "legacy",
-            "source": {"branch": "latest-release", "path": "/"},
+        "repos/dangtai111325/factoriX/pages": {
+            "build_type": "workflow",
             "html_url": dist.PAGES_URL.rstrip("/"),
             "status": "built",
         },
@@ -390,13 +387,13 @@ def test_preflight_distribution_ok_blockers_and_unavailable(monkeypatch):
     dist.require_internal_publish_ready(result)
 
     bad = json.loads(json.dumps(responses))
-    bad["repos/dangtai111325/factoriX"]["private"] = False
+    bad["repos/dangtai111325/factoriX"]["private"] = True
     bad["user/packages/container/factorix-appliance-staging"]["visibility"] = "public"
-    bad["repos/dangtai111325/iiot-platform-releasse-demo/pages"]["source"] = {"branch": "main", "path": "/"}
+    bad["repos/dangtai111325/factoriX/pages"]["build_type"] = "legacy"
     monkeypatch.setattr(dist, "_gh_api_json", lambda endpoint, allow_404=False: bad.get(endpoint) if endpoint in bad else (None if allow_404 else None))
     blocked = dist.preflight_distribution()
     assert blocked["ok"] is False
-    assert {"source_repo_not_private", "staging_package_not_private", "pages_source_mismatch"}.issubset(set(blocked["blockers"]))
+    assert {"distribution_repo_not_public", "staging_package_not_private", "pages_source_mismatch"}.issubset(set(blocked["blockers"]))
     with pytest.raises(dist.DistributionBlocked):
         dist.require_internal_publish_ready(blocked)
 
@@ -495,8 +492,8 @@ def test_ensure_github_release_create_idempotent_and_conflict(monkeypatch, tmp_p
     create_call = next(call for call in state["calls"] if call[:3] == ["gh", "release", "create"])
     assert "--prerelease" in create_call and "--target" in create_call
     assert create_call[create_call.index("--repo") + 1] == dist.DISTRIBUTION_REPOSITORY
-    assert create_call[create_call.index("--target") + 1] == "latest-release"
-    assert dist.DISTRIBUTION_BRANCH in create_call
+    assert create_call[create_call.index("--target") + 1] == COMMIT
+    assert dist.DISTRIBUTION_BRANCH not in create_call
     assert not any("ghp_" in token or "token" in token.lower() for token in create_call)
     created_unchanged = dist.ensure_github_release(
         VERSION,
@@ -570,12 +567,12 @@ def test_pages_publish_orders_immutable_before_timestamp_and_refuses_conflicts(m
         )
     # Immutable files were pushed, but timestamp was NOT pushed because access failed first.
     show_timestamp = subprocess.run(
-        ["git", "--git-dir", str(bare), "show", f"refs/heads/{dist.DISTRIBUTION_BRANCH}:ota/internal/metadata/timestamp.json"],
+        ["git", "--git-dir", str(bare), "show", "refs/tags/ota-pages-2-files:ota/internal/metadata/timestamp.json"],
         capture_output=True,
     )
     assert show_timestamp.returncode != 0
     show_root = subprocess.run(
-        ["git", "--git-dir", str(bare), "show", f"refs/heads/{dist.DISTRIBUTION_BRANCH}:ota/internal/metadata/root.json"],
+        ["git", "--git-dir", str(bare), "show", "refs/tags/ota-pages-2-files:ota/internal/metadata/root.json"],
         capture_output=True,
     )
     assert show_root.returncode == 0
@@ -596,11 +593,23 @@ def test_pages_publish_orders_immutable_before_timestamp_and_refuses_conflicts(m
     assert waits[-1].endswith("timestamp.json")
     assert all("timestamp.json" not in item for item in waits[:-1])
     show_timestamp = subprocess.run(
-        ["git", "--git-dir", str(bare), "show", f"refs/heads/{dist.DISTRIBUTION_BRANCH}:ota/internal/metadata/timestamp.json"],
+        ["git", "--git-dir", str(bare), "show", "refs/tags/ota-pages-2-timestamp:ota/internal/metadata/timestamp.json"],
         capture_output=True,
     )
     assert show_timestamp.returncode == 0
     assert b"timestamp" not in b"" and json.loads(show_timestamp.stdout)["signed"]["version"] == 2
+
+    # Metadata publication must never create or update a product branch.
+    branches = subprocess.check_output(["git", "--git-dir", str(bare), "branch", "--list"])
+    assert not branches.strip()
+    repeat = dist.publish_pages_directory("internal", export, work_dir=work, remote_url=str(bare))
+    assert repeat["status"] == "unchanged"
+    timestamp = export / "ota/internal/metadata/timestamp.json"
+    original = timestamp.read_bytes()
+    timestamp.write_bytes(original.replace(b'"version":2', b'"version":1'))
+    with pytest.raises(dist.DistributionBlocked, match="stale"):
+        dist.publish_pages_directory("internal", export, work_dir=work, remote_url=str(bare))
+    timestamp.write_bytes(original)
 
     # Immutable conflict on an already-published file is refused.
     bad_export = tmp_path / "export-bad"
@@ -1142,6 +1151,12 @@ def _publish_setup(monkeypatch, tmp_path, profile, *, windows_pass=False, wrong_
     keys = make_private_dir(tmp_path / "keys")
     work = tmp_path / "work"
     release = _fake_release(tmp_path)
+    from types import SimpleNamespace
+    verified = SimpleNamespace(
+        zip_length=release.length, zip_sha256=release.sha256,
+        manifest={"version": VERSION, "source_commit": COMMIT, "capabilities": {"ota": True}},
+    )
+    monkeypatch.setattr(owner, "_verify_qualified_zip_for_owner", lambda path: verified)
     root_sha = "a" * 64
     root_info = {
         "bytes": b"root-bytes",
@@ -1182,7 +1197,7 @@ def _publish_setup(monkeypatch, tmp_path, profile, *, windows_pass=False, wrong_
         "ok": True,
         "blockers": [],
         "warnings": [],
-        "checks": {"branch": {"exists": True}, "pages": {"configured": True, "source_branch": dist.DISTRIBUTION_BRANCH, "source_path": "/", "html_url": dist.PAGES_URL}},
+        "checks": {"branch": {"exists": True}, "pages": {"configured": True, "build_type": "workflow", "html_url": dist.PAGES_URL}},
     }
     preflight["checks"].update(authenticated_login=dist.OWNER, staging_package={"exists": True, "visibility": "private"})
     monkeypatch.setattr(dist, "preflight_distribution", lambda: preflight)
@@ -1246,6 +1261,13 @@ def test_publish_internal_requires_exact_confirmation_and_orders_publication(mon
     kinds = [item[0] for item in calls]
     assert kinds.index("confirm") < kinds.index("push_image") < kinds.index("cli") < kinds.index("github_release") < kinds.index("pages")
     assert "public_package" in kinds
+    assets = next(call[2]["asset_paths"] for call in calls if call[0] == "github_release")
+    assert {p.name for p in assets} == {
+        f"FactoriX-IIoT-Platform-{VERSION}-{suffix}" for suffix in (
+            "windows-x64.zip", "windows-x64.zip.sha256", "linux-x64.zip", "linux-x64.zip.sha256", "install.md"
+        )
+    }
+    assert "Software Updates" in next(p for p in assets if p.suffix == ".md").read_text(encoding="utf-8")
     anonymous = [item for item in calls if item[0] == "anonymous"][0]
     assert anonymous[2]["expect_public"] is True
     cli_args = [item[1] for item in calls if item[0] == "cli" and "publish" in item[1]][0]
@@ -1311,7 +1333,7 @@ def test_refresh_role_selection_and_cli_arguments(monkeypatch, tmp_path):
     monkeypatch.setattr(owner, "_root_info", lambda paths: root_info)
     monkeypatch.setattr(owner, "_ensure_public_root_copy", lambda paths, data: Path(tmp_path / "public-root.json"))
     monkeypatch.setattr(owner, "_refresh_roles", lambda paths, within_days, now: (["timestamp"], before_state, []))
-    preflight = {"status": "ok", "ok": True, "blockers": [], "warnings": [], "checks": {"branch": {"exists": True}, "pages": {"configured": True, "source_branch": dist.DISTRIBUTION_BRANCH, "source_path": "/", "html_url": dist.PAGES_URL}}}
+    preflight = {"status": "ok", "ok": True, "blockers": [], "warnings": [], "checks": {"branch": {"exists": True}, "pages": {"configured": True, "build_type": "workflow", "html_url": dist.PAGES_URL}}}
     monkeypatch.setattr(dist, "preflight_distribution", lambda: preflight)
     monkeypatch.setattr(dist, "require_internal_publish_ready", lambda pf: None)
     monkeypatch.setattr(dist, "publish_pages_directory", lambda *args, **kwargs: calls.append(("pages", args, kwargs)) or {"status": "published"})
@@ -1429,3 +1451,12 @@ def test_preflight_uses_current_user_and_rejects_arbitrary_endpoints():
     for endpoint in ("users", "repos/../user", "https://invalid.example", "graphql", "user/keys"):
         with pytest.raises(dist.DistributionError):
             dist._gh_path(endpoint)
+
+
+@pytest.mark.parametrize("package", [None, {"name": "unrelated", "visibility": "public"},
+                                    {"name": dist.PUBLIC_PACKAGE_NAME, "visibility": "private"}])
+def test_package_visibility_requires_explicit_owner_action(monkeypatch, package):
+    monkeypatch.setattr(dist, "_gh_api_json", lambda *args, **kwargs: package)
+    monkeypatch.setattr(dist, "_gh_api_text", lambda *a, **kw: pytest.fail("unexpected mutation"))
+    with pytest.raises(dist.DistributionBlocked):
+        dist.ensure_public_package()
