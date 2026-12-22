@@ -137,7 +137,7 @@ export const DataModelsPage: React.FC = () => {
       {editParam ? (
         <ModelWizard
           key={editParam}
-          allowReplicaSummary={profile?.role === 'CENTER' && capabilities.can_view_mirrors}
+          allowReplicaSummary={profile?.role === 'CENTER' && capabilities.can_manage_fleet && capabilities.can_view_mirrors}
           modelId={editParam === 'new' ? null : editParam}
           models={list.models}
           onCancel={() => go(editParam !== 'new' ? { model: editParam } : {})}
