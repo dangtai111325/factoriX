@@ -57,7 +57,7 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
   // Threshold evaluated by the server (signal interval, falling back to the job interval).
   const staleSec = Math.round(serverStaleAfterMs(signal.staleAfterMs) / 1000);
   const lastRead = signal.lastAcquiredAt || signal.receivedTime || signal.lastUpdated;
-  const lastChange = signal.lastValueChangedAt || signal.sourceTime;
+  const lastChange = signal.lastValueChangedAt;
   const delayed = delayLabel(signal.freshness, lastRead, signal.deliveryLagMs);
   const openHistorian = () => (onOpenHistorian ? onOpenHistorian(signal) : window.location.assign(historianLinkForSignal(signal.id)));
 

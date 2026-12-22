@@ -28,7 +28,7 @@ export function sortSignals(
       case 'read':
         return Date.parse(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated || '') || 0;
       case 'change':
-        return Date.parse(sig.lastValueChangedAt || sig.sourceTime || '') || 0;
+        return Date.parse(sig.lastValueChangedAt || '') || 0;
       default:
         return '';
     }
@@ -84,7 +84,7 @@ export function signalCsv(signals: readonly SignalItem[], resources: ReadonlyMap
     return [
       s.key || s.tag || '', s.displayName || s.name || '', resource?.name || s.resourcePath || '',
       s.value, s.unit, normalizeQuality(s.quality), s.lastAcquiredAt || s.receivedTime || s.lastUpdated,
-      s.lastValueChangedAt || s.sourceTime, s.originLabel || s.edgeName, s.sourceConnectionName,
+      s.lastValueChangedAt, s.originLabel || s.edgeName, s.sourceConnectionName,
       resource?.code, s.id, s.originInstallationId, s.originId,
     ].map(cell).join(',');
   });

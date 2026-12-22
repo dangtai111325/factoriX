@@ -1047,10 +1047,10 @@ export const SignalsCatalogPage: React.FC = () => {
                         <StatusBadge status={sig.quality || 'NO_DATA'} />
                         <span
                           className="text-[#657794] font-mono text-[10px] text-right"
-                          title={`Last read ${formatTimestamp(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)} · Last change ${formatTimestamp(sig.lastValueChangedAt || sig.sourceTime)}`}
+                          title={`Last read ${formatTimestamp(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)} · Last change ${formatTimestamp(sig.lastValueChangedAt)}`}
                         >
                           read {timeAgo(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated)}
-                          {(sig.lastValueChangedAt || sig.sourceTime) ? ` · changed ${timeAgo(sig.lastValueChangedAt || sig.sourceTime)}` : ''}
+                          {sig.lastValueChangedAt ? ` · changed ${timeAgo(sig.lastValueChangedAt)}` : ''}
                         </span>
                       </div>
                     </div>
@@ -1207,9 +1207,9 @@ export const SignalsCatalogPage: React.FC = () => {
                             </td>
                             <td
                               className="py-2.5 px-3 text-right text-[#657794] font-mono text-[11px] whitespace-nowrap"
-                              title={formatTimestamp(sig.lastValueChangedAt || sig.sourceTime)}
+                              title={formatTimestamp(sig.lastValueChangedAt)}
                             >
-                              {(sig.lastValueChangedAt || sig.sourceTime) ? timeAgo(sig.lastValueChangedAt || sig.sourceTime) : '—'}
+                              {sig.lastValueChangedAt ? timeAgo(sig.lastValueChangedAt) : '—'}
                             </td>
                           </tr>
                         );

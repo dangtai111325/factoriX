@@ -64,3 +64,15 @@ test('global, graph and signal search distinguish exact labels even when the ass
   assert.ok(catalogSearch('sl-401', origins)('Edge 02', 'SL-401'));
   assert.ok(catalogSearch('z04 sl-401', [])(undefined, 'SL-401 · Z04'));
 });
+
+test('source timestamps never stand in for change evidence on mirrors', () => {
+  const sourceTime = '2026-12-22T15:00:00Z';
+  const changed = '2026-12-18T00:00:00Z';
+  const known = { ...signal(1), lastValueChangedAt: changed };
+  const unknown = { ...signal(2), sourceTime, lastAcquiredAt: sourceTime };
+  assert.deepEqual(sortSignals([unknown, known], resources.byId, 'change', 'desc'), [known, unknown]);
+  const [, first, second] = signalCsv([known, unknown], resources.byId).split('\r\n');
+  assert.equal(first.split(',')[7], '"' + changed + '"');
+  assert.equal(second.split(',')[6], '"' + sourceTime + '"');
+  assert.equal(second.split(',')[7], '""');
+});
