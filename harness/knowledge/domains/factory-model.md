@@ -50,3 +50,11 @@ The local Edge administrator can preview the scoped factory restructuring invent
 ## Center tree boundaries
 
 The common parent and mount placement belong to Center. A mounted branch represents an origin-specific subtree, with its own origin badge and color. Use installation and source IDs for identity. Matching labels never authorize a cross-origin merge. Local insert, promote, move and archive operations belong to the owning installation. Verify the applied revision, active counts and surviving identities after compound changes. See [distributed acceptance](../../runbooks/edge-center-acceptance.md).
+
+### Knowledge Graph search
+
+Enter and Shift+Enter follow the matched resource ID, including its origin on Center.
+[Search framing](../../../apps/web/src/pages/04_KnowledgeGraph/graphMatchView.ts)
+includes the signal group only when both nodes fit at a readable scale. Check the
+[viewport cases](../../../apps/web/tests/graphMatchView.test.ts) and the actual
+resource position on wide multi-origin layouts. A correct counter alone is insufficient.
