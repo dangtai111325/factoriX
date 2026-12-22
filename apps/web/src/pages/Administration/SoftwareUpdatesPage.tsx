@@ -182,7 +182,7 @@ const UpdateControls: React.FC = () => {
               </p>
             ) : status?.managed && !status.agent_online ? (
               <p role="status" className="rounded-md bg-fx-warning-soft p-3 text-sm text-amber-900">
-                Update agent offline. Check and install will be available when the agent reconnects.
+                Update Agent offline. Open FactoriX Manager on the host to check the agent. This page will reconnect automatically.
               </p>
             ) : lost ? (
               <p role="status" className="text-sm text-fx-muted">The appliance cannot be reached. Retrying automatically.</p>
@@ -190,7 +190,7 @@ const UpdateControls: React.FC = () => {
 
             {status && !status.managed ? (
               <p className="rounded-md bg-fx-bg-soft p-3 text-sm text-fx-body">
-                <strong>Unmanaged installation.</strong> Software updates are not available on development or unmanaged installations.
+                <strong>Unmanaged installation.</strong> Updates require a FactoriX installation with a registered Update Agent. Open FactoriX Manager on the host to check this installation.
               </p>
             ) : status && (
               <section aria-label="Update status" className="space-y-3 border-t border-fx-border pt-4">
@@ -262,21 +262,16 @@ const UpdateControls: React.FC = () => {
   );
 };
 
-// Installer-only Demo V1; retain the update UI for the future signed release channel.
-const SOFTWARE_UPDATES_ENABLED = false;
-
 export const SoftwareUpdatesPage: React.FC = () => {
   const { state } = useAuth();
-  if (SOFTWARE_UPDATES_ENABLED && state.status === 'authenticated' && isAdministratorRole(state.user.role)) {
+  if (state.status === 'authenticated' && isAdministratorRole(state.user.role)) {
     return <UpdateControls />;
   }
   return (
     <Card className="max-w-2xl">
       <h1 className="fx-page-title">Software Updates</h1>
       <p className="fx-page-subtitle">
-        {SOFTWARE_UPDATES_ENABLED
-          ? 'Only Administrators can view or install software updates.'
-          : 'Automatic updates are unavailable.'}
+        Only administrators can view or install software updates.
       </p>
     </Card>
   );
