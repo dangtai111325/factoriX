@@ -313,18 +313,22 @@ def gap_stats(times: list[datetime], start: datetime, end: datetime, threshold_m
     threshold applies (sparse change-only series have no notion of "missing samples").
     """
     if not threshold_ms:
-        return {"gap_count": None, "longest_gap_ms": None, "coverage_pct": None}
+        return {"gap_count": None, "longest_gap_ms": None, "max_silence_ms": None, "coverage_pct": None}
     window_ms = max(1.0, (end - start).total_seconds() * 1000.0)
     edges = [start, *sorted(times), end]
+    # A short interruption is still observable even when it does not cross the stale threshold.
+    threshold = timedelta(milliseconds=threshold_ms)
+    millisecond = timedelta(milliseconds=1)
+    longest = timedelta()
     gaps = []
     for a, b in zip(edges, edges[1:], strict=False):
-        d = (b - a).total_seconds() * 1000.0
-        if d > threshold_ms:
-            gaps.append(d)
-    if not times:
-        return {"gap_count": 1, "longest_gap_ms": int(window_ms), "coverage_pct": 0.0}
+        span = b - a
+        longest = max(longest, span)
+        if not times or span > threshold:
+            gaps.append(span / millisecond)
     return {
         "gap_count": len(gaps),
+        "max_silence_ms": longest // millisecond,
         "longest_gap_ms": int(max(gaps)) if gaps else 0,
         "coverage_pct": round(max(0.0, 100.0 * (1.0 - sum(gaps) / window_ms)), 1),
     }

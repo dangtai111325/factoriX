@@ -1091,6 +1091,7 @@ export interface HistorianSeriesStats {
   longest_gap_ms?: number | null;
   coverage_pct?: number | null;
   gap_threshold_ms?: number | null;
+  max_silence_ms?: number | null;
 }
 
 export interface HistorianSeriesResult {

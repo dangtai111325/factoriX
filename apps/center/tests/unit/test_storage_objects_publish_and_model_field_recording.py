@@ -637,6 +637,18 @@ async def _empty():
     return [], []
 
 
+def test_window_silence_is_visible_even_below_the_freshness_threshold():
+    end = T0 + timedelta(seconds=10)
+    times = [T0 + timedelta(milliseconds=ms) for ms in (1000, 8310, 9000)]
+    stats = HSRC.gap_stats(times, T0, end, 12_000)
+    assert stats["max_silence_ms"] == 7310
+    assert stats["coverage_pct"] == 100 and stats["gap_count"] == 0
+    assert HSRC.gap_stats(times, T0, end, 7310)["gap_count"] == 0
+    assert HSRC.gap_stats(times, T0, end, 7309)["gap_count"] == 1
+    assert HSRC.gap_stats([], T0, end, 12_000)["max_silence_ms"] == 10_000
+    assert HSRC.gap_stats(times, T0, end, None)["max_silence_ms"] is None
+
+
 def test_gap_stats_and_compare_offsets():
     times = [T0 + timedelta(seconds=s) for s in (0, 1, 2, 30, 31)]
     g = HSRC.gap_stats(times, T0, T0 + timedelta(seconds=32), 12_000)

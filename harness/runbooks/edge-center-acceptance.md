@@ -1,5 +1,7 @@
 # Distributed Edge and Center acceptance
 
+In Historian, compare identical closed windows by origin, mode, unit, row count and timestamps. Verify raw gaps strictly above the server threshold, including window edges. Check maximum silence independently of time coverage. An empty latest-only mirror or a truncated page must not imply a collection outage.
+
 Read the [operator guide](../../wiki/van-hanh-edge-center.md), [replication contract](../knowledge/domains/replication-edge.md), [freshness rules](../knowledge/domains/live-freshness.md) and [verification rules](verification.md). Record build identity, applied schema, time zone, measured clock uncertainty, loaded policies, scope revision and active counts for each installation before a trial. Record application and storage identities separately. Never log credentials or raw process values.
 
 ## Exercise the HTTP commit boundary
