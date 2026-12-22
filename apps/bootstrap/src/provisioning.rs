@@ -238,18 +238,7 @@ pub fn token() -> String {
     URL_SAFE_NO_PAD.encode(random_bytes())
 }
 
-/// Build the installation environment for a confirmed plan.
-///
-/// The plan is produced and validated by `configuration`; this function re-checks the invariants it
-/// depends on and panics if they are violated (the signature is infallible for the caller). Use
-/// [`environment_checked`] when a recoverable error is preferred.
-pub fn environment(plan: &Plan, manifest: &Manifest) -> String {
-    environment_checked(plan, manifest).unwrap_or_else(|error| {
-        panic!("Refusing to build an installation environment: {error:#}")
-    })
-}
-
-/// Fallible form of [`environment`].
+/// Validate the confirmed plan and build its installation environment.
 pub fn environment_checked(plan: &Plan, manifest: &Manifest) -> Result<String> {
     manifest.validate()?;
     validate_project(&plan.project)?;

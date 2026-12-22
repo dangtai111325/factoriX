@@ -278,8 +278,9 @@ impl Package {
         let expected = manifest.archive_images()?;
         let report = verify_archive(&archive, &expected)?;
         ensure!(
-            report.images.len() == expected.len(),
-            "Docker archive does not contain the release image set"
+            report.bytes == fs::metadata(&archive)?.len() && report.images.len() == expected.len(),
+            "The {} archive size or release image set changed during verification",
+            report.format.as_str()
         );
         Ok(Package {
             root,
@@ -1492,7 +1493,8 @@ fn verify_app_secret_mounts_with(mounts: &[Value], update_secret: bool) -> Resul
 }
 
 /// Verify the packaged app has exactly the five read-only secret bind mounts.
-pub fn verify_app_secret_mounts(mounts: &[Value]) -> Result<()> {
+#[cfg(test)]
+fn verify_app_secret_mounts(mounts: &[Value]) -> Result<()> {
     verify_app_secret_mounts_with(mounts, false)
 }
 
@@ -1600,7 +1602,8 @@ fn verify_app_secret_env(info: &Value, update_secret: bool, instance_id: &str) -
 }
 
 /// Verify app container environment and bind mounts for a secret-file-enabled installation.
-pub fn verify_app_secret_container(info: &Value) -> Result<()> {
+#[cfg(test)]
+fn verify_app_secret_container(info: &Value) -> Result<()> {
     verify_app_secret_env(info, false, "")?;
     let mounts = info["Mounts"]
         .as_array()

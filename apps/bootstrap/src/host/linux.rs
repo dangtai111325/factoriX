@@ -46,13 +46,6 @@ pub(super) fn root_from(xdg_data_home: Option<PathBuf>, home: Option<PathBuf>) -
     Ok(base.join("factorix"))
 }
 
-/// Resolve and create the managed directory, restricted to the current user.
-pub fn managed_root() -> Result<PathBuf> {
-    let root = managed_root_path()?;
-    secure_dir(&root)?;
-    Ok(root)
-}
-
 /// Create a managed directory with mode `0700` (owner only).
 ///
 /// Existing paths are verified to be real directories rather than symbolic

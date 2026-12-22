@@ -78,6 +78,7 @@ impl Status {
     }
 
     /// Human label; the plan spells `FIX_AVAILABLE` as "FIX AVAILABLE".
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             Status::FixAvailable => "FIX AVAILABLE",

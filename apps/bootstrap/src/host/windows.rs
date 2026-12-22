@@ -37,13 +37,6 @@ pub(super) fn root_from(local_app_data: Option<PathBuf>) -> Result<PathBuf> {
     Ok(base.join("FactoriX"))
 }
 
-/// Resolve and create the managed directory, restricted to the current account.
-pub fn managed_root() -> Result<PathBuf> {
-    let root = managed_root_path()?;
-    secure_dir(&root)?;
-    Ok(root)
-}
-
 /// Create a managed directory whose ACL allows only the current account.
 ///
 /// Inherited entries are removed (`/inheritance:r`) and the current account is

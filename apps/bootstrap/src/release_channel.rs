@@ -6019,7 +6019,6 @@ mod tests {
         id: Uuid,
         root: PathBuf,
         installation: crate::registry::Installation,
-        manifest: crate::verification::Manifest,
         source: VerifiedInstallationSource,
         baseline: InstalledBaseline,
     }
@@ -6126,7 +6125,6 @@ mod tests {
             id,
             root,
             installation,
-            manifest,
             source,
             baseline,
         })
@@ -6160,7 +6158,7 @@ mod tests {
 
     fn candidate_release_value(
         version: &str,
-        baseline: &InstalledBaseline,
+        _baseline: &InstalledBaseline,
         contract: Option<Value>,
         min_agent: &str,
         min_schema: u64,

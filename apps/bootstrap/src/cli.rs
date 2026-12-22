@@ -252,12 +252,26 @@ fn target(d: &Docker, r: &Registry, p: Option<&Path>, t: Target, action: &str) -
     installation::manage(d, r, t.instance, action, p.as_ref(), None, false)
 }
 
+fn serve_manager(path: Option<PathBuf>, browser: bool) -> Result<()> {
+    let registry = Registry::open()?;
+    for installation in registry.list()? {
+        let root = registry.instance(installation.plan.id);
+        if root.join("update-agent.json").is_file() {
+            // An unavailable Agent must not block access to Manager for repair.
+            if crate::update_agent::register(&root, &installation).is_err() {
+                eprintln!("Could not restart the update Agent for {}", installation.plan.id);
+            }
+        }
+    }
+    web::serve(path, browser)
+}
+
 fn execute(c: Cli) -> Result<Option<Value>> {
     let path = c.package.or_else(default_package);
     let p = path.as_deref();
     let command = match c.command {
         None => {
-            web::serve(path, true)?;
+            serve_manager(path, true)?;
             return Ok(None);
         }
         Some(Commands::Agent(t)) => {
@@ -265,14 +279,7 @@ fn execute(c: Cli) -> Result<Option<Value>> {
             return Ok(None);
         }
         Some(Commands::Manager { no_browser }) => {
-            let registry = Registry::open()?;
-            for i in registry.list()? {
-                let root = registry.instance(i.plan.id);
-                if root.join("update-agent.json").is_file() {
-                    crate::update_agent::register(&root, &i)?;
-                }
-            }
-            web::serve(path, !no_browser)?;
+            serve_manager(path, !no_browser)?;
             return Ok(None);
         }
         Some(Commands::Update(u)) => {

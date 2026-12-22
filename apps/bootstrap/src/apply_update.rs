@@ -772,12 +772,17 @@ fn decide_and_persist(
     Ok(decision)
 }
 
-fn observe_decision(placement: Placement, health: CandidateHealth, prior: bool) -> Observation {
+fn observe_decision(
+    placement: Placement,
+    health: CandidateHealth,
+    prior: bool,
+    writers: Writers,
+) -> Observation {
     Observation {
         identity_matches: true,
         placement,
         candidate_health: health,
-        writers: Writers::Fenced,
+        writers,
         prior_image_available: prior,
     }
 }
@@ -1617,6 +1622,9 @@ fn rollback_to_previous(
             stop_app_gracefully(d, &app.id)?;
         }
     }
+    if current.placement == Placement::Candidate {
+        ensure!(gate_held(root, &update.candidate_version)?, "Candidate write fence changed");
+    }
     // Candidate has been stopped and its placement checked before permitting the old app to start.
     set_gate(root, &update.candidate_version, false)?;
     let previous_installation = write_previous_files(root, installation, update)?;
@@ -1696,6 +1704,17 @@ fn rollback_transaction(
             "Rollback refused because project placement is ambiguous",
         ));
     }
+    // Stopping a candidate now cannot undo writes it may have made before a crash.
+    // A missing or open gate is not evidence that the candidate remained quiescent.
+    let writers = match observed.placement {
+        Placement::Candidate if !matches!(gate_held(root, &update.candidate_version), Ok(true)) => {
+            Writers::MayWriteOrUnknown
+        }
+        _ => Writers::Fenced,
+    };
+    if writers == Writers::MayWriteOrUnknown {
+        return Err(fail_manual(root, update, "Candidate write fence cannot be confirmed"));
+    }
     if let Some(app) = observed.app.as_ref() {
         if app.running {
             stop_app_gracefully(d, &app.id)
@@ -1705,7 +1724,7 @@ fn rollback_transaction(
     let prior = prior_image_available(d, update, previous_manifest)
         .map_err(|error| fail_manual(root, update, format!("Prior image check failed: {error:#}")))?;
     let health = CandidateHealth::Failed;
-    let observation = observe_decision(observed.placement, health, prior);
+    let observation = observe_decision(observed.placement, health, prior, writers);
     if update.phase != Phase::RollbackIntent {
         let decision = decide_and_persist(root, update, observation)
             .map_err(|error| fail_manual(root, update, format!("Rollback intent persistence failed: {error:#}")))?;
@@ -1731,7 +1750,7 @@ fn rollback_transaction(
         verify,
     )
     .map_err(|error| fail_manual(root, update, format!("Rollback restore failed: {error:#}")))?;
-    let rolled_back_observation = observe_decision(Placement::Previous, CandidateHealth::Unknown, true);
+    let rolled_back_observation = observe_decision(Placement::Previous, CandidateHealth::Unknown, true, Writers::Fenced);
     let decision = decide_and_persist(root, update, rolled_back_observation)
         .map_err(|error| fail_manual(root, update, format!("Rollback finalization failed: {error:#}")))?;
     if decision.next_phase != Phase::RolledBack || decision.action != Action::RecordOnly {
@@ -1825,7 +1844,7 @@ fn apply_with(
             .context("MANUAL_RECOVERY_REQUIRED: could not restart the previous app after a failed stop")?;
         bail!("Previous application exited abnormally; replacement cancelled");
     }
-    let observation = observe_decision(Placement::Previous, CandidateHealth::Unknown, true);
+    let observation = observe_decision(Placement::Previous, CandidateHealth::Unknown, true, Writers::Fenced);
     let stopped = match observe_placement(
         d,
         &installation,
@@ -1924,7 +1943,7 @@ fn apply_with(
         && gate_held(&root, &update.candidate_version)?, "Candidate was not held for commit");
 
     let healthy_observation =
-        observe_decision(Placement::Candidate, CandidateHealth::Healthy, true);
+        observe_decision(Placement::Candidate, CandidateHealth::Healthy, true, Writers::Fenced);
     let decision = decide_and_persist(&root, &mut update, healthy_observation)?;
     if decision.next_phase != Phase::CandidateVerified || decision.action != Action::RecordOnly {
         return Err(fail_manual(
@@ -2312,11 +2331,8 @@ pub fn reconcile_instance(d: &Docker, r: &Registry, id: Uuid) -> Result<Value> {
     reconcile_instance_with(d, r, id, &verify_release, &promote_real)
 }
 
-/// Reconcile all pending update journals at startup; fail closed on ambiguity.
-pub fn reconcile_startup(d: &Docker, r: &Registry) -> Result<Value> {
-    reconcile_startup_with(d, r, &verify_release, &promote_real)
-}
-
+// Test a registry of independent Agents. Runtime recovery is always instance-scoped.
+#[cfg(test)]
 fn reconcile_startup_with(
     d: &Docker,
     r: &Registry,
@@ -2383,17 +2399,13 @@ mod tests {
     struct CandidateImage {
         version: String,
         commit: String,
-        alias: String,
         config_identity: String,
-        manifest_digest: String,
         engine_id: String,
-        repository: String,
         signed_reference: String,
     }
 
     struct FakeState {
         daemon_id: String,
-        project: String,
         instance_id: String,
         net_name: String,
         net_id: String,
@@ -2404,7 +2416,6 @@ mod tests {
         next_id: u128,
         fail_candidate_compose: bool,
         unhealthy_candidate: bool,
-        previous_alias: String,
     }
 
     struct FakeDocker {
@@ -2896,11 +2907,8 @@ mod tests {
             let candidate = CandidateImage {
                 version: "1.0.0-beta.2".into(),
                 commit: "fedcba9876543210fedcba9876543210fedcba98".into(),
-                alias: candidate_alias.clone(),
                 config_identity: candidate_engine_id.clone(),
-                manifest_digest: candidate_manifest_digest.clone(),
                 engine_id: candidate_engine_id.clone(),
-                repository: REPOSITORY_STAGING.into(),
                 signed_reference: format!("{REPOSITORY_STAGING}@{candidate_manifest_digest}"),
             };
             let mut aliases = BTreeMap::new();
@@ -2911,7 +2919,6 @@ mod tests {
             let fake = Arc::new(FakeDocker {
                 state: Mutex::new(FakeState {
                     daemon_id: "fixture-daemon".into(),
-                    project: plan.project.clone(),
                     instance_id: plan.id.to_string(),
                     net_name,
                     net_id,
@@ -2922,7 +2929,6 @@ mod tests {
                     next_id: 0,
                     fail_candidate_compose: false,
                     unhealthy_candidate: false,
-                    previous_alias: app_alias_a.to_string(),
                 }),
             });
             let docker = Docker::with_mock("fixture-daemon", fake.clone());
@@ -3379,6 +3385,7 @@ mod tests {
             &prepared.target.app_image.engine_id,
             &prepared.candidate_manifest,
         )?;
+        set_gate(&fixture.root, &update.candidate_version, true)?;
         write_candidate_files(&fixture.root, &installation, &update)?;
         update.phase = Phase::ReplacementIntent;
         save_journal(&fixture.root, &mut update)?;
@@ -3386,6 +3393,31 @@ mod tests {
             .docker
             .compose(&fixture.root, &fixture.plan.project, APP_COMPOSE_ARGS, 150)?;
         Ok(update)
+    }
+
+    #[test]
+    fn lost_candidate_fence_requires_manual_recovery_before_rollback() -> Result<()> {
+        for mode in [b"run\n".as_slice(), b"hold:wrong\n", b""] {
+            let fixture = Fixture::new()?;
+            construct_replacement_journal(&fixture)?;
+            let control = fixture.root.join("update-control/mode");
+            if mode.is_empty() {
+                fs::remove_file(control)?;
+            } else {
+                registry::write(&control, mode)?;
+            }
+            fixture.fake.clear_calls();
+            let result = reconcile_instance_with(
+                &fixture.docker, &fixture.registry, fixture.id, &verify_ok, &promote_noop,
+            );
+            assert!(result.is_err());
+            let saved = load_update_journal(&fixture.root)?.unwrap();
+            assert_eq!(saved.phase, Phase::ManualRecoveryRequired);
+            assert!(!fixture.fake.calls().iter().any(|args| matches!(
+                args.first().map(String::as_str), Some("stop" | "compose" | "run")
+            )));
+        }
+        Ok(())
     }
 
     #[test]
