@@ -39,3 +39,17 @@ export function matchesSource(
   const text = normalizeSearch(fields.filter(Boolean).join(' '));
   return words.every((word) => text.includes(word));
 }
+
+/** A batch is scoped to one visible asset. Never combine orphaned or cross-origin search hits. */
+export function batchCandidates(items: SourceItem[], used: Set<string> | undefined) {
+  const first = items[0];
+  if (!first?.resource_id || items.some((item) =>
+    item.resource_id !== first.resource_id || item.origin_installation_id !== first.origin_installation_id
+  )) return [];
+  const distinct = new Map<string, SourceItem>();
+  for (const item of items) {
+    if (item.kind === 'signal' && item.source?.kind === 'signal' && item.source.signal_id === item.token
+        && !used?.has(item.token)) distinct.set(item.token, item);
+  }
+  return [...distinct.values()];
+}

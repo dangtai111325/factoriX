@@ -110,10 +110,11 @@ export const WidgetsPanel: React.FC<{
 export const DataPanel: React.FC<{
   navigation: SourceNavigation;
   document: DashboardDocument;
+  batch?: { remaining: number; add: (items: SourceItem[]) => void };
   selected: DashboardWidget | null;
   selectedDef: WidgetTypeDef | undefined;
   onAdd: (item: SourceItem, role?: string) => void;
-}> = ({ navigation, document, selected, selectedDef, onAdd }) => {
+}> = ({ navigation, document, batch, selected, selectedDef, onAdd }) => {
   const usage = useMemo(() => dashboardUsage(document), [document]);
   const max = selectedDef?.data.max_bindings ?? 0;
   const full = selected ? selected.bindings.length >= max : true;
@@ -148,6 +149,7 @@ export const DataPanel: React.FC<{
         className="flex-1"
         acceptKinds={selectedDef?.data.value_kinds || []}
         usage={usage}
+        batch={canBind && !roles?.length ? batch : undefined}
         selectedToken={navigation.selection[navigation.tab]}
         onSelect={(item) => navigation.setSelection((prev) => ({ ...prev, [navigation.tab]: item?.token ?? null }))}
         onPick={(item) => canBind && onAdd(item, roles?.length ? firstOpenRole(selected!, selectedDef!) : undefined)}

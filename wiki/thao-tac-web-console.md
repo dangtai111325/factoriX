@@ -56,6 +56,8 @@
 
 Trong **Data**, chọn widget rồi tìm theo tên, mã máy, đường dẫn tài sản, Edge, đơn vị, chất lượng hoặc nhãn đã đặt cho binding. Có thể nhập nhiều từ, chẳng hạn “KF-301 good”, hoặc tìm tên widget đã dùng nguồn đó. Bộ lọc chất lượng dựa trên thời điểm tải danh mục. Dùng **Reload sources** để cập nhật. Xem nguồn và quyền hiện tại trước khi thêm.
 
+Khi thêm widget có nhiều nguồn như **Latest values**, Studio chọn widget mới và mở **Data**. Tìm một thiết bị, xem danh sách kết quả rồi bấm **Add 10** nếu có 10 nguồn hợp lệ chưa dùng trên máy đó. Số lượng thay đổi theo từ khóa, kiểu giá trị và các nguồn đã thêm. Nếu vượt giới hạn, thu hẹp kết quả. **Undo** gỡ toàn bộ nhóm vừa thêm trong một bước. Widget yêu cầu vai trò cụ thể vẫn cần gán từng nguồn.
+
 Hai tab **Data Collector** và **Data Models** giữ từ khóa riêng trong phiên biên tập. Khi trở lại tab, Studio tra lại ID đã chọn trong danh mục hiện có. Mở **Used in this draft** để xem các widget và đối tượng Canvas trỏ trực tiếp tới nguồn trong bản nháp. Vai trò và biến động chỉ xác định được sau khi chọn ngữ cảnh nên không được tính như liên kết cố định.
 
 ### Tìm và dùng ký hiệu trong Studio

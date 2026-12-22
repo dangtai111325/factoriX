@@ -13,7 +13,7 @@ import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, v
 import { useInstallation } from '../../installation';
 import { useApp } from '../../../store/AppContext';
 import { subscribeSignals, type LatestMsg } from '../../../lib/liveStream';
-import { matchesSource, normalizeSearch, sourcePath, type Usage } from '../sourceSearch';
+import { batchCandidates, matchesSource, normalizeSearch, sourcePath, type Usage } from '../sourceSearch';
 import { qualityDot } from '../../../pages/historian/SeriesPicker';
 import { SearchInput, Segmented } from '../../../pages/historian/hsUi';
 import { getModelLatest } from '../api';
@@ -94,11 +94,12 @@ export interface SourcePickerProps {
   /** Tokens already used (marked in the list). */
   usedTokens?: Set<string>;
   usage?: Usage;
+  batch?: { remaining: number; add: (items: SourceItem[]) => void };
   className?: string;
   compact?: boolean;
 }
 
-export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKinds = [], selectedToken, onSelect, onPick, actions, usedTokens, usage, className = '', compact }) => {
+export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKinds = [], selectedToken, onSelect, onPick, actions, usedTokens, usage, batch, className = '', compact }) => {
   const { catalog, loading, error, reload, byToken, models } = useSourceCatalog();
   const { profile } = useInstallation();
   const { resources: sharedResources } = useApp();
@@ -444,9 +445,23 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
               const resource = resourceById.get(id);
               const origin = resource?.origin_label || list[0]?.origin_label;
               const label = [origin, resource?.name || 'Not assigned to a resource'].filter(Boolean).join(' · ');
+              const candidates = batch && resource
+                ? batchCandidates(list.filter((item) => kindAccepted(itemKind(item), acceptKinds)), usedTokens)
+                : [];
               return (
                 <div key={id} className="mb-1">
-                  <div className="px-2 pt-1.5 pb-0.5 text-[10px] font-bold uppercase tracking-wider text-[#657794]">{label}</div>
+                  <div className="flex items-center justify-between gap-1 px-2 py-1.5">
+                    <span className="min-w-0 break-words text-[10px] font-bold uppercase tracking-wider text-[#657794]">{label}</span>
+                    {batch && candidates.length > 1 && (
+                      <button type="button" disabled={candidates.length > batch.remaining}
+                        aria-label={`Add ${candidates.length} matching signals from ${label}`}
+                        title={candidates.length > batch.remaining ? 'Narrow the search to fit this widget.' : 'Add all matching unused signals from this asset'}
+                        className="shrink-0 rounded border border-blue-200 px-2 py-1 text-[11px] font-semibold text-blue-800 hover:bg-blue-50 disabled:text-slate-500"
+                        onClick={() => batch.add(candidates)}>
+                        {candidates.length > batch.remaining ? `${batch.remaining} slots left` : `Add ${candidates.length}`}
+                      </button>
+                    )}
+                  </div>
                   {list.map((it) => leaf(it, 0))}
                 </div>
               );

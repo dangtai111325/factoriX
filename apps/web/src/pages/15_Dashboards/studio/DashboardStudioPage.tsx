@@ -397,13 +397,13 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         const wObj = createCanvasWidgetObject(doc, w, at?.canvasXY);
         updateDoc((d) => ({ ...d, widgets: [...d.widgets, w], objects: [...(d.objects || []), wObj] }));
         setSelectedObjectId(wObj.id);
-        setSelectedId(null);
+        setSelectedId(w.id);
       } else {
         updateDoc((d) => ({ ...d, widgets: [...d.widgets, w] }));
         setSelectedId(w.id);
       }
       setInspectorTab(def.data.max_bindings > 0 ? 'data' : 'general');
-      if (def.data.max_bindings > 0 && !isCanvas) setLeftTab('data');
+      if (def.data.max_bindings > 0) setLeftTab('data');
       setPanels((p) => ({ ...p, right: true }));
     },
     [doc, defs, maxWidgets, isCanvas, updateDoc, show],
@@ -486,6 +486,32 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
     },
     [selected, selectedDef, selectedObject, updateWidget, updateDoc, show, doc.widgets, doc.objects, limits.max_bindings_per_document],
   );
+
+  // Keep multi-add atomic so Undo removes the entire batch, with no partial changes at limits.
+  const batch = useMemo(() => {
+    if (!selected || !selectedDef || selectedDef.data.roles?.length || selectedDef.data.max_bindings < 2) return;
+    const total = [...doc.widgets, ...(doc.objects || [])].reduce((sum, owner) => sum + owner.bindings.length, 0);
+    const remaining = Math.max(0, Math.min(
+      selectedDef.data.max_bindings - selected.bindings.length,
+      (limits.max_bindings_per_document ?? 400) - total,
+    ));
+    return {
+      remaining,
+      add: (items: SourceItem[]) => {
+        if (!items.length || items.length > remaining) return;
+        updateWidget(selected.id, (widget) => {
+          const next = { ...widget, bindings: [...widget.bindings] };
+          for (const item of items) {
+            if (!item.source) return widget;
+            next.bindings.push(newBinding(next, item.source));
+          }
+          return next;
+        });
+        setInspectorTab('data');
+        setPanels((p) => ({ ...p, right: true }));
+      },
+    };
+  }, [selected, selectedDef, doc.widgets, doc.objects, limits.max_bindings_per_document, updateWidget]);
 
   const chooseData = useCallback((id: string) => {
     setSelectedId(id);
@@ -997,6 +1023,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                     {leftTab === 'data' && (
                       <DataPanel
                         navigation={sourceNavigation}
+                        batch={batch}
                         document={doc}
                         selected={
                           selected ||

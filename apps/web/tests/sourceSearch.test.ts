@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { dashboardUsage, matchesSource, normalizeSearch } from '../src/features/dashboard/sourceSearch';
+import { batchCandidates, dashboardUsage, matchesSource, normalizeSearch } from '../src/features/dashboard/sourceSearch';
 import type { DashboardDocument, SourceItem, SourceResource } from '../src/features/dashboard/types';
 
 const usage = dashboardUsage({
@@ -25,4 +25,18 @@ test('aliases, usage, origin and quality are matched on one source at a time', (
   assert.equal(matchesSource({ ...item, token: 's2', origin_label: 'Factory 2' }, resource, words, usage), false);
   assert.equal(matchesSource(item, resource, ['bad'], usage), false);
   assert.equal(matchesSource({ ...item, unit: null }, resource, ['bar'], usage), false);
+});
+
+test('multi-add deduplicates and refuses mixed origins, asset mismatch and unassigned sources', () => {
+  const signal = (id: string) => ({
+    token: id, source: { kind: 'signal', signal_id: id }, kind: 'signal', resource_id: 'machine',
+    origin_installation_id: 'one',
+  } as SourceItem);
+  const a = signal('a');
+  const b = signal('b');
+  assert.deepEqual(batchCandidates([a, b, a], new Set(['b'])), [a]);
+  assert.deepEqual(batchCandidates([a, { ...b, origin_installation_id: 'two' }], undefined), []);
+  assert.deepEqual(batchCandidates([a, { ...b, resource_id: 'other' }], undefined), []);
+  assert.deepEqual(batchCandidates([{ ...a, resource_id: null }], undefined), []);
+  assert.deepEqual(batchCandidates([{ ...a, source: null }], undefined), []);
 });
