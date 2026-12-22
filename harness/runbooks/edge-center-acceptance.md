@@ -88,3 +88,10 @@ T0 source, T1 acquisition, T2 Edge commit, T3 send, T4 receive, T5 Center commit
 - POST /api/v1/sync/backfill/{job_id}/cancel returns the persisted state. Race cancellation against completion on an isolated runner. Verify the winner by reading GET /api/v1/sync/backfill. Progress cannot reopen a terminal job. A successful response alone does not prove cancellation.
 - For coverage, compare the Center preview against granted mappings, applied history, stream kind, selected field and current origin epoch. Compare physical storage separately. A missing bound or estimate means unknown. Confirm no information about an excluded source appears in selected coverage.
 - Re-run the mixed scalar and UTF-8 credit boundary cases in test_live_sender.py. Record wire equality, including validation errors and zero credit. Compare first and burst delivery in test_listener_reliability.py. Per-frame session checks, browser buffering and observer traffic must be included when reporting live performance.
+
+### Quick search on Edge and Center
+
+Use the top bar to find a known storage object. Replace the query with a unique
+non-match. While waiting for the catalog, neither clicking nor pressing Enter
+may select the old storage page. Check local sections remain usable. Try a
+one-character query, Escape, then reopen. Verify against the current bundle.
