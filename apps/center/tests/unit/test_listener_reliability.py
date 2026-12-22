@@ -75,3 +75,33 @@ async def test_listener_routes_latest_without_duplicate_replication(monkeypatch,
         bridge._queue_latest(queue, (tenant, [signal]), is_leader=leader)
         assert queue.get_nowait() == (tenant, [signal])
         assert channel.drain() == [{"type": "resync", "reason": "notify_overflow"}]
+
+
+async def test_first_commit_after_idle_dispatches_before_burst_timer(monkeypatch):
+    queue = asyncio.Queue()
+    calls = []
+    tenant = str(uuid4())
+    first, second = str(uuid4()), str(uuid4())
+
+    async def dispatch(tid, signals):
+        calls.append((tid, signals))
+        if len(calls) == 1:
+            queue.put_nowait((tenant, [second]))
+            queue.put_nowait((tenant, [second]))
+
+    async def sleep(delay):
+        assert 0 < delay <= 5
+        calls.append("burst limit")
+
+    monkeypatch.setattr(bridge, "_notify_coalesce_delay_s", lambda: 5)
+    monkeypatch.setattr(bridge, "asyncio", SimpleNamespace(sleep=sleep, CancelledError=asyncio.CancelledError))
+    monkeypatch.setattr(bridge, "_dispatch_latest_ids", dispatch)
+    queue.put_nowait((tenant, [first]))
+    task = asyncio.create_task(bridge._latest_ids_worker(queue))
+    try:
+        await asyncio.sleep(0)
+        assert calls == [(tenant, [first]), "burst limit", (tenant, [second])]
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task

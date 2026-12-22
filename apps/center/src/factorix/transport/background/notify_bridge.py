@@ -192,11 +192,16 @@ def _notify_coalesce_delay_s() -> float:
 
 
 async def _latest_ids_worker(queue: "asyncio.Queue[tuple[str, list[str]]]") -> None:
+    # Rate-limit query starts. An idle stream has already paid the interval.
+    # A burst still merges duplicate identities while the worker waits.
+    last_start: float | None = None
     while True:
         tenant_id, ids = await queue.get()
-        delay = _notify_coalesce_delay_s()
-        if delay > 0:
-            await asyncio.sleep(delay)
+        if last_start is not None:
+            remaining = _notify_coalesce_delay_s() - (time.monotonic() - last_start)
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+        last_start = time.monotonic()
         merged: dict[str, set[str]] = {tenant_id: set(ids)}
         while not queue.empty():  # coalesce a burst of NOTIFYs into one read per tenant
             more_tenant, more_ids = queue.get_nowait()
