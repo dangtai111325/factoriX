@@ -1044,6 +1044,9 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
             ) : null}
             {strictBlocking && <span className="text-[12px] font-semibold text-red-700">Strict configuration incomplete</span>}
             <div className="ml-auto flex items-center gap-2">
+              <Button variant="ghost" size="sm" onClick={requestCancel}>
+                Cancel
+              </Button>
               <Button variant="outline" size="sm" onClick={() => goStep(1)}>
                 <ArrowLeft className="w-3.5 h-3.5" /> Basics
               </Button>
@@ -1210,7 +1213,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
         message={`Your changes to ${trimmedName ? `“${trimmedName}”` : 'this data model'} are not saved.`}
         confirmLabel="Discard changes"
         cancelLabel="Keep editing"
-        variant="warning"
+        variant="danger"
         onConfirm={() => {
           if (guard.pending) guard.proceed();
           else {

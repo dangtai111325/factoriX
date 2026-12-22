@@ -1281,7 +1281,7 @@ export const ConnectionFormModal: React.FC<ConnectionFormModalProps> = ({
           ? 'The changes to this connection are not saved. If you close the dialog, they are discarded and the connection keeps its current settings.'
           : 'This connection is not created yet. If you close the dialog, the settings you entered are discarded.'
       }
-      variant="warning"
+      variant="danger"
       confirmText="Discard changes"
       cancelText="Keep editing"
       onConfirm={() => {
