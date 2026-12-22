@@ -1823,7 +1823,9 @@ export const FactoryStructurePage: React.FC = () => {
         }}
       />
 
+      {/* Never expose the previous record for a render while detail is reloading. */}
       <EditResourceModal
+        key={editTarget?.id ?? 'closed'}
         isOpen={Boolean(editTarget)}
         onClose={() => setEditTargetId(null)}
         resource={editTarget}
