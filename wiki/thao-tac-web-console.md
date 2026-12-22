@@ -53,7 +53,7 @@ Hai tab **Data Collector** và **Data Models** giữ từ khóa riêng trong phi
 
 ### Tìm và dùng ký hiệu trong Studio
 
-Trong Dashboard Studio, chọn bố cục Process Canvas và mở **Symbols**. Thư viện có 82 ký hiệu thuộc 11 nhóm, gồm 13 thiết bị từ bộ bản vẽ xi măng Edge 02 và 8 thiết bị bổ sung cho vận chuyển, phân ly và lọc bụi. Chọn **Cement** trong bộ lọc ngành rồi tìm “cân băng”, “can bang” hoặc “weigh feeder”. Bấm để thêm giữa màn hình hoặc kéo đến vị trí cần đặt. Mở **All industries** khi cần tìm ngoài ngành vừa chọn.
+Trong Dashboard Studio, chọn bố cục Process Canvas và mở **Symbols**. Thư viện có 82 ký hiệu thuộc 11 nhóm, gồm 13 thiết bị từ bộ bản vẽ xi măng Edge 02 và 8 thiết bị bổ sung cho vận chuyển, phân ly và lọc bụi. Tên và chú thích của ký hiệu dùng tiếng Anh. Các từ khóa tiếng Việt chỉ hỗ trợ tìm kiếm. Chọn **Cement** trong bộ lọc ngành rồi tìm “cân băng”, “can bang” hoặc “weigh feeder”. Bấm để thêm giữa màn hình hoặc kéo đến vị trí cần đặt. Mở **All industries** khi cần tìm ngoài ngành vừa chọn.
 
 Bấm ngôi sao để ghim. Chọn **Favorites** để dùng lại hoặc **Recently used** để xem tối đa 12 ký hiệu vừa thêm. Các lựa chọn lưu theo tài khoản trong trình duyệt tại từng địa chỉ ứng dụng. Khi trình duyệt chặn lưu cục bộ, lựa chọn chỉ giữ trong lần mở Studio này. Bộ lọc áp dụng cho thư viện chuẩn. Ảnh riêng trong dashboard vẫn thuộc dashboard đó và không tự đổi sang ký hiệu mới.
 

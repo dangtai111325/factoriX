@@ -592,7 +592,7 @@ export const SymbolsPanel: React.FC<{
               {list.map((s) => (
                 <div key={s.id} className="relative min-w-0">
                   <button
-                    title={[s.display_name, ...s.tags].join(' · ')}
+                    title={s.display_name}
                     type="button"
                     draggable
                     onDragStart={(e) => {
