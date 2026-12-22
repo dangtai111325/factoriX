@@ -129,6 +129,7 @@ def test_representative_route_mapping_and_default_deny() -> None:
     assert P.permission_for_route("POST", "/api/v1/admin/users") == P.ADMIN_USERS
     assert P.permission_for_route("POST", "/api/v1/admin/telemetry-reset/execute") == P.ADMIN_SYSTEM
     assert P.permission_for_route("GET", "/api/v1/audit-events") == P.AUDIT_READ
+    assert P.permission_for_route("GET", "/api/v1/storage/recording/streams") == P.STORAGE_READ
     assert P.permission_for_route("DELETE", "/api/v1/storage/td/objects/{object_id:path}") == P.STORAGE_WRITE
     assert P.permission_for_route("POST", "/api/v1/definitely-not-mapped") is None
 

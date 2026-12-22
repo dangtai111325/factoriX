@@ -446,6 +446,7 @@ _add(
     "GET /api/v1/storage/pg/tables/{schema}/{table}",
     "GET /api/v1/storage/recording/failures",
     "GET /api/v1/storage/recording/status",
+    "GET /api/v1/storage/recording/streams",
     "POST /api/v1/storage/retention/preview",
     "GET /api/v1/storage/sources",
     "GET /api/v1/storage/td/bindings",
