@@ -126,6 +126,23 @@ fn authorized(status:&Value,release_id:&str,plan_id:&str,confirmed:bool) -> bool
         && status["plan_id"]==plan_id && status["release_id"]==release_id
 }
 
+fn save_check(root: &Path, status: &mut Value, target: &Value) -> Result<()> {
+    if target["up_to_date"] == true {
+        return save(root, status, "up_to_date");
+    }
+    for field in ["release_id", "plan_id", "release_notes"] {
+        status[field] = target[field].clone();
+    }
+    status["target_version"] = target["release_version"].clone();
+    ensure!(
+        status["plan_id"].is_string()
+            && status["release_id"].is_string()
+            && status["target_version"].is_string(),
+        "Invalid release plan"
+    );
+    save(root, status, "available")
+}
+
 fn execute(client:&Client,i:&Installation,r:&Registry,key:&hmac::Key,op:Operation,status:&mut Value) -> Result<()> {
     let id=i.plan.id;
     let root=r.instance(id);
@@ -145,11 +162,7 @@ fn execute(client:&Client,i:&Installation,r:&Registry,key:&hmac::Key,op:Operatio
             progress(status,"checking")?;
             let d=Docker::local()?;
             let target=release_channel::check_verified_update(&d,r,id,channel,base)?;
-            if target["up_to_date"]==true {return save(&root,status,"up_to_date")}
-            for field in ["release_id","plan_id","release_notes"] {status[field]=target[field].clone()}
-            status["target_version"]=target["release_version"].clone();
-            ensure!(status["plan_id"].is_string() && status["release_id"].is_string() && status["target_version"].is_string(),"Invalid release plan");
-            save(&root,status,"available")
+            save_check(&root,status,&target)
         }
         Operation::Apply{release_id,plan_id,confirm_downtime,..}=>{
             ensure!(authorized(&previous,&release_id,&plan_id,confirm_downtime),"Update request does not match the displayed release");
@@ -220,8 +233,8 @@ pub fn run(id:Uuid) -> Result<()> {
             next_enrollment=Instant::now()+Duration::from_secs(300);
             let (ch,base)=channel()?;
             if let Ok(d)=Docker::local() {
-                if release_channel::enroll_verified_update_baseline(&d,&r,id,ch,base).is_ok(){
-                    save(&root,&mut status,"up_to_date")?;
+                if let Ok(target) = release_channel::check_verified_update(&d,&r,id,ch,base) {
+                    save_check(&root,&mut status,&target)?;
                 }
             }
         }
