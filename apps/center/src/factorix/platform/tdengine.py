@@ -22,7 +22,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Literal
 from uuid import UUID
 
@@ -197,6 +197,12 @@ def model_snapshot_subtable_name(group_id: UUID | str) -> str:
 
 def to_td_timestamp_us(dt: datetime) -> int:
     return _td_sql.to_td_timestamp_us(dt, error=TDEngineError)
+
+
+def _query_timestamp(dt: datetime) -> str:
+    """Validate as before, but let TDengine interpret the time in the target DB precision."""
+    to_td_timestamp_us(dt)
+    return _td_sql.ts_iso_literal(dt)
 
 
 def to_utc_datetime(val: Any) -> datetime | None:
@@ -1043,12 +1049,12 @@ class TDEngineClient:
     ) -> list[dict[str, Any]]:
         fq = quote_fq_table(database, table)
         cols_sql = ", ".join(quote_ident(c, kind="column") for c in columns)
-        start_us = to_td_timestamp_us(start)
-        end_us = to_td_timestamp_us(end)
-        where = f"`ts` >= {start_us} AND `ts` <= {end_us}"
+        start_sql = _query_timestamp(start)
+        end_sql = _query_timestamp(end)
+        where = f"`ts` >= {start_sql} AND `ts` <= {end_sql}"
         if cursor_ts is not None:
-            cur_us = to_td_timestamp_us(cursor_ts)
-            where += f" AND `ts` {'>' if ascending else '<'} {cur_us}"
+            cursor_sql = _query_timestamp(cursor_ts)
+            where += f" AND `ts` {'>' if ascending else '<'} {cursor_sql}"
         order = "ASC" if ascending else "DESC"
         bounded_limit = min(max(1, int(limit)), 10_000)
         return await self.query_rows(f"SELECT {cols_sql} FROM {fq} WHERE {where} ORDER BY `ts` {order} LIMIT {bounded_limit}")
@@ -1065,17 +1071,19 @@ class TDEngineClient:
         fq = quote_fq_table(database, table)
         at_us = to_td_timestamp_us(at)
         min_us = max(0, at_us - int(lookback_ms) * 1000)
+        at_sql = _td_sql.ts_iso_literal(at)
+        min_sql = _td_sql.ts_iso_literal(_EPOCH_UTC + timedelta(microseconds=min_us))
         if axis == "source":
             rows = await self.query_rows(
                 f"SELECT `ts`, `val`, `raw_quality`, `reason_code`, `source_time`, `acquired_at`, `data_epoch` "
-                f"FROM {fq} WHERE `source_time` IS NOT NULL AND `source_time` <= {at_us} "
-                f"AND `source_time` >= {min_us} AND `ts` >= {min_us} "
+                f"FROM {fq} WHERE `source_time` IS NOT NULL AND `source_time` <= {at_sql} "
+                f"AND `source_time` >= {min_sql} AND `ts` >= {min_sql} "
                 "ORDER BY `source_time` DESC, `ts` DESC LIMIT 1"
             )
         else:
             rows = await self.query_rows(
                 f"SELECT `ts`, `val`, `raw_quality`, `reason_code`, `source_time`, `acquired_at`, `data_epoch` "
-                f"FROM {fq} WHERE `ts` >= {min_us} AND `ts` <= {at_us} "
+                f"FROM {fq} WHERE `ts` >= {min_sql} AND `ts` <= {at_sql} "
                 "ORDER BY `ts` DESC LIMIT 1"
             )
         return rows[0] if rows else None
@@ -1094,12 +1102,12 @@ class TDEngineClient:
             raise TDEngineError("INVALID_AGGREGATE", f"Unsupported aggregate function: {fn!r}")
         bms = max(100, int(bucket_ms))
         fq = quote_fq_table(database, table)
-        start_us = to_td_timestamp_us(start)
-        end_us = to_td_timestamp_us(end)
+        start_sql = _query_timestamp(start)
+        end_sql = _query_timestamp(end)
         fn_sql = f"{fn.upper()}(`val`)"
         return await self.query_rows(
             f"SELECT _WSTART AS `bucket_start`, {fn_sql} AS `agg_val`, COUNT(`val`) AS `sample_count` "
-            f"FROM {fq} WHERE `ts` >= {start_us} AND `ts` <= {end_us} "
+            f"FROM {fq} WHERE `ts` >= {start_sql} AND `ts` <= {end_sql} "
             f"INTERVAL({bms}a) FILL(NONE) ORDER BY `bucket_start` ASC"
         )
 
