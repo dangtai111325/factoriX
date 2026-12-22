@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backfillIntent, currentPreview, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
+import { backfillIntent, backfillQuery, currentPreview, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
 import type { FleetEdgeItem, SyncStatusResponse } from '../src/features/edge';
 
 const a = { label: 'Plant', origin_installation_id: '11111111-aaaa' } as FleetEdgeItem;
@@ -17,13 +17,24 @@ test('initial origin stays pinned through reorder, removal requires a new explic
 });
 
 test('preview and retry use the complete request, successful submit ends the intent', () => {
-  const key = JSON.stringify(['A', 'signal_operational', 'from', 'to', {}]);
+  const from = '2026-01-01T00:00:00Z';
+  const to = '2026-01-01T01:00:00Z';
+  const make = (origin = 'A', mode = 'signal_operational', start = from, end = to,
+    selector = {}, installation = 'local') => backfillQuery(installation, origin, mode, start, end, selector)!;
+  const { key, payload } = make();
+  assert.equal(payload.origin_installation_id, 'A');
+  assert.equal(make('A', undefined, '2026-01-01T07:00:00+07:00').key, key);
+  assert.equal(make('A', undefined, to, from), null);
   const previous = backfillIntent(null, key);
   const preview = { key, value: { estimated_missing_records: 7 } };
   assert.equal(currentPreview(preview, key), preview.value);
   assert.equal(currentPreview(preview, null), null);
   assert.equal(backfillIntent(previous, key).clientRequestId, previous.clientRequestId);
-  for (const other of ['A', 'signal_operational', 'from', 'to', '{}'].map((part) => key.replace(part, 'changed'))) {
+  for (const { key: other } of [
+    make('B'), make('A', 'signal_recorded'), make('A', undefined, '2026-01-01T00:05:00Z'),
+    make('A', undefined, from, '2026-01-01T02:00:00Z'),
+    make('A', undefined, from, to, { signal_ids: ['s'] }), make('A', undefined, from, to, {}, 'other'),
+  ]) {
     assert.equal(currentPreview(preview, other), null);
     assert.notEqual(backfillIntent(previous, other).clientRequestId, previous.clientRequestId);
   }

@@ -24,6 +24,23 @@ export async function readSyncTab<S, P, B>(tab: SyncTab, status: () => Promise<S
   return { summary, queues, jobs };
 }
 
+/** Scope both the preview and the retry key to exactly what will be sent.
+ * Local Edge requests omit origin_installation_id, so include the local ID too.
+ */
+export function backfillQuery(
+  installation: string, origin: string, mode: string, fromDate: string, toDate: string,
+  selector: Record<string, unknown>,
+) {
+  const from = new Date(fromDate);
+  const to = new Date(toDate);
+  if (!Number.isFinite(+from) || !Number.isFinite(+to) || from >= to) return null;
+  const payload = {
+    origin_installation_id: origin || undefined, history_mode: mode,
+    from_ts: from.toISOString(), to_ts: to.toISOString(), selector,
+  };
+  return { payload, key: JSON.stringify([installation, payload]) };
+}
+
 export interface BackfillIntent {
   key: string;
   clientRequestId: string;

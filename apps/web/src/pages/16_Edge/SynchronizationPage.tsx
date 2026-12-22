@@ -1,4 +1,4 @@
-import { backfillIntent, currentPreview, pinOrigin, queueOrigin, readSyncTab, type BackfillIntent, type SyncTab } from './syncRequests';
+import { backfillIntent, backfillQuery, currentPreview, pinOrigin, queueOrigin, readSyncTab, type BackfillIntent, type SyncTab } from './syncRequests';
 import { centerLink } from './centerLink';
 import { useBackgroundRefresh, useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -66,6 +66,7 @@ export const SynchronizationPage: React.FC = () => {
   const [status, setStatus] = useState<SyncStatusResponse | null>(null);
   const connection = centerLink(status ?? {});
   const [progress, setProgress] = useState<SyncProgressResponse | null>(null);
+  const [backfillReady, setBackfillReady] = useState(false);
   const [backfills, setBackfills] = useState<BackfillJobItem[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string>('');
   const [policy, setPolicy] = useState<EdgeSyncPolicyResponse | null>(null);
@@ -102,13 +103,17 @@ export const SynchronizationPage: React.FC = () => {
         setStatus(summary);
         setBfOriginChoice((prev) => pinOrigin(prev, summary.edges));
         if (queues) setProgress(queues);
-        if (jobs) setBackfills(jobs.items || []);
+        if (jobs) {
+          setBackfills(jobs.items || []);
+          setBackfillReady(true);
+        }
       },
     };
   }, [tab]);
 
   const load = useCallback(async () => {
     const generation = ++loadGeneration.current;
+    setBackfillReady(false);
     setLoading(true);
     setError(null);
     try {
@@ -229,7 +234,7 @@ export const SynchronizationPage: React.FC = () => {
   const isCenter = (profile?.role || status?.role) === 'CENTER';
   const bfEdge = status?.edges?.find((ed) => ed.origin_installation_id === bfOriginChoice);
   const bfOriginId = isCenter ? bfEdge?.origin_installation_id || '' : '';
-  const bfCatalogKey = JSON.stringify([isCenter, bfOriginId, bfHistoryMode, bfScope, bfCatalogRevision]);
+  const bfCatalogKey = JSON.stringify([isCenter, bfOriginId, bfEdge?.id, bfHistoryMode, bfScope, bfCatalogRevision]);
   const sourceCatalog = bfCatalog?.key === bfCatalogKey ? bfCatalog : null;
   const bfOptions = sourceCatalog?.options ?? [];
   const selectedKeys = new Set(bfSelected.map(sourceKey));
@@ -237,13 +242,13 @@ export const SynchronizationPage: React.FC = () => {
     selectedKeys.has(sourceKey(option)) || sourceMatches(option, bfSearch),
   );
   const selector = bfScope ? backfillSelector(bfScope, bfSelected) : null;
-  const canSubmitBackfill = (!isCenter || !!bfOriginId) && selector !== null &&
+  const canSubmitBackfill = backfillReady && !loading && (!isCenter || !!bfOriginId) && selector !== null &&
     (bfScope === 'all' || (!!sourceCatalog && bfSelected.every((s) => bfOptions.some((o) => sourceKey(o) === sourceKey(s)))));
 
-  const requestKey = canSubmitBackfill
-    ? JSON.stringify([bfOriginId || status?.installation_id, bfHistoryMode, bfFromDate, bfToDate, selector])
+  const query = canSubmitBackfill && status && selector
+    ? backfillQuery(status.installation_id, bfOriginId, bfHistoryMode, bfFromDate, bfToDate, selector)
     : null;
-  const bfPreview = currentPreview(preview, requestKey);
+  const bfPreview = currentPreview(preview, query?.key ?? null);
 
   const clearPreview = () => {
     previewGeneration.current += 1;
@@ -267,6 +272,7 @@ export const SynchronizationPage: React.FC = () => {
   };
 
   const resetBackfillSources = () => {
+    setBfCatalog(null);
     setBfSelected([]);
     setBfSearch('');
     clearPreview();
@@ -275,6 +281,7 @@ export const SynchronizationPage: React.FC = () => {
   useEffect(() => {
     if (tab !== 'backfill' || !bfScope || bfScope === 'all' || (isCenter && !bfOriginId)) return;
     let current = true;
+    setBfCatalog(null);
     void listBackfillSources(bfScope, isCenter ? bfEdge?.id : undefined, bfOriginId).then(
       (options) => { if (current) setBfCatalog({ key: bfCatalogKey, options }); },
       (err: unknown) => {
@@ -284,23 +291,16 @@ export const SynchronizationPage: React.FC = () => {
     return () => { current = false; };
   }, [tab, isCenter, bfEdge?.id, bfOriginId, bfCatalogKey, bfScope]);
 
-  const backfillRequest = () => {
-    const from = new Date(bfFromDate);
-    const to = new Date(bfToDate);
-    if (!Number.isFinite(+from) || !Number.isFinite(+to) || from >= to) throw new Error('Enter a From time earlier than the To time.');
-    if (!canSubmitBackfill || selector === null) throw new Error('Choose an Origin Edge and select sources, or choose All sources.');
-    return { origin_installation_id: bfOriginId || undefined, history_mode: bfHistoryMode, from_ts: from.toISOString(), to_ts: to.toISOString(), selector };
-  };
-
   const handlePreviewBackfill = async () => {
     clearPreview();
-    if (!requestKey || busy) return;
+    if (!canSubmitBackfill || busy) return;
+    if (!query) return setError('Enter a From time earlier than the To time.');
     const generation = previewGeneration.current;
     setBusy(true);
     setError(null);
     try {
-      const res = await previewBackfillCoverage(backfillRequest());
-      if (previewGeneration.current === generation) setBfPreview({ key: requestKey, value: res });
+      const res = await previewBackfillCoverage(query.payload);
+      if (previewGeneration.current === generation) setBfPreview({ key: query.key, value: res });
     } catch (err) {
       if (previewGeneration.current === generation) setError(err instanceof Error ? translateApiError(err) : 'Could not preview backfill coverage.');
     } finally {
@@ -310,16 +310,16 @@ export const SynchronizationPage: React.FC = () => {
 
   const handleCreateBackfill = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!requestKey || busy || submitting.current) return;
+    if (!canSubmitBackfill || busy || submitting.current) return;
+    if (!query) return setError('Enter a From time earlier than the To time.');
     submitting.current = true;
     clearPreview();
     setBusy(true);
     setError(null);
     try {
-      const payload = backfillRequest();
-      const intent = backfillIntent(pendingIntent.current, requestKey);
+      const intent = backfillIntent(pendingIntent.current, query.key);
       pendingIntent.current = intent;
-      await createBackfillJob({ ...payload, client_request_id: intent.clientRequestId });
+      await createBackfillJob({ ...query.payload, client_request_id: intent.clientRequestId });
       pendingIntent.current = null;
       setNotice(`Created ${bfHistoryMode} backfill job${isCenter ? ' for ' + bfEdge?.label : ''}.`);
       notifyCatalogChanged('edge');
