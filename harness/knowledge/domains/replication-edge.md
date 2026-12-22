@@ -68,6 +68,8 @@ Catalog activation rejects stale revisions, inconsistent staged manifests and re
 
 ## Live and durable transaction boundaries
 
+The Edge Live sender wakes on committed samples while both item and byte credit remain and the negotiated frame window has room. When the window is full it waits for the peer or the existing timeout. Only a terminal acknowledgement retires a frame. A socket message takes priority over a simultaneous wake. See the spare-credit, credit-stall and simultaneous-wake cases in `apps/center/tests/unit/replication/test_live_sender.py`.
+
 The authenticated Live route uses WSS on the pinned TLS listener. Snapshot activation and durable policy, catalog, trust and epoch mutations serialize per Center tenant and origin installation. Ordinary Live frames do not take that advisory lock. Lock the fleet before the credential, then validate the catalog, policy, source mapping and origin epoch in the same transaction as Latest. The first epoch has an explicit row before writes so a concurrent reset either fences the earlier commit or rejects the stale frame. A committed Live ACK never advances durable history coverage.
 
 The materializer rechecks access per origin. A denied record is not applied; prior accepted history is not erased. A transport change suppresses legacy Latest, not durable history. A successful TDengine write and a PostgreSQL commit are separate events: retry uses the original event identity.

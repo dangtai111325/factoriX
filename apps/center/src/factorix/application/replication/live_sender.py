@@ -1271,6 +1271,13 @@ class _SessionState:
     next_context_check: float = 0.0
     next_reconcile: float = 0.0
 
+    def has_send_capacity(self) -> bool:
+        return (
+            len(self.in_flight) < self.limits.session.max_in_flight_frames
+            and self.credits_items > 0
+            and self.credits_bytes > 0
+        )
+
 
 class EdgeLiveSender:
     """Single bounded Edge Live sender over WSS; no implicit database writes."""
@@ -1447,7 +1454,7 @@ class EdgeLiveSender:
                     raise LiveSenderError("HEARTBEAT_TIMEOUT", "Live socket missed heartbeat PONG.")
                 timeout = min(timeout, max(0.001, remaining))
             try:
-                if not state.in_flight and state.credits_items > 0 and state.credits_bytes > 0:
+                if state.has_send_capacity():
                     raw = await self._recv_until_dirty(ws, timeout)
                 else:
                     raw = await self._recv_ws(ws, timeout)
@@ -1474,7 +1481,7 @@ class EdgeLiveSender:
         self._mark_callback_samples(samples)
 
     async def _recv_until_dirty(self, ws: Any, timeout: float) -> Any:
-        """Wake an idle sender on a committed sample. Never lose a simultaneous ACK."""
+        """Wake on a committed sample while the send window is open. Never lose a simultaneous ACK."""
         receive = asyncio.create_task(ws.recv())
         dirty = asyncio.create_task(self._dirty_ready.wait())
         try:
@@ -1574,11 +1581,7 @@ class EdgeLiveSender:
 
     async def _flush_dirty(self, ws: Any, context: EdgeLiveContext, state: _SessionState) -> int:
         sent = 0
-        while (
-            len(state.in_flight) < state.limits.session.max_in_flight_frames
-            and state.credits_items > 0
-            and state.credits_bytes > 0
-        ):
+        while state.has_send_capacity():
             frame = self._build_next_data_frame(context, state)
             if frame is None:
                 break

@@ -1175,6 +1175,56 @@ async def test_session_delta_and_observed_classification_with_ack_checks() -> No
 
 
 @pytest.mark.asyncio
+async def test_spare_credit_wakes_sender_while_first_ack_is_pending() -> None:
+    """A fresh sample arriving during recv may use the negotiated second slot."""
+    ctx = _context()
+    stop = asyncio.Event()
+    applied = []
+
+    async def on_applied(context, ack, items):
+        applied.append(ack.frame_seq)
+        if len(applied) == 2:
+            stop.set()
+
+    sender = LS.EdgeLiveSender(
+        _callbacks(ctx, samples=[_sample(seq=1)], on_frame_applied=on_applied),
+        config=_config(flush_interval_ms=5000, ack_timeout_s=5.0),
+        stop_event=stop,
+    )
+    first = _sample(SIGNAL_ID_2, seq=1, event_uid="first")
+    second = _sample(seq=2, event_uid="second", value=2.0)
+    sender.mark_dirty(first)
+    frames = []
+
+    def hold_first_ack(frame):
+        frames.append(frame)
+        if len(frames) == 2:
+            for sent in frames:
+                ack = LiveAck(SESSION, sent.frame_seq, "APPLIED", 250, 256 * 1024)
+                center.ws.incoming.put_nowait(encode_live_message(ack))
+
+    center = ScriptedCenter(data_ack_hook=hold_first_ack)
+    receive = center.ws.recv
+    waiting = asyncio.Event()
+
+    async def recv():
+        if len(frames) == 1:
+            waiting.set()
+        return await receive()
+
+    center.ws.recv = recv
+    async with asyncio.timeout(2):
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(sender.run_session(center.ws, ctx))
+            await waiting.wait()
+            sender.mark_dirty(second)
+
+    assert [frame.items for frame in frames] == [(first,), (second,)]
+    assert applied == [frame.frame_seq for frame in frames]
+    assert len(sender.dirty) == 0
+
+
+@pytest.mark.asyncio
 async def test_credit_stall_coalesces_to_latest_and_respects_in_flight_bounds() -> None:
     ctx = _context()
     stop = asyncio.Event()
