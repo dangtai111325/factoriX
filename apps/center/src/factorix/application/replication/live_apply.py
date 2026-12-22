@@ -248,6 +248,23 @@ async def authorize_live_samples(
     if len(resources) > 5000:
         raise AppError(413, "LIVE_RESOURCE_SCOPE_TOO_LARGE", "Live resource scope exceeds the bounded catalog budget.")
     resource_by_id = {row["center_id"]: row for row in resources}
+
+    # Paths belong only to this frame's locked catalog. Limit the sum of
+    # retained path lengths, even for a chain of thousands of resources.
+    paths: dict[UUID | None, list[str]] = {}
+    remaining_links = 10_000
+
+    def resource_path(mapped_id: UUID | None) -> list[str]:
+        nonlocal remaining_links
+        cached = paths.get(mapped_id)
+        if cached is not None:
+            return cached
+        path = _origin_resource_chain(mapped_id, resource_by_id)
+        if len(path) <= remaining_links:
+            paths[mapped_id] = path
+            remaining_links -= len(path)
+        return path
+
     capabilities = []
     allowed_roots = set(resource_ids)
     if checkpoint is not None:
@@ -259,7 +276,7 @@ async def authorize_live_samples(
             raise AppError(409, "LIVE_SNAPSHOT_COVERAGE", "Snapshot root scope differs from the authorized scope.")
         expected: dict[str, set[str]] = {"signal": set(), "model": set()}
         for (kind, source), row in sources.items():
-            chain = _origin_resource_chain(row["mapped_resource_id"], resource_by_id)
+            chain = resource_path(row["mapped_resource_id"])
             mode, history = resolve_effective_mode(
                 source_kind=kind, source_id=str(source), resource_id=chain[0] if chain else None,
                 ancestor_resource_ids=chain[1:], export_scope=state["export_scope_json"], policy=policy,
@@ -276,7 +293,7 @@ async def authorize_live_samples(
         row = sources.get((sample.source_kind, UUID(sample.source_id)))
         if row is None:
             raise AppError(403, "LIVE_SOURCE_NOT_AUTHORIZED", "Live source is not in the authorized catalog.")
-        chain = _origin_resource_chain(row["mapped_resource_id"], resource_by_id)
+        chain = resource_path(row["mapped_resource_id"])
         source_id = str(row["origin_id"])
         scope = {"export_scope": state["export_scope_json"], "policy": policy,
                  "resource_id": chain[0] if chain else None}

@@ -1482,17 +1482,18 @@ async def _query_replica_signals_page(
           ON rl.tenant_id = rs.tenant_id AND rl.mapped_source_id = rs.center_id
          AND rl.representation = 'signal' AND rl.origin_installation_id = rs.origin_installation_id
          AND rl.origin_tenant_id=fi.origin_tenant_id
-        LEFT JOIN LATERAL (
-            SELECT rel.mapped_to_id AS connection_id
+        LEFT JOIN (
+            SELECT DISTINCT ON (rel.tenant_id, rel.origin_installation_id, rel.mapped_from_id)
+                   rel.tenant_id, rel.origin_installation_id, rel.mapped_from_id, rel.mapped_to_id AS connection_id
             FROM replica_relations rel
-            WHERE rel.tenant_id = rs.tenant_id
-              AND rel.origin_installation_id=rs.origin_installation_id
-              AND rel.mapped_from_id = rs.center_id
+            WHERE rel.tenant_id = :tid
               AND rel.relation_code = 'COLLECTED_VIA'
               AND (rel.valid_to IS NULL OR rel.valid_to > now())
-            ORDER BY rel.valid_from DESC NULLS LAST, rel.origin_id ASC
-            LIMIT 1
-        ) bind ON TRUE
+            ORDER BY rel.tenant_id, rel.origin_installation_id, rel.mapped_from_id,
+                     rel.valid_from DESC NULLS LAST, rel.origin_id ASC
+        ) bind ON bind.tenant_id = rs.tenant_id
+              AND bind.origin_installation_id = rs.origin_installation_id
+              AND bind.mapped_from_id = rs.center_id
         LEFT JOIN replica_connections c_center
           ON c_center.tenant_id = rs.tenant_id
          AND c_center.center_id = bind.connection_id
