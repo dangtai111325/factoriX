@@ -499,7 +499,7 @@ Xem Phần VII của [tài liệu kỹ thuật](../docs/README.md) để phân b
 
 Phần này dành cho lần cài đầu trên máy đích x64 có Internet. Chọn `FactoriX-IIoT-Platform-<version>-windows-x64.zip` hoặc `FactoriX-IIoT-Platform-<version>-linux-x64.zip` và `.zip.sha256` đúng tên. Hai tên có cùng payload và SHA-256, gồm launcher native cho cả hai hệ. Cần Docker Engine + Compose v2 (Linux) hoặc Docker Desktop ở chế độ Linux containers (Windows).
 
-> Demo V1.0.0 dùng bộ cài online app-only và tạm dừng OTA. Linux được nghiệm thu bằng runner trên đúng gói; Windows v1.0.0 chỉ đóng gói, chưa nghiệm thu đầy đủ. Kết quả ghi theo phiên bản, commit, SHA gói và hệ điều hành; không suy từ báo cáo lịch sử của `.demo.8`, `.demo.11`, `rc.2` hay `rc.4`. Xem [runbook bộ cài](../harness/runbooks/installer-release.md).
+> Bộ cài online mới có Agent cập nhật riêng cho từng máy. Bản cũ từ commit `ef5e46b` cũng mang số 1.0.0 nhưng không hỗ trợ OTA. Không dùng chức năng Repair để đổi hai bản này cho nhau. Giữ ZIP gốc và đối chiếu SHA-256 trước khi thao tác.
 
 Trong Setup hoặc FactoriX Manager, chọn đúng bản cài và bấm **Continue setup** để tạo quản trị viên. Không cần chép mã thiết lập. Dùng kết nối local-only hoặc HTTPS đã xác minh và lưu mật khẩu an toàn.
 
@@ -578,7 +578,17 @@ manager="${XDG_DATA_HOME:-$HOME/.local/share}/factorix/bin/factorixctl"
 
   Kế hoạch bị chặn khi network hoặc volume còn attachment lạ. Phản hồi luôn ghi `secure_erase: false`: xóa volume không ghi đè ổ đĩa, nên không được coi là xóa an toàn.
 - **Gián đoạn:** nếu mất kết nối giữa chừng, chạy lại đúng thao tác (`resume` cho install, cùng chế độ cho uninstall). Một uninstall dở dang sẽ chặn các thao tác khác cho tới khi hoàn tất đúng chế độ đã xác nhận.
-- **Software Updates:** báo không hỗ trợ tự động trong Demo V1. Không có Agent hoặc secret update trong bản cài này. Mã OTA vẫn được giữ; xem [hồ sơ thương mại hóa](../COMMERCIALIZATION_BACKLOG.md) và [runbook OTA tạm dừng](../harness/runbooks/ota-release.md). Không dùng các lệnh cập nhật cũ để nâng demo.
+<a id="software-updates"></a>
+
+### Cập nhật ứng dụng
+
+1. Đăng nhập quản trị viên trên đúng máy cần cập nhật. Mở **Administration → Software Updates**. So sánh **Installed version** và commit với hồ sơ cài đặt. Mỗi Edge và Center có quyết định riêng.
+2. Bấm **Refresh status** để đọc trạng thái Agent. **Check for updates** yêu cầu Agent kiểm tra kênh đã ký. Cài đặt không được quản lý sẽ hiện **Unmanaged installation**. Nếu Agent ngoại tuyến, kiểm tra FactoriX Manager trên máy chủ.
+3. Khi có bản tương thích, xem phiên bản đích và ghi chú. Chọn thời gian cho phép tạm ngừng giao diện và thu thập. Bấm **Install update** rồi **Confirm downtime and install**. Hủy nếu kế hoạch đã đổi hoặc chưa được phép gián đoạn.
+4. Agent tải image trước khi dừng app. Trong lúc ứng dụng khởi động lại, xem tiến độ trong Manager. Khi kết nối lại, kiểm tra phiên bản, đăng nhập, số tín hiệu Good, dữ liệu lịch sử và **Edge Instances**. Kiểm tra từng máy trước khi tiếp tục máy kế tiếp.
+5. Nếu không xác minh được kênh, kiểm tra kết nối, đồng hồ và hạn metadata với người quản lý phát hành. Nếu Agent báo đã phục hồi, kiểm phiên bản cũ. Nếu yêu cầu phục hồi thủ công, giữ nguyên nhật ký, dữ liệu và bộ cài gốc. Không xóa volume, chạy dọn Docker hay gửi lại lệnh cài liên tục.
+
+Bản cập nhật chỉ thay ứng dụng với điều kiện cấu trúc dữ liệu tương thích. Các mẫu thiết bị phát ra trong thời gian gián đoạn có thể bị thiếu nếu nguồn không lưu đệm.
 
 Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc hợp đồng gói phân phối, manifest và quy trình phát hành.
 
