@@ -69,6 +69,7 @@ import { syncStrictOutputFields } from './strictModel';
 interface Props {
   /** Model id, or null to create. */
   modelId: string | null;
+  allowReplicaSummary: boolean;
   models: ModelListItem[];
   onCancel: () => void;
   onSaved: (id: string, message: string) => void;
@@ -171,7 +172,7 @@ const PaneResizer: React.FC<{ width: number; min: number; max: number; onChange:
   );
 };
 
-export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSaved }) => {
+export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSummary, onCancel, onSaved }) => {
   const isEdit = Boolean(modelId);
   const catalog = useCatalog();
   const index = catalog.index;
@@ -910,7 +911,9 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
               </p>
             )}
           </fieldset>
-          <StrictModelSection controls={strictControls} onToggle={toggleStrict} />
+          {(allowReplicaSummary || strictSamplingLocked) && (
+            <StrictModelSection controls={strictControls} onToggle={toggleStrict} />
+          )}
           <div className="flex justify-between pt-3 border-t border-slate-100">
             <Button variant="outline" size="sm" onClick={requestCancel}>
               Cancel

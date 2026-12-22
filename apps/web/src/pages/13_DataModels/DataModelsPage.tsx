@@ -19,7 +19,7 @@ import { ModelWizard } from './wizard/ModelWizard';
  */
 export const DataModelsPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
-  const { capabilities } = useInstallation();
+  const { capabilities, profile } = useInstallation();
   const list = useModelList();
   const { toast, show, dismiss } = useActionToast();
   const [dup, setDup] = useState<ModelListItem | null>(null);
@@ -137,6 +137,7 @@ export const DataModelsPage: React.FC = () => {
       {editParam ? (
         <ModelWizard
           key={editParam}
+          allowReplicaSummary={profile?.role === 'CENTER' && capabilities.can_view_mirrors}
           modelId={editParam === 'new' ? null : editParam}
           models={list.models}
           onCancel={() => go(editParam !== 'new' ? { model: editParam } : {})}
