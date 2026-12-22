@@ -7,7 +7,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileJson, TriangleAlert, Upload } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { Dialog } from '../13_DataModels/ui';
-import { mappedDraft, parsePortable, proposals, type PortableDashboard } from '../../features/dashboard/portableDashboard';
+import { importContents, importWarnings, mappedDraft, parsePortable, proposals, type PortableDashboard } from '../../features/dashboard/portableDashboard';
 import { errorLine, getSourceCatalog, importDashboard } from '../../features/dashboard/api';
 import type { DashboardImportResult, SourceCatalog } from '../../features/dashboard/types';
 
@@ -49,7 +49,7 @@ export const ImportDashboardDialog: React.FC<{
   }, [open, portable]);
   const [fileName, setFileName] = useState('');
   const [payload, setPayload] = useState<unknown>(null);
-  const [summary, setSummary] = useState<{ name: string; widgets: number } | null>(null);
+  const [summary, setSummary] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [parseError, setParseError] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -104,7 +104,7 @@ export const ImportDashboardDialog: React.FC<{
           bundle = parsePortable(data);
           data = { ...bundle.dashboard };
         }
-        const doc = (data.document || {}) as { widgets?: unknown[] };
+        const doc = (data.document || {}) as { widgets?: unknown[]; objects?: unknown[] };
         if (data.format && data.format !== 'factorix.dashboard') {
           setParseError(`This file is a “${String(data.format)}” export, not a FactoriX dashboard.`);
           return;
@@ -127,7 +127,7 @@ export const ImportDashboardDialog: React.FC<{
         setPortable(bundle);
         setPayload(data);
         const n = typeof data.name === 'string' ? data.name : file.name.replace(/\.json$/i, '').replace(/\.dashboard$/i, '');
-        setSummary({ name: n, widgets: doc.widgets.length });
+        setSummary(importContents({ widgets: doc.widgets, objects: doc.objects }));
         setName(n);
       } catch {
         setParseError('The file is not valid JSON.');
@@ -166,7 +166,7 @@ export const ImportDashboardDialog: React.FC<{
     }
   };
 
-  const warnings = (result?.warnings || []).map((w) => (typeof w === 'string' ? w : w.message)).filter(Boolean);
+  const warnings = useMemo(() => result ? importWarnings(result, matches) : [], [result, matches]);
 
   return (
     <Dialog
@@ -206,11 +206,13 @@ export const ImportDashboardDialog: React.FC<{
           {warnings.length > 0 ? (
             <div className="rounded-lg border border-amber-200 bg-amber-50 p-3">
               <p className="text-[12px] font-semibold text-amber-900 flex items-center gap-1.5">
-                <TriangleAlert className="w-4 h-4" aria-hidden="true" /> {warnings.length} item{warnings.length === 1 ? '' : 's'} need attention before publishing
+                <TriangleAlert className="w-4 h-4" aria-hidden="true" /> {warnings.length} {warnings.length === 1 ? 'issue' : 'issues'} to review before publishing
               </p>
               <ul className="mt-1.5 text-[12px] text-amber-900 list-disc pl-5 space-y-0.5 max-h-48 overflow-y-auto">
-                {warnings.map((w, i) => (
-                  <li key={i}>{w}</li>
+                {warnings.map(({ message, count }) => (
+                  <li key={message} className="break-words">
+                    {message}{count > 1 && <strong> ×{count}</strong>}
+                  </li>
                 ))}
               </ul>
             </div>
@@ -291,7 +293,7 @@ export const ImportDashboardDialog: React.FC<{
           {summary && (
             <div>
               <p className="text-[12px] text-[#334568] mb-2">
-                {summary.widgets} widget{summary.widgets === 1 ? '' : 's'} found.
+                {summary} found.
               </p>
               <label htmlFor="dash-import-name" className="block text-[12px] font-semibold text-[#334568] mb-1">
                 Name

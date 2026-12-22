@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import type { DashboardExport, SourceCatalog, SourceItem } from '../src/features/dashboard/types';
-import { mappedDraft, parsePortable, portableDashboard, proposals } from '../src/features/dashboard/portableDashboard';
+import type { DashboardExport, DashboardImportResult, SourceCatalog, SourceItem } from '../src/features/dashboard/types';
+import { importContents, importWarnings, mappedDraft, parsePortable, portableDashboard, proposals } from '../src/features/dashboard/portableDashboard';
 
 const signal = (id: string, origin?: string): SourceItem => ({
   kind: 'signal', token: id, resource_id: 'asset', key: 'feed', value_type: 'float64',
@@ -72,4 +72,19 @@ test('comma-separated prefixes use longest match once and disclose incompatible 
   assert.match(different.reason, /Unit mismatch .*V/);
   const [wrongType] = proposals(model, catalog({ ...local, value_type: 'bool' }), 'local', rule);
   assert.equal(wrongType.reason, 'Different data type');
+});
+
+test('canvas import counts objects and groups unresolved role uses by owner and binding identity', () => {
+  assert.equal(importContents({ widgets: [], objects: [{}, {}] }), '2 canvas objects');
+  assert.equal(importContents({ widgets: [{}] }), '1 widget');
+  const owner = (id: string) => ({ id, bindings: [{ id: 'b', source: { kind: 'role', role: 'input_2' } }] });
+  const result = {
+    document: { widgets: [], objects: [owner('x'), owner('y')] },
+    warnings: ['Review link', ...['x', 'y'].map((widget_id) => ({ code: 'UNBOUND', message: 'Unbound', widget_id, binding_id: 'b' }))],
+  } as unknown as DashboardImportResult;
+  const rows = proposals(bundle, catalog({ ...signal('new'), unit: null }), 'local');
+  assert.deepEqual(importWarnings(result, rows), [
+    { message: 'Review link', count: 1 },
+    { message: 'KF-301 / feed · input_2 · Unit mismatch (source kg, target unset)', count: 2 },
+  ]);
 });

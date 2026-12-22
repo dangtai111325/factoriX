@@ -112,7 +112,7 @@ export default function PanelEditor({ dashboardId, published, onClose, onSaved }
         <button type="button" className="fx-btn bg-red-700 text-white hover:bg-red-800" onClick={() => guard.pending ? guard.proceed() : onClose()}>Discard changes</button>
       </> : <>
         <button type="button" disabled={saving} className="fx-btn fx-btn-secondary" onClick={close}>Cancel</button>
-        <button type="button" disabled={!dirty || !!invalid || saving || conflict} className="fx-btn fx-btn-primary" onClick={save}>
+        <button type="button" disabled={!dirty || !!invalid || saving || conflict} className="fx-btn fx-btn-primary disabled:opacity-50 disabled:cursor-not-allowed" onClick={save}>
           {saving ? 'Saving…' : 'Save draft'}
         </button>
       </>}>

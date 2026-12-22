@@ -1,4 +1,4 @@
-import type { DashboardExport, SourceCatalog, SourceItem, SourceRef } from './types';
+import type { DashboardExport, DashboardImportResult, SourceCatalog, SourceItem, SourceRef } from './types';
 
 interface RelativeRole {
   id: string;
@@ -142,7 +142,7 @@ export function proposals(
       if (!complete || !targetKey) reason = 'Incomplete source metadata';
       else if (!similar.length) reason = 'No accessible match at this site';
       else if (!compatible.length) reason = 'Different data type';
-      else reason = 'Unit mismatch (target ' + [...new Set(compatible.map((item) => item.unit || 'unset'))].join(', ') + ')';
+      else reason = 'Unit mismatch (source ' + (role.unit || 'unset') + ', target ' + [...new Set(compatible.map((item) => item.unit || 'unset'))].join(', ') + ')';
     }
     return { role, candidates, targetKey, reason };
   });
@@ -171,4 +171,39 @@ export function mappedDraft(p: PortableDashboard, rows: ReturnType<typeof propos
     }
   }
   return data;
+}
+
+
+/** Count visual objects separately from the widget definitions referenced by canvas nodes. */
+export function importContents(doc: { widgets: unknown[]; objects?: unknown[] }) {
+  const objects = Array.isArray(doc.objects) ? doc.objects.length : 0;
+  const widgets = doc.widgets.length;
+  return [
+    objects > 0 && `${objects} canvas object${objects === 1 ? '' : 's'}`,
+    (widgets > 0 || !objects) && `${widgets} widget${widgets === 1 ? '' : 's'}`,
+  ].filter(Boolean).join(' · ');
+}
+
+export function importWarnings(result: DashboardImportResult, rows: ReturnType<typeof proposals>) {
+  const roles = new Map(rows.map((row) => [row.role.id, row]));
+  const owners = [...result.document.widgets, ...(result.document.objects || [])];
+  const groups = new Map<string, { message: string; count: number }>();
+  for (const warning of result.warnings || []) {
+    let message = typeof warning === 'string' ? warning : warning.message;
+    if (typeof warning !== 'string' && warning.code === 'UNBOUND') {
+      const owner = owners.find((candidate) => candidate.id === warning.widget_id);
+      const source = owner?.bindings.find((b) => b.id === warning.binding_id)?.source;
+      const row = source?.kind === 'role' && roles.get(source.role);
+      if (row) {
+        const { role, targetKey, reason, status } = row;
+        const path = [role.asset, targetKey || role.key, role.field].filter(Boolean).join(' / ');
+        message = [path, role.id, reason || status].join(' · ');
+      }
+    }
+    if (!message) continue;
+    const group = groups.get(message);
+    if (group) group.count++;
+    else groups.set(message, { message, count: 1 });
+  }
+  return Array.from(groups.values());
 }
