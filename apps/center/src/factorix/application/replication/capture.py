@@ -428,7 +428,22 @@ async def capture_records(
 
 
 async def reconcile_outbox_byte_counters(session: AsyncSession) -> int:
-    """Periodic O(1) counter reconciliation against active pending outbox rows (EDGE-020)."""
+    """Reconcile active peers without overwriting a concurrent admission or ACK."""
+    scope = ""
+    params = {}
+    if _is_postgres(session):
+        # Under READ COMMITTED, take the aggregate snapshot *after* waiting for
+        # counter writers. A single SELECT ... FOR UPDATE can have a stale SUM.
+        locked = await fetch_all(
+            session,
+            """SELECT id FROM peer_trust WHERE direction = 'EDGE_TO_CENTER'
+               AND state IN ('ACTIVE', 'ROTATING') ORDER BY id FOR UPDATE""",
+            {},
+        )
+        if not locked:
+            return 0
+        scope = " AND pt.id = ANY(:ids)"
+        params["ids"] = [row["id"] for row in locked]
     rows = await fetch_all(
         session,
         """
@@ -440,8 +455,8 @@ async def reconcile_outbox_byte_counters(session: AsyncSession) -> int:
                ), 0) AS actual_bytes
         FROM peer_trust pt
         WHERE pt.direction = 'EDGE_TO_CENTER' AND pt.state IN ('ACTIVE', 'ROTATING')
-        """,
-        {},
+        """ + scope,
+        params,
     )
     for r in rows:
         await execute(

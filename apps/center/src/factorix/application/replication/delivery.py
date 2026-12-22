@@ -24,6 +24,7 @@ from factorix.application.replication.capture import (
     LIVE_STREAMS,
     capture_records,
     default_stream_generation,
+    sync_quota_bytes,
 )
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
 from factorix.application.replication.peer_lock import lock_fleet_for_replica_write, lock_replica_peer
@@ -473,7 +474,7 @@ async def reconcile_checkpoints_with_center(session: AsyncSession, *, batch_limi
         return result
     trust = await fetch_one(session, """SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER'
         AND state IN ('ACTIVE', 'ROTATING') AND NOT sync_paused LIMIT 1""", {})
-    if not trust:
+    if not trust or trust.get("security_suspended"):
         return result
     tid, origin = as_uuid(trust["tenant_id"]), as_uuid(profile["installation_id"])
     await flush_pending_epoch_transitions(session)
@@ -506,6 +507,7 @@ async def reconcile_checkpoints_with_center(session: AsyncSession, *, batch_limi
                 local_coverage[kind, generation] = _coverage_intervals(
                     row["contiguous_applied"], (row["applied_ranges_json"] or []) + local_coverage.get((kind, generation), []),
                 )
+    await session.commit()  # Do not retain the coverage read transaction during network I/O.
     code, body, _ = await fetch_peer_json(
         str(trust["peer_endpoint"]), "/api/v1/replication/checkpoints", method="GET",
         headers={"Authorization": f"Bearer {decrypt_secret(get_settings().data_key, bytes(trust['encrypted_token']))}"},
@@ -540,8 +542,10 @@ async def reconcile_checkpoints_with_center(session: AsyncSession, *, batch_limi
         if not lock or not lock["acquired"]:
             return result
     current_epoch = await fetch_one(session, epoch_sql, {"tid": tid})
-    current_trust = await fetch_one(session, """SELECT id FROM peer_trust WHERE id = :ptid AND tenant_id = :tid
-        AND direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') AND NOT sync_paused""", params)
+    current_trust = await fetch_one(session, """SELECT id, pending_outbox_bytes FROM peer_trust
+        WHERE id = :ptid AND tenant_id = :tid AND direction = 'EDGE_TO_CENTER'
+          AND state IN ('ACTIVE', 'ROTATING') AND NOT sync_paused AND NOT security_suspended"""
+        + (" FOR UPDATE" if _is_postgres(session) else ""), params)
     if current_epoch != epoch or not current_trust or await fetch_one(session, pending_sql, {"tid": tid, "origin": origin}):
         await session.commit()
         return result
@@ -549,6 +553,7 @@ async def reconcile_checkpoints_with_center(session: AsyncSession, *, batch_limi
     params["now"] = utcnow()
     remaining = max(0, batch_limit)
     pending_bytes = 0
+    available_bytes = max(0, sync_quota_bytes() - int(current_trust.get("pending_outbox_bytes") or 0))
     scope = """tenant_id = :tid AND peer_trust_id = :ptid AND stream_kind = :kind
         AND stream_generation = :generation AND source_epoch = :epoch"""
     for (kind, generation), coverage in sorted(local_coverage.items()):
@@ -560,8 +565,9 @@ async def reconcile_checkpoints_with_center(session: AsyncSession, *, batch_limi
         for lo, hi in missing:
             span = {**stream_params, "lo": lo, "hi": hi}
             if remaining:
-                rows = await fetch_all(session, f"""SELECT id, source_id, seq FROM replication_outbox
-                    WHERE {scope} AND state = 'ACKED' AND superseded_by_seq IS NULL
+                rows = await fetch_all(session, f"""SELECT id, source_id, seq,
+                        CASE WHEN payload_bytes > 0 THEN payload_bytes ELSE OCTET_LENGTH(payload_json::text) END AS bytes
+                    FROM replication_outbox WHERE {scope} AND state = 'ACKED' AND superseded_by_seq IS NULL
                         AND updated_at <= :snapshot_at AND seq BETWEEN :lo AND :hi
                     ORDER BY seq LIMIT :lim""", {**span, "lim": remaining})
                 candidates.extend(rows)
@@ -572,13 +578,21 @@ async def reconcile_checkpoints_with_center(session: AsyncSession, *, batch_limi
                 unretained += max(0, hi - lo + 1 - int((count or {}).get("present", 0)))
         if kind in LIVE_STREAMS:
             candidates = list({row["source_id"]: row for row in candidates}.values())
-        if candidates:
+        # A retained ACK remains available for the next cycle when pending work drains.
+        admitted = []
+        reserved = pending_bytes
+        for candidate in candidates:
+            reserved += int(candidate["bytes"])
+            if reserved > available_bytes:
+                break
+            admitted.append(candidate["id"])
+        if admitted:
             changed = await fetch_all(session, f"""UPDATE replication_outbox
                 SET state = 'READY', applied_at = NULL, lease_token = NULL, lease_until = NULL, updated_at = :now
                 WHERE {scope} AND id = ANY(:ids) AND state = 'ACKED' AND superseded_by_seq IS NULL
                     AND updated_at <= :snapshot_at
                 RETURNING CASE WHEN payload_bytes > 0 THEN payload_bytes ELSE OCTET_LENGTH(payload_json::text) END AS bytes""",
-                {**stream_params, "ids": [row["id"] for row in candidates]})
+                {**stream_params, "ids": admitted})
             result["requeued"] += len(changed)
             pending_bytes += sum(row["bytes"] for row in changed)
         if unretained:
@@ -814,16 +828,18 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
             policy_excluded_ids.append(row["id"])
 
     if policy_excluded_ids:
-        await _decrement_pending_bytes(session, ptid, policy_excluded_ids)
-        await execute(
-            session,
-            """
+        exclusion_sql = """
             UPDATE replication_outbox
             SET state = 'FENCED', error_code = 'POLICY_EXCLUDED', updated_at = :now
             WHERE id = ANY(:ids) AND state = 'READY'
-            """,
-            {"ids": policy_excluded_ids, "now": now},
-        )
+        """
+        excluded_params = {"ids": policy_excluded_ids, "now": now}
+        if _is_postgres(session):
+            excluded = await fetch_all(session, exclusion_sql + " RETURNING id", excluded_params)
+            policy_excluded_ids = [row["id"] for row in excluded]
+        else:
+            await execute(session, exclusion_sql, excluded_params)
+        await _decrement_pending_bytes(session, ptid, policy_excluded_ids)
 
     claimed = authorized_claimed
     lease_token = uuid4()
@@ -3674,13 +3690,34 @@ async def list_quarantine(session: AsyncSession, *, tenant_id: UUID) -> list[dic
 
 
 async def retry_quarantine_item(session: AsyncSession, *, tenant_id: UUID, item_id: UUID) -> dict[str, Any]:
-    row = await fetch_one(
+    item = await fetch_one(
         session,
-        "UPDATE replication_outbox SET state = 'READY', next_attempt_at = NULL, updated_at = :now WHERE id = :id AND tenant_id = :tid AND state = 'QUARANTINED' RETURNING id, state",
-        {"id": item_id, "tid": tenant_id, "now": utcnow()},
+        """SELECT o.peer_trust_id, p.pending_outbox_bytes,
+                  CASE WHEN o.payload_bytes > 0 THEN o.payload_bytes ELSE OCTET_LENGTH(o.payload_json::text) END AS bytes
+           FROM replication_outbox o
+           JOIN peer_trust p ON p.id = o.peer_trust_id AND p.tenant_id = o.tenant_id
+           WHERE o.id = :id AND o.tenant_id = :tid AND o.state = 'QUARANTINED'"""
+        + (" FOR UPDATE OF o, p" if _is_postgres(session) else ""),
+        {"id": item_id, "tid": tenant_id},
     )
-    if row is not None:
-        return {"id": str(row["id"]), "state": str(row["state"])}
+    if item:
+        size = int(item["bytes"])
+        if int(item.get("pending_outbox_bytes") or 0) + size > sync_quota_bytes():
+            raise AppError(409, "SYNC_CAPACITY_EXCEEDED", "Replication queue is full. Retry after pending work drains.")
+        row = await fetch_one(
+            session,
+            """UPDATE replication_outbox SET state = 'READY', next_attempt_at = NULL, updated_at = :now
+               WHERE id = :id AND tenant_id = :tid AND state = 'QUARANTINED' RETURNING id, state""",
+            {"id": item_id, "tid": tenant_id, "now": utcnow()},
+        )
+        if row is not None:
+            await execute(
+                session,
+                """UPDATE peer_trust SET pending_outbox_bytes = COALESCE(pending_outbox_bytes, 0) + :size
+                   WHERE tenant_id = :tid AND id = :ptid""",
+                {"size": size, "tid": tenant_id, "ptid": item["peer_trust_id"]},
+            )
+            return {"id": str(row["id"]), "state": str(row["state"])}
     row_in = await fetch_one(
         session,
         "UPDATE replication_inbox SET state = 'RECEIVED', reason_code = NULL WHERE id = :id AND tenant_id = :tid AND state = 'QUARANTINED' RETURNING id, state",

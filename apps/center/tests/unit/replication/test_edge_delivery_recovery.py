@@ -91,3 +91,46 @@ async def test_replay_only_missing_receipts_after_grace(monkeypatch, code, statu
     assert "seq" not in sql and "event_key" not in sql
     assert params["ids"] == [row["id"]] and params["tid"] == tenant and params["ptid"] == peer
     assert params["now"] - params["cutoff"] == timedelta(seconds=60)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [99, 100])
+async def test_quarantine_retry_charges_only_returned_row_within_quota(monkeypatch, available):
+    peer, tenant, item_id = uuid4(), uuid4(), uuid4()
+    item = {"peer_trust_id": peer, "pending_outbox_bytes": 1000, "bytes": 100}
+    one = AsyncMock(side_effect=[item, {"id": item_id, "state": "READY"}])
+    execute = AsyncMock()
+    monkeypatch.setattr(delivery, "_is_postgres", lambda session: True)
+    monkeypatch.setattr(delivery, "fetch_one", one)
+    monkeypatch.setattr(delivery, "execute", execute)
+    monkeypatch.setattr(delivery, "sync_quota_bytes", lambda: 1000 + available)
+    if available < 100:
+        with pytest.raises(delivery.AppError) as error:
+            await delivery.retry_quarantine_item(object(), tenant_id=tenant, item_id=item_id)
+        assert error.value.status == 409 and error.value.code == "SYNC_CAPACITY_EXCEEDED"
+        one.assert_awaited_once()
+        execute.assert_not_awaited()
+    else:
+        result = await delivery.retry_quarantine_item(object(), tenant_id=tenant, item_id=item_id)
+        assert result == {"id": str(item_id), "state": "READY"}
+        assert "RETURNING id, state" in one.await_args.args[1]
+        execute.assert_awaited_once()
+        assert execute.await_args.args[2] == {"size": 100, "tid": tenant, "ptid": peer}
+    assert "FOR UPDATE OF o, p" in one.await_args_list[0].args[1]
+
+
+@pytest.mark.asyncio
+async def test_reconcile_reads_after_peer_lock_in_separate_statement(monkeypatch):
+    from factorix.application.replication import capture
+
+    peer = uuid4()
+    fetch = AsyncMock(side_effect=[[{"id": peer}], [{"id": peer, "actual_bytes": 53}]])
+    execute = AsyncMock()
+    monkeypatch.setattr(capture, "_is_postgres", lambda session: True)
+    monkeypatch.setattr(capture, "fetch_all", fetch)
+    monkeypatch.setattr(capture, "execute", execute)
+    assert await capture.reconcile_outbox_byte_counters(object()) == 1
+    lock, aggregate = fetch.await_args_list
+    assert "ORDER BY id FOR UPDATE" in lock.args[1]
+    assert "SUM(" in aggregate.args[1] and aggregate.args[2] == {"ids": [peer]}
+    assert execute.await_args.args[2] == {"id": peer, "b": 53}

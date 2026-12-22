@@ -1240,7 +1240,7 @@ def test_r25_sparse_checkpoint_difference(expected, actual, missing) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['legacy', 'malformed', 'equal', 'regression', 'reset', 'pruned', 'no_evidence', 'reset_race'])
+@pytest.mark.parametrize('case', ['legacy', 'malformed', 'equal', 'regression', 'reset', 'pruned', 'no_evidence', 'reset_race', 'quota'])
 async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
     from unittest.mock import AsyncMock
 
@@ -1248,6 +1248,7 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
     generation = delivery.default_stream_generation(trust_id, 'signal_operational')
     other_generation = delivery.default_stream_generation(uuid4(), 'signal_operational')
     old_epoch = case in {'legacy', 'malformed', 'equal', 'regression'}
+    monkeypatch.setattr(delivery, 'sync_quota_bytes', lambda: 16 if case == 'quota' else 17)
     remote = False
     session = SimpleNamespace(commit=AsyncMock())
     monkeypatch.setattr(delivery, 'get_profile', AsyncMock(return_value={'installation_id': origin, 'role': 'EDGE'}))
@@ -1299,10 +1300,10 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
                      'contiguous_applied': 2 if case == 'equal' else 5,
                      'applied_ranges_json': [[5, 5]] if case == 'equal' else []}
                     for gen in (generation, other_generation)]
-        if 'SELECT id, source_id, seq FROM replication_outbox' in sql:
+        if 'SELECT id, source_id, seq,' in sql:
             assert 'source_epoch = :epoch' in sql and 'updated_at <= :snapshot_at' in sql
             assert args['lo'] == args['hi']
-            return [{'id': outbox_id, 'source_id': uuid4(), 'seq': 5}] if args['lo'] == 5 and case != 'pruned' else []
+            return [{'id': outbox_id, 'source_id': uuid4(), 'seq': 5, 'bytes': 17}] if args['lo'] == 5 and case != 'pruned' else []
         if 'UPDATE replication_outbox' in sql:
             assert args['ids'] == [outbox_id]
             return [{'bytes': 17}]
@@ -1318,11 +1319,11 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
         assert not inspected and not gap_params
         execute.assert_not_awaited()
     else:
-        assert result == dict(streams_checked=1, requeued=int(case != 'pruned'), gaps_recorded=1)
+        assert result == dict(streams_checked=1, requeued=int(case not in {'pruned', 'quota'}), gaps_recorded=1)
         epoch = 1 if case == 'regression' else 2
         assert inspected == [(3, 3, epoch), (5, 5, epoch)]
         assert [p['count'] for p in gap_params] == [2 if case == 'pruned' else 1]
-        if case == 'pruned':
+        if case in {'pruned', 'quota'}:
             execute.assert_not_awaited()
         else:
             assert execute.await_args.args[2] == {'ptid': trust_id, 'size': 17}
