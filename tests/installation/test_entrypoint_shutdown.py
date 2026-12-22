@@ -71,7 +71,7 @@ if args[:2] == ["-m", "factorix_acquisition"]:
     role = "acq"
 elif args[:2] == ["-m", "factorix.ingestion"]:
     role = "ing"
-elif args[:2] == ["-m", "uvicorn"]:
+elif args[:1] == ["/opt/factorix/infrastructure/docker/serve.py"]:
     role = "https" if "8443" in args else "http"
 else:
     unexpected("unexpected python invocation: " + " ".join(args[:3]))
