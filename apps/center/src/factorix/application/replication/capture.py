@@ -98,6 +98,16 @@ async def _lock_capture_conn(conn: Any) -> None:
     await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", _CAPTURE_ADVISORY_LOCK_KEY)
 
 
+def needs_resource_ancestors(scope: dict[str, Any], policy: dict[str, Any] | None) -> bool:
+    """Only subtree scope, denies or resource rules can consult a parent chain."""
+    if str(scope.get("mode") or "ALL").upper() != "ALL" or scope.get("denied_resource_ids"):
+        return True
+    rules = (policy or {}).get("rules_json") or (policy or {}).get("rules") or []
+    return not isinstance(rules, list) or any(
+        not isinstance(rule, dict) or rule.get("selector_kind") == "resource" for rule in rules
+    )
+
+
 def _eligible_for_policy(stream_kind: str, eff_mode: str, history_modes: list[str]) -> bool:
     if eff_mode == "LOCAL_ONLY":
         return False
@@ -232,7 +242,9 @@ async def capture_records(
     deferred = 0
     existing = 0
     blocked = 0
-    ancestors_map = await load_resource_ancestors(session, tenant_id)
+    ancestors_map = (
+        await load_resource_ancestors(session, tenant_id) if needs_resource_ancestors(export_scope, policy) else {}
+    )
     captured = 0
     skipped = 0
     added_bytes = 0
@@ -247,7 +259,10 @@ async def capture_records(
         source_kind = str(rec["source_kind"])
         source_id = UUID(str(rec["source_id"]))
         res_id = str(rec.get("resource_id") or "")
-        ancestors = [str(a) for a in (rec.get("ancestor_resource_ids") or [])] or ancestors_map.get(res_id, [])
+        # A backfill page may have waited on TDengine since its initial policy check.
+        ancestors = ancestors_map.get(res_id, [])
+        if not backfill and res_id not in ancestors_map:
+            ancestors = [str(a) for a in (rec.get("ancestor_resource_ids") or [])]
         field_path = rec.get("field_path")
 
         if not is_record_authorized(
@@ -1036,7 +1051,7 @@ async def capture_ingestion_batch_in_conn(
     parents = {
         str(r["id"]): str(r["parent_id"]) if r["parent_id"] else None
         for r in await conn.fetch("SELECT id, parent_id FROM resources WHERE tenant_id = $1", tenant_id)
-    }
+    } if needs_resource_ancestors(export_scope, policy) else {}
     captured = added_bytes = 0
     overflow: list[dict[str, Any]] = []
     quota = sync_quota_bytes()

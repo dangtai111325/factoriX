@@ -24,6 +24,7 @@ from factorix.application.replication.capture import (
     LIVE_STREAMS,
     capture_records,
     default_stream_generation,
+    needs_resource_ancestors,
     sync_quota_bytes,
 )
 from factorix.application.replication.catalog_export import canonical_hash, canonical_json
@@ -803,7 +804,8 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
     )
     has_explicit_policy = _has_explicit_policy(export_scope, policy)
     ancestors_map = (
-        await load_resource_ancestors(session, tenant_id) if has_explicit_policy and (live_rows or hist_rows) else {}
+        await load_resource_ancestors(session, tenant_id)
+        if (live_rows or hist_rows) and needs_resource_ancestors(export_scope, policy) else {}
     )
     authorized_claimed: list[dict[str, Any]] = []
     policy_excluded_ids: list[Any] = []
@@ -2782,7 +2784,11 @@ async def create_backfill_job(
 
 
 async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, job_id: UUID, page_limit: int = 500) -> dict[str, Any]:
-    """Cursor-paged historical backfill reading local TDengine (operational, recorded, model snapshots/recorded) into outbox (EDGE-006)."""
+    """Produce a page of local history into the outbox (EDGE-006).
+
+    COMPLETE means production finished. Only Center's APPLIED acknowledgement
+    can advance applied coverage, independently of this job's status.
+    """
     from factorix.modules.history_repository import (
         _active_epoch_for,
         _is_missing_td_object,
@@ -2843,7 +2849,6 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
     td_client = (getattr(hp, "client", None) or getattr(hp, "td", None)) if hp is not None else None
     msp = get_model_snapshot_provider()
     active_epoch = await _active_epoch_for(session, tenant_id)
-    ancestors_map = await load_resource_ancestors(session, tenant_id)
 
     trust = await fetch_one(
         session,
@@ -2865,6 +2870,9 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
     if profile and (not trust or trust.get("security_suspended") or trust.get("sync_paused")):
         return public_backfill_job(job)
 
+    ancestors_map = (
+        await load_resource_ancestors(session, tenant_id) if needs_resource_ancestors(export_scope, policy) else {}
+    )
     coverage = dict(job.get("coverage_json") or {})
     records: list[dict[str, Any]] = []
     positions: list[dict[str, Any]] = []
@@ -2877,7 +2885,12 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
         fingerprint = canonical_hash({
             "peer": str((trust or {}).get("id") or ""),
             "scope": export_scope, "policy_revision": (policy or {}).get("revision"),
-            "epoch": active_epoch, "sources": [{k: str(v) for k, v in row.items()} for row in rows],
+            "epoch": active_epoch,
+            "sources": [
+                {"source": {k: str(v) for k, v in row.items()},
+                 "ancestors": ancestors_map.get(str(row.get("resource_id") or ""), [])}
+                for row in rows
+            ],
         })
         if coverage.setdefault("_selection", fingerprint) == fingerprint:
             return False
@@ -2916,7 +2929,10 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                 fq = quote_fq_table(db, sub)
                 rem = page_limit - len(records)
                 if last_ts_us is not None:
-                    ts_cond = f"(`ts` > {int(last_ts_us)} OR (`ts` = {int(last_ts_us)} AND `event_uid` > {quote_str(last_ek)}))"
+                    ts_cond = (
+                        f"`ts` >= {start_us} AND (`ts` > {int(last_ts_us)} OR "
+                        f"(`ts` = {int(last_ts_us)} AND `event_uid` > {quote_str(last_ek)}))"
+                    )
                 else:
                     ts_cond = f"`ts` >= {start_us}"
                 td_sql = (
@@ -3131,19 +3147,21 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
                     cursor_sql = ts_iso_literal(to_utc_datetime(int(last_ts_us)))
                 if last_ts_us is not None and last_ek and has_key:
                     ts_cond = (
-                        f"(`ts` > {cursor_sql} OR (`ts` = {cursor_sql} "
+                        f"AND (`ts` > {cursor_sql} OR (`ts` = {cursor_sql} "
                         f"AND `event_key` > {quote_str(last_ek)}))"
                     )
                 elif last_ts_us is not None:
                     # Legacy cursor/subtable without event_key: strict `>` keeps the page moving
                     # (rows sharing that exact timestamp are not re-read and cannot stall the job).
-                    ts_cond = f"`ts` > {cursor_sql}"
+                    ts_cond = f"AND `ts` > {cursor_sql}"
                 else:
-                    ts_cond = f"`ts` >= {start_sql}"
+                    ts_cond = ""
+                if "data_epoch" in cols:
+                    ts_cond += f" AND `data_epoch` >= {int(active_epoch)}"
                 order = "`ts` ASC, `event_key` ASC" if has_key else "`ts` ASC"
                 try:
                     trows = await td_client.query_rows(
-                        f"SELECT * FROM {fq} WHERE {ts_cond} AND `ts` < {end_sql} "
+                        f"SELECT * FROM {fq} WHERE `ts` >= {start_sql} {ts_cond} AND `ts` < {end_sql} "
                         f"ORDER BY {order} LIMIT {rem + 1}"
                     )
                 except TDEngineError as exc:
@@ -3227,6 +3245,8 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
         next_cursor = positions[processed - 1] if processed else cursor
     for key in ("existing", "skipped_policy", "blocked"):
         coverage[key] = int(coverage.get(key, 0)) + cap_res.get(key, 0)
+    # Rows revisited after backpressure count as reads, never as new progress.
+    coverage["rows_read"] = int(coverage.get("rows_read", 0)) + len(records)
     coverage["deferred"] = deferred
     coverage["eligible"] = int(coverage.get("eligible", 0)) + processed - cap_res.get("skipped_policy", 0)
     now = utcnow()
@@ -3690,6 +3710,8 @@ async def list_quarantine(session: AsyncSession, *, tenant_id: UUID) -> list[dic
 
 
 async def retry_quarantine_item(session: AsyncSession, *, tenant_id: UUID, item_id: UUID) -> dict[str, Any]:
+    # Lock only the peer first, as capture and reconciliation do. Transition
+    # the quarantined row conditionally afterwards to avoid a second debit.
     item = await fetch_one(
         session,
         """SELECT o.peer_trust_id, p.pending_outbox_bytes,
@@ -3697,7 +3719,7 @@ async def retry_quarantine_item(session: AsyncSession, *, tenant_id: UUID, item_
            FROM replication_outbox o
            JOIN peer_trust p ON p.id = o.peer_trust_id AND p.tenant_id = o.tenant_id
            WHERE o.id = :id AND o.tenant_id = :tid AND o.state = 'QUARANTINED'"""
-        + (" FOR UPDATE OF o, p" if _is_postgres(session) else ""),
+        + (" FOR UPDATE OF p" if _is_postgres(session) else ""),
         {"id": item_id, "tid": tenant_id},
     )
     if item:
@@ -3707,8 +3729,9 @@ async def retry_quarantine_item(session: AsyncSession, *, tenant_id: UUID, item_
         row = await fetch_one(
             session,
             """UPDATE replication_outbox SET state = 'READY', next_attempt_at = NULL, updated_at = :now
-               WHERE id = :id AND tenant_id = :tid AND state = 'QUARANTINED' RETURNING id, state""",
-            {"id": item_id, "tid": tenant_id, "now": utcnow()},
+               WHERE id = :id AND tenant_id = :tid AND peer_trust_id = :ptid
+                 AND state = 'QUARANTINED' RETURNING id, state""",
+            {"id": item_id, "tid": tenant_id, "ptid": item["peer_trust_id"], "now": utcnow()},
         )
         if row is not None:
             await execute(

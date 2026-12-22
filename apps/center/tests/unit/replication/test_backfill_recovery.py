@@ -16,7 +16,7 @@ from factorix.modules import history_repository as history
 @pytest.mark.parametrize(
     ("size", "capacity", "interruption"),
     [(499, 500, None), (500, 500, None), (501, 500, None), (501, 0, None),
-     (501, 221, None), (501, 500, "policy"), (501, 500, "catalog")],
+     (501, 221, None), (501, 500, "policy"), (501, 500, "catalog"), (501, 500, "reparent")],
 )
 async def test_resume_local_job(monkeypatch, size, capacity, interruption):
     tenant, origin, signal, resource, job_id = (uuid4() for _ in range(5))
@@ -27,6 +27,11 @@ async def test_resume_local_job(monkeypatch, size, capacity, interruption):
     trust = dict(id=uuid4(), tenant_id=tenant, export_scope_json={"mode": "ALL"}, encrypted_token=b"fixture",
                  peer_endpoint="https://center.invalid", peer_tls_fingerprint="fixture")
     policy = {"revision": 1}
+    ancestors = {}
+    if interruption == "reparent":
+        root = str(uuid4())
+        trust["export_scope_json"] = {"mode": "SELECTED", "resource_ids": [root]}
+        ancestors[str(resource)] = [root]
     sources = [{"id": signal, "resource_id": resource}]
     keys = [f"event-{i:03d}" for i in range(size)]
     accepted = []
@@ -75,7 +80,9 @@ async def test_resume_local_job(monkeypatch, size, capacity, interruption):
     monkeypatch.setattr(history, "_active_epoch_for", AsyncMock(return_value=1))
     monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"installation_id": origin, "role": "EDGE"}))
     monkeypatch.setattr(delivery, "_is_postgres", lambda session: True)
-    monkeypatch.setattr(delivery, "load_resource_ancestors", AsyncMock(return_value={}))
+    monkeypatch.setattr(delivery, "load_resource_ancestors", AsyncMock(return_value=ancestors))
+    applied = AsyncMock()
+    monkeypatch.setattr(delivery, "_record_edge_applied_checkpoints", applied)
     monkeypatch.setattr(delivery, "fetch_one", one)
     monkeypatch.setattr(delivery, "fetch_all", rows)
     monkeypatch.setattr(delivery, "execute", update)
@@ -99,6 +106,8 @@ async def test_resume_local_job(monkeypatch, size, capacity, interruption):
         policy["revision"] += 1
     if interruption == "catalog":
         sources.clear()
+    if interruption == "reparent":
+        ancestors[str(resource)] = [str(uuid4())]
     capacity = 500
     # New worker sessions have only persisted job data. Local progress commits before remote I/O.
     for _ in range(2):
@@ -118,3 +127,7 @@ async def test_resume_local_job(monkeypatch, size, capacity, interruption):
     else:
         assert job["status"] == "COMPLETE" and job["known_count"] == job["produced_count"] == size
         assert accepted == keys and job["coverage_json"]["deferred"] == 0
+        # COMPLETE is local production even with a 503 from Center. The same
+        # deferred rows can be read twice, but do not advance applied coverage.
+        assert job["coverage_json"]["rows_read"] == size + first["coverage_json"]["deferred"]
+        applied.assert_not_awaited()

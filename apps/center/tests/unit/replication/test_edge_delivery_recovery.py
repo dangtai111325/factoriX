@@ -116,7 +116,7 @@ async def test_quarantine_retry_charges_only_returned_row_within_quota(monkeypat
         assert "RETURNING id, state" in one.await_args.args[1]
         execute.assert_awaited_once()
         assert execute.await_args.args[2] == {"size": 100, "tid": tenant, "ptid": peer}
-    assert "FOR UPDATE OF o, p" in one.await_args_list[0].args[1]
+    assert "FOR UPDATE OF p" in one.await_args_list[0].args[1]
 
 
 @pytest.mark.asyncio

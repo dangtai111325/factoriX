@@ -754,7 +754,7 @@ async def test_backfill_history_pages_retry_without_advancing(monkeypatch: pytes
     from factorix.platform.tdengine import TDEngineError, to_td_timestamp_us
 
     tenant, job_id, origin, source, empty_source = (uuid4() for _ in range(5))
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    start = datetime(2026, 1, 1, microsecond=123457, tzinfo=timezone.utc)
     end = start + timedelta(days=1)
     ts1 = start + timedelta(seconds=1)
     ts2 = ts1 if mode == "signal_operational" else ts1 + timedelta(seconds=1)
@@ -814,6 +814,9 @@ async def test_backfill_history_pages_retry_without_advancing(monkeypatch: pytes
     records = [r for c in capture.call_args_list for r in c.kwargs["records"]]
     assert [r["event_time"] for r in records] == [ts1, ts2]
     assert len({r["event_key"] for r in records}) == 2
+    for call in read.call_args_list:
+        assert f"`ts` >= {to_td_timestamp_us(start)}" in call.args[0]
+        assert f"`ts` < {to_td_timestamp_us(end)}" in call.args[0]
     query = read.call_args_list[1].args[0]
     assert f"`ts` > {to_td_timestamp_us(ts1)}" in query
     assert "`data_epoch` >= 3" in query and "LIMIT 2" in query
@@ -1240,7 +1243,7 @@ def test_r25_sparse_checkpoint_difference(expected, actual, missing) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['legacy', 'malformed', 'equal', 'regression', 'reset', 'pruned', 'no_evidence', 'reset_race', 'quota'])
+@pytest.mark.parametrize('case', ['legacy', 'malformed', 'equal', 'regression', 'reset', 'pruned', 'no_evidence', 'reset_race', 'quota', 'lost_peer'])
 async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
     from unittest.mock import AsyncMock
 
@@ -1270,6 +1273,8 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
 
     async def one(_, sql, args):
         if 'FROM peer_trust' in sql:
+            if case == 'lost_peer' and remote:
+                return None
             return {'id': trust_id, 'tenant_id': tenant, 'peer_installation_id': center,
                     'encrypted_token': b'fixture', 'peer_endpoint': 'https://center.test', 'peer_tls_fingerprint': 'fixture'}
         if 'FROM replication_epoch_transitions' in sql:
@@ -1314,7 +1319,7 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
     monkeypatch.setattr(delivery, 'fetch_all', all_rows)
     monkeypatch.setattr(delivery, 'execute', execute)
     result = await delivery.reconcile_checkpoints_with_center(session)
-    if case in {'legacy', 'malformed', 'equal', 'no_evidence', 'reset_race'}:
+    if case in {'legacy', 'malformed', 'equal', 'no_evidence', 'reset_race', 'lost_peer'}:
         assert result == dict(streams_checked=int(case == 'equal'), requeued=0, gaps_recorded=0)
         assert not inspected and not gap_params
         execute.assert_not_awaited()
