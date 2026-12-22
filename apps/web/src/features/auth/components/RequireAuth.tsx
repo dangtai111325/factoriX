@@ -1,3 +1,4 @@
+import { loginDestination } from '../loginDestination'
 import React from 'react'
 import { Navigate, useLocation } from 'react-router-dom'
 import { useAuth } from '../context/AuthProvider'
@@ -35,7 +36,10 @@ export const GuestOnly: React.FC<{ children: React.ReactNode }> = ({ children })
       </div>
     )
   }
-  if (state.status === 'authenticated') return <Navigate to="/overview" replace />
+  if (state.status === 'authenticated') {
+    const target = location.pathname === '/login' ? loginDestination(location.state?.from) : '/overview'
+    return <Navigate to={target} replace />
+  }
   if (setupRequired && !location.pathname.startsWith('/setup')) {
     return <Navigate to="/setup" replace />
   }
