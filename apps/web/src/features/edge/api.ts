@@ -255,6 +255,7 @@ export function previewBackfillCoverage(payload: {
 }
 
 export function createBackfillJob(payload: {
+  client_request_id: string;
   origin_installation_id?: string | null;
   history_mode?: string;
   from_ts: string;

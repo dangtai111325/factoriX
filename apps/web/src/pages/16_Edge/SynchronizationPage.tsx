@@ -1,3 +1,4 @@
+import { backfillIntent, currentPreview, pinOrigin, queueOrigin, readSyncTab, type BackfillIntent, type SyncTab } from './syncRequests';
 import { centerLink } from './centerLink';
 import { useBackgroundRefresh, useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -45,8 +46,6 @@ function localDateTime(time: number) {
   return new Date(time - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 }
 
-type SyncTab = 'policies' | 'progress' | 'backfill' | 'health';
-
 const SYNC_TABS: Array<{ id: SyncTab; label: string }> = [
   { id: 'policies', label: 'Policies' },
   { id: 'progress', label: 'Progress' },
@@ -76,7 +75,10 @@ export const SynchronizationPage: React.FC = () => {
   const loadGeneration = useRef(0);
   const policyEdge = status?.edges?.find((edge) => edge.id === selectedEdgeId);
   const correctOrigin = policy && policyEdge && policy.origin_installation_id === policyEdge.origin_installation_id;
-  const [bfOriginChoice, setBfOriginChoice] = useState('');
+  const [bfOriginChoice, setBfOriginChoice] = useState<string | null>(null);
+  const pendingIntent = useRef<BackfillIntent | null>(null);
+  const submitting = useRef(false);
+  const policyDirty = useRef(false);
   const [bfHistoryMode, setBfHistoryMode] = useState<BackfillMode>('signal_operational');
   const [bfFromDate, setBfFromDate] = useState(() => localDateTime(Date.now() - 24 * 3600_000));
   const [bfToDate, setBfToDate] = useState(() => localDateTime(Date.now()));
@@ -85,23 +87,35 @@ export const SynchronizationPage: React.FC = () => {
   const [bfSearch, setBfSearch] = useState('');
   const [bfCatalog, setBfCatalog] = useState<{ key: string; options: SourceOption[]; error?: string } | null>(null);
   const [bfCatalogRevision, reloadBfCatalog] = useState(0);
-  const [bfPreview, setBfPreview] = useState<BackfillCoveragePreview | null>(null);
+  const [preview, setBfPreview] = useState<{ key: string; value: BackfillCoveragePreview } | null>(null);
   const previewGeneration = useRef(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
+  const readTab = useCallback(async () => {
+    const { summary, queues, jobs } = await readSyncTab(tab, getSyncStatus, getSyncProgress, listBackfillJobs);
+    return {
+      summary,
+      apply() {
+        setStatus(summary);
+        setBfOriginChoice((prev) => pinOrigin(prev, summary.edges));
+        if (queues) setProgress(queues);
+        if (jobs) setBackfills(jobs.items || []);
+      },
+    };
+  }, [tab]);
+
   const load = useCallback(async () => {
     const generation = ++loadGeneration.current;
     setLoading(true);
     setError(null);
     try {
-      const [s, prog, bf] = await Promise.all([getSyncStatus(), getSyncProgress(), listBackfillJobs()]);
+      const { summary: s, apply } = await readTab();
       if (generation !== loadGeneration.current) return;
-      setStatus(s);
-      setProgress(prog);
-      setBackfills(bf.items || []);
+      apply();
+      if (tab !== 'policies' || policyDirty.current) return;
       const edge = s.edges?.find((e) => e.id === selectedFleet.current) ?? s.edges?.[0];
       selectedFleet.current = edge?.id || '';
       setSelectedEdgeId(selectedFleet.current);
@@ -121,27 +135,21 @@ export const SynchronizationPage: React.FC = () => {
     } finally {
       if (generation === loadGeneration.current) setLoading(false);
     }
-  }, []);
+  }, [readTab, tab]);
 
   useEffect(() => {
     void load();
     return () => { loadGeneration.current++; };
   }, [load]);
 
-  // Read moving status only. A full load also initializes policy and backfill editors.
-  const readProgress = useCallback(async () => {
-    const [s, prog, bf] = await Promise.all([getSyncStatus(), getSyncProgress(), listBackfillJobs()]);
-    return () => {
-      setStatus(s);
-      setProgress(prog);
-      setBackfills(bf.items || []);
-    };
-  }, []);
+  // Poll only the visible pane. Never reinitialise forms from background responses.
+  const readProgress = useCallback(async () => (await readTab()).apply, [readTab]);
   const progressStatus = useBackgroundRefresh(
     !loading && !busy && (tab === 'progress' || tab === 'backfill'), readProgress,
   );
 
   const handleEdgeSelect = (edgeId: string) => {
+    policyDirty.current = false;
     selectedFleet.current = edgeId;
     setSelectedEdgeId(edgeId);
     setPolicy(null);
@@ -160,6 +168,7 @@ export const SynchronizationPage: React.FC = () => {
         default_mode: draftMode,
         rules: draftRules,
       });
+      policyDirty.current = false;
       setPolicy(saved);
       setDraftMode(saved.default_mode);
       setDraftRules(saved.rules || []);
@@ -218,7 +227,7 @@ export const SynchronizationPage: React.FC = () => {
   };
 
   const isCenter = (profile?.role || status?.role) === 'CENTER';
-  const bfEdge = bfOriginChoice ? status?.edges?.find((ed) => ed.origin_installation_id === bfOriginChoice) : status?.edges?.[0];
+  const bfEdge = status?.edges?.find((ed) => ed.origin_installation_id === bfOriginChoice);
   const bfOriginId = isCenter ? bfEdge?.origin_installation_id || '' : '';
   const bfCatalogKey = JSON.stringify([isCenter, bfOriginId, bfHistoryMode, bfScope, bfCatalogRevision]);
   const sourceCatalog = bfCatalog?.key === bfCatalogKey ? bfCatalog : null;
@@ -231,10 +240,25 @@ export const SynchronizationPage: React.FC = () => {
   const canSubmitBackfill = (!isCenter || !!bfOriginId) && selector !== null &&
     (bfScope === 'all' || (!!sourceCatalog && bfSelected.every((s) => bfOptions.some((o) => sourceKey(o) === sourceKey(s)))));
 
+  const requestKey = canSubmitBackfill
+    ? JSON.stringify([bfOriginId || status?.installation_id, bfHistoryMode, bfFromDate, bfToDate, selector])
+    : null;
+  const bfPreview = currentPreview(preview, requestKey);
+
   const clearPreview = () => {
     previewGeneration.current += 1;
     setBfPreview(null);
   };
+
+  useEffect(() => {
+    if (bfOriginChoice !== '') return;
+    // A removed peer must not silently inherit a previous All sources request.
+    previewGeneration.current++;
+    setBfPreview(null);
+    setBfScope('');
+    setBfSelected([]);
+    setBfSearch('');
+  }, [bfOriginChoice]);
 
   const selectTab = (next: SyncTab) => {
     clearPreview();
@@ -270,12 +294,13 @@ export const SynchronizationPage: React.FC = () => {
 
   const handlePreviewBackfill = async () => {
     clearPreview();
+    if (!requestKey || busy) return;
     const generation = previewGeneration.current;
     setBusy(true);
     setError(null);
     try {
       const res = await previewBackfillCoverage(backfillRequest());
-      if (previewGeneration.current === generation) setBfPreview(res);
+      if (previewGeneration.current === generation) setBfPreview({ key: requestKey, value: res });
     } catch (err) {
       if (previewGeneration.current === generation) setError(err instanceof Error ? translateApiError(err) : 'Could not preview backfill coverage.');
     } finally {
@@ -285,17 +310,25 @@ export const SynchronizationPage: React.FC = () => {
 
   const handleCreateBackfill = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!requestKey || busy || submitting.current) return;
+    submitting.current = true;
     clearPreview();
     setBusy(true);
     setError(null);
     try {
-      await createBackfillJob(backfillRequest());
+      const payload = backfillRequest();
+      const intent = backfillIntent(pendingIntent.current, requestKey);
+      pendingIntent.current = intent;
+      await createBackfillJob({ ...payload, client_request_id: intent.clientRequestId });
+      pendingIntent.current = null;
       setNotice(`Created ${bfHistoryMode} backfill job${isCenter ? ' for ' + bfEdge?.label : ''}.`);
       notifyCatalogChanged('edge');
       await load();
     } catch (err) {
+      // A transport error can arrive after commit. Retain the intent for an unchanged retry.
       setError(err instanceof Error ? translateApiError(err) : 'Could not create backfill job.');
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -324,7 +357,7 @@ export const SynchronizationPage: React.FC = () => {
           <Button variant="primary" size="sm" icon={<Zap className="w-3.5 h-3.5" />} onClick={() => void handleRunSyncNow()} disabled={busy}>
             Run Sync Now
           </Button>
-          <Button variant="secondary" icon={<RefreshCw className="w-4 h-4" />} onClick={() => { resetBackfillSources(); setBfScope(''); reloadBfCatalog((revision) => revision + 1); void load(); }} disabled={loading || busy}>
+          <Button variant="secondary" icon={<RefreshCw className="w-4 h-4" />} onClick={() => { clearPreview(); reloadBfCatalog((revision) => revision + 1); void load(); }} disabled={loading || busy}>
             Refresh
           </Button>
         </div>
@@ -340,6 +373,7 @@ export const SynchronizationPage: React.FC = () => {
             type="button"
             role="tab"
             aria-selected={tab === id}
+            disabled={busy}
             onClick={() => selectTab(id)}
             className={`px-4 py-2 text-[13px] font-semibold border-b-2 transition ${
               tab === id ? 'border-[#0B2545] text-[#0B2545]' : 'border-transparent text-[#657794] hover:text-[#111B37]'
@@ -351,7 +385,7 @@ export const SynchronizationPage: React.FC = () => {
       </div>
 
       {progressStatus}
-      {loading && !status && tab !== 'health' ? (
+      {loading && (!status || (tab === 'progress' && !progress)) && tab !== 'health' ? (
         <Card className="p-8 flex items-center justify-center gap-2 text-[13px] text-[#657794]">
           <Loader2 className="w-4 h-4 animate-spin" /> Loading synchronization summary…
         </Card>
@@ -437,7 +471,7 @@ export const SynchronizationPage: React.FC = () => {
                         aria-label="Default policy mode"
                         disabled={busy || loading}
                         value={draftMode}
-                        onChange={(e) => setDraftMode(e.target.value as PolicyMode)}
+                        onChange={(e) => { policyDirty.current = true; setDraftMode(e.target.value as PolicyMode); }}
                         className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
                       >
                         <option value="LOCAL_ONLY">LOCAL_ONLY</option>
@@ -451,7 +485,7 @@ export const SynchronizationPage: React.FC = () => {
                   </div>
 
                   <PolicyOverrides key={selectedEdgeId} fleetId={selectedEdgeId} origin={policy.origin_installation_id}
-                    rules={draftRules} setRules={setDraftRules} busy={busy || loading} />
+                    rules={draftRules} setRules={(rules) => { policyDirty.current = true; setDraftRules(rules); }} busy={busy || loading} />
                 </div>
               ) : loading ? (
                 <div role="status">Loading policy…</div>
@@ -505,8 +539,13 @@ export const SynchronizationPage: React.FC = () => {
               <div className="text-[13px] text-[#94A3B8]">No replication outbox/inbox items recorded yet.</div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                {(progress?.stream_counts || []).map((c, idx) => (
-                  <div key={`${c.stream_kind}:${c.state}:${idx}`} className="p-3 rounded-lg border border-[#E3EAF3] bg-[#F8FAFC] text-[12px]">
+                {(progress?.stream_counts || []).map((c) => (
+                  <div key={`${c.origin_installation_id ?? "local"}:${c.stream_kind}:${c.state}`} className="p-3 rounded-lg border border-[#E3EAF3] bg-[#F8FAFC] text-[12px]">
+                    {progress?.role === 'CENTER' && (
+                      <div className="mb-1 break-all text-[#657794]" title={c.origin_installation_id}>
+                        {queueOrigin(status, c.origin_installation_id)}
+                      </div>
+                    )}
                     <div className="font-mono font-bold text-[#111B37]">{c.stream_kind}</div>
                     <div className="flex items-center justify-between mt-1">
                       <Badge variant={c.state === 'APPLIED' || c.state === 'ACKED' ? 'good' : c.state === 'QUARANTINED' ? 'error' : 'info'}>{c.state}</Badge>
