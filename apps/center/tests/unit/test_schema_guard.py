@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 from pathlib import Path
 from typing import Any
 
@@ -290,3 +291,30 @@ def test_entrypoint_rejects_managed_legacy_head_before_side_effects() -> None:
         "schema_guard validate-migration",
     ):
         assert guard < text.index(side_effect), side_effect
+
+
+@pytest.mark.parametrize("payload", [b"", b"x" * 4097, b"bad\ninput", b"\x00", b"\xff"])
+def test_isolated_verify_rejects_bad_input(monkeypatch: pytest.MonkeyPatch, payload: bytes) -> None:
+    monkeypatch.setenv("FACTORIX_SECURITY_PROFILE", "managed")
+    monkeypatch.setenv("FACTORIX_SCHEMA_MODE", "verify")
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(payload)))
+    monkeypatch.setattr(SG, "verify_schema", lambda **kw: pytest.fail("unexpected database call"))
+    assert SG.main(["verify-stdin"]) == 2
+
+
+def test_isolated_verify_uses_only_runtime_input(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setenv("FACTORIX_SECURITY_PROFILE", "managed")
+    monkeypatch.setenv("FACTORIX_SCHEMA_MODE", "verify")
+    monkeypatch.setenv("FACTORIX_DATABASE_URL", "wrong")
+    url = "postgresql://app:canary@postgres/db"
+    calls: list[str] = []
+
+    def verify(*, dsn: str) -> str:
+        calls.append(dsn)
+        return "head"
+
+    monkeypatch.setattr(SG, "verify_schema", verify)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(url.encode())))
+    assert SG.main(["verify-stdin"]) == 0
+    assert calls == [url]
+    assert "canary" not in str(capsys.readouterr())

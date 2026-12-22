@@ -84,7 +84,7 @@ pub struct Manifest {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Capabilities {
-    /// Reserved: this offline installer does not implement over-the-air updates.
+    /// Online packages with a pinned update root enable the per-installation Agent.
     #[serde(default)]
     pub ota: bool,
     /// Reserved: this installer does not manage database encryption at rest.

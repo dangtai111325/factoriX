@@ -387,7 +387,7 @@ fn reconcile_maintenance_jobs(
     network_name: &str,
 ) -> Result<()> {
     let listed = d.text(&["ps", "-a", "--format", "{{.Names}}"])?;
-    for kind in ["provision", "migrate"] {
+    for kind in ["provision", "migrate", "verify"] {
         let candidate = maintenance_job_name(i, kind);
         if !listed.lines().any(|line| line == candidate) {
             continue;
@@ -410,10 +410,13 @@ fn reconcile_maintenance_jobs(
         );
         ensure!(
             observed["Config"]["Entrypoint"] == json!(["/usr/local/bin/python"])
-                && observed["Config"]["Cmd"] == json!([
-                    "/opt/factorix/infrastructure/docker/provision_managed_db.py",
-                    if kind == "migrate" { "migrate-managed" } else { "provision" },
-                ])
+                && observed["Config"]["Cmd"] == match kind {
+                    "verify" => json!(VERIFY_COMMAND),
+                    _ => json!([
+                        "/opt/factorix/infrastructure/docker/provision_managed_db.py",
+                        if kind == "migrate" { "migrate-managed" } else { "provision" },
+                    ]),
+                }
                 && observed["HostConfig"]["ReadonlyRootfs"] == true
                 && matches!(observed["HostConfig"]["NetworkMode"].as_str(), Some(mode) if mode == network_id || mode == network_name)
                 && observed["NetworkSettings"]["Networks"].as_object().is_some_and(|networks| {
@@ -590,10 +593,6 @@ fn run_packaged_maintenance_job(
     reconcile_maintenance_jobs(d, i, j, &image_id, &network_id, &network_name)?;
     let (_, network_info) = owned_network(d, i, j)?;
     verify_project_postgres_target(d, root, i, j, &m, &network_id, &network_name, &network_info)?;
-    let projected = write_maintenance_env(root, &projected_maintenance_env(&deployment_env, env_keys)?)?;
-    let env_path = projected
-        .to_str()
-        .ok_or_else(|| anyhow!("Transient maintenance environment path is not UTF-8"))?;
     let mut args: Vec<OsString> = vec![
         "run".into(), "--rm".into(), "--name".into(), name.clone().into(),
         "--pull".into(), "never".into(),
@@ -615,8 +614,22 @@ fn run_packaged_maintenance_job(
         args.push("-e".into());
         args.push(format!("{key}={value}").into());
     }
-    args.push("--env-file".into());
-    args.push(env_path.into());
+    // Only the read-only verifier consumes a runtime URL. Keep it out of
+    // the container configuration, mounts, process arguments and logs.
+    let projected;
+    let input = if kind == "verify" {
+        ensure!(env_keys.is_empty() && command == VERIFY_COMMAND, "Unexpected verification contract");
+        let url = deployment_env.get("FACTORIX_DATABASE_URL").ok_or_else(|| anyhow!("Missing database URL"))?;
+        ensure!(!url.is_empty() && url.len() <= 4096 && url.bytes().all(|b| b.is_ascii_graphic()),
+                "Invalid runtime database URL");
+        args.push("--interactive".into());
+        Some(url.as_bytes())
+    } else {
+        projected = write_maintenance_env(root, &projected_maintenance_env(&deployment_env, env_keys)?)?;
+        args.push("--env-file".into());
+        args.push(projected.as_os_str().to_owned());
+        None
+    };
     args.push("--entrypoint".into());
     args.push("/usr/local/bin/python".into());
     args.push(image_id.into());
@@ -624,9 +637,7 @@ fn run_packaged_maintenance_job(
         args.push((*part).into());
     }
     d.check_identity()?;
-    let result = d.run_os(&args, None, seconds).map(|_| ());
-    drop(projected);
-    result
+    d.run_os(&args, input, seconds).map(|_| ())
 }
 
 fn provision_managed_database(
@@ -702,7 +713,19 @@ fn timed_runtime_step<T>(root: &Path, j: &Journal, action: impl FnOnce() -> Resu
     result
 }
 
-fn verify_managed_runtime(d: &Docker, root: &Path, project: &str) -> Result<()> {
+const VERIFY_COMMAND: &[&str] = &["-m", "factorix.platform.schema_guard", "verify-stdin"];
+
+fn verify_managed_runtime(d: &Docker, root: &Path, i: &Installation, j: &Journal) -> Result<()> {
+    let env = verification::deployment_env(root)?;
+    if crate::provisioning::app_secret_files_enabled(&env)? && manifest(root, i)?.capabilities.ota {
+        return run_packaged_maintenance_job(
+            d, root, i, j, "verify", &[],
+            &[("FACTORIX_SECURITY_PROFILE", "managed"), ("FACTORIX_SCHEMA_MODE", "verify")],
+            VERIFY_COMMAND, 120,
+        );
+    }
+    // Earlier images do not support verify-stdin.
+    let project = &i.plan.project;
     // Runtime verification deliberately does NOT receive installation.env: admin/migrator
     // credentials stay out of the app runtime and this one-shot verify container.
     d.compose_with_input(
@@ -784,7 +807,7 @@ fn start_core(
     }
     crate::installation::cancel_boundary(root, j)?;
     j.stage(root, "VerifyingDatabaseRuntime")?;
-    timed_runtime_step(root, j, || verify_managed_runtime(d, root, &i.plan.project)).map_err(|error| {
+    timed_runtime_step(root, j, || verify_managed_runtime(d, root, i, j)).map_err(|error| {
         if cfg!(windows) && error.to_string().starts_with("Command timed out;") {
             return anyhow!(
                 "Windows Docker Compose did not finish runtime schema verification within 720 seconds. \
@@ -1209,6 +1232,11 @@ mod tests {
                 && args.iter().any(|arg| arg == "verify")
             {
                 assert_eq!(input, Some(&b""[..]));
+            } else if args.iter().any(|arg| arg == "verify-stdin") {
+                assert_eq!(input, Some(&b"postgresql+asyncpg://factorix_app:synthetic-app-password@postgres:5432/factorix"[..]));
+                assert!(args.iter().any(|arg| arg == "--interactive"));
+                assert!(!args.iter().any(|arg| arg == "--env-file" || arg == "--mount"
+                    || arg.to_string_lossy().contains("password")));
             } else {
                 assert!(input.is_none());
             }
@@ -1328,6 +1356,9 @@ mod tests {
                     }
                 }
                 "run" => {
+                    if args.iter().any(|arg| arg == "verify-stdin") {
+                        success = self.verify_success;
+                    }
                     if let Some(path) = args
                         .windows(2)
                         .find(|pair| pair[0] == "--env-file")
@@ -1365,7 +1396,9 @@ mod tests {
     fn classify(call: &[String]) -> &'static str {
         let first = call.first().map(String::as_str).unwrap_or("");
         if first == "run" {
-            return if call.iter().any(|arg| arg == "migrate-managed") {
+            return if call.iter().any(|arg| arg == "verify-stdin") {
+                "verify-schema"
+            } else if call.iter().any(|arg| arg == "migrate-managed") {
                 "migrate"
             } else if call.iter().any(|arg| arg.ends_with("provision_managed_db.py"))
                 && call.iter().any(|arg| arg == "provision")
@@ -1496,6 +1529,11 @@ mod tests {
         Arc<RecordingDocker>,
     )> {
         let (dir, root, mut i, mut j, d, recorder) = fixture(kind, state)?;
+        let manifest_path = root.join("release-manifest.json");
+        let mut image: Manifest = registry::read_json(&manifest_path)?;
+        image.capabilities.ota = true;
+        registry::write_json(&manifest_path, &image)?;
+        i.manifest_sha256 = verification::hash(&manifest_path)?;
         let mut env = BTreeMap::new();
         for (key, value) in [
             ("FX_PROJECT_NAME", i.plan.project.as_str()),
@@ -1577,6 +1615,11 @@ mod tests {
             .expect("direct migrate call");
         assert_minimal_packaged_job(provision, "provision", &i, &j, &image_id);
         assert_minimal_packaged_job(migrate, "migrate", &i, &j, &image_id);
+        let verify = calls.iter().find(|args| classify(args) == "verify-schema").unwrap();
+        assert_eq!(verify[0], "run");
+        for flag in ["--read-only", "--interactive", "--rm", &image_id, "net-fixture-id", "verify-stdin"] {
+            assert!(verify.iter().any(|arg| arg == flag));
+        }
         for expected_fixed in [
             "FACTORIX_SECURITY_PROFILE=managed",
             "FACTORIX_SCHEMA_MODE=migrate-only",

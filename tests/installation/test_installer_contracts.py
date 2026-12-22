@@ -164,7 +164,10 @@ def test_installer_never_prunes_global_docker_state() -> None:
     combined = "".join(path.read_text(encoding="utf-8") for path in BOOTSTRAP.rglob("*.rs"))
     for token in ("prune", "--force", "down --volumes", "down -v"):
         assert token not in combined, f"the installer must not run {token!r}"
-    assert "system\", \"df" in combined or '"system", "df"' in combined, "storage reporting stays read-only"
+    assert '"system", "df"' not in combined, "avoid daemon-wide volume scans on busy hosts"
+    storage = read(INSTALLATION)
+    assert 'o["host_available_bytes"] = json!(fs2::available_space(&root)?)' in storage
+    assert 'o["host_capacity_bytes"] = json!(fs2::total_space(&root)?)' in storage
 
 
 def test_cleanup_reports_protected_resources() -> None:

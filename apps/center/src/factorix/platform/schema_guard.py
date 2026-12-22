@@ -218,6 +218,18 @@ def main(argv: list[str] | None = None) -> int:
         if command == "verify":
             head = verify_schema()
             print(f"Schema head verified: {head}")
+        elif command == "verify-stdin":
+            if resolve_startup_plan() != ("managed", "verify"):
+                raise SchemaGuardError("Isolated verification requires managed verify mode.")
+            raw = sys.stdin.buffer.read(4097)
+            if not 0 < len(raw) <= 4096 or not all(33 <= byte <= 126 for byte in raw):
+                raise SchemaGuardError("Invalid runtime database URL input.")
+            try:
+                head = verify_schema(dsn=raw.decode("ascii"))
+            except Exception:
+                # Never include connection details from the driver in the host logs.
+                raise SchemaGuardError("Runtime database verification failed.") from None
+            print(f"Schema head verified: {head}")
         elif command == "validate-migration":
             validate_migration_configuration()
             print("Managed migration credentials validated.")
