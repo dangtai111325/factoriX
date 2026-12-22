@@ -61,6 +61,10 @@ The host locks the daemon and instance, records the transaction and confirms a c
 | CommitIntent, Committed | Finish forward, open the writer gate for the verified candidate and check live readiness before final baseline promotion. |
 | Invalid journal, changed daemon, ambiguous inventory, missing/open/mismatched candidate fence or unavailable prior image | Preserve evidence. Use Manager and inspect the exact installation. Never force a rollback, delete the journal or edit the gate manually. |
 
+After commit intent the forwarded port may briefly accept TCP and close before returning HTTP headers. The Agent retries a pending health read within its bounded verification loop. It validates the expected source, version, schema and gate on each attempt. A configuration file replaced during a crash must match a digest in the installation or its validated update journal. An unknown file blocks automatic startup.
+
+For a destructive rehearsal, isolate a disposable installation and keep a known record in its database. Interrupt only its registered Agent, first while the candidate is held and then in a separate run after durable commit intent. Reopen Manager or restart that Agent. Require the terminal status to match the side of the commit boundary, the journal to be cleared, the original storage service IDs to match and the record to be readable. A reachable web UI alone cannot confirm a successful update.
+
 Use Manager on the host while the web service restarts. Opening Manager attempts to resume already registered Agents independently. If an Agent cannot restart, Manager remains available for repair. Recovery is scoped to the affected instance. Record `update-status.json`, `update.log`, the journal phase and sanitized diagnostics. Keep the original secret files, database volumes and private signing material out of screenshots and tickets. If the host goes offline after a POST, check status before attempting another operation.
 
 ## Existing site bridge

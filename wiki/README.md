@@ -501,6 +501,8 @@ Phần này dành cho lần cài đầu trên máy đích x64 có Internet. Ch�
 
 > Bộ cài online mới có Agent cập nhật riêng cho từng máy. Bản cũ từ commit `ef5e46b` cũng mang số 1.0.0 nhưng không hỗ trợ OTA. Không dùng chức năng Repair để đổi hai bản này cho nhau. Giữ ZIP gốc và đối chiếu SHA-256 trước khi thao tác.
 
+Trong lúc cài cập nhật, trình duyệt có thể tạm mất kết nối. Đợi ứng dụng kết nối lại, mở **Administration → Software Updates** và kiểm tra phiên bản đã cài. Nếu Agent ngoại tuyến, mở FactoriX Manager trên máy đang chạy bản cài đó. Khi có cảnh báo cần phục hồi thủ công, hãy giữ nguyên dữ liệu và nhật ký để kiểm tra. Không tự xóa nhật ký hoặc ép ứng dụng quay về phiên bản cũ.
+
 Trong Setup hoặc FactoriX Manager, chọn đúng bản cài và bấm **Continue setup** để tạo quản trị viên. Không cần chép mã thiết lập. Dùng kết nối local-only hoặc HTTPS đã xác minh và lưu mật khẩu an toàn.
 
 ### 9.1 Kiểm tra gói trước khi chạy

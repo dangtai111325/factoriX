@@ -333,7 +333,8 @@ async def test_http_installation_routes_and_center_ot_denial(monkeypatch: pytest
         # Authenticated /api/v1/installation returns full capabilities
         monkeypatch.setattr(inst_router.identity, "touch_me", AsyncMock(return_value={"login": "admin"}))
         monkeypatch.setattr(inst_router, "principal_from_token", AsyncMock(return_value={"admin_id": str(uuid4())}))
-        r_auth = await client.get("/api/v1/installation", cookies={"fx_session": "valid"})
+        client.cookies.set("fx_session", "valid")
+        r_auth = await client.get("/api/v1/installation")
         assert r_auth.status_code == 200
         assert r_auth.json()["role"] == "CENTER"
         assert r_auth.json()["capabilities"]["can_manage_fleet"] is True
