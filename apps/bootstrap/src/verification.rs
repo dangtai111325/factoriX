@@ -2290,7 +2290,14 @@ fn fetch(client: &reqwest::blocking::Client, url: &str) -> Result<(u16, Vec<u8>)
 fn transient(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<reqwest::Error>()
-        .map(|error| error.is_connect() || error.is_timeout())
+        // The forwarded port can close before any HTTP response exists.
+        // Retry the read-only probe within the caller's deadline. A response
+        // with a wrong status, body or identity must still fail verification.
+        .map(|error| {
+            error.is_connect()
+                || error.is_timeout()
+                || (error.is_request() && error.status().is_none() && !error.is_builder())
+        })
         .unwrap_or(false)
 }
 
@@ -2331,6 +2338,29 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    #[test]
+    fn closed_listener_before_http_headers_is_pending_during_startup() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        // A Docker port forward can accept TCP before the application binds
+        // its HTTP socket, then close the stream without a response.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/health/live", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            let mut request = [0; 2048];
+            assert!(stream.read(&mut request).unwrap() > 0);
+        });
+        let client = pinned_client("").unwrap();
+        let error = fetch(&client, &url).unwrap_err();
+        server.join().unwrap();
+        assert!(transient(&error), "Expected pending before headers: {error:#}");
+        assert!(!transient(&anyhow!("Unexpected release identity")));
+        assert!(!transient(&fetch(&client, "invalid URL").unwrap_err()));
+    }
 
     #[test]
     fn relative_paths_stay_contained() {
