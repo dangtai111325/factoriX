@@ -53,7 +53,8 @@ class AcquisitionSpool:
         self._lock = threading.RLock()
         self.connection = sqlite3.connect(path, check_same_thread=False)
         self.connection.row_factory = sqlite3.Row
-        self.connection.execute("PRAGMA journal_mode=WAL")
+        # Finalize the result before the first write even if a tracer retains the cursor.
+        self.connection.execute("PRAGMA journal_mode=WAL").close()
         self.connection.execute("PRAGMA synchronous=NORMAL")
         self.connection.execute("PRAGMA cache_size=-32768")
         self.connection.execute(
@@ -163,7 +164,7 @@ class AcquisitionSpool:
                 live_bytes = (page_count - freelist_count) * page_size
                 if page_count > 10_000 and freelist_count > page_count // 2 and live_bytes <= VACUUM_MAX_LIVE_BYTES:
                     self.connection.execute("VACUUM")
-                    self.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+                    self._checkpoint()
             except sqlite3.Error as exc:
                 logger.warning("Spool compaction skipped: %r", exc)
 
@@ -188,6 +189,7 @@ class AcquisitionSpool:
         with self._lock:
             inserted_signals: dict[str, int] = {}
             added = 0
+            added_bytes = 0
             with self.connection:
                 for event_uid, tenant_id, data_epoch, observed_at, payload, config_revision, created_at, signal_id in items:
                     cur = self.connection.execute(
@@ -200,6 +202,7 @@ class AcquisitionSpool:
                     )
                     if cur.rowcount > 0:
                         added += 1
+                        added_bytes += len(payload) + ROW_OVERHEAD_BYTES
                         if signal_id is not None and cur.lastrowid is not None:
                             inserted_signals[str(signal_id)] = int(cur.lastrowid)
             for sig_id, seq in inserted_signals.items():
@@ -207,8 +210,7 @@ class AcquisitionSpool:
                 if seq > prev:
                     self._newest[sig_id] = seq
             self._pending += added
-            if added:
-                self._occupied_estimate += sum(len(row[4]) for row in items) + ROW_OVERHEAD_BYTES * added
+            self._occupied_estimate += added_bytes
             return added
 
     def pending(self, limit: int, exclude: set[int] | None = None) -> list[sqlite3.Row]:

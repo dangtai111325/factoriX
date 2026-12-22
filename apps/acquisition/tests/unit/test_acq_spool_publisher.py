@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from factorix.domain.canonical import CanonicalObservation, CanonicalProvenance,
 from factorix.domain.quality import Quality
 from factorix.platform.broker import BrokerBackpressureError, BrokerError, BrokerUnavailableError
 from factorix_acquisition.publisher import ObservationPublisher
-from factorix_acquisition.spool import AcquisitionSpool
+from factorix_acquisition.spool import ROW_OVERHEAD_BYTES, AcquisitionSpool
 
 TENANT_ID = uuid4()
 
@@ -66,6 +67,40 @@ class FakeBroker:
     ) -> tuple[list[str], list[tuple[CanonicalObservation, BrokerError]]]:
         self.batches.append([obs.event_uid for obs in observations])
         return self.handler(observations)
+
+
+def test_first_commit_with_retained_cursor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Profilers can keep SQLite cursors alive beyond the call that opened them.
+    retained: list[sqlite3.Cursor] = []
+    connect = sqlite3.connect
+
+    class TracedConnection(sqlite3.Connection):
+        def execute(self, *args: Any, **kwargs: Any) -> sqlite3.Cursor:
+            cursor = super().execute(*args, **kwargs)
+            retained.append(cursor)
+            return cursor
+
+    def traced_connect(*args: Any, **kwargs: Any) -> sqlite3.Connection:
+        return connect(*args, factory=TracedConnection, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", traced_connect)
+    box = AcquisitionSpool(tmp_path / "spool.sqlite")
+    try:
+        assert box.add_many([_row("first", "A")]) == 1
+        assert box.count_by_state() == {"PENDING": 1}
+    finally:
+        box.close()
+
+
+def test_mixed_duplicates_charge_only_new_payloads(spool: AcquisitionSpool) -> None:
+    existing = _row("existing", "A", raw=b"x" * 8192)
+    new = _row("new", "B", raw=b"y")
+    assert spool.add_many([existing]) == 1
+    before = spool.occupied_bytes()
+    assert spool.add_many([existing, new, new]) == 1
+    assert spool.pending_count() == 2
+    assert not spool.is_full(max_pending=0, max_bytes=before + 4096)
+    assert spool.occupied_bytes() == before + ROW_OVERHEAD_BYTES + 1
 
 
 def test_add_many_and_latest_lane(spool: AcquisitionSpool) -> None:
