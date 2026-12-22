@@ -598,6 +598,27 @@ export class DashboardRuntimeStore {
     this.emit();
   }
 
+  private async refreshLatest(ids: string[]): Promise<void> {
+    const versions = new Map(ids.map((id) => [id, this.latestVersion.get(id)]));
+    const rows = await getLatestObservations(ids);
+    this.contact();
+    // Capture concurrent changes before applying the batch. A legitimate
+    // epoch transition in its first row can itself reset all sibling versions.
+    const changed = new Set(ids.filter((id) => versions.get(id) !== this.latestVersion.get(id)));
+    for (const row of rows) {
+      const id = String(row.signal_id);
+      if (!versions.has(id)) continue;
+      const next = latestFromRow(row);
+      if (changed.has(id)) {
+        const current = this.latest.get(id);
+        const newerEpoch = next.epoch !== null && current?.epoch != null && next.epoch > current.epoch;
+        const newerSample = next.ts !== null && current?.ts != null && next.ts > current.ts;
+        if (!newerEpoch && !newerSample) continue;
+      }
+      this.applyLatest(id, next);
+    }
+  }
+
   private scheduleSettle(): void {
     if (this.settleTimer !== null) return;
     this.settleTimer = window.setTimeout(() => {
@@ -605,8 +626,7 @@ export class DashboardRuntimeStore {
       const missing = Array.from(this.signalRefs.keys()).filter((id) => !this.settled.has(id));
       if (!missing.length) return;
       // No snapshot pushed yet: read the stored latest once, then the signal counts as settled either way.
-      getLatestObservations(missing)
-        .then((rows) => rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r))))
+      this.refreshLatest(missing)
         .catch(() => undefined)
         .finally(() => {
           missing.forEach((id) => this.settled.add(id));
@@ -793,12 +813,7 @@ export class DashboardRuntimeStore {
     const pushed = getPushedSignalIds();
     const notPushed = Array.from(this.signalRefs.keys()).filter((id) => !pushed.has(id));
     if (notPushed.length) {
-      getLatestObservations(notPushed)
-        .then((rows) => {
-          this.contact();
-          rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r)));
-        })
-        .catch(() => undefined);
+      this.refreshLatest(notPushed).catch(() => undefined);
     }
     const open = getStreamStatus() === 'open';
     const now = Date.now();
@@ -813,9 +828,7 @@ export class DashboardRuntimeStore {
     // The server may have missed pushes: re-read latest values and history.
     const ids = Array.from(this.signalRefs.keys());
     if (ids.length) {
-      getLatestObservations(ids)
-        .then((rows) => rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r))))
-        .catch(() => undefined);
+      this.refreshLatest(ids).catch(() => undefined);
     }
     this.models.forEach((st, id) => st.refs > 0 && void this.fetchModel(id));
     this.invalidateHistory(true);

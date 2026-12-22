@@ -10,6 +10,7 @@ import {
   canCheckUpdates,
   compactHistory,
   describePhase,
+  describeUpdateStatus,
   installTimelineIndex,
   isAdministratorRole,
   isBusyPhase,
@@ -33,6 +34,24 @@ function status(overrides: Partial<SoftwareUpdateStatus> = {}): SoftwareUpdateSt
     ...overrides,
   };
 }
+
+test('a different running image never inherits a release verdict or an install recommendation', () => {
+  const mismatch = { running_commit: '1'.repeat(40), current_commit: '2'.repeat(40) };
+  const installed = status({ ...mismatch, phase: 'up_to_date' });
+  assert.match(describeUpdateStatus(installed).label, /Installed release/);
+  assert.doesNotMatch(describeUpdateStatus(installed).description, /running the latest/i);
+  assert.equal(describeUpdateStatus(installed).tone, 'neutral');
+  assert.equal(canApplyUpdate(installed), false);
+  const available = status({ ...mismatch, phase: 'available', plan_id: 'p', release_id: 'r' });
+  assert.match(describeUpdateStatus(available).description, /disabled/);
+  assert.equal(canApplyUpdate(available), false);
+  for (const phase of SOFTWARE_UPDATE_PHASES) {
+    assert.deepEqual(describeUpdateStatus(status({ phase })), describePhase(phase));
+    if (phase !== 'available' && phase !== 'up_to_date') {
+      assert.deepEqual(describeUpdateStatus(status({ ...mismatch, phase })), describePhase(phase));
+    }
+  }
+});
 
 test('software update contract paths and apply payload are exact', () => {
   assert.equal(SOFTWARE_UPDATES_ENDPOINTS.status, '/api/software-updates/status');

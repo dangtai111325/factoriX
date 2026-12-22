@@ -52,6 +52,7 @@ import { EmptyState, ErrorBanner, LoadingBlock } from '../../historian/hsUi';
 import { useLeaveGuard } from '../../06_AddDataWizard/useLeaveGuard';
 import {
   createTemplate,
+  dashboardWriteUnconfirmed,
   downloadJson,
   errorInfo,
   errorLine,
@@ -524,6 +525,8 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   // ---------------------------------------------------------------- save / validate / publish
 
   const savingRef = useRef(false);
+  const validationRequest = useRef<AbortController | null>(null);
+  useEffect(() => () => validationRequest.current?.abort(), [dashboardId]);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [validation, setValidation] = useState<{ open: boolean; loading: boolean; error: string | null; issues: ValidationIssue[] }>({ open: false, loading: false, error: null, issues: [] });
@@ -570,8 +573,11 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
         const info = errorInfo(e);
         if (info.status === 409 && info.code !== 'ARCHIVED') setConflict(true);
         else if (info.status === 422 && info.issues.length) {
+          validationRequest.current?.abort();
           setValidation({ open: true, loading: false, error: null, issues: info.issues });
           show({ message: 'The draft was not saved: fix the issues listed.', tone: 'error' });
+        } else if (dashboardWriteUnconfirmed(e)) {
+          show({ message: 'Save unconfirmed. Keep your edits here and check the draft in another tab before retrying.', tone: 'error' });
         } else show({ message: errorLine(e, 'The draft could not be saved.'), tone: 'error' });
         return null;
       } finally {
@@ -583,16 +589,23 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
   );
 
   const runValidate = useCallback(async (): Promise<ValidationIssue[] | null> => {
-    setValidation((v) => ({ ...v, loading: true, error: null }));
+    validationRequest.current?.abort();
+    const request = new AbortController();
+    validationRequest.current = request;
+    setValidation((v) => ({ ...v, loading: true, error: null, issues: [] }));
     try {
-      const res = await validateDashboard(dashboardId, history.present.document);
+      const res = await validateDashboard(dashboardId, history.present.document, request.signal);
+      if (request.signal.aborted) return null;
       setValidation((v) => ({ ...v, loading: false, issues: res.issues || [] }));
       return res.issues || [];
     } catch (e) {
+      if (request.signal.aborted) return null;
       const info = errorInfo(e);
       const issues = info.issues;
       setValidation((v) => ({ ...v, loading: false, error: issues.length ? null : errorLine(e, 'Validation failed.'), issues }));
       return issues.length ? issues : null;
+    } finally {
+      if (validationRequest.current === request) validationRequest.current = null;
     }
   }, [dashboardId, history.present.document]);
 
@@ -610,7 +623,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
     let version = meta.version;
     if (history.dirty) {
       const saved = await saveNow({ quiet: true });
-      if (!saved) throw new Error('The draft could not be saved, so it was not published.');
+      if (!saved) throw new Error('Draft save was not confirmed. Publishing did not start.');
       version = saved.version;
     }
     try {
@@ -624,6 +637,9 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
       if (info.status === 409 && info.code === 'RESOURCE_VERSION_CONFLICT') {
         setPublishOpen(false);
         setConflict(true);
+      }
+      if (dashboardWriteUnconfirmed(e)) {
+        throw new Error('Publish unconfirmed. Check revision history in another tab before retrying.');
       }
       throw e;
     }

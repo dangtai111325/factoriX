@@ -28,7 +28,7 @@ test('an Edge epoch reset detaches only that origin from a pending mixed history
     else Reflect.deleteProperty(globalThis, 'document');
   });
   t.mock.method(globalThis, 'fetch', (_url: string, init: RequestInit) =>
-    new Promise<Response>((finish) => calls.push({ sources: JSON.parse(String(init.body)).sources, finish })));
+    new Promise<Response>((finish) => calls.push({ sources: init.body ? JSON.parse(String(init.body)).sources : [], finish })));
   const flush = () => { while (timers.length) timers.shift()!(); };
   const signal = (id: string, epoch: number, origin?: string) => {
     const frame = { type: 'latest' as const, signal_id: id, value: 1, data_epoch: epoch,
@@ -73,6 +73,20 @@ test('an Edge epoch reset detaches only that origin from a pending mixed history
   assert.equal(store.getLatestSignal('b')?.value, 3, 'a late or undated value cannot replace a dated sample');
   push(1, '2026-01-01T00:02:00Z', 0);
   assert.equal(store.getLatestSignal('b')?.value, 0);
+  const delayed = store['refreshLatest'](['b', 'a']);
+  push(1, '2026-01-01T00:02:00Z', 9);
+  calls.at(-1)!.finish(Response.json({ items: [
+    { signal_id: 'b', data_epoch: 1, source_time: '2026-01-01T00:02:00Z', value: 0 },
+    { signal_id: 'a', data_epoch: 3, source_time: '2026-01-01T00:02:00Z', value: 8 },
+  ] }));
+  await delayed;
+  assert.equal(store.getLatestSignal('b')?.value, 9, 'same-time HTTP response cannot overwrite a newer push');
+  assert.equal(store.getLatestSignal('a')?.value, 8, 'other origins still settle');
+  const empty = store['refreshLatest'](['b']);
+  push(1, '2026-01-01T00:03:00Z', 10);
+  calls.at(-1)!.finish(Response.json({ items: [{ signal_id: 'b', value: null }] }));
+  await empty;
+  assert.equal(store.getLatestSignal('b')?.value, 10, 'old HTTP no-data cannot hide a recent push');
   push(null, null, null);
   assert.equal(store.getLatestSignal('b')?.found, false, 'explicit no-data is not a late numeric sample');
 

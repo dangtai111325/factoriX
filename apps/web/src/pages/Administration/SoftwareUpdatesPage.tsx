@@ -15,7 +15,7 @@ import {
   canApplyUpdate,
   canCheckUpdates,
   compactHistory,
-  describePhase,
+  describeUpdateStatus,
   isAdministratorRole,
   isTransientConnectionError,
   shouldPollStatus,
@@ -135,7 +135,7 @@ const UpdateControls: React.FC = () => {
   }
 
   const phase = status?.phase;
-  const presentation = describePhase(phase);
+  const presentation = describeUpdateStatus(status);
   const snapshot = lost || Boolean(statusError) || awaitingStatus || Boolean(status?.managed && !status.agent_online);
   const reportedHistory = Boolean(status?.history && status.history.length > 0);
   const history = compactHistory(
@@ -161,7 +161,7 @@ const UpdateControls: React.FC = () => {
                 {status?.running_commit && (
                   <div role="status" className="mt-2 rounded-md bg-fx-warning-soft p-3 text-sm text-amber-900">
                     <p>The running image differs from the installed release. Installation is disabled until they match.</p>
-                    <p className="mt-1 break-all font-mono text-xs">{status.running_version} · {status.running_commit}</p>
+                    <p className="mt-1 break-all font-mono text-xs">Running image: {status.running_version && `${status.running_version} · `}{status.running_commit}</p>
                   </div>
                 )}
               </div>
@@ -208,7 +208,7 @@ const UpdateControls: React.FC = () => {
                     {status.target_version && <span className="break-all text-xs">Target: {status.target_version}</span>}
                   </div>
                   {!snapshot && <p>{presentation.description}</p>}
-                  {status.message && <p className="whitespace-pre-wrap break-words">{status.message}</p>}
+                  {status.message && <p className="whitespace-pre-wrap break-words">{status.running_commit && <strong>Update Agent: </strong>}{status.message}</p>}
                   {status.operation_id && <p className="break-all font-mono text-xs text-fx-muted">Operation: {status.operation_id}</p>}
                   {status.updated_at && <p className="text-xs text-fx-muted">Reported {formatTimestamp(status.updated_at)}</p>}
                 </div>
@@ -227,7 +227,7 @@ const UpdateControls: React.FC = () => {
                       }}>
                       Install update
                     </Button>
-                    {!plan && <p className="text-xs text-fx-muted">Check again to get an install plan.</p>}
+                    {!plan && !status.running_commit && <p className="text-xs text-fx-muted">Check again to get an install plan.</p>}
                   </div>
                 )}
               </section>
@@ -238,7 +238,9 @@ const UpdateControls: React.FC = () => {
       {!denied && history.length > 0 && (
         <Card
           title={<h2 className="text-sm font-bold">Update history</h2>}
-          subtitle={reportedHistory ? 'Recent updates reported by this appliance' : 'Recent states observed in this browser'}
+          subtitle={status?.running_commit
+            ? 'Update Agent history for the installed release'
+            : reportedHistory ? 'Recent updates reported by this appliance' : 'Recent states observed in this browser'}
         >
           <ul className="divide-y divide-fx-border">
             {history.map((row, index) => (

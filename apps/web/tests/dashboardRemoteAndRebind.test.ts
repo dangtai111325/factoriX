@@ -2,6 +2,8 @@ import { acceptModelSample, modelFieldQuality } from '../src/features/dashboard/
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
+import { ApiError } from '../src/api/client';
+import { dashboardWriteUnconfirmed } from '../src/features/dashboard/api';
 import { summarizeFreshness } from '../src/features/dashboard/runtime/freshness';
 import { capabilityBadge } from '../src/features/dashboard/sources';
 import { diagnoseBindings, diagnosticFromResolved, matchRebindCandidates, sourceErrorDetail } from '../src/features/dashboard/diagnostics';
@@ -28,6 +30,13 @@ function item(raw: Partial<SourceItem> & { token: string; kind: 'signal' | 'mode
     ...raw,
   };
 }
+
+test('ambiguous save acknowledgements stay distinct from conflicts and validation rejections', () => {
+  assert.equal(dashboardWriteUnconfirmed(new TypeError('Failed to fetch')), true);
+  assert.equal(dashboardWriteUnconfirmed(new DOMException('aborted', 'AbortError')), true);
+  for (const status of [408, 500, 502, 504]) assert.equal(dashboardWriteUnconfirmed(new ApiError(status, 'timeout')), true);
+  for (const status of [403, 409, 422]) assert.equal(dashboardWriteUnconfirmed(new ApiError(status, 'rejected')), false);
+});
 
 test('series legend label includes Factory / Machine / Signal / unit and Edge origin', () => {
   const local: SeriesData = {

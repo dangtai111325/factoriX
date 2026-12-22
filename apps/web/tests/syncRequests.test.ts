@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { backfillIntent, backfillQuery, currentPreview, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
+import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, currentPreview, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
 import type { FleetEdgeItem, SyncStatusResponse } from '../src/features/edge';
 
 const a = { label: 'Plant', origin_installation_id: '11111111-aaaa' } as FleetEdgeItem;
@@ -56,4 +56,17 @@ test('stream counts remain attributable for two peers with the same label', () =
   assert.notEqual(queueOrigin(status, a.origin_installation_id), queueOrigin(status, b.origin_installation_id));
   assert.equal(queueOrigin(status, 'missing-origin'), 'missing-origin');
   assert.equal(queueOrigin(status), 'Unknown origin');
+  const c = { ...a, origin_installation_id: '11111111-cccc' };
+  status.edges = [a, c];
+  assert.notEqual(queueOrigin(status, a.origin_installation_id), queueOrigin(status, c.origin_installation_id));
+});
+
+test('a cancel racing completion reports the actual terminal status returned by Center', () => {
+  for (const state of ['QUEUED', 'RUNNING', 'PAUSED']) assert.equal(canCancelBackfill(state), true);
+  for (const state of ['FAILED', 'PARTIAL', 'COMPLETE', 'UNKNOWN']) {
+    assert.equal(canCancelBackfill(state), false);
+    assert.match(cancelResult(state), new RegExp('not canceled.*' + state));
+  }
+  assert.equal(canCancelBackfill('CANCELED'), false);
+  assert.equal(cancelResult('CANCELED'), 'Backfill job canceled.');
 });

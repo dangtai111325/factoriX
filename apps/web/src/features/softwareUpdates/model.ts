@@ -277,6 +277,29 @@ export function describePhase(phase: unknown): PhasePresentation {
   }
 }
 
+/** Agent phases describe the installed release. A different running image
+ * cannot inherit a release-channel verdict or an install recommendation. */
+export function describeUpdateStatus(status: SoftwareUpdateStatus | null): PhasePresentation {
+  const phase = describePhase(status?.phase);
+  if (!status?.running_commit) return phase;
+  if (status.phase === 'up_to_date') {
+    return {
+      ...phase,
+      label: 'Installed release up to date',
+      tone: 'neutral',
+      description: 'The Update Agent found no newer release for the installed version. The running image was not checked.',
+    };
+  }
+  if (status.phase === 'available') {
+    return {
+      ...phase,
+      label: 'Update available for installed release',
+      description: 'The Update Agent found a newer release. Installation is disabled while the running image differs.',
+    };
+  }
+  return phase;
+}
+
 export function shouldPollStatus(status: SoftwareUpdateStatus | null | undefined, awaitingAuthoritative: boolean): boolean {
   if (awaitingAuthoritative) return true;
   return Boolean(status && isBusyPhase(status.phase));

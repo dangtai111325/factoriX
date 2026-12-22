@@ -100,16 +100,18 @@ export const DashboardViewPage: React.FC = () => {
       return () => ctrl.abort();
     }
     getPublished(dashboardId, ctrl.signal)
-      .then((dash) =>
+      .then((dash) => {
+        if (ctrl.signal.aborted) return;
         // Archived dashboards stop opening for viewers (the archive dialog promises it); the Studio offers unarchive.
-        setState(dash.archived_at ? { kind: 'archived', name: dash.name } : { kind: 'ready', dash, doc: normalizeDocument(dash.document) }),
-      )
+        setState(dash.archived_at ? { kind: 'archived', name: dash.name } : { kind: 'ready', dash, doc: normalizeDocument(dash.document) });
+      })
       .catch(async (e) => {
         if (ctrl.signal.aborted) return;
         const info = errorInfo(e);
         if (info.code === 'NOT_PUBLISHED' || (info.status === 404 && info.code !== 'NOT_FOUND')) {
           try {
             const d = await getDashboard(dashboardId, ctrl.signal);
+            if (ctrl.signal.aborted) return;
             setState({ kind: 'not_published', name: d.name, description: d.description });
             return;
           } catch (e2) {

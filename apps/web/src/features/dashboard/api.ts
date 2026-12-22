@@ -68,6 +68,12 @@ export function errorInfo(error: unknown, fallback = 'The request failed.'): Err
   return { status: null, code: 'UNKNOWN', message: fallback, issues: [] };
 }
 
+/** A dropped response cannot tell us whether a versioned write committed. */
+export function dashboardWriteUnconfirmed(error: unknown): boolean {
+  if (error instanceof ApiError) return error.status >= 500 || error.status === 408;
+  return error instanceof TypeError || (error instanceof DOMException && error.name === 'AbortError');
+}
+
 /** One line for toasts: "message (CODE)". */
 export function errorLine(error: unknown, fallback?: string): string {
   const info = errorInfo(error, fallback);

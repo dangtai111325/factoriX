@@ -12,7 +12,19 @@ export function pinOrigin(previous: string | null, edges: SyncStatusResponse['ed
 export function queueOrigin(status: SyncStatusResponse | null, origin?: string): string {
   if (!origin) return status?.role === 'EDGE' ? status.display_name : 'Unknown origin';
   const edge = status?.edges?.find((item) => item.origin_installation_id === origin);
-  return edge ? `${edge.label} · ${origin.slice(0, 8)}` : origin;
+  if (!edge) return origin;
+  const prefix = origin.slice(0, 8);
+  const ambiguous = status?.edges?.some((other) => other.origin_installation_id !== origin &&
+    other.label === edge.label && other.origin_installation_id.startsWith(prefix));
+  return `${edge.label} · ${ambiguous ? origin : prefix}`;
+}
+
+export function canCancelBackfill(status: string): boolean {
+  return status === 'QUEUED' || status === 'RUNNING' || status === 'PAUSED';
+}
+
+export function cancelResult(status: string): string {
+  return status === 'CANCELED' ? 'Backfill job canceled.' : `Backfill job was not canceled. Current status: ${status}.`;
 }
 
 // Avoid scanning the full inbox or outbox for an unrelated tab.

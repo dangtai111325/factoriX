@@ -1,4 +1,4 @@
-import { backfillIntent, backfillQuery, currentPreview, pinOrigin, queueOrigin, readSyncTab, type BackfillIntent, type SyncTab } from './syncRequests';
+import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, currentPreview, pinOrigin, queueOrigin, readSyncTab, type BackfillIntent, type SyncTab } from './syncRequests';
 import { centerLink } from './centerLink';
 import { useBackgroundRefresh, useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -89,11 +89,13 @@ export const SynchronizationPage: React.FC = () => {
   const [bfCatalog, setBfCatalog] = useState<{ key: string; options: SourceOption[]; error?: string } | null>(null);
   const [bfCatalogRevision, reloadBfCatalog] = useState(0);
   const [preview, setBfPreview] = useState<{ key: string; value: BackfillCoveragePreview } | null>(null);
-  const previewGeneration = useRef(0);
+  const previewRequest = useRef<AbortController | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
+  const [previewing, setPreviewing] = useState(false);
+  const [mutating, setBusy] = useState(false);
+  const busy = mutating || previewing;
 
   const readTab = useCallback(async () => {
     const { summary, queues, jobs } = await readSyncTab(tab, getSyncStatus, getSyncProgress, listBackfillJobs);
@@ -242,28 +244,38 @@ export const SynchronizationPage: React.FC = () => {
     selectedKeys.has(sourceKey(option)) || sourceMatches(option, bfSearch),
   );
   const selector = bfScope ? backfillSelector(bfScope, bfSelected) : null;
+  const availableKeys = new Set(bfOptions.map(sourceKey));
+  const missingSelection = sourceCatalog && !sourceCatalog.error && bfSelected.some((s) => !availableKeys.has(sourceKey(s)));
   const canSubmitBackfill = backfillReady && !loading && (!isCenter || !!bfOriginId) && selector !== null &&
-    (bfScope === 'all' || (!!sourceCatalog && bfSelected.every((s) => bfOptions.some((o) => sourceKey(o) === sourceKey(s)))));
+    (bfScope === 'all' || (!!sourceCatalog && !sourceCatalog.error && !missingSelection));
 
   const query = canSubmitBackfill && status && selector
     ? backfillQuery(status.installation_id, bfOriginId, bfHistoryMode, bfFromDate, bfToDate, selector)
     : null;
   const bfPreview = currentPreview(preview, query?.key ?? null);
 
-  const clearPreview = () => {
-    previewGeneration.current += 1;
+  const clearPreview = useCallback(() => {
+    if (previewRequest.current) {
+      previewRequest.current.abort();
+      previewRequest.current = null;
+      setPreviewing(false);
+    }
     setBfPreview(null);
-  };
+  }, []);
+
+  useEffect(() => {
+    if (tab !== 'backfill') clearPreview();
+    return () => previewRequest.current?.abort();
+  }, [tab, clearPreview]);
 
   useEffect(() => {
     if (bfOriginChoice !== '') return;
     // A removed peer must not silently inherit a previous All sources request.
-    previewGeneration.current++;
-    setBfPreview(null);
+    clearPreview();
     setBfScope('');
     setBfSelected([]);
     setBfSearch('');
-  }, [bfOriginChoice]);
+  }, [bfOriginChoice, clearPreview]);
 
   const selectTab = (next: SyncTab) => {
     clearPreview();
@@ -292,19 +304,24 @@ export const SynchronizationPage: React.FC = () => {
   }, [tab, isCenter, bfEdge?.id, bfOriginId, bfCatalogKey, bfScope]);
 
   const handlePreviewBackfill = async () => {
+    if (!canSubmitBackfill || busy || previewRequest.current) return;
     clearPreview();
-    if (!canSubmitBackfill || busy) return;
     if (!query) return setError('Enter a From time earlier than the To time.');
-    const generation = previewGeneration.current;
-    setBusy(true);
+    const request = new AbortController();
+    previewRequest.current = request;
+    setNotice(null);
+    setPreviewing(true);
     setError(null);
     try {
-      const res = await previewBackfillCoverage(query.payload);
-      if (previewGeneration.current === generation) setBfPreview({ key: query.key, value: res });
+      const res = await previewBackfillCoverage(query.payload, request.signal);
+      if (!request.signal.aborted) setBfPreview({ key: query.key, value: res });
     } catch (err) {
-      if (previewGeneration.current === generation) setError(err instanceof Error ? translateApiError(err) : 'Could not preview backfill coverage.');
+      if (!request.signal.aborted) setError(err instanceof Error ? translateApiError(err) : 'Could not preview backfill coverage.');
     } finally {
-      setBusy(false);
+      if (previewRequest.current === request) {
+        previewRequest.current = null;
+        setPreviewing(false);
+      }
     }
   };
 
@@ -313,15 +330,16 @@ export const SynchronizationPage: React.FC = () => {
     if (!canSubmitBackfill || busy || submitting.current) return;
     if (!query) return setError('Enter a From time earlier than the To time.');
     submitting.current = true;
+    setNotice(null);
     clearPreview();
     setBusy(true);
     setError(null);
     try {
       const intent = backfillIntent(pendingIntent.current, query.key);
       pendingIntent.current = intent;
-      await createBackfillJob({ ...query.payload, client_request_id: intent.clientRequestId });
+      const job = await createBackfillJob({ ...query.payload, client_request_id: intent.clientRequestId });
       pendingIntent.current = null;
-      setNotice(`Created ${bfHistoryMode} backfill job${isCenter ? ' for ' + bfEdge?.label : ''}.`);
+      setNotice(`${bfHistoryMode} backfill job${isCenter ? ' for ' + queueOrigin(status, bfOriginId) : ''}: ${job.status}.`);
       notifyCatalogChanged('edge');
       await load();
     } catch (err) {
@@ -334,15 +352,21 @@ export const SynchronizationPage: React.FC = () => {
   };
 
   const handleCancelBackfill = async (jobId: string) => {
+    if (!backfillReady || loading || busy || submitting.current) return;
+    submitting.current = true;
     setBusy(true);
+    setNotice(null);
+    setError(null);
     try {
-      await cancelBackfillJob(jobId);
-      setNotice('Backfill job canceled.');
+      const job = await cancelBackfillJob(jobId);
+      if (job.id !== jobId) throw new Error('The returned job does not match the cancellation request.');
+      setNotice(cancelResult(job.status));
       notifyCatalogChanged('edge');
       await load();
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Could not cancel backfill job.');
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -451,7 +475,7 @@ export const SynchronizationPage: React.FC = () => {
                   className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
                 >
                   {(status?.edges || []).map((e) => (
-                    <option key={e.id} value={e.id}>{e.label} ({e.link_status})</option>
+                    <option key={e.id} value={e.id}>{queueOrigin(status, e.origin_installation_id)} ({e.link_status})</option>
                   ))}
                 </select>
               </div>
@@ -601,7 +625,7 @@ export const SynchronizationPage: React.FC = () => {
                     <select id="bf-origin" value={bfOriginId} onChange={(e) => { setNotice(null); resetBackfillSources(); setBfScope(''); setBfOriginChoice(e.target.value); }} className="fx-input w-full" disabled={busy || !status?.edges?.length}>
                       {!bfEdge && <option value="">{status?.edges?.length ? 'Choose an available Edge' : 'No paired Edge'}</option>}
                       {(status?.edges || []).map((ed) => (
-                        <option key={ed.origin_installation_id} value={ed.origin_installation_id}>{ed.label}</option>
+                        <option key={ed.origin_installation_id} value={ed.origin_installation_id}>{queueOrigin(status, ed.origin_installation_id)}</option>
                       ))}
                     </select>
                   </div>
@@ -641,6 +665,12 @@ export const SynchronizationPage: React.FC = () => {
                       bfScope === 'field' && isCenter ? 'The Edge catalog lists model fields. Only fields with a managed recording binding can be replayed.' :
                       'Choose one or more sources.'}
                   </p>
+                  {missingSelection && (
+                    <div className="flex flex-wrap items-center gap-2 text-[12px]">
+                      <p role="alert">Selected sources are no longer available. Clear the selection and choose again.</p>
+                      <Button type="button" variant="secondary" size="sm" onClick={() => { clearPreview(); setBfSelected([]); }}>Clear selection</Button>
+                    </div>
+                  )}
                   {!sourceCatalog ? <p role="status" className="text-[12px]">Loading sources…</p> : sourceCatalog.error ? (
                     <div className="flex flex-wrap items-center gap-2 text-[12px]">
                       <p role="alert">{sourceCatalog.error}</p>
@@ -706,9 +736,13 @@ export const SynchronizationPage: React.FC = () => {
                   />
                 </div>
                 <div className="flex gap-2">
-                  <Button type="button" variant="secondary" size="sm" onClick={() => void handlePreviewBackfill()} disabled={busy || !canSubmitBackfill}>
-                    Preview
-                  </Button>
+                  {previewing ? (
+                    <Button type="button" variant="secondary" size="sm" onClick={clearPreview}>Cancel preview</Button>
+                  ) : (
+                    <Button type="button" variant="secondary" size="sm" onClick={() => void handlePreviewBackfill()} disabled={busy || !canSubmitBackfill}>
+                      Preview
+                    </Button>
+                  )}
                   <Button type="submit" variant="primary" size="sm" disabled={busy || !canSubmitBackfill}>
                     Start Backfill
                   </Button>
@@ -779,8 +813,8 @@ export const SynchronizationPage: React.FC = () => {
                       <td className="px-4 py-2.5"><Badge variant={j.status === 'COMPLETE' ? 'good' : j.status === 'FAILED' ? 'error' : 'info'}>{j.status}</Badge></td>
                       <td className="px-4 py-2.5 font-mono">{j.produced_count} / {j.known_count ?? '—'}</td>
                       <td className="px-4 py-2.5 text-right">
-                        {j.status === 'QUEUED' || j.status === 'RUNNING' ? (
-                          <Button variant="secondary" size="sm" onClick={() => void handleCancelBackfill(j.id)} disabled={busy}>Cancel</Button>
+                        {canCancelBackfill(j.status) ? (
+                          <Button variant="secondary" size="sm" onClick={() => void handleCancelBackfill(j.id)} disabled={busy || loading || !backfillReady}>Cancel</Button>
                         ) : '—'}
                       </td>
                     </tr>

@@ -1,7 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useLeaveGuard } from '../../06_AddDataWizard/useLeaveGuard';
 import { Dialog } from '../../13_DataModels/ui';
-import { errorInfo, getDashboard, patchDashboard } from '../../../features/dashboard/api';
+import { dashboardWriteUnconfirmed, errorInfo, getDashboard, patchDashboard } from '../../../features/dashboard/api';
 import { useSourceNavigation } from '../../../features/dashboard/components/SourcePicker';
 import { WidgetCell } from '../../../features/dashboard/components/WidgetCell';
 import { newBinding, normalizeDocument, optionIssues } from '../../../features/dashboard/document';
@@ -28,6 +28,7 @@ export default function PanelEditor({ dashboardId, published, onClose, onSaved }
   const [edited, setEdited] = useState<DashboardWidget | null>(null);
   const [tab, setTab] = useState<InspectorTab>('general');
   const [sources, setSources] = useState(false);
+  const savingRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [error, setError] = useState('');
@@ -64,7 +65,8 @@ export default function PanelEditor({ dashboardId, published, onClose, onSaved }
   };
 
   const save = async () => {
-    if (!draft || !edited || !dirty || saving || conflict || invalid) return;
+    if (!draft || !edited || !dirty || savingRef.current || conflict || invalid) return;
+    savingRef.current = true;
     setSaving(true);
     setError('');
     try {
@@ -76,7 +78,10 @@ export default function PanelEditor({ dashboardId, published, onClose, onSaved }
       if (info.status === 409) {
         setConflict(true);
         setError('The draft changed while you were editing. Close and reopen this panel to review the latest draft. Nothing was overwritten.');
+      } else if (dashboardWriteUnconfirmed(e)) {
+        setError('Save unconfirmed. Keep this panel open and check the draft in another tab before retrying.');
       } else setError(info.issues[0]?.message || info.message);
+      savingRef.current = false;
       setSaving(false);
     }
   };
