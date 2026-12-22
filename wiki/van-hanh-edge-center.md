@@ -103,6 +103,10 @@ So thời điểm đọc tại Edge với thời điểm nhận ở Center trên
 
 ### Theo dõi đồng bộ và biểu đồ dài
 
+Trên Edge, kiểm tra **Center Connection** và **Synchronization → Sync Health**. Khi chưa có heartbeat thành công đầu tiên, liên kết đã ghép hiện `PAIRING`. Nếu quá 20 giây kể từ heartbeat thành công gần nhất, cả hai phía đánh giá liên kết là `OFFLINE` khi đọc lại trạng thái. Heartbeat mới đưa liên kết về `ONLINE`. Đợi đến lượt làm mới tiếp theo của tab hoặc chọn **Refresh**. Mất liên kết không xóa ghép nối và Edge vẫn thu thập cục bộ.
+
+Trạng thái kết nối và chính sách đồng bộ là hai thông tin riêng biệt. **Pause local sync** và **Resume local sync** chỉ thay đổi lựa chọn của Edge. Khi kết nối trở lại, xem **Progress** để kiểm tra hàng đợi và số thứ tự đã áp dụng. Liên kết `ONLINE` vẫn có thể đang xử lý dữ liệu tồn đọng hoặc tạm dừng theo chính sách.
+
 Edge Instances, chi tiết Edge, Center Connection, tiến độ đồng bộ, danh sách backfill và Sync Health tự đọc lại trạng thái sau mỗi 10 giây khi tab đang hiển thị. Khi quay lại tab, ứng dụng đọc ngay. Lỗi làm mới có cảnh báo vì số liệu trên màn hình có thể cũ. Các thao tác cấu hình dùng nút lưu riêng. Khi chỉnh chính sách, dùng Refresh có chủ đích để nạp lại cấu hình.
 
 Đường xu hướng số có nhãn **Aggregated** dùng trung bình theo khoảng, kèm số mẫu, cực tiểu, cực đại và giá trị cuối. Đầu vào gồm các mẫu GOOD và UNCERTAIN có giá trị. Khoảng trống không được nội suy. **Partial history** cho biết phạm vi xác nhận chưa đầy đủ hoặc có khoảng thiếu. **Point limit reached** báo đã chạm giới hạn điểm trả về. Thu hẹp vùng thời gian khi cần xem từng mẫu. Tệp xuất Raw giữ dạng sự kiện riêng lẻ.

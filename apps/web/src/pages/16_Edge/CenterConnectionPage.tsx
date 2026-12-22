@@ -1,3 +1,4 @@
+import { centerLink } from './centerLink';
 import { useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useState } from 'react';
 import {
@@ -53,6 +54,7 @@ export const CenterConnectionPage: React.FC = () => {
   const { profile, saveSettings, capabilities } = useInstallation();
 
   const [status, setStatus] = useState<SyncStatusResponse | null>(null);
+  const connection = centerLink(status ?? {});
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
@@ -228,13 +230,9 @@ export const CenterConnectionPage: React.FC = () => {
     setActionPending(true);
     setError(null);
     try {
-      if (status.paused) {
-        await resumeEdgeSync();
-        setNotice('Replication resumed.');
-      } else {
-        await pauseEdgeSync();
-        setNotice('Replication paused (local OT collection continues normally).');
-      }
+      const updated = status.local_paused ? await resumeEdgeSync() : await pauseEdgeSync();
+      setStatus(updated);
+      setNotice(updated.local_paused ? 'Local pause enabled.' : 'Local pause cleared.');
       notifyCatalogChanged('edge');
       await load();
     } catch (err) {
@@ -325,9 +323,7 @@ export const CenterConnectionPage: React.FC = () => {
               <h2 className="text-[16px] font-bold text-[#111B37]">{profile?.display_name || status?.display_name || 'Edge Installation'}</h2>
               <Badge variant="neutral">Edge</Badge>
               {status?.paired ? (
-                <Badge variant={status.paused ? 'warning' : 'good'}>
-                  {status.paused ? 'Sync paused' : status.link_status || 'Paired'}
-                </Badge>
+                <Badge variant={connection.variant}>{connection.label}</Badge>
               ) : (
                 <Badge variant="neutral">Unpaired</Badge>
               )}
@@ -442,11 +438,11 @@ export const CenterConnectionPage: React.FC = () => {
               <Button
                 variant="secondary"
                 size="sm"
-                icon={status.paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
+                icon={status.local_paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
                 onClick={() => void handlePauseToggle()}
                 disabled={actionPending}
               >
-                {status.paused ? 'Resume sync' : 'Pause sync'}
+                {status.local_paused ? 'Resume local sync' : 'Pause local sync'}
               </Button>
               <Button
                 variant="secondary"
@@ -473,8 +469,10 @@ export const CenterConnectionPage: React.FC = () => {
               <div className="font-semibold text-[#111B37]">{status.export_scope?.denied_signal_ids.length ?? 0}</div>
             </div>
             <div>
-              <div className="text-[#657794]">State</div>
-              <div className="font-semibold text-[#111B37]">{status.paused ? 'Paused' : 'Active'}</div>
+              <div className="text-[#657794]">Sync policy</div>
+              <div className="font-semibold text-[#111B37]">
+                {status.security_suspended ? 'Suspended' : status.effective_paused || status.paused ? 'Paused' : 'Enabled'}
+              </div>
             </div>
           </div>
         </Card>

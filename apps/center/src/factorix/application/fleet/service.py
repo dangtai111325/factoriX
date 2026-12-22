@@ -1134,16 +1134,19 @@ async def get_pairing_status(session: AsyncSession, *, tenant_id: UUID, request_
     }
 
 
+def _heartbeat_status(last_seen: datetime | None, *, missing: str, active: str) -> str:
+    if last_seen is None:
+        return missing
+    if (utcnow() - last_seen).total_seconds() > HEARTBEAT_OFFLINE_AFTER_S:
+        return "OFFLINE"
+    return active
+
+
 def _effective_link_status(row: dict[str, Any]) -> str:
     st = str(row.get("link_status") or "OFFLINE")
     if st in {"REVOKED", "AUTH_ERROR", "INCOMPATIBLE", "PAIRING", "UNPAIRED"}:
         return st
-    last_seen = row.get("last_seen_at")
-    if last_seen is None:
-        return "OFFLINE"
-    if (utcnow() - last_seen).total_seconds() > HEARTBEAT_OFFLINE_AFTER_S:
-        return "OFFLINE"
-    return st
+    return _heartbeat_status(row.get("last_seen_at"), missing="OFFLINE", active=st)
 
 
 def _serialize_fleet_row(row: dict[str, Any]) -> dict[str, Any]:
@@ -1719,7 +1722,10 @@ async def get_sync_status(session: AsyncSession, *, tenant_id: UUID) -> dict[str
             "center_paused": bool(trust.get("center_paused")) if trust else False,
             "security_suspended": bool(trust.get("security_suspended")) if trust else False,
             "effective_paused": bool((trust.get("local_paused") or trust.get("center_paused") or trust.get("security_suspended") or trust.get("sync_paused"))) if trust else False,
-            "link_status": "UNPAIRED" if trust is None else ("ONLINE" if trust.get("last_heartbeat_at") else "PAIRING"),
+            "link_status": (
+                _heartbeat_status(trust.get("last_heartbeat_at"), missing="PAIRING", active="ONLINE")
+                if trust is not None else "UNPAIRED"
+            ),
             "center": {
                 "installation_id": str(trust["peer_installation_id"]),
                 "label": trust.get("peer_label") or "Center",

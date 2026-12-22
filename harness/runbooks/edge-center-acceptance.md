@@ -8,6 +8,12 @@ On an isolated Edge, create an empty zone and a separate machine. Submit a move 
 
 Run `test_http_commit_boundary.py` in the unit suite and `test_move_and_archive_cannot_leave_an_active_child_under_an_archived_parent` in the guarded PostgreSQL integration suite. Integration tests reset the test database. Use an isolated test deployment with the repository safety guards enabled.
 
+## Verify an interrupted Center link
+
+On a disposable deployment, record the last successful heartbeat and the acknowledged operational sequence on each Edge. Stop only Center. Keep local acquisition running. After more than 20 seconds without a successful heartbeat, refresh Center Connection and Sync Health on Edge. Expect OFFLINE, a visible link warning and unchanged pairing. Check that live local data continues and pending work accumulates. Restart Center, confirm ONLINE after a new acknowledgement and wait for the contiguous applied sequence to pass the outage window. Check freshness separately. An online link does not guarantee an empty queue. Verify local pause separately from the effective pause and security state.
+
+Run the heartbeat boundary tests in `test_sync_heartbeat.py` and the UI cases in `centerLink.test.ts`.
+
 ## Establish ownership and reconcile changes
 
 1. Choose two distinct origins with identical resource codes. Capture their source IDs, parent chains, active bindings, visible signals, history policy and latest timestamps. Record the Center-owned parent and mount roots. Check that each branch identifies its origin without relying on color.
