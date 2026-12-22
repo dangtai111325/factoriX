@@ -1812,7 +1812,7 @@ export const AddDataWizardPage: React.FC = () => {
                     emptyRow(protocol, {
                       topic: protocol === 'mqtt' ? activeSample?.topic || (/[#+]/.test(mqttTopicFilter) ? '' : mqttTopicFilter) : undefined,
                       path: protocol === 'http' ? httpPath : undefined,
-                      jsonpath: isJson ? '$.' : undefined,
+                      jsonpath: isJson ? '' : undefined,
                     }),
                   ]);
                   invalidateTest();
@@ -2003,7 +2003,7 @@ export const AddDataWizardPage: React.FC = () => {
               </Button>
             </div>
             <TestResultPanel running={testing} runningLabel="The collector is reading the source…" result={testResult} successLabel={protocol === 'sql_database' ? 'SQL Snapshot query preview passed' : 'All fields were read from the source'} />
-            {testResult && (
+            {fields.length > 0 && (
               <div className="border border-slate-200 rounded-lg overflow-x-auto">
                 <table className="w-full min-w-[480px] text-left text-[11px]">
                   <thead>
@@ -2022,7 +2022,7 @@ export const AddDataWizardPage: React.FC = () => {
                         <td className="py-1.5 px-3 text-[#657794] break-all">{buildAddressSummary(row, protocol)}</td>
                         <td className="py-1.5 px-3">{row.dataType}</td>
                         <td className="py-1.5 px-3 break-all">{row.unit.trim() || '—'}</td>
-                        <td className={`py-1.5 px-3 break-all ${liveValues[row.id] !== undefined ? 'text-emerald-700' : 'text-slate-400'}`}>{liveValues[row.id] ?? 'not returned'}</td>
+                        <td className={`py-1.5 px-3 break-all ${liveValues[row.id] !== undefined ? 'text-emerald-700' : 'text-slate-400'}`}>{testing ? 'Reading…' : !testResult ? 'Not tested' : liveValues[row.id] ?? 'Not returned'}</td>
                       </tr>
                     ))}
                   </tbody>
