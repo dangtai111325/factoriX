@@ -900,6 +900,25 @@ async def replica_recorded_targets(session: AsyncSession, tenant_id: UUID, canon
     return out
 
 
+async def visible_recording_rows(
+    session: AsyncSession, tenant_id: UUID, rows: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Check each physical target against current grants before exposing mirror metadata."""
+    mirrors = {r["canonical_source_id"] for r in rows if r.get("source_origin") == "REPLICA"}
+    if not mirrors:
+        return rows
+    targets = await replica_recorded_targets(session, tenant_id, list(mirrors))
+    allowed = {
+        (ref, target["database"], target["subtable"], target["column"])
+        for ref, columns in targets.items() for target in columns
+    }
+    return [
+        r for r in rows if r.get("source_origin") != "REPLICA" or (
+            r["canonical_source_id"], r["physical_db"], r["physical_name"], r["target_column"]
+        ) in allowed
+    ]
+
+
 async def bound_model_fields(session: AsyncSession, tenant_id: UUID) -> dict[tuple[str, str], dict[str, Any]]:
     """Active owners of model fields: ``(model_id, field_path) -> {database, subtable, column}``."""
     rows = await fetch_all(

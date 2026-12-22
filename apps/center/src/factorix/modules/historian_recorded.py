@@ -82,20 +82,7 @@ async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
         """,
         {"tenant_id": tenant_id},
     )
-    # A Stored picker must never advertise a column its own query would reject.
-    mirrors = {r["canonical_source_id"] for r in rows if r.get("source_origin") == "REPLICA"}
-    if not mirrors:
-        return rows
-    targets = await SB.replica_recorded_targets(session, tenant_id, list(mirrors))
-    allowed = {
-        (ref, target["database"], target["subtable"], target["column"])
-        for ref, columns in targets.items() for target in columns
-    }
-    return [
-        r for r in rows if r.get("source_origin") != "REPLICA" or (
-            r["canonical_source_id"], r["physical_db"], r["physical_name"], r["target_column"]
-        ) in allowed
-    ]
+    return await SB.visible_recording_rows(session, tenant_id, rows)
 
 
 async def subtable_column_units(

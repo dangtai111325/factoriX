@@ -3220,6 +3220,20 @@ async def test_real_pg_picker_same_name_origins_and_missing_identity():
             await _map_signal(session,tid,origin,otid,source,mapped,with_catalog=False)
             await _sql(session,"INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type) VALUES (:id,:tid,:oi,:source,:rid,'power','Power','float64')",id=mapped,tid=tid,oi=origin,source=source,rid=rid)
             origins.append((origin,otid,rid,mapped,empty))
+            obj_id = uuid4()
+            subtable = f"power_{len(origins)}"
+            await _sql(session, """INSERT INTO storage_objects
+                (id, tenant_id, object_type, physical_db, physical_name, parent_name, display_name,
+                 description, status, schema_json, tags_json, recording_json, binding_revision, revision, created_at, updated_at)
+                VALUES (:id, :tid, 'subtable', 'test_db', :sub, 'power', :sub, '', 'ACTIVE',
+                        '{}', '{}', '{}', 1, 1, now(), now())""", id=obj_id, tid=tid, sub=subtable)
+            await _sql(session, """INSERT INTO storage_bindings
+                (id, tenant_id, subtable_id, physical_db, physical_subtable, canonical_source_id,
+                 source_kind, target_column, policy_config_json, status)
+                VALUES (:id, :tid, :obj, 'test_db', :sub, :source, 'signal', 'value',
+                        jsonb_build_object('source_origin', 'REPLICA', 'origin_installation_id', CAST(:origin AS text)),
+                        'ACTIVE')""", id=uuid4(), tid=tid, obj=obj_id, sub=subtable, source=f'sig:{mapped}', origin=str(origin))
+        from factorix.transport.http.routers.storage.common import _bindings_of
         service=StorageBindingService()
         expected={str(row[3]) for row in origins}
         async def check(ids):
@@ -3227,6 +3241,15 @@ async def test_real_pg_picker_same_name_origins_and_missing_identity():
             assert {r['signal_id'] for r in result['sources']}==ids
             page=await list_unified_signals(session,tid,query='Power',limit=20)
             assert page['total']==len(ids) and {r['id'] for r in page['items']}==ids
+            for index, (peer, _, _, signal, _) in enumerate(origins, 1):
+                bindings = await _bindings_of(session, tid, 'test_db', f'power_{index}')
+                if str(signal) not in ids:
+                    assert bindings == []
+                    continue
+                binding, = bindings
+                assert binding['signal_id'] == str(signal) and binding['signal_key'] == 'power'
+                assert binding['origin_installation_id'] == str(peer)
+                assert binding['read_only'] and binding['source_origin'] == 'REPLICA'
         await check(expected)
         for origin,otid,rid,mapped,empty in origins:
             page=await list_unified_signals(session,tid,origin_installation_id=str(origin),resource_id=str(rid),query='Power',limit=20)

@@ -532,20 +532,23 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback(compu
             # Baseline: A/B Raw inherit on (buckets 0 and 1); formula/model D = A + B (Raw off from creation).
             await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=3, t_bucket=buckets[0], a_val=1.0, b_val=2.0, seq=10)
             await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[0] + timedelta(seconds=1))
-            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=6, t_bucket=buckets[1], a_val=10.0, b_val=20.0, seq=20)
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=6,
+                                  t_bucket=buckets[0] + timedelta(seconds=2), a_val=4.0, b_val=5.0, seq=15)
+            # An additional acquisition inside the five-second interval updates Raw and Live.
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=9, t_bucket=buckets[1], a_val=10.0, b_val=20.0, seq=20)
             await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[1] + timedelta(seconds=1))
 
             cat = worker._catalogs[tenant_id]
             assert cat.raw_inherit[sig_a] is True and cat.raw_inherit[sig_b] is True and cat.raw_inherit[sig_d] is False
             old_a = await _raw_values(td, db_name, sig_a, t0 - timedelta(seconds=1), t0 + timedelta(seconds=9))
             old_b = await _raw_values(td, db_name, sig_b, t0 - timedelta(seconds=1), t0 + timedelta(seconds=9))
-            assert old_a == [1.0, 10.0] and old_b == [2.0, 20.0]
+            assert old_a == [1.0, 4.0, 10.0] and old_b == [2.0, 5.0, 20.0]
 
             # Versioned bulk Raw OFF for A/B only.
             actor = uuid4()
             versions = await _set_raw_inherit(sa_maker, tenant_id, actor, {sig_a: 1, sig_b: 1}, False)
             await _wait_catalog_invalidated(worker, tenant_id)
-            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=9, t_bucket=buckets[2], a_val=100.0, b_val=200.0, seq=30)
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=12, t_bucket=buckets[2], a_val=100.0, b_val=200.0, seq=30)
             await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[2] + timedelta(seconds=1))
 
             cat = worker._catalogs[tenant_id]
@@ -553,8 +556,8 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback(compu
             assert await _raw_values(td, db_name, sig_a, t0 + timedelta(seconds=10), t0 + timedelta(seconds=14)) == []
             assert await _raw_values(td, db_name, sig_b, t0 + timedelta(seconds=10), t0 + timedelta(seconds=14)) == []
             # Old Raw rows are preserved while off.
-            assert await _raw_values(td, db_name, sig_a, t0 - timedelta(seconds=1), t0 + timedelta(seconds=14)) == [1.0, 10.0]
-            assert await _raw_values(td, db_name, sig_b, t0 - timedelta(seconds=1), t0 + timedelta(seconds=14)) == [2.0, 20.0]
+            assert await _raw_values(td, db_name, sig_a, t0 - timedelta(seconds=1), t0 + timedelta(seconds=14)) == [1.0, 4.0, 10.0]
+            assert await _raw_values(td, db_name, sig_b, t0 - timedelta(seconds=1), t0 + timedelta(seconds=14)) == [2.0, 5.0, 20.0]
 
             # Versioned bulk Raw ON for A/B: new Raw rows resume; the Off bucket stays a gap.
             async with sa_maker() as session:
@@ -569,20 +572,20 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback(compu
 
             await _set_raw_inherit(sa_maker, tenant_id, actor, versions, True)
             await _wait_catalog_invalidated(worker, tenant_id)
-            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=12, t_bucket=buckets[3], a_val=1000.0, b_val=2000.0, seq=40)
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=15, t_bucket=buckets[3], a_val=1000.0, b_val=2000.0, seq=40)
             await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[3] + timedelta(seconds=1))
             cat = worker._catalogs[tenant_id]
             assert cat.raw_inherit[sig_a] is True and cat.raw_inherit[sig_b] is True and cat.raw_inherit[sig_d] is False
 
         await worker.stop(drain_timeout_s=5.0)
-        assert worker.metrics.tdengine_writes == 10
+        assert worker.metrics.tdengine_writes == 13
         assert await _raw_values(
             td, db_name, seeded["sig_c"], t0 - timedelta(seconds=1), t0 + timedelta(seconds=20),
-        ) == [10.0, 20.0, 30.0, 40.0]
+        ) == [10.0, 15.0, 20.0, 30.0, 40.0]
         assert worker.metrics.formula_writes == 0
         worker = None
-        assert await _raw_values(td, db_name, sig_a, t0 - timedelta(seconds=1), t0 + timedelta(seconds=20)) == [1.0, 10.0, 1000.0]
-        assert await _raw_values(td, db_name, sig_b, t0 - timedelta(seconds=1), t0 + timedelta(seconds=20)) == [2.0, 20.0, 2000.0]
+        assert await _raw_values(td, db_name, sig_a, t0 - timedelta(seconds=1), t0 + timedelta(seconds=20)) == [1.0, 4.0, 10.0, 1000.0]
+        assert await _raw_values(td, db_name, sig_b, t0 - timedelta(seconds=1), t0 + timedelta(seconds=20)) == [2.0, 5.0, 20.0, 2000.0]
         assert op_subtable_name(sig_d, "float64") not in await td.list_subtables(db_name)
 
         # Managed INTERVAL atomic same-body readback: exactly one row per bucket with a, b, d from one body.

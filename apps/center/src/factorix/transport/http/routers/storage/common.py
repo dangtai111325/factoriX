@@ -11,6 +11,7 @@ from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.modules.storage_bindings import visible_recording_rows
 from factorix.modules.storage_dsl import tenant_td_database
 from factorix.modules.storage_objects import StorageObjectError
 from factorix.modules.common import fetch_all, fetch_one
@@ -64,7 +65,9 @@ async def _bindings_of(sess: AsyncSession, tenant_id: UUID, db: str, sub: str) -
     rows = await fetch_all(
         sess,
         """
-        SELECT b.id, b.source_kind, b.canonical_source_id, b.target_column, b.signal_id, b.model_id,
+        SELECT b.id, b.source_kind, b.canonical_source_id, b.target_column,
+               COALESCE(b.signal_id, rs.center_id) AS signal_id, COALESCE(b.model_id, rm.center_id) AS model_id,
+               b.physical_db, b.physical_subtable AS physical_name, b.policy_config_json->>'source_origin' AS source_origin,
                b.model_field_path, b.row_assembly_policy, b.policy_config_json, b.status, b.source_data_type,
                COALESCE(m.display_name, rm.name) AS model_name,
                COALESCE(s.key, rs.key) AS signal_key,
@@ -73,10 +76,16 @@ async def _bindings_of(sess: AsyncSession, tenant_id: UUID, db: str, sub: str) -
                COALESCE(rm.origin_installation_id, rs.origin_installation_id) AS origin_installation_id,
                COALESCE(fim.label, fis.label) AS origin_label
         FROM storage_bindings b
-        LEFT JOIN output_groups m ON m.id = b.model_id
-        LEFT JOIN signal_definitions s ON s.id = b.signal_id
-        LEFT JOIN replica_models rm ON rm.tenant_id = b.tenant_id AND rm.center_id = b.model_id
-        LEFT JOIN replica_signals rs ON rs.tenant_id = b.tenant_id AND rs.center_id = b.signal_id
+        LEFT JOIN output_groups m ON m.id = b.model_id AND m.tenant_id = b.tenant_id
+        LEFT JOIN signal_definitions s ON s.id = b.signal_id AND s.tenant_id = b.tenant_id
+        LEFT JOIN replica_models rm ON rm.tenant_id = b.tenant_id AND b.model_id IS NULL
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND b.canonical_source_id=concat('mod:',rm.center_id::text,chr(58),b.model_field_path)
+          AND b.policy_config_json->>'origin_installation_id'=rm.origin_installation_id::text
+        LEFT JOIN replica_signals rs ON rs.tenant_id = b.tenant_id AND b.signal_id IS NULL
+          AND b.policy_config_json->>'source_origin'='REPLICA'
+          AND b.canonical_source_id=concat('sig:',rs.center_id::text)
+          AND b.policy_config_json->>'origin_installation_id'=rs.origin_installation_id::text
         LEFT JOIN fleet_installations fim ON fim.tenant_id = b.tenant_id
          AND fim.origin_installation_id = rm.origin_installation_id
         LEFT JOIN fleet_installations fis ON fis.tenant_id = b.tenant_id
@@ -87,7 +96,7 @@ async def _bindings_of(sess: AsyncSession, tenant_id: UUID, db: str, sub: str) -
         {"tenant_id": tenant_id, "db": db, "sub": sub},
     )
     out = []
-    for r in rows:
+    for r in await visible_recording_rows(sess, tenant_id, rows):
         cfg = r.get("policy_config_json")
         if isinstance(cfg, str):
             try:
