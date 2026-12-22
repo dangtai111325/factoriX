@@ -208,6 +208,7 @@ async def _latest_ids_worker(queue: "asyncio.Queue[tuple[str, list[str]]]") -> N
                 raise
             except Exception:  # noqa: BLE001
                 logger.warning("Live push of %d committed signal(s) failed", len(tid_ids), exc_info=True)
+                _resync("notify_read_failed", tid)
 
 
 def _latest_ids_request(msg: LatestIdsV2) -> tuple[str, list[str]]:
@@ -310,7 +311,40 @@ def _hub_events(channel: str, msg: StreamEventsV1 | HealthChanged | LatestIdsV2 
     return []
 
 
-async def _pg_notify_bridge_loop() -> None:
+def _resync(reason: str, tenant: str | None = None) -> None:
+    for channel in tuple(hub.channels):
+        if tenant is None or channel.tenant_id == tenant:
+            channel.offer({"type": "resync", "reason": reason})
+
+
+def _queue_latest(
+    queue: asyncio.Queue[tuple[str, list[str]]],
+    request: tuple[str, list[str]],
+    *,
+    is_leader: bool,
+) -> None:
+    tenant, ids = request
+    if is_leader:
+        from factorix.transport.background.live_worker import note_committed_ids
+
+        note_committed_ids(tenant, "signal", ids)
+    else:
+        # The passive listener has no model engine. Read only subscribed signals.
+        # New subscriptions always start with a committed snapshot.
+        subscribers = [ch.signals for ch in hub.channels if ch.tenant_id == tenant and ch.signals]
+        if not subscribers:
+            return
+        wanted = [sid for sid in ids if any(sid in signals for signals in subscribers)]
+        if not wanted:
+            return
+        request = (tenant, wanted)
+    try:
+        queue.put_nowait(request)
+    except asyncio.QueueFull:
+        _resync("notify_overflow", tenant)
+
+
+async def _pg_notify_bridge_loop(*, is_leader: bool) -> None:
     """Subscribe to PG LISTEN/NOTIFY channels so out-of-process IngestionWorker pushes /stream live.
 
     Accepts the v1 ``{"events": [...]}`` payload, health payloads, and the v2 ``latest_ids`` payload
@@ -351,17 +385,12 @@ async def _pg_notify_bridge_loop() -> None:
                         try:
                             catalog_queue.put_nowait(_config_changed_request(payload))
                         except asyncio.QueueFull:
-                            logger.debug("Catalog change queue full; dropping one notification")
+                            tenant, _ = _config_changed_request(payload)
+                            _resync("catalog_overflow", tenant)
                         return
                     msg = parse_stream_events(payload) if channel == Channel.STREAM_EVENTS else parse_health_changed(payload)
                     if isinstance(msg, LatestIdsV2):
-                        request = _latest_ids_request(msg)
-                        from factorix.transport.background.live_worker import note_committed_ids
-                        note_committed_ids(request[0], "signal", request[1])
-                        try:
-                            ids_queue.put_nowait(request)
-                        except asyncio.QueueFull:
-                            logger.warning("Live push queue full; dropping %d signal id(s)", len(request[1]))
+                        _queue_latest(ids_queue, _latest_ids_request(msg), is_leader=is_leader)
                         return
                     events = _hub_events(channel, msg)
                     if events:
@@ -383,8 +412,7 @@ async def _pg_notify_bridge_loop() -> None:
                 if had_connection:
                     _bridge_state["reconnects"] += 1
                     logger.info("PG NOTIFY bridge reconnected; asking browsers to resync")
-                    for channel in list(hub.channels):
-                        channel.offer({"type": "resync", "reason": "notify_bridge_reconnected"})
+                    _resync("notify_bridge_reconnected")
                 had_connection = True
                 while not stop_ev.is_set() and not conn.is_closed():
                     try:
@@ -409,6 +437,7 @@ async def _pg_notify_bridge_loop() -> None:
                     except Exception:  # noqa: BLE001
                         conn.terminate()
     finally:
+        _bridge_state["connected"] = False
         worker.cancel()
         catalog_worker.cancel()
         try:
