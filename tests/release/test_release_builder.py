@@ -964,3 +964,11 @@ def test_interrupted_rebuild_fails_closed(tmp_path):
     (root / ".rebuild-pending.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="interrupted"):
         inventory.read_index(root)
+
+
+def test_acceptance_does_not_probe_unrelated_services_by_default(monkeypatch):
+    from tools.release import validation
+
+    monkeypatch.delenv("FACTORIX_ACCEPTANCE_PROBE_8080", raising=False)
+    monkeypatch.setattr(validation, "Http", lambda *_: pytest.fail("Unrequested host probe"))
+    assert validation.Acceptance._probe_8080(None)["disabled"] is True

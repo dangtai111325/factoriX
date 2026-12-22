@@ -929,6 +929,9 @@ class Acceptance:
         return snapshot
 
     def _probe_8080(self) -> dict[str, Any]:
+        # A shared build host may have unrelated services on the default port.
+        if os.environ.get("FACTORIX_ACCEPTANCE_PROBE_8080") != "1":
+            return {"reachable": False, "disabled": True, "detail": "Optional host probe is not enabled"}
         started = time.monotonic()
         try:
             client = Http("http://127.0.0.1:8080")
@@ -2611,7 +2614,8 @@ class Acceptance:
         if not before.get("reachable"):
             self.runner.set(
                 "SEN-02", "SKIP",
-                "No existing service answered on 127.0.0.1:8080 before acceptance; nothing to observe",
+                "Optional host probe is not enabled" if before.get("disabled")
+                else "No service answered on 127.0.0.1:8080 before acceptance",
                 evidence=evidence,
             )
             return

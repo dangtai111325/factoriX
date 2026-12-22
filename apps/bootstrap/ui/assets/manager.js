@@ -640,7 +640,7 @@ export function createManager({ rail, stage, initialInstance = null, onNewInstal
     }
 
     if (!state.storage && !state.storageError) {
-      body.append(loading('Reading owned resources and daemon usage…'));
+      body.append(loading('Reading owned resources and available space…'));
     }
 
     if (state.storage) {
@@ -683,15 +683,18 @@ export function createManager({ rail, stage, initialInstance = null, onNewInstal
         );
       }
 
-      if (typeof data.daemon_usage === 'string' && data.daemon_usage.trim()) {
-        body.append(
-          card({
-            title: 'Docker disk usage',
-            note: 'Reported by the daemon, unchanged.',
-            children: el('pre', { class: 'log', text: data.daemon_usage.trim() }),
-          }),
-        );
-      }
+      const capacity = (free, total) =>
+        Number.isFinite(free) && Number.isFinite(total) ? `${bytes(free)} free of ${bytes(total)}` : 'Unavailable';
+      body.append(
+        card({
+          title: 'Available space',
+          note: 'The Docker data disk may be separate from the host disk. Check Docker Desktop if its capacity is unavailable.',
+          children: keyValues([
+            ['Manager disk', capacity(data.host_available_bytes, data.host_capacity_bytes)],
+            ['Docker data disk', capacity(data.docker_available_bytes, data.docker_capacity_bytes)],
+          ]),
+        }),
+      );
     }
 
     body.append(

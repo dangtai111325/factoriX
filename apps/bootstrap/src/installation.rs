@@ -403,7 +403,18 @@ pub fn manage(
         "resources" | "storage" | "cleanup-preview" => {
             let mut o = json!({"instance":id,"resources":j.owned_resources,"protected_volumes":lifecycle::VOLUMES,"estimated_reclaimable":null,"docker_logical_reclaimed":null,"host_free_space_delta":null,"note":"Unknown or persistent resources are protected. No safe cleanup candidate is currently recorded."});
             if action == "storage" {
-                o["daemon_usage"] = json!(d.text(&["system", "df", "--format", "{{json .}}"])?);
+                // Docker system df traverses unrelated volumes and can block on busy hosts.
+                // Capacity is a filesystem property, never an estimate of reclaimable data.
+                o["host_available_bytes"] = json!(fs2::available_space(&root)?);
+                o["host_capacity_bytes"] = json!(fs2::total_space(&root)?);
+                #[cfg(target_os = "linux")]
+                {
+                    let path = d.run(&["info", "--format", "{{.DockerRootDir}}"], None, 5).ok();
+                    let docker_root = path.as_deref().map(str::trim).map(Path::new)
+                        .filter(|p| p.is_absolute() && p.is_dir());
+                    o["docker_available_bytes"] = json!(docker_root.and_then(|p| fs2::available_space(p).ok()));
+                    o["docker_capacity_bytes"] = json!(docker_root.and_then(|p| fs2::total_space(p).ok()));
+                }
             }
             return Ok(o);
         }
