@@ -997,6 +997,7 @@ const StudioEditor: React.FC<{ initial: DashboardDetail; reloadPage: () => void 
                     {leftTab === 'data' && (
                       <DataPanel
                         navigation={sourceNavigation}
+                        document={doc}
                         selected={
                           selected ||
                           (dataHostObject

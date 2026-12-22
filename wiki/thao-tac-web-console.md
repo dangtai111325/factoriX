@@ -45,6 +45,12 @@
 - **Dashboard view**: **All dashboards** về danh sách, **Kiosk** dành cho màn hình hiển thị, **Edit** sang Studio theo quyền. **Dashboard time range** và **History refresh** điều khiển truy vấn lịch sử; giá trị live vẫn theo cập nhật đến. **Refresh now** yêu cầu tải lại. Data thiếu có thể do phạm vi, binding, recording hoặc thời gian, không nhất thiết do widget.
 - **Studio**: **Rename** sửa tiêu đề draft; **Undo / Redo** lùi/tiến thay đổi khi có lịch sử. **Zoom fit / Hide grid** đổi cách nhìn canvas. Tab **Widgets** thêm Values/Status/Trends/Comparison/Distribution; **Symbols / Import symbol** dùng PNG hoặc SVG tĩnh; **Shapes** có Rectangle, Rounded Box, Ellipse, Decision Diamond, Line, Arrow, Text Label; **Layers** chọn đối tượng theo lớp. **Data** yêu cầu chọn widget rồi chọn Collector hoặc Models và kiểu dữ liệu. **Variables / Add variable** khai báo lựa chọn dùng lại trong dashboard; **Settings** chỉnh mô tả/theme. Dùng **Preview**, **Validate** trước **Save** draft; **Publish** mới đưa revision cho người xem. **Save as template** tạo mẫu sử dụng lại, không thay revision xuất bản. Đọc trạng thái Draft, Published và Saved trước khi thoát; **More actions** phụ thuộc loại dashboard và quyền.
 
+### Thêm liên tiếp nhiều nguồn cho dashboard
+
+Trong **Data**, chọn widget rồi tìm theo tên, mã máy, đường dẫn tài sản, Edge, đơn vị, chất lượng hoặc nhãn đã đặt cho binding. Có thể nhập nhiều từ, chẳng hạn “KF-301 good”, hoặc tìm tên widget đã dùng nguồn đó. Bộ lọc chất lượng dựa trên thời điểm tải danh mục. Dùng **Reload sources** để cập nhật. Xem nguồn và quyền hiện tại trước khi thêm.
+
+Hai tab **Data Collector** và **Data Models** giữ từ khóa riêng trong phiên biên tập. Khi trở lại tab, Studio tra lại ID đã chọn trong danh mục hiện có. Mở **Used in this draft** để xem các widget và đối tượng Canvas trỏ trực tiếp tới nguồn trong bản nháp. Vai trò và biến động chỉ xác định được sau khi chọn ngữ cảnh nên không được tính như liên kết cố định.
+
 ### Tìm và dùng ký hiệu trong Studio
 
 Trong Dashboard Studio, chọn bố cục Process Canvas và mở **Symbols**. Thư viện có 82 ký hiệu thuộc 11 nhóm, gồm 13 thiết bị từ bộ bản vẽ xi măng Edge 02 và 8 thiết bị bổ sung cho vận chuyển, phân ly và lọc bụi. Chọn **Cement** trong bộ lọc ngành rồi tìm “cân băng”, “can bang” hoặc “weigh feeder”. Bấm để thêm giữa màn hình hoặc kéo đến vị trí cần đặt. Mở **All industries** khi cần tìm ngoài ngành vừa chọn.

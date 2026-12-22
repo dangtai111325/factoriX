@@ -13,6 +13,7 @@ import { SymbolDrawing } from '../../../features/dashboard/canvas/SymbolRenderer
 import { RegistryIcon } from '../../../features/dashboard/icons';
 import { setDraggingWidgetType } from '../../../features/dashboard/components/DashboardCanvas';
 import { RefreshSelect, ResourceSelect, TimeRangePicker } from '../../../features/dashboard/components/controls';
+import { dashboardUsage } from '../../../features/dashboard/sourceSearch';
 import { SourcePicker, type SourceNavigation } from '../../../features/dashboard/components/SourcePicker';
 import { VARIABLE_ID_RE } from '../../../features/dashboard/document';
 import { CATEGORY_LABEL, CATEGORY_ORDER, useSymbolTypes } from '../../../features/dashboard/registry';
@@ -108,11 +109,12 @@ export const WidgetsPanel: React.FC<{
 
 export const DataPanel: React.FC<{
   navigation: SourceNavigation;
+  document: DashboardDocument;
   selected: DashboardWidget | null;
   selectedDef: WidgetTypeDef | undefined;
   onAdd: (item: SourceItem, role?: string) => void;
-}> = ({ navigation, selected, selectedDef, onAdd }) => {
-  const [sel, setSel] = useState<SourceItem | null>(null);
+}> = ({ navigation, document, selected, selectedDef, onAdd }) => {
+  const usage = useMemo(() => dashboardUsage(document), [document]);
   const max = selectedDef?.data.max_bindings ?? 0;
   const full = selected ? selected.bindings.length >= max : true;
   const used = useMemo(
@@ -145,8 +147,9 @@ export const DataPanel: React.FC<{
         navigation={navigation}
         className="flex-1"
         acceptKinds={selectedDef?.data.value_kinds || []}
-        selectedToken={sel?.token ?? null}
-        onSelect={setSel}
+        usage={usage}
+        selectedToken={navigation.selection[navigation.tab]}
+        onSelect={(item) => navigation.setSelection((prev) => ({ ...prev, [navigation.tab]: item?.token ?? null }))}
         onPick={(item) => canBind && onAdd(item, roles?.length ? firstOpenRole(selected!, selectedDef!) : undefined)}
         usedTokens={used}
         actions={(item) =>

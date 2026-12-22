@@ -13,6 +13,7 @@ import { edgeBranchPresentation, edgeBranchContainerStyle, edgeBranchRowStyle, v
 import { useInstallation } from '../../installation';
 import { useApp } from '../../../store/AppContext';
 import { subscribeSignals, type LatestMsg } from '../../../lib/liveStream';
+import { matchesSource, normalizeSearch, sourcePath, type Usage } from '../sourceSearch';
 import { qualityDot } from '../../../pages/historian/SeriesPicker';
 import { SearchInput, Segmented } from '../../../pages/historian/hsUi';
 import { getModelLatest } from '../api';
@@ -72,8 +73,10 @@ export function useSourceNavigation() {
   const [tab, setTab] = useState<Tab>('signal');
   const [expanded, setExpanded] = useState<Set<string> | null>(null);
   const [openModels, setOpenModels] = useState<Set<string>>(new Set());
+  const [queries, setQueries] = useState({ signal: '', model: '' });
+  const [selection, setSelection] = useState<Record<Tab, string | null>>({ signal: null, model: null });
   const positions = useRef({ signal: 0, model: 0 });
-  return { tab, setTab, expanded, setExpanded, openModels, setOpenModels, positions };
+  return { tab, setTab, expanded, setExpanded, openModels, setOpenModels, positions, queries, setQueries, selection, setSelection };
 }
 
 export type SourceNavigation = ReturnType<typeof useSourceNavigation>;
@@ -90,18 +93,19 @@ export interface SourcePickerProps {
   actions?: (item: SourceItem) => React.ReactNode;
   /** Tokens already used (marked in the list). */
   usedTokens?: Set<string>;
+  usage?: Usage;
   className?: string;
   compact?: boolean;
 }
 
-export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKinds = [], selectedToken, onSelect, onPick, actions, usedTokens, className = '', compact }) => {
+export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKinds = [], selectedToken, onSelect, onPick, actions, usedTokens, usage, className = '', compact }) => {
   const { catalog, loading, error, reload, byToken, models } = useSourceCatalog();
   const { profile } = useInstallation();
   const { resources: sharedResources } = useApp();
   const localNavigation = useSourceNavigation();
-  const { tab, setTab, expanded, setExpanded, openModels, setOpenModels, positions } = navigation ?? localNavigation;
+  const { tab, setTab, expanded, setExpanded, openModels, setOpenModels, positions, queries, setQueries } = navigation ?? localNavigation;
+  const query = queries[tab];
   const listRef = useRef<HTMLDivElement>(null);
-  const [query, setQuery] = useState('');
   // The first accepted kind of the target is the preferred filter (contract §4).
   const acceptKey = acceptKinds.join(',');
   const [kind, setKind] = useState<ValueKindFilter>(() => preferredKind(acceptKinds));
@@ -180,7 +184,8 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
       return next;
     });
 
-  const selected = selectedToken ? byToken.get(selectedToken) || null : null;
+  const candidate = selectedToken ? byToken.get(selectedToken) : undefined;
+  const selected = candidate && kindAccepted(itemKind(candidate), acceptKinds) ? candidate : null;
 
   const leaf = (it: SourceItem, depth: number, fieldMode?: 'mapping' | 'calculated' | null, branch?: EdgeBranchPresentation) => {
     const itemKind = itemKind_(it);
@@ -189,7 +194,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
     const dot = qualityDot(it.quality, it.freshness);
     const used = usedTokens?.has(it.token);
     const name = it.kind === 'model_field' ? it.field_path || it.key : it.key || it.label;
-    const sub = String(it.value_type || '').toLowerCase();
+    const sub = [it.value_type?.toLowerCase(), it.unit].filter(Boolean).join(' · ');
     const mirror = Boolean(it.read_only || it.provenance);
     const origin = it.origin_label || it.provenance?.origin_label || null;
     const link = it.link_status || it.provenance?.link_status || null;
@@ -290,31 +295,28 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
   };
 
   // ------------------------------------------------------------------ Data Models (flat, one entry per model)
-  const q = query.trim().toLowerCase();
+  const q = normalizeSearch(query.trim());
   const words = q ? q.split(/\s+/).filter(Boolean) : [];
 
   /** Models whose name/description matches, or that own a matching field; fields filtered by search + kind. */
   const modelList = useMemo(() => {
     const out: { model: ModelCatalogEntry; fields: SourceItem[] }[] = [];
     for (const m of models) {
-      const modelHit = !words.length || words.every((w) => `${m.display_name} ${m.description || ''}`.toLowerCase().includes(w) || m.fields.some((f) => `${f.label} ${f.field_path}`.toLowerCase().includes(w)));
-      if (!modelHit) continue;
       const fields: SourceItem[] = [];
       for (const f of m.fields) {
         const item = byToken.get(f.id);
         if (!item) continue;
         if (kind !== 'all' && itemKind(item) !== kind) continue;
-        if (words.length) {
-          const hay = `${m.display_name} ${m.description || ''} ${f.label} ${f.field_path}`.toLowerCase();
-          if (!words.every((w) => hay.includes(w))) continue;
-        }
+        const resource = item.resource_id ? resourceById.get(item.resource_id) : undefined;
+        if (words.length && !matchesSource(item, resource, words, usage,
+          [m.display_name, m.description, f.label, f.field_path].join(' '))) continue;
         fields.push(item);
       }
       if (!fields.length && words.length) continue;
       out.push({ model: m, fields });
     }
     return out.sort((a, b) => a.model.display_name.localeCompare(b.model.display_name, undefined, { numeric: true, sensitivity: 'base' }));
-  }, [models, byToken, words.join(' '), kind]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [models, byToken, words.join(' '), kind, resourceById, usage]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const modeOf = (token: string): 'mapping' | 'calculated' | null => {
     for (const m of models) {
@@ -387,8 +389,8 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
         </div>
         <SearchInput
           value={query}
-          onChange={setQuery}
-          placeholder={tab === 'signal' ? 'Search resources or signals' : 'Search models or fields'}
+          onChange={(value) => setQueries((previous) => ({ ...previous, [tab]: value }))}
+          placeholder="Name, path, unit, quality or usage"
           ariaLabel="Search sources"
         />
         <Segmented<ValueKindFilter>
@@ -428,8 +430,7 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
           (() => {
             const hits = items.filter((it) => {
               const res = it.resource_id ? resourceById.get(it.resource_id) : undefined;
-              const hay = `${it.label} ${it.key} ${res?.name || ''} ${res?.code || ''} ${it.origin_label || res?.origin_label || ''} ${res?.path || ''}`.toLowerCase();
-              return words.every((w) => hay.includes(w));
+              return matchesSource(it, res, words, usage);
             });
             if (!hits.length) return <p className="py-8 text-center text-[12px] text-[#657794]">Nothing matches “{query}”.</p>;
             const groups = new Map<string, SourceItem[]>();
@@ -467,13 +468,13 @@ export const SourcePicker: React.FC<SourcePickerProps> = ({ navigation, acceptKi
           </>
         )}
       </div>
-      {selected && <SourcePreview item={selected} resources={resources} actions={actions} />}
+      {selected && <SourcePreview item={selected} resources={resources} actions={actions} usage={usage?.get(selected.token)} />}
     </div>
   );
 };
 
 /** Preview of the selected source: live value + quality/freshness (signals live, model fields from /latest) and capabilities. */
-const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; actions?: (item: SourceItem) => React.ReactNode }> = ({ item, resources, actions }) => {
+const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; usage?: string[]; actions?: (item: SourceItem) => React.ReactNode }> = ({ item, resources, actions, usage }) => {
   const [live, setLive] = useState<{ value: unknown; has: boolean; quality: string | null; freshness: string | null; at: number | null } | null>(null);
   const [now, setNow] = useState(Date.now());
   const mirror = Boolean(item.read_only || item.provenance);
@@ -561,6 +562,13 @@ const SourcePreview: React.FC<{ item: SourceItem; resources: SourceResource[]; a
         </span>
       </div>
       {caps && caps.notes.length > 0 && <p className="text-[10px] text-[#657794] leading-snug">{caps.notes.join(' ')}</p>}
+      {res && <p className="truncate text-[10px] text-[#465977]" title={sourcePath(res)}>{sourcePath(res)}</p>}
+      {usage?.length ? (
+        <details className="text-[11px] text-[#465977]">
+          <summary className="cursor-pointer">Used in this draft ({usage.length})</summary>
+          <ul className="max-h-24 overflow-auto">{usage.map((name) => <li key={name}>{name}</li>)}</ul>
+        </details>
+      ) : null}
       {actions && <div className="flex flex-wrap gap-1.5 pt-0.5">{actions(item)}</div>}
     </div>
   );
