@@ -17,6 +17,17 @@ export function normalizeQuality(value: unknown): QualityCode {
   return 'BAD'
 }
 
+const qualityPercent = new Intl.NumberFormat('en', { style: 'percent', maximumFractionDigits: 2 })
+
+/** Reserve 0% and 100% for exact counts, even in very large fleets. */
+export function formatGoodQualityPercent(good: number, active: number): string {
+  if (active <= 0 || good < 0 || good > active) return '—'
+  const ratio = good / active
+  if (good > 0 && ratio < 0.0001) return '<0.01%'
+  if (good < active && ratio > 0.9999) return '>99.99%'
+  return qualityPercent.format(ratio)
+}
+
 export const QUALITY_LABEL: Record<QualityCode, string> = {
   GOOD: 'Good',
   UNCERTAIN: 'Uncertain',
