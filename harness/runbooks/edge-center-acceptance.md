@@ -95,3 +95,12 @@ Use the top bar to find a known storage object. Replace the query with a unique
 non-match. While waiting for the catalog, neither clicking nor pressing Enter
 may select the old storage page. Check local sections remain usable. Try a
 one-character query, Escape, then reopen. Verify against the current bundle.
+
+### Interrupted JSON writes
+
+Use apps/web/tests/writeConfirmation.test.ts to exercise a lost response before
+and after HTTP headers. Verify that an incomplete body cannot acknowledge a
+dashboard write. A successful guarded update returns the same dashboard, its
+document and exactly the next version. Version conflicts must remain distinct
+from an unconfirmed save. Check the draft or revision history before retrying.
+Keep HTTP 204 for deletion and valid JSON null where allowed by the endpoint.

@@ -59,10 +59,25 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     if (!(error instanceof DOMException && error.name === 'AbortError')) reportApiFailure()
     throw error
   }
+  if (response.ok && (method === 'HEAD' || response.status === 204 || response.status === 205)) {
+    reportApiSuccess()
+    return undefined as T
+  }
+
+  // Headers may arrive before the body is interrupted. A 2xx status alone cannot
+  // confirm a JSON write. Preserve HTTP errors even if a gateway returned HTML.
+  let body
+  try {
+    body = await response.json()
+  } catch (error) {
+    if (response.ok) {
+      if (error instanceof DOMException && error.name === 'AbortError') throw error
+      if (error instanceof TypeError) reportApiFailure()
+      throw new TypeError('Incomplete API response. Check the current state before retrying.')
+    }
+  }
   if (isUnreachableStatus(response.status)) reportApiFailure()
   else reportApiSuccess()
-  if (response.status === 204) return undefined as T
-  const body = await response.json().catch(() => null)
   if (!response.ok) {
     const errorObj: Record<string, unknown> =
       body && typeof body.error === 'object' && body.error !== null ? (body.error as Record<string, unknown>) : body && typeof body === 'object' ? (body as Record<string, unknown>) : {}

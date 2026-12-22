@@ -48,6 +48,10 @@
 - **Dashboard view**: **All dashboards** về danh sách, **Kiosk** dành cho màn hình hiển thị, **Edit** sang Studio theo quyền. **Dashboard time range** và **History refresh** điều khiển truy vấn lịch sử; giá trị live vẫn theo cập nhật đến. **Refresh now** yêu cầu tải lại. Data thiếu có thể do phạm vi, binding, recording hoặc thời gian, không nhất thiết do widget.
 - **Studio**: **Rename** sửa tiêu đề draft; **Undo / Redo** lùi/tiến thay đổi khi có lịch sử. **Zoom fit / Hide grid** đổi cách nhìn canvas. Tab **Widgets** thêm Values/Status/Trends/Comparison/Distribution; **Symbols / Import symbol** dùng PNG hoặc SVG tĩnh; **Shapes** có Rectangle, Rounded Box, Ellipse, Decision Diamond, Line, Arrow, Text Label; **Layers** chọn đối tượng theo lớp. **Data** yêu cầu chọn widget rồi chọn Collector hoặc Models và kiểu dữ liệu. **Variables / Add variable** khai báo lựa chọn dùng lại trong dashboard; **Settings** chỉnh mô tả/theme. Dùng **Preview**, **Validate** trước **Save** draft; **Publish** mới đưa revision cho người xem. **Save as template** tạo mẫu sử dụng lại, không thay revision xuất bản. Đọc trạng thái Draft, Published và Saved trước khi thoát; **More actions** phụ thuộc loại dashboard và quyền.
 
+### Khi chưa xác nhận được thao tác lưu
+
+Nếu Studio hoặc trình sửa panel hiện **Save unconfirmed**, giữ nguyên tab đang sửa. Mở bản nháp ở tab khác để kiểm tra nội dung mới nhất. Nếu vừa Publish, kiểm tra thêm lịch sử phiên bản. Mất kết nối khi nhận phản hồi có thể xảy ra sau khi máy chủ đã ghi. Không nhấn lưu liên tục. Nếu phiên bản thay đổi, đối chiếu hai bản trước khi nhập lại phần còn thiếu.
+
 ### Mang bản nháp sang một nhà máy khác
 
 1. Mở menu dashboard và chọn **Export for another site**. Tệp `roles.json` giữ bố cục, ảnh riêng và nhãn. Các Signal và Model field trực tiếp chuyển thành vai trò dùng chung theo nguồn. Biến tài sản mất giá trị mặc định. Kiểm tra nhãn và liên kết cố định trước khi chia sẻ tệp vì chúng có thể chứa tên nhà máy.
