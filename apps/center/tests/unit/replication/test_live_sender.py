@@ -1590,3 +1590,14 @@ async def test_reconciliation_propagates_epoch_fence_without_using_old_keys() ->
         await sender._reconcile_latest(_context())
     assert exc.value.code == "CONTEXT_CHANGED"
     assert len(sender.dirty) == 1
+
+
+@pytest.mark.parametrize(("field", "code"), [("event_uid", "INVALID_EVENT_UID"), ("field_path", "INVALID_FIELD_PATH")])
+def test_live_identifier_controls_and_utf8_limits(field: str, code: str) -> None:
+    sample = _sample()
+    for value in ("Đ" * 128, "℃ Live", "x\u0085", "x\u2028", " "):
+        LS._validate_sample_times(replace(sample, **{field: value}))
+    for value in ("", "Đ" * 129, *(f"a{chr(i)}b" for i in (*range(32), 127))):
+        with pytest.raises(LS.LiveSenderError) as exc:
+            LS._validate_sample_times(replace(sample, **{field: value}))
+        assert exc.value.code == code

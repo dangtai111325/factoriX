@@ -70,6 +70,7 @@ from factorix_core.contracts.replication_live import (
     SnapshotEnd,
     SnapshotManifest,
     SnapshotScope,
+    contains_live_control,
     decode_live_message,
     encode_live_message,
     sample_ordering_key,
@@ -388,7 +389,7 @@ def _validate_sample_times(sample: LiveSample) -> None:
         raise LiveSenderError("INVALID_SEQUENCE", "sample_seq cannot be negative.")
     if not sample.event_uid or len(sample.event_uid.encode("utf-8")) > _DEFAULT_MAX_EVENT_UID_BYTES:
         raise LiveSenderError("INVALID_EVENT_UID", "event_uid must be non-empty and bounded.")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in sample.event_uid):
+    if contains_live_control(sample.event_uid):
         raise LiveSenderError("INVALID_EVENT_UID", "event_uid contains control characters.")
     if (
         not sample.source_id
@@ -399,7 +400,7 @@ def _validate_sample_times(sample: LiveSample) -> None:
     if sample.field_path is not None and (
         not sample.field_path
         or len(sample.field_path.encode("utf-8")) > _DEFAULT_MAX_FIELD_PATH_BYTES
-        or any(ord(ch) < 32 or ord(ch) == 127 for ch in sample.field_path)
+        or contains_live_control(sample.field_path)
     ):
         raise LiveSenderError("INVALID_FIELD_PATH", "field_path is malformed or too long.")
     if sample.quality not in WIRE_QUALITIES:
