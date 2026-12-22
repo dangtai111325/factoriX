@@ -1389,6 +1389,7 @@ def _map_replica_signal_row(r: dict[str, Any], *, now: datetime | None = None) -
     return {
         "id": str(r["id"]),
         "signal_id": str(r["id"]),
+        "origin_id": str(r["origin_id"]),
         "resource_id": str(r["resource_id"]) if r.get("resource_id") else None,
         "resource_name": r.get("resource_name"),
         "resource_code": r.get("resource_code"),
@@ -1465,7 +1466,7 @@ async def _query_replica_signals_page(
     rows = await _safe_all(
         session,
         f"""
-        SELECT rs.center_id AS id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name,
+        SELECT rs.center_id AS id, rs.origin_id, rs.mapped_resource_id AS resource_id, rs.key, rs.display_name,
                rs.data_type, rs.unit, rs.expected_interval_ms, rs.status, rs.version, rs.updated_at,
                rs.origin_installation_id, rr.name AS resource_name, rr.code AS resource_code,
                fi.id AS fleet_installation_id, fi.label AS origin_label, fi.link_status, fi.last_seen_at,
@@ -1549,90 +1550,27 @@ async def list_unified_signals(
     """Unified local + mirrored signal page. Local Center signals sort first, then Edge mirrors."""
     page_limit = max(1, min(int(limit), 1000))
     off = _parse_page_offset(cursor, offset)
-    if origin_installation_id:
-        items, total = await _query_replica_signals_page(
-            session,
-            tenant_id,
-            resource_id=resource_id,
-            query=query,
-            origin_installation_id=origin_installation_id,
-            limit=page_limit + 1,
-            offset=off,
+    # Each reader returns its own filtered total, even for an empty slice.
+    # Resolve the mirror grants only once, including at a local/mirror boundary.
+    local_items: list[dict[str, Any]] = []
+    local_total = 0
+    if not origin_installation_id:
+        local_items, local_total = await _list_local_signals_page(
+            session, tenant_id, resource_id=resource_id, query=query, limit=page_limit, offset=off,
         )
-        has_more = len(items) > page_limit
-        page = items[:page_limit]
-        return {
-            "items": page,
-            "next_cursor": str(off + page_limit) if has_more else None,
-            "total": total,
-        }
-
-    _local_where, _local_params = _local_signal_filters(tenant_id, resource_id=resource_id, query=query)
-    local_total_row = await fetch_one(
-        session,
-        f"""
-        SELECT count(*) AS count
-        FROM signal_definitions s
-        JOIN resources r ON r.id = s.resource_id
-        WHERE {_local_where}
-        """,
-        _local_params,
-    )
-    local_total = int((local_total_row or {}).get("count") or 0)
-    _, replica_total = await _query_replica_signals_page(
-        session, tenant_id, resource_id=resource_id, query=query,
-        origin_installation_id=None, limit=0, offset=0,
-    )
-
-    page: list[dict[str, Any]] = []
-    next_cursor: str | None = None
-    if off < local_total:
-        local_need = min(page_limit + 1, local_total - off)
-        local_items, _ = await _list_local_signals_page(
-            session,
-            tenant_id,
-            resource_id=resource_id,
-            query=query,
-            limit=local_need,
-            offset=off,
-        )
-        page.extend(local_items[:page_limit])
-        if len(local_items) > page_limit or len(page) >= page_limit:
-            if off + len(page) < local_total + replica_total:
-                next_cursor = str(off + len(page))
-            return {"items": page, "next_cursor": next_cursor, "total": local_total + replica_total}
-        remaining = page_limit - len(page)
-        if remaining > 0 and replica_total > 0:
-            replica_items, _ = await _query_replica_signals_page(
-                session,
-                tenant_id,
-                resource_id=resource_id,
-                query=query,
-                origin_installation_id=None,
-                limit=remaining + 1,
-                offset=0,
-            )
-            if len(replica_items) > remaining:
-                next_cursor = str(off + len(page) + remaining)
-            page.extend(replica_items[:remaining])
-        return {"items": page, "next_cursor": next_cursor, "total": local_total + replica_total}
-
-    replica_offset = off - local_total
-    replica_items, _ = await _query_replica_signals_page(
+    replica_items, replica_total = await _query_replica_signals_page(
         session,
         tenant_id,
         resource_id=resource_id,
         query=query,
-        origin_installation_id=None,
-        limit=page_limit + 1,
-        offset=replica_offset,
+        origin_installation_id=origin_installation_id,
+        limit=page_limit - len(local_items),
+        offset=max(0, off - local_total),
     )
-    if len(replica_items) > page_limit:
-        next_cursor = str(off + page_limit)
-    page = replica_items[:page_limit]
-    if next_cursor is None and off + len(page) < local_total + replica_total:
-        next_cursor = str(off + len(page))
-    return {"items": page, "next_cursor": next_cursor, "total": local_total + replica_total}
+    page = local_items + replica_items
+    total = local_total + replica_total
+    end = off + len(page)
+    return {"items": page, "next_cursor": str(end) if page and end < total else None, "total": total}
 
 
 def _map_replica_connection_row(r: dict[str, Any], *, now: datetime | None = None) -> dict[str, Any]:

@@ -117,6 +117,7 @@ async def test_signal_bindings_preserve_authorized_ids_origin_and_precedence(mon
     )
     _, sql, params = read.await_args.args
     assert params["shared"] == [shared] and params["tid"] == tenant and params["oiid"] == origin
+    assert "rs.origin_id" in sql.split("FROM replica_signals")[0]
     assert "LATERAL" not in sql
     assert "DISTINCT ON (rel.tenant_id, rel.origin_installation_id, rel.mapped_from_id)" in sql
     assert "rs.center_id=ANY(CAST(:shared AS uuid[]))" in sql

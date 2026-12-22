@@ -158,3 +158,11 @@ là thời gian bắt đầu muộn so với lịch, `read_ms` gồm lấy kết
 loại này mỗi phút. Lần đọc lỗi vẫn đi theo luồng báo lỗi và thử lại hiện có.
 Các số đo bao gồm thời gian chờ tác vụ bất đồng bộ. Muốn xác định lỗi thiết bị
 hay đường truyền cần thêm số đo ở đầu kia. Không lấp khoảng trống bằng mẫu cũ.
+
+### Đối chiếu CSV trong Signals
+
+Trong tệp xuất từ Edge, `signal_id` là ID tại nhà máy. Với một dòng mirror ở
+Center, `signal_id` là ID ánh xạ tại Center, `origin_signal_id` là ID tín hiệu
+trên Edge và `origin_installation_id` xác định Edge. Dùng cặp ID nguồn để đối
+chiếu kể cả khi hai nhà máy đặt tên giống nhau. Các dòng cục bộ có thể để
+trống hai cột nguồn. Hai lần xuất cách nhau có thể có giá trị mới khác nhau.

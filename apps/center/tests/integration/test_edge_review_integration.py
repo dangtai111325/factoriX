@@ -3211,6 +3211,7 @@ async def test_real_pg_picker_same_name_origins_and_missing_identity():
         tid=uuid4()
         await _seed_tenant(session,tid)
         origins=[]
+        origin_by_mapped = {}
         for _ in range(2):
             origin,otid,rid,roid,source,mapped,empty,eoid=(uuid4() for _ in range(8))
             await _seed_replica_peer(session,tid=tid,origin=origin,origin_tenant=otid)
@@ -3220,6 +3221,7 @@ async def test_real_pg_picker_same_name_origins_and_missing_identity():
             await _map_signal(session,tid,origin,otid,source,mapped,with_catalog=False)
             await _sql(session,"INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type) VALUES (:id,:tid,:oi,:source,:rid,'power','Power','float64')",id=mapped,tid=tid,oi=origin,source=source,rid=rid)
             origins.append((origin,otid,rid,mapped,empty))
+            origin_by_mapped[str(mapped)] = (str(origin), str(source))
             obj_id = uuid4()
             subtable = f"power_{len(origins)}"
             await _sql(session, """INSERT INTO storage_objects
@@ -3241,6 +3243,8 @@ async def test_real_pg_picker_same_name_origins_and_missing_identity():
             assert {r['signal_id'] for r in result['sources']}==ids
             page=await list_unified_signals(session,tid,query='Power',limit=20)
             assert page['total']==len(ids) and {r['id'] for r in page['items']}==ids
+            for row in page["items"]:
+                assert (row["origin_installation_id"], row["origin_id"]) == origin_by_mapped[row["id"]]
             for index, (peer, _, _, signal, _) in enumerate(origins, 1):
                 bindings = await _bindings_of(session, tid, 'test_db', f'power_{index}')
                 if str(signal) not in ids:

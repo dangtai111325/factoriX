@@ -105,8 +105,10 @@ async def test_mounted_resource_rows_hierarchy_origin_and_effective_link(monkeyp
 async def test_map_replica_signals_and_connections_origin_attribution() -> None:
     now = datetime.now(timezone.utc)
     sid, cid, fid, oiid, rid = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+    origin_signal = uuid4()
     sig = adapters._map_replica_signal_row(
         {
+            "origin_id": origin_signal,
             "id": sid,
             "mapped_resource_id": rid,
             "resource_name": "Machine",
@@ -134,7 +136,8 @@ async def test_map_replica_signals_and_connections_origin_attribution() -> None:
         },
         now=now,
     )
-    assert sig["id"] == str(sid)
+    assert sig["id"] == sig["signal_id"] == str(sid)
+    assert sig["origin_id"] == str(origin_signal)
     assert sig["data_type"] == "boolean"
     assert sig["value"] is True
     assert sig["read_only"] is True and sig["mirrored"] is True
@@ -238,22 +241,20 @@ async def test_unified_signals_pagination_merges_local_and_replica_with_cursor(m
         {"id": "rs2", "key": "r2", "read_only": True, "mirrored": True, "owner_kind": "EDGE_MIRROR", "origin_label": "Edge 2"},
     ]
 
-    async def fake_safe_one(_s: Any, sql: str, _p: Any) -> dict[str, Any]:
-        if "replica_signals" in sql:
-            return {"count": 2}
-        return {"count": 2}
-
-    async def fake_fetch_one(_s: Any, _sql: str, _p: Any) -> dict[str, Any]:
-        return {"count": 2}
+    calls = []
 
     async def fake_local_page(_s: Any, _t: Any, *, limit: int, offset: int, **_k: Any):
-        return local_items[offset : offset + limit], 2
+        calls.append("local")
+        return local_items[offset : offset + limit], len(local_items)
 
     async def fake_replica_page(_s: Any, _t: Any, *, limit: int, offset: int, **_k: Any):
-        return replica_items[offset : offset + limit], 2
+        calls.append("mirror")
+        return replica_items[offset : offset + limit], len(replica_items)
 
-    monkeypatch.setattr(adapters, "_safe_one", fake_safe_one)
-    monkeypatch.setattr(adapters, "fetch_one", fake_fetch_one)
+    async def unexpected_count(*args, **kwargs):
+        pytest.fail("Use the total returned by each page instead of counting twice")
+
+    monkeypatch.setattr(adapters, "fetch_one", unexpected_count)
     monkeypatch.setattr(adapters, "_list_local_signals_page", fake_local_page)
     monkeypatch.setattr(adapters, "_query_replica_signals_page", fake_replica_page)
 
@@ -266,6 +267,16 @@ async def test_unified_signals_pagination_merges_local_and_replica_with_cursor(m
     assert [item["id"] for item in second["items"]] == ["rs1", "rs2"]
     assert second["total"] == 4
     assert second["next_cursor"] is None
+    mixed = await adapters.list_unified_signals(_Session(), tid, limit=2, cursor="1")
+    assert [item["id"] for item in mixed["items"]] == ["ls2", "rs1"]
+    assert mixed["next_cursor"] == "3"
+    beyond = await adapters.list_unified_signals(_Session(), tid, limit=2, cursor="4")
+    assert beyond == {"items": [], "total": 4, "next_cursor": None}
+    assert calls == ["local", "mirror"] * 4
+    calls.clear()
+    page = await adapters.list_unified_signals(_Session(), tid, origin_installation_id=str(uuid4()), limit=1)
+    assert calls == ["mirror"] and page["next_cursor"] == "1" and page["total"] == 2
+
 
 
 @pytest.mark.asyncio

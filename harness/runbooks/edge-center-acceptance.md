@@ -135,3 +135,12 @@ Each job reports at most once per minute. These timings include event-loop
 waits. They cannot identify a remote device or a network as the sole cause.
 A failed read follows the existing error and retry path. Never fill missing
 history by repeating a last-known value.
+
+### Signals export and origin
+
+Filter a shared signal key on two Edges and on Center. Compare the Center CSV
+`origin_signal_id` against each local CSV `signal_id` within the correct
+`origin_installation_id`. The Center `signal_id` remains the mapped ID.
+Test a mixed local/remote page boundary and an origin-only request. Verify
+revoked and unmapped rows are still excluded. See test_center_catalog_read_paths.py
+and test_real_pg_picker_same_name_origins_and_missing_identity.
