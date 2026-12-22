@@ -378,7 +378,7 @@ pub fn start_first_run(d: &Docker, r: &Registry, id: Uuid) -> Result<Value> {
     let env = verification::deployment_env(&root)?;
     ensure!(env.get("FACTORIX_WEB_ORIGIN").map(String::as_str) == Some(origin), "Installation origin mismatch");
     let secret = env.get("FACTORIX_BOOTSTRAP_TOKEN").filter(|s| !s.is_empty()).context("Installation authorization is unavailable")?;
-    let proof = first_run_proof(secret, origin, chrono::Utc::now().timestamp(), &Uuid::new_v4().simple().to_string());
+    let proof = first_run_proof(secret, origin, jiff::Timestamp::now().as_second(), &Uuid::new_v4().simple().to_string());
     Ok(json!({"url": origin, "proof": proof}))
 }
 

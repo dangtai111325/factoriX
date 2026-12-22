@@ -1,7 +1,7 @@
 //! Per-installation updater. The web application never gets access to Docker.
 use crate::{apply_update, docker::Docker, lifecycle, registry::{self, Installation, Registry}, release_channel::{self, Channel}};
 use anyhow::{ensure, Context, Result};
-use chrono::Utc;
+use jiff::Timestamp;
 use rand::RngCore;
 use reqwest::{blocking::Client, redirect::Policy};
 use ring::hmac;
@@ -72,7 +72,7 @@ fn payload(direction:&str,id:Uuid,ts:i64,nonce:&str,body:&[u8]) -> Vec<u8> {
     data
 }
 fn verify_reply(key:&hmac::Key,id:Uuid,ts:i64,nonce:&str,body:&[u8],signature:&str) -> Result<Option<Operation>> {
-    ensure!(Utc::now().timestamp().abs_diff(ts) <= 300 && signature.len()==64, "Expired or invalid poll reply");
+    ensure!(Timestamp::now().as_second().abs_diff(ts) <= 300 && signature.len()==64, "Expired or invalid poll reply");
     hmac::verify(key,&payload("response",id,ts,nonce,body),&hex::decode(signature)?)
         .map_err(|_|anyhow::anyhow!("Invalid poll signature"))?;
     let reply:Reply=serde_json::from_slice(body)?;
@@ -84,7 +84,7 @@ fn poll(client:&Client,i:&Installation,key:&hmac::Key,status:&Value) -> Result<O
     ensure!(i.plan.http_bind=="127.0.0.1", "Agent requires the local HTTP listener");
     let url=format!("http://127.0.0.1:{}{AGENT_PATH}",i.plan.http_port);
     let nonce=Uuid::new_v4().simple().to_string();
-    let ts=Utc::now().timestamp();
+    let ts=Timestamp::now().as_second();
     let body=serde_json::to_vec(status)?;
     let sig=hmac::sign(key,&payload("request",id,ts,&nonce,&body));
     let resp=client.post(url).header("content-type","application/json")
@@ -112,7 +112,7 @@ fn identity(r:&Registry,id:Uuid) -> Result<Value> {
 
 fn save(root:&Path,status:&mut Value,phase:&str) -> Result<()> {
     status["phase"]=json!(phase);
-    status["updated_at"]=json!(Utc::now().to_rfc3339());
+    status["updated_at"]=json!(Timestamp::now().to_string());
     registry::write_json(&root.join(STATE),status)?;
     // No command, header, secret, user data, or raw upstream body goes into diagnostics.
     let path=root.join("update.log");
@@ -414,7 +414,7 @@ mod tests {
     fn signed_poll_is_bound_to_request_direction_instance_nonce_and_time() {
         let k=hmac::Key::new(hmac::HMAC_SHA256,&[0x51;64]);
         let id=Uuid::new_v4();
-        let ts=Utc::now().timestamp();
+        let ts=Timestamp::now().as_second();
         let bytes=br#"{"ok":true,"operation":null}"#;
         let signature=|direction:&str,time:i64| hex::encode(hmac::sign(&k,&payload(direction,id,time,"a",bytes)).as_ref());
         let good=signature("response",ts);

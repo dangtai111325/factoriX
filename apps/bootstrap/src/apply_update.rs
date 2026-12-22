@@ -17,7 +17,7 @@ use crate::{
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -716,7 +716,7 @@ fn save_new_journal(root: &Path, journal: &mut UpdateJournal) -> Result<()> {
         "An update journal already exists; refusing to overwrite"
     );
     journal.sequence = 1;
-    journal.updated_at = Utc::now().to_rfc3339();
+    journal.updated_at = Timestamp::now().to_string();
     registry::write_json(&path, journal)
 }
 
@@ -725,7 +725,7 @@ fn save_journal(root: &Path, journal: &mut UpdateJournal) -> Result<()> {
         .sequence
         .checked_add(1)
         .context("Update journal sequence overflow")?;
-    journal.updated_at = Utc::now().to_rfc3339();
+    journal.updated_at = Timestamp::now().to_string();
     registry::write_json(&journal_path(root), journal)
 }
 
@@ -1471,7 +1471,7 @@ fn create_journal(
     let mut candidate_plan = installation.plan.clone();
     candidate_plan.package_sha256 = prepared.target.package.package_fingerprint.clone();
     let candidate_plan_hash = candidate_plan.fingerprint()?;
-    let now = Utc::now().to_rfc3339();
+    let now = Timestamp::now().to_string();
     Ok(UpdateJournal {
         schema_version: JOURNAL_SCHEMA_VERSION,
         operation_id: Uuid::new_v4(),

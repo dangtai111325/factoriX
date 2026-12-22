@@ -1,6 +1,6 @@
 use crate::{configuration::Plan, registry};
 use anyhow::{ensure, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 use uuid::Uuid;
@@ -19,7 +19,7 @@ pub struct Journal {
     pub completed_steps: Vec<String>,
     pub intended_resources: BTreeMap<String, String>,
     pub owned_resources: BTreeMap<String, String>,
-    pub updated_at: DateTime<Utc>,
+    pub updated_at: Timestamp,
 }
 impl Journal {
     pub fn new(plan: &Plan, kind: &str) -> Result<Self> {
@@ -35,7 +35,7 @@ impl Journal {
             completed_steps: vec![],
             intended_resources: BTreeMap::new(),
             owned_resources: BTreeMap::new(),
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         })
     }
     pub fn read(dir: &Path, plan: &Plan) -> Result<Self> {
@@ -50,7 +50,7 @@ impl Journal {
         Ok(j)
     }
     pub fn save(&mut self, dir: &Path) -> Result<()> {
-        self.updated_at = Utc::now();
+        self.updated_at = Timestamp::now();
         registry::write_json(&dir.join("journal.json"), self)
     }
     pub fn begin_attempt(&mut self, dir: &Path) -> Result<()> {

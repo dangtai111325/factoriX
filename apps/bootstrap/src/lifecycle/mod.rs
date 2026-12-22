@@ -718,7 +718,7 @@ const fn runtime_command_budget(base: u64, windows: bool) -> u64 {
 }
 
 fn timed_runtime_step<T>(root: &Path, j: &Journal, action: impl FnOnce() -> Result<T>) -> Result<T> {
-    let started = chrono::Utc::now();
+    let started = jiff::Timestamp::now();
     let result = action();
     let outcome = match &result {
         Ok(_) => "completed",
@@ -726,7 +726,7 @@ fn timed_runtime_step<T>(root: &Path, j: &Journal, action: impl FnOnce() -> Resu
         Err(_) => "failed",
     };
     // Store only safe phase metadata, never command arguments, stderr, credentials or payloads.
-    let timing = json!({"stage": j.stage, "started_at": started, "finished_at": chrono::Utc::now(), "outcome": outcome});
+    let timing = json!({"stage": j.stage, "started_at": started, "finished_at": jiff::Timestamp::now(), "outcome": outcome});
     let file = if j.stage == "VerifyingDatabaseRuntime" { "runtime-verify.json" } else { "runtime-start.json" };
     if let Err(error) = registry::write_json(&root.join(file), &timing) {
         if result.is_ok() {
