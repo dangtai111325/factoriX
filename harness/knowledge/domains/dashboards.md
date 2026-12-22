@@ -68,3 +68,9 @@ Remote routes require dashboard read permission and resolve tenant-owned, access
 ## Live multi-origin sources
 
 The latest table can show Edge health for its bound origins. Per-origin counts describe all accessible active signals there. The dashboard freshness banner counts its own bindings. Never use link status as a freshness verdict. Re-resolve sources after catalog changes and reconnect, and avoid claiming a cached ONLINE status when disconnected. Timeseries legend aliases retain origin and unit, with full paths for ambiguous captions. Check an open viewer through revocation and recovery using [distributed acceptance](../../runbooks/edge-center-acceptance.md).
+
+## Single-panel editing and source selection
+
+Local viewers with `dashboard.write` can open **Edit panel** from a grid or canvas widget menu. Kiosk mode and remote mirrors exclude the editor. [PanelEditor](../../../apps/web/src/pages/15_Dashboards/studio/PanelEditor.tsx) reads the current draft. Match exactly one widget by ID and type, refuse missing or replaced widgets, and preserve the raw draft outside the selected panel. PATCH with that draft's version. A conflict requires a fresh read, never an overwrite. Saving does not publish. Verify duplicate titles, discard, two concurrent editors, unchanged sibling widgets, and the published revision. Layout changes and publishing remain in Studio.
+
+Batch source selection respects role, widget and document limits. Portable mappings use explicit prefixes, longest matching prefix once, scoped to one destination. Changing destination invalidates approval. Compare types and configured units. Never guess missing units. In recorded mode ignore saved live-append flags, including during pending requests. Use two widgets to compare operational and recorded data in the same dashboard.

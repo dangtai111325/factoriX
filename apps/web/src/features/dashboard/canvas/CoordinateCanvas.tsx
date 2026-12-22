@@ -31,24 +31,22 @@ import {
   structuredCloneSafe,
   ungroupCanvasObject,
 } from '../document';
-import { mergeOptions, useSymbolTypes } from '../registry';
+import { useSymbolTypes } from '../registry';
 import { evaluatePropertyBindings, prefersReducedMotion } from '../properties';
-import { useCanvasObjectData, useRuntime, useWidgetData } from '../runtime/RuntimeProvider';
-import { WIDGET_RENDERERS } from '../widgets';
+import { useCanvasObjectData, useRuntime } from '../runtime/RuntimeProvider';
 import { hexAlpha } from '../widgets/shared';
 import { formatValue, stateColor } from '../format';
 import type {
   CanvasObject,
   CanvasShapeKind,
   DashboardDocument,
-  DashboardWidget,
   NavTarget,
   SeriesData,
   SymbolManifest,
   ThemeTokens,
 } from '../types';
 import type { CanvasViewActions } from '../components/DashboardCanvas';
-import { WidgetFrame } from '../components/WidgetFrame';
+import { WidgetCell } from '../components/WidgetCell';
 import { SymbolLiveDataDialog } from '../components/SymbolLiveDataDialog';
 import { BBOX_ANCHORS, bboxAnchorXY, findAnchorTarget, hasBBoxAnchors, isBBoxPort, resolveEndpoint } from './connectionGeometry';
 import { SymbolRenderer } from './SymbolRenderer';
@@ -829,7 +827,7 @@ export const CoordinateCanvas: React.FC<CoordinateCanvasProps> = ({
                 )}
 
                 {obj.kind === 'widget' && obj.widget_id && widgetById.get(obj.widget_id) && (
-                  <CanvasWidgetNode
+                  <WidgetCell
                     widget={widgetById.get(obj.widget_id)!}
                     mode={mode}
                     view={view}
@@ -1223,32 +1221,5 @@ const CanvasImageNode: React.FC<{
       />
       <ReadoutOverlay readouts={readouts} theme={theme} />
     </div>
-  );
-};
-
-const CanvasWidgetNode: React.FC<{
-  widget: DashboardWidget;
-  mode: 'view' | 'edit';
-  view?: CanvasViewActions;
-  onNavigate: (target: NavTarget) => void;
-}> = ({ widget, mode, onNavigate }) => {
-  const { defs, theme, timeRange } = useRuntime();
-  const def = defs.get(widget.type);
-  const options = useMemo(() => mergeOptions(def, widget.options), [def, widget.options]);
-  const data = useWidgetData(widget);
-  const range = widget.time.mode === 'custom' ? widget.time.range : timeRange;
-  const renderer = WIDGET_RENDERERS[widget.type];
-  return (
-    <WidgetFrame
-      widget={widget}
-      def={def}
-      options={options}
-      data={data}
-      theme={theme}
-      mode={mode}
-      range={range}
-      renderer={renderer}
-      onNavigate={onNavigate}
-    />
   );
 };

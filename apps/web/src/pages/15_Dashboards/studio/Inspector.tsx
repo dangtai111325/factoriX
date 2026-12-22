@@ -56,11 +56,12 @@ export const Inspector: React.FC<{
   theme: ThemeTokens;
   dashboardId: string;
   onAddSource: () => void;
-  onDuplicate: () => void;
-  onDelete: () => void;
-}> = ({ widget, def, doc, defs, bp, tab, setTab, update, catalog, theme, dashboardId, onAddSource, onDuplicate, onDelete }) => {
+  panelOnly?: boolean;
+  onDuplicate?: () => void;
+  onDelete?: () => void;
+}> = ({ widget, def, doc, defs, bp, tab, setTab, update, catalog, theme, dashboardId, onAddSource, onDuplicate, onDelete, panelOnly }) => {
   const merged = useMemo(() => mergeOptions(def, widget.options), [def, widget.options]);
-  const tabs = inspectorTabs(def);
+  const tabs = inspectorTabs(def).filter((t) => !panelOnly || t !== 'layout');
   const current = tabs.includes(tab) ? tab : tabs[0];
   const ctx: OptionContext = { theme, variables: doc.variables, resources: catalog.catalog?.resources || [], dashboardId };
 
@@ -95,12 +96,12 @@ export const Inspector: React.FC<{
               {def?.label || widget.type} · {widget.id}
             </div>
           </div>
-          <button type="button" onClick={onDuplicate} className="p-1.5 rounded-md text-[#657794] hover:bg-[#F1F5FA] hover:text-[#111B37]" aria-label="Duplicate widget" title="Duplicate">
+          {onDuplicate && <button type="button" onClick={onDuplicate} className="p-1.5 rounded-md text-[#657794] hover:bg-[#F1F5FA] hover:text-[#111B37]" aria-label="Duplicate widget" title="Duplicate">
             <Copy className="w-3.5 h-3.5" />
-          </button>
-          <button type="button" onClick={onDelete} className="p-1.5 rounded-md text-[#657794] hover:bg-red-50 hover:text-red-600" aria-label="Delete widget" title="Delete (Del)">
+          </button>}
+          {onDelete && <button type="button" onClick={onDelete} className="p-1.5 rounded-md text-[#657794] hover:bg-red-50 hover:text-red-600" aria-label="Delete widget" title="Delete (Del)">
             <Trash2 className="w-3.5 h-3.5" />
-          </button>
+          </button>}
         </div>
         <div className="mt-2 flex flex-wrap gap-1" role="tablist" aria-label="Widget properties">
           {tabs.map((t) => (

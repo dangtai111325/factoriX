@@ -2,11 +2,12 @@
  * View mode (/dashboards/:dashboardId): the published revision, read-only. Variables and the time range
  * are kept in the URL (`?var-<id>=<uuid>&range=1h` or `from`/`to`), validated against the document and
  * the Asset Hierarchy. Kiosk (`?kiosk=1`) shows the canvas alone, optionally in browser full screen.
- * Widgets offer read-only actions only (data table, full-screen widget); links go through the allowlist.
+ * Local editors can open a single panel in the draft. Mirrors and kiosk stay read-only.
  */
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { Archive, ArrowLeft, LayoutDashboard, Lock, Maximize, Minimize, Pencil } from 'lucide-react';
+import { useAuth } from '../../features/auth';
 import { Button } from '../../components/common/Button';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { useNow } from '../13_DataModels/ui';
@@ -25,6 +26,8 @@ import { useSourceCatalog } from '../../features/dashboard/sources';
 import { resolveTheme } from '../../features/dashboard/theme';
 import { isRefreshPolicy, rangeFromParams, sameRange, writeRangeParams } from '../../features/dashboard/timeRange';
 import type { DashboardDocument, DashboardWidget, NavTarget, PublishedDashboard, RefreshPolicy, RemoteDashboardDetail, SeriesData, SourceItem, SourceResource, TimeRange } from '../../features/dashboard/types';
+
+const PanelEditor = React.lazy(() => import('./studio/PanelEditor'));
 
 type LoadState =
   | { kind: 'loading' }
@@ -365,7 +368,16 @@ const ViewBody: React.FC<{
   const [fullWidget, setFullWidget] = useState<DashboardWidget | null>(null);
   const kioskRef = useRef<HTMLDivElement>(null);
   // Stable identity: a new object per render would re-render every widget cell (WidgetCell is memoized).
-  const viewActions = useMemo(() => ({ onViewData: setDataWidget, onFullscreen: setFullWidget }), []);
+  const { state: auth } = useAuth();
+  const editable = !remote && !kiosk && auth.status === 'authenticated' && !!auth.user.permissions?.includes('dashboard.write');
+  const [editing, setEditing] = useState<DashboardWidget | null>(null);
+  const { toast, show, dismiss } = useActionToast();
+  const navigate = useNavigate();
+  const viewActions = useMemo(() => ({
+    onViewData: setDataWidget,
+    onFullscreen: setFullWidget,
+    onEditPanel: editable ? setEditing : undefined,
+  }), [editable]);
 
   // Kiosk: Escape leaves (when no dialog is open); leaving browser full screen keeps kiosk on.
   useEffect(() => {
@@ -429,6 +441,24 @@ const ViewBody: React.FC<{
 
   const dialogs = (
     <>
+      {editing && editable && (
+        <React.Suspense fallback={<LoadingBlock label="Loading panel editor…" />}>
+          <PanelEditor
+            dashboardId={dashboardId}
+            published={editing}
+            onClose={() => setEditing(null)}
+            onSaved={() => {
+              setEditing(null);
+              show({
+                message: 'Panel saved to draft. The published dashboard is unchanged.',
+                tone: 'success',
+                action: { label: 'Review in Studio', run: () => navigate(`/dashboards/${dashboardId}/edit`) },
+              });
+            }}
+          />
+        </React.Suspense>
+      )}
+      <ActionToast toast={toast} onDismiss={dismiss} />
       <WidgetDataDialog widget={dataWidget} onClose={() => setDataWidget(null)} />
       <WidgetFullscreenDialog widget={fullWidget} onClose={() => setFullWidget(null)} onNavigate={onNavigate} />
     </>
@@ -481,7 +511,7 @@ const ViewBody: React.FC<{
             >
               <Lock className="w-3.5 h-3.5" aria-hidden="true" /> Read-only remote
             </span>
-          ) : (
+          ) : editable && (
             <Link to={`/dashboards/${dashboardId}/edit`} className="fx-btn fx-btn-secondary">
               <Pencil className="w-4 h-4" aria-hidden="true" /> Edit
             </Link>

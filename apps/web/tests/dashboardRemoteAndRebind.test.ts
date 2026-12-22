@@ -7,8 +7,9 @@ import { capabilityBadge } from '../src/features/dashboard/sources';
 import { diagnoseBindings, diagnosticFromResolved, matchRebindCandidates, sourceErrorDetail } from '../src/features/dashboard/diagnostics';
 import { seriesLegendCaptions, seriesLegendLabel, seriesLegendLabels } from '../src/features/dashboard/widgets/data';
 import { LATEST_POLICY_NOTE, isLatestOnlySeries, provenanceSummary } from '../src/pages/historian/historianModel';
+import { editablePanel, panelDocument } from '../src/features/dashboard/panel';
 import { optionVisible, widgetLiveAppend } from '../src/features/dashboard/registry';
-import type { OptionSpec, WidgetTypeDef, ResolvedSource, SeriesData, SourceItem } from '../src/features/dashboard/types';
+import type { DashboardDocument, DashboardWidget, OptionSpec, WidgetTypeDef, ResolvedSource, SeriesData, SourceItem } from '../src/features/dashboard/types';
 
 function item(raw: Partial<SourceItem> & { token: string; kind: 'signal' | 'model_field'; key: string }): SourceItem {
   return {
@@ -218,4 +219,20 @@ test('recorded trends and sparklines reject live points even for saved dashboard
   assert.equal(optionVisible(toggle, recorded), false);
   assert.equal(widgetLiveAppend(trend, recorded), false);
   assert.equal(widgetLiveAppend(trend, { ...recorded, live_append: true, sparkline: true }), false);
+});
+
+test('panel edit preserves sibling drafts, layout, canvas objects and settings, even with duplicate titles', () => {
+  const widget = { id: 'w1', type: 'gauge', title: 'Speed', layout: { lg: { x: 4 } } } as DashboardWidget;
+  const sibling = { ...widget, id: 'w2', options: { color: 'orange' } };
+  const doc = { widgets: [sibling, widget], variables: [], settings: {}, objects: [] } as unknown as DashboardDocument;
+  const result = panelDocument(doc, { ...widget, title: 'Velocity', layout: { ...widget.layout, sm: widget.layout.lg }, options: { color: 'blue' } });
+  assert.equal(result.widgets[0], sibling);
+  assert.equal(result.widgets[1].title, 'Velocity');
+  assert.equal(result.widgets[1].layout, widget.layout);
+  assert.equal(widget.title, 'Speed');
+  assert.equal(result.settings, doc.settings);
+  assert.equal(result.objects, doc.objects);
+  assert.equal(editablePanel(doc, { ...widget, id: 'deleted' }), null);
+  assert.equal(editablePanel({ ...doc, widgets: [widget, widget] }, widget), null);
+  assert.throws(() => panelDocument(doc, { ...widget, type: 'trend' }));
 });

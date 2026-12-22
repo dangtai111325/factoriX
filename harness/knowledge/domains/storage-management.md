@@ -60,3 +60,7 @@ Run [the integration tests for Raw and Managed](../../../apps/center/tests/integ
 ## Direct signal binding
 
 Storage setup accepts compatible direct signals as well as model fields. Check recording state and confirm a real recorded event through the Historian Stored representation; a valid binding or a current Latest value alone does not establish that recording has succeeded.
+
+## Verify recorded reads
+
+Run [the direct and computed integration scenarios](../../../apps/center/tests/integration/ingestion/test_raw_inherit_managed_e2e.py) with isolated PostgreSQL, RabbitMQ and TDengine. Check the time window on ms, us and ns databases with UTC timestamps. Compare physical rows to Stored, including an empty window. A unique direct local binding selects its column. Multiple direct targets require an explicit table choice. A mapped model field may appear as an additional suggestion. Check origin grants independently for replicas. Unavailable TDengine or an unbound field must never produce operational samples as Recorded. See [metadata and fallback tests](../../../apps/center/tests/unit/test_historian_physical_series_metadata.py).
