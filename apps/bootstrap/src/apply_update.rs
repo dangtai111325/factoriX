@@ -911,6 +911,14 @@ fn verify_project_network(
         );
         if let Some(site) = site.as_ref().filter(|_| service == "app") {
             let endpoint = networks.get(&site.name).context("Site bridge is missing")?;
+            if let Some(endpoints) = &site.ot_endpoints {
+                let expected = format!("FACTORIX_OT_ALLOWLIST={endpoints}");
+                ensure!(container.info["Config"]["Env"].as_array().is_some_and(|items| {
+                    let mut configured = items.iter().filter_map(Value::as_str)
+                        .filter(|s| s.starts_with("FACTORIX_OT_ALLOWLIST="));
+                    configured.next() == Some(expected.as_str()) && configured.next().is_none()
+                }), "Application site endpoints changed");
+            }
             ensure!(endpoint["NetworkID"] == site.id && endpoint["Aliases"].as_array()
                 .is_some_and(|aliases| aliases.iter().any(|a| a == &site.alias)),
                 "Application site bridge or alias changed");

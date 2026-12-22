@@ -1855,7 +1855,7 @@ mod tests {
         let mut attached = network.clone();
         attached["Containers"][&app_id] = json!({});
         let site = crate::docker::SiteBridge {
-            name: "site".into(), id: "5".repeat(64), alias: "edge-01".into(),
+            name: "site".into(), id: "5".repeat(64), alias: "edge-01".into(), ot_endpoints: None,
         };
         running["NetworkSettings"]["Networks"]["site"] =
             json!({"NetworkID": site.id, "Aliases": [site.alias]});

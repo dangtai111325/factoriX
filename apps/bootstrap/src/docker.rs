@@ -16,12 +16,14 @@ pub(crate) struct SiteBridge {
     pub name: String,
     pub id: String,
     pub alias: String,
+    pub ot_endpoints: Option<String>,
 }
 
 impl SiteBridge {
     fn parse(env: &std::collections::BTreeMap<String, String>) -> Result<Option<Self>> {
         let keys = ["FX_SITE_NETWORK", "FX_SITE_NETWORK_ID", "FX_SITE_ALIAS"];
-        if !keys.iter().any(|k| env.contains_key(*k)) {
+        let endpoints = env.get("FX_SITE_OT_ENDPOINTS");
+        if endpoints.is_none() && !keys.iter().any(|k| env.contains_key(*k)) {
             return Ok(None);
         }
         let [Some(name), Some(id), Some(alias)] = keys.map(|k| env.get(k)) else {
@@ -36,16 +38,34 @@ impl SiteBridge {
         }
         ensure!(id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')),
             "Invalid site bridge identity");
-        Ok(Some(Self { name: name.clone(), id: id.clone(), alias: alias.clone() }))
+        if let Some(value) = endpoints {
+            ensure!(value.len() <= 4096, "Oversized site endpoint list");
+            for item in value.split(',') {
+                let (host, port) = item.split_once(':').context("Expected a site alias and port")?;
+                ensure!((1..=63).contains(&host.len())
+                    && host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    && !host.starts_with('-') && !host.ends_with('-')
+                    && host.bytes().any(|b| b.is_ascii_lowercase())
+                    && !matches!(host, "localhost" | "postgres" | "rabbitmq" | "tdengine" | "app")
+                    && host != alias && port.bytes().all(|b| b.is_ascii_digit())
+                    && port.parse::<u16>().is_ok_and(|p| p > 0 && p.to_string() == port),
+                    "Invalid site alias or port");
+            }
+        }
+        Ok(Some(Self { name: name.clone(), id: id.clone(), alias: alias.clone(), ot_endpoints: endpoints.cloned() }))
     }
 
     fn overlay(&self) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(&serde_json::json!({
+        let mut overlay = serde_json::json!({
             "services": {"app": {"networks": {
                 "factorix-net": null, "site-bridge": {"aliases": [&self.alias]}
             }}},
             "networks": {"site-bridge": {"external": true, "name": &self.name}}
-        }))?)
+        });
+        if let Some(value) = &self.ot_endpoints {
+            overlay["services"]["app"]["environment"] = serde_json::json!({"FACTORIX_OT_ALLOWLIST": value});
+        }
+        Ok(serde_json::to_vec(&overlay)?)
     }
 }
 
@@ -385,6 +405,16 @@ mod tests {
         assert_eq!(doc["services"].as_object().unwrap().len(), 1);
         assert_eq!(doc["services"]["app"]["networks"]["site-bridge"]["aliases"][0], "edge-01");
         assert_eq!(doc["networks"]["site-bridge"]["external"], true);
+        assert!(doc["services"]["app"].get("environment").is_none());
+        let endpoints = "line-a:1102,line-b:5001";
+        env.insert("FX_SITE_OT_ENDPOINTS".into(), endpoints.into());
+        let doc: Value = serde_json::from_slice(&SiteBridge::parse(&env)?.unwrap().overlay()?)?;
+        assert_eq!(doc["services"]["app"]["environment"]["FACTORIX_OT_ALLOWLIST"], endpoints);
+        for bad in ["", "line-a:0", "line-a:65536", "line-a:1,", "$host:22", "postgres:5432", "edge-01:22", "127.0.0.1:1"] {
+            env.insert("FX_SITE_OT_ENDPOINTS".into(), bad.into());
+            assert!(SiteBridge::parse(&env).is_err());
+        }
+        env.remove("FX_SITE_OT_ENDPOINTS");
         for alias in ["postgres", "edge/other", "$VAR", "-invalid", ""] {
             env.insert("FX_SITE_ALIAS".into(), alias.into());
             assert!(SiteBridge::parse(&env).is_err());
