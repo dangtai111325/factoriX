@@ -173,3 +173,52 @@ def test_opcua_poll_budget_covers_a_reconnect() -> None:
     assert budget >= 4.0 * 3 + 4.0
     assert budget <= 45.0
     assert cp_mod.SECRET_RETRY_DELAYS_S == (0.25, 0.5, 1.0)
+
+
+@pytest.mark.asyncio
+async def test_slow_poll_reports_stage_durations_without_job_config(monkeypatch, caplog) -> None:
+    from types import SimpleNamespace
+
+    import factorix_acquisition.jobs as jobs
+
+    host = _Host()
+    runner = JobRunner(_spec("opcua", {"url": "private-endpoint"}), host)
+    clock = 100.0
+
+    async def read():
+        nonlocal clock
+        clock += 3.5
+        return []
+
+    async def emit(spec, samples):
+        nonlocal clock
+        clock += 0.5
+        return 0
+
+    async def stop(delay):
+        assert delay == 0
+        raise jobs.asyncio.CancelledError
+
+    monkeypatch.setattr(jobs, "time", SimpleNamespace(monotonic=lambda: clock))
+    monkeypatch.setattr(jobs, "asyncio", SimpleNamespace(sleep=stop, CancelledError=jobs.asyncio.CancelledError))
+    monkeypatch.setattr(runner, "read_once", read)
+    monkeypatch.setattr(host, "emit", emit)
+    with pytest.raises(jobs.asyncio.CancelledError):
+        await runner._run_poll()
+    assert "protocol=opcua" in caplog.text
+    assert "lag_ms=0 read_ms=3500 emit_ms=500" in caplog.text
+    assert "private-endpoint" not in caplog.text
+    assert runner.stats.reads == 1
+
+
+def test_slow_poll_logging_is_bounded_per_job(caplog) -> None:
+    runner = JobRunner(_spec(), _Host())
+    runner._report_overrun(0, 0, 0.5, 0.75)
+    assert not caplog.records
+    runner._report_overrun(1, 3, 3.5, 3.75)
+    runner._report_overrun(4, 4, 5.5, 6)
+    assert len(caplog.records) == 1
+    assert "lag_ms=2000 read_ms=500 emit_ms=250" in caplog.text
+    runner._report_overrun(64, 64, 64.5, 66)
+    assert len(caplog.records) == 2
+    assert "lag_ms=0 read_ms=500 emit_ms=1500" in caplog.text

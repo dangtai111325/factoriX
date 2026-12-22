@@ -124,3 +124,14 @@ before loading the draft. Repeat with dashboard.write on a local dashboard.
 Panel editing stays unavailable in kiosk and remote views. Test UI affordances
 separately from API authorization. See apps/web/tests/dashboardAccess.test.ts
 and apps/center/tests/unit/test_authorization_and_audit.py.
+
+### Poll timing
+
+When several signals on one polling job have a shared gap, correlate the Edge
+application log entry `Poll overrun` with the gap and the job's failure log.
+A completed cycle past its next due time reports scheduling lag, the whole
+read call (including connection and mapping) and emit time in milliseconds.
+Each job reports at most once per minute. These timings include event-loop
+waits. They cannot identify a remote device or a network as the sole cause.
+A failed read follows the existing error and retry path. Never fill missing
+history by repeating a last-known value.

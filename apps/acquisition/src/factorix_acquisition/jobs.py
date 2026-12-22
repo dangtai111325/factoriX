@@ -45,6 +45,7 @@ MIN_BACKOFF_S = 0.2
 # secret) say nothing about the OT device itself. Reported failed only after this many tries
 # in a row, so transient hiccups do not mark a healthy source DOWN.
 CENTER_FAILURE_GRACE = 3
+POLL_WARNING_INTERVAL_S = 60.0
 
 
 # --------------------------------------------------------------------------- specs
@@ -545,6 +546,7 @@ class JobRunner:
         self.partial_error: ConnectorError | None = None
         self._unreported = False
         self._started_mono = time.monotonic()
+        self._next_poll_warning = float("-inf")
         self._last_ok_mono: float | None = None
         self._bad_emitted = False
 
@@ -641,10 +643,12 @@ class JobRunner:
                 await asyncio.sleep(backoff_delay(self.stats.failures, self.interval_s, error.retry_after))
                 next_due = time.monotonic()
                 continue
-            elapsed_ms = int((time.monotonic() - started) * 1000)
+            read_done = time.monotonic()
+            elapsed_ms = int((read_done - started) * 1000)
             self.stats.failures = 0
             self.stats.reads += 1
             emitted = await self.host.emit(spec, samples)
+            self._report_overrun(next_due, started, read_done, time.monotonic())
             self._mark_ok()
             self.host.record_ok(spec.connection_id, elapsed_ms, emitted, job_id=spec.job_id)
             if self.partial_error is not None:
@@ -655,6 +659,21 @@ class JobRunner:
             if next_due < now:
                 next_due = now
             await asyncio.sleep(next_due - now)
+
+    def _report_overrun(self, due: float, started: float, read_done: float, emitted: float) -> None:
+        """Separate scheduler lag, connector work and publisher backpressure on a late poll."""
+        if emitted <= due + self.interval_s or emitted < self._next_poll_warning:
+            return
+        self._next_poll_warning = emitted + POLL_WARNING_INTERVAL_S
+        logger.warning(
+            "Poll overrun job=%s protocol=%s interval_ms=%d lag_ms=%d read_ms=%d emit_ms=%d",
+            self.spec.job_id,
+            self.spec.protocol,
+            self.spec.interval_ms,
+            round(max(0.0, started - due) * 1000),
+            round((read_done - started) * 1000),
+            round((emitted - read_done) * 1000),
+        )
 
     def _mark_ok(self) -> None:
         self._last_ok_mono = time.monotonic()

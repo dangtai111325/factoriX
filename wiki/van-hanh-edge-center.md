@@ -148,3 +148,13 @@ Nếu có nhiều nhà máy cùng tên, đối chiếu mã nhận diện bên c�
 ### Khi thế hệ dữ liệu thay đổi trong lúc đồng bộ
 
 Nếu epoch đổi giữa lúc đọc cấu hình và lấy dữ liệu đã commit, Edge yêu cầu đồng bộ lại phiên Live. Có thể thấy trạng thái kết nối chuyển tiếp trong lúc nhận snapshot mới. Edge vẫn lấy các thay đổi theo thông báo. Khi đã đọc toàn bộ trạng thái mới nhất trong một lượt đối soát định kỳ, Edge không cần đọc lại cùng tập khóa trong lượt đó. Kiểm tra tuổi dữ liệu và tiến độ lịch sử riêng sau khi phiên ổn định. Không reset dữ liệu để xử lý một lần đổi epoch.
+
+### Nhiều tín hiệu của cùng một job bị thiếu nhịp
+
+So sánh lịch sử đã đóng trên Edge và Center, rồi đối chiếu log Edge theo giờ UTC.
+Với chu kỳ POLL hoàn thành trễ, tìm `Poll overrun` cùng mã job. Trường `lag_ms`
+là thời gian bắt đầu muộn so với lịch, `read_ms` gồm lấy kết nối, đọc và ánh xạ,
+`emit_ms` là thời gian chuyển mẫu cho bộ phát. Mỗi job ghi tối đa một cảnh báo
+loại này mỗi phút. Lần đọc lỗi vẫn đi theo luồng báo lỗi và thử lại hiện có.
+Các số đo bao gồm thời gian chờ tác vụ bất đồng bộ. Muốn xác định lỗi thiết bị
+hay đường truyền cần thêm số đo ở đầu kia. Không lấp khoảng trống bằng mẫu cũ.
