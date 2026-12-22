@@ -860,6 +860,7 @@ fn inspect_project_raw(
 
 fn verify_project_network(
     d: &Docker,
+    root: &Path,
     installation: &Installation,
     journal: &Journal,
     containers: &BTreeMap<String, ContainerSnapshot>,
@@ -896,17 +897,24 @@ fn verify_project_network(
         attached == expected,
         "Managed application network has an unexpected endpoint"
     );
-    for container in containers.values() {
+    let site = d.site_bridge(root, &installation.plan.project)?;
+    for (service, container) in containers {
         let networks = container.info["NetworkSettings"]["Networks"]
             .as_object()
             .ok_or_else(|| anyhow!("Container network state is unavailable"))?;
         ensure!(
-            networks.len() == 1
+            networks.len() == 1 + usize::from(service == "app" && site.is_some())
                 && networks.get(&name).is_some_and(|endpoint| {
                     endpoint["NetworkID"].as_str() == Some(network_id)
                 }),
             "Project container is attached to an unexpected network"
         );
+        if let Some(site) = site.as_ref().filter(|_| service == "app") {
+            let endpoint = networks.get(&site.name).context("Site bridge is missing")?;
+            ensure!(endpoint["NetworkID"] == site.id && endpoint["Aliases"].as_array()
+                .is_some_and(|aliases| aliases.iter().any(|a| a == &site.alias)),
+                "Application site bridge or alias changed");
+        }
     }
     Ok(())
 }
@@ -1354,7 +1362,7 @@ fn prepare_apply(
     );
     let raw = inspect_project_raw(d, installation, journal)?;
     ensure!(raw.len() == 4, "Expected four project containers");
-    verify_project_network(d, installation, journal, &raw)?;
+    verify_project_network(d, root, installation, journal, &raw)?;
     let mut previous_data_containers = BTreeMap::new();
     for service in DATA_SERVICES {
         let snapshot = raw
@@ -1551,7 +1559,7 @@ fn start_and_verify_candidate(
         app.healthy(),
         "Candidate application container is not running and healthy"
     );
-    verify_project_network(d, installation, journal, &observed.containers)?;
+    verify_project_network(d, root, installation, journal, &observed.containers)?;
     let mut candidate_journal = journal.clone();
     candidate_journal.plan_hash = update.candidate_plan_hash.clone();
     candidate_journal
@@ -1633,7 +1641,7 @@ fn rollback_to_previous(
         app.healthy(),
         "Restored previous application container is not running and healthy"
     );
-    verify_project_network(d, installation, journal, &restored.containers)?;
+    verify_project_network(d, root, installation, journal, &restored.containers)?;
     let mut previous_journal = journal.clone();
     previous_journal.plan_hash = update.previous_plan_hash.clone();
     previous_journal
@@ -2026,7 +2034,7 @@ fn complete_candidate_forward(
         .app
         .as_ref()
         .ok_or_else(|| anyhow!("Candidate application container is missing"))?;
-    verify_project_network(d, installation, journal, &observed.containers)?;
+    verify_project_network(d, root, installation, journal, &observed.containers)?;
     let mut candidate_journal = journal.clone();
     candidate_journal.plan_hash = update.candidate_plan_hash.clone();
     candidate_journal
