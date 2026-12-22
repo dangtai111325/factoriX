@@ -1143,33 +1143,11 @@ fn verify_release(
 ) -> Result<Value> {
     let preflight = gate_held(root, &expected.version)?;
     let installed = lifecycle::manifest(root, installation)?;
+    ensure!(&installed == expected, "Installed manifest does not match the expected release");
     lifecycle::inspect_installed_containers(d, root, installation, journal, &installed)?;
-    let out = crate::verification::verify_runtime_mode(
+    crate::verification::verify_runtime_mode(
         d, root, &installation.plan.project, &installed, &installation.plan.url, preflight,
-    )?;
-    ensure!(
-        out["version"].as_str() == Some(expected.version.as_str()),
-        "Verified release version differs from the expected manifest"
-    );
-    ensure!(
-        out["source_commit"].as_str() == Some(expected.source_commit.as_str()),
-        "Verified release source commit differs from the expected manifest"
-    );
-    ensure!(
-        out["alembic_head"].as_str() == Some(expected.alembic_head.as_str())
-            && out["observed_alembic_head"].as_str() == Some(expected.alembic_head.as_str()),
-        "Verified database schema head differs from the expected manifest"
-    );
-    ensure!(
-        if preflight {
-            out["state"] == "CANDIDATE_PREFLIGHT"
-        } else {
-            matches!(out["state"].as_str(), Some("READY" | "AWAITING_FIRST_RUN"))
-        },
-        "Verified release is not healthy: {}",
-        out["state"]
-    );
-    Ok(out)
+    )
 }
 
 fn verify_candidate_bounded(
@@ -1180,46 +1158,50 @@ fn verify_candidate_bounded(
     manifest: &Manifest,
     verify: VerifyRelease<'_>,
 ) -> Result<Value> {
-    let attempts = if cfg!(test) { 1 } else { 30 };
+    // A successful gate probe is not evidence that the HTTP listeners are ready.
+    // Retry only the runtime verifier's explicit pending result. Identity errors
+    // and changes to the write fence are terminal, even during cold startup.
     let preflight = gate_held(root, &manifest.version)?;
-    let mut last_error = None;
-    for attempt in 0..attempts {
-        if attempt > 0 {
+    for attempt in 0..30 {
+        if attempt > 0 && !cfg!(test) {
             std::thread::sleep(Duration::from_secs(2));
         }
-        match verify(d, root, installation, journal, manifest) {
-            Ok(out) => {
-                ensure!(
-                    out["version"].as_str() == Some(manifest.version.as_str()),
-                    "Verified release version differs from the expected manifest"
-                );
-                ensure!(
-                    out["source_commit"].as_str() == Some(manifest.source_commit.as_str()),
-                    "Verified release source commit differs from the expected manifest"
-                );
-                ensure!(
-                    out["alembic_head"].as_str() == Some(manifest.alembic_head.as_str())
-                        && out["observed_alembic_head"].as_str()
-                            == Some(manifest.alembic_head.as_str()),
-                    "Verified database schema head differs from the expected manifest"
-                );
-                if (preflight && out["state"] == "CANDIDATE_PREFLIGHT")
-                    || (!preflight && matches!(out["state"].as_str(), Some("READY" | "AWAITING_FIRST_RUN")))
-                {
-                    return Ok(out);
-                }
-                last_error = Some(anyhow!(
-                    "Verified release is not healthy: {}",
-                    out["state"]
-                ));
-            }
-            Err(error) => {
-                last_error = Some(error);
-                break;
-            }
+        ensure!(
+            gate_held(root, &manifest.version)? == preflight,
+            "Application write gate changed during verification"
+        );
+        let out = verify(d, root, installation, journal, manifest)?;
+        ensure!(
+            out["version"].as_str() == Some(manifest.version.as_str()),
+            "Verified release version differs from the expected manifest"
+        );
+        ensure!(
+            out["source_commit"].as_str() == Some(manifest.source_commit.as_str()),
+            "Verified release source commit differs from the expected manifest"
+        );
+        let observed = &out["observed_alembic_head"];
+        let pending = out["state"] == "VERIFICATION_INCOMPLETE";
+        ensure!(
+            out["alembic_head"].as_str() == Some(manifest.alembic_head.as_str())
+                && ((pending && observed.is_null())
+                    || observed.as_str() == Some(manifest.alembic_head.as_str())),
+            "Verified database schema head differs from the expected manifest"
+        );
+        if pending {
+            continue;
         }
+        ensure!(
+            if preflight {
+                out["state"] == "CANDIDATE_PREFLIGHT"
+            } else {
+                matches!(out["state"].as_str(), Some("READY" | "AWAITING_FIRST_RUN"))
+            },
+            "Verified release is not healthy: {}",
+            out["state"]
+        );
+        return Ok(out);
     }
-    Err(last_error.unwrap_or_else(|| anyhow!("Release verification did not complete")))
+    bail!("Application readiness did not complete after 30 verification attempts")
 }
 
 fn prepare_apply(
@@ -3028,6 +3010,32 @@ mod tests {
             "alembic_head": manifest.alembic_head,
             "observed_alembic_head": manifest.alembic_head,
         }))
+    }
+
+    #[test]
+    fn cold_start_retries_only_explicit_pending_with_unchanged_identity() -> Result<()> {
+        let f = Fixture::new()?;
+        let (installed, journal) = crate::installation::current(&f.docker, &f.registry, f.id)?;
+        for (mismatch, expected_calls) in [(false, 3), (true, 1)] {
+            let calls = std::cell::Cell::new(0);
+            let result = verify_candidate_bounded(
+                &f.docker, &f.root, &installed, &journal, &f.manifest,
+                &|d, root, i, j, m| {
+                    calls.set(calls.get() + 1);
+                    let mut out = verify_ok(d, root, i, j, m)?;
+                    if calls.get() < 3 {
+                        out["state"] = json!("VERIFICATION_INCOMPLETE");
+                        if mismatch {
+                            out["source_commit"] = json!("unexpected");
+                        }
+                    }
+                    Ok(out)
+                },
+            );
+            assert_eq!(result.is_ok(), !mismatch);
+            assert_eq!(calls.get(), expected_calls);
+        }
+        Ok(())
     }
 
     fn verify_fail_candidate(

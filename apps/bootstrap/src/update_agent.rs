@@ -198,6 +198,54 @@ fn configured() -> Result<bool> {
     Ok(release_channel::trust_anchor_status()?["configured"] == true)
 }
 
+fn recovery_phase(outcome: &Value) -> Result<&'static str> {
+    match outcome["state"].as_str() {
+        Some("COMMITTED") => Ok("committed"),
+        Some("ROLLED_BACK") => Ok("rolled_back"),
+        Some("CANCELED") => Ok("failed"),
+        _ => anyhow::bail!("Unrecognized update reconciliation outcome"),
+    }
+}
+
+fn recover_status(d: &Docker, r: &Registry, id: Uuid) -> Result<Value> {
+    let root = r.instance(id);
+    let saved: Value = if root.join(STATE).try_exists()? {
+        registry::read_json(&root.join(STATE))?
+    } else {
+        Value::Null
+    };
+    if root.join(registry::UPDATE_JOURNAL_FILE).try_exists()? {
+        let result = apply_update::reconcile_instance(d, r, id);
+        let mut active = identity(r, id)?;
+        active["operation_id"] = saved["operation_id"].clone();
+        let phase = match result.as_ref().ok().and_then(|out| recovery_phase(out).ok()) {
+            Some("committed") => "committed",
+            Some("rolled_back") => {
+                active["error"] = json!("The interrupted update was rolled back. The previous version is running.");
+                "rolled_back"
+            }
+            Some("failed") => {
+                active["error"] = json!("The interrupted update was canceled. Check for updates again.");
+                "failed"
+            }
+            _ => {
+                active["error"] = json!("Cannot safely reconcile the last update. Open Manager.");
+                "manual_recovery_required"
+            }
+        };
+        save(&root, &mut active, phase)?;
+        return Ok(active);
+    }
+    let mut active = identity(r, id)?;
+    active["operation_id"] = saved["operation_id"].clone();
+    if saved["current_commit"] == active["current_commit"]
+        && matches!(saved["phase"].as_str(), Some("rolled_back" | "committed" | "manual_recovery_required" | "failed"))
+    {
+        return Ok(saved);
+    }
+    Ok(active)
+}
+
 pub fn run(id:Uuid) -> Result<()> {
     ensure!(configured()?, "Software updates are disabled in this build");
     let r=Registry::open()?;
@@ -216,17 +264,7 @@ pub fn run(id:Uuid) -> Result<()> {
     while root.join(ENABLED).is_file() {
         if startup {
             let Ok(d)=Docker::local() else {thread::sleep(Duration::from_secs(3));continue};
-            if root.join(registry::UPDATE_JOURNAL_FILE).try_exists()? && apply_update::reconcile_instance(&d,&r,id).is_err() {
-                status["error"]=json!("Cannot safely reconcile the last update. Open Manager.");
-                save(&root,&mut status,"manual_recovery_required")?;
-            } else {
-                status=identity(&r,id)?;
-                if root.join(STATE).is_file() {
-                    let saved:Value=registry::read_json(&root.join(STATE))?;
-                    status["operation_id"]=saved["operation_id"].clone();
-                    if saved["current_commit"]==status["current_commit"] && matches!(saved["phase"].as_str(),Some("rolled_back"|"committed"|"manual_recovery_required"|"failed")) {status=saved;}
-                }
-            }
+            status = recover_status(&d, &r, id)?;
             startup=false;
         }
         let response = poll(&client,&i,&key,&status);
@@ -244,6 +282,12 @@ pub fn run(id:Uuid) -> Result<()> {
         if let Ok(Some(op))=response {
             if let Err(err)=execute(&client,&i,&r,&key,op,&mut status) {
                 let manual=err.chain().any(|cause| cause.to_string().contains("MANUAL_RECOVERY_REQUIRED"));
+                // A durable transaction must be reconciled before accepting any
+                // other operation. Never report the old version after commit intent.
+                if root.join(registry::UPDATE_JOURNAL_FILE).try_exists()? {
+                    startup = true;
+                    continue;
+                }
                 let rollback=err.to_string().contains("ROLLED_BACK");
                 status["error"]=json!(if manual {"Unsafe to continue. Open Manager for recovery."} else if rollback {"Update failed. The previous version has been restored."} else {match status["phase"].as_str(){Some("checking")=>"Could not verify the release. Check connectivity, channel and expiry, then retry.",Some("downloading"|"verifying")=>"Download or verification failed. Check network and disk space. Retry Check.",_=>"Could not complete the update. Check Manager and retry Check."}});
                 save(&root,&mut status,if manual {"manual_recovery_required"}else if rollback {"rolled_back"}else{"failed"})?;
@@ -402,6 +446,18 @@ pub fn unregister(id:Uuid,root:&Path,delete_data:bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn recovered_outcomes_are_terminal_and_do_not_replay_the_operation() {
+        for (outcome, phase) in [
+            ("COMMITTED", "committed"),
+            ("ROLLED_BACK", "rolled_back"),
+            ("CANCELED", "failed"),
+        ] {
+            assert_eq!(recovery_phase(&json!({"state": outcome})).unwrap(), phase);
+        }
+        assert!(recovery_phase(&json!({"state": "UNKNOWN"})).is_err());
+    }
+
     #[test]
     fn confirmation_binds_the_exact_displayed_plan() {
         let status=json!({"phase":"available","release_id":"1.0.0-rc.2","plan_id":"plan-a"});
