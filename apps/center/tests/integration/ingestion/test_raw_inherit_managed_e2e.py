@@ -370,6 +370,45 @@ async def _latest_values(pg_pool: asyncpg.Pool, tenant_id: UUID, ids: list[UUID]
     return out
 
 
+async def _direct_targets(pg: asyncpg.Pool, td: TDEngineClient, seed: dict[str, Any]) -> None:
+    """Bind one signal to independent targets in the same user STABLE."""
+    db, tenant, signal = seed["db_name"], seed["tenant_id"], seed["sig_a"]
+    await td.execute_sql(
+        f"CREATE STABLE `{db}`.`st_input` (ts TIMESTAMP, event_key VARCHAR(64), "
+        "source_event_uid VARCHAR(256), quality VARCHAR(16), input_a DOUBLE) TAGS (line_no INT)"
+    )
+    columns = [{"name": name} for name in ("ts", "event_key", "source_event_uid", "quality", "input_a")]
+    async with pg.acquire() as conn, conn.transaction():
+        await conn.execute(
+            """INSERT INTO storage_objects
+               (id, tenant_id, object_type, physical_db, physical_name, display_name, description, status,
+                schema_json, tags_json, recording_json, binding_revision, revision, created_at, updated_at)
+               VALUES ($1, $2, 'stable', $3, 'st_input', 'Inputs', '', 'ACTIVE', $4, $5, '{}', 1, 1, now(), now())""",
+            uuid4(), tenant, db, json.dumps(columns), json.dumps([{"name": "line_no"}]),
+        )
+        for index, (table, config) in enumerate((
+            ("input_all", {"mode": "EVERY_ACQUISITION"}),
+            ("input_interval", {"mode": "INTERVAL", "interval_ms": INTERVAL_MS}),
+        ), 1):
+            obj = uuid4()
+            await td.execute_sql(f"CREATE TABLE `{db}`.`{table}` USING `{db}`.`st_input` TAGS ({index})")
+            await conn.execute(
+                """INSERT INTO storage_objects
+                   (id, tenant_id, object_type, physical_db, physical_name, parent_name, display_name,
+                    description, status, schema_json, tags_json, recording_json, binding_revision, revision, created_at, updated_at)
+                   VALUES ($1, $2, 'subtable', $3, $4, 'st_input', $4, '', 'ACTIVE',
+                           '{}', $5, $6, 1, 1, now(), now())""",
+                obj, tenant, db, table, json.dumps({"line_no": index}), json.dumps(config),
+            )
+            await conn.execute(
+                """INSERT INTO storage_bindings
+                   (id, tenant_id, subtable_id, physical_db, physical_subtable, canonical_source_id, source_kind,
+                    signal_id, target_column, policy_config_json, status, source_data_type, binding_revision)
+                   VALUES ($1, $2, $3, $4, $5, $6, 'signal', $7, 'input_a', $8, 'ACTIVE', 'float', 1)""",
+                uuid4(), tenant, obj, db, table, f"sig:{signal}", signal, json.dumps(config),
+            )
+
+
 async def _publish_bucket(
     pub: RabbitMQPublisher,
     worker: IngestionWorker,
@@ -494,6 +533,8 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback(compu
     configure_model_snapshot_provider(None)
     try:
         seeded = await _seed_tenant(pg_pool, td, computed_only=computed_only)
+        if not computed_only:
+            await _direct_targets(pg_pool, td, seeded)
         tenant_id = seeded["tenant_id"]
         REC.invalidate_bindings(tenant_id)
         model_def = models_engine.ModelDef(
@@ -587,6 +628,19 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback(compu
         assert await _raw_values(td, db_name, sig_a, t0 - timedelta(seconds=1), t0 + timedelta(seconds=20)) == [1.0, 4.0, 10.0, 1000.0]
         assert await _raw_values(td, db_name, sig_b, t0 - timedelta(seconds=1), t0 + timedelta(seconds=20)) == [2.0, 5.0, 20.0, 2000.0]
         assert op_subtable_name(sig_d, "float64") not in await td.list_subtables(db_name)
+
+        if not computed_only:
+            for table, values in (
+                ("input_all", [1.0, 4.0, 10.0, 100.0, 1000.0]),
+                ("input_interval", [1.0, 10.0, 100.0, 1000.0]),
+            ):
+                rows = await td.query_range(
+                    db_name, table, start=t0 - timedelta(seconds=1), end=t0 + timedelta(seconds=20),
+                    columns=("ts", "input_a", "quality", "source_event_uid"),
+                )
+                assert [r["input_a"] for r in rows] == values, table
+                assert all(r["quality"] == "GOOD" for r in rows)
+                assert len({r["source_event_uid"] for r in rows}) == len(values)
 
         # Managed INTERVAL atomic same-body readback: exactly one row per bucket with a, b, d from one body.
         md_rows = await td.query_range(
