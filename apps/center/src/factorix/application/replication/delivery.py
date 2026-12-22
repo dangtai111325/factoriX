@@ -1321,7 +1321,8 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
     if postgres and pending:
         scope = {"tid": tenant_id, "oiid": oiid}
         rows = await fetch_all(session, """
-            SELECT i.stream_kind,i.event_key,i.state,i.content_hash,i.seq
+            SELECT i.stream_kind,i.event_key,i.state,i.content_hash,i.seq,
+                   i.origin_tenant_id,i.source_kind,i.origin_source_id,i.source_epoch
             FROM replication_inbox i JOIN unnest(CAST(:kinds AS text[]),CAST(:keys AS text[])) k(kind,ek)
               ON i.stream_kind=k.kind AND i.event_key=k.ek
             WHERE i.tenant_id=:tid AND i.origin_installation_id=:oiid
@@ -1348,27 +1349,6 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
         )
         """
     for position, skind, sgen, seq, ekey, src_kind, src_id, epoch, mrev, prev, payload, server_hash in pending:
-        existing = existing_by_key.get((skind, ekey)) if postgres else await fetch_one(
-            session, """SELECT state, content_hash, seq FROM replication_inbox
-            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND stream_kind = :skind AND event_key = :ek""",
-            {"tid": tenant_id, "oiid": oiid, "skind": skind, "ek": ekey},
-        )
-        if existing is not None:
-            if not hmac.compare_digest(str(existing["content_hash"]), server_hash):
-                results[position] = {
-                    "stream_kind": skind,
-                    "stream_generation": str(sgen),
-                    "seq": seq,
-                    "event_key": ekey,
-                    "status": "IDENTITY_CONFLICT",
-                    "reason": "Semantic identity already received with different payload hash.",
-                }
-                continue
-            cur_st = str(existing["state"])
-            ret_st = ("DUPLICATE_APPLIED" if cur_st == "APPLIED" else cur_st if cur_st == "POLICY_EXCLUDED" else "DUPLICATE_RECEIVED")
-            results[position] = {"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": ret_st}
-            continue
-
         # Ensure seq conflict with DIFFERENT event is flagged explicitly
         seq_clash = seq_by_key.get((skind, sgen, seq)) if postgres else await fetch_one(
             session,
@@ -1388,6 +1368,39 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
                 "status": "IDENTITY_CONFLICT",
                 "reason": "Stream sequence already occupied by a different event_key.",
             }
+            continue
+
+        existing = existing_by_key.get((skind, ekey)) if postgres else await fetch_one(
+            session, """SELECT state, content_hash, seq, origin_tenant_id, source_kind, origin_source_id, source_epoch
+            FROM replication_inbox
+            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND stream_kind = :skind AND event_key = :ek""",
+            {"tid": tenant_id, "oiid": oiid, "skind": skind, "ek": ekey},
+        )
+        if existing is not None:
+            # A matching payload alone cannot acknowledge another source.
+            # Older payloads may not encode the source or epoch themselves.
+            if (
+                not hmac.compare_digest(str(existing["content_hash"]), server_hash)
+                or existing["origin_tenant_id"] != otid or existing["origin_source_id"] != src_id
+                or existing["source_kind"] != src_kind or existing["source_epoch"] != epoch
+            ):
+                results[position] = {
+                    "stream_kind": skind,
+                    "stream_generation": str(sgen),
+                    "seq": seq,
+                    "event_key": ekey,
+                    "status": "IDENTITY_CONFLICT",
+                    "reason": "Semantic identity already received with different source, epoch or payload.",
+                }
+                continue
+            cur_st = str(existing["state"])
+            if cur_st == "APPLIED":
+                ret_st = "DUPLICATE_APPLIED"
+            elif cur_st in {"POLICY_EXCLUDED", "QUARANTINED", "FENCED", "WAITING_METADATA"}:
+                ret_st = cur_st
+            else:
+                ret_st = "DUPLICATE_RECEIVED"
+            results[position] = {"stream_kind": skind, "stream_generation": str(sgen), "seq": seq, "event_key": ekey, "status": ret_st}
             continue
 
         params = {
@@ -1410,7 +1423,10 @@ async def ingest_replication_batch(session: AsyncSession, *, peer: dict[str, Any
         }
         if postgres:
             inserts.append(params)
-            existing_by_key[(skind, ekey)] = {"content_hash": server_hash, "state": "RECEIVED"}
+            existing_by_key[(skind, ekey)] = {
+                "content_hash": server_hash, "state": "RECEIVED", "origin_tenant_id": otid,
+                "origin_source_id": src_id, "source_kind": src_kind, "source_epoch": epoch,
+            }
             seq_by_key[(skind, sgen, seq)] = {"event_key": ekey}
         else:
             await execute(session, insert_sql, params)
@@ -1462,8 +1478,8 @@ async def query_ingest_acks(session: AsyncSession, *, peer: dict[str, Any], keys
         rows = await fetch_all(session, """SELECT i.stream_kind, i.event_key, i.state, i.reason_code
             FROM unnest(CAST(:kinds AS text[]), CAST(:keys AS text[])) AS k(kind,event_key)
             JOIN replication_inbox i ON i.tenant_id=:tid AND i.origin_installation_id=:oiid
-              AND i.stream_kind=k.kind AND i.event_key=k.event_key""",
-            {"tid":peer["tenant_id"],"oiid":peer["origin_installation_id"],
+              AND i.origin_tenant_id=:otid AND i.stream_kind=k.kind AND i.event_key=k.event_key""",
+            {"tid":peer["tenant_id"],"oiid":peer["origin_installation_id"],"otid":peer["origin_tenant_id"],
              "kinds":[k[0] for k in pairs],"keys":[k[1] for k in pairs]})
         return {"statuses":[{"stream_kind":r["stream_kind"],"event_key":r["event_key"],
                               "status":str(r["state"]),"reason_code":r.get("reason_code")} for r in rows]}
@@ -1473,9 +1489,11 @@ async def query_ingest_acks(session: AsyncSession, *, peer: dict[str, Any], keys
             session,
             """
             SELECT state, reason_code FROM replication_inbox
-            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND stream_kind = :skind AND event_key = :ek
+            WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id = :otid
+              AND stream_kind = :skind AND event_key = :ek
             """,
-            {"tid": peer["tenant_id"], "oiid": peer["origin_installation_id"], "skind": skind, "ek": ekey},
+            {"tid": peer["tenant_id"], "oiid": peer["origin_installation_id"], "otid": peer["origin_tenant_id"],
+             "skind": skind, "ek": ekey},
         )
         if row is not None:
             statuses.append({"stream_kind": skind, "event_key": ekey, "status": str(row["state"]), "reason_code": row.get("reason_code")})

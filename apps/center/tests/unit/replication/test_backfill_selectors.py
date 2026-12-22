@@ -13,6 +13,8 @@ from factorix.platform.errors import AppError
 
 @pytest.mark.parametrize("mode, selector", [
     ("model_recorded", {"model_fields": []}),
+    ("model_operational", {"model_ids": [str(uuid4())]}),
+    ("model_snapshot", {"model_fields": [{"model_id": str(uuid4()), "field_path": "$.power"}]}),
     ("model_recorded", {"model_fields": [{"model_id": str(uuid4()), "field_path": " "}]}),
     ("signal_operational", {"signal_ids": ["not-a-uuid"]}),
     ("model_snapshot", {"signal_ids": [str(uuid4())]}),

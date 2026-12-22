@@ -109,3 +109,49 @@ async def test_invalid_progress_never_mutates_job(monkeypatch, body):
         await delivery.report_backfill_progress_from_edge(object(), peer={}, job_id=uuid4(), body=body)
     assert error.value.status == 422
     fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stored_state", "expected"), [
+    ("RECEIVED", "DUPLICATE_RECEIVED"), ("APPLIED", "DUPLICATE_APPLIED"),
+    ("FENCED", "FENCED"), ("QUARANTINED", "QUARANTINED"),
+    ("WAITING_METADATA", "WAITING_METADATA"), ("POLICY_EXCLUDED", "POLICY_EXCLUDED"),
+])
+async def test_replay_after_lost_receipt_requires_same_origin_event_and_free_sequence(monkeypatch, stored_state, expected):
+    tenant, origin, origin_tenant, source, generation = (uuid4() for _ in range(5))
+    peer = dict(tenant_id=tenant, origin_installation_id=origin, origin_tenant_id=origin_tenant)
+    payload = dict(protocol_version=1, event_time="2026-12-22T10:01:02.123456Z", value=12.5)
+    event = dict(stream_kind="signal_operational", stream_generation=str(generation), seq=1, event_key="first",
+                 source_kind="signal", origin_source_id=str(source), source_epoch=2,
+                 payload=payload, content_hash=delivery.canonical_hash(payload))
+    saved = dict(event, origin_source_id=source, origin_tenant_id=origin_tenant, state=stored_state)
+    occupied = dict(event, seq=2, event_key="second")
+    reads = AsyncMock(side_effect=[[saved], [saved, occupied]])
+    write = AsyncMock()
+    monkeypatch.setattr(delivery, "_is_postgres", lambda session: True)
+    monkeypatch.setattr(delivery, "_sync_tx", AsyncMock())
+    monkeypatch.setattr(delivery, "fetch_all", reads)
+    monkeypatch.setattr(delivery, "execute", write)
+    body = {"events": [
+        event, dict(event, seq=2), dict(event, source_epoch=3), dict(event, origin_source_id=str(uuid4())),
+        dict(event, source_kind="model"),
+    ]}
+    response = await delivery.ingest_replication_batch(object(), peer=peer, body=body)
+    assert [row["status"] for row in response["results"]] == [expected] + ["IDENTITY_CONFLICT"] * 4
+    assert response["received_checkpoints"] == {}
+    write.assert_not_awaited()
+    assert "i.origin_tenant_id" in reads.await_args_list[0].args[1]
+
+
+@pytest.mark.asyncio
+async def test_receipt_query_scopes_unknown_keys_to_bound_origin_tenant(monkeypatch):
+    tenant, origin, origin_tenant = uuid4(), uuid4(), uuid4()
+    peer = dict(tenant_id=tenant, origin_installation_id=origin, origin_tenant_id=origin_tenant)
+    fetch = AsyncMock(return_value=[])
+    monkeypatch.setattr(delivery, "_is_postgres", lambda session: True)
+    monkeypatch.setattr(delivery, "fetch_all", fetch)
+    result = await delivery.query_ingest_acks(object(), peer=peer, keys="signal_operational|unknown")
+    assert result == {"statuses": []}
+    _, sql, params = fetch.await_args.args
+    assert "i.origin_tenant_id=:otid" in sql and "i.origin_installation_id=:oiid" in sql and "i.tenant_id=:tid" in sql
+    assert (params["tid"], params["oiid"], params["otid"]) == (tenant, origin, origin_tenant)
