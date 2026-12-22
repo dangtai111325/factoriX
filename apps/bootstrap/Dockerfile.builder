@@ -18,14 +18,16 @@ COPY tests/ tests/
 # rebuild both target binaries from this checkout, including embedded roots.
 ARG CARGO_BUILD_JOBS=4
 RUN --mount=type=cache,id=factorix-bootstrap-rust185-v1,target=/src/target,sharing=locked \
-    cargo clean --offline --locked -p factorixctl --target x86_64-unknown-linux-musl --target x86_64-pc-windows-gnu \
+    cargo clean --offline --locked -p factorixctl \
+    && cargo clean --offline --locked -p factorixctl --release --target x86_64-unknown-linux-musl --target x86_64-pc-windows-gnu \
     && cargo test --offline --locked --all-targets \
     && cargo build --offline --locked --release --target x86_64-unknown-linux-musl \
     && cargo build --offline --locked --release --target x86_64-pc-windows-gnu \
     && mkdir /artifacts \
     && cp target/x86_64-unknown-linux-musl/release/factorixctl /artifacts/factorixctl-linux-amd64 \
     && cp target/x86_64-pc-windows-gnu/release/factorixctl.exe /artifacts/Setup-Windows.exe \
-    && cargo clean --offline --locked -p factorixctl --target x86_64-unknown-linux-musl --target x86_64-pc-windows-gnu
+    && cargo clean --offline --locked -p factorixctl \
+    && cargo clean --offline --locked -p factorixctl --release --target x86_64-unknown-linux-musl --target x86_64-pc-windows-gnu
 
 FROM scratch AS artifacts
 COPY --from=build /artifacts/ /
