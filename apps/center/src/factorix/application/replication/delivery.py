@@ -46,6 +46,7 @@ MAX_RECORD_BYTES = 262_144
 # Compact wire wrapper {"batch_id":"<36-char UUID>","events":[...]} before any event bytes.
 _BATCH_ENVELOPE_BYTES = len(f'{{"batch_id":"{UUID(int=0)}","events":[]}}'.encode("utf-8"))
 LEASE_SECONDS = 30
+MISSING_RECEIPT_GRACE_SECONDS = 60
 BACKOFF_CAP_SECONDS = 300
 LEGACY_LIVE_TRANSPORT = "LEGACY"
 WSS_V1_LIVE_TRANSPORT = "WSS_V1"
@@ -396,7 +397,7 @@ async def flush_pending_epoch_transitions(session: AsyncSession) -> int:
         "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
         {},
     )
-    if trust is None:
+    if trust is None or trust.get("sync_paused") or trust.get("security_suspended"):
         return 0
     pending = await fetch_all(
         session,
@@ -412,9 +413,10 @@ async def flush_pending_epoch_transitions(session: AsyncSession) -> int:
     cfg = get_settings()
     token = decrypt_secret(cfg.data_key, bytes(trust["encrypted_token"]))
     delivered = 0
+    await session.commit()  # no transaction held across a peer request
     for tr in pending:
         try:
-            code, _body, _ = await fetch_peer_json(
+            code, body, _ = await fetch_peer_json(
                 str(trust["peer_endpoint"]),
                 "/api/v1/replication/epoch-transition",
                 method="POST",
@@ -428,26 +430,33 @@ async def flush_pending_epoch_transitions(session: AsyncSession) -> int:
                 expected_fingerprint=str(trust["peer_tls_fingerprint"]),
                 timeout_s=8.0,
             )
-            if code == 200:
-                await execute(
-                    session,
-                    "UPDATE replication_epoch_transitions SET state = 'DELIVERED', delivered_at = :now, attempts = attempts + 1 WHERE id = :id",
-                    {"id": tr["id"], "now": utcnow()},
-                )
-                delivered += 1
-            else:
-                await execute(
-                    session,
-                    "UPDATE replication_epoch_transitions SET attempts = attempts + 1, last_error = :err WHERE id = :id",
-                    {"id": tr["id"], "err": f"HTTP_{code}"},
-                )
-        except Exception as exc:
+            confirmed = (
+                code == 200 and isinstance(body, dict)
+                and body.get("status") == "FENCED"
+                and type(body.get("current_epoch")) is int
+                and body["current_epoch"] >= int(tr["new_epoch"])
+                and str(body.get("origin_installation_id")) == str(profile["installation_id"])
+            )
+            error = None if confirmed else ("INVALID_EPOCH_ACK" if code == 200 else f"HTTP_{code}")
+        except (AppError, OSError, TimeoutError) as exc:
+            error = exc.code if isinstance(exc, AppError) else "PEER_UNREACHABLE"
+        if error:
             await execute(
                 session,
-                "UPDATE replication_epoch_transitions SET attempts = attempts + 1, last_error = :err WHERE id = :id",
-                {"id": tr["id"], "err": str(exc)[:300]},
+                "UPDATE replication_epoch_transitions SET attempts = attempts + 1, last_error = :err "
+                "WHERE id = :id AND state = 'PENDING'",
+                {"id": tr["id"], "err": error},
             )
-    await session.commit()
+            await session.commit()
+            break  # Later transitions depend on this acknowledgement.
+        await execute(
+            session,
+            "UPDATE replication_epoch_transitions SET state = 'DELIVERED', delivered_at = :now, "
+            "last_error = NULL, attempts = attempts + 1 WHERE id = :id AND state = 'PENDING'",
+            {"id": tr["id"], "now": utcnow()},
+        )
+        await session.commit()
+        delivered += 1
     return delivered
 
 
@@ -676,14 +685,11 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
         "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE', 'ROTATING') LIMIT 1",
         {},
     )
-    if trust is None or trust.get("sync_paused"):
+    if trust is None or trust.get("sync_paused") or trust.get("security_suspended"):
         return {"sent": 0, "receipted": 0, "acked": 0, "requeued": 0, "quarantined": 0}
 
     # Flush durable Edge epoch transitions BEFORE telemetry batches (EDGE-008)
-    try:
-        await flush_pending_epoch_transitions(session)
-    except Exception:
-        logger.debug("flush_pending_epoch_transitions skipped", exc_info=True)
+    await flush_pending_epoch_transitions(session)
 
     tenant_id = as_uuid(trust["tenant_id"])
     ptid = as_uuid(trust["id"])
@@ -781,10 +787,10 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
         "SELECT * FROM sync_policies WHERE tenant_id = :tid AND origin_installation_id = :oid",
         {"tid": tenant_id, "oid": inst_id},
     )
-    has_explicit_policy = policy is not None or str(export_scope.get("mode") or "ALL").upper() != "ALL" or any(
-        export_scope.get(k) for k in ("denied_resource_ids", "denied_signal_ids", "denied_field_paths")
+    has_explicit_policy = _has_explicit_policy(export_scope, policy)
+    ancestors_map = (
+        await load_resource_ancestors(session, tenant_id) if has_explicit_policy and (live_rows or hist_rows) else {}
     )
-    ancestors_map = await load_resource_ancestors(session, tenant_id)
     authorized_claimed: list[dict[str, Any]] = []
     policy_excluded_ids: list[Any] = []
     for row in [*live_rows, *hist_rows]:
@@ -824,9 +830,9 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
     lease_until = now + timedelta(seconds=LEASE_SECONDS)
     if claimed:
         claimed_ids = [as_uuid(r["id"]) for r in claimed]
-        await execute(
-            session,
-            """
+        params = {"owner": f"edge-{inst_id}", "ltok": lease_token, "luntil": lease_until,
+                  "now": now, "ids": claimed_ids, "tid": tenant_id, "ptid": ptid}
+        claim_sql = """
             UPDATE replication_outbox
             SET state = 'IN_FLIGHT',
                 lease_owner = :owner,
@@ -835,9 +841,18 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                 attempt_count = attempt_count + 1,
                 updated_at = :now
             WHERE id = ANY(:ids) AND state = 'READY'
-            """,
-            {"owner": f"edge-{profile['installation_id']}", "ltok": lease_token, "luntil": lease_until, "now": now, "ids": claimed_ids},
-        )
+              AND tenant_id = :tid AND peer_trust_id = :ptid
+              AND NOT EXISTS (
+                  SELECT 1 FROM replication_epoch_transitions WHERE tenant_id = :tid AND state = 'PENDING'
+              )
+        """
+        if _is_postgres(session):
+            # Re-check the epoch at claim time. A reset can fence rows after selection.
+            leased = await fetch_all(session, claim_sql + " RETURNING id", params)
+            owned = {as_uuid(row["id"]) for row in leased}
+            claimed = [row for row in claimed if as_uuid(row["id"]) in owned]
+        else:
+            await execute(session, claim_sql, params)
     # Commit lease BEFORE network HTTP I/O
     await session.commit()
 
@@ -892,7 +907,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                     UPDATE replication_outbox
                     SET state = 'READY', next_attempt_at = :next_at, error_code = :ecode,
                         error_message = :emsg, lease_token = NULL, lease_until = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok
+                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
                     """,
                     {"id": row["id"], "ltok": lease_token, "next_at": utcnow() + timedelta(seconds=delay), "ecode": exc.code, "emsg": exc.message[:240], "now": utcnow()},
                 )
@@ -910,7 +925,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                     SET state = 'READY', next_attempt_at = :next_at, error_code = 'AUTH_SUSPENDED',
                         error_message = 'Center rejected credential; trust repair required.',
                         lease_token = NULL, lease_until = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok
+                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
                     """,
                     {"id": row["id"], "ltok": lease_token, "next_at": utcnow() + timedelta(seconds=60), "now": utcnow()},
                 )
@@ -928,7 +943,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                     UPDATE replication_outbox
                     SET state = 'READY', next_attempt_at = :next_at, error_code = :ecode,
                         lease_token = NULL, lease_until = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok
+                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
                     """,
                     {"id": row["id"], "ltok": lease_token, "next_at": utcnow() + timedelta(seconds=delay), "ecode": f"HTTP_{code}", "now": utcnow()},
                 )
@@ -974,7 +989,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                     UPDATE replication_outbox
                     SET state = 'RECEIPTED', receipt_at = COALESCE(receipt_at, :now),
                         lease_token = NULL, lease_until = NULL, error_code = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok
+                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
                     """,
                     {"id": row["id"], "ltok": lease_token, "now": ts_now},
                 )
@@ -1013,7 +1028,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                     """
                     UPDATE replication_outbox
                     SET state = 'READY', lease_token = NULL, lease_until = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok
+                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
                     """,
                     {"id": row["id"], "ltok": lease_token, "now": ts_now},
                 )
@@ -1044,7 +1059,7 @@ async def run_edge_ack_cycle(session: AsyncSession) -> int:
     if profile is None or str(profile["role"]).upper() != "EDGE":
         return 0
     trust = await fetch_one(session, "SELECT * FROM peer_trust WHERE direction = 'EDGE_TO_CENTER' AND state IN ('ACTIVE','ROTATING') LIMIT 1", {})
-    if trust is None or trust.get("sync_paused"):
+    if trust is None or trust.get("sync_paused") or trust.get("security_suspended"):
         return 0
     token = decrypt_secret(get_settings().data_key, bytes(trust["encrypted_token"]))
     return await _poll_edge_receipts(session, trust, as_uuid(trust["tenant_id"]), as_uuid(trust["id"]), token)
@@ -1108,9 +1123,44 @@ async def _poll_edge_receipts(session: AsyncSession, trust: dict[str, Any], tena
                 timeout_s=10.0,
             )
             if ack_code == 200:
+                # Protocol v1 omits unknown keys. Only a valid reply for this request
+                # can prove a missing receipt. Do not act on malformed or partial data.
+                statuses = ack_body.get("statuses") if isinstance(ack_body, dict) else None
+                if not isinstance(statuses, list):
+                    continue
+                expected = {(str(r["stream_kind"]), str(r["event_key"])): r["id"] for r in ack_rows}
+                ack_map = {}
+                complete = True
+                for entry in statuses:
+                    if not isinstance(entry, dict) or not isinstance(entry.get("status"), str):
+                        complete = False
+                        continue
+                    key = (str(entry.get("stream_kind")), str(entry.get("event_key")))
+                    if key not in expected:
+                        complete = False
+                        continue
+                    if key in ack_map:
+                        complete = False
+                        if ack_map[key] != entry["status"]:
+                            ack_map[key] = None  # contradictory replies cannot advance a checkpoint
+                        continue
+                    ack_map[key] = entry["status"]
                 await _sync_tx(session)
-                ack_map = {(str(a["stream_kind"]), str(a["event_key"])): str(a["status"]) for a in (ack_body.get("statuses") or [])}
                 ts_now = utcnow()
+                missing = [row_id for key, row_id in expected.items() if key not in ack_map]
+                if complete and missing:
+                    # Reuse the original identity. This is still pending work, so neither
+                    # quota nor checkpoints change. A fresh receipt wins a delayed reply.
+                    await execute(
+                        session,
+                        """UPDATE replication_outbox
+                           SET state = 'READY', receipt_at = NULL, next_attempt_at = NULL,
+                               error_code = 'CENTER_RECEIPT_MISSING', updated_at = :now
+                           WHERE tenant_id = :tid AND peer_trust_id = :ptid AND id = ANY(:ids)
+                             AND state = 'RECEIPTED' AND updated_at <= :cutoff""",
+                        {"tid": tenant_id, "ptid": ptid, "ids": missing, "now": ts_now,
+                         "cutoff": ts_now - timedelta(seconds=MISSING_RECEIPT_GRACE_SECONDS)},
+                    )
                 done_ids = []
                 applied = []
                 if _is_postgres(session):

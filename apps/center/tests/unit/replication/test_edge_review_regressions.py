@@ -671,7 +671,7 @@ async def test_r12_model_capture_after_reset_uses_active_epoch(monkeypatch: pyte
 async def test_r11_pending_epoch_transition_retries_after_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock
 
-    tenant_id, transition_id = uuid4(), uuid4()
+    tenant_id, transition_id, origin = uuid4(), uuid4(), uuid4()
     cutoff = datetime(2026, 1, 1, tzinfo=timezone.utc)
     pending = {
         "id": transition_id, "previous_epoch": 1, "new_epoch": 2,
@@ -679,9 +679,11 @@ async def test_r11_pending_epoch_transition_retries_after_reconnect(monkeypatch:
     }
     trust = {"tenant_id": tenant_id, "encrypted_token": b"fixture", "peer_endpoint": "https://center.example.invalid", "peer_tls_fingerprint": "fixture"}
     session = SimpleNamespace(commit=AsyncMock())
-    fetch = AsyncMock(side_effect=[ConnectionError("offline"), (200, {}, "fixture")])
+    fetch = AsyncMock(side_effect=[
+        ConnectionError("offline"), (200, {"status": "FENCED", "current_epoch": 2, "origin_installation_id": str(origin)}, "fixture"),
+    ])
     execute = AsyncMock()
-    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE"}))
+    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
     monkeypatch.setattr(delivery, "get_settings", lambda: SimpleNamespace(data_key="fixture"))
     monkeypatch.setattr(delivery, "decrypt_secret", lambda *_: "fixture")
     monkeypatch.setattr(delivery, "fetch_one", AsyncMock(return_value=trust))
@@ -692,7 +694,7 @@ async def test_r11_pending_epoch_transition_retries_after_reconnect(monkeypatch:
     assert await delivery.flush_pending_epoch_transitions(session) == 0
     first = execute.await_args
     assert "last_error" in first.args[1] and "DELIVERED" not in first.args[1]
-    assert first.args[2] == {"id": transition_id, "err": "offline"}
+    assert first.args[2] == {"id": transition_id, "err": "PEER_UNREACHABLE"}
 
     assert await delivery.flush_pending_epoch_transitions(session) == 1
     assert fetch.await_count == 2
@@ -700,7 +702,7 @@ async def test_r11_pending_epoch_transition_retries_after_reconnect(monkeypatch:
                for call in fetch.await_args_list)
     assert "state = 'DELIVERED'" in execute.await_args.args[1]
     assert execute.await_args.args[2]["id"] == transition_id
-    assert session.commit.await_count == 2
+    assert session.commit.await_count == 4
 
 
 @pytest.mark.asyncio
