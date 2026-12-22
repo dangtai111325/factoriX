@@ -366,6 +366,10 @@ class FakeStorageAndHistorianSession:
             rows = [v for v in self.design_versions if not des_id or v.get("design_id") == des_id]
             return _FakeResult(rows)
 
+        if "from storage_bindings b" in low and "as has_legacy" in low:
+            # This fixture has legacy registry rows, but no direct user-table bindings.
+            return _FakeResult([])
+
         if "from storage_physical_registry" in low:
             if "select tier, count(*) as cnt" in low:
                 # Group by tier
@@ -925,7 +929,7 @@ async def test_s12_historian_latest_query_and_events(edge_mode: None) -> None:
         TENANT_ID,
         {
             "signals": [str(SIG_TEMP_ID)],
-            "mode": "recorded",
+            "mode": "operational",
             "bucket_ms": 10000,
             "agg": "avg",
         },
@@ -937,6 +941,13 @@ async def test_s12_historian_latest_query_and_events(edge_mode: None) -> None:
     assert series["stats"]["min"] == 70.0
     assert series["stats"]["max"] == 74.0
     assert series["stats"]["good_pct"] == 100.0
+    assert series["fidelity"] == "postgres_fallback"
+
+    stored = await HS.query_historian(
+        session, TENANT_ID, {"signals": [str(SIG_TEMP_ID)], "mode": "recorded"},
+    )
+    assert stored["series_list"][0]["status"] == "UNAVAILABLE"
+    assert not stored["series_list"][0]["points"]
 
     # 3. Events Feed (Quality transitions, reset boundaries)
     events = await HS.list_historian_events(session, TENANT_ID, signals=[SIG_TEMP_ID])
@@ -1007,7 +1018,7 @@ async def test_s12_csv_exports_and_formula_injection_safety(edge_mode: None) -> 
         ACTOR_ID,
         {
             "signals": [str(SIG_TEMP_ID)],
-            "mode": "recorded",
+            "mode": "operational",
             "format": "csv",
         },
     )
@@ -1020,6 +1031,13 @@ async def test_s12_csv_exports_and_formula_injection_safety(edge_mode: None) -> 
     assert "timestamp,signal_id,signal_key,value,quality" in csv_text
     # Formula prefix '=' must be sanitized (escaped with single quote)
     assert "'=cmd|" in csv_text
+
+    # A Recorded export cannot include the PostgreSQL observation even when the fallback is enabled.
+    stored = await HS.create_export_job(
+        session, TENANT_ID, ACTOR_ID, {"signals": [str(SIG_TEMP_ID)], "mode": "recorded", "format": "csv"},
+    )
+    stored_csv, _ = await HS.download_export_csv(session, TENANT_ID, UUID(stored["id"]))
+    assert stored_csv.splitlines() == [csv_text.splitlines()[0]]
 
     # 3. Test Expired Export -> 410 EXPORT_EXPIRED
     expired_id = uuid4()
