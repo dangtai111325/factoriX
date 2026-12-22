@@ -45,6 +45,13 @@
 - **Dashboard view**: **All dashboards** về danh sách, **Kiosk** dành cho màn hình hiển thị, **Edit** sang Studio theo quyền. **Dashboard time range** và **History refresh** điều khiển truy vấn lịch sử; giá trị live vẫn theo cập nhật đến. **Refresh now** yêu cầu tải lại. Data thiếu có thể do phạm vi, binding, recording hoặc thời gian, không nhất thiết do widget.
 - **Studio**: **Rename** sửa tiêu đề draft; **Undo / Redo** lùi/tiến thay đổi khi có lịch sử. **Zoom fit / Hide grid** đổi cách nhìn canvas. Tab **Widgets** thêm Values/Status/Trends/Comparison/Distribution; **Symbols / Import symbol** dùng PNG hoặc SVG tĩnh; **Shapes** có Rectangle, Rounded Box, Ellipse, Decision Diamond, Line, Arrow, Text Label; **Layers** chọn đối tượng theo lớp. **Data** yêu cầu chọn widget rồi chọn Collector hoặc Models và kiểu dữ liệu. **Variables / Add variable** khai báo lựa chọn dùng lại trong dashboard; **Settings** chỉnh mô tả/theme. Dùng **Preview**, **Validate** trước **Save** draft; **Publish** mới đưa revision cho người xem. **Save as template** tạo mẫu sử dụng lại, không thay revision xuất bản. Đọc trạng thái Draft, Published và Saved trước khi thoát; **More actions** phụ thuộc loại dashboard và quyền.
 
+### Mang bản nháp sang một nhà máy khác
+
+1. Mở menu dashboard và chọn **Export for another site**. Tệp `roles.json` giữ bố cục, ảnh riêng và nhãn. Các Signal và Model field trực tiếp chuyển thành vai trò dùng chung theo nguồn. Biến tài sản mất giá trị mặc định. Kiểm tra nhãn và liên kết cố định trước khi chia sẻ tệp vì chúng có thể chứa tên nhà máy.
+2. Tại ứng dụng đích chọn **Import** và mở tệp. Chọn **This installation** để ghép nguồn cục bộ hoặc chọn đúng Edge ở Center. Bảng kết quả chỉ ghép khi mã tài sản, loại nguồn, key hoặc model và đường dẫn field, kiểu dữ liệu, đơn vị đều khớp duy nhất. Trường hợp thiếu mã máy, mất quyền, nhiều ứng viên hoặc hai vai trò cùng trỏ tới một đích sẽ để trống.
+3. Xem từng dòng **Matched**, **Unresolved**, **Ambiguous**. Chỉ đánh dấu xác nhận khi đồng ý dùng các kết quả này. Nếu danh mục thay đổi, cần xem lại. **Import** tạo bản nháp mới. Mở Studio để gán lại các nguồn còn thiếu, chọn giá trị biến và kiểm tra các liên kết cố định trước khi publish.
+4. **Export JSON** thông thường vẫn dùng ID gốc và phù hợp khi lưu dự phòng tại cùng một ứng dụng. Việc chuyển bản nháp qua tệp không gửi cấu hình xuống Edge.
+
 ### Thêm liên tiếp nhiều nguồn cho dashboard
 
 Trong **Data**, chọn widget rồi tìm theo tên, mã máy, đường dẫn tài sản, Edge, đơn vị, chất lượng hoặc nhãn đã đặt cho binding. Có thể nhập nhiều từ, chẳng hạn “KF-301 good”, hoặc tìm tên widget đã dùng nguồn đó. Bộ lọc chất lượng dựa trên thời điểm tải danh mục. Dùng **Reload sources** để cập nhật. Xem nguồn và quyền hiện tại trước khi thêm.

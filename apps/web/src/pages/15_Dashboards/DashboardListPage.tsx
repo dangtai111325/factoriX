@@ -8,6 +8,7 @@
  * A template can be created from (with role mapping), renamed, updated from another dashboard, or deleted.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { portableDashboard } from '../../features/dashboard/portableDashboard';
 import { useNavigate } from 'react-router-dom';
 import { useInstallation } from '../../features/installation/InstallationContext';
 import { Copy, Download, EllipsisVertical, Eye, FileStack, LayoutDashboard, Lock, Palette, Pencil, Plus, RefreshCw, Trash2, Upload } from 'lucide-react';
@@ -26,6 +27,7 @@ import {
   errorInfo,
   errorLine,
   exportDashboard,
+  getSourceCatalog,
   listDashboards,
   listRemoteDashboards,
   listTemplates,
@@ -128,10 +130,11 @@ export const DashboardListPage: React.FC = () => {
   }, [items, status, needle, sort]);
   const filtersActive = Boolean(needle) || status !== 'all';
 
-  const doExport = async (d: DashboardSummary) => {
+  const doExport = async (d: DashboardSummary, portable = false) => {
     try {
       const data = await exportDashboard(d.id);
-      downloadJson(data, `${safeFileName(d.name)}.dashboard.json`);
+      const payload = portable ? portableDashboard(data, await getSourceCatalog()) : data;
+      downloadJson(payload, `${safeFileName(d.name)}.${portable ? 'roles' : 'dashboard'}.json`);
       show({ message: `Exported “${d.name}”.`, tone: 'success' });
     } catch (e) {
       show({ message: errorLine(e, 'Could not export the dashboard.'), tone: 'error' });
@@ -232,6 +235,7 @@ export const DashboardListPage: React.FC = () => {
                   onEdit={() => navigate(`/dashboards/${d.id}/edit`)}
                   onDuplicate={() => setDup(d)}
                   onExport={() => void doExport(d)}
+                  onExportRoles={() => void doExport(d, true)}
                   onSaveTemplate={() => setTplFor(d)}
                   onDelete={() => {
                     setDeleteError(null);
@@ -822,14 +826,16 @@ const DashboardCard: React.FC<{
   onEdit: () => void;
   onDuplicate: () => void;
   onExport: () => void;
+  onExportRoles: () => void;
   onSaveTemplate: () => void;
   onDelete: () => void;
-}> = ({ d, now, onOpen, onEdit, onDuplicate, onExport, onSaveTemplate, onDelete }) => {
+}> = ({ d, now, onOpen, onEdit, onDuplicate, onExport, onExportRoles, onSaveTemplate, onDelete }) => {
   const menu = [
     { key: 'open', label: 'Open', icon: <Eye className="w-3.5 h-3.5" />, onSelect: onOpen },
     { key: 'edit', label: 'Edit', icon: <Pencil className="w-3.5 h-3.5" />, onSelect: onEdit },
     { key: 'dup', label: 'Duplicate…', icon: <Copy className="w-3.5 h-3.5" />, onSelect: onDuplicate, separator: true },
     { key: 'export', label: 'Export JSON', icon: <Download className="w-3.5 h-3.5" />, onSelect: onExport },
+    { key: 'exportRoles', label: 'Export for another site', icon: <FileStack className="w-3.5 h-3.5" />, onSelect: onExportRoles },
     { key: 'tpl', label: 'Save as template…', icon: <FileStack className="w-3.5 h-3.5" />, onSelect: onSaveTemplate },
     { key: 'delete', label: 'Delete permanently…', icon: <Trash2 className="w-3.5 h-3.5" />, onSelect: onDelete, danger: true, separator: true },
   ];

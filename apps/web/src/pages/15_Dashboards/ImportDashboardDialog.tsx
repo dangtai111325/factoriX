@@ -1,14 +1,15 @@
 /**
  * Import a dashboard exported as JSON (`POST /dashboards/import`). The file is read locally, checked
- * for the export format, and sent as-is; the server answers with the new draft and warnings for
+ * for the export format and optionally remapped after review. The server returns draft warnings for
  * bindings that do not resolve in this tenant (they stay, and block publishing until fixed).
  */
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileJson, TriangleAlert, Upload } from 'lucide-react';
 import { Button } from '../../components/common/Button';
 import { Dialog } from '../13_DataModels/ui';
-import { errorLine, importDashboard } from '../../features/dashboard/api';
-import type { DashboardImportResult } from '../../features/dashboard/types';
+import { mappedDraft, parsePortable, proposals, type PortableDashboard } from '../../features/dashboard/portableDashboard';
+import { errorLine, getSourceCatalog, importDashboard } from '../../features/dashboard/api';
+import type { DashboardImportResult, SourceCatalog } from '../../features/dashboard/types';
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 1_500_000;
@@ -20,6 +21,30 @@ export const ImportDashboardDialog: React.FC<{
   onOpen: (id: string) => void;
 }> = ({ open, onClose, onImported, onOpen }) => {
   const inputRef = useRef<HTMLInputElement>(null);
+  const currentRead = useRef(0);
+  const [portable, setPortable] = useState<PortableDashboard | null>(null);
+  const [catalog, setCatalog] = useState<SourceCatalog | null>(null);
+  const [origin, setOrigin] = useState('');
+  const [approved, setApproved] = useState(false);
+  const matches = useMemo(() => portable && catalog && origin ? proposals(portable, catalog, origin) : [],
+    [portable, catalog, origin]);
+  const peers = useMemo(() => {
+    const sites = new Map<string, string>();
+    for (const item of [...(catalog?.resources || []), ...(catalog?.items || [])]) {
+      if (item.origin_installation_id) sites.set(item.origin_installation_id, item.origin_label || item.origin_installation_id);
+    }
+    return Array.from(sites);
+  }, [catalog]);
+  useEffect(() => {
+    if (!open || !portable) return;
+    const controller = new AbortController();
+    getSourceCatalog(undefined, controller.signal).then((data) => {
+      if (!controller.signal.aborted) setCatalog(data);
+    }).catch((e) => {
+      if (!controller.signal.aborted) setError(errorLine(e, 'Could not load authorized sources.'));
+    });
+    return () => controller.abort();
+  }, [open, portable]);
   const [fileName, setFileName] = useState('');
   const [payload, setPayload] = useState<unknown>(null);
   const [summary, setSummary] = useState<{ name: string; widgets: number } | null>(null);
@@ -30,6 +55,9 @@ export const ImportDashboardDialog: React.FC<{
   const [result, setResult] = useState<DashboardImportResult | null>(null);
 
   useEffect(() => {
+    currentRead.current++;
+    setPortable(null);
+    setCatalog(null);
     if (!open) return;
     setFileName('');
     setPayload(null);
@@ -41,6 +69,13 @@ export const ImportDashboardDialog: React.FC<{
   }, [open]);
 
   const onFile = (file: File | undefined) => {
+    if (busy) return;
+    const readId = ++currentRead.current;
+    setError(null);
+    setCatalog(null);
+    setOrigin('');
+    setApproved(false);
+    setPortable(null);
     setParseError(null);
     setPayload(null);
     setSummary(null);
@@ -52,10 +87,19 @@ export const ImportDashboardDialog: React.FC<{
       return;
     }
     const reader = new FileReader();
+    reader.onerror = () => {
+      if (readId === currentRead.current) setParseError('Unable to read the selected file.');
+    };
     reader.onload = () => {
+      if (readId !== currentRead.current) return;
       try {
-        const data = JSON.parse(String(reader.result || '')) as Record<string, unknown>;
+        let data = JSON.parse(String(reader.result || '')) as Record<string, unknown>;
         if (!data || typeof data !== 'object' || Array.isArray(data)) throw new Error('not an object');
+        let bundle: PortableDashboard | null = null;
+        if (data.format === 'factorix.dashboard.roles') {
+          bundle = parsePortable(data);
+          data = { ...bundle.dashboard };
+        }
         const doc = (data.document || {}) as { widgets?: unknown[] };
         if (data.format && data.format !== 'factorix.dashboard') {
           setParseError(`This file is a “${String(data.format)}” export, not a FactoriX dashboard.`);
@@ -76,6 +120,7 @@ export const ImportDashboardDialog: React.FC<{
           setParseError(`The dashboard document is ${(compactDocBytes / 1_000_000).toFixed(2)} MB (limit is 1.50 MB). Remove embedded images or widgets before importing.`);
           return;
         }
+        setPortable(bundle);
         setPayload(data);
         const n = typeof data.name === 'string' ? data.name : file.name.replace(/\.json$/i, '').replace(/\.dashboard$/i, '');
         setSummary({ name: n, widgets: doc.widgets.length });
@@ -93,7 +138,20 @@ export const ImportDashboardDialog: React.FC<{
     setBusy(true);
     setError(null);
     try {
-      const res = await importDashboard({ name: name.trim() || undefined, payload });
+      let reviewed = payload;
+      if (portable) {
+        if (!approved || !origin || !catalog) return;
+        const fresh = await getSourceCatalog();
+        const next = proposals(portable, fresh, origin);
+        if (next.some((row, i) => row.status !== matches[i]?.status || row.item?.token !== matches[i]?.item?.token)) {
+          setApproved(false);
+          setCatalog(fresh);
+          setError('Source access or matching changed. Review the updated list before importing.');
+          return;
+        }
+        reviewed = mappedDraft(portable, next);
+      }
+      const res = await importDashboard({ name: name.trim() || undefined, payload: reviewed });
       setResult(res);
       onImported(res);
     } catch (e) {
@@ -128,7 +186,7 @@ export const ImportDashboardDialog: React.FC<{
             <Button variant="outline" onClick={onClose} disabled={busy}>
               Cancel
             </Button>
-            <Button variant="primary" icon={<Upload className="w-4 h-4" />} onClick={() => void submit()} loading={busy} disabled={!payload}>
+            <Button variant="primary" icon={<Upload className="w-4 h-4" />} onClick={() => void submit()} loading={busy} disabled={!payload || Boolean(portable && (!origin || !approved || !catalog))}>
               Import
             </Button>
           </>
@@ -176,6 +234,35 @@ export const ImportDashboardDialog: React.FC<{
             <p role="alert" className="text-[12px] text-red-700">
               {parseError}
             </p>
+          )}
+          {portable && (
+            <section className="space-y-2 text-xs text-[#334568]">
+              <label className="block font-semibold" htmlFor="site-target">Match relative sources at</label>
+              <select id="site-target" className="fx-input" disabled={busy || !catalog} value={origin}
+                onChange={(e) => { setOrigin(e.target.value); setApproved(false); }}>
+                <option value="">Choose a destination</option>
+                <option value="local">This installation</option>
+                {peers.map(([id, label]) => <option key={id} value={id}>{label} · {id.slice(0, 8)}</option>)}
+              </select>
+              {origin && catalog && <>
+                <p>{matches.filter((m) => m.item).length} of {matches.length} relative sources matched.
+                  {' '}{portable.fixed} existing variables or unbound roles retained. Variable defaults cleared.</p>
+                <ul className="max-h-48 overflow-auto divide-y border rounded-lg">
+                  {matches.map(({ role, status, item }) => (
+                    <li key={role.id} className="p-2 break-words">
+                      <span className={item ? 'font-semibold text-emerald-800' : 'font-semibold text-amber-800'}>{status}</span>
+                      {' · '}{[role.asset, role.key, role.field, role.type, role.unit].filter(Boolean).join(' / ')}
+                      {item && <div>{item.origin_label || 'Local'} · {item.label} · {item.token}</div>}
+                    </li>
+                  ))}
+                </ul>
+                <p>Ambiguous or unresolved inputs stay unbound. Check fixed dashboard links and labels in Studio.</p>
+                <label className="flex gap-2 items-center">
+                  <input type="checkbox" checked={approved} disabled={busy} onChange={(e) => setApproved(e.target.checked)} />
+                  Create a new draft with the reviewed matches
+                </label>
+              </>}
+            </section>
           )}
           {summary && (
             <div>
