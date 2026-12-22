@@ -171,9 +171,6 @@ class FakeConn:
             ]
         return []
 
-    async def fetchmany(self, sql: str, args: Any) -> list[dict[str, Any]]:
-        return [row for layer in args for row in await self.fetch(sql, *layer)]
-
     async def execute(self, sql: str, *args: Any) -> str:
         if "pg_notify" in sql:
             self.stats["notify_payloads"] += len(args[1])

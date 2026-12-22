@@ -1412,15 +1412,51 @@ async def test_latest_replay_duplicate_and_same_timestamp_use_full_order_key() -
     assert worker.live_provider.get_entry(tid, sid).record == state
 
 
-def test_latest_layers_lock_all_signals_first_and_preserve_each_stream() -> None:
-    from factorix.application.ingestion.latest_state import _latest_layers
+def _latest_row(sid: UUID, index: int, value: Any, *, epoch: int = 1) -> dict[str, Any]:
+    at = _now() + timedelta(seconds=index)
+    return dict(signal_id=sid, resource_id=uuid4(), observation_id=uuid4(), value_type="json", value=value,
+                quality="GOOD" if value is not None else "BAD", event_time=at, received_time=at,
+                last_acquired_at=at, source_time=at, config_revision=1, origin="LIVE", data_epoch=epoch,
+                reason_code=None, unit=None, source_sequence=index, event_uid=f"u{index}")
+
+
+@pytest.mark.asyncio
+async def test_latest_writes_once_in_lock_order_and_preserves_each_stream() -> None:
+    from factorix.application.ingestion.latest_state import _commit_latest
 
     a, b, c = (UUID(int=i) for i in range(1, 4))
-    latest = [{"signal_id": c}, {"signal_id": b}, {"signal_id": a}]
-    prior = {a: [{"signal_id": a}, {"signal_id": a}], c: [{"signal_id": c}]}
-    layers = _latest_layers(latest, prior)
-    assert [[r["signal_id"] for r in layer] for layer in layers] == [[a, b, c], [a, c], [a]]
-    assert layers[-1][0] is latest[-1] and layers[1][1] is latest[0]
+    singles = [_latest_row(c, 2, None), _latest_row(b, 1, 5), _latest_row(a, 3, 10)]
+    prior = {a: [_latest_row(a, 1, 9), _latest_row(a, 2, 10)], c: [_latest_row(c, 1, 0)]}
+    conn = MagicMock()
+    conn.fetch = AsyncMock(side_effect=[[], [{"signal_id": sid} for sid in (a, b, c)]])
+    result = await _commit_latest(conn, uuid4(), _now(), singles, prior, True)
+    select, upsert = conn.fetch.await_args_list
+    assert select.args[2] == [a, c] and "ORDER BY signal_id" in select.args[0]
+    sql, *args = upsert.args
+    assert "ON CONFLICT" in sql and args[2] == [a, b, c]
+    assert args[18] == ["u3", "u1", "u2"]
+    assert [json.loads(v)["v"] for v in args[19]] == [10, 5, 0]
+    assert args[-1] == [prior[a][-1]["event_time"], singles[1]["event_time"], singles[0]["event_time"]]
+    assert result[c]["last_good_source_time"] == prior[c][0]["source_time"]
+
+
+def test_transition_fold_tracks_epoch_null_reason_and_json_types() -> None:
+    from factorix.application.ingestion.latest_state import _fold_transitions
+
+    sid = uuid4()
+    previous = _latest_row(sid, 1, {"x": [0]})
+    previous.update(value_json=json.dumps({"v": previous["value"]}), last_value_changed_at=previous["event_time"])
+    same = _latest_row(sid, 2, {"x": [0.0]})
+    changed = _latest_row(sid, 3, {"x": [False]})
+    repeated = _latest_row(sid, 4, {"x": [False]})
+    assert _fold_transitions(previous, [], same).changed_at == previous["event_time"]
+    assert _fold_transitions(previous, [same, changed], repeated).changed_at == changed["event_time"]
+    repeated["reason_code"] = "FLAG"
+    assert _fold_transitions(previous, [same, changed], repeated).changed_at == repeated["event_time"]
+    reset = _latest_row(sid, 1, None, epoch=2)
+    folded = _fold_transitions(previous, [changed, repeated], reset)
+    assert folded.good is None and folded.changed_at == reset["event_time"]
+    assert _fold_transitions(previous, [], {**previous, "value": 99}) is None
 
 
 def test_latest_args_reuse_encoded_good_and_preserve_null_and_types(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1448,7 +1484,8 @@ def test_latest_args_reuse_encoded_good_and_preserve_null_and_types(monkeypatch:
 
 
 @pytest.mark.asyncio
-async def test_pipelined_latest_notifies_once_and_only_uses_accepted_source_times() -> None:
+@pytest.mark.parametrize("initially_present", [False, True])
+async def test_compact_latest_rechecks_racing_insert_or_update_and_notifies_once(initially_present: bool) -> None:
     from factorix.application.ingestion.pg_store import PgIngestionStore
 
     store = PgIngestionStore("postgresql://localhost/test")
@@ -1460,27 +1497,27 @@ async def test_pipelined_latest_notifies_once_and_only_uses_accepted_source_time
     pool.acquire.return_value.__aenter__.return_value = conn
     conn.execute = AsyncMock()
     tid, sid = uuid4(), uuid4()
-    base = dict(signal_id=sid, resource_id=uuid4(), value_type="float64", value=0.0,
-                quality="GOOD", event_time=_now(), received_time=_now(), last_acquired_at=_now(),
-                source_time=_now(), config_revision=1, origin="LIVE", data_epoch=1, reason_code=None, unit=None)
-    rows = [{**base, "source_sequence": i, "event_uid": f"u{i}", "observation_id": uuid4()} for i in range(3)]
-    rows[0]["source_time"] -= timedelta(days=1)
-    rows[-1].update(value=None, quality="BAD")
-    accepted = dict(signal_id=sid, data_epoch=1, last_acquired_at=_now(), last_value_changed_at=_now(),
-                    last_good_event_time=_now(), retained_good=None, source_time=_now())
-
-    async def pipeline(sql, layers):
-        assert "ON CONFLICT" in sql
-        assert [layer[18] for layer in layers] == [["u0"], ["u1"], ["u2"]]
-        return [accepted, {**accepted, "retained_good": '{"v":0.0}', "source_time": None}]
-
-    conn.fetchmany = AsyncMock(side_effect=pipeline)
+    first = _latest_row(sid, 0, 10)
+    first.update(value_json='{"v":10}', last_value_changed_at=first["event_time"])
+    stale = _latest_row(sid, 1, 99)
+    winner = _latest_row(sid, 2, 0)
+    winner.update(value_json='{"v":0}', last_value_changed_at=winner["event_time"])
+    bad = _latest_row(sid, 3, None)
+    accepted = dict(signal_id=sid, data_epoch=1, last_acquired_at=bad["event_time"],
+                    last_value_changed_at=bad["event_time"], last_good_event_time=winner["event_time"],
+                    retained_good='{"v":0}')
+    # First write is rejected by the version guard and leaves the conflicting row locked.
+    conn.fetch = AsyncMock(side_effect=[[first] if initially_present else [], [], [winner], [accepted]])
     states, _ = await store.commit_batch_metadata(
-        tenant_id=tid, latest_rows=rows[-1:], prior_rows={sid: rows[:-1]}, connection_sample_times={},
+        tenant_id=tid, latest_rows=[bad], prior_rows={sid: [stale]}, connection_sample_times={},
         stream_events=[{"kind": "latest", "signal_id": str(sid)}], shadow_pg_rows=[], now=_now(),
     )
-    conn.fetchmany.assert_awaited_once()
+    _, first_try, _, retry = conn.fetch.await_args_list
+    assert "latest_signal_state.observation_id::text" in first_try.args[0]
+    assert json.loads(first_try.args[-2])[str(sid)] == (str(first["observation_id"]) if initially_present else None)
+    assert json.loads(retry.args[-2])[str(sid)] == str(winner["observation_id"])
+    assert first_try.args[20] == ['{"v": 99}'] and retry.args[20] == [None]
     conn.execute.assert_awaited_once()
     assert len(conn.execute.await_args.args[2]) == 1
-    assert states[sid]["last_good_source_time"] == rows[1]["source_time"]
-    assert states[sid]["retained_good"] == '{"v":0.0}'
+    assert "last_good_source_time" not in states[sid]
+    assert states[sid]["retained_good"] == '{"v":0}'

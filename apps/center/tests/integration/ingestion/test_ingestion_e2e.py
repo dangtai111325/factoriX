@@ -642,7 +642,7 @@ async def test_epoch_fence_drops_old_epoch_and_accepts_active_epoch() -> None:
 
 @pytest.mark.asyncio
 async def test_latest_signal_state_preserves_transitions_in_one_pg_transaction() -> None:
-    """Exercise asyncpg's pipelined UPSERT and compare combined and split deliveries."""
+    """Exercise the compact latest-state UPSERT and compare combined and split deliveries."""
     store = PgIngestionStore(_pg_dsn(), min_pool=1, max_pool=2)
     td = TDEngineClient(_td_dsn())
     await store.start()
@@ -665,7 +665,7 @@ async def test_latest_signal_state_preserves_transitions_in_one_pg_transaction()
 
     async def commit(*rows: dict[str, Any]) -> dict[UUID, dict[str, Any]]:
         states, _ = await store.commit_batch_metadata(
-            tenant_id=tid, latest_rows=[rows[-1]], prior_rows={sid: list(rows[:-1])},
+            tenant_id=tid, latest_rows=[rows[-1]], prior_rows={sid: list(rows[:-1])} if len(rows) > 1 else {},
             connection_sample_times={}, stream_events=[], shadow_pg_rows=[], now=datetime.now(timezone.utc),
         )
         return states
