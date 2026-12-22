@@ -32,6 +32,9 @@ pub fn provision(root: &Path) -> Result<()> {
     rand::rngs::OsRng.try_fill_bytes(&mut bytes)?;
     let path = root.join(IPC_KEY);
     ensure!(!path.try_exists()?, "Update key already present");
+    let control = root.join("update-control");
+    fs::create_dir(&control)?;
+    registry::write(&control.join("mode"), b"run\n")?;
     registry::write(&path,hex::encode(bytes).as_bytes())
 }
 

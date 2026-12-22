@@ -1089,6 +1089,30 @@ fn ensure_candidate_alias(
     Ok(())
 }
 
+// The mount is read-only inside the app. Atomic host writes survive a power loss.
+// On restart, only forward recovery after CommitIntent can open the candidate.
+fn gate_held(root: &Path, version: &str) -> Result<bool> {
+    let mode = root.join("update-control/mode");
+    registry::no_links(&mode)?;
+    let meta = fs::symlink_metadata(&mode)?;
+    ensure!(meta.is_file() && meta.len() <= 128, "Invalid update control file");
+    let raw = fs::read(&mode)?;
+    if raw == b"run\n" {
+        return Ok(false);
+    }
+    ensure!(raw == format!("hold:{version}\n").as_bytes(), "Unexpected update control state");
+    Ok(true)
+}
+
+fn set_gate(root: &Path, version: &str, hold: bool) -> Result<()> {
+    if gate_held(root, version)? != hold {
+        let next = if hold { format!("hold:{version}\n") } else { "run\n".into() };
+        registry::write(&root.join("update-control/mode"), next.as_bytes())?;
+    }
+    ensure!(gate_held(root, version)? == hold, "Could not persist the update gate");
+    Ok(())
+}
+
 fn verify_release(
     d: &Docker,
     root: &Path,
@@ -1096,7 +1120,12 @@ fn verify_release(
     journal: &Journal,
     expected: &Manifest,
 ) -> Result<Value> {
-    let out = lifecycle::verify(d, root, installation, journal)?;
+    let preflight = gate_held(root, &expected.version)?;
+    let installed = lifecycle::manifest(root, installation)?;
+    lifecycle::inspect_installed_containers(d, root, installation, journal, &installed)?;
+    let out = crate::verification::verify_runtime_mode(
+        d, root, &installation.plan.project, &installed, &installation.plan.url, preflight,
+    )?;
     ensure!(
         out["version"].as_str() == Some(expected.version.as_str()),
         "Verified release version differs from the expected manifest"
@@ -1111,10 +1140,11 @@ fn verify_release(
         "Verified database schema head differs from the expected manifest"
     );
     ensure!(
-        matches!(
-            out["state"].as_str(),
-            Some("READY" | "AWAITING_FIRST_RUN")
-        ),
+        if preflight {
+            out["state"] == "CANDIDATE_PREFLIGHT"
+        } else {
+            matches!(out["state"].as_str(), Some("READY" | "AWAITING_FIRST_RUN"))
+        },
         "Verified release is not healthy: {}",
         out["state"]
     );
@@ -1129,7 +1159,8 @@ fn verify_candidate_bounded(
     manifest: &Manifest,
     verify: VerifyRelease<'_>,
 ) -> Result<Value> {
-    let attempts = if cfg!(test) { 1 } else { 6 };
+    let attempts = if cfg!(test) { 1 } else { 30 };
+    let preflight = gate_held(root, &manifest.version)?;
     let mut last_error = None;
     for attempt in 0..attempts {
         if attempt > 0 {
@@ -1151,7 +1182,9 @@ fn verify_candidate_bounded(
                             == Some(manifest.alembic_head.as_str()),
                     "Verified database schema head differs from the expected manifest"
                 );
-                if matches!(out["state"].as_str(), Some("READY" | "AWAITING_FIRST_RUN")) {
+                if (preflight && out["state"] == "CANDIDATE_PREFLIGHT")
+                    || (!preflight && matches!(out["state"].as_str(), Some("READY" | "AWAITING_FIRST_RUN")))
+                {
                     return Ok(out);
                 }
                 last_error = Some(anyhow!(
@@ -1568,6 +1601,8 @@ fn rollback_to_previous(
             stop_app_gracefully(d, &app.id)?;
         }
     }
+    // Candidate has been stopped and its placement checked before permitting the old app to start.
+    set_gate(root, &update.candidate_version, false)?;
     let previous_installation = write_previous_files(root, installation, update)?;
     d.check_identity()?;
     d.compose(
@@ -1731,6 +1766,7 @@ fn apply_with(
         reconcile_locked(d, r, id, verify, promote)?;
     }
     let (installation, journal) = crate::installation::current(d, r, id)?;
+    ensure!(!gate_held(&root, &installation.release_version)?, "Unexpected pending writer gate");
     let prepared = prepare_apply(d, r, id, &root, &installation, &journal, target)?;
     let mut update = create_journal(&installation, &journal, target, &prepared)?;
     save_new_journal(&root, &mut update)?;
@@ -1833,6 +1869,7 @@ fn apply_with(
             &prepared.target.app_image.engine_id,
             &prepared.candidate_manifest,
         )?;
+        set_gate(&root, &update.candidate_version, true)?;
         let candidate_installation =
             write_candidate_files(&root, &installation, &update)?;
         ensure!(
@@ -1850,7 +1887,7 @@ fn apply_with(
         )
     })();
 
-    let verify_out = match replacement {
+    let preflight = match replacement {
         Ok(out) => out,
         Err(error) => {
             return rollback_transaction(
@@ -1867,13 +1904,8 @@ fn apply_with(
         }
     };
 
-    let candidate_installation = installation_for_candidate(&installation, &update);
-    let mut final_installation = candidate_installation.clone();
-    final_installation.state = verify_out["state"]
-        .as_str()
-        .unwrap_or("READY")
-        .to_string();
-    registry::write_json(&root.join("installation.json"), &final_installation)?;
+    ensure!(preflight["state"] == "CANDIDATE_PREFLIGHT"
+        && gate_held(&root, &update.candidate_version)?, "Candidate was not held for commit");
 
     let healthy_observation =
         observe_decision(Placement::Candidate, CandidateHealth::Healthy, true);
@@ -1901,6 +1933,15 @@ fn apply_with(
             "Transaction model refused forward commit",
         ));
     }
+    // CommitIntent is durable. No automatic rollback is allowed once writes can resume.
+    set_gate(&root, &update.candidate_version, false)?;
+    let mut final_installation = installation_for_candidate(&installation, &update);
+    let candidate_journal: Journal = registry::read_json(&root.join("journal.json"))?;
+    let verify_out = verify_candidate_bounded(
+        d, &root, &final_installation, &candidate_journal, &prepared.candidate_manifest, verify,
+    )?;
+    final_installation.state = verify_out["state"].as_str().context("Missing live state")?.to_owned();
+    registry::write_json(&root.join("installation.json"), &final_installation)?;
     save_phase(&root, &mut update, Phase::Committed)?;
     promote(d, r, id, target)
         .context("Committed update baseline promotion failed; startup reconciliation will retry")?;
@@ -1931,6 +1972,8 @@ fn complete_candidate_forward(
     verify: VerifyRelease<'_>,
     promote: PromoteBaseline<'_>,
 ) -> Result<Value> {
+    ensure!(matches!(update.phase, Phase::CommitIntent | Phase::Committed),
+        "Forward recovery requires a durable commit decision");
     write_candidate_files(root, installation, update)?;
     ensure_candidate_alias(
         d,
@@ -1949,6 +1992,7 @@ fn complete_candidate_forward(
     if observed.placement == Placement::UnknownOrMultiple {
         bail!("Observed project inventory is ambiguous during forward recovery");
     }
+    set_gate(root, &update.candidate_version, false)?;
     if observed.placement != Placement::Candidate
         || !observed.app.as_ref().is_some_and(ContainerSnapshot::healthy)
     {
@@ -2687,6 +2731,8 @@ mod tests {
             let env_body: String = env.iter().map(|(key, value)| format!("{key}={value}\n")).collect();
             registry::write(&root.join("installation.env"), env_body.as_bytes())?;
             crate::provisioning::write_runtime_secret_files(&root, &env)?;
+            fs::create_dir(root.join("update-control"))?;
+            registry::write(&root.join("update-control/mode"), b"run\n")?;
 
             let mut images = BTreeMap::new();
             images.insert(
@@ -2952,8 +2998,9 @@ mod tests {
         ensure!(on_disk.version == manifest.version);
         ensure!(installation.release_version == manifest.version);
         ensure!(journal.owned_resources.contains_key("container:app"));
+        let state = if gate_held(root, &manifest.version)? { "CANDIDATE_PREFLIGHT" } else { "READY" };
         Ok(json!({
-            "state": "READY",
+            "state": state,
             "version": manifest.version,
             "source_commit": manifest.source_commit,
             "alembic_head": manifest.alembic_head,

@@ -1118,6 +1118,17 @@ pub fn uninstall(
                 fs::remove_file(path)?;
             }
         }
+        let control = root.join("update-control");
+        if control.try_exists()? {
+            registry::no_links(&control)?;
+            let mode = control.join("mode");
+            if mode.try_exists()? {
+                registry::no_links(&mode)?;
+                ensure!(fs::read(&mode)? == b"run\n", "Preserving pending update control");
+                fs::remove_file(mode)?;
+            }
+            let _ = fs::remove_dir(control);
+        }
         // Never recurse through arbitrary files; preserve unexpected paths for the owner.
         if fs::read_dir(root)?.next().is_none() {
             fs::remove_dir(root)?;

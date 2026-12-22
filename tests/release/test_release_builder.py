@@ -877,11 +877,12 @@ def test_packaged_compose_disables_only_ota():
     enabled = packaging.render_compose(template, ota=True)
     disabled = packaging.render_compose(template, ota=False)
     assert enabled.count("FACTORIX_UPDATE_") == 2
+    assert "source: ./update-control" in enabled and "./update-control" not in disabled
     assert "update-secret" in enabled
     assert "FACTORIX_UPDATE_" not in disabled and "update-secret" not in disabled
     for credential in ("database-url", "rabbitmq-url", "tdengine-dsn", "data-key", "bootstrap-token"):
         assert f"./runtime-secrets/{credential}" in disabled
-    with pytest.raises(ValueError, match="delimiter|three OTA"):
+    with pytest.raises(ValueError, match="delimiter|four OTA"):
         packaging.render_compose(template.replace("# OTA-END", "# missing", 1), ota=False)
     with pytest.raises(ValueError, match="Unexpected OTA declaration"):
         packaging.render_compose(template + "# update-secret\n", ota=False)

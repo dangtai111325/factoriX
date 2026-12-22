@@ -84,8 +84,8 @@ def render_compose(template: str, *, ota: bool) -> str:
             raise ValueError("Unpaired OTA delimiter in the Compose template")
         elif ota or not inside:
             output.append(line)
-    if inside or blocks != 3:
-        raise ValueError("Expected three OTA blocks in the Compose template")
+    if inside or blocks != 4:
+        raise ValueError("Expected four OTA blocks in the Compose template")
     rendered = "".join(output)
     if not ota and ("update-secret" in rendered or "FACTORIX_UPDATE_" in rendered):
         raise ValueError("Unexpected OTA declaration outside the marked Compose blocks")

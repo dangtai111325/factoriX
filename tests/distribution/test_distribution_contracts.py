@@ -265,7 +265,16 @@ def test_rendered_compose_is_complete_and_local(compose_cli, tmp_path: Path) -> 
         assert service["platform"] == "linux/amd64", name
         assert service["pull_policy"] == "never", f"{name} must not pull at installation time"
         assert service["restart"] == environment.get("FX_RESTART_POLICY", "unless-stopped"), name
-        mounts = {(mount["source"], mount["target"]) for mount in service.get("volumes", [])}
+        volumes = service.get("volumes", [])
+        if name == "app":
+            controls = [v for v in volumes if v["target"] == "/run/factorix-update"]
+            assert len(controls) == 1
+            control = controls[0]
+            assert control["type"] == "bind" and control["read_only"] is True
+            assert Path(control["source"]).name == "update-control"
+            assert not control.get("bind", {}).get("create_host_path", False)
+            volumes = [v for v in volumes if v is not control]
+        mounts = {(mount["source"], mount["target"]) for mount in volumes}
         assert mounts == set(spec["mounts"].items()), name
         healthcheck = " ".join(str(part) for part in service["healthcheck"]["test"])
         assert spec["healthcheck"] in healthcheck, name

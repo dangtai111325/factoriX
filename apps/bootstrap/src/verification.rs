@@ -1430,7 +1430,7 @@ pub fn update_secret_enabled(root: &Path) -> Result<bool> {
 }
 
 pub fn expected_app_secret_mount_count(root: &Path) -> Result<usize> {
-    Ok(crate::provisioning::RUNTIME_SECRET_FILES.len() + usize::from(update_secret_enabled(root)?))
+    Ok(crate::provisioning::RUNTIME_SECRET_FILES.len() + 2 * usize::from(update_secret_enabled(root)?))
 }
 
 fn verify_app_secret_mounts_with(mounts: &[Value], update_secret: bool) -> Result<()> {
@@ -1440,6 +1440,7 @@ fn verify_app_secret_mounts_with(mounts: &[Value], update_secret: bool) -> Resul
         .collect();
     if update_secret {
         expected.insert(UPDATE_SECRET_DESTINATION.to_string());
+        expected.insert("/run/factorix-update".to_string());
     }
     let mut seen = BTreeSet::new();
     for mount in mounts {
@@ -1455,7 +1456,9 @@ fn verify_app_secret_mounts_with(mounts: &[Value], update_secret: bool) -> Resul
                 .as_str()
                 .ok_or_else(|| anyhow!("Secret file mount has no host source"))?;
             let normalized = source.replace('\\', "/");
-            if destination == UPDATE_SECRET_DESTINATION {
+            if destination == "/run/factorix-update" {
+                ensure!(normalized.ends_with("/update-control"), "Unexpected update control directory");
+            } else if destination == UPDATE_SECRET_DESTINATION {
                 ensure!(
                     normalized.ends_with(&format!("/{UPDATE_SECRET_FILE}")),
                     "Update secret mount source does not end with the fixed update-secret path"
@@ -1625,6 +1628,17 @@ pub fn verify_runtime(
     project: &str,
     manifest: &Manifest,
     url: &str,
+) -> Result<Value> {
+    verify_runtime_mode(docker, root, project, manifest, url, false)
+}
+
+pub(crate) fn verify_runtime_mode(
+    docker: &Docker,
+    root: &Path,
+    project: &str,
+    manifest: &Manifest,
+    url: &str,
+    preflight: bool,
 ) -> Result<Value> {
     manifest.validate()?;
     validate_project(project)?;
@@ -1938,7 +1952,16 @@ printf 'user = "root:%s"\n' "$pw" | curl -fsS -K - --max-time 10 -H 'Content-Typ
     // App identity, role and readiness over TLS pinned to the app's own public certificate.
     let mut initialized: Option<bool> = None;
     let mut role: Option<String> = None;
-    if let Some(app) = containers.get("app").filter(|_| healthy["app"]) {
+    if preflight {
+        let app = containers.get("app").filter(|_| healthy["app"])
+            .context("Candidate is not ready for read-only verification")?;
+        let proof = docker.run(
+            &["exec", app, "python", "-m", "factorix.platform.update_gate", "--check"],
+            None, 10,
+        )?;
+        ensure!(proof.trim() == manifest.version, "Candidate gate proof differs from release");
+        checks.insert("app".into(), json!({"preflight": true, "writers": "held"}));
+    } else if let Some(app) = containers.get("app").filter(|_| healthy["app"]) {
         let mut app_check = json!({"ok": false});
         let mut certificate_fingerprint: Option<String> = None;
 
@@ -2095,6 +2118,8 @@ printf 'user = "root:%s"\n' "$pw" | curl -fsS -K - --max-time 10 -H 'Content-Typ
 
     let state = if pending {
         "VERIFICATION_INCOMPLETE"
+    } else if preflight {
+        "CANDIDATE_PREFLIGHT"
     } else if initialized == Some(false) {
         "AWAITING_FIRST_RUN"
     } else {
@@ -2773,6 +2798,12 @@ mod tests {
         if include_update {
             mounts.push(json!({
                 "Type": "bind",
+                "Source": root.join("update-control").to_string_lossy(),
+                "Destination": "/run/factorix-update",
+                "RW": false,
+            }));
+            mounts.push(json!({
+                "Type": "bind",
                 "Source": root.join(UPDATE_SECRET_FILE).to_string_lossy(),
                 "Destination": UPDATE_SECRET_DESTINATION,
                 "RW": false,
@@ -2819,7 +2850,7 @@ mod tests {
             fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert!(update_secret_enabled(root).unwrap());
-        assert_eq!(expected_app_secret_mount_count(root).unwrap(), 6);
+        assert_eq!(expected_app_secret_mount_count(root).unwrap(), 7);
         mounts = secret_mounts(root, true);
         let info = app_secret_env(root, "instance-1", true);
         verify_app_secret_mounts_for(root, &mounts).unwrap();

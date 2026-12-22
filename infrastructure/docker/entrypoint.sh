@@ -219,6 +219,21 @@ case "$SCHEMA_ACTION" in
     ;;
 esac
 
+# Before any application, acquisition or ingestion process can write, wait for
+# the host Agent's durable commit decision. Schema verification has already run.
+if [ -n "${FACTORIX_UPDATE_INSTANCE_ID:-}" ]; then
+  python -m factorix.platform.update_gate &
+  gate_pid=$!
+  stop_gate() {
+    kill -TERM "$gate_pid" 2>/dev/null || true
+    wait "$gate_pid" || true
+    exit 0
+  }
+  trap stop_gate TERM INT
+  wait "$gate_pid"
+  trap - TERM INT
+fi
+
 terminate_and_wait() {
   local first_rc=0
   local rc=0

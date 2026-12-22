@@ -109,13 +109,26 @@ services:
       FACTORIX_TLS_EXTRA_SANS: ${FACTORIX_TLS_EXTRA_SANS:-}
       FACTORIX_COLLECTOR_MODE: acquisition
       FACTORIX_RECORD_OPERATIONAL: "true"
-    volumes: [app-data:/data]
+    volumes:
+      - app-data:/data
+      # OTA-BEGIN
+      - type: bind
+        source: ./update-control
+        target: /run/factorix-update
+        read_only: true
+        bind:
+          create_host_path: false
+      # OTA-END
     depends_on:
       postgres: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
       tdengine: {condition: service_healthy}
     healthcheck:
-      test: [CMD, curl, -fsS, http://127.0.0.1:8080/health/live]
+      test:
+        - CMD-SHELL
+        - >-
+          curl -fsS http://127.0.0.1:8080/health/live
+          || python -m factorix.platform.update_gate --check
       interval: 5s
       timeout: 3s
       retries: 60
