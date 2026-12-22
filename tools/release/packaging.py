@@ -118,6 +118,12 @@ def assemble(source: Path, binaries: Path, root: Path, manifest: dict, info: dic
             "interruption to collection and the web interface. Storage services are not replaced."
             if ota else "This package does not include an Update Agent. Use the installer for a new installation."
         )
+        if ota and manifest["version"] == "1.0.0":
+            guidance += (
+                " This is the first OTA-enabled 1.0.0 installer. Earlier 1.0.0 media cannot update "
+                "to this build through Software Updates or Repair. Check the ZIP checksum and source "
+                "revision. Back up existing data before installing into a new managed location."
+            )
         text = text.replace("@UPDATE_GUIDANCE@", guidance)
         (root / name).write_text(text.replace("@VERSION@", manifest["version"]).replace("@COMMIT@", manifest["source_commit"]), encoding="utf-8")
     dump(root / "release/manifest.json", manifest)

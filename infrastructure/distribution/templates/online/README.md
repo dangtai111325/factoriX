@@ -4,6 +4,8 @@ Source revision: `@COMMIT@`. Internal demo only. Use non-sensitive demo data.
 
 This package contains the FactoriX application image only. It does not bundle PostgreSQL, RabbitMQ or TDengine. Verify the external ZIP SHA-256 against the checksum sent through a trusted channel, extract the ZIP into a writable folder, and review `licenses/THIRD-PARTY-NOTICES.txt`. An unsigned executable may be blocked by organization policy; ask your administrator and do not disable security controls.
 
+@UPDATE_GUIDANCE@
+
 1. Start a supported local Docker Engine with Compose, or Docker Desktop in Linux container mode. Containers are Linux amd64 on both platforms.
 2. This package needs a network connection when Setup starts, so Docker can fetch the exact pinned PostgreSQL 17.11, RabbitMQ 4.4.0 and TDengine 3.4.3.9 images from their official Docker Hub repositories after you confirm the installation plan. No dependency image is bundled or redistributed by this package.
 3. Setup requests the exact pinned `tdengine/tsdb:3.4.3.9` identity directly from official Docker Hub. Use must be permitted under the vendor's applicable terms; this notice is not a license clearance (see `licenses/THIRD-PARTY-NOTICES.txt`). If Docker cannot fetch or validate the image, or an existing alias conflicts, Setup stops before data containers are provisioned; fix access and retry with the same ZIP. A later failure is reported at its step and can be resumed with the same ZIP.

@@ -1,4 +1,5 @@
 """A committed transaction must be visible before an HTTP success can be observed."""
+
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -13,7 +14,7 @@ from factorix.transport.http.routers import auth
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("commit_fails", [False, True])
-async def test_login_commits_before_sending_a_session(monkeypatch, commit_fails):
+async def test_login_commits_before_sending_a_session(monkeypatch: pytest.MonkeyPatch, commit_fails: bool) -> None:
     events = []
 
     async def commit():
@@ -23,7 +24,8 @@ async def test_login_commits_before_sending_a_session(monkeypatch, commit_fails)
 
     @asynccontextmanager
     async def session():
-        yield SimpleNamespace(commit=commit, rollback=AsyncMock(side_effect=lambda: events.append("rollback")), info={})
+        rollback = AsyncMock(side_effect=lambda: events.append("rollback"))
+        yield SimpleNamespace(commit=commit, rollback=rollback, info={})
 
     monkeypatch.setattr(deps, "session_factory", lambda: session)
     monkeypatch.setattr(deps, "flush", AsyncMock(side_effect=lambda _: events.append("flush")))
@@ -51,4 +53,3 @@ async def test_login_commits_before_sending_a_session(monkeypatch, commit_fails)
     else:
         assert events == ["commit", "flush", 200]
         assert "test" in response.cookies
-
