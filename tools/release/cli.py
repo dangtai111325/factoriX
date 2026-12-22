@@ -11,7 +11,7 @@ import sys
 import tempfile
 
 from . import builder, channel as channel_metadata, channel_client, channel_export, channel_keys, channel_publish, images, manifest, packaging, source
-from . import windows_key_acl
+from . import ota_profile, windows_key_acl
 from .cleanup import cleanup
 from .inventory import locked, promote, promote_rebuild, read_index, rebuild_original, version_key, write_index
 
@@ -38,6 +38,9 @@ def build(args, root: Path) -> dict:
     version = version_key(args.version)
     profile = args.package
     rebuild_from = getattr(args, "rebuild_from_sha256", None)
+    staging_root = getattr(args, "staging_root", None)
+    if staging_root is not None and (profile != "online" or rebuild_from is not None):
+        raise ValueError("Only a new online prerelease can use a staging root")
     if rebuild_from is not None and (profile != "online" or args.skip_acceptance):
         raise ValueError("A rebuild requires online packaging and Linux acceptance")
     if profile not in {"online", "offline"}:
@@ -59,13 +62,22 @@ def build(args, root: Path) -> dict:
         elif version in index["releases"] or (root / "qualified" / version).exists() or (root / "candidates" / version).exists():
             raise FileExistsError(f"Release version {version} already exists; choose a new version")
         build_key = f"{version}-r{build_id}" if build_id else version
-        app_alias = f"factorix/appliance:{build_key}"
-        if images.image_id(app_alias) is not None:
-            raise FileExistsError(f"Docker alias {app_alias} already exists; refusing to overwrite it")
         started = utc()
         with tempfile.TemporaryDirectory(prefix=f"build-{version}-", dir=root / "staging") as tmp:
             work = Path(tmp); src = work / "source"
             commit = source.committed_source(REPO, args.ref, src)
+            ota_channel = None
+            if profile == "online" and rebuild_from is None:
+                ota_channel = ota_profile.prepare_archive(src, version, staging_root=staging_root)
+            elif rebuild_from is not None:
+                # Legacy installer-only rebuilds must never inherit a new embedded trust root.
+                (src / "apps/bootstrap/src/ota-trust-root.json").write_bytes(b"null\n")
+            # An earlier installer-only build may already own the plain version tag.
+            # Never reuse or replace it, even on a clean install of the OTA baseline.
+            tag = f"{version}-ota-{commit[:12]}" if ota_channel else build_key
+            app_alias = f"factorix/appliance:{tag}"
+            if images.image_id(app_alias) is not None:
+                raise FileExistsError(f"Docker alias {app_alias} already exists; refusing to overwrite it")
             builder.ensure_builder()
             builder.build_launchers(src, work / "bin")
             builder.require_capacity(root)
@@ -94,6 +106,9 @@ def build(args, root: Path) -> dict:
                     "packaging": profile, "images": instances, "image_archive": sizes}
             if profile == "online":
                 info["dependency_pins"] = dependency_pins
+                if ota_channel:
+                    info["ota_channel"] = ota_channel
+                    info["ota_root_sha256"] = ota_profile.ROOT_SHA256[ota_channel]
             if build_id:
                 info.update(build_id=build_id, supersedes_sha256=rebuild_from)
             packaging.assemble(src, work / "bin", bundle, meta, info, media)
@@ -168,6 +183,7 @@ def parser() -> ArgumentParser:
     b.add_argument("--package", choices=["online", "offline"], default="online")
     b.add_argument("--output-root", type=Path, default=DEFAULT_ROOT)
     b.add_argument("--skip-acceptance", action="store_true")
+    b.add_argument("--staging-root", type=Path, help="Pinned staging public root for a private online prerelease")
     b.add_argument("--rebuild-from-sha256", help="Rebuild an online installer-only version from its current qualified ZIP SHA-256")
     v = subs.add_parser("verify")
     v.add_argument("--package", type=Path, required=True)

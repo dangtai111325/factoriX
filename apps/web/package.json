@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --port 3000 --host",
+    "dev": "vite --port 3000",
     "build": "tsc && vite build",
     "check": "tsc --noEmit",
     "preview": "vite preview --port 3000",
@@ -13,13 +13,13 @@
   "dependencies": {
     "@xyflow/react": "^12.12.1",
     "clsx": "^2.1.1",
-    "echarts": "5.6.0",
+    "echarts": "6.1.0",
     "elkjs": "^0.12.1",
     "lucide-react": "^1.16.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "react-grid-layout": "1.5.4",
-    "react-router-dom": "^6.28.0",
+    "react-router-dom": "7.18.8",
     "react-zoom-pan-pinch": "^4.2.0",
     "tailwind-merge": "^2.5.4"
   },
@@ -27,12 +27,12 @@
     "@types/react": "^18.3.12",
     "@types/react-dom": "^18.3.1",
     "@types/react-grid-layout": "1.3.5",
-    "@vitejs/plugin-react": "^4.3.3",
+    "@vitejs/plugin-react": "4.7.0",
     "autoprefixer": "^10.4.20",
-    "esbuild": "0.21.5",
+    "esbuild": "0.25.12",
     "postcss": "^8.4.49",
     "tailwindcss": "^3.4.15",
     "typescript": "^5.6.3",
-    "vite": "^5.4.11"
+    "vite": "6.4.6"
   }
 }

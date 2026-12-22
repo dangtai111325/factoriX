@@ -17,7 +17,7 @@ Xem [vận hành Edge và Center](wiki/van-hanh-edge-center.md) để chọn vai
 2. Tải đúng bộ cài, đối chiếu SHA-256, giải nén toàn bộ ZIP. Chạy `Setup-Windows.exe` hoặc `bash setup-linux.sh`. Cần Internet để tải ba image phụ thuộc chính thức.
 3. Theo Setup Wizard, mở **Continue setup**, chọn **EDGE** hoặc **CENTER**, tạo tài khoản quản trị và vào Web Console. Với Linux không desktop, làm theo [hướng dẫn cài và tunnel](wiki/README.md#online-install).
 
-**Trạng thái:** Demo Preview dùng để đánh giá, không chứng nhận production/commercial-ready. Linux native đạt trên ZIP đang đăng; Windows đóng gói, chưa nghiệm thu runtime bản cuối; OTA tắt. Xem commit và checksum đang phân phối trên trang release; chúng có thể khác HEAD. Bản rebuild ngày 17/12/2026 từ `ef5e46b866c7a75835b8a693b8b5e5ffe63b0912` đã đạt 46/46 cổng Linux trên ZIP SHA-256 `882a020ea551d781ac83590ff40c0482cf0622cfd35bcabb515078d6942f0020` (243.038.406 byte). Windows runtime chưa chạy, OTA vẫn tắt. Xác minh commit và checksum trên trang release trước khi dùng; bộ cài đã đạt cục bộ không tự động thay bộ tải công khai.
+**Demo Preview** dùng để đánh giá. Bộ cài online mới hỗ trợ cập nhật ứng dụng có chữ ký. Đối chiếu SHA-256 và commit của từng gói trên [GitHub Releases](https://github.com/dangtai111325/factoriX/releases). Bản 1.0.0 đời đầu từ `ef5e46b` không có Agent. Xem [hướng dẫn cập nhật](wiki/README.md#software-updates) và [quy trình phát hành](harness/runbooks/ota-release.md).
 
 [Wiki người dùng](wiki/README.md) · [Tài liệu kỹ thuật và ADR](docs/README.md) · [Harness cho kỹ sư và agent](harness/START_HERE.md)
 

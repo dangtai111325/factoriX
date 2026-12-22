@@ -991,13 +991,21 @@ def _export_installer_aliases(source: Path, verified: Any, destination: Path) ->
         "artifacts": {target: {"file": name, "sha256": sha, "bytes": verified.zip_length,
                                "launcher": launchers[target]} for target, name in names.items()},
     }
-    readme = f"""# FactoriX IIoT Platform {version} — internal demo
+    updates = (
+        "Open Administration → Software Updates to check for signed application updates. "
+        "Review the changes before selecting Update. Data collection may pause briefly."
+        if metadata["ota"] else "This installer does not enable software updates."
+    )
+    readme = f"""# FactoriX IIoT Platform {version} — Demo Preview
 
 Source commit: `{commit}`. Both ZIP names contain the same verified cross-platform payload.
 Compare SHA-256 with the adjacent `.zip.sha256` before extracting. This demo is not commercial-qualified.
 
 1. Prepare x64 Linux with Docker Engine and Compose v2, or x64 Windows with Docker Desktop
-   running Linux containers. Allow file sharing for the exact managed folder only if Docker Desktop asks.
+   running Linux containers. During application startup, check Docker Desktop for file sharing
+   requests. Approve only paths under the current installation. Docker may ask separately for
+   update-control, update-secret and each of the five runtime-secrets files. Do not share the
+   entire user profile. If setup times out, review the installation status before retrying.
 2. Extract the entire ZIP. Run `Setup-Windows.exe` on Windows or `bash setup-linux.sh` on Linux.
    Review prerequisites and third-party notices, choose the settings and click Install.
    The installer pulls pinned dependencies from official registries and provisions all four services.
@@ -1005,7 +1013,10 @@ Compare SHA-256 with the adjacent `.zip.sha256` before extracting. This demo is 
    Create your administrator over local-only HTTP or verified HTTPS. Save the password privately.
 4. On failure, open the log location shown in Setup or Manager and use Retry after fixing the reported issue.
 
-Automatic updates are not part of Demo V1 acceptance. Do not install this ZIP over an existing development stack.
+{updates}
+
+Install into a new managed location. Repair and Resume require the exact original media.
+Do not reuse the ZIP for an existing installation just because the version number matches.
 """
     files: dict[str, bytes | None] = {name: None for name in names.values()}
     files.update({name + ".sha256": f"{sha}  {name}\n".encode("ascii") for name in names.values()})
@@ -1497,31 +1508,35 @@ def publish_release(
         }
     else:
         release_notes_original = _extract_zip_text(release.zip_path, f"FactoriX-{version}/RELEASE-NOTES.md")
-        notices = _extract_zip_text(release.zip_path, f"FactoriX-{version}/licenses/THIRD-PARTY-NOTICES.txt")
+        verified = _verify_qualified_zip_for_owner(release.zip_path)
+        if verified.zip_sha256 != release.sha256 or verified.manifest["capabilities"]["ota"] is not True:
+            raise OwnerError("Public media must match the approved OTA-enabled package")
         notes_dir = _ensure_local_dir(paths.receipts / "release-assets" / version, "Release asset directory")
         notes_name = f"FactoriX-{version}-RELEASE-NOTES.md"
-        notices_name = f"FactoriX-{version}-THIRD-PARTY-NOTICES.txt"
+        aliases = _export_installer_aliases(release.zip_path, verified, notes_dir)
+        assets = [Path(aliases[platform]) for platform in ("windows", "linux")]
+        assets.extend([_sidecar_path(path) for path in assets])
+        assets.append(Path(aliases["readme"]))
+        preview = dist.INTERNAL_RELEASE_MARKER if "-" in version else "FactoriX IIoT Platform — Demo Preview"
         notes_text = (
             release_notes_original.rstrip()
             + "\n\n---\n\n"
-            + f"**{dist.INTERNAL_RELEASE_MARKER}**\n\n"
+            + f"**{preview}**\n\n"
             + f"- Version: `{version}`\n"
             + f"- Source commit: `{release.source_commit}`\n"
             + f"- ZIP SHA-256: `{release.sha256}`\n"
             + f"- GHCR image: `{image_result['reference']}`\n"
             + f"- Public root SHA-256: `{root_info['sha256']}`\n"
             + f"- Distribution repository: `{dist.DISTRIBUTION_REPOSITORY}` (branch `{dist.DISTRIBUTION_BRANCH}`)\n"
-            + "\nSource repository remains private. Public demo artifacts may contain code required at runtime.\n"
+            + "\nUse Administration → Software Updates for signed updates. Third-party notices are inside the installer.\n"
         )
         notes_path = notes_dir / notes_name
-        notices_path = notes_dir / notices_name
         _write_atomic(notes_path, notes_text.encode("utf-8"))
-        _write_atomic(notices_path, notices.encode("utf-8"))
         release_result = dist.ensure_github_release(
             version,
             source_commit=release.source_commit,
             notes_path=notes_path,
-            asset_paths=[release.zip_path, _sidecar_path(release.zip_path), notes_path, notices_path],
+            asset_paths=assets,
             notes_text=notes_text,
         )
         pages_result = dist.publish_pages_directory(

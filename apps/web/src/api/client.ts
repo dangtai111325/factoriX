@@ -1,3 +1,4 @@
+import { reportSessionRejection } from '../lib/sessionCheck'
 import { isUnreachableStatus, reportApiFailure, reportApiSuccess } from '../lib/connectivity'
 
 export interface ApiFieldError {
@@ -67,6 +68,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
       body && typeof body.error === 'object' && body.error !== null ? (body.error as Record<string, unknown>) : body && typeof body === 'object' ? (body as Record<string, unknown>) : {}
     const message = (errorObj.message as string) || body?.message || response.statusText
     const code = (errorObj.code as string) || body?.code || ''
+    reportSessionRejection(response.status, code)
     throw new ApiError(response.status, message, code, errorObj)
   }
   return body as T

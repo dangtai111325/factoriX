@@ -9,6 +9,66 @@ use std::{
     time::{Duration, Instant},
 };
 
+/// Optional site bridge for the application alone. This is installation state,
+/// covered by the environment digest, never a path to an arbitrary override.
+#[derive(Debug, PartialEq)]
+pub(crate) struct SiteBridge {
+    pub name: String,
+    pub id: String,
+    pub alias: String,
+    pub ot_endpoints: Option<String>,
+}
+
+impl SiteBridge {
+    fn parse(env: &std::collections::BTreeMap<String, String>) -> Result<Option<Self>> {
+        let keys = ["FX_SITE_NETWORK", "FX_SITE_NETWORK_ID", "FX_SITE_ALIAS"];
+        let endpoints = env.get("FX_SITE_OT_ENDPOINTS");
+        if endpoints.is_none() && !keys.iter().any(|k| env.contains_key(*k)) {
+            return Ok(None);
+        }
+        let [Some(name), Some(id), Some(alias)] = keys.map(|k| env.get(k)) else {
+            bail!("Incomplete site bridge binding");
+        };
+        for value in [name, alias] {
+            ensure!((1..=63).contains(&value.len())
+                && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                && !value.starts_with('-') && !value.ends_with('-')
+                && !matches!(value.as_str(), "host" | "none" | "bridge" | "postgres" | "rabbitmq" | "tdengine"),
+                "Invalid site bridge name or application alias");
+        }
+        ensure!(id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || matches!(b, b'a'..=b'f')),
+            "Invalid site bridge identity");
+        if let Some(value) = endpoints {
+            ensure!(value.len() <= 4096, "Oversized site endpoint list");
+            for item in value.split(',') {
+                let (host, port) = item.split_once(':').context("Expected a site alias and port")?;
+                ensure!((1..=63).contains(&host.len())
+                    && host.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+                    && !host.starts_with('-') && !host.ends_with('-')
+                    && host.bytes().any(|b| b.is_ascii_lowercase())
+                    && !matches!(host, "localhost" | "postgres" | "rabbitmq" | "tdengine" | "app")
+                    && host != alias && port.bytes().all(|b| b.is_ascii_digit())
+                    && port.parse::<u16>().is_ok_and(|p| p > 0 && p.to_string() == port),
+                    "Invalid site alias or port");
+            }
+        }
+        Ok(Some(Self { name: name.clone(), id: id.clone(), alias: alias.clone(), ot_endpoints: endpoints.cloned() }))
+    }
+
+    fn overlay(&self) -> Result<Vec<u8>> {
+        let mut overlay = serde_json::json!({
+            "services": {"app": {"networks": {
+                "factorix-net": null, "site-bridge": {"aliases": [&self.alias]}
+            }}},
+            "networks": {"site-bridge": {"external": true, "name": &self.name}}
+        });
+        if let Some(value) = &self.ot_endpoints {
+            overlay["services"]["app"]["environment"] = serde_json::json!({"FACTORIX_OT_ALLOWLIST": value});
+        }
+        Ok(serde_json::to_vec(&overlay)?)
+    }
+}
+
 #[derive(Debug)]
 pub struct Output {
     pub success: bool,
@@ -234,6 +294,17 @@ impl Docker {
         )?;
         Ok(String::from_utf8_lossy(&bytes).trim().to_string())
     }
+    pub(crate) fn site_bridge(&self, root: &Path, project: &str) -> Result<Option<SiteBridge>> {
+        let env = crate::verification::deployment_env(root)?;
+        let Some(site) = SiteBridge::parse(&env)? else { return Ok(None) };
+        ensure!(site.name != format!("{project}-net"), "Site bridge must be separate");
+        let identity = self.text(&[
+            "network", "inspect", "--format", "{{.Id}} {{.Driver}} {{.Scope}}", &site.name,
+        ])?;
+        ensure!(identity == format!("{} bridge local", site.id), "Site bridge identity changed");
+        Ok(Some(site))
+    }
+
     pub fn compose(
         &self,
         root: &Path,
@@ -262,8 +333,19 @@ impl Docker {
             "-f".into(),
             root.join("compose.yaml").into_os_string(),
         ];
+        // One-shot maintenance jobs always use the private database network.
+        let databases_only = args.iter().any(|s| matches!(*s, "postgres" | "rabbitmq" | "tdengine"))
+            && !args.contains(&"app");
+        let overlay = if input.is_none() && args.first() == Some(&"up") && !databases_only {
+            self.site_bridge(root, project)?.map(|site| site.overlay()).transpose()?
+        } else {
+            None
+        };
+        if overlay.is_some() {
+            a.extend([OsString::from("-f"), OsString::from("-")]);
+        }
         a.extend(args.iter().map(OsString::from));
-        self.run_os(&a, input, seconds)
+        self.run_os(&a, overlay.as_deref().or(input), seconds)
     }
     pub fn image_id(&self, alias: &str) -> Result<Option<String>> {
         let listing = self.text(&[
@@ -310,6 +392,36 @@ impl Docker {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn site_bridge_is_explicit_and_app_only() -> Result<()> {
+        let mut env = std::collections::BTreeMap::new();
+        assert_eq!(SiteBridge::parse(&env)?, None);
+        env.insert("FX_SITE_NETWORK".into(), "site-lan".into());
+        assert!(SiteBridge::parse(&env).is_err());
+        env.insert("FX_SITE_NETWORK_ID".into(), "a".repeat(64));
+        env.insert("FX_SITE_ALIAS".into(), "edge-01".into());
+        let site = SiteBridge::parse(&env)?.unwrap();
+        let doc: Value = serde_json::from_slice(&site.overlay()?)?;
+        assert_eq!(doc["services"].as_object().unwrap().len(), 1);
+        assert_eq!(doc["services"]["app"]["networks"]["site-bridge"]["aliases"][0], "edge-01");
+        assert_eq!(doc["networks"]["site-bridge"]["external"], true);
+        assert!(doc["services"]["app"].get("environment").is_none());
+        let endpoints = "line-a:1102,line-b:5001";
+        env.insert("FX_SITE_OT_ENDPOINTS".into(), endpoints.into());
+        let doc: Value = serde_json::from_slice(&SiteBridge::parse(&env)?.unwrap().overlay()?)?;
+        assert_eq!(doc["services"]["app"]["environment"]["FACTORIX_OT_ALLOWLIST"], endpoints);
+        for bad in ["", "line-a:0", "line-a:65536", "line-a:1,", "$host:22", "postgres:5432", "edge-01:22", "127.0.0.1:1"] {
+            env.insert("FX_SITE_OT_ENDPOINTS".into(), bad.into());
+            assert!(SiteBridge::parse(&env).is_err());
+        }
+        env.remove("FX_SITE_OT_ENDPOINTS");
+        for alias in ["postgres", "edge/other", "$VAR", "-invalid", ""] {
+            env.insert("FX_SITE_ALIAS".into(), alias.into());
+            assert!(SiteBridge::parse(&env).is_err());
+        }
+        Ok(())
+    }
+
     struct FakeDocker(&'static str);
     impl DockerRunner for FakeDocker {
         fn invoke(&self,args:&[OsString],input:Option<&[u8]>,_:Duration)->Result<Output>{

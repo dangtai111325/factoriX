@@ -434,7 +434,7 @@ def require_capability(capability: str) -> Callable[..., Awaitable[dict[str, Any
     async def _guard(
         request: Request,
         principal: dict[str, Any] = Depends(admin),
-        session: AsyncSession = Depends(db_session),
+        session: AsyncSession = Depends(db_session, scope="function"),
     ) -> dict[str, Any]:
         profile = await get_profile(session)
         if profile is None:

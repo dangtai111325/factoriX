@@ -601,13 +601,14 @@ fn update_check_sync(
     repository: &str,
     root_source: RootSource,
     state_dir: &Path,
-    installed_version: Option<&str>,
-) -> Result<(Value, Option<VerifiedInstallationSource>)> {
+    installed_version: &str,
+    enroll: bool,
+) -> Result<ChannelCheck> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
         .context("Could not start update verification runtime")?;
-    runtime.block_on(check_update_internal(
+    runtime.block_on(verify_channel(
         UpdateCheckOptions {
             channel,
             repository: repository.to_owned(),
@@ -615,12 +616,13 @@ fn update_check_sync(
             state_dir: state_dir.to_path_buf(),
             artifact_out: None,
             stage_image: false,
-            installed_version: installed_version.map(str::to_owned),
+            installed_version: Some(installed_version.to_owned()),
             current_channel: Some(channel),
         },
         || -> Result<Docker> {
             bail!("Metadata-only verified update check must not open Docker")
         },
+        enroll,
     ))
 }
 
@@ -1179,47 +1181,6 @@ fn evaluate_update_from_check(
     }))
 }
 
-/// Verify the installed release against the active signed channel using the
-/// embedded root and persist its installed baseline under the managed instance
-/// root. Returns `{"up_to_date":true}` only when the active signed release
-/// matches the installed release; callers refresh this after an app update.
-pub fn enroll_verified_update_baseline(
-    docker: &Docker,
-    registry: &Registry,
-    instance: Uuid,
-    channel: Channel,
-    repository: &str,
-) -> Result<Value> {
-    enroll_verified_update_baseline_with_root(
-        docker,
-        registry,
-        instance,
-        channel,
-        repository,
-        RootSource::Embedded,
-    )
-}
-
-fn enroll_verified_update_baseline_with_root(
-    docker: &Docker,
-    registry: &Registry,
-    instance: Uuid,
-    channel: Channel,
-    repository: &str,
-    root_source: RootSource,
-) -> Result<Value> {
-    let instance_root = ensure_instance_root(registry, instance)?;
-    let state_dir = update_state_dir(&instance_root, channel);
-    let (_result, source) =
-        update_check_sync(channel, repository, root_source, &state_dir, None)?;
-    let source = source
-        .context("Signed channel has no active schema 2 release with package provenance")?;
-    crate::installation::verify_installed_source(docker, registry, instance, &source)?;
-    let baseline = build_installed_baseline_from_source(registry, instance, channel, &source)?;
-    persist_verified_baseline(&instance_root, &baseline)?;
-    Ok(json!({"up_to_date": true}))
-}
-
 /// Verify signed channel metadata and return a normalized app-only update
 /// target. Uses the build's embedded public root and writes only private TUF
 /// state + baseline enrollment under the managed instance directory.
@@ -1251,29 +1212,27 @@ fn check_verified_update_with_root(
     let instance_root = ensure_instance_root(registry, instance)?;
     let baseline_path = instance_root.join(UPDATE_BASELINE_FILE);
     let state_dir = update_state_dir(&instance_root, channel);
-    if path_exists_nofollow(&baseline_path)? {
-        let baseline =
-            load_verified_baseline(registry, docker, instance, channel, &baseline_path)?;
-        let (result, source) = update_check_sync(
-            channel,
-            repository,
-            root_source,
-            &state_dir,
-            Some(&baseline.installed_version),
-        )?;
-        return match evaluate_update_from_check(&result, source, &baseline, channel, repository)? {
-            VerifiedUpdateOutcome::UpToDate(value) => Ok(value),
-            VerifiedUpdateOutcome::Target(plan) => Ok(plan.target),
-        };
-    }
-    let (result, source) =
-        update_check_sync(channel, repository, root_source, &state_dir, None)?;
-    let source = source
-        .context("Signed channel has no active schema 2 release with package provenance")?;
-    crate::installation::verify_installed_source(docker, registry, instance, &source)?;
-    let baseline = build_installed_baseline_from_source(registry, instance, channel, &source)?;
-    persist_verified_baseline(&instance_root, &baseline)?;
-    match evaluate_update_from_check(&result, Some(source), &baseline, channel, repository)? {
+    let existing = if path_exists_nofollow(&baseline_path)? {
+        Some(load_verified_baseline(registry, docker, instance, channel, &baseline_path)?)
+    } else {
+        None
+    };
+    let version = registry.read(instance)?.release_version;
+    let check = update_check_sync(
+        channel, repository, root_source, &state_dir, &version, existing.is_none(),
+    )?;
+    let baseline = match existing {
+        Some(baseline) => baseline,
+        None => {
+            let source = check.installed
+                .context("No signed installation source with verified package provenance")?;
+            crate::installation::verify_installed_source(docker, registry, instance, &source)?;
+            let baseline = build_installed_baseline_from_source(registry, instance, channel, &source)?;
+            persist_verified_baseline(&instance_root, &baseline)?;
+            baseline
+        }
+    };
+    match evaluate_update_from_check(&check.result, check.active, &baseline, channel, repository)? {
         VerifiedUpdateOutcome::UpToDate(value) => Ok(value),
         VerifiedUpdateOutcome::Target(plan) => Ok(plan.target),
     }
@@ -1331,14 +1290,14 @@ fn stage_verified_update_app_with_root(
     let baseline = load_verified_baseline(registry, docker, instance, channel, &baseline_path)?;
     let state_dir = update_state_dir(&instance_root, channel);
     let plan = {
-        let (result, source) = update_check_sync(
+        let ChannelCheck { result, active, .. } = update_check_sync(
             channel,
             repository,
             root_source.clone(),
             &state_dir,
-            Some(&baseline.installed_version),
+            &baseline.installed_version, false,
         )?;
-        match evaluate_update_from_check(&result, source, &baseline, channel, repository)? {
+        match evaluate_update_from_check(&result, active, &baseline, channel, repository)? {
             VerifiedUpdateOutcome::Target(plan) => plan,
             VerifiedUpdateOutcome::UpToDate(_) => {
                 bail!("No newer signed release is available to stage")
@@ -1373,15 +1332,15 @@ fn stage_verified_update_app_with_root(
         baseline_after == baseline,
         "Verified update baseline changed during staging"
     );
-    let (result_after, source_after) = update_check_sync(
+    let ChannelCheck { result, active, .. } = update_check_sync(
         channel,
         repository,
         root_source,
         &state_dir,
-        Some(&baseline_after.installed_version),
+        &baseline_after.installed_version, false,
     )?;
     let plan_after =
-        match evaluate_update_from_check(&result_after, source_after, &baseline_after, channel, repository)? {
+        match evaluate_update_from_check(&result, active, &baseline_after, channel, repository)? {
             VerifiedUpdateOutcome::Target(plan) => plan,
             VerifiedUpdateOutcome::UpToDate(_) => {
                 bail!("Signed update target disappeared during staging")
@@ -2034,6 +1993,96 @@ pub(crate) fn verify_staged_update_target(target: &Value) -> Result<()> {
     Ok(())
 }
 
+struct SignedRelease {
+    release: ReleaseMetadata,
+    release_metadata_sha256: String,
+    artifact_target_path: String,
+    package_provenance: Option<PackageProvenance>,
+    verified_source: Option<VerifiedInstallationSource>,
+}
+
+// Both the installed and current release must be bound by the same fresh TUF
+// targets. Only the active one may become an update candidate.
+async fn read_signed_release(
+    repository: &Repository,
+    channel: Channel,
+    root_source: &'static str,
+    version: &str,
+    source_commit: Option<&str>,
+) -> Result<SignedRelease> {
+    let expected_release_target = release_target_path(version, PLATFORM_LINUX_AMD64)?;
+    let release_bytes =
+        read_metadata_target(repository, &expected_release_target, "release metadata")
+            .await?;
+    let release_value =
+        parse_json_strict(&release_bytes, MAX_METADATA_BYTES, "release metadata")?;
+    let release = validate_release_metadata_value(
+        &release_value,
+        Some(version),
+        Some(PLATFORM_LINUX_AMD64),
+        source_commit,
+    )?;
+    ensure_remote_oci_for_channel(&release, channel)?;
+    let release_metadata_sha256 = sha256_hex(&release_bytes);
+    let artifact_target_path = artifact_target_path(
+        &release.version,
+        &release.platform,
+        &release.artifact.name,
+    )?;
+    let artifact_target_name = TargetName::new(artifact_target_path.clone())
+        .map_err(|error| anyhow!("Invalid artifact target path: {error}"))?;
+    let artifact_target = repository
+        .targets()
+        .signed
+        .targets
+        .get(&artifact_target_name)
+        .ok_or_else(|| anyhow!("Release references missing artifact target"))?;
+    let target_sha: &[u8] = &artifact_target.hashes.sha256;
+    ensure!(
+        target_sha.len() == 32
+            && hex::encode(target_sha) == release.artifact.sha256,
+        "Artifact target does not match release metadata"
+    );
+    ensure!(
+        artifact_target.length == release.artifact.length,
+        "Artifact target does not match release metadata"
+    );
+    let provenance_path =
+        package_provenance_target_path(&release.version, &release.platform)?;
+    let package_provenance = read_package_provenance(
+        repository,
+        &provenance_path,
+        &release,
+        &release_metadata_sha256,
+    )
+    .await?;
+    let verified_source = if release.remote_oci.is_some() {
+        package_provenance.as_ref().map(|provenance| VerifiedInstallationSource {
+            version: release.version.clone(),
+            source_commit: release.source_commit.clone(),
+            local_image_reference: release.oci.reference.clone(),
+            local_manifest_digest: release.oci.manifest_digest.clone(),
+            local_config_identity: release.oci.config_identity.clone(),
+            package_provenance: provenance.clone(),
+            root_source,
+            artifact_name: release.artifact.name.clone(),
+            artifact_length: release.artifact.length,
+        })
+    } else {
+        None
+    };
+    Ok(SignedRelease {
+        release, release_metadata_sha256, artifact_target_path,
+        package_provenance, verified_source,
+    })
+}
+
+struct ChannelCheck {
+    result: Value,
+    active: Option<VerifiedInstallationSource>,
+    installed: Option<VerifiedInstallationSource>,
+}
+
 async fn check_update_internal<F>(
     options: UpdateCheckOptions,
     open_docker: F,
@@ -2041,6 +2090,19 @@ async fn check_update_internal<F>(
 where
     F: FnOnce() -> Result<Docker>,
 {
+    let check = verify_channel(options, open_docker, false).await?;
+    Ok((check.result, check.active))
+}
+
+async fn verify_channel<F>(
+    options: UpdateCheckOptions,
+    open_docker: F,
+    enroll: bool,
+) -> Result<ChannelCheck>
+where
+    F: FnOnce() -> Result<Docker>,
+{
+    let mut installed = None;
     validate_stage_options(&options)?;
     if let Some(installed) = options.installed_version.as_deref() {
         parse_strict_version(installed, "installed_version")?;
@@ -2159,19 +2221,12 @@ where
                 pointer.release_target.as_deref() == Some(expected_release_target.as_str()),
                 "Channel pointer references an unexpected release metadata path"
             );
-            let release_bytes =
-                read_metadata_target(&repository, &expected_release_target, "release metadata")
-                    .await?;
-            let release_value =
-                parse_json_strict(&release_bytes, MAX_METADATA_BYTES, "release metadata")?;
-            let release = validate_release_metadata_value(
-                &release_value,
-                Some(version.as_str()),
-                Some(PLATFORM_LINUX_AMD64),
-                Some(source_commit.as_str()),
-            )?;
-            ensure_remote_oci_for_channel(&release, options.channel)?;
-            let release_metadata_sha256 = sha256_hex(&release_bytes);
+            let SignedRelease {
+                release, release_metadata_sha256, artifact_target_path,
+                package_provenance, verified_source,
+            } = read_signed_release(
+                &repository, options.channel, options.root.label(), &version, Some(&source_commit),
+            ).await?;
             ensure!(
                 pointer.artifact.as_ref() == Some(&release.artifact)
                     && pointer.oci.as_ref() == Some(&release.oci)
@@ -2181,38 +2236,6 @@ where
                 "Channel pointer does not match its bound release metadata"
             );
 
-            let artifact_target_path = artifact_target_path(
-                &release.version,
-                &release.platform,
-                &release.artifact.name,
-            )?;
-            let artifact_target_name = TargetName::new(artifact_target_path.clone())
-                .map_err(|error| anyhow!("Invalid artifact target path: {error}"))?;
-            let artifact_target = repository
-                .targets()
-                .signed
-                .targets
-                .get(&artifact_target_name)
-                .ok_or_else(|| anyhow!("Channel pointer references missing artifact target"))?;
-            let target_sha: &[u8] = &artifact_target.hashes.sha256;
-            ensure!(
-                target_sha.len() == 32
-                    && hex::encode(target_sha) == release.artifact.sha256,
-                "Artifact target does not match release metadata"
-            );
-            ensure!(
-                artifact_target.length == release.artifact.length,
-                "Artifact target does not match release metadata"
-            );
-            let provenance_path =
-                package_provenance_target_path(&release.version, &release.platform)?;
-            let package_provenance = read_package_provenance(
-                &repository,
-                &provenance_path,
-                &release,
-                &release_metadata_sha256,
-            )
-            .await?;
             let package_provenance_verified = package_provenance.is_some();
 
             // Persist verified TUF metadata/rollback state only after metadata and
@@ -2232,21 +2255,16 @@ where
                 }
             };
             let update_available = version_relation == "newer";
-            let verified_source = if release.remote_oci.is_some() {
-                package_provenance.as_ref().map(|provenance| VerifiedInstallationSource {
-                    version: release.version.clone(),
-                    source_commit: release.source_commit.clone(),
-                    local_image_reference: release.oci.reference.clone(),
-                    local_manifest_digest: release.oci.manifest_digest.clone(),
-                    local_config_identity: release.oci.config_identity.clone(),
-                    package_provenance: provenance.clone(),
-                    root_source: options.root.label(),
-                    artifact_name: release.artifact.name.clone(),
-                    artifact_length: release.artifact.length,
-                })
-            } else {
-                None
-            };
+            if enroll {
+                let local = options.installed_version.as_deref().context("Missing installed version")?;
+                installed = match version_relation {
+                    "same" => verified_source.clone(),
+                    "newer" => read_signed_release(
+                        &repository, options.channel, options.root.label(), local, None,
+                    ).await.context("Cannot verify the installed release in signed history")?.verified_source,
+                    _ => bail!("Cannot enroll from a channel older than the installation"),
+                };
+            }
             let mut staged_image = None;
             if options.stage_image {
                 ensure!(
@@ -2331,7 +2349,7 @@ where
         result["artifact_verified"] = json!(true);
         result["staged_artifact"] = json!(staged.to_string_lossy());
     }
-    Ok((result, verified_source))
+    Ok(ChannelCheck { result, active: verified_source, installed })
 }
 
 fn validate_package_provenance_value(
@@ -6001,7 +6019,6 @@ mod tests {
         id: Uuid,
         root: PathBuf,
         installation: crate::registry::Installation,
-        manifest: crate::verification::Manifest,
         source: VerifiedInstallationSource,
         baseline: InstalledBaseline,
     }
@@ -6108,7 +6125,6 @@ mod tests {
             id,
             root,
             installation,
-            manifest,
             source,
             baseline,
         })
@@ -6142,7 +6158,7 @@ mod tests {
 
     fn candidate_release_value(
         version: &str,
-        baseline: &InstalledBaseline,
+        _baseline: &InstalledBaseline,
         contract: Option<Value>,
         min_agent: &str,
         min_schema: u64,
@@ -6719,6 +6735,31 @@ mod tests {
             &wrong_version,
         )
         .is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn enrollment_requires_exact_signed_history_and_never_downgrades() -> Result<()> {
+        let tmp = tempfile::tempdir()?;
+        let mut opts = options(
+            Channel::Staging,
+            fixtures_root().join("signed_oci_v2"),
+            trusted_root("signed-oci-v2"),
+            tmp.path().join("state"),
+        );
+        let no_docker = || -> Result<Docker> { bail!("Enrollment must not pull an image") };
+        opts.installed_version = Some(VERSION.to_owned());
+        let check = verify_channel(opts.clone(), no_docker, true).await?;
+        assert_eq!(check.installed.as_ref().unwrap().version, VERSION);
+        assert_eq!(check.installed, check.active);
+
+        // An older installer must not inherit the active release's provenance.
+        opts.installed_version = Some("0.9.0".to_owned());
+        let err = verify_channel(opts.clone(), no_docker, true).await.err().unwrap();
+        assert!(err.to_string().contains("signed history"));
+        opts.installed_version = Some(VERSION2.to_owned());
+        let err = verify_channel(opts, no_docker, true).await.err().unwrap();
+        assert!(err.to_string().contains("older than the installation"));
         Ok(())
     }
 

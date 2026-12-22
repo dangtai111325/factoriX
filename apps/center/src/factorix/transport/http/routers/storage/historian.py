@@ -70,7 +70,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         dataset_id: str | None = None,
         dataset_name: str | None = None,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         sig_list = _parse_signals_param(signal_ids, signals, signal_id)
@@ -86,7 +86,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def historian_query_post(
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> Response:
         tenant_id, _actor = ids(principal)
         return _json_response(await HS.query_historian(session, tenant_id, body))
@@ -105,7 +105,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         cursor: str | None = None,
         limit: int = 1000,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         sig_list = _parse_signals_param(signal_ids, signals, signal_id)
@@ -134,7 +134,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         types: list[str] = Query(default=[]),
         limit: int = 200,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         sig_list = _parse_signals_param(signal_ids, signals, signal_id)
@@ -157,7 +157,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         q: str | None = None,
         limit: int = 50,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> list[dict[str, Any]]:
         tenant_id, actor = ids(principal)
         return await HV.list_views(session, tenant_id, actor, q=q, limit=limit)
@@ -166,7 +166,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_view(
         view_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await HV.get_view(session, tenant_id, parse_uuid(view_id), actor)
@@ -177,7 +177,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         body: dict[str, Any] = Body(...),
         if_match: str | None = Header(None, alias="If-Match"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Rename / change query, chart options, visibility or default; needs the edited version."""
         tenant_id, actor = ids(principal)
@@ -188,7 +188,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         view_id: str,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await HV.duplicate_view(session, tenant_id, actor, parse_uuid(view_id), body.get("name"))
@@ -198,7 +198,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         search: str | None = Query(None, max_length=200),
         kinds: str | None = Query(None, description="comma list of signal,model_field,subtable"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Picker data grouped by machine: signals, Data Model fields and recorded subtables, each with
         its Historian series token, quality and freshness."""
@@ -212,7 +212,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def historian_database_sources(
         include_system: bool = Query(False, description="also list the system tables (op_* / ms_*)"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Recorded storage as ``database -> stable -> subtable -> column``, straight from the storage
         metadata (no Factory Model, no machine): every column carries the Historian series token
@@ -229,7 +229,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         page: int = Query(1, ge=1),
         page_size: int = Query(100, ge=1, le=HR.MAX_PAGE_SIZE),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Recorded tables (every bound value column of a user subtable), searched and paged on the
         server (R2-03: the picker used to see the first 50 of all tables, system ones included).
@@ -243,7 +243,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         request: Request,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await HS.create_saved_view(
@@ -259,7 +259,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         view_id: str,
         request: Request,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         await HS.delete_saved_view(
@@ -276,7 +276,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         request: Request,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await HS.create_export_job(
@@ -292,7 +292,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         status: str | None = None,
         limit: int = 50,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> list[dict[str, Any]]:
         tenant_id, _actor = ids(principal)
         return await HS.list_export_jobs(session, tenant_id, status=status, limit=limit)
@@ -301,7 +301,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_export(
         export_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await HS.get_export_job(session, tenant_id, parse_uuid(export_id))
@@ -311,7 +311,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         export_id: str,
         request: Request,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await HS.cancel_export_job(
@@ -327,7 +327,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         export_id: str,
         request: Request,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor = ids(principal)
         return await HS.retry_export_job(
@@ -342,7 +342,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def download_export(
         export_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> Response:
         tenant_id, _actor = ids(principal)
         csv_text, file_name = await HS.download_export_csv(

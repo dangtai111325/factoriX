@@ -19,7 +19,7 @@ router = RouteTable()
 
 
 @router.get("/api/v1/observations/latest")
-async def latest(signal_ids: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def latest(signal_ids: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     ids = [parse_uuid(item) for item in signal_ids.split(",") if item]
     return {"items": await telemetry.latest_states(session, tenant_id, ids)}
@@ -37,7 +37,7 @@ async def history(
     dataset_id: str | None = None,
     order: str = "oldest",
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     now = utcnow()
@@ -79,7 +79,7 @@ async def history(
 
 
 @router.get("/api/v1/observations/aggregate")
-async def aggregate(signal_ids: str, start: str, end: str, bucket_ms: int = 60000, fn: str = "avg", principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def aggregate(signal_ids: str, start: str, end: str, bucket_ms: int = 60000, fn: str = "avg", principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     ids = [parse_uuid(item) for item in signal_ids.split(",") if item]
     return await telemetry.aggregate(session, tenant_id, signal_ids=ids, start=_time(start), end=_time(end), bucket_ms=bucket_ms, fn=fn)

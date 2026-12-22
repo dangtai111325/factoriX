@@ -36,7 +36,7 @@ def register_before_objects(router: APIRouter, ctx: StorageRouterContext) -> Non
         draft_id: str,
         body: dict[str, Any] = Body(...),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Save a server draft: body = ``{spec, revision}`` (409 when ``revision`` is stale)."""
         tenant_id, actor_id = ids(principal)
@@ -57,7 +57,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def plan_td_object(
         body: dict[str, Any] = Body(...),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Validation + the exact DDL the backend will run (Review step; P1-4)."""
         tenant_id, _actor = ids(principal)
@@ -88,7 +88,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def validate_td_name(
         body: dict[str, Any] = Body(...),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Check only the name of a database / supertable / subtable (wizard step 1 "Next", R1-17a /
         R1-29): the same validators as create — length first (``IDENTIFIER_TOO_LONG``), character set,
@@ -124,7 +124,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def discard_td_draft(
         draft_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         n = await SR.discard_draft(session, tenant_id, parse_uuid(draft_id))
@@ -136,7 +136,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_td_draft(
         draft_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Reopen a server draft (D5): ``spec`` is exactly the body the create endpoint of
         ``object_kind`` accepts; continue with PATCH /td/objects/drafts/{id} (``revision`` = optimistic
@@ -151,7 +151,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def list_td_drafts(
         kind: str | None = None,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         items = await revision_service.list_drafts(session, tenant_id, kind)
@@ -163,7 +163,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def create_storage_draft(
         body: dict[str, Any] = Body(...),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor_id = ids(principal)
         return await revision_service.create_draft(session, tenant_id, actor_id, body)
@@ -173,7 +173,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         draft_id: str,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await revision_service.validate_draft(
@@ -185,7 +185,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         draft_id: str,
         body: dict[str, Any] = Body(default_factory=dict),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         try:
@@ -199,7 +199,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def simulate_storage_draft(
         draft_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         return await revision_service.simulate_draft(
@@ -212,7 +212,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         body: dict[str, Any] = Body(default_factory=dict),
         idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor_id = ids(principal)
         try:
@@ -232,7 +232,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_storage_operation(
         op_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         op = await revision_service.get_operation(session, tenant_id, parse_uuid(op_id))
@@ -247,7 +247,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         cursor: str | None = None,
         limit: int = Query(50, ge=1, le=200),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         clauses = ["tenant_id = :tenant_id"]

@@ -47,6 +47,8 @@ jobs:
         working-directory: apps/web
         run: |
           npm ci
+          npm audit --audit-level=high
+          npm audit --omit=dev --audit-level=moderate
           npm run check
           npm run build
           npm test

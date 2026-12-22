@@ -51,32 +51,33 @@ async def _journal_subtree(session: AsyncSession, tenant_id: UUID) -> None:
 
 
 @router.get("/api/v1/sites")
-async def sites(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def sites(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     return {"items": await resources.list_sites(session, tenant_id)}
 
 
 @router.post("/api/v1/sites", status_code=201)
-async def create_site(body: SiteIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def create_site(body: SiteIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await resources.create_site(session, tenant_id, actor, body, correlation_id(request))
 
 
 @router.get("/api/v1/sites/{site_id}")
-async def site_detail(site_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def site_detail(site_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     return await resources.get_site(session, tenant_id, parse_uuid(site_id))
 
 
 @router.get("/api/v1/resource-types")
-async def resource_types(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def resource_types(principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     return {"items": await resources.list_types(session, tenant_id)}
 
 
 @router.post("/api/v1/resource-types", status_code=201)
-async def create_type(body: TypeIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def create_type(body: TypeIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     result = await resources.create_type(session, tenant_id, actor, body, correlation_id(request))
     await _journal_subtree(session, tenant_id)
     return result
@@ -92,15 +93,16 @@ async def list_resources(
     cursor: str | None = None,
     view: str | None = None,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     return await resources.list_resources(session, tenant_id, parent_id=parent_id, type_key=type_key, query=q, include_archived=include_archived, limit=limit, cursor=cursor, view=view)
 
 
 @router.post("/api/v1/resources", status_code=201)
-async def create_resource(body: ResourceIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def create_resource(body: ResourceIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     res = await resources.create_resource(session, tenant_id, actor, body, correlation_id(request))
     await _journal_subtree(session, tenant_id)
     return res
@@ -113,7 +115,7 @@ async def resource_duplicates(
     parent_id: str | None = None,
     exclude_id: str | None = None,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     items = await resources.find_duplicate_candidates(
@@ -128,14 +130,15 @@ async def resource_duplicates(
 
 
 @router.get("/api/v1/resources/{resource_id}")
-async def resource_detail(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def resource_detail(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     return await resources.get_resource(session, tenant_id, parse_uuid(resource_id))
 
 
 @router.patch("/api/v1/resources/{resource_id}")
-async def patch_resource(resource_id: str, body: ResourcePatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def patch_resource(resource_id: str, body: ResourcePatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
     res = await resources.patch_resource(session, tenant_id, actor, rid, body, correlation_id(request))
@@ -148,14 +151,15 @@ async def patch_resource(resource_id: str, body: ResourcePatch, request: Request
 
 
 @router.get("/api/v1/resources/{resource_id}/archive-impact")
-async def resource_archive_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def resource_archive_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     return await resources.archive_impact(session, tenant_id, parse_uuid(resource_id))
 
 
 @router.post("/api/v1/resources/{resource_id}/archive")
-async def archive_resource(resource_id: str, request: Request, body: resources.ArchiveIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def archive_resource(resource_id: str, request: Request, body: resources.ArchiveIn | None = None, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
     await resources.assert_no_active_references(session, tenant_id, rid)
@@ -168,8 +172,9 @@ async def archive_resource(resource_id: str, request: Request, body: resources.A
 
 
 @router.post("/api/v1/resources/{resource_id}/restore")
-async def restore_resource(resource_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def restore_resource(resource_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
     res = await resources.restore_resource(session, tenant_id, actor, rid, correlation_id(request))
@@ -178,8 +183,9 @@ async def restore_resource(resource_id: str, request: Request, principal: dict[s
 
 
 @router.post("/api/v1/resources/{resource_id}/move")
-async def move_resource(resource_id: str, body: MoveIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def move_resource(resource_id: str, body: MoveIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
     res = await resources.move_resource(session, tenant_id, actor, rid, body, correlation_id(request))
@@ -188,8 +194,9 @@ async def move_resource(resource_id: str, body: MoveIn, request: Request, princi
 
 
 @router.post("/api/v1/resources/{resource_id}/insert")
-async def insert_resource(resource_id: str, body: InsertResourceIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def insert_resource(resource_id: str, body: InsertResourceIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
     result = await resources.insert_resource(session, tenant_id, actor, rid, body, correlation_id(request))
@@ -199,7 +206,7 @@ async def insert_resource(resource_id: str, body: InsertResourceIn, request: Req
 
 
 @router.get("/api/v1/resources/{resource_id}/factory-restructure-impact")
-async def factory_restructure_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def factory_restructure_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     from factorix.application.installation import get_profile
     profile=await get_profile(session)
@@ -211,14 +218,15 @@ async def factory_restructure_impact(resource_id: str, principal: dict[str, Any]
 
 
 @router.get("/api/v1/resources/{resource_id}/delete-impact")
-async def resource_delete_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def resource_delete_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     return await resources.permanent_delete_impact(session,tenant_id,parse_uuid(resource_id))
 
 
 @router.delete("/api/v1/resources/{resource_id}")
-async def delete_resource(resource_id: str, request: Request, version: int, impact_token: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def delete_resource(resource_id: str, request: Request, version: int, impact_token: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session,tenant_id,rid)
     from factorix.platform.permissions import require_permanent_delete
@@ -227,14 +235,15 @@ async def delete_resource(resource_id: str, request: Request, version: int, impa
 
 
 @router.get("/api/v1/resources/{resource_id}/promote-impact")
-async def resource_promote_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def resource_promote_impact(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     return await resources.promote_impact(session, tenant_id, parse_uuid(resource_id))
 
 
 @router.post("/api/v1/resources/{resource_id}/promote")
-async def promote_resource(resource_id: str, body: PromoteIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def promote_resource(resource_id: str, body: PromoteIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
     result = await resources.promote_resource(session, tenant_id, actor, rid, body, correlation_id(request))
@@ -244,8 +253,9 @@ async def promote_resource(resource_id: str, body: PromoteIn, request: Request, 
 
 
 @router.post("/api/v1/resources/{resource_id}/clone")
-async def clone_resource(resource_id: str, body: CloneResourceIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def clone_resource(resource_id: str, body: CloneResourceIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
     result = await resources.clone_resource(session, tenant_id, actor, rid, body, correlation_id(request))
@@ -255,14 +265,15 @@ async def clone_resource(resource_id: str, body: CloneResourceIn, request: Reque
 
 
 @router.get("/api/v1/resources/{resource_id}/references")
-async def resource_references(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def resource_references(resource_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     return await resources.list_references(session, tenant_id, parse_uuid(resource_id))
 
 
 @router.post("/api/v1/resources/{resource_id}/references", status_code=201)
-async def create_resource_reference(resource_id: str, body: ReferenceIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def create_resource_reference(resource_id: str, body: ReferenceIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
     result = await resources.create_reference(session, tenant_id, actor, rid, body, correlation_id(request))
@@ -271,8 +282,9 @@ async def create_resource_reference(resource_id: str, body: ReferenceIn, request
 
 
 @router.delete("/api/v1/resources/{resource_id}/references/{reference_id}")
-async def delete_resource_reference(resource_id: str, reference_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def delete_resource_reference(resource_id: str, reference_id: str, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     ref_id = parse_uuid(reference_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
@@ -282,8 +294,9 @@ async def delete_resource_reference(resource_id: str, reference_id: str, request
 
 
 @router.post("/api/v1/resources/{resource_id}/attributes/reset")
-async def reset_resource_attribute(resource_id: str, body: ResetAttributeIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def reset_resource_attribute(resource_id: str, body: ResetAttributeIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     rid = parse_uuid(resource_id)
     await assert_not_mirrored_id(session, tenant_id, rid)
     res = await resources.reset_attribute(session, tenant_id, actor, rid, body, correlation_id(request))
@@ -300,15 +313,16 @@ async def list_resource_relations(
     relation_code: str | None = None,
     resource_id: str | None = None,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     return await resources.list_relations(session, tenant_id, relation_code=relation_code, resource_id=resource_id)
 
 
 @router.post("/api/v1/resources/import")
-async def import_resources(body: ImportIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def import_resources(body: ImportIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     result = await resources.import_resources(session, tenant_id, actor, body, correlation_id(request))
     if not body.dry_run:
         await _journal_subtree(session, tenant_id)
@@ -316,8 +330,9 @@ async def import_resources(body: ImportIn, request: Request, principal: dict[str
 
 
 @router.post("/api/v1/resources/import/from-topics")
-async def import_resources_from_topics(body: TopicImportIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def import_resources_from_topics(body: TopicImportIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     result = await resources.import_from_topics(session, tenant_id, actor, body, correlation_id(request))
     if not body.dry_run:
         await _journal_subtree(session, tenant_id)
@@ -325,8 +340,9 @@ async def import_resources_from_topics(body: TopicImportIn, request: Request, pr
 
 
 @router.post("/api/v1/resource-relations", status_code=201)
-async def create_relation(body: RelationIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def create_relation(body: RelationIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
+    await resources.lock_hierarchy_write(session, tenant_id)
     from_uuid = parse_uuid(body.from_id)
     to_uuid = parse_uuid(body.to_id)
     await assert_not_mirrored_id(session, tenant_id, from_uuid)
@@ -360,13 +376,13 @@ async def presets(principal: dict[str, Any] = Depends(admin)) -> dict[str, Any]:
 
 
 @router.post("/api/v1/hierarchy-views", status_code=201)
-async def create_hierarchy(body: HierarchyIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def create_hierarchy(body: HierarchyIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await resources.create_hierarchy(session, tenant_id, actor, body, correlation_id(request))
 
 
 @router.post("/api/v1/hierarchy-views/{view_id}/validate")
-async def validate_hierarchy(view_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def validate_hierarchy(view_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     row = await fetch_one(session, "SELECT level_rules_json FROM hierarchy_views WHERE id = :id AND tenant_id = :tenant_id", {"id": parse_uuid(view_id), "tenant_id": tenant_id})
     if row is None:

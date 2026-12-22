@@ -680,7 +680,7 @@ def test_online_build_exports_only_app_and_merges_dependency_pins(tmp_path: Path
     src_lock = ROOT / "infrastructure/distribution/image-lock.json"
     app_config = "sha256:" + hashlib.sha256(b"online-app-config").hexdigest()
     app_manifest = "sha256:" + hashlib.sha256(b"online-app-manifest").hexdigest()
-    app_alias = f"factorix/appliance:{VERSION}"
+    app_alias = f"factorix/appliance:{VERSION}-ota-{COMMIT[:12]}"
     captured = {}
     original_make_manifest = manifest.make_manifest
     state = {"ids": [None, app_config]}
@@ -689,6 +689,10 @@ def test_online_build_exports_only_app_and_merges_dependency_pins(tmp_path: Path
         lock = dst / "infrastructure/distribution/image-lock.json"
         lock.parent.mkdir(parents=True)
         shutil.copyfile(src_lock, lock)
+        bootstrap = dst / "apps/bootstrap/src"
+        bootstrap.mkdir(parents=True)
+        for name in ("ota-channel.txt", "ota-trust-root.json"):
+            shutil.copyfile(ROOT / "apps/bootstrap/src" / name, bootstrap / name)
         return COMMIT
 
     monkeypatch.setattr(cli.source, "committed_source", committed_source)
@@ -873,11 +877,12 @@ def test_packaged_compose_disables_only_ota():
     enabled = packaging.render_compose(template, ota=True)
     disabled = packaging.render_compose(template, ota=False)
     assert enabled.count("FACTORIX_UPDATE_") == 2
+    assert "source: ./update-control" in enabled and "./update-control" not in disabled
     assert "update-secret" in enabled
     assert "FACTORIX_UPDATE_" not in disabled and "update-secret" not in disabled
     for credential in ("database-url", "rabbitmq-url", "tdengine-dsn", "data-key", "bootstrap-token"):
         assert f"./runtime-secrets/{credential}" in disabled
-    with pytest.raises(ValueError, match="delimiter|three OTA"):
+    with pytest.raises(ValueError, match="delimiter|four OTA"):
         packaging.render_compose(template.replace("# OTA-END", "# missing", 1), ota=False)
     with pytest.raises(ValueError, match="Unexpected OTA declaration"):
         packaging.render_compose(template + "# update-secret\n", ota=False)
@@ -890,7 +895,11 @@ def test_rebuild_promotion_preserves_previous_identity(tmp_path, monkeypatch, ac
     zip_name = f"FactoriX-{version}-linux-amd64-online.zip"
     old = root / "qualified" / version
     old.mkdir(parents=True)
-    old_tree, _ = bundle(tmp_path / "old", version, profile="online")
+    # The historical media predates OTA. Rebuild eligibility must not follow
+    # the current embedded trust pin when reconstructing this fixture.
+    old_tree, original = bundle(tmp_path / "old", version, profile="online")
+    original["capabilities"]["ota"] = False
+    _rewrite_manifest(old_tree, original)
     packaging.make_zip(old_tree, old / zip_name)
     previous = packaging.verify_qualified_zip(old / zip_name, max_bytes=10**7)
     old_sha = previous.zip_sha256
@@ -905,6 +914,7 @@ def test_rebuild_promotion_preserves_previous_identity(tmp_path, monkeypatch, ac
     candidate = root / "candidates" / f"{version}-r{build_id}"
     candidate.mkdir(parents=True)
     new_tree, meta = bundle(tmp_path / "new", version, new_commit, profile="online")
+    meta["capabilities"]["ota"] = False
     meta["images"]["app"]["alias"] = f"factorix/appliance:{version}-r{build_id}"
     _rewrite_manifest(new_tree, meta)
     packaging.make_zip(new_tree, candidate / zip_name)
@@ -954,3 +964,54 @@ def test_interrupted_rebuild_fails_closed(tmp_path):
     (root / ".rebuild-pending.json").write_text("{}", encoding="utf-8")
     with pytest.raises(ValueError, match="interrupted"):
         inventory.read_index(root)
+
+
+def test_acceptance_does_not_probe_unrelated_services_by_default(monkeypatch):
+    from tools.release import validation
+
+    monkeypatch.delenv("FACTORIX_ACCEPTANCE_PROBE_8080", raising=False)
+    monkeypatch.setattr(validation, "Http", lambda *_: pytest.fail("Unrequested host probe"))
+    assert validation.Acceptance._probe_8080(None)["disabled"] is True
+
+
+@pytest.mark.parametrize("kind", ["containers", "networks", "volumes"])
+def test_probe_checks_identity_even_when_totals_match(kind: str) -> None:
+    from tools.release.validation import _verify_probe_inventory
+
+    before = {"containers": [], "networks": [], "volumes": []}
+    before[kind] = [{"id": "old", "name": "service", "created": "old"}]
+    _verify_probe_inventory(before, before)
+    replacement = {**before, kind: [{"id": "new", "name": "service", "created": "new"}]}
+    with pytest.raises(RuntimeError, match="Added .*new.*removed .*old"):
+        _verify_probe_inventory(before, replacement)
+    with pytest.raises(RuntimeError, match="removed .*old"):
+        _verify_probe_inventory(before, {**before, kind: []})
+
+
+@pytest.mark.parametrize("second_status", ["401", "503", "200", "error"])
+def test_rabbitmq_probe_uses_stdin_and_requires_explicit_rejection(monkeypatch, second_status):
+    from tools.release.validation import Acceptance
+
+    probe = object.__new__(Acceptance)
+    fixture = "-leading-dash-fixture"
+    monkeypatch.setattr(probe, "_container", lambda instance, service: {"Id": "app-id"})
+    calls = []
+
+    def docker(*args, stdin, timeout):
+        assert fixture not in " ".join(args)
+        calls.append(stdin)
+        status = "200" if len(calls) == 1 else second_status
+        return {"stdout": status + "\n", "stderr": fixture, "returncode": int(status == "error")}
+
+    monkeypatch.setattr(probe, "docker", docker)
+    instance = {"rmq_user": "fixture", "rmq_password": fixture}
+    if second_status == "401":
+        report = probe._rabbitmq_auth(instance)
+        assert report["wrong_password_detail"] == "HTTP 401"
+        assert fixture not in str(report)
+    else:
+        with pytest.raises(RuntimeError) as error:
+            probe._rabbitmq_auth(instance)
+        assert fixture not in str(error.value)
+    assert calls[0] == b"fixture:-leading-dash-fixture"
+    assert calls[1] != calls[0]

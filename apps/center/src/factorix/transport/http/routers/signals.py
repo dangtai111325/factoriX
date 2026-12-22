@@ -34,7 +34,7 @@ async def signals(
     cursor: str | None = None,
     offset: int | None = None,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     page_limit = 200 if limit is None else max(1, min(int(limit), 1000))
@@ -51,19 +51,19 @@ async def signals(
 
 
 @router.post("/api/v1/signals/bulk", status_code=201)
-async def signal_bulk(body: SignalBulkIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def signal_bulk(body: SignalBulkIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.bulk_signals(session, tenant_id, actor, body, correlation_id(request))
 
 
 @router.patch("/api/v1/signals/{signal_id}")
-async def patch_signal(signal_id: str, body: SignalPatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def patch_signal(signal_id: str, body: SignalPatch, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.patch_signal(session, tenant_id, actor, parse_uuid(signal_id), body, correlation_id(request))
 
 
 @router.delete("/api/v1/signals/{signal_id}")
-async def delete_signal(signal_id: str, request: Request, version: int, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def delete_signal(signal_id: str, request: Request, version: int, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     from factorix.platform.permissions import require_permanent_delete
     require_permanent_delete()
@@ -71,7 +71,7 @@ async def delete_signal(signal_id: str, request: Request, version: int, principa
 
 
 @router.get("/api/v1/signals/{signal_id}/usage")
-async def signal_usage(signal_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def signal_usage(signal_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     """Data models that read the signal; asked before disable, delete or pause (R3-DM-02)."""
     tenant_id, _actor = _ids(principal)
     signal = parse_uuid(signal_id)
@@ -85,7 +85,7 @@ class SignalUsageIn(BaseModel):
 
 
 @router.post("/api/v1/signals/usage")
-async def signals_usage(body: SignalUsageIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def signals_usage(body: SignalUsageIn, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     """Data models that read any of the signals, in one query (R4-SG-01: the bulk Disable / Delete
     dialog asked once per selected signal and waited behind the page's other requests)."""
     tenant_id, _actor = _ids(principal)
@@ -96,20 +96,20 @@ async def signals_usage(body: SignalUsageIn, principal: dict[str, Any] = Depends
 
 
 @router.post("/api/v1/signals/bulk-properties")
-async def signal_bulk_properties(body: collect.SignalBulkPropertiesIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def signal_bulk_properties(body: collect.SignalBulkPropertiesIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     """Set unit, expected interval and/or round digits on many signals, all or nothing (R4-SG-02)."""
     tenant_id, actor = _ids(principal)
     return await collect.bulk_properties_signals(session, tenant_id, actor, body, correlation_id(request))
 
 
 @router.post("/api/v1/signals/bulk-address")
-async def signal_bulk_address(body: collect.SignalBulkAddressIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def signal_bulk_address(body: collect.SignalBulkAddressIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     return await collect.bulk_address_signals(session, tenant_id, actor, body, correlation_id(request))
 
 
 @router.post("/api/v1/signals/bulk-action")
-async def signal_bulk_action(body: SignalBulkActionIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
+async def signal_bulk_action(body: SignalBulkActionIn, request: Request, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function"), _cap: dict[str, Any] = Depends(_require_ot)) -> dict[str, Any]:
     tenant_id, actor = _ids(principal)
     if body.action.strip().lower() == "delete":
         from factorix.platform.permissions import require_permanent_delete
@@ -118,7 +118,7 @@ async def signal_bulk_action(body: SignalBulkActionIn, request: Request, princip
 
 
 @router.get("/api/v1/signals/{signal_id}/latest")
-async def signal_latest(signal_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def signal_latest(signal_id: str, principal: dict[str, Any] = Depends(admin), session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     tenant_id, _actor = _ids(principal)
     rows = await telemetry.latest_states(session, tenant_id, [parse_uuid(signal_id)])
     if not rows:

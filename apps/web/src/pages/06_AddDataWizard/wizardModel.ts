@@ -10,6 +10,7 @@
  *   modbus_tcp {unit_id, register_area, offset, native_type, register_count, word_order, role?, nullable?, round_digits?}
  * `timestamp_path` is omitted for the default sibling `source_timestamp` rule, "" disables it.
  */
+import { validMappingPath } from './jsonTree';
 import { ProtocolType } from '../../types';
 import { isNewProtocol } from '../../lib/protocols';
 import { addressSummary, validateAddress } from './address-editors/addressModel';
@@ -268,7 +269,7 @@ export function validateRows(
       else if (/[#+]/.test(topic)) error = 'Use the exact topic of the message, not a filter with + or #.';
     }
     if (!error && (protocol === 'mqtt' || protocol === 'http' || protocol === 'websocket')) {
-      if (!(row.jsonpath || '').trim().startsWith('$')) error = 'JSONPath starts with $ (e.g. $.status).';
+      if (!validMappingPath(row.jsonpath || '')) error = 'Enter a complete JSONPath, for example $.status or $.values[0].';
     }
     if (!error && protocol === 'http' && !(row.path || '').trim().startsWith('/')) error = 'Path starts with /.';
     if (!error && protocol === 'opcua') {

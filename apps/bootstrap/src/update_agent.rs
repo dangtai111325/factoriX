@@ -1,7 +1,7 @@
 //! Per-installation updater. The web application never gets access to Docker.
 use crate::{apply_update, docker::Docker, lifecycle, registry::{self, Installation, Registry}, release_channel::{self, Channel}};
 use anyhow::{ensure, Context, Result};
-use chrono::Utc;
+use jiff::Timestamp;
 use rand::RngCore;
 use reqwest::{blocking::Client, redirect::Policy};
 use ring::hmac;
@@ -10,20 +10,21 @@ use serde_json::{json, Value};
 use std::{fs, io::Read, path::Path, process::{Command,Stdio}, thread, time::{Duration,Instant}};
 use uuid::Uuid;
 
-const PUBLIC_BASE: &str = "https://dangtai111325.github.io/iiot-platform-releasse-demo/ota/";
+const PUBLIC_BASE: &str = "https://dangtai111325.github.io/factoriX/ota/";
 const TEST_BASE: &str = "http://127.0.0.1:18971/ota/";
 const AGENT_PATH: &str = "/api/software-updates/agent/poll";
 const STATE: &str = "update-status.json";
 const ENABLED: &str = "update-agent.json";
 const IPC_KEY: &str = "update-secret";
 
-fn channel() -> (Channel, &'static str) {
-    // Compile-time selection only. Never accept an update URL from IPC, the CLI or the browser.
-    if include_str!("ota-channel.txt").trim() == "staging" {
-        (Channel::Staging, TEST_BASE)
-    } else {
-        (Channel::Internal, PUBLIC_BASE)
-    }
+fn channel() -> Result<(Channel, &'static str)> {
+    // Build-time selection only. Reject unknown channels instead of falling back to public.
+    let selected = Channel::parse(include_str!("ota-channel.txt").trim())?;
+    let base = match selected {
+        Channel::Staging => TEST_BASE,
+        Channel::Internal => PUBLIC_BASE,
+    };
+    Ok((selected, base))
 }
 
 pub fn provision(root: &Path) -> Result<()> {
@@ -31,6 +32,9 @@ pub fn provision(root: &Path) -> Result<()> {
     rand::rngs::OsRng.try_fill_bytes(&mut bytes)?;
     let path = root.join(IPC_KEY);
     ensure!(!path.try_exists()?, "Update key already present");
+    let control = root.join("update-control");
+    fs::create_dir(&control)?;
+    registry::write(&control.join("mode"), b"run\n")?;
     registry::write(&path,hex::encode(bytes).as_bytes())
 }
 
@@ -68,7 +72,7 @@ fn payload(direction:&str,id:Uuid,ts:i64,nonce:&str,body:&[u8]) -> Vec<u8> {
     data
 }
 fn verify_reply(key:&hmac::Key,id:Uuid,ts:i64,nonce:&str,body:&[u8],signature:&str) -> Result<Option<Operation>> {
-    ensure!(Utc::now().timestamp().abs_diff(ts) <= 300 && signature.len()==64, "Expired or invalid poll reply");
+    ensure!(Timestamp::now().as_second().abs_diff(ts) <= 300 && signature.len()==64, "Expired or invalid poll reply");
     hmac::verify(key,&payload("response",id,ts,nonce,body),&hex::decode(signature)?)
         .map_err(|_|anyhow::anyhow!("Invalid poll signature"))?;
     let reply:Reply=serde_json::from_slice(body)?;
@@ -80,7 +84,7 @@ fn poll(client:&Client,i:&Installation,key:&hmac::Key,status:&Value) -> Result<O
     ensure!(i.plan.http_bind=="127.0.0.1", "Agent requires the local HTTP listener");
     let url=format!("http://127.0.0.1:{}{AGENT_PATH}",i.plan.http_port);
     let nonce=Uuid::new_v4().simple().to_string();
-    let ts=Utc::now().timestamp();
+    let ts=Timestamp::now().as_second();
     let body=serde_json::to_vec(status)?;
     let sig=hmac::sign(key,&payload("request",id,ts,&nonce,&body));
     let resp=client.post(url).header("content-type","application/json")
@@ -108,7 +112,7 @@ fn identity(r:&Registry,id:Uuid) -> Result<Value> {
 
 fn save(root:&Path,status:&mut Value,phase:&str) -> Result<()> {
     status["phase"]=json!(phase);
-    status["updated_at"]=json!(Utc::now().to_rfc3339());
+    status["updated_at"]=json!(Timestamp::now().to_string());
     registry::write_json(&root.join(STATE),status)?;
     // No command, header, secret, user data, or raw upstream body goes into diagnostics.
     let path=root.join("update.log");
@@ -125,11 +129,28 @@ fn authorized(status:&Value,release_id:&str,plan_id:&str,confirmed:bool) -> bool
         && status["plan_id"]==plan_id && status["release_id"]==release_id
 }
 
+fn save_check(root: &Path, status: &mut Value, target: &Value) -> Result<()> {
+    if target["up_to_date"] == true {
+        return save(root, status, "up_to_date");
+    }
+    for field in ["release_id", "plan_id", "release_notes"] {
+        status[field] = target[field].clone();
+    }
+    status["target_version"] = target["release_version"].clone();
+    ensure!(
+        status["plan_id"].is_string()
+            && status["release_id"].is_string()
+            && status["target_version"].is_string(),
+        "Invalid release plan"
+    );
+    save(root, status, "available")
+}
+
 fn execute(client:&Client,i:&Installation,r:&Registry,key:&hmac::Key,op:Operation,status:&mut Value) -> Result<()> {
     let id=i.plan.id;
     let root=r.instance(id);
     if status["operation_id"]==op.id().to_string() || status["phase"]=="manual_recovery_required" {return Ok(())}
-    let (channel,base)=channel();
+    let (channel,base)=channel()?;
     let previous = status.clone();
     *status=identity(r,id)?;
     status["operation_id"]=json!(op.id());
@@ -144,11 +165,7 @@ fn execute(client:&Client,i:&Installation,r:&Registry,key:&hmac::Key,op:Operatio
             progress(status,"checking")?;
             let d=Docker::local()?;
             let target=release_channel::check_verified_update(&d,r,id,channel,base)?;
-            if target["up_to_date"]==true {return save(&root,status,"up_to_date")}
-            for field in ["release_id","plan_id","release_notes"] {status[field]=target[field].clone()}
-            status["target_version"]=target["release_version"].clone();
-            ensure!(status["plan_id"].is_string() && status["release_id"].is_string() && status["target_version"].is_string(),"Invalid release plan");
-            save(&root,status,"available")
+            save_check(&root,status,&target)
         }
         Operation::Apply{release_id,plan_id,confirm_downtime,..}=>{
             ensure!(authorized(&previous,&release_id,&plan_id,confirm_downtime),"Update request does not match the displayed release");
@@ -181,6 +198,54 @@ fn configured() -> Result<bool> {
     Ok(release_channel::trust_anchor_status()?["configured"] == true)
 }
 
+fn recovery_phase(outcome: &Value) -> Result<&'static str> {
+    match outcome["state"].as_str() {
+        Some("COMMITTED") => Ok("committed"),
+        Some("ROLLED_BACK") => Ok("rolled_back"),
+        Some("CANCELED") => Ok("failed"),
+        _ => anyhow::bail!("Unrecognized update reconciliation outcome"),
+    }
+}
+
+fn recover_status(d: &Docker, r: &Registry, id: Uuid) -> Result<Value> {
+    let root = r.instance(id);
+    let saved: Value = if root.join(STATE).try_exists()? {
+        registry::read_json(&root.join(STATE))?
+    } else {
+        Value::Null
+    };
+    if root.join(registry::UPDATE_JOURNAL_FILE).try_exists()? {
+        let result = apply_update::reconcile_instance(d, r, id);
+        let mut active = identity(r, id)?;
+        active["operation_id"] = saved["operation_id"].clone();
+        let phase = match result.as_ref().ok().and_then(|out| recovery_phase(out).ok()) {
+            Some("committed") => "committed",
+            Some("rolled_back") => {
+                active["error"] = json!("The interrupted update was rolled back. The previous version is running.");
+                "rolled_back"
+            }
+            Some("failed") => {
+                active["error"] = json!("The interrupted update was canceled. Check for updates again.");
+                "failed"
+            }
+            _ => {
+                active["error"] = json!("Cannot safely reconcile the last update. Open Manager.");
+                "manual_recovery_required"
+            }
+        };
+        save(&root, &mut active, phase)?;
+        return Ok(active);
+    }
+    let mut active = identity(r, id)?;
+    active["operation_id"] = saved["operation_id"].clone();
+    if saved["current_commit"] == active["current_commit"]
+        && matches!(saved["phase"].as_str(), Some("rolled_back" | "committed" | "manual_recovery_required" | "failed"))
+    {
+        return Ok(saved);
+    }
+    Ok(active)
+}
+
 pub fn run(id:Uuid) -> Result<()> {
     ensure!(configured()?, "Software updates are disabled in this build");
     let r=Registry::open()?;
@@ -190,7 +255,7 @@ pub fn run(id:Uuid) -> Result<()> {
     ensure!(registration["instance"]==id.to_string() && exe.canonicalize()?==binary(&root).canonicalize()? && registration["sha256"]==crate::verification::hash(&exe)?, "Wrong instance Agent");
     let _agent=r.lock(&agent_lock(id))?;
     let i=r.read(id)?;
-    ensure!(lifecycle::manifest(&root, &i)?.capabilities.ota, "Software updates are disabled for this installation");
+    ensure!(apply_update::agent_manifest(&root, &i)?.capabilities.ota, "Software updates are disabled for this installation");
     let key=key(&root)?;
     let client=Client::builder().no_proxy().redirect(Policy::none()).timeout(Duration::from_secs(4)).build()?;
     let mut status=json!({"current_version":i.release_version,"current_commit":"unknown","phase":"idle"});
@@ -199,17 +264,7 @@ pub fn run(id:Uuid) -> Result<()> {
     while root.join(ENABLED).is_file() {
         if startup {
             let Ok(d)=Docker::local() else {thread::sleep(Duration::from_secs(3));continue};
-            if root.join(registry::UPDATE_JOURNAL_FILE).try_exists()? && apply_update::reconcile_instance(&d,&r,id).is_err() {
-                status["error"]=json!("Cannot safely reconcile the last update. Open Manager.");
-                save(&root,&mut status,"manual_recovery_required")?;
-            } else {
-                status=identity(&r,id)?;
-                if root.join(STATE).is_file() {
-                    let saved:Value=registry::read_json(&root.join(STATE))?;
-                    status["operation_id"]=saved["operation_id"].clone();
-                    if saved["current_commit"]==status["current_commit"] && matches!(saved["phase"].as_str(),Some("rolled_back"|"committed"|"manual_recovery_required"|"failed")) {status=saved;}
-                }
-            }
+            status = recover_status(&d, &r, id)?;
             startup=false;
         }
         let response = poll(&client,&i,&key,&status);
@@ -217,16 +272,22 @@ pub fn run(id:Uuid) -> Result<()> {
             && !release_channel::verified_update_baseline_path(&r,id).try_exists()? {
             // Install can precede publication. An absent pointer is not permission to apply.
             next_enrollment=Instant::now()+Duration::from_secs(300);
-            let (ch,base)=channel();
+            let (ch,base)=channel()?;
             if let Ok(d)=Docker::local() {
-                if release_channel::enroll_verified_update_baseline(&d,&r,id,ch,base).is_ok(){
-                    save(&root,&mut status,"up_to_date")?;
+                if let Ok(target) = release_channel::check_verified_update(&d,&r,id,ch,base) {
+                    save_check(&root,&mut status,&target)?;
                 }
             }
         }
         if let Ok(Some(op))=response {
             if let Err(err)=execute(&client,&i,&r,&key,op,&mut status) {
                 let manual=err.chain().any(|cause| cause.to_string().contains("MANUAL_RECOVERY_REQUIRED"));
+                // A durable transaction must be reconciled before accepting any
+                // other operation. Never report the old version after commit intent.
+                if root.join(registry::UPDATE_JOURNAL_FILE).try_exists()? {
+                    startup = true;
+                    continue;
+                }
                 let rollback=err.to_string().contains("ROLLED_BACK");
                 status["error"]=json!(if manual {"Unsafe to continue. Open Manager for recovery."} else if rollback {"Update failed. The previous version has been restored."} else {match status["phase"].as_str(){Some("checking")=>"Could not verify the release. Check connectivity, channel and expiry, then retry.",Some("downloading"|"verifying")=>"Download or verification failed. Check network and disk space. Retry Check.",_=>"Could not complete the update. Check Manager and retry Check."}});
                 save(&root,&mut status,if manual {"manual_recovery_required"}else if rollback {"rolled_back"}else{"failed"})?;
@@ -305,7 +366,7 @@ mod agent_handles {
 }
 
 pub fn register(root:&Path,i:&Installation) -> Result<()> {
-    if !configured()? || !root.join(IPC_KEY).is_file() || !lifecycle::manifest(root, i)?.capabilities.ota {
+    if !configured()? || !root.join(IPC_KEY).is_file() || !apply_update::agent_manifest(root, i)?.capabilities.ota {
         return Ok(());
     }
     let path=binary(root);
@@ -386,6 +447,18 @@ pub fn unregister(id:Uuid,root:&Path,delete_data:bool) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
+    fn recovered_outcomes_are_terminal_and_do_not_replay_the_operation() {
+        for (outcome, phase) in [
+            ("COMMITTED", "committed"),
+            ("ROLLED_BACK", "rolled_back"),
+            ("CANCELED", "failed"),
+        ] {
+            assert_eq!(recovery_phase(&json!({"state": outcome})).unwrap(), phase);
+        }
+        assert!(recovery_phase(&json!({"state": "UNKNOWN"})).is_err());
+    }
+
+    #[test]
     fn confirmation_binds_the_exact_displayed_plan() {
         let status=json!({"phase":"available","release_id":"1.0.0-rc.2","plan_id":"plan-a"});
         assert!(authorized(&status,"1.0.0-rc.2","plan-a",true));
@@ -397,7 +470,7 @@ mod tests {
     fn signed_poll_is_bound_to_request_direction_instance_nonce_and_time() {
         let k=hmac::Key::new(hmac::HMAC_SHA256,&[0x51;64]);
         let id=Uuid::new_v4();
-        let ts=Utc::now().timestamp();
+        let ts=Timestamp::now().as_second();
         let bytes=br#"{"ok":true,"operation":null}"#;
         let signature=|direction:&str,time:i64| hex::encode(hmac::sign(&k,&payload(direction,id,time,"a",bytes)).as_ref());
         let good=signature("response",ts);

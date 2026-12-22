@@ -1,3 +1,4 @@
+import { centerLink } from './centerLink';
 import { useBackgroundRefresh, useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CheckCircle2, Loader2, Pause, Play, RefreshCw, RotateCcw, Save, ShieldAlert, Zap } from 'lucide-react';
@@ -64,6 +65,7 @@ export const SynchronizationPage: React.FC = () => {
   const requestedTab = (searchParams.get('tab') || '').toLowerCase();
   const tab: SyncTab = isSyncTab(requestedTab) ? requestedTab : 'policies';
   const [status, setStatus] = useState<SyncStatusResponse | null>(null);
+  const connection = centerLink(status ?? {});
   const [progress, setProgress] = useState<SyncProgressResponse | null>(null);
   const [backfills, setBackfills] = useState<BackfillJobItem[]>([]);
   const [selectedEdgeId, setSelectedEdgeId] = useState<string>('');
@@ -369,9 +371,7 @@ export const SynchronizationPage: React.FC = () => {
                 <div>
                   <div className="flex items-center gap-2 flex-wrap">
                     <h2 className="text-[16px] font-bold text-[#111B37]">Target: {status.center?.label}</h2>
-                    <Badge variant={status.effective_paused || status.paused ? 'warning' : 'good'}>
-                      {status.effective_paused || status.paused ? 'Effective Paused' : 'Active'}
-                    </Badge>
+                    <Badge variant={connection.variant}>{connection.label}</Badge>
                     {status.local_paused && <Badge variant="warning">Local Paused</Badge>}
                     {status.center_paused && <Badge variant="warning">Center Paused</Badge>}
                     {status.security_suspended && <Badge variant="error">Security Suspended</Badge>}
@@ -801,9 +801,10 @@ const ReplicationHealthPanel: React.FC = () => {
   const incidents = (status?.edges || []).filter(
     (e) => e.link_status !== 'ONLINE' || e.enrollment_state === 'REVOKED' || e.mount_status === 'SCOPE_CONFLICT',
   );
-  const replicationLabel = status?.role === 'EDGE'
-    ? (status.paired ? status.link_status : 'Standalone (unpaired)')
-    : `${status?.summary?.online ?? 0} / ${status?.summary?.total ?? 0} online`;
+  const link = status?.role === 'EDGE' ? centerLink(status) : null;
+  const replicationLabel = link?.label ?? (status
+    ? `${status.summary?.online ?? 0} / ${status.summary?.total ?? 0} online`
+    : 'Unknown');
 
   return (
     <div className="space-y-4">
@@ -823,10 +824,17 @@ const ReplicationHealthPanel: React.FC = () => {
 
       <Card className="p-5 space-y-3">
         <h2 className="text-[15px] font-bold text-[#111B37]">Active Link &amp; Security Findings</h2>
-        {incidents.length === 0 ? (
+        {!status ? (
+          <p>{loading ? 'Checking link status…' : 'Link status unavailable.'}</p>
+        ) : link?.message ? (
+          <div role="status" className="flex items-center gap-2 text-amber-800 py-3">
+            <ShieldAlert className="w-4 h-4 shrink-0" />
+            <span>{link.message}</span>
+          </div>
+        ) : incidents.length === 0 ? (
           <div className="flex items-center gap-2 text-[13px] text-emerald-700 py-3">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
-            <span>No synchronization or trust issues detected.</span>
+            <span>No active link or trust issues detected.</span>
           </div>
         ) : (
           <div className="divide-y divide-[#EEF2F7]">

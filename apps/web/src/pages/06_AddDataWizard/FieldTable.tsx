@@ -229,7 +229,7 @@ export const FieldTable: React.FC<FieldTableProps> = ({ protocol, rows, onChange
                 )}
                 {json && (
                   <td className={cell}>
-                    <input aria-label="JSONPath" value={row.jsonpath || ''} onChange={(e) => update(row.id, { jsonpath: e.target.value })} className={`${mono} min-w-[180px]`} />
+                    <input aria-label="JSONPath" placeholder="$.status" value={row.jsonpath || ''} onChange={(e) => update(row.id, { jsonpath: e.target.value })} className={`${mono} min-w-[180px]`} />
                   </td>
                 )}
                 {protocol === 'opcua' && (

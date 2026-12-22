@@ -1,6 +1,6 @@
 import React, { useState } from 'react'
 import { ArrowRight, ChevronRight, UserRound } from 'lucide-react'
-import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom'
+import { Link, useLocation, useSearchParams } from 'react-router-dom'
 import { AuthAlert } from '../components/AuthAlert'
 import { AuthField } from '../components/AuthField'
 import { AuthShell } from '../components/AuthShell'
@@ -11,8 +11,7 @@ import { mapAuthError } from '../services/authClient'
 import { validateLoginIdentity, validatePasswordRequired } from '../schemas/authSchemas'
 
 export const LoginPage: React.FC = () => {
-  const { isAuthenticated, isFirstRun, signIn } = useAuth()
-  const navigate = useNavigate()
+  const { isFirstRun, signIn } = useAuth()
   const location = useLocation()
   const [params] = useSearchParams()
   const [login, setLogin] = useState('')
@@ -21,8 +20,6 @@ export const LoginPage: React.FC = () => {
   const [errors, setErrors] = useState<Record<string, string>>({})
   const [serverError, setServerError] = useState('')
   const [pending, setPending] = useState(false)
-
-  if (isAuthenticated) return <Navigate to="/overview" replace />
 
   const onSubmit = async (event: React.FormEvent) => {
     event.preventDefault()
@@ -36,8 +33,6 @@ export const LoginPage: React.FC = () => {
     setServerError('')
     try {
       await signIn(login.trim(), password)
-      const from = (location.state as { from?: string } | null)?.from
-      navigate(from && from.startsWith('/') ? from : '/overview', { replace: true })
     } catch (error) {
       setServerError(mapAuthError(error, 'Sign in failed.'))
     } finally {
@@ -56,6 +51,11 @@ export const LoginPage: React.FC = () => {
         </p>
       </div>
 
+      {(location.state as { expired?: boolean } | null)?.expired && (
+        <div className="mt-6">
+          <AuthAlert>Your session ended. Sign in again to return to the previous page.</AuthAlert>
+        </div>
+      )}
       {params.get('created') === '1' && (
         <div className="mt-6">
           <AuthAlert tone="success">Administrator created. Sign in with your username and password.</AuthAlert>

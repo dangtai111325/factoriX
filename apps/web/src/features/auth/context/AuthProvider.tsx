@@ -1,3 +1,4 @@
+import { watchSession } from '../../../lib/sessionCheck'
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react'
 import {
   AuthStatus,
@@ -12,7 +13,7 @@ import {
 
 type AuthState =
   | { status: 'checking'; user: null; platform: AuthStatus | null }
-  | { status: 'guest'; user: null; platform: AuthStatus }
+  | { status: 'guest'; user: null; platform: AuthStatus; expired?: boolean }
   | { status: 'authenticated'; user: AuthUser; platform: AuthStatus }
 
 type AuthContextValue = {
@@ -69,6 +70,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setState({ status: 'guest', user: null, platform: EMPTY_PLATFORM })
     })
   }, [refreshSession])
+
+  useEffect(() => {
+    if (state.status !== 'authenticated') return
+    return watchSession(getAuthStatus, (platform) => {
+      setState(current => current === state
+        ? { status: 'guest', user: null, platform, expired: true }
+        : current)
+    })
+  }, [state])
 
   const signIn = useCallback(async (loginName: string, password: string) => {
     await loginApi(loginName, password)

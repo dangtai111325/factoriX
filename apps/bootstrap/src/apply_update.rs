@@ -17,7 +17,7 @@ use crate::{
 };
 use anyhow::{anyhow, bail, ensure, Context, Result};
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine as _};
-use chrono::Utc;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -716,7 +716,7 @@ fn save_new_journal(root: &Path, journal: &mut UpdateJournal) -> Result<()> {
         "An update journal already exists; refusing to overwrite"
     );
     journal.sequence = 1;
-    journal.updated_at = Utc::now().to_rfc3339();
+    journal.updated_at = Timestamp::now().to_string();
     registry::write_json(&path, journal)
 }
 
@@ -725,7 +725,7 @@ fn save_journal(root: &Path, journal: &mut UpdateJournal) -> Result<()> {
         .sequence
         .checked_add(1)
         .context("Update journal sequence overflow")?;
-    journal.updated_at = Utc::now().to_rfc3339();
+    journal.updated_at = Timestamp::now().to_string();
     registry::write_json(&journal_path(root), journal)
 }
 
@@ -772,12 +772,17 @@ fn decide_and_persist(
     Ok(decision)
 }
 
-fn observe_decision(placement: Placement, health: CandidateHealth, prior: bool) -> Observation {
+fn observe_decision(
+    placement: Placement,
+    health: CandidateHealth,
+    prior: bool,
+    writers: Writers,
+) -> Observation {
     Observation {
         identity_matches: true,
         placement,
         candidate_health: health,
-        writers: Writers::Fenced,
+        writers,
         prior_image_available: prior,
     }
 }
@@ -860,6 +865,7 @@ fn inspect_project_raw(
 
 fn verify_project_network(
     d: &Docker,
+    root: &Path,
     installation: &Installation,
     journal: &Journal,
     containers: &BTreeMap<String, ContainerSnapshot>,
@@ -896,17 +902,32 @@ fn verify_project_network(
         attached == expected,
         "Managed application network has an unexpected endpoint"
     );
-    for container in containers.values() {
+    let site = d.site_bridge(root, &installation.plan.project)?;
+    for (service, container) in containers {
         let networks = container.info["NetworkSettings"]["Networks"]
             .as_object()
             .ok_or_else(|| anyhow!("Container network state is unavailable"))?;
         ensure!(
-            networks.len() == 1
+            networks.len() == 1 + usize::from(service == "app" && site.is_some())
                 && networks.get(&name).is_some_and(|endpoint| {
                     endpoint["NetworkID"].as_str() == Some(network_id)
                 }),
             "Project container is attached to an unexpected network"
         );
+        if let Some(site) = site.as_ref().filter(|_| service == "app") {
+            let endpoint = networks.get(&site.name).context("Site bridge is missing")?;
+            if let Some(endpoints) = &site.ot_endpoints {
+                let expected = format!("FACTORIX_OT_ALLOWLIST={endpoints}");
+                ensure!(container.info["Config"]["Env"].as_array().is_some_and(|items| {
+                    let mut configured = items.iter().filter_map(Value::as_str)
+                        .filter(|s| s.starts_with("FACTORIX_OT_ALLOWLIST="));
+                    configured.next() == Some(expected.as_str()) && configured.next().is_none()
+                }), "Application site endpoints changed");
+            }
+            ensure!(endpoint["NetworkID"] == site.id && endpoint["Aliases"].as_array()
+                .is_some_and(|aliases| aliases.iter().any(|a| a == &site.alias)),
+                "Application site bridge or alias changed");
+        }
     }
     Ok(())
 }
@@ -1089,6 +1110,30 @@ fn ensure_candidate_alias(
     Ok(())
 }
 
+// The mount is read-only inside the app. Atomic host writes survive a power loss.
+// On restart, only forward recovery after CommitIntent can open the candidate.
+fn gate_held(root: &Path, version: &str) -> Result<bool> {
+    let mode = root.join("update-control/mode");
+    registry::no_links(&mode)?;
+    let meta = fs::symlink_metadata(&mode)?;
+    ensure!(meta.is_file() && meta.len() <= 128, "Invalid update control file");
+    let raw = fs::read(&mode)?;
+    if raw == b"run\n" {
+        return Ok(false);
+    }
+    ensure!(raw == format!("hold:{version}\n").as_bytes(), "Unexpected update control state");
+    Ok(true)
+}
+
+fn set_gate(root: &Path, version: &str, hold: bool) -> Result<()> {
+    if gate_held(root, version)? != hold {
+        let next = if hold { format!("hold:{version}\n") } else { "run\n".into() };
+        registry::write(&root.join("update-control/mode"), next.as_bytes())?;
+    }
+    ensure!(gate_held(root, version)? == hold, "Could not persist the update gate");
+    Ok(())
+}
+
 fn verify_release(
     d: &Docker,
     root: &Path,
@@ -1096,29 +1141,13 @@ fn verify_release(
     journal: &Journal,
     expected: &Manifest,
 ) -> Result<Value> {
-    let out = lifecycle::verify(d, root, installation, journal)?;
-    ensure!(
-        out["version"].as_str() == Some(expected.version.as_str()),
-        "Verified release version differs from the expected manifest"
-    );
-    ensure!(
-        out["source_commit"].as_str() == Some(expected.source_commit.as_str()),
-        "Verified release source commit differs from the expected manifest"
-    );
-    ensure!(
-        out["alembic_head"].as_str() == Some(expected.alembic_head.as_str())
-            && out["observed_alembic_head"].as_str() == Some(expected.alembic_head.as_str()),
-        "Verified database schema head differs from the expected manifest"
-    );
-    ensure!(
-        matches!(
-            out["state"].as_str(),
-            Some("READY" | "AWAITING_FIRST_RUN")
-        ),
-        "Verified release is not healthy: {}",
-        out["state"]
-    );
-    Ok(out)
+    let preflight = gate_held(root, &expected.version)?;
+    let installed = lifecycle::manifest(root, installation)?;
+    ensure!(&installed == expected, "Installed manifest does not match the expected release");
+    lifecycle::inspect_installed_containers(d, root, installation, journal, &installed)?;
+    crate::verification::verify_runtime_mode(
+        d, root, &installation.plan.project, &installed, &installation.plan.url, preflight,
+    )
 }
 
 fn verify_candidate_bounded(
@@ -1129,43 +1158,50 @@ fn verify_candidate_bounded(
     manifest: &Manifest,
     verify: VerifyRelease<'_>,
 ) -> Result<Value> {
-    let attempts = if cfg!(test) { 1 } else { 6 };
-    let mut last_error = None;
-    for attempt in 0..attempts {
-        if attempt > 0 {
+    // A successful gate probe is not evidence that the HTTP listeners are ready.
+    // Retry only the runtime verifier's explicit pending result. Identity errors
+    // and changes to the write fence are terminal, even during cold startup.
+    let preflight = gate_held(root, &manifest.version)?;
+    for attempt in 0..30 {
+        if attempt > 0 && !cfg!(test) {
             std::thread::sleep(Duration::from_secs(2));
         }
-        match verify(d, root, installation, journal, manifest) {
-            Ok(out) => {
-                ensure!(
-                    out["version"].as_str() == Some(manifest.version.as_str()),
-                    "Verified release version differs from the expected manifest"
-                );
-                ensure!(
-                    out["source_commit"].as_str() == Some(manifest.source_commit.as_str()),
-                    "Verified release source commit differs from the expected manifest"
-                );
-                ensure!(
-                    out["alembic_head"].as_str() == Some(manifest.alembic_head.as_str())
-                        && out["observed_alembic_head"].as_str()
-                            == Some(manifest.alembic_head.as_str()),
-                    "Verified database schema head differs from the expected manifest"
-                );
-                if matches!(out["state"].as_str(), Some("READY" | "AWAITING_FIRST_RUN")) {
-                    return Ok(out);
-                }
-                last_error = Some(anyhow!(
-                    "Verified release is not healthy: {}",
-                    out["state"]
-                ));
-            }
-            Err(error) => {
-                last_error = Some(error);
-                break;
-            }
+        ensure!(
+            gate_held(root, &manifest.version)? == preflight,
+            "Application write gate changed during verification"
+        );
+        let out = verify(d, root, installation, journal, manifest)?;
+        ensure!(
+            out["version"].as_str() == Some(manifest.version.as_str()),
+            "Verified release version differs from the expected manifest"
+        );
+        ensure!(
+            out["source_commit"].as_str() == Some(manifest.source_commit.as_str()),
+            "Verified release source commit differs from the expected manifest"
+        );
+        let observed = &out["observed_alembic_head"];
+        let pending = out["state"] == "VERIFICATION_INCOMPLETE";
+        ensure!(
+            out["alembic_head"].as_str() == Some(manifest.alembic_head.as_str())
+                && ((pending && observed.is_null())
+                    || observed.as_str() == Some(manifest.alembic_head.as_str())),
+            "Verified database schema head differs from the expected manifest"
+        );
+        if pending {
+            continue;
         }
+        ensure!(
+            if preflight {
+                out["state"] == "CANDIDATE_PREFLIGHT"
+            } else {
+                matches!(out["state"].as_str(), Some("READY" | "AWAITING_FIRST_RUN"))
+            },
+            "Verified release is not healthy: {}",
+            out["state"]
+        );
+        return Ok(out);
     }
-    Err(last_error.unwrap_or_else(|| anyhow!("Release verification did not complete")))
+    bail!("Application readiness did not complete after 30 verification attempts")
 }
 
 fn prepare_apply(
@@ -1321,7 +1357,7 @@ fn prepare_apply(
     );
     let raw = inspect_project_raw(d, installation, journal)?;
     ensure!(raw.len() == 4, "Expected four project containers");
-    verify_project_network(d, installation, journal, &raw)?;
+    verify_project_network(d, root, installation, journal, &raw)?;
     let mut previous_data_containers = BTreeMap::new();
     for service in DATA_SERVICES {
         let snapshot = raw
@@ -1430,7 +1466,7 @@ fn create_journal(
     let mut candidate_plan = installation.plan.clone();
     candidate_plan.package_sha256 = prepared.target.package.package_fingerprint.clone();
     let candidate_plan_hash = candidate_plan.fingerprint()?;
-    let now = Utc::now().to_rfc3339();
+    let now = Timestamp::now().to_string();
     Ok(UpdateJournal {
         schema_version: JOURNAL_SCHEMA_VERSION,
         operation_id: Uuid::new_v4(),
@@ -1518,7 +1554,7 @@ fn start_and_verify_candidate(
         app.healthy(),
         "Candidate application container is not running and healthy"
     );
-    verify_project_network(d, installation, journal, &observed.containers)?;
+    verify_project_network(d, root, installation, journal, &observed.containers)?;
     let mut candidate_journal = journal.clone();
     candidate_journal.plan_hash = update.candidate_plan_hash.clone();
     candidate_journal
@@ -1568,6 +1604,11 @@ fn rollback_to_previous(
             stop_app_gracefully(d, &app.id)?;
         }
     }
+    if current.placement == Placement::Candidate {
+        ensure!(gate_held(root, &update.candidate_version)?, "Candidate write fence changed");
+    }
+    // Candidate has been stopped and its placement checked before permitting the old app to start.
+    set_gate(root, &update.candidate_version, false)?;
     let previous_installation = write_previous_files(root, installation, update)?;
     d.check_identity()?;
     d.compose(
@@ -1598,7 +1639,7 @@ fn rollback_to_previous(
         app.healthy(),
         "Restored previous application container is not running and healthy"
     );
-    verify_project_network(d, installation, journal, &restored.containers)?;
+    verify_project_network(d, root, installation, journal, &restored.containers)?;
     let mut previous_journal = journal.clone();
     previous_journal.plan_hash = update.previous_plan_hash.clone();
     previous_journal
@@ -1645,6 +1686,17 @@ fn rollback_transaction(
             "Rollback refused because project placement is ambiguous",
         ));
     }
+    // Stopping a candidate now cannot undo writes it may have made before a crash.
+    // A missing or open gate is not evidence that the candidate remained quiescent.
+    let writers = match observed.placement {
+        Placement::Candidate if !matches!(gate_held(root, &update.candidate_version), Ok(true)) => {
+            Writers::MayWriteOrUnknown
+        }
+        _ => Writers::Fenced,
+    };
+    if writers == Writers::MayWriteOrUnknown {
+        return Err(fail_manual(root, update, "Candidate write fence cannot be confirmed"));
+    }
     if let Some(app) = observed.app.as_ref() {
         if app.running {
             stop_app_gracefully(d, &app.id)
@@ -1654,7 +1706,7 @@ fn rollback_transaction(
     let prior = prior_image_available(d, update, previous_manifest)
         .map_err(|error| fail_manual(root, update, format!("Prior image check failed: {error:#}")))?;
     let health = CandidateHealth::Failed;
-    let observation = observe_decision(observed.placement, health, prior);
+    let observation = observe_decision(observed.placement, health, prior, writers);
     if update.phase != Phase::RollbackIntent {
         let decision = decide_and_persist(root, update, observation)
             .map_err(|error| fail_manual(root, update, format!("Rollback intent persistence failed: {error:#}")))?;
@@ -1680,7 +1732,7 @@ fn rollback_transaction(
         verify,
     )
     .map_err(|error| fail_manual(root, update, format!("Rollback restore failed: {error:#}")))?;
-    let rolled_back_observation = observe_decision(Placement::Previous, CandidateHealth::Unknown, true);
+    let rolled_back_observation = observe_decision(Placement::Previous, CandidateHealth::Unknown, true, Writers::Fenced);
     let decision = decide_and_persist(root, update, rolled_back_observation)
         .map_err(|error| fail_manual(root, update, format!("Rollback finalization failed: {error:#}")))?;
     if decision.next_phase != Phase::RolledBack || decision.action != Action::RecordOnly {
@@ -1731,6 +1783,7 @@ fn apply_with(
         reconcile_locked(d, r, id, verify, promote)?;
     }
     let (installation, journal) = crate::installation::current(d, r, id)?;
+    ensure!(!gate_held(&root, &installation.release_version)?, "Unexpected pending writer gate");
     let prepared = prepare_apply(d, r, id, &root, &installation, &journal, target)?;
     let mut update = create_journal(&installation, &journal, target, &prepared)?;
     save_new_journal(&root, &mut update)?;
@@ -1773,7 +1826,7 @@ fn apply_with(
             .context("MANUAL_RECOVERY_REQUIRED: could not restart the previous app after a failed stop")?;
         bail!("Previous application exited abnormally; replacement cancelled");
     }
-    let observation = observe_decision(Placement::Previous, CandidateHealth::Unknown, true);
+    let observation = observe_decision(Placement::Previous, CandidateHealth::Unknown, true, Writers::Fenced);
     let stopped = match observe_placement(
         d,
         &installation,
@@ -1833,6 +1886,7 @@ fn apply_with(
             &prepared.target.app_image.engine_id,
             &prepared.candidate_manifest,
         )?;
+        set_gate(&root, &update.candidate_version, true)?;
         let candidate_installation =
             write_candidate_files(&root, &installation, &update)?;
         ensure!(
@@ -1850,7 +1904,7 @@ fn apply_with(
         )
     })();
 
-    let verify_out = match replacement {
+    let preflight = match replacement {
         Ok(out) => out,
         Err(error) => {
             return rollback_transaction(
@@ -1867,16 +1921,11 @@ fn apply_with(
         }
     };
 
-    let candidate_installation = installation_for_candidate(&installation, &update);
-    let mut final_installation = candidate_installation.clone();
-    final_installation.state = verify_out["state"]
-        .as_str()
-        .unwrap_or("READY")
-        .to_string();
-    registry::write_json(&root.join("installation.json"), &final_installation)?;
+    ensure!(preflight["state"] == "CANDIDATE_PREFLIGHT"
+        && gate_held(&root, &update.candidate_version)?, "Candidate was not held for commit");
 
     let healthy_observation =
-        observe_decision(Placement::Candidate, CandidateHealth::Healthy, true);
+        observe_decision(Placement::Candidate, CandidateHealth::Healthy, true, Writers::Fenced);
     let decision = decide_and_persist(&root, &mut update, healthy_observation)?;
     if decision.next_phase != Phase::CandidateVerified || decision.action != Action::RecordOnly {
         return Err(fail_manual(
@@ -1901,6 +1950,15 @@ fn apply_with(
             "Transaction model refused forward commit",
         ));
     }
+    // CommitIntent is durable. No automatic rollback is allowed once writes can resume.
+    set_gate(&root, &update.candidate_version, false)?;
+    let mut final_installation = installation_for_candidate(&installation, &update);
+    let candidate_journal: Journal = registry::read_json(&root.join("journal.json"))?;
+    let verify_out = verify_candidate_bounded(
+        d, &root, &final_installation, &candidate_journal, &prepared.candidate_manifest, verify,
+    )?;
+    final_installation.state = verify_out["state"].as_str().context("Missing live state")?.to_owned();
+    registry::write_json(&root.join("installation.json"), &final_installation)?;
     save_phase(&root, &mut update, Phase::Committed)?;
     promote(d, r, id, target)
         .context("Committed update baseline promotion failed; startup reconciliation will retry")?;
@@ -1931,6 +1989,8 @@ fn complete_candidate_forward(
     verify: VerifyRelease<'_>,
     promote: PromoteBaseline<'_>,
 ) -> Result<Value> {
+    ensure!(matches!(update.phase, Phase::CommitIntent | Phase::Committed),
+        "Forward recovery requires a durable commit decision");
     write_candidate_files(root, installation, update)?;
     ensure_candidate_alias(
         d,
@@ -1949,6 +2009,7 @@ fn complete_candidate_forward(
     if observed.placement == Placement::UnknownOrMultiple {
         bail!("Observed project inventory is ambiguous during forward recovery");
     }
+    set_gate(root, &update.candidate_version, false)?;
     if observed.placement != Placement::Candidate
         || !observed.app.as_ref().is_some_and(ContainerSnapshot::healthy)
     {
@@ -1982,7 +2043,7 @@ fn complete_candidate_forward(
         .app
         .as_ref()
         .ok_or_else(|| anyhow!("Candidate application container is missing"))?;
-    verify_project_network(d, installation, journal, &observed.containers)?;
+    verify_project_network(d, root, installation, journal, &observed.containers)?;
     let mut candidate_journal = journal.clone();
     candidate_journal.plan_hash = update.candidate_plan_hash.clone();
     candidate_journal
@@ -2033,6 +2094,53 @@ fn load_update_journal(root: &Path) -> Result<Option<UpdateJournal>> {
     registry::read_json(&path)
         .map(Some)
         .context("Update journal is malformed or inaccessible")
+}
+
+/// Each managed file is replaced atomically, but the set is not atomic. During
+/// restart, accept only the two recorded values for each file. Reconciliation
+/// still runs under the daemon and instance locks before the first IPC poll.
+pub(crate) fn agent_manifest(root: &Path, installation: &Installation) -> Result<Manifest> {
+    let original_error = match lifecycle::manifest(root, installation) {
+        Ok(manifest) => return Ok(manifest),
+        Err(error) => error,
+    };
+    let Some(update) = load_update_journal(root)? else {
+        return Err(original_error);
+    };
+    validate_journal_shape(&update, installation.plan.id, &installation.plan.daemon_id)?;
+    let expected = if installation.release_version == update.previous_version {
+        installation_for_previous(installation, &update)
+    } else {
+        ensure!(installation.release_version == update.candidate_version);
+        installation_for_candidate(installation, &update)
+    };
+    ensure!(
+        installation.plan.project == update.project
+            && installation.plan.package_sha256 == expected.plan.package_sha256
+            && installation.compose_sha256 == expected.compose_sha256
+            && installation.env_sha256 == expected.env_sha256
+            && installation.manifest_sha256 == expected.manifest_sha256,
+        "Installation does not match the interrupted update"
+    );
+    let recorded = |file: &str, before: &str, after: &str| -> Result<String> {
+        let path = root.join(file);
+        registry::no_links(&path)?;
+        let digest = verification::hash(&path)?;
+        ensure!(digest == before || digest == after, "Unrecognized interrupted update file");
+        Ok(digest)
+    };
+    let mut observed = expected;
+    observed.manifest_sha256 = recorded(
+        "release-manifest.json",
+        &update.previous_manifest_sha256,
+        &update.candidate_manifest_sha256,
+    )?;
+    observed.env_sha256 = recorded(
+        verification::ENV_FILE,
+        &update.previous_env_sha256,
+        &update.candidate_env_sha256,
+    )?;
+    lifecycle::manifest(root, &observed)
 }
 
 fn promote_real(
@@ -2252,11 +2360,8 @@ pub fn reconcile_instance(d: &Docker, r: &Registry, id: Uuid) -> Result<Value> {
     reconcile_instance_with(d, r, id, &verify_release, &promote_real)
 }
 
-/// Reconcile all pending update journals at startup; fail closed on ambiguity.
-pub fn reconcile_startup(d: &Docker, r: &Registry) -> Result<Value> {
-    reconcile_startup_with(d, r, &verify_release, &promote_real)
-}
-
+// Test a registry of independent Agents. Runtime recovery is always instance-scoped.
+#[cfg(test)]
 fn reconcile_startup_with(
     d: &Docker,
     r: &Registry,
@@ -2323,17 +2428,13 @@ mod tests {
     struct CandidateImage {
         version: String,
         commit: String,
-        alias: String,
         config_identity: String,
-        manifest_digest: String,
         engine_id: String,
-        repository: String,
         signed_reference: String,
     }
 
     struct FakeState {
         daemon_id: String,
-        project: String,
         instance_id: String,
         net_name: String,
         net_id: String,
@@ -2344,7 +2445,6 @@ mod tests {
         next_id: u128,
         fail_candidate_compose: bool,
         unhealthy_candidate: bool,
-        previous_alias: String,
     }
 
     struct FakeDocker {
@@ -2687,6 +2787,8 @@ mod tests {
             let env_body: String = env.iter().map(|(key, value)| format!("{key}={value}\n")).collect();
             registry::write(&root.join("installation.env"), env_body.as_bytes())?;
             crate::provisioning::write_runtime_secret_files(&root, &env)?;
+            fs::create_dir(root.join("update-control"))?;
+            registry::write(&root.join("update-control/mode"), b"run\n")?;
 
             let mut images = BTreeMap::new();
             images.insert(
@@ -2834,11 +2936,8 @@ mod tests {
             let candidate = CandidateImage {
                 version: "1.0.0-beta.2".into(),
                 commit: "fedcba9876543210fedcba9876543210fedcba98".into(),
-                alias: candidate_alias.clone(),
                 config_identity: candidate_engine_id.clone(),
-                manifest_digest: candidate_manifest_digest.clone(),
                 engine_id: candidate_engine_id.clone(),
-                repository: REPOSITORY_STAGING.into(),
                 signed_reference: format!("{REPOSITORY_STAGING}@{candidate_manifest_digest}"),
             };
             let mut aliases = BTreeMap::new();
@@ -2849,7 +2948,6 @@ mod tests {
             let fake = Arc::new(FakeDocker {
                 state: Mutex::new(FakeState {
                     daemon_id: "fixture-daemon".into(),
-                    project: plan.project.clone(),
                     instance_id: plan.id.to_string(),
                     net_name,
                     net_id,
@@ -2860,7 +2958,6 @@ mod tests {
                     next_id: 0,
                     fail_candidate_compose: false,
                     unhealthy_candidate: false,
-                    previous_alias: app_alias_a.to_string(),
                 }),
             });
             let docker = Docker::with_mock("fixture-daemon", fake.clone());
@@ -2952,13 +3049,40 @@ mod tests {
         ensure!(on_disk.version == manifest.version);
         ensure!(installation.release_version == manifest.version);
         ensure!(journal.owned_resources.contains_key("container:app"));
+        let state = if gate_held(root, &manifest.version)? { "CANDIDATE_PREFLIGHT" } else { "READY" };
         Ok(json!({
-            "state": "READY",
+            "state": state,
             "version": manifest.version,
             "source_commit": manifest.source_commit,
             "alembic_head": manifest.alembic_head,
             "observed_alembic_head": manifest.alembic_head,
         }))
+    }
+
+    #[test]
+    fn cold_start_retries_only_explicit_pending_with_unchanged_identity() -> Result<()> {
+        let f = Fixture::new()?;
+        let (installed, journal) = crate::installation::current(&f.docker, &f.registry, f.id)?;
+        for (mismatch, expected_calls) in [(false, 3), (true, 1)] {
+            let calls = std::cell::Cell::new(0);
+            let result = verify_candidate_bounded(
+                &f.docker, &f.root, &installed, &journal, &f.manifest,
+                &|d, root, i, j, m| {
+                    calls.set(calls.get() + 1);
+                    let mut out = verify_ok(d, root, i, j, m)?;
+                    if calls.get() < 3 {
+                        out["state"] = json!("VERIFICATION_INCOMPLETE");
+                        if mismatch {
+                            out["source_commit"] = json!("unexpected");
+                        }
+                    }
+                    Ok(out)
+                },
+            );
+            assert_eq!(result.is_ok(), !mismatch);
+            assert_eq!(calls.get(), expected_calls);
+        }
+        Ok(())
     }
 
     fn verify_fail_candidate(
@@ -3316,6 +3440,7 @@ mod tests {
             &prepared.target.app_image.engine_id,
             &prepared.candidate_manifest,
         )?;
+        set_gate(&fixture.root, &update.candidate_version, true)?;
         write_candidate_files(&fixture.root, &installation, &update)?;
         update.phase = Phase::ReplacementIntent;
         save_journal(&fixture.root, &mut update)?;
@@ -3323,6 +3448,53 @@ mod tests {
             .docker
             .compose(&fixture.root, &fixture.plan.project, APP_COMPOSE_ARGS, 150)?;
         Ok(update)
+    }
+
+    #[test]
+    fn agent_accepts_only_known_files_after_interrupted_manifest_replacement() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let root = &fixture.root;
+        let previous = fixture.registry.read(fixture.id)?;
+        let previous_env = fs::read(root.join(verification::ENV_FILE))?;
+        let update = construct_replacement_journal(&fixture)?;
+        registry::write_json(&root.join("installation.json"), &previous)?;
+        registry::write(&root.join(verification::ENV_FILE), &previous_env)?;
+        assert!(lifecycle::manifest(root, &previous).is_err());
+        assert_eq!(agent_manifest(root, &previous)?.version, update.candidate_version);
+        let mut unrelated = previous.clone();
+        unrelated.plan.id = Uuid::new_v4();
+        assert!(agent_manifest(root, &unrelated).is_err());
+        registry::write(&root.join(verification::ENV_FILE), b"unknown")?;
+        assert!(agent_manifest(root, &previous).is_err());
+        registry::write(&root.join(verification::ENV_FILE), &previous_env)?;
+        remove_journal(root)?;
+        assert!(agent_manifest(root, &previous).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn lost_candidate_fence_requires_manual_recovery_before_rollback() -> Result<()> {
+        for mode in [b"run\n".as_slice(), b"hold:wrong\n", b""] {
+            let fixture = Fixture::new()?;
+            construct_replacement_journal(&fixture)?;
+            let control = fixture.root.join("update-control/mode");
+            if mode.is_empty() {
+                fs::remove_file(control)?;
+            } else {
+                registry::write(&control, mode)?;
+            }
+            fixture.fake.clear_calls();
+            let result = reconcile_instance_with(
+                &fixture.docker, &fixture.registry, fixture.id, &verify_ok, &promote_noop,
+            );
+            assert!(result.is_err());
+            let saved = load_update_journal(&fixture.root)?.unwrap();
+            assert_eq!(saved.phase, Phase::ManualRecoveryRequired);
+            assert!(!fixture.fake.calls().iter().any(|args| matches!(
+                args.first().map(String::as_str), Some("stop" | "compose" | "run")
+            )));
+        }
+        Ok(())
     }
 
     #[test]

@@ -71,7 +71,7 @@ if args[:2] == ["-m", "factorix_acquisition"]:
     role = "acq"
 elif args[:2] == ["-m", "factorix.ingestion"]:
     role = "ing"
-elif args[:2] == ["-m", "uvicorn"]:
+elif args[:1] == ["/opt/factorix/infrastructure/docker/serve.py"]:
     role = "https" if "8443" in args else "http"
 else:
     unexpected("unexpected python invocation: " + " ".join(args[:3]))
@@ -87,7 +87,11 @@ def on_term(signum, frame):
 
 signal.signal(signal.SIGTERM, on_term)
 signal.signal(signal.SIGINT, on_term)
-(markers / f"{role}.ready").write_text(str(os.getpid()), encoding="ascii")
+# Expose readiness only after the file is closed. The parent sends SIGTERM immediately.
+ready = markers / f"{role}.ready"
+pending = ready.with_suffix(".pending")
+pending.write_text(str(os.getpid()), encoding="ascii")
+pending.replace(ready)
 if role == "http" and os.environ.get("FX_TEST_HTTP_ABNORMAL_EXIT"):
     trigger = markers / "http.trigger"
     deadline = time.monotonic() + 10.0
@@ -231,7 +235,7 @@ def test_center_has_no_local_workers_and_clean_shutdown_returns_zero(tmp_path: P
         )
         os.kill(proc.pid, signal.SIGTERM)
         rc = _wait_exit(proc)
-        assert rc == 0
+        assert rc == 0, stderr_path.read_text(encoding="utf-8", errors="replace")[-1500:]
         assert _read_marker(markers, "http.stopped") == "0"
         assert _read_marker(markers, "https.stopped") == "0"
         assert not (markers / "acq.ready").exists() and not (markers / "ing.ready").exists()

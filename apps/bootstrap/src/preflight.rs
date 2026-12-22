@@ -13,7 +13,7 @@
 
 use crate::{docker::Docker, host, network};
 use anyhow::{ensure, Context, Result};
-use chrono::{DateTime, Datelike, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -78,6 +78,7 @@ impl Status {
     }
 
     /// Human label; the plan spells `FIX_AVAILABLE` as "FIX AVAILABLE".
+    #[cfg(test)]
     pub fn label(self) -> &'static str {
         match self {
             Status::FixAvailable => "FIX AVAILABLE",
@@ -109,7 +110,7 @@ pub struct CheckResult {
     pub required: bool,
     pub source: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub measured_at: Option<DateTime<Utc>>,
+    pub measured_at: Option<Timestamp>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub redacted_details: Option<String>,
 }
@@ -131,7 +132,7 @@ impl CheckResult {
             remediation: None,
             required,
             source: source.to_string(),
-            measured_at: Some(Utc::now()),
+            measured_at: Some(Timestamp::now()),
             redacted_details: None,
         }
     }
@@ -378,9 +379,9 @@ fn classify_os_release(release: &host::OsRelease) -> CheckResult {
 }
 
 fn clock_check() -> CheckResult {
-    let now = Utc::now();
-    let observed = now.to_rfc3339();
-    if now.year() < 2024 {
+    let now = Timestamp::now();
+    let observed = now.to_string();
+    if now.to_zoned(jiff::tz::TimeZone::UTC).year() < 2024 {
         warn(
             "OS-07",
             "The system clock is set before 2024; TLS validity and timestamps would be wrong",

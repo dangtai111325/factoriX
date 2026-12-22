@@ -499,7 +499,9 @@ Xem Phần VII của [tài liệu kỹ thuật](../docs/README.md) để phân b
 
 Phần này dành cho lần cài đầu trên máy đích x64 có Internet. Chọn `FactoriX-IIoT-Platform-<version>-windows-x64.zip` hoặc `FactoriX-IIoT-Platform-<version>-linux-x64.zip` và `.zip.sha256` đúng tên. Hai tên có cùng payload và SHA-256, gồm launcher native cho cả hai hệ. Cần Docker Engine + Compose v2 (Linux) hoặc Docker Desktop ở chế độ Linux containers (Windows).
 
-> Demo V1.0.0 dùng bộ cài online app-only và tạm dừng OTA. Linux được nghiệm thu bằng runner trên đúng gói; Windows v1.0.0 chỉ đóng gói, chưa nghiệm thu đầy đủ. Kết quả ghi theo phiên bản, commit, SHA gói và hệ điều hành; không suy từ báo cáo lịch sử của `.demo.8`, `.demo.11`, `rc.2` hay `rc.4`. Xem [runbook bộ cài](../harness/runbooks/installer-release.md).
+> Bộ cài online mới có Agent cập nhật riêng cho từng máy. Bản cũ từ commit `ef5e46b` cũng mang số 1.0.0 nhưng không hỗ trợ OTA. Không dùng chức năng Repair để đổi hai bản này cho nhau. Giữ ZIP gốc và đối chiếu SHA-256 trước khi thao tác.
+
+Trong lúc cài cập nhật, trình duyệt có thể tạm mất kết nối. Đợi ứng dụng kết nối lại, mở **Administration → Software Updates** và kiểm tra phiên bản đã cài. Nếu Agent ngoại tuyến, mở FactoriX Manager trên máy đang chạy bản cài đó. Khi có cảnh báo cần phục hồi thủ công, hãy giữ nguyên dữ liệu và nhật ký để kiểm tra. Không tự xóa nhật ký hoặc ép ứng dụng quay về phiên bản cũ.
 
 Trong Setup hoặc FactoriX Manager, chọn đúng bản cài và bấm **Continue setup** để tạo quản trị viên. Không cần chép mã thiết lập. Dùng kết nối local-only hoặc HTTPS đã xác minh và lưu mật khẩu an toàn.
 
@@ -523,6 +525,8 @@ Nếu muốn chạy không giao diện:
 **Kết quả:** khi các kiểm tra hợp lệ và bạn xác nhận kế hoạch, Setup tải ba image chính thức, tạo project riêng gồm bốn container, chờ dịch vụ khỏe, chạy migration bằng quyền riêng rồi mở bàn giao; preflight không tự kéo image hay tạo tài nguyên. Ứng dụng có thể phục vụ `http://localhost:8080` nếu cổng trống và cấu hình phù hợp, hoặc URL/cổng khác do wizard báo. Instance mới ở trạng thái `AWAITING_FIRST_RUN`; trong Setup/Manager, chọn instance và bấm **Continue setup**, sau đó chọn vai **Edge** hoặc **Center** và tạo administrator. Không nhập tay Setup code trong luồng này. Nếu preflight còn mục `STOP`, sửa đúng mục đó rồi chạy lại; mã thoát `2` nghĩa là đang bị chặn, `4` nghĩa là chưa chứng minh được tình trạng cài đặt.
 
 EXE chưa ký, nên Windows có thể hiển thị cảnh báo SmartScreen; làm theo chính sách IT và không bỏ qua xác minh nguồn/file bằng cách tắt bảo vệ. Khóa ký OTA không thay chữ ký Authenticode. Nếu mạng doanh nghiệp dùng proxy, cấu hình `NO_PROXY` cho loopback và địa chỉ LAN liên quan theo chính sách IT, không tắt xác minh TLS.
+
+Khi ứng dụng khởi động, Docker Desktop có thể hỏi quyền chia sẻ nhiều lần. Chỉ xác nhận thư mục `update-control`, tệp `update-secret` và năm tệp trong `runtime-secrets` thuộc đúng bản cài. Nếu quá thời gian chờ, kiểm tra các yêu cầu đang mở và nhật ký cài đặt trước khi thử lại.
 
 ### 9.3 Linux, kể cả máy không có màn hình
 
@@ -578,7 +582,20 @@ manager="${XDG_DATA_HOME:-$HOME/.local/share}/factorix/bin/factorixctl"
 
   Kế hoạch bị chặn khi network hoặc volume còn attachment lạ. Phản hồi luôn ghi `secure_erase: false`: xóa volume không ghi đè ổ đĩa, nên không được coi là xóa an toàn.
 - **Gián đoạn:** nếu mất kết nối giữa chừng, chạy lại đúng thao tác (`resume` cho install, cùng chế độ cho uninstall). Một uninstall dở dang sẽ chặn các thao tác khác cho tới khi hoàn tất đúng chế độ đã xác nhận.
-- **Software Updates:** báo không hỗ trợ tự động trong Demo V1. Không có Agent hoặc secret update trong bản cài này. Mã OTA vẫn được giữ; xem [hồ sơ thương mại hóa](../COMMERCIALIZATION_BACKLOG.md) và [runbook OTA tạm dừng](../harness/runbooks/ota-release.md). Không dùng các lệnh cập nhật cũ để nâng demo.
+<a id="software-updates"></a>
+
+### Cập nhật ứng dụng
+
+1. Đăng nhập quản trị viên trên đúng máy cần cập nhật. Mở **Administration → Software Updates**. So sánh **Installed version** và commit với hồ sơ cài đặt. Mỗi Edge và Center có quyết định riêng.
+2. Bấm **Refresh status** để đọc trạng thái Agent. **Check for updates** yêu cầu Agent kiểm tra kênh đã ký. Cài đặt không được quản lý sẽ hiện **Unmanaged installation**. Nếu Agent ngoại tuyến, kiểm tra FactoriX Manager trên máy chủ.
+   Khi mở, Manager thử khởi động lại từng Agent đã đăng ký. Nếu một Agent không khởi động được, bạn vẫn có thể mở Manager để sửa bản cài.
+3. Khi có bản tương thích, xem phiên bản đích và ghi chú. Chọn thời gian cho phép tạm ngừng giao diện và thu thập. Bấm **Install update** rồi **Confirm downtime and install**. Hủy nếu kế hoạch đã đổi hoặc chưa được phép gián đoạn.
+4. Agent tải image trước khi dừng app. Trong lúc ứng dụng khởi động lại, xem tiến độ trong Manager. Khi kết nối lại, kiểm tra phiên bản, đăng nhập, số tín hiệu Good, dữ liệu lịch sử và **Edge Instances**. Kiểm tra từng máy trước khi tiếp tục máy kế tiếp.
+5. Nếu không xác minh được kênh, kiểm tra kết nối, đồng hồ và hạn metadata với người quản lý phát hành. Nếu Agent báo đã phục hồi, kiểm phiên bản cũ. Nếu yêu cầu phục hồi thủ công, giữ nguyên nhật ký, dữ liệu và bộ cài gốc. Không xóa volume, chạy dọn Docker hay gửi lại lệnh cài liên tục.
+
+Trước khi xác nhận chuyển phiên bản, Agent chỉ tự quay lui khi kiểm tra được bản mới vẫn bị chặn ghi. Nếu không xác nhận được, giữ nguyên nhật ký và mở Manager để phục hồi thủ công.
+
+Bản cập nhật chỉ thay ứng dụng với điều kiện cấu trúc dữ liệu tương thích. Các mẫu thiết bị phát ra trong thời gian gián đoạn có thể bị thiếu nếu nguồn không lưu đệm.
 
 Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc hợp đồng gói phân phối, manifest và quy trình phát hành.
 
@@ -587,4 +604,4 @@ Xem Phần IX của [tài liệu kỹ thuật](../docs/README.md) để đọc h
 
 ## 11. Build lại bộ cài online sau khi sửa ứng dụng
 
-Đây là công việc của kỹ sư phát triển, không phải bước cài đặt của người dùng. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra) để chọn SHA, build, xác minh và xuất bộ cài. Rebuild cùng số phiên bản tạo bộ cài khác fingerprint; dùng đúng gói ban đầu để sửa hoặc tiếp tục một cài đặt đã bắt đầu. Nếu chỉ cài hoặc vận hành, quay về [cài online](#online-install) và [Manager](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt).
+Đây là công việc của kỹ sư phát triển, không phải bước cài đặt của người dùng. Xem [runbook Build Installer](../harness/runbooks/installer-release.md#2-build-và-kiểm-tra) để chọn SHA, build, xác minh và xuất bộ cài. Chỉ những gói online không hỗ trợ OTA và đáp ứng điều kiện trong runbook mới được dựng lại cùng phiên bản. Gói dựng lại có mã nhận dạng khác. Hãy dùng đúng gói ban đầu để sửa hoặc tiếp tục một cài đặt đã bắt đầu. Nếu chỉ cài hoặc vận hành, quay về [cài online](#online-install) và [Manager](#10-manager-vận-hành-dung-lượng-và-gỡ-cài-đặt).

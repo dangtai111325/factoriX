@@ -251,7 +251,7 @@ async def test_operational_fast_values_render_identically_to_generic_literals(mo
         {**base, "event_uid": "a", "value_type": "float64", "value": -0.0, "source_time": now, "raw_quality": "GOOD", "unit": "°C", "source_seq": 7},
         {**base, "event_uid": "b", "value_type": "int64", "value": 2**62, "reason_code": "X'Y", "origin": "LIVE", "config_revision": 3, "data_epoch": 2},
         {**base, "event_uid": "c", "value_type": "bool", "value": True, "raw_quality": "UNCERTAIN"},
-        {**base, "event_uid": "d", "value_type": "string", "value": "it's \ fine", "source_seq": None},
+        {**base, "event_uid": "d", "value_type": "string", "value": r"it's \ fine", "source_seq": None},
         {**base, "event_uid": "e", "value_type": "json", "value": {"k": [1, "ü"]}, "raw_quality": "BAD"},
         {**base, "event_uid": "f", "value_type": "float64", "value": None, "raw_quality": "BAD"},
     ]

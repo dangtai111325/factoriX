@@ -17,6 +17,10 @@ export function operationStrip(title, { cancellable = true, cancelBody = null } 
   const pilotNode = el('span', { class: 'pilot pilot--busy', 'aria-hidden': 'true' });
   const titleNode = el('span', { class: 'op-title', text: title });
   const metaNode = el('span', { class: 'op-meta' });
+  const sharingHint = el('span', {
+    text: 'Check Docker Desktop for file sharing requests. Approve only update-control, update-secret and the five runtime-secrets files for this installation. Several prompts may appear.',
+  });
+  sharingHint.hidden = true;
   const cancelButton = cancellable
     ? el('button', { class: 'btn btn--quiet btn--sm', type: 'button', text: 'Cancel' })
     : null;
@@ -26,7 +30,7 @@ export function operationStrip(title, { cancellable = true, cancelBody = null } 
     { class: 'op', dataset: { state: 'running' }, role: 'status', 'aria-live': 'polite' },
     [
       pilotNode,
-      el('div', { class: 'op-text' }, [titleNode, metaNode]),
+      el('div', { class: 'op-text' }, [titleNode, metaNode, sharingHint]),
       cancelButton ? el('div', { class: 'op-actions' }, cancelButton) : null,
     ],
   );
@@ -49,6 +53,7 @@ export function operationStrip(title, { cancellable = true, cancelBody = null } 
     titleNode.textContent = title;
     detail = message || kind;
     metaNode.textContent = `${detail} · ${formatElapsed(elapsedMs)} elapsed`;
+    sharingHint.hidden = true;
     cancelButton?.remove();
   };
 
@@ -96,6 +101,7 @@ export function operationStrip(title, { cancellable = true, cancelBody = null } 
           : typeof data.state === 'string'
             ? data.state.trim()
             : '';
+      sharingHint.hidden = data.docker_sharing_hint !== true;
       const steps = data.completed_steps;
       const count = Array.isArray(steps)
         ? steps.length

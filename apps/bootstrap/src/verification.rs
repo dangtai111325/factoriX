@@ -84,7 +84,7 @@ pub struct Manifest {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Capabilities {
-    /// Reserved: this offline installer does not implement over-the-air updates.
+    /// Online packages with a pinned update root enable the per-installation Agent.
     #[serde(default)]
     pub ota: bool,
     /// Reserved: this installer does not manage database encryption at rest.
@@ -278,8 +278,9 @@ impl Package {
         let expected = manifest.archive_images()?;
         let report = verify_archive(&archive, &expected)?;
         ensure!(
-            report.images.len() == expected.len(),
-            "Docker archive does not contain the release image set"
+            report.bytes == fs::metadata(&archive)?.len() && report.images.len() == expected.len(),
+            "The {} archive size or release image set changed during verification",
+            report.format.as_str()
         );
         Ok(Package {
             root,
@@ -1430,7 +1431,7 @@ pub fn update_secret_enabled(root: &Path) -> Result<bool> {
 }
 
 pub fn expected_app_secret_mount_count(root: &Path) -> Result<usize> {
-    Ok(crate::provisioning::RUNTIME_SECRET_FILES.len() + usize::from(update_secret_enabled(root)?))
+    Ok(crate::provisioning::RUNTIME_SECRET_FILES.len() + 2 * usize::from(update_secret_enabled(root)?))
 }
 
 fn verify_app_secret_mounts_with(mounts: &[Value], update_secret: bool) -> Result<()> {
@@ -1440,6 +1441,7 @@ fn verify_app_secret_mounts_with(mounts: &[Value], update_secret: bool) -> Resul
         .collect();
     if update_secret {
         expected.insert(UPDATE_SECRET_DESTINATION.to_string());
+        expected.insert("/run/factorix-update".to_string());
     }
     let mut seen = BTreeSet::new();
     for mount in mounts {
@@ -1455,7 +1457,9 @@ fn verify_app_secret_mounts_with(mounts: &[Value], update_secret: bool) -> Resul
                 .as_str()
                 .ok_or_else(|| anyhow!("Secret file mount has no host source"))?;
             let normalized = source.replace('\\', "/");
-            if destination == UPDATE_SECRET_DESTINATION {
+            if destination == "/run/factorix-update" {
+                ensure!(normalized.ends_with("/update-control"), "Unexpected update control directory");
+            } else if destination == UPDATE_SECRET_DESTINATION {
                 ensure!(
                     normalized.ends_with(&format!("/{UPDATE_SECRET_FILE}")),
                     "Update secret mount source does not end with the fixed update-secret path"
@@ -1489,7 +1493,8 @@ fn verify_app_secret_mounts_with(mounts: &[Value], update_secret: bool) -> Resul
 }
 
 /// Verify the packaged app has exactly the five read-only secret bind mounts.
-pub fn verify_app_secret_mounts(mounts: &[Value]) -> Result<()> {
+#[cfg(test)]
+fn verify_app_secret_mounts(mounts: &[Value]) -> Result<()> {
     verify_app_secret_mounts_with(mounts, false)
 }
 
@@ -1597,7 +1602,8 @@ fn verify_app_secret_env(info: &Value, update_secret: bool, instance_id: &str) -
 }
 
 /// Verify app container environment and bind mounts for a secret-file-enabled installation.
-pub fn verify_app_secret_container(info: &Value) -> Result<()> {
+#[cfg(test)]
+fn verify_app_secret_container(info: &Value) -> Result<()> {
     verify_app_secret_env(info, false, "")?;
     let mounts = info["Mounts"]
         .as_array()
@@ -1625,6 +1631,17 @@ pub fn verify_runtime(
     project: &str,
     manifest: &Manifest,
     url: &str,
+) -> Result<Value> {
+    verify_runtime_mode(docker, root, project, manifest, url, false)
+}
+
+pub(crate) fn verify_runtime_mode(
+    docker: &Docker,
+    root: &Path,
+    project: &str,
+    manifest: &Manifest,
+    url: &str,
+    preflight: bool,
 ) -> Result<Value> {
     manifest.validate()?;
     validate_project(project)?;
@@ -1938,7 +1955,16 @@ printf 'user = "root:%s"\n' "$pw" | curl -fsS -K - --max-time 10 -H 'Content-Typ
     // App identity, role and readiness over TLS pinned to the app's own public certificate.
     let mut initialized: Option<bool> = None;
     let mut role: Option<String> = None;
-    if let Some(app) = containers.get("app").filter(|_| healthy["app"]) {
+    if preflight {
+        let app = containers.get("app").filter(|_| healthy["app"])
+            .context("Candidate is not ready for read-only verification")?;
+        let proof = docker.run(
+            &["exec", app, "python", "-m", "factorix.platform.update_gate", "--check"],
+            None, 10,
+        )?;
+        ensure!(proof.trim() == manifest.version, "Candidate gate proof differs from release");
+        checks.insert("app".into(), json!({"preflight": true, "writers": "held"}));
+    } else if let Some(app) = containers.get("app").filter(|_| healthy["app"]) {
         let mut app_check = json!({"ok": false});
         let mut certificate_fingerprint: Option<String> = None;
 
@@ -2095,6 +2121,8 @@ printf 'user = "root:%s"\n' "$pw" | curl -fsS -K - --max-time 10 -H 'Content-Typ
 
     let state = if pending {
         "VERIFICATION_INCOMPLETE"
+    } else if preflight {
+        "CANDIDATE_PREFLIGHT"
     } else if initialized == Some(false) {
         "AWAITING_FIRST_RUN"
     } else {
@@ -2262,7 +2290,14 @@ fn fetch(client: &reqwest::blocking::Client, url: &str) -> Result<(u16, Vec<u8>)
 fn transient(error: &anyhow::Error) -> bool {
     error
         .downcast_ref::<reqwest::Error>()
-        .map(|error| error.is_connect() || error.is_timeout())
+        // The forwarded port can close before any HTTP response exists.
+        // Retry the read-only probe within the caller's deadline. A response
+        // with a wrong status, body or identity must still fail verification.
+        .map(|error| {
+            error.is_connect()
+                || error.is_timeout()
+                || (error.is_request() && error.status().is_none() && !error.is_builder())
+        })
         .unwrap_or(false)
 }
 
@@ -2303,6 +2338,29 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::path::Path;
+
+    #[test]
+    fn closed_listener_before_http_headers_is_pending_during_startup() {
+        use std::io::Read;
+        use std::net::TcpListener;
+
+        // A Docker port forward can accept TCP before the application binds
+        // its HTTP socket, then close the stream without a response.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/health/live", listener.local_addr().unwrap());
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(3))).unwrap();
+            let mut request = [0; 2048];
+            assert!(stream.read(&mut request).unwrap() > 0);
+        });
+        let client = pinned_client("").unwrap();
+        let error = fetch(&client, &url).unwrap_err();
+        server.join().unwrap();
+        assert!(transient(&error), "Expected pending before headers: {error:#}");
+        assert!(!transient(&anyhow!("Unexpected release identity")));
+        assert!(!transient(&fetch(&client, "invalid URL").unwrap_err()));
+    }
 
     #[test]
     fn relative_paths_stay_contained() {
@@ -2773,6 +2831,12 @@ mod tests {
         if include_update {
             mounts.push(json!({
                 "Type": "bind",
+                "Source": root.join("update-control").to_string_lossy(),
+                "Destination": "/run/factorix-update",
+                "RW": false,
+            }));
+            mounts.push(json!({
+                "Type": "bind",
                 "Source": root.join(UPDATE_SECRET_FILE).to_string_lossy(),
                 "Destination": UPDATE_SECRET_DESTINATION,
                 "RW": false,
@@ -2819,7 +2883,7 @@ mod tests {
             fs::set_permissions(&marker, fs::Permissions::from_mode(0o600)).unwrap();
         }
         assert!(update_secret_enabled(root).unwrap());
-        assert_eq!(expected_app_secret_mount_count(root).unwrap(), 6);
+        assert_eq!(expected_app_secret_mount_count(root).unwrap(), 7);
         mounts = secret_mounts(root, true);
         let info = app_secret_env(root, "instance-1", true);
         verify_app_secret_mounts_for(root, &mounts).unwrap();

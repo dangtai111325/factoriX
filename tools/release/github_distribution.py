@@ -3,7 +3,7 @@
 This module owns the exact public distribution coordinates and performs only
 bounded, argument-vector (no shell) operations with the locally authenticated
 ``gh``, ``git`` and ``regctl`` clients.  It never accepts a token on a command
-line, never changes the private source repository, never changes the staging
+line, never pushes to the source branch, never changes the staging
 package visibility and never publishes an installer ZIP to GitHub Pages.
 """
 from __future__ import annotations
@@ -27,11 +27,11 @@ import urllib.request
 from typing import Any, Iterable, Mapping, Sequence
 
 OWNER = "dangtai111325"
-DISTRIBUTION_REPO = "iiot-platform-releasse-demo"
 SOURCE_REPO = "factoriX"
+DISTRIBUTION_REPO = SOURCE_REPO
 DISTRIBUTION_REPOSITORY = f"{OWNER}/{DISTRIBUTION_REPO}"
 SOURCE_REPOSITORY = f"{OWNER}/{SOURCE_REPO}"
-DISTRIBUTION_BRANCH = "latest-release"
+DISTRIBUTION_BRANCH = "iiot-platform"
 DISTRIBUTION_GIT_URL = f"https://github.com/{DISTRIBUTION_REPOSITORY}.git"
 PAGES_URL = f"https://{OWNER}.github.io/{DISTRIBUTION_REPO}/"
 PAGES_OTA_URL = PAGES_URL + "ota/"
@@ -246,25 +246,16 @@ def preflight_distribution() -> dict[str, Any]:
         source = _gh_api_json(f"repos/{SOURCE_REPOSITORY}")
         if not isinstance(source, dict) or source.get("full_name") != SOURCE_REPOSITORY:
             raise DistributionError("Source repository identity did not match")
-        source_private = source.get("private")
-        checks["source_repo"] = {"repository": SOURCE_REPOSITORY, "private": source_private}
-        if source_private is not True:
-            blockers.append("source_repo_not_private")
-
-        distribution = _gh_api_json(f"repos/{DISTRIBUTION_REPOSITORY}", allow_404=True)
-        if not isinstance(distribution, dict) or distribution.get("full_name") != DISTRIBUTION_REPOSITORY:
-            checks["distribution_repo"] = {"repository": DISTRIBUTION_REPOSITORY, "exists": False}
-            blockers.append("distribution_repo_missing")
-        else:
-            dist_private = distribution.get("private")
-            checks["distribution_repo"] = {
-                "repository": DISTRIBUTION_REPOSITORY,
-                "exists": True,
-                "private": dist_private,
-                "default_branch": distribution.get("default_branch"),
-            }
-            if dist_private is not False:
-                blockers.append("distribution_repo_not_public")
+        checks["source_repo"] = {
+            "repository": SOURCE_REPOSITORY, "private": source.get("private"),
+            "default_branch": source.get("default_branch"),
+        }
+        if source.get("private") is not False:
+            blockers.append("distribution_repo_not_public")
+        if source.get("default_branch") != DISTRIBUTION_BRANCH:
+            blockers.append("unexpected_default_branch")
+        if (source.get("permissions") or {}).get("push") is not True:
+            blockers.append("missing_repository_write_access")
 
         branch = _gh_api_json(
             f"repos/{DISTRIBUTION_REPOSITORY}/git/ref/heads/{DISTRIBUTION_BRANCH}",
@@ -295,10 +286,10 @@ def preflight_distribution() -> dict[str, Any]:
                 "html_url": html_url,
                 "status": pages.get("status"),
             }
-            if build_type == "workflow" or source_branch != DISTRIBUTION_BRANCH or source_path not in ("/", "", None):
+            if build_type != "workflow":
                 blockers.append("pages_source_mismatch")
             if isinstance(html_url, str) and html_url and not html_url.rstrip("/").startswith(PAGES_URL.rstrip("/")):
-                warnings.append("Pages html_url differs from the canonical expected URL")
+                blockers.append("pages_url_mismatch")
         else:
             checks["pages"] = {"configured": False}
             warnings.append("GitHub Pages is not configured yet")
@@ -362,8 +353,8 @@ def require_internal_publish_ready(preflight: Mapping[str, Any]) -> None:
     pages = checks.get("pages") or {}
     if not pages.get("configured"):
         raise DistributionBlocked("GitHub Pages is not configured for the distribution repository")
-    if pages.get("source_branch") != DISTRIBUTION_BRANCH or pages.get("source_path") not in ("/", ""):
-        raise DistributionBlocked("GitHub Pages source must be the latest-release branch root")
+    if pages.get("build_type") != "workflow" or str(pages.get("html_url")).rstrip("/") != PAGES_URL.rstrip("/"):
+        raise DistributionBlocked("Expected GitHub Actions Pages at the FactoriX project URL")
 
 
 def validate_channel(channel: str) -> str:
@@ -664,20 +655,16 @@ def push_image_archive(
 
 
 def ensure_public_package() -> dict[str, Any]:
-    """Make only the final factorix-appliance package public after owner approval."""
-    endpoint = f"user/packages/container/{PUBLIC_PACKAGE_NAME}"
-    package = _gh_api_json(endpoint, allow_404=True)
-    if not isinstance(package, dict):
-        raise DistributionBlocked("Final GHCR package does not exist; push the qualified image before making it public")
-    if package.get("visibility") == "public":
-        return {"name": PUBLIC_PACKAGE_NAME, "visibility": "public", "changed": False}
-    _gh_api_text(endpoint, method="PATCH", fields={"visibility": "public"})
-    refreshed = _gh_api_json(endpoint, allow_404=True)
-    if not isinstance(refreshed, dict) or refreshed.get("visibility") != "public":
+    """Never infer a public package from repo visibility or change it through an undocumented API."""
+    package = _gh_api_json(f"user/packages/container/{PUBLIC_PACKAGE_NAME}", allow_404=True)
+    if not isinstance(package, dict) or package.get("name") != PUBLIC_PACKAGE_NAME:
+        raise DistributionBlocked("Publish the qualified image to the final package first")
+    if package.get("visibility") != "public":
         raise DistributionBlocked(
-            "GitHub did not report the final package as public; owner must change package visibility once in GitHub settings"
+            f"Review {PACKAGE_INTERNAL} in GitHub Package settings and make only that package public. "
+            "This one-time action cannot be reversed. Retry publication after verification."
         )
-    return {"name": PUBLIC_PACKAGE_NAME, "visibility": "public", "changed": True}
+    return {"name": PUBLIC_PACKAGE_NAME, "visibility": "public", "changed": False}
 
 
 def _http_request(
@@ -892,7 +879,11 @@ def ensure_github_release(
     asset_paths: Sequence[Path],
     notes_text: str | None = None,
 ) -> dict[str, Any]:
-    """Create one prerelease in the distribution repo and verify anonymous asset read-back."""
+    """Create demo prereleases or verify an already promoted, exact public release.
+
+    An ordinary publish never overwrites or fills gaps in a non-prerelease.
+    Replacement of existing release media is a separate owner operation.
+    """
     version = validate_version(version)
     if not isinstance(source_commit, str) or not re.fullmatch(r"[0-9a-f]{40}", source_commit):
         raise DistributionError("Invalid source commit for distribution release")
@@ -915,13 +906,26 @@ def ensure_github_release(
     endpoint = f"repos/{DISTRIBUTION_REPOSITORY}/releases/tags/{urllib.parse.quote(tag, safe='')}"
     existing = _gh_api_json(endpoint, allow_404=True)
     status = "created"
+    promoted = False
     if existing is not None:
         if not isinstance(existing, dict):
             raise DistributionError("Existing release metadata was invalid")
         if existing.get("draft") is True:
             raise DistributionBlocked("Existing distribution release is a draft; resolve it before retrying")
         if existing.get("prerelease") is not True:
-            raise DistributionBlocked("Existing distribution release is not marked prerelease/Internal Demo")
+            promoted = True
+            if ("-" in version or existing.get("prerelease") is not False
+                    or existing.get("tag_name") != tag or not notes_text
+                    or str(existing.get("body", "")).strip() != notes_text.strip()):
+                raise DistributionBlocked("Published release identity or notes differ from the approved candidate")
+            published = _release_asset_map(existing)
+            if set(published) != set(assets) or any(
+                published[name].get("digest") != f"sha256:{digest}" for name, digest in expected_hashes.items()
+            ):
+                raise DistributionBlocked("Published release asset set differs. Replace it explicitly before signing.")
+            ref = _gh_api_json(f"repos/{DISTRIBUTION_REPOSITORY}/commits/{tag}")
+            if not isinstance(ref, dict) or ref.get("sha") != source_commit:
+                raise DistributionBlocked("Published tag does not identify the approved source commit")
         if notes_text is not None and isinstance(existing.get("body"), str) and existing["body"].strip() != notes_text.strip():
             raise DistributionBlocked("Existing distribution release notes differ from this candidate")
         status = "unchanged"
@@ -950,7 +954,7 @@ def ensure_github_release(
             "--repo",
             DISTRIBUTION_REPOSITORY,
             "--target",
-            DISTRIBUTION_BRANCH,
+            source_commit,
             "--title",
             title,
             "--notes-file",
@@ -964,7 +968,7 @@ def ensure_github_release(
         if not isinstance(existing, dict):
             raise DistributionError("Created release could not be read back")
 
-    if existing.get("prerelease") is not True:
+    if not promoted and existing.get("prerelease") is not True:
         raise DistributionBlocked("Distribution release is not marked prerelease/Internal Demo")
     assets_existing = _release_asset_map(existing)
     verified: list[dict[str, Any]] = []
@@ -983,7 +987,7 @@ def ensure_github_release(
         "repository": DISTRIBUTION_REPOSITORY,
         "tag": tag,
         "url": html_url,
-        "prerelease": True,
+        "prerelease": not promoted,
         "assets": verified,
     }
 
@@ -1023,7 +1027,7 @@ def collect_safe_public_export(export_dir: Path, channel: str) -> dict[str, byte
                 raise DistributionBlocked("Pages export must contain only regular files")
             rel = path.relative_to(root).as_posix()
             _validate_relpath(rel)
-            if not rel.startswith(prefix):
+            if not rel.startswith(prefix) or path.suffix != ".json":
                 raise DistributionBlocked("Pages export contains a path outside ota/<channel>/")
             parts = rel.split("/")
             if path.suffix.lower() in _SENSITIVE_SUFFIXES or filename in _SENSITIVE_NAMES:
@@ -1124,6 +1128,46 @@ def _wait_public_file(pages_url: str, rel: str, expected_sha256: str, *, attempt
     raise DistributionBlocked(f"Public Pages file was not verifiably accessible before advancing timestamp: {rel} (last status {last_status})")
 
 
+def _pages_checkout(tmp: Path, remote: str, version: int) -> None:
+    """Resume the newest immutable Pages upload, never a source branch."""
+    refs = _git_checked(
+        ["git", "-C", str(tmp), "ls-remote", "--tags", "--refs", remote, "refs/tags/ota-pages-*"],
+        label="list Pages snapshots",
+    )
+    snapshots = []
+    for line in refs.stdout.decode("ascii").splitlines():
+        match = re.fullmatch(r"([a-f0-9]{40})\s+refs/tags/ota-pages-([1-9][0-9]*)-(files|timestamp)", line)
+        if not match:
+            raise DistributionBlocked("Unexpected Pages snapshot reference")
+        snapshots.append((int(match[2]), match[3], match[1]))
+    if snapshots:
+        current, phase, sha = max(snapshots)
+        if version < current or (phase == "files" and version != current):
+            raise DistributionBlocked("Refusing stale or incomplete Pages history")
+        ref = f"refs/tags/ota-pages-{current}-{phase}"
+        _git_checked(["git", "-C", str(tmp), "fetch", "--depth", "1", "origin", ref], label="fetch Pages snapshot")
+        tree = _git_checked(["git", "-C", str(tmp), "ls-tree", "-rz", sha], label="inspect Pages snapshot")
+        for item in tree.stdout.rstrip(b"\x00").split(b"\x00"):
+            mode, _, raw_name = item.partition(b"\t")
+            name = raw_name.decode("ascii")
+            if not mode.startswith(b"100644 blob ") or not (
+                name == _PAGES_WORKFLOW or (_validate_relpath(name).startswith("ota/internal/") and name.endswith(".json"))
+            ):
+                raise DistributionBlocked("Unexpected content in Pages snapshot")
+        _git_checked(["git", "-C", str(tmp), "checkout", "-q", "--detach", sha], label="checkout Pages snapshot")
+    else:
+        _git_checked(["git", "-C", str(tmp), "checkout", "-q", "--orphan", "metadata"], label="init Pages snapshot")
+
+
+_PAGES_WORKFLOW = ".github/workflows/ota-pages.yml"
+
+
+def _push_pages_snapshot(tmp: Path, version: int, phase: str) -> None:
+    """Git rejects any conflicting write to an existing tag. Never force a tag."""
+    ref = f"refs/tags/ota-pages-{version}-{phase}"
+    _git_checked(["git", "-C", str(tmp), "push", "-q", "origin", f"HEAD:{ref}"], label=f"publish Pages {phase}")
+
+
 def publish_pages_directory(
     channel: str,
     export_dir: Path,
@@ -1160,16 +1204,16 @@ def publish_pages_directory(
             ["git", "-C", str(tmp), "config", "user.email", "factoriX-release@users.noreply.github.com"],
             label="git config user.email",
         )
-        ls = _run(["git", "-C", str(tmp), "ls-remote", "--exit-code", "--heads", remote_url, DISTRIBUTION_BRANCH], timeout=120)
-        if ls.returncode == 0:
-            _git_checked(["git", "-C", str(tmp), "fetch", "--depth", "1", "origin", DISTRIBUTION_BRANCH], label="git fetch latest-release")
-            _git_checked(["git", "-C", str(tmp), "checkout", "-q", "-B", DISTRIBUTION_BRANCH, "FETCH_HEAD"], label="git checkout latest-release")
-        elif ls.returncode == 2:
-            _git_checked(["git", "-C", str(tmp), "checkout", "-q", "--orphan", DISTRIBUTION_BRANCH], label="git checkout orphan latest-release")
-        else:
-            raise _failure("git ls-remote latest-release", ls)
-
+        # Signed metadata must stay byte-identical even on Windows checkouts.
+        _git_checked(["git", "-C", str(tmp), "config", "core.autocrlf", "false"], label="disable text conversion")
+        _pages_checkout(tmp, remote_url, timestamp_version)
+        workflow = Path(__file__).with_name("ota-pages.yml").read_bytes()
+        destination = tmp / _PAGES_WORKFLOW
         changed: list[str] = []
+        if not destination.exists() or destination.read_bytes() != workflow:
+            destination.parent.mkdir(parents=True, exist_ok=True)
+            destination.write_bytes(workflow)
+            changed.append(_PAGES_WORKFLOW)
         for rel in sorted(files):
             if rel == timestamp_rel:
                 continue
@@ -1185,10 +1229,7 @@ def publish_pages_directory(
                     ["git", "-C", str(tmp), "commit", "-q", "-m", f"Publish FactoriX OTA metadata{label_version}"],
                     label="git commit metadata",
                 )
-                _git_checked(
-                    ["git", "-C", str(tmp), "push", "-q", "origin", f"HEAD:refs/heads/{DISTRIBUTION_BRANCH}"],
-                    label="git push metadata",
-                )
+                _push_pages_snapshot(tmp, timestamp_version, "files")
                 pushed_files.extend(changed)
             elif staged.returncode != 0:
                 raise _failure("git diff cached", staged)
@@ -1225,10 +1266,7 @@ def publish_pages_directory(
                 ["git", "-C", str(tmp), "commit", "-q", "-m", f"Refresh FactoriX OTA timestamp{label_version}"],
                 label="git commit timestamp",
             )
-            _git_checked(
-                ["git", "-C", str(tmp), "push", "-q", "origin", f"HEAD:refs/heads/{DISTRIBUTION_BRANCH}"],
-                label="git push timestamp",
-            )
+            _push_pages_snapshot(tmp, timestamp_version, "timestamp")
             pushed_files.append(timestamp_rel)
 
         timestamp_url = _wait_public_file(
@@ -1245,7 +1283,7 @@ def publish_pages_directory(
         return {
             "status": "published" if pushed_files else "unchanged",
             "channel": channel,
-            "branch": DISTRIBUTION_BRANCH,
+            "snapshot": f"ota-pages-{timestamp_version}-timestamp",
             "commit": commit,
             "timestamp_version": timestamp_version,
             "timestamp_url": timestamp_url,

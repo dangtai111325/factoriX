@@ -67,7 +67,7 @@ class SharingIn(BaseModel):
 @router.get("/api/v1/sync/status")
 async def sync_status(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     return await get_sync_status(session, tenant_id=tenant_id)
@@ -77,7 +77,7 @@ async def sync_status(
 async def sync_pairing_code(
     body: PairingCodeIn | None = None,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
     return await create_pairing_code(
@@ -91,7 +91,7 @@ async def sync_pairing_code(
 @router.post("/api/v1/sync/pairing-code/revoke")
 async def sync_pairing_code_revoke(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
     return await revoke_pairing_code(session, tenant_id=tenant_id, actor_id=actor_id)
@@ -101,7 +101,7 @@ async def sync_pairing_code_revoke(
 async def sync_connect(
     body: ConnectIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_edge_pair),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -123,7 +123,7 @@ async def sync_connect(
 async def sync_sharing(
     body: SharingIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_edge_pair),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -138,7 +138,7 @@ async def sync_sharing(
 @router.post("/api/v1/sync/test")
 async def sync_test(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_edge_pair),
 ) -> dict[str, Any]:
     del principal
@@ -148,7 +148,7 @@ async def sync_test(
 @router.post("/api/v1/sync/pause")
 async def sync_pause(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_edge_pair),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -158,7 +158,7 @@ async def sync_pause(
 @router.post("/api/v1/sync/resume")
 async def sync_resume(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_edge_pair),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -168,7 +168,7 @@ async def sync_resume(
 @router.post("/api/v1/sync/disconnect")
 async def sync_disconnect(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_edge_pair),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
@@ -180,7 +180,7 @@ async def sync_disconnect(
 @router.post("/api/v1/sync/push-catalog")
 async def sync_push_catalog(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
     _cap: dict[str, Any] = Depends(_require_edge_pair),
 ) -> dict[str, Any]:
     del principal
@@ -200,7 +200,7 @@ class BackfillIn(BaseModel):
 @router.get("/api/v1/sync/progress")
 async def sync_progress(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     return await list_sync_progress(session, tenant_id=tenant_id)
@@ -209,7 +209,7 @@ async def sync_progress(
 @router.get("/api/v1/sync/gaps")
 async def sync_gaps(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     return {"items": await list_gaps(session, tenant_id=tenant_id)}
@@ -218,7 +218,7 @@ async def sync_gaps(
 @router.get("/api/v1/sync/quarantine")
 async def sync_quarantine(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     return {"items": await list_quarantine(session, tenant_id=tenant_id)}
@@ -228,7 +228,7 @@ async def sync_quarantine(
 async def sync_quarantine_retry(
     item_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     return await retry_quarantine_item(session, tenant_id=tenant_id, item_id=parse_uuid(item_id))
@@ -237,7 +237,7 @@ async def sync_quarantine_retry(
 @router.get("/api/v1/sync/backfill")
 async def sync_backfill_list(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     rows = await fetch_all(
@@ -252,7 +252,7 @@ async def sync_backfill_list(
 async def sync_backfill_preview(
     body: BackfillIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     oiid = parse_uuid(body.origin_installation_id) if body.origin_installation_id else None
@@ -271,7 +271,7 @@ async def sync_backfill_preview(
 async def sync_backfill_create(
     body: BackfillIn,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, actor_id = _ids(principal)
     prof = await get_profile(session)
@@ -301,7 +301,7 @@ async def sync_backfill_create(
 async def sync_backfill_cancel(
     job_id: str,
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     tenant_id, _ = _ids(principal)
     return await cancel_backfill_job(session, tenant_id=tenant_id, job_id=parse_uuid(job_id))
@@ -310,7 +310,7 @@ async def sync_backfill_cancel(
 @router.post("/api/v1/sync/run-once")
 async def sync_run_once(
     principal: dict[str, Any] = Depends(admin),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     """Trigger immediate local capture baseline/sender/materializer cycle cleanly."""
     tenant_id, _ = _ids(principal)

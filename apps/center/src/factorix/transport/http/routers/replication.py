@@ -44,24 +44,24 @@ _machine_peer = require_machine_peer(required_scope="replication", required_loca
 
 
 @router.get("/api/v1/replication/identity")
-async def replication_identity(session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def replication_identity(session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     return await get_machine_identity(session)
 
 
 @router.post("/api/v1/replication/pair/request")
-async def replication_pair_request(body: dict[str, Any], session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def replication_pair_request(body: dict[str, Any], session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     return await handle_pair_request(session, body)
 
 
 @router.post("/api/v1/replication/pair/register")
-async def replication_pair_register(body: dict[str, Any], session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def replication_pair_register(body: dict[str, Any], session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     res = await handle_pair_register(session, body)
     await _commit_now(session)
     return res
 
 
 @router.post("/api/v1/replication/pair/outbound-register")
-async def replication_pair_outbound_register(body: dict[str, Any], session: AsyncSession = Depends(db_session)) -> dict[str, Any]:
+async def replication_pair_outbound_register(body: dict[str, Any], session: AsyncSession = Depends(db_session, scope="function")) -> dict[str, Any]:
     res = await handle_outbound_register(session, body)
     await _commit_now(session)
     return res
@@ -71,7 +71,7 @@ async def replication_pair_outbound_register(body: dict[str, Any], session: Asyn
 async def replication_pair_complete(
     body: dict[str, Any],
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     res = await handle_pair_complete(session, peer, body)
     await _commit_now(session)
@@ -82,7 +82,7 @@ async def replication_pair_complete(
 async def replication_heartbeat(
     body: dict[str, Any],
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     return await handle_heartbeat(session, peer, body)
 
@@ -91,7 +91,7 @@ async def replication_heartbeat(
 async def replication_catalog_snapshot(
     body: dict[str, Any],
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     res = await ingest_catalog_snapshot_chunk(session, peer=peer, body=body)
     if res["status"] == "APPLIED":
@@ -104,7 +104,7 @@ async def replication_catalog_snapshot(
 async def replication_catalog_deltas(
     body: dict[str, Any],
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     res = await ingest_catalog_deltas(session, peer=peer, body=body)
     if res["status"] == "APPLIED":
@@ -116,7 +116,7 @@ async def replication_catalog_deltas(
 @router.get("/api/v1/replication/checkpoints")
 async def replication_checkpoints(
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     return await get_checkpoints(session, peer=peer)
 
@@ -144,7 +144,7 @@ async def _read_replication_batch(request: Request) -> dict[str, Any]:
 async def replication_ingest_batch(
     request: Request,
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     body = await _read_replication_batch(request)
     res = await ingest_replication_batch(session, peer=peer, body=body)
@@ -156,7 +156,7 @@ async def replication_ingest_batch(
 async def replication_ingest_acks(
     keys: str = "",
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     return await query_ingest_acks(session, peer=peer, keys=keys)
 
@@ -165,7 +165,7 @@ async def replication_ingest_acks(
 async def replication_epoch_transition(
     body: dict[str, Any],
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     res = await handle_epoch_transition(session, peer=peer, body=body)
     await _commit_now(session)
@@ -175,7 +175,7 @@ async def replication_epoch_transition(
 @router.get("/api/v1/replication/policy")
 async def replication_get_policy(
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     return await get_edge_policy(session, tenant_id=peer["tenant_id"], fleet_id=peer["fleet_installation_id"])
 
@@ -184,7 +184,7 @@ async def replication_get_policy(
 async def replication_ack_policy(
     body: dict[str, Any],
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     res = await apply_policy_ack_from_edge(session, peer=peer, body=body)
     await _commit_now(session)
@@ -194,7 +194,7 @@ async def replication_ack_policy(
 @router.get("/api/v1/replication/backfill/pending")
 async def replication_backfill_pending(
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     return await list_pending_backfill_for_peer(session, peer=peer)
 
@@ -204,7 +204,7 @@ async def replication_backfill_progress(
     job_id: str,
     body: dict[str, Any],
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     res = await report_backfill_progress_from_edge(session, peer=peer, job_id=parse_uuid(job_id), body=body)
     await _commit_now(session)
@@ -215,7 +215,7 @@ async def replication_backfill_progress(
 async def replication_credential_confirm(
     body: dict[str, Any],
     peer: dict[str, Any] = Depends(_machine_peer),
-    session: AsyncSession = Depends(db_session),
+    session: AsyncSession = Depends(db_session, scope="function"),
 ) -> dict[str, Any]:
     res = await confirm_credential_rotation(session, peer=peer, body=body)
     await _commit_now(session)

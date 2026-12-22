@@ -82,7 +82,7 @@ def build_router(
     async def preview_reset(
         request: Request,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(session_dep),
+        session: AsyncSession = Depends(session_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id = as_uuid(principal["tenant_id"])
         td_client = _resolve_td_client(request)
@@ -93,7 +93,7 @@ def build_router(
         body: TelemetryResetExecuteIn,
         request: Request,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(session_dep),
+        session: AsyncSession = Depends(session_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id = as_uuid(principal["tenant_id"])
         actor_id = as_uuid(principal["admin_id"])
@@ -115,7 +115,7 @@ def build_router(
     async def reset_status(
         operation_id: str | None = None,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(session_dep),
+        session: AsyncSession = Depends(session_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id = as_uuid(principal["tenant_id"])
         op_uuid = parse_uuid(operation_id) if operation_id else None
@@ -125,7 +125,7 @@ def build_router(
     async def reset_status_by_id(
         operation_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(session_dep),
+        session: AsyncSession = Depends(session_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id = as_uuid(principal["tenant_id"])
         return await service.status(session, tenant_id, operation_id=parse_uuid(operation_id))

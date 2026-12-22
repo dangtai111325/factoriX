@@ -6,9 +6,8 @@
 //! and network allocation. Implementations live in `linux.rs` and `windows.rs`
 //! and expose the same contract:
 //!
-//! * `managed_root_path` / `managed_root` — the per-user managed directory
-//!   (`$XDG_DATA_HOME/factorix` or `%LOCALAPPDATA%\FactoriX`). `managed_root`
-//!   creates it restricted to the current user.
+//! * `managed_root_path` resolves the per-user managed directory
+//!   (`$XDG_DATA_HOME/factorix` or `%LOCALAPPDATA%\FactoriX`) without creating it.
 //! * `secure_dir` — create or tighten a managed directory (0700 on Linux,
 //!   an explicit owner-only ACL on Windows).
 //! * `open_browser` — launch the user's browser for a validated setup URL;
@@ -30,7 +29,7 @@ mod linux;
 #[cfg(target_os = "linux")]
 pub use linux::{
     disk_space, filesystem_type, firewall_state, find_executable, inode_free, interfaces,
-    managed_root, managed_root_path, memory, open_browser, os_version, pending_reboot,
+    managed_root_path, memory, open_browser, os_version, pending_reboot,
     reserved_port_ranges, routes, secure_dir, tcp_listeners,
 };
 
@@ -39,7 +38,7 @@ mod windows;
 #[cfg(windows)]
 pub use windows::{
     disk_space, filesystem_type, firewall_state, find_executable, inode_free, interfaces,
-    managed_root, managed_root_path, memory, open_browser, os_version, pending_reboot,
+    managed_root_path, memory, open_browser, os_version, pending_reboot,
     reserved_port_ranges, routes, secure_dir, tcp_listeners,
 };
 

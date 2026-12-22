@@ -69,6 +69,7 @@ import { syncStrictOutputFields } from './strictModel';
 interface Props {
   /** Model id, or null to create. */
   modelId: string | null;
+  allowReplicaSummary: boolean;
   models: ModelListItem[];
   onCancel: () => void;
   onSaved: (id: string, message: string) => void;
@@ -171,7 +172,7 @@ const PaneResizer: React.FC<{ width: number; min: number; max: number; onChange:
   );
 };
 
-export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSaved }) => {
+export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSummary, onCancel, onSaved }) => {
   const isEdit = Boolean(modelId);
   const catalog = useCatalog();
   const index = catalog.index;
@@ -821,11 +822,10 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
               placeholder="e.g. Equipment state"
               className={`${fieldCls} ${touched && nameError ? 'border-red-400' : ''}`}
             />
-            {touched && nameError && (
-              <p id="dm-name-err" className="mt-1 text-[11px] text-red-700">
-                {nameError}
-              </p>
-            )}
+            {/* Reserve a line so blur validation cannot move the control being clicked. */}
+            <p id="dm-name-err" aria-live="polite" className="mt-1 min-h-4 text-[11px] leading-4 text-red-700">
+              {touched ? nameError : null}
+            </p>
           </div>
           <div>
             <label htmlFor="dm-desc" className={labelCls}>
@@ -910,7 +910,9 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
               </p>
             )}
           </fieldset>
-          <StrictModelSection controls={strictControls} onToggle={toggleStrict} />
+          {(allowReplicaSummary || strictSamplingLocked) && (
+            <StrictModelSection controls={strictControls} onToggle={toggleStrict} />
+          )}
           <div className="flex justify-between pt-3 border-t border-slate-100">
             <Button variant="outline" size="sm" onClick={requestCancel}>
               Cancel
@@ -1042,6 +1044,9 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
             ) : null}
             {strictBlocking && <span className="text-[12px] font-semibold text-red-700">Strict configuration incomplete</span>}
             <div className="ml-auto flex items-center gap-2">
+              <Button variant="ghost" size="sm" onClick={requestCancel}>
+                Cancel
+              </Button>
               <Button variant="outline" size="sm" onClick={() => goStep(1)}>
                 <ArrowLeft className="w-3.5 h-3.5" /> Basics
               </Button>
@@ -1208,7 +1213,7 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, onCancel, onSave
         message={`Your changes to ${trimmedName ? `“${trimmedName}”` : 'this data model'} are not saved.`}
         confirmLabel="Discard changes"
         cancelLabel="Keep editing"
-        variant="warning"
+        variant="danger"
         onConfirm={() => {
           if (guard.pending) guard.proceed();
           else {

@@ -596,6 +596,23 @@ def _websocket_probe(base: str, session: str, timeout: float = 15) -> dict[str, 
 # ---------------------------------------------------------------------------
 
 
+def _verify_probe_inventory(before: dict[str, Any], after: dict[str, Any]) -> None:
+    """Detect replacements too, without attributing concurrent changes to the probe."""
+    for kind in ("containers", "volumes", "networks"):
+        def identities(snapshot: dict[str, Any]) -> set[str]:
+            return {
+                f"{item['name']}@{item['created']}" if kind == "volumes" else item["id"]
+                for item in snapshot[kind]
+            }
+
+        prior, current = identities(before), identities(after)
+        if prior != current:
+            raise RuntimeError(
+                f"Docker {kind} changed during active probe. "
+                f"Added {sorted(current - prior)[:5]}, removed {sorted(prior - current)[:5]}"
+            )
+
+
 class Acceptance:
     def __init__(self, runner: Runner, zip_path: Path, scratch: Path, manifest: dict) -> None:
         self.runner = runner
@@ -929,6 +946,9 @@ class Acceptance:
         return snapshot
 
     def _probe_8080(self) -> dict[str, Any]:
+        # A shared build host may have unrelated services on the default port.
+        if os.environ.get("FACTORIX_ACCEPTANCE_PROBE_8080") != "1":
+            return {"reachable": False, "disabled": True, "detail": "Optional host probe is not enabled"}
         started = time.monotonic()
         try:
             client = Http("http://127.0.0.1:8080")
@@ -1083,9 +1103,7 @@ class Acceptance:
             if probe.get("status") != "PASS":
                 raise RuntimeError("Active probe did not PASS: " + _tail(str(probe), 400))
             after = self._snapshot()
-            for kind in ("containers", "volumes", "networks"):
-                if len(before[kind]) != len(after[kind]):
-                    raise RuntimeError(f"Active probe left a new Docker {kind} behind")
+            _verify_probe_inventory(before, after)
             return {
                 "summary": "Active probe completed without new Docker resources",
                 "active_probe": probe,
@@ -1462,26 +1480,36 @@ class Acceptance:
         return total
 
     def _rabbitmq_auth(self, instance: dict[str, Any]) -> dict[str, Any]:
-        item = self._container(instance, "rabbitmq")
-        identity = item.get("Id")
-        script = 'read -r P; exec rabbitmqctl authenticate_user "$1" "$P"'
-        good = self.docker(
-            "exec", "-i", identity, "su-exec", "rabbitmq", "sh", "-c", script,
-            "_", instance["rmq_user"], timeout=60,
-            stdin=(instance["rmq_password"] + "\n").encode("utf-8"),
-        )
-        if good["returncode"] != 0:
-            raise RuntimeError("RabbitMQ rejected the packaged password: " + _detail(good))
-        wrong = self.docker(
-            "exec", "-i", identity, "su-exec", "rabbitmq", "sh", "-c", script,
-            "_", instance["rmq_user"], timeout=60,
-            stdin=("acceptance-wrong-" + secrets.token_hex(6) + "\n").encode("utf-8"),
-        )
-        if wrong["returncode"] == 0:
-            raise RuntimeError("RabbitMQ accepted a wrong password")
+        # Match the Manager's local management API probe. Keep credentials out of
+        # argv, pass them as data even when they start with "-" and emit only a status.
+        app_id = self._container(instance, "app")["Id"]
+        script = """import base64, http.client, sys
+auth = base64.b64encode(sys.stdin.buffer.read()).decode("ascii")
+conn = http.client.HTTPConnection("rabbitmq", 15672, timeout=10)
+try:
+    conn.request("GET", "/api/overview", headers={"Authorization": "Basic " + auth})
+    with conn.getresponse() as response:
+        print(response.status)
+finally:
+    conn.close()
+"""
+
+        def status(password: str) -> str:
+            result = self.docker(
+                "exec", "-i", app_id, "python3", "-c", script, timeout=60,
+                stdin=f"{instance['rmq_user']}:{password}".encode("utf-8"),
+            )
+            if result["returncode"] != 0:
+                raise RuntimeError("RabbitMQ authentication probe could not complete")
+            return result["stdout"].strip()
+
+        if status(instance["rmq_password"]) != "200":
+            raise RuntimeError("RabbitMQ did not authenticate the packaged user")
+        if status("acceptance-wrong-" + secrets.token_hex(6)) != "401":
+            raise RuntimeError("RabbitMQ did not confirm rejection of invalid credentials")
         return {
             "summary": "RabbitMQ authenticated the packaged user and rejected a wrong password",
-            "wrong_password_detail": _tail(wrong["stderr"], 300),
+            "wrong_password_detail": "HTTP 401",
         }
 
     def _td_sql(self, instance: dict[str, Any], sql: str, *, password: str | None = None) -> dict[str, Any]:
@@ -2611,7 +2639,8 @@ class Acceptance:
         if not before.get("reachable"):
             self.runner.set(
                 "SEN-02", "SKIP",
-                "No existing service answered on 127.0.0.1:8080 before acceptance; nothing to observe",
+                "Optional host probe is not enabled" if before.get("disabled")
+                else "No service answered on 127.0.0.1:8080 before acceptance",
                 evidence=evidence,
             )
             return

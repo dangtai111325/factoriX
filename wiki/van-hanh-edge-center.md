@@ -32,6 +32,8 @@ Ví dụ doanh nghiệp tạo Bình Dương trên Center, còn mỗi nhà máy c
 | Khôi phục | Dùng **Undo** ngay hoặc **More hierarchy actions → Archived resources…**. Tìm theo mã, kiểm tra đường dẫn và chọn **Restore**. Kiểm tra lại thu thập và các liên kết có thể bị bỏ qua. Mô hình đã archive cần xử lý riêng |
 | Khôi phục một tầng đã thăng cấp con | Tầng được phục hồi ở mức gốc nếu không còn cha. Dùng **Move…** đưa nó về cha thích hợp rồi đưa từng con về lại. Không tự đảo những thay đổi cây đã xảy ra sau đó |
 
+Nếu hai người cùng di chuyển máy và lưu trữ nhánh đích, thao tác hoàn tất trước quyết định trạng thái cây. Khi nhánh đã lưu trữ, hãy khôi phục nhánh rồi mới chuyển máy vào. Khi máy đã chuyển vào, hãy xử lý các node con còn hoạt động trước khi lưu trữ nhánh. Nếu thấy cảnh báo xung đột, tải lại cây ở Edge và kiểm tra đường dẫn trước khi thử lại.
+
 Khi đang offline, Center có thể còn thấy cấu hình cũ. Sau khi kết nối lại, đối chiếu đúng Edge và phiên bản catalog đã áp dụng. Không ghép lại chỉ vì dữ liệu chưa cập nhật.
 
 ## Chọn dữ liệu và kiểm chứng quyền
@@ -95,11 +97,19 @@ Trên Signals, tìm theo mã hoặc tên tín hiệu, máy, Edge hay kết nối
 
 **Export CSV** hiển thị số dòng sẽ xuất theo thứ tự sắp xếp đang chọn trên mọi trang. Nếu đã đánh dấu một số dòng ở Edge, chỉ các dòng được đánh dấu và còn khớp bộ lọc mới được xuất. Khi không còn dòng phù hợp, nút xuất bị khóa. Các cột cuối tách tên Edge, kết nối, mã thiết bị, ID tín hiệu tại nơi xuất, ID hệ thống nguồn và ID tín hiệu gốc khi có. Đơn vị bỏ trống vẫn để trống.
 
+### Khi phiên xem dữ liệu kết thúc
+
+Nếu yêu cầu dữ liệu trả về lỗi phiên, web kiểm tra lại trạng thái đăng nhập. Khi máy chủ xác nhận phiên không còn hiệu lực, ứng dụng yêu cầu đăng nhập lại. Không tự gửi lại thao tác ghi. Trước khi rời máy, lưu thay đổi đang chỉnh sửa. Khi mạng bị gián đoạn, kiểm tra thời điểm làm mới thành công gần nhất trước khi sử dụng số liệu.
+
 ### Khi nhiều tín hiệu cùng bị trễ
 
 So thời điểm đọc tại Edge với thời điểm nhận ở Center trên cùng tín hiệu. Nếu máy vẫn báo online, kiểm tra thêm số bản ghi chờ, tốc độ tiến của checkpoint và chênh lệch bộ đếm deadlock PostgreSQL giữa hai lần đo. Một giao dịch bị hủy do khóa chéo có thể tạo khoảng trễ dù hàng đợi đã về 0 khi mở giao diện. Bộ đếm cộng dồn từ trước khi nâng cấp nên cần ghi cả hai mốc.
 
 ### Theo dõi đồng bộ và biểu đồ dài
+
+Trên Edge, kiểm tra **Center Connection** và **Synchronization → Sync Health**. Khi chưa có heartbeat thành công đầu tiên, liên kết đã ghép hiện `PAIRING`. Nếu quá 20 giây kể từ heartbeat thành công gần nhất, cả hai phía đánh giá liên kết là `OFFLINE` khi đọc lại trạng thái. Heartbeat mới đưa liên kết về `ONLINE`. Đợi đến lượt làm mới tiếp theo của tab hoặc chọn **Refresh**. Mất liên kết không xóa ghép nối và Edge vẫn thu thập cục bộ.
+
+Trạng thái kết nối và chính sách đồng bộ là hai thông tin riêng biệt. **Pause local sync** và **Resume local sync** chỉ thay đổi lựa chọn của Edge. Khi kết nối trở lại, xem **Progress** để kiểm tra hàng đợi và số thứ tự đã áp dụng. Liên kết `ONLINE` vẫn có thể đang xử lý dữ liệu tồn đọng hoặc tạm dừng theo chính sách.
 
 Edge Instances, chi tiết Edge, Center Connection, tiến độ đồng bộ, danh sách backfill và Sync Health tự đọc lại trạng thái sau mỗi 10 giây khi tab đang hiển thị. Khi quay lại tab, ứng dụng đọc ngay. Lỗi làm mới có cảnh báo vì số liệu trên màn hình có thể cũ. Các thao tác cấu hình dùng nút lưu riêng. Khi chỉnh chính sách, dùng Refresh có chủ đích để nạp lại cấu hình.
 

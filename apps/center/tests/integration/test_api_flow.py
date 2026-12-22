@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -392,3 +393,44 @@ async def test_password_reset_code_is_single_use() -> None:
     finally:
         app.state.mailer = None
         await _wipe()
+
+
+@pytest.mark.asyncio
+async def test_move_and_archive_cannot_leave_an_active_child_under_an_archived_parent() -> None:
+    await _wipe()
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://localhost") as client:
+        credentials = {"login": "fxadmin", "password": "Correct-Horse-9"}
+        created = await client.post(
+            "/api/v1/auth/bootstrap",
+            headers={"X-Bootstrap-Token": "integration-bootstrap-token"},
+            json={**credentials, "email": "fxadmin@example.com", "display_name": "FactoriX", "tenant_code": "primary"},
+        )
+        assert created.status_code == 201, created.text
+        login = await client.post("/api/v1/auth/login", json=credentials)
+        assert login.status_code == 200, login.text
+        client.headers["X-CSRF-Token"] = client.cookies["fx_csrf"]
+        site = await client.post("/api/v1/sites", json={"code": "Plant", "name": "Plant", "timezone": "UTC"})
+        assert site.status_code == 201, site.text
+
+        async def create(kind, code):
+            response = await client.post(
+                "/api/v1/resources",
+                json={"type_key": kind, "name": code, "code": code, "site_id": site.json()["id"]},
+            )
+            assert response.status_code == 201, response.text
+            return response.json()
+
+        for index in range(4):
+            zone = await create("zone", f"Zone-{index}")
+            machine = await create("machine", f"Machine-{index}")
+            parent_path = f"/api/v1/resources/{zone['id']}"
+            child_path = f"/api/v1/resources/{machine['id']}"
+            move = client.post(child_path + "/move", json={"parent_id": zone["id"], "version": machine["version"]})
+            archive = client.post(parent_path + "/archive", json={})
+            operations = (move, archive) if index % 2 else (archive, move)
+            responses = await asyncio.gather(*operations)
+            assert sorted(r.status_code for r in responses) == [200, 409], [r.text for r in responses]
+            parent = (await client.get(parent_path)).json()
+            child = (await client.get(child_path)).json()
+            assert child["status"] == "ACTIVE"
+            assert (child["parent_id"] == zone["id"]) == (parent["status"] == "ACTIVE")

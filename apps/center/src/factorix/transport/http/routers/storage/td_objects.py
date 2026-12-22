@@ -265,7 +265,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     @router.get("/api/v1/storage/engines", tags=["storage"])
     async def get_storage_engines(
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         info = await topology_inspector.get_engines_info(session)
         now_iso = iso_ms(utcnow())
@@ -300,7 +300,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         show_bindings: bool = False,
         include_subtable_tags: bool = True,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         snap = await topology_inspector.get_topology(
@@ -321,7 +321,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         page: int = Query(1, ge=1),
         page_size: int = Query(15, ge=1, le=100),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         rows, total = await topology_inspector.list_catalog(
@@ -336,7 +336,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     @router.get("/api/v1/storage/td/stats", tags=["storage"])
     async def get_td_stats(
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         dbs = await topology_inspector.list_databases(tenant_id, await ST.registered_databases(session, tenant_id))
@@ -381,7 +381,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     @router.get("/api/v1/storage/td/databases", tags=["storage"])
     async def list_td_databases(
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         dbs = await topology_inspector.list_databases(tenant_id, await ST.registered_databases(session, tenant_id))
@@ -422,7 +422,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_td_database(
         name: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         if name.startswith("db:"):
@@ -439,7 +439,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         body: dict[str, Any] = Body(...),
         idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor_id = ids(principal)
         return await _create_object(session, tenant_id, actor_id, "database", body, idempotency_key)
@@ -451,7 +451,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         search: str | None = None,
         include_system: bool = True,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         if database:
@@ -501,7 +501,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_td_stable(
         stable_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         if "." in stable_id:
@@ -543,7 +543,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         body: dict[str, Any] = Body(...),
         idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor_id = ids(principal)
         body = dict(body)
@@ -608,7 +608,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def validate_td_stable(
         body: dict[str, Any] = Body(...),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor_id = ids(principal)
         if not body.get("database"):
@@ -634,7 +634,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         status: str | None = None,
         limit: int = Query(50, ge=1, le=500),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         if stable and "." in stable and not database:
@@ -693,7 +693,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_td_subtable(
         subtable_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         if subtable_id.startswith("subtable:"):
@@ -738,7 +738,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         body: dict[str, Any] = Body(...),
         idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, actor_id = ids(principal)
         body = dict(body)
@@ -753,7 +753,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         response: Response,
         body: dict[str, Any] = Body(...),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Create many subtables with the same rules as the wizard saga (R2-04 / R2-05 / WS-P P6).
 
@@ -792,7 +792,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     @router.get("/api/v1/storage/td/bulk-jobs", tags=["storage"])
     async def list_bulk_jobs(
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Recent bulk jobs of the tenant, live and stored (no per-row items)."""
         tenant_id, _actor = ids(principal)
@@ -803,7 +803,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_bulk_job(
         job_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Progress + per-row results of a bulk job: ``status`` QUEUED | RUNNING | DONE | FAILED |
         INTERRUPTED (the API restarted while it ran; ``error`` says how many rows were processed),
@@ -817,7 +817,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     @router.get("/api/v1/storage/td/summary", tags=["storage"])
     async def storage_summary(
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Per database / supertable counts: physical subtables, registered by recording status,
         bound subtables and writer health — for overview screens (no subtable listing)."""
@@ -830,7 +830,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         object_id: str,
         body: dict[str, Any] = Body(...),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Additive schema change of a USER supertable: ``add_columns`` / ``add_tags``; ``dry_run``
         returns the ALTER statements without executing them."""
@@ -853,7 +853,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def get_td_object(
         object_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         tenant_id, _actor = ids(principal)
         now_iso = iso_ms(utcnow())
@@ -938,7 +938,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         body: dict[str, Any] = Body(...),
         if_match: str | None = Header(None, alias="If-Match"),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Update storage object metadata (display name / description) with a revision check.
 
@@ -1136,7 +1136,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def pause_td_object(
         object_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Stop recording into a user object (data and configuration are kept)."""
         return await _lifecycle(session, principal, object_id, "pause", "PAUSED")
@@ -1145,7 +1145,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def resume_td_object(
         object_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Start / resume recording into a user object."""
         return await _lifecycle(session, principal, object_id, "resume", "ACTIVE")
@@ -1154,7 +1154,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
     async def retire_td_object(
         object_id: str,
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Retire: no new writes, bindings retired, historical rows preserved."""
         return await _lifecycle(session, principal, object_id, "retire", "RETIRED")
@@ -1165,7 +1165,7 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         confirm_name: str | None = Query(None),
         force: bool = Query(False),
         principal: dict[str, Any] = Depends(admin_dep),
-        session: AsyncSession = Depends(db_dep),
+        session: AsyncSession = Depends(db_dep, scope="function"),
     ) -> dict[str, Any]:
         """Purge (DROP) a user-created object after typed confirmation. System objects: 403."""
         tenant_id, actor_id = ids(principal)

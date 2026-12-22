@@ -35,8 +35,8 @@ def test_lifecycle_fresh_install_runs_provision_migrate_verify_in_order() -> Non
     assert "migrate_managed_database(d, root, i, j)?;" in branch
     assert branch.index("provision_managed_database") < branch.index("migrate_managed_database")
     assert branch_end < body.index('j.stage(root, "VerifyingDatabaseRuntime")?')
-    assert "verify_managed_runtime(d, root, &i.plan.project)" in body
-    assert body.index("verify_managed_runtime(d, root, &i.plan.project)") < body.index(
+    assert "verify_managed_runtime(d, root, i, j)" in body
+    assert body.index("verify_managed_runtime(d, root, i, j)") < body.index(
         'j.stage(root, "StartingApplication")?'
     )
     # Regular start/restart/exact repair paths never contain the mutating maintenance calls.

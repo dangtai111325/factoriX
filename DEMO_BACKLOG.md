@@ -1,6 +1,6 @@
 # Demo V1 — lịch sử thu hẹp phạm vi
 
-**Hiện hành:** Demo V1.0.0 là installer-only, OTA tạm dừng; Linux nghiệm thu tối thiểu, Windows chỉ đóng gói, không ghi Windows PASS. Xem [runbook bộ cài](harness/runbooks/installer-release.md) và [COMMERCIALIZATION_BACKLOG.md](COMMERCIALIZATION_BACKLOG.md) để tra hạng mục, SHA/module, phụ thuộc, kiểm thử và tiêu chí. Các hàng dưới giữ bối cảnh lịch sử, không phải gate demo.
+**Phạm vi lịch sử trước bản OTA** (xem [quy trình hiện hành](harness/runbooks/ota-release.md)). Demo V1.0.0 là installer-only, OTA tạm dừng; Linux nghiệm thu tối thiểu, Windows chỉ đóng gói, không ghi Windows PASS. Xem [runbook bộ cài](harness/runbooks/installer-release.md) và [COMMERCIALIZATION_BACKLOG.md](COMMERCIALIZATION_BACKLOG.md) để tra hạng mục, SHA/module, phụ thuộc, kiểm thử và tiêu chí. Các hàng dưới giữ bối cảnh lịch sử, không phải gate demo.
 
 [Demo v1.0.0 ban đầu do chủ dự án công bố](https://github.com/dangtai111325/factoriX/releases/tag/v1.0.0) từ commit `ce92486365879461c95e00911d1bb250bd4f461a`. Công bố không xác nhận quyền phân phối thương mại hay hoàn thành việc đối chiếu giấy phép và mã nguồn tương ứng. Bản rebuild ngày 17/12/2026 từ `ef5e46b866c7a75835b8a693b8b5e5ffe63b0912` đã đạt 46/46 cổng Linux trên ZIP SHA-256 `882a020ea551d781ac83590ff40c0482cf0622cfd35bcabb515078d6942f0020` (243.038.406 byte). Windows runtime chưa chạy, OTA vẫn tắt. Xác minh commit và checksum trên trang release trước khi dùng; bộ cài đã đạt cục bộ không tự động thay bộ tải công khai.
 
