@@ -97,7 +97,14 @@ function matchKey({ kind, asset, key, field, type, unit }: Omit<RelativeRole, 'i
   return JSON.stringify([kind, asset, key, field, type, unit]);
 }
 
-export function proposals(p: PortableDashboard, catalog: SourceCatalog, origin: string) {
+export interface SignalPrefix {
+  from: string;
+  to: string;
+}
+
+export function proposals(
+  p: PortableDashboard, catalog: SourceCatalog, origin: string, prefix?: SignalPrefix,
+) {
   const resources = new Map(catalog.resources.map((r) => [r.id, r]));
   const index = new Map<string, SourceItem[]>();
   for (const item of catalog.items) {
@@ -114,8 +121,10 @@ export function proposals(p: PortableDashboard, catalog: SourceCatalog, origin: 
   }
   const rows = p.roles.map((role) => {
     const complete = role.asset && role.key && role.type && (role.kind === 'signal' || role.field);
-    const candidates = complete ? index.get(matchKey(role)) || [] : [];
-    return { role, candidates };
+    const targetKey = prefix && role.kind === 'signal' && role.key.startsWith(prefix.from)
+      ? prefix.to + role.key.slice(prefix.from.length) : role.key;
+    const candidates = complete && targetKey ? index.get(matchKey({ ...role, key: targetKey })) || [] : [];
+    return { role, candidates, targetKey };
   });
   // Two roles from different factories can have identical asset codes and keys.
   // A single destination must never silently merge them.
@@ -125,9 +134,9 @@ export function proposals(p: PortableDashboard, catalog: SourceCatalog, origin: 
     const id = candidates[0].token;
     counts.set(id, (counts.get(id) || 0) + 1);
   }
-  return rows.map(({ role, candidates }) => {
+  return rows.map(({ role, candidates, targetKey }) => {
     const item = candidates.length === 1 && counts.get(candidates[0].token) === 1 ? candidates[0] : null;
-    return { role, item, status: item ? 'Matched' : candidates.length ? 'Ambiguous' : 'Unresolved' };
+    return { role, targetKey, item, status: item ? 'Matched' : candidates.length ? 'Ambiguous' : 'Unresolved' };
   });
 }
 

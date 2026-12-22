@@ -7,7 +7,7 @@ import React, { useMemo } from 'react';
 import { Copy, Eye, EyeOff, MousePointerClick, Trash2 } from 'lucide-react';
 import { RegistryIcon } from '../../../features/dashboard/icons';
 import { TimeRangePicker } from '../../../features/dashboard/components/controls';
-import { clampRect, optionIssues, rectsFor } from '../../../features/dashboard/document';
+import { clampRect, optionIssues, rectsFor, sourceKey } from '../../../features/dashboard/document';
 import { mergeOptions, optionVisible } from '../../../features/dashboard/registry';
 import type { CatalogState } from '../../../features/dashboard/sources';
 import { BREAKPOINT_COLUMNS } from '../../../features/dashboard/types';
@@ -275,7 +275,7 @@ export const EmptyInspector: React.FC<{ doc: DashboardDocument; limit: number }>
       <MousePointerClick className="w-4 h-4" aria-hidden="true" />
       <span className="font-semibold">Nothing selected</span>
     </div>
-    <p>Click a widget on the canvas to edit its data, display and layout. Dashboard-wide settings (theme, time range, refresh) are in the Settings tab on the left.</p>
+    <p>Select a widget or canvas object to edit its data and appearance. Dashboard-wide settings (theme, time range, refresh) are in the Settings tab on the left.</p>
     <dl className="grid grid-cols-2 gap-y-1 text-[11px]">
       <dt>Widgets</dt>
       <dd className="text-right font-semibold text-[#334568]">
@@ -284,7 +284,7 @@ export const EmptyInspector: React.FC<{ doc: DashboardDocument; limit: number }>
       <dt>Variables</dt>
       <dd className="text-right font-semibold text-[#334568]">{doc.variables.length}</dd>
       <dt>Data sources</dt>
-      <dd className="text-right font-semibold text-[#334568]">{doc.widgets.reduce((a, w) => a + w.bindings.length, 0)}</dd>
+      <dd className="text-right font-semibold text-[#334568]">{new Set([...doc.widgets, ...(doc.objects || [])].flatMap((owner) => owner.bindings.map((b) => sourceKey(b.source)))).size}</dd>
     </dl>
     <div className="text-[11px] space-y-0.5">
       <p className="font-semibold text-[#334568]">Keyboard</p>

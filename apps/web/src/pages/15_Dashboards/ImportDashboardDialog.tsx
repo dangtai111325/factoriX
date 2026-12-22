@@ -26,8 +26,10 @@ export const ImportDashboardDialog: React.FC<{
   const [catalog, setCatalog] = useState<SourceCatalog | null>(null);
   const [origin, setOrigin] = useState('');
   const [approved, setApproved] = useState(false);
-  const matches = useMemo(() => portable && catalog && origin ? proposals(portable, catalog, origin) : [],
-    [portable, catalog, origin]);
+  const [from, setFrom] = useState('');
+  const [to, setTo] = useState('');
+  const matches = useMemo(() => portable && catalog && origin ? proposals(portable, catalog, origin, { from, to }) : [],
+    [portable, catalog, origin, from, to]);
   const peers = useMemo(() => {
     const sites = new Map<string, string>();
     for (const item of [...(catalog?.resources || []), ...(catalog?.items || [])]) {
@@ -74,6 +76,8 @@ export const ImportDashboardDialog: React.FC<{
     setError(null);
     setCatalog(null);
     setOrigin('');
+    setFrom('');
+    setTo('');
     setApproved(false);
     setPortable(null);
     setParseError(null);
@@ -142,7 +146,7 @@ export const ImportDashboardDialog: React.FC<{
       if (portable) {
         if (!approved || !origin || !catalog) return;
         const fresh = await getSourceCatalog();
-        const next = proposals(portable, fresh, origin);
+        const next = proposals(portable, fresh, origin, { from, to });
         if (next.some((row, i) => row.status !== matches[i]?.status || row.item?.token !== matches[i]?.item?.token)) {
           setApproved(false);
           setCatalog(fresh);
@@ -239,19 +243,35 @@ export const ImportDashboardDialog: React.FC<{
             <section className="space-y-2 text-xs text-[#334568]">
               <label className="block font-semibold" htmlFor="site-target">Match relative sources at</label>
               <select id="site-target" className="fx-input" disabled={busy || !catalog} value={origin}
-                onChange={(e) => { setOrigin(e.target.value); setApproved(false); }}>
+                onChange={(e) => { setOrigin(e.target.value); setApproved(false); setFrom(''); setTo(''); }}>
                 <option value="">Choose a destination</option>
                 <option value="local">This installation</option>
                 {peers.map(([id, label]) => <option key={id} value={id}>{label} · {id.slice(0, 8)}</option>)}
               </select>
               {origin && catalog && <>
+                <fieldset className="grid grid-cols-2 gap-2 rounded-lg border p-2" disabled={busy}>
+                  <legend className="px-1 font-semibold">Signal prefix (optional)</legend>
+                  <label>Replace prefix
+                    <input className="fx-input" value={from} maxLength={80} placeholder="Start of key"
+                      onChange={(e) => { setFrom(e.target.value); setApproved(false); }} />
+                  </label>
+                  <label>With prefix
+                    <input className="fx-input" value={to} maxLength={80} placeholder="Leave blank to remove"
+                      onChange={(e) => { setTo(e.target.value); setApproved(false); }} />
+                  </label>
+                  <p className="col-span-2 text-[#465977]">
+                    {!from && to ? 'This prepends the new prefix to every signal key.' :
+                      'Only leading text is replaced. Asset, data type and unit must still match.'}
+                  </p>
+                </fieldset>
                 <p>{matches.filter((m) => m.item).length} of {matches.length} relative sources matched.
                   {' '}{portable.fixed} existing variables or unbound roles retained. Variable defaults cleared.</p>
                 <ul className="max-h-48 overflow-auto divide-y border rounded-lg">
-                  {matches.map(({ role, status, item }) => (
+                  {matches.map(({ role, targetKey, status, item }) => (
                     <li key={role.id} className="p-2 break-words">
                       <span className={item ? 'font-semibold text-emerald-800' : 'font-semibold text-amber-800'}>{status}</span>
                       {' · '}{[role.asset, role.key, role.field, role.type, role.unit].filter(Boolean).join(' / ')}
+                      {targetKey !== role.key && <div className="font-mono">→ {targetKey || 'Empty key'}</div>}
                       {item && <div>{item.origin_label || 'Local'} · {item.label} · {item.token}</div>}
                     </li>
                   ))}

@@ -47,3 +47,17 @@ test('no guessing across ambiguity, missing grants, origin, asset and unit chang
   assert.throws(() => parsePortable({ ...bundle, dashboard: data }));
   assert.throws(() => parsePortable({ ...bundle, roles: [] }));
 });
+
+test('prefix replacement is literal, scoped and opt-in, with no fallback across type or unit', () => {
+  const original = { ...bundle, roles: [{ ...bundle.roles[0], key: 's7_feed' }] };
+  const local = catalog(signal('local'));
+  const rule = { from: 's7_', to: '' };
+  assert.equal(proposals(original, local, 'local')[0].status, 'Unresolved');
+  assert.equal(proposals(original, local, 'local', rule)[0].item?.token, 'local');
+  for (const change of [{ value_type: 'int64' }, { unit: null }, { key: 's7_feed' }]) {
+    const incompatible = catalog({ ...signal('other'), ...change });
+    assert.equal(proposals(original, incompatible, 'local', rule)[0].status, 'Unresolved');
+  }
+  assert.equal(proposals(original, local, 'local', { from: 's._', to: '' })[0].status, 'Unresolved');
+  assert.equal(original.roles[0].key, 's7_feed');
+});

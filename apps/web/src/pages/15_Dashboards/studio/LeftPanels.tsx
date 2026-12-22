@@ -13,7 +13,7 @@ import { SymbolDrawing } from '../../../features/dashboard/canvas/SymbolRenderer
 import { RegistryIcon } from '../../../features/dashboard/icons';
 import { setDraggingWidgetType } from '../../../features/dashboard/components/DashboardCanvas';
 import { RefreshSelect, ResourceSelect, TimeRangePicker } from '../../../features/dashboard/components/controls';
-import { dashboardUsage } from '../../../features/dashboard/sourceSearch';
+import { dashboardUsage, normalizeSearch } from '../../../features/dashboard/sourceSearch';
 import { SourcePicker, type SourceNavigation } from '../../../features/dashboard/components/SourcePicker';
 import { VARIABLE_ID_RE } from '../../../features/dashboard/document';
 import { CATEGORY_LABEL, CATEGORY_ORDER, useSymbolTypes } from '../../../features/dashboard/registry';
@@ -501,6 +501,7 @@ export const SymbolsPanel: React.FC<{
   const [q, setQ] = useState('');
   const [industry, setIndustry] = useState('');
   const [filter, setFilter] = useState<ShelfFilter>('all');
+  const customMatches = (customSymbols || []).filter((c) => normalizeSearch(c.name).includes(normalizeSearch(q.trim())));
   const needle = q.trim().toLowerCase();
   const groups = useMemo(() => {
     if (!catalog) return [];
@@ -538,7 +539,7 @@ export const SymbolsPanel: React.FC<{
       </div>
       <div className="flex-1 min-h-0 overflow-y-auto p-2 space-y-3">
         {loading && <p className="text-[12px] text-[#657794] p-2">Loading symbols…</p>}
-        {onImportClick && (
+        {onImportClick && filter === 'all' && !industry && (!needle || customMatches.length > 0) && (
           <section>
             <div className="flex items-center justify-between px-1 mb-1">
               <h3 className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">Custom</h3>
@@ -551,14 +552,15 @@ export const SymbolsPanel: React.FC<{
                 <Upload className="w-3 h-3" /> Import symbol
               </button>
             </div>
-            {customSymbols && customSymbols.length > 0 ? (
+            {customMatches.length > 0 ? (
               <div className="grid grid-cols-2 gap-1.5">
-                {customSymbols.map((c) => (
+                {customMatches.map((c) => (
                   <button
                     key={c.id}
                     type="button"
                     draggable
-                    title={c.name}
+                    aria-label={`Custom symbol ${c.name}`}
+                    title={`Custom symbol · ${c.name}`}
                     onDragStart={(e) => {
                       e.dataTransfer.setData('application/fx-custom-symbol', c.id);
                       e.dataTransfer.effectAllowed = 'copy';

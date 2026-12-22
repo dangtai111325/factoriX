@@ -1400,7 +1400,8 @@ const CanvasHeader: React.FC<{
       {!preview && (
         <div className="flex flex-wrap items-center gap-2 text-[11px] text-[#657794]">
           <span className="font-semibold text-[#334568]">
-            Desktop canvas · 12 columns
+            {doc.settings.layout_mode === 'canvas'
+              ? `Process Canvas · ${doc.objects?.length ?? 0} objects` : 'Desktop grid · 12 columns'}
           </span>
           {doc.widgets.length > 20 && (
             <span className="text-[#475569]">Chart animations paused (&gt;20 widgets)</span>
