@@ -148,8 +148,8 @@ class _LatestStateStore:
                     reasons = [r["reason_code"] for r in ordered]
                     uids = [r["event_uid"][:256] for r in ordered]
                     goods = [
-                        json.dumps({"v": r["value"]}, allow_nan=False) if (r["quality"] == "GOOD" and r["value"] is not None) else None
-                        for r in ordered
+                        encoded if r["quality"] == "GOOD" and r["value"] is not None else None
+                        for r, encoded in zip(ordered, val_jsons, strict=True)
                     ]
                     good_times = [
                         r["event_time"] if (r["quality"] == "GOOD" and r["value"] is not None) else None

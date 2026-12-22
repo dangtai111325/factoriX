@@ -363,16 +363,7 @@ class _PersistStage:
             managed_inputs: list[
                 tuple[CanonicalObservation, str | None, str | None, list[ManagedBindingTarget]]
             ] = []
-            ordered_committed = sorted(
-                committed_items,
-                key=lambda item: (
-                    item[1].obs.data_epoch,
-                    item[1].received_time,
-                    item[1].obs.source_sequence if item[1].obs.source_sequence is not None else -1,
-                    item[1].obs.event_uid,
-                ),
-            )
-            for _env, prep in ordered_committed:
+            for _env, prep in committed_items:
                 targets = cat.managed_targets_by_signal.get(prep.obs.signal_id)
                 if targets:
                     managed_inputs.append((prep.obs, prep.norm_quality, prep.reason_code, targets))
@@ -638,21 +629,7 @@ class _PersistStage:
             )
 
         # Feed committed observations & calculated outputs into LiveStateProvider in causal order
-        ordered_for_live = sorted(
-            committed_items,
-            key=lambda item: (
-                item[1].obs.data_epoch,
-                item[1].received_time,
-                item[1].obs.source_sequence if item[1].obs.source_sequence is not None else -1,
-                item[1].obs.event_uid,
-            ),
-        )
-        # The provider keeps only the newest state per signal, so feeding the newest committed
-        # observation of each signal gives the same final state at a fraction of the cost.
-        newest_for_live: dict[UUID, _PreparedObs] = {}
-        for _env, prep in ordered_for_live:
-            newest_for_live[prep.obs.signal_id] = prep
-        for prep in newest_for_live.values():
+        for prep in newest_prep.values():
             await self.live_provider.apply_observation(
                 prep.obs,
                 expected_interval_ms=prep.owned.get("expected_interval_ms"),
