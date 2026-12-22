@@ -614,8 +614,8 @@ async def test_load_edge_live_context_reads_scope_policy_without_writes(monkeypa
             "telemetry_generations": [{"active_epoch": 4}],
         }
     )
-    session = factory()
-    ctx = await LS.load_edge_live_context(session)
+    ctx = await LS.read_pg_live_context(factory)
+    session = factory.sessions[0]
     assert ctx is not None
     assert ctx.token == "decrypted-token"
     assert ctx.catalog_rev == 15
@@ -626,7 +626,8 @@ async def test_load_edge_live_context_reads_scope_policy_without_writes(monkeypa
     assert ctx.signal_resources == {SIGNAL_ID: RESOURCE_ID}
     assert ctx.model_resources == {MODEL_ID: RESOURCE_ID}
     assert ctx.ancestors == {RESOURCE_ID: ()}
-    assert all(stmt.lstrip().upper().startswith("SELECT") for stmt in session.statements)
+    assert session.statements[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+    assert all(stmt.lstrip().upper().startswith("SELECT") for stmt in session.statements[1:])
 
 
 # --------------------------------------------------------------------------- snapshot checkpoint
@@ -1533,3 +1534,59 @@ async def test_outer_loop_backoff_paused_and_cleanup() -> None:
     assert stats3.successful_handshakes == 1
     assert stats3.snapshots_applied == 1
     assert ws_holder["ws"].closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["snapshot", "latest"])
+async def test_epoch_change_before_read_requires_resnapshot_without_reading_old_rows(path: str) -> None:
+    ctx = _context(active_epoch=4)
+    factory = FakeFactory({"telemetry_generations": [{"active_epoch": 5}]})
+    with pytest.raises(LS.LiveSenderResync) as exc:
+        if path == "snapshot":
+            await LS.read_pg_committed_snapshot(factory, context=ctx, limits=LiveSessionLimits())
+        else:
+            await LS.read_pg_latest_for_keys(factory, context=ctx, keys=[LS.DirtyKey("signal", SIGNAL_ID)])
+    assert exc.value.code == "CONTEXT_CHANGED"
+    assert factory.sessions[0].rolled_back
+    assert not any("latest_signal_state" in sql or "model_state" in sql for sql in factory.sessions[0].statements)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [True, False])
+async def test_reconciliation_reads_once_and_preserves_newer_pending_sample(full: bool) -> None:
+    ctx = _context()
+    old = _sample()
+    newer = _sample(seq=5, value=8.0, received_time="2026-12-18T03:00:10.000Z", event_uid="e5")
+    reads = []
+
+    async def snapshot(context):
+        reads.append("all")
+        return [old]
+
+    async def latest(context, keys):
+        assert list(keys) == [LS.DirtyKey.from_sample(old)]
+        reads.append("keys")
+        return [old]
+
+    callbacks = _callbacks(ctx, enumerate_latest=snapshot if full else None, load_latest=latest)
+    sender = LS.EdgeLiveSender(callbacks)
+    sender.mark_dirty(newer)
+    await sender._reconcile_latest(ctx)
+    assert reads == (["all"] if full else ["keys"])
+    assert [entry.sample for entry in sender.dirty.entries()] == [newer]
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_propagates_epoch_fence_without_using_old_keys() -> None:
+    async def changed(context):
+        raise LS.LiveSenderResync("CONTEXT_CHANGED", "epoch changed")
+
+    async def forbidden(context, keys):
+        pytest.fail("a stale context cannot be reused for a second read")
+
+    sender = LS.EdgeLiveSender(_callbacks(enumerate_latest=changed, load_latest=forbidden))
+    sender.mark_dirty(_sample())
+    with pytest.raises(LS.LiveSenderResync) as exc:
+        await sender._reconcile_latest(_context())
+    assert exc.value.code == "CONTEXT_CHANGED"
+    assert len(sender.dirty) == 1

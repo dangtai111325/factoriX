@@ -144,3 +144,7 @@ Trong **Synchronization → Backfill**, chọn đúng nhà máy, loại lịch s
 Khi xem trước trên Center, hai mốc của khoảng đã nhận chỉ thể hiện dữ liệu đối chiếu được cho nguồn, loại lịch sử và thế hệ hiện tại. Vẫn có thể có khoảng trống ở giữa. Mốc trống hoặc ước tính chưa có nghĩa là chưa đủ thông tin. Kiểm tra dữ liệu còn được lưu ở Edge trước khi yêu cầu bù.
 
 Nếu có nhiều nhà máy cùng tên, đối chiếu mã nhận diện bên cạnh tên. Khi hủy, đọc trạng thái thực tế mà Center trả về. Công việc có thể vừa hoàn thành trước khi Center nhận yêu cầu hủy. Việc hủy không xóa dữ liệu đã chuyển. Nếu mất phản hồi, mở lại danh sách công việc trước khi quyết định gửi yêu cầu mới.
+
+### Khi thế hệ dữ liệu thay đổi trong lúc đồng bộ
+
+Nếu epoch đổi giữa lúc đọc cấu hình và lấy dữ liệu đã commit, Edge yêu cầu đồng bộ lại phiên Live. Có thể thấy trạng thái kết nối chuyển tiếp trong lúc nhận snapshot mới. Edge vẫn lấy các thay đổi theo thông báo. Khi đã đọc toàn bộ trạng thái mới nhất trong một lượt đối soát định kỳ, Edge không cần đọc lại cùng tập khóa trong lượt đó. Kiểm tra tuổi dữ liệu và tiến độ lịch sử riêng sau khi phiên ổn định. Không reset dữ liệu để xử lý một lần đổi epoch.

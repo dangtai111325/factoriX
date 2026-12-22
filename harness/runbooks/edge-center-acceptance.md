@@ -104,3 +104,13 @@ dashboard write. A successful guarded update returns the same dashboard, its
 document and exactly the next version. Version conflicts must remain distinct
 from an unconfirmed save. Check the draft or revision history before retrying.
 Keep HTTP 204 for deletion and valid JSON null where allowed by the endpoint.
+
+### Edge Live consistent reads
+
+Read peer, policy, resource mappings and generation together in a read-only
+repeatable-read transaction for the background sender. The activation path
+retains its existing transaction and advisory lock. Test epoch changes after
+context lookup but before a snapshot or a key refresh. A mismatch requires a
+new session and snapshot. A complete periodic enumeration replaces the
+same-cycle key refresh, without suppressing the independent notification feed.
+See apps/center/tests/unit/replication/test_live_sender.py.

@@ -7,8 +7,8 @@ from uuid import UUID
 
 from factorix.application.replication.live_cutover import activate_edge_after_snapshot
 from factorix.application.replication.live_sender import (
-    DirtyKey, EdgeLiveSender, LiveSenderCallbacks, LiveSenderConfig, load_edge_live_context,
-    read_pg_committed_snapshot, read_pg_latest_for_keys,
+    DirtyKey, EdgeLiveSender, LiveSenderCallbacks, LiveSenderConfig,
+    read_pg_committed_snapshot, read_pg_latest_for_keys, read_pg_live_context,
 )
 from factorix.platform.db import session_factory
 from factorix_core.contracts.replication_live import LiveSessionLimits
@@ -44,8 +44,7 @@ async def run_edge_live_worker() -> None:
     db = session_factory()
 
     async def context():
-        async with db() as session:
-            return await load_edge_live_context(session)
+        return await read_pg_live_context(db)
 
     async def latest(ctx, keys):
         return await read_pg_latest_for_keys(db, context=ctx, keys=keys)

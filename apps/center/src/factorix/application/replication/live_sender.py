@@ -886,6 +886,27 @@ async def load_edge_live_context(session: Any, *, now: datetime | None = None) -
     )
 
 
+async def read_pg_live_context(session_factory: Callable[[], Any]) -> EdgeLiveContext | None:
+    """Read trust, scope, policy and catalog from the same PostgreSQL snapshot."""
+    async with session_factory() as session:
+        if _is_postgres_session(session):
+            await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+        return await load_edge_live_context(session)
+
+
+async def _checked_live_epoch(session: Any, context: EdgeLiveContext) -> int:
+    row = await fetch_one(
+        session,
+        "SELECT active_epoch FROM telemetry_generations WHERE tenant_id = :tid",
+        {"tid": as_uuid(context.tenant_id)},
+    )
+    # Missing generation metadata represents the initial epoch, as in load_edge_live_context.
+    epoch = int((row or {}).get("active_epoch") or 1)
+    if epoch != context.active_epoch:
+        raise LiveSenderResync("CONTEXT_CHANGED", "Telemetry epoch changed before the committed read.")
+    return epoch
+
+
 async def collect_committed_pg_snapshot(
     session: Any,
     *,
@@ -894,12 +915,7 @@ async def collect_committed_pg_snapshot(
 ) -> list[LiveSample]:
     """Read committed latest signal/model state inside the caller's consistent transaction."""
     tenant_uuid = as_uuid(context.tenant_id)
-    epoch_row = await fetch_one(
-        session,
-        "SELECT active_epoch FROM telemetry_generations WHERE tenant_id = :tid",
-        {"tid": tenant_uuid},
-    )
-    snapshot_epoch = max(1, int((epoch_row or {}).get("active_epoch") or context.active_epoch or 1))
+    snapshot_epoch = await _checked_live_epoch(session, context)
     page_size = max(1, min(500, limits.max_snapshot_items))
     max_scan = max(limits.max_snapshot_items * 8, 40_000)
     scanned = 0
@@ -1016,12 +1032,7 @@ async def read_pg_latest_for_keys(
         if _is_postgres_session(session):
             await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
         try:
-            epoch_row = await fetch_one(
-                session,
-                "SELECT active_epoch FROM telemetry_generations WHERE tenant_id = :tid",
-                {"tid": tenant_uuid},
-            )
-            epoch = max(1, int((epoch_row or {}).get("active_epoch") or context.active_epoch or 1))
+            epoch = await _checked_live_epoch(session, context)
             for start in range(0, len(signal_ids), 500):
                 chunk = [as_uuid(item) for item in signal_ids[start : start + 500]]
                 rows = await fetch_all(
@@ -1258,7 +1269,6 @@ class _SessionState:
     nonce_seq: int = 0
     next_context_check: float = 0.0
     next_reconcile: float = 0.0
-    next_latest_refresh: float = 0.0
 
 
 class EdgeLiveSender:
@@ -1376,7 +1386,6 @@ class EdgeLiveSender:
             last_tx=now,
             next_context_check=now + max(self.config.scope_revalidate_s, 0.0),
             next_reconcile=now + max(self.config.reconcile_interval_s, 0.0),
-            next_latest_refresh=now + max(self.config.reconcile_interval_s, 0.0),
         )
         self.stats.successful_handshakes += 1
         _prune_dirty_for_context(self.dirty, context, self.stats)
@@ -1402,30 +1411,9 @@ class EdgeLiveSender:
                 continue
 
             # streaming phase
-            if self.callbacks.enumerate_latest is not None and now >= state.next_reconcile:
-                try:
-                    samples = await self.callbacks.enumerate_latest(context)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    raise LiveSenderError(
-                        "LATEST_ENUMERATION_FAILED",
-                        f"Latest enumeration failed ({self._error_code(exc)}).",
-                    ) from exc
-                self._mark_callback_samples(samples)
+            if now >= state.next_reconcile:
+                await self._reconcile_latest(context)
                 state.next_reconcile = now + max(self.config.reconcile_interval_s, 0.001)
-            if self.callbacks.load_latest is not None and len(self.dirty) and now >= state.next_latest_refresh:
-                try:
-                    samples = await self.callbacks.load_latest(context, self.dirty.keys())
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    raise LiveSenderError(
-                        "LATEST_REFRESH_FAILED",
-                        f"Committed latest refresh failed ({self._error_code(exc)}).",
-                    ) from exc
-                self._mark_callback_samples(samples)
-                state.next_latest_refresh = now + max(self.config.reconcile_interval_s, 0.001)
             if self.dirty.overflow:
                 raise LiveSenderResync("DIRTY_OVERFLOW", "Bounded dirty buffer overflowed; resnapshot required.")
 
@@ -1465,6 +1453,24 @@ class EdgeLiveSender:
             except TimeoutError:
                 continue
             await self._handle_incoming(ws, raw, state=state, context=context)
+
+    async def _reconcile_latest(self, context: EdgeLiveContext) -> None:
+        """A full enumeration already includes dirty keys. Never read both in one pass."""
+        enumerate_latest = self.callbacks.enumerate_latest
+        load_latest = self.callbacks.load_latest
+        try:
+            if enumerate_latest is not None:
+                samples = await enumerate_latest(context)
+            elif load_latest is not None and len(self.dirty):
+                samples = await load_latest(context, self.dirty.keys())
+            else:
+                return
+        except (asyncio.CancelledError, LiveSenderResync):
+            raise
+        except Exception as exc:
+            code = "LATEST_ENUMERATION_FAILED" if enumerate_latest is not None else "LATEST_REFRESH_FAILED"
+            raise LiveSenderError(code, f"Committed latest read failed ({self._error_code(exc)}).") from exc
+        self._mark_callback_samples(samples)
 
     async def _recv_until_dirty(self, ws: Any, timeout: float) -> Any:
         """Wake an idle sender on a committed sample. Never lose a simultaneous ACK."""
