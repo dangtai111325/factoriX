@@ -113,7 +113,7 @@ async def test_capture_quota_gap_and_prepared_to_ready(monkeypatch: pytest.Monke
         if "OCTET_LENGTH" in sql:
             return {"used_bytes": db_state["used_bytes"]}
         if "FROM replication_outbox" in sql and "event_key = :ek" in sql:
-            return next((r for r in db_state["outbox"] if r["event_key"] == params["ek"] and r["stream_kind"] == params["skind"]), None)
+            return next((r for r in db_state["outbox"] if r["ek"] == params["ek"] and r["skind"] == params["skind"]), None)
         if "INSERT INTO replication_checkpoints" in sql:
             k = (params["skind"], params["sgen"])
             nxt = db_state["seq"].get(k, 1)
@@ -163,6 +163,27 @@ async def test_capture_quota_gap_and_prepared_to_ready(monkeypatch: pytest.Monke
     )
     assert res_q["quota_gaps"] == 1 and len(db_state["gaps"]) == 1
     assert db_state["gaps"][0]["reason"] == "SYNC_CAPACITY_EXCEEDED"
+
+    # One duplicate at capacity is free. Only a prefix of this UTF-8 batch fits.
+    record = dict(stream_kind="signal_operational", source_kind="signal", source_id=sig_id,
+                  value_type="string", value="mét", event_time=datetime.now(timezone.utc))
+    db_state["used_bytes"] = 0
+    await capture_records(SimpleNamespace(), tenant_id=tenant_id, records=[dict(record, event_key="ev-2")])
+    size = db_state["outbox"][-1]["pbytes"]
+    assert size == len(db_state["outbox"][-1]["payload"].encode("utf-8"))
+    db_state["used_bytes"] = 1024**2 - size
+    batch = [dict(record, event_key=f"ev-{i}") for i in (2, 3, 4)]
+    limited = await capture_records(SimpleNamespace(), tenant_id=tenant_id, records=batch, backfill=True)
+    assert limited["captured"] == limited["deferred"] == limited["existing"] == 1
+    assert not limited["quota_gaps"] and len(db_state["gaps"]) == 1
+    assert [r["seq"] for r in db_state["outbox"]] == [1, 2, 3]
+    db_state["used_bytes"] = 1024**2 - size + 1
+    missing = await capture_records(SimpleNamespace(), tenant_id=tenant_id, records=batch)
+    assert missing["quota_gaps"] == 1 and missing["captured"] == 0
+    assert db_state["gaps"][-1]["cnt"] == 1
+    db_state["used_bytes"] = 0
+    await capture_records(SimpleNamespace(), tenant_id=tenant_id, records=batch)
+    assert [r["seq"] for r in db_state["outbox"]] == [1, 2, 3, 4]
 
 
 async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch_fence(monkeypatch: pytest.MonkeyPatch) -> None:

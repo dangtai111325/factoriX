@@ -171,8 +171,9 @@ async def capture_records(
     tenant_id: UUID,
     records: list[dict[str, Any]],
     confirm_ready: bool = True,
+    backfill: bool = False,
 ) -> dict[str, int]:
-    """Durably enqueue eligible canonical records into `replication_outbox` without any network call."""
+    """Enqueue canonical records. Backfill can resume at a blocked row instead of creating gaps."""
     if not records:
         return {"captured": 0, "skipped_policy": 0, "quota_gaps": 0}
 
@@ -227,52 +228,10 @@ async def capture_records(
         )
         used_bytes = int((usage_row or {}).get("used_bytes") or 0)
     quota_bytes = sync_quota_bytes()
-    if used_bytes >= quota_bytes:
-        grouped: dict[tuple[str, str | None, int], dict[str, Any]] = {}
-        for rec in records:
-            sk = str(rec.get("stream_kind") or "signal_operational")
-            sid = str(rec.get("source_id")) if rec.get("source_id") else None
-            ep = int(rec.get("source_epoch") or 1)
-            et = rec.get("event_time") or utcnow()
-            key = (sk, sid, ep)
-            bucket = grouped.get(key)
-            if bucket is None:
-                grouped[key] = {"from_ts": et, "to_ts": et, "count": 1}
-            else:
-                if et < bucket["from_ts"]:
-                    bucket["from_ts"] = et
-                if et > bucket["to_ts"]:
-                    bucket["to_ts"] = et
-                bucket["count"] += 1
-        now_gap = utcnow()
-        for (sk, sid, ep), b in grouped.items():
-            await execute(
-                session,
-                """
-                INSERT INTO replication_gap_ranges (
-                    id, tenant_id, origin_installation_id, mapped_source_id, stream_kind,
-                    source_epoch, from_ts, to_ts, reason, estimated_count, resolution, created_at, updated_at
-                )
-                VALUES (
-                    :id, :tid, :oid, :msid, :skind, :ep, :fts, :tts, :reason, :cnt, 'UNRESOLVED', :now, :now
-                )
-                """,
-                {
-                    "id": uuid4(),
-                    "tid": tenant_id,
-                    "oid": inst_id,
-                    "msid": UUID(sid) if sid else None,
-                    "skind": sk,
-                    "ep": ep,
-                    "fts": b["from_ts"],
-                    "tts": b["to_ts"],
-                    "reason": "SYNC_CAPACITY_EXCEEDED",
-                    "cnt": b["count"],
-                    "now": now_gap,
-                },
-            )
-        return {"captured": 0, "skipped_policy": 0, "quota_gaps": len(records)}
-
+    overflow: list[dict[str, Any]] = []
+    deferred = 0
+    existing = 0
+    blocked = 0
     ancestors_map = await load_resource_ancestors(session, tenant_id)
     captured = 0
     skipped = 0
@@ -280,7 +239,7 @@ async def capture_records(
     now = utcnow()
     state_val = "READY" if confirm_ready else "PREPARED"
 
-    for rec in records:
+    for index, rec in enumerate(records):
         stream_kind = str(rec["stream_kind"])
         if stream_kind not in ALL_STREAMS:
             skipped += 1
@@ -338,30 +297,12 @@ async def capture_records(
                     {"id": dup["id"], "now": now},
                 )
                 captured += 1
+            elif dup.get("state") in {"QUARANTINED", "FENCED", "REPAIR", "GAP"}:
+                blocked += 1
+            else:
+                existing += 1
             continue
 
-        ckpt = await fetch_one(
-            session,
-            """
-            INSERT INTO replication_checkpoints (
-                tenant_id, peer_installation_id, stream_kind, stream_generation,
-                contiguous_received, contiguous_applied, next_send_seq, updated_at
-            )
-            VALUES (:tid, :pid, :skind, :sgen, 0, 0, 2, :now)
-            ON CONFLICT (tenant_id, peer_installation_id, stream_kind, stream_generation) DO UPDATE SET
-                next_send_seq = replication_checkpoints.next_send_seq + 1,
-                updated_at = EXCLUDED.updated_at
-            RETURNING next_send_seq - 1 AS assigned_seq
-            """,
-            {
-                "tid": tenant_id,
-                "pid": as_uuid(trust["peer_installation_id"]),
-                "skind": stream_kind,
-                "sgen": stream_gen,
-                "now": now,
-            },
-        )
-        seq = int((ckpt or {}).get("assigned_seq") or 1)
         envelope = rec.get("payload") or canonical_record_envelope(
             installation_id=inst_id,
             tenant_id=tenant_id,
@@ -388,6 +329,36 @@ async def capture_records(
         )
         payload_str = canonical_json(envelope)
         payload_bytes = len(payload_str.encode("utf-8"))
+        # Check the exact UTF-8 size before allocating a sequence. Existing rows
+        # cost no additional bytes, even when the outbox is already full.
+        if used_bytes + added_bytes + payload_bytes > quota_bytes:
+            if backfill:
+                deferred = len(records) - index
+                break
+            overflow.append({**rec, "event_time": rec.get("event_time") or now})
+            continue
+        ckpt = await fetch_one(
+            session,
+            """
+            INSERT INTO replication_checkpoints (
+                tenant_id, peer_installation_id, stream_kind, stream_generation,
+                contiguous_received, contiguous_applied, next_send_seq, updated_at
+            )
+            VALUES (:tid, :pid, :skind, :sgen, 0, 0, 2, :now)
+            ON CONFLICT (tenant_id, peer_installation_id, stream_kind, stream_generation) DO UPDATE SET
+                next_send_seq = replication_checkpoints.next_send_seq + 1,
+                updated_at = EXCLUDED.updated_at
+            RETURNING next_send_seq - 1 AS assigned_seq
+            """,
+            {
+                "tid": tenant_id,
+                "pid": as_uuid(trust["peer_installation_id"]),
+                "skind": stream_kind,
+                "sgen": stream_gen,
+                "now": now,
+            },
+        )
+        seq = int((ckpt or {}).get("assigned_seq") or 1)
         chash = canonical_hash(envelope)
         await execute(
             session,
@@ -436,7 +407,24 @@ async def capture_records(
             {"b": added_bytes, "ptid": peer_trust_id},
         )
 
-    return {"captured": captured, "skipped_policy": skipped, "quota_gaps": 0}
+    if overflow:
+        for (kind, source, epoch), group in _group_gap_records(overflow).items():
+            await execute(
+                session,
+                """INSERT INTO replication_gap_ranges (
+                       id, tenant_id, origin_installation_id, mapped_source_id, stream_kind,
+                       source_epoch, from_ts, to_ts, reason, estimated_count, resolution, created_at, updated_at
+                   ) VALUES (:id, :tid, :oid, :msid, :skind, :ep, :fts, :tts,
+                             :reason, :cnt, 'UNRESOLVED', :now, :now)""",
+                {"id": uuid4(), "tid": tenant_id, "oid": inst_id, "msid": UUID(source) if source else None,
+                 "skind": kind, "ep": epoch, "fts": group["from_ts"], "tts": group["to_ts"],
+                 "reason": "SYNC_CAPACITY_EXCEEDED", "cnt": group["count"], "now": now},
+            )
+
+    result = {"captured": captured, "skipped_policy": skipped, "quota_gaps": len(overflow)}
+    if backfill:
+        result.update(existing=existing, blocked=blocked, deferred=deferred)
+    return result
 
 
 async def reconcile_outbox_byte_counters(session: AsyncSession) -> int:
