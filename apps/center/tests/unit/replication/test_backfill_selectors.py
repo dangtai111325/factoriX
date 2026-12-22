@@ -5,7 +5,8 @@ from uuid import uuid4
 
 import pytest
 
-from factorix.application.replication import delivery
+from factorix.application.replication import backfill_preview, delivery
+from factorix.application.replication.read_access import ReadGrant
 from factorix.modules import history_repository as history
 from factorix.platform.errors import AppError
 
@@ -29,7 +30,13 @@ async def test_filtered_preview_uses_exact_paths_and_selected_origin(monkeypatch
     end = start + timedelta(hours=1)
     monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "CENTER"}))
     read = AsyncMock(return_value={"rf": start, "rt": start})
-    monkeypatch.setattr(delivery, "fetch_one", read)
+    mapped = uuid4()
+    source = dict(center_id=mapped, origin_id=model, origin_installation_id=origin, origin_tenant_id=uuid4())
+    candidates = AsyncMock(return_value=[source])
+    monkeypatch.setattr(backfill_preview, "fetch_all", candidates)
+    grants = {mapped: ReadGrant(origin, "model", frozenset({"$.power", "$.unselected"}))}
+    monkeypatch.setattr(backfill_preview, "replica_grants", AsyncMock(return_value=grants))
+    monkeypatch.setattr(backfill_preview, "fetch_one", read)
 
     async def preview(origin_id):
         return await delivery.preview_backfill_coverage(
@@ -42,13 +49,25 @@ async def test_filtered_preview_uses_exact_paths_and_selected_origin(monkeypatch
     assert exc.value.code == "INVALID_BACKFILL_ORIGIN"
     result = await preview(origin)
     _, sql, params = read.call_args.args
-    assert "replication_inbox" in sql and "state = 'APPLIED'" in sql
-    assert "e.origin_installation_id = :oiid" in sql and params["oiid"] == origin
-    assert "f.model_id = e.origin_source_id AND f.field_path = e.payload_json #>> '{source,field_path}'" in sql
+    import json
+
+    assert "replication_inbox" in sql and "state='APPLIED'" in sql
+    assert "h.origin_epoch=p.epoch" in sql and "h.stream_kind=:hm" in sql
+    assert candidates.await_args.args[2] == {"tid": tenant, "kind": "model", "oiid": origin}
+    assert "jsonb_exists(p.fields, e.payload_json #>> '{source,field_path}')" in sql
+    assert json.loads(params["permitted"]) == [{
+        "mapped": str(mapped), "origin": str(origin), "otid": str(source["origin_tenant_id"]),
+        "source": str(model), "fields": ["$.power"],
+    }]
     assert params["hm"] == "model_recorded" and params["fts"] == start and params["tts"] == end
     assert result["already_replicated_range"] == {"from": start.isoformat(), "to": start.isoformat()}
     assert result["local_retained_range"] == {"from": None, "to": None}
     assert result["estimated_missing_records"] is None and result["policy_exclusions"] is None
+    for denied in [None, ReadGrant(uuid4(), "model", frozenset({"$.power"})),
+                   ReadGrant(origin, "model", frozenset({"$.other"}))]:
+        grants[mapped] = denied
+        assert (await preview(origin))["already_replicated_range"] == {"from": None, "to": None}
+    read.assert_awaited_once()
 
 
 @pytest.mark.asyncio

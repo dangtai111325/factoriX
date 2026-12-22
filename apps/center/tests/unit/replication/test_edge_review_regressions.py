@@ -865,9 +865,12 @@ async def test_backfill_preview_on_edge_and_center(monkeypatch: pytest.MonkeyPat
     assert edge["policy_exclusions"] == 1
     assert edge["local_retained_range"] == edge["already_replicated_range"] == {"from": start.isoformat(), "to": end.isoformat()}
     assert (await preview(end + timedelta(seconds=1), end + timedelta(days=1)))["estimated_missing_records"] == 0
+    from factorix.application.replication import backfill_preview
+
     profile.return_value = {"role": "CENTER"}
-    assert (await preview(start, end))["estimated_missing_records"] == 0
-    assert ":oiid" not in caps.call_args.args[1] and caps.call_args.args[2] == {"tid": tenant}
+    monkeypatch.setattr(backfill_preview, "fetch_all", caps)
+    assert (await preview(start, end))["estimated_missing_records"] is None
+    assert caps.call_args.args[2] == {"tid": tenant, "oiid": None, "kind": "signal"}
     with pytest.raises(delivery.AppError) as exc:
         await preview(end, start)
     assert exc.value.code == "INVALID_RANGE"

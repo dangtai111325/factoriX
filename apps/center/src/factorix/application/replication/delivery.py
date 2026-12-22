@@ -18,6 +18,7 @@ from factorix_core.tdengine.sql import quote_str, ts_iso_literal
 
 from factorix.application.fleet.endpoint_policy import fetch_peer_json
 from factorix.application.installation import get_profile
+from factorix.application.replication.backfill_preview import center_backfill_preview
 from factorix.application.replication.capture import (
     ALL_STREAMS,
     HISTORY_STREAMS,
@@ -3520,37 +3521,24 @@ async def preview_backfill_coverage(
     profile = await get_profile(session)
     role = str((profile or {}).get("role") or "EDGE").upper()
     sel = _backfill_selector(history_mode, selector)
+    if role != "EDGE":
+        return await center_backfill_preview(
+            session, tenant_id=tenant_id, origin_installation_id=origin_installation_id, history_mode=history_mode,
+            selector=sel, from_ts=from_ts, to_ts=to_ts,
+        )
     if sel:
         params: dict[str, Any] = {"tid": tenant_id, "hm": history_mode, "fts": from_ts, "tts": to_ts}
         joins = ""
-        if role == "EDGE":
-            local_origin = (profile or {}).get("installation_id")
-            if origin_installation_id is not None and (not local_origin or origin_installation_id != as_uuid(local_origin)):
-                raise AppError(422, "INVALID_BACKFILL_ORIGIN", "Choose this Edge as the backfill origin.")
-            source_id = "e.source_id"
-            evidence = "replication_outbox"
-            state = "ACKED"
-            verdict = ""
-            if "resource_ids" in sel:
-                joins = " JOIN signal_definitions s ON s.tenant_id = e.tenant_id AND s.id = e.source_id"
-                verdict += _selector_id_filter(sel, "resource_ids", "s.resource_id", params)
-        else:
-            if origin_installation_id is None:
-                raise AppError(422, "INVALID_BACKFILL_ORIGIN", "Choose an Origin Edge for a filtered backfill.")
-            params["oiid"] = origin_installation_id
-            source_id = "e.origin_source_id"
-            evidence = "replication_inbox"
-            state = "APPLIED"
-            verdict = " AND e.origin_installation_id = :oiid"
-            if "resource_ids" in sel:
-                joins = """
-                    JOIN replica_identity_map sm ON sm.tenant_id = e.tenant_id AND sm.origin_installation_id = e.origin_installation_id
-                        AND sm.origin_tenant_id = e.origin_tenant_id AND sm.origin_id = e.origin_source_id AND sm.kind = 'signal'
-                    JOIN replica_signals s ON s.tenant_id = e.tenant_id AND s.center_id = sm.center_id AND s.accessible = TRUE
-                    JOIN replica_identity_map r ON r.tenant_id = e.tenant_id AND r.origin_installation_id = e.origin_installation_id
-                        AND r.origin_tenant_id = e.origin_tenant_id AND r.center_id = s.mapped_resource_id AND r.kind = 'resource'
-                """
-                verdict += _selector_id_filter(sel, "resource_ids", "r.origin_id", params)
+        local_origin = (profile or {}).get("installation_id")
+        if origin_installation_id is not None and (not local_origin or origin_installation_id != as_uuid(local_origin)):
+            raise AppError(422, "INVALID_BACKFILL_ORIGIN", "Choose this Edge as the backfill origin.")
+        source_id = "e.source_id"
+        evidence = "replication_outbox"
+        state = "ACKED"
+        verdict = ""
+        if "resource_ids" in sel:
+            joins = " JOIN signal_definitions s ON s.tenant_id = e.tenant_id AND s.id = e.source_id"
+            verdict += _selector_id_filter(sel, "resource_ids", "s.resource_id", params)
         verdict += _selector_id_filter(sel, "signal_ids", source_id, params)
         verdict += _selector_id_filter(sel, "model_ids", source_id, params)
         verdict += _selector_field_filter(sel, source_id, "e.payload_json #>> '{source,field_path}'", params)
@@ -3577,96 +3565,54 @@ async def preview_backfill_coverage(
     estimated_missing: int | None = None
     policy_exclusions = 0
 
-    if role == "EDGE":
-        hp = get_history_provider()
-        if hp is not None and history_mode == "signal_operational":
-            ep = await _active_epoch_for(session, tenant_id)
-            try:
-                summary = await hp.storage_overview_metrics(tenant_id, active_epoch=ep, include_disk=False)
-            except TDEngineError as exc:
-                if not _is_missing_td_object(exc):
-                    raise AppError(503, "HISTORY_UNAVAILABLE", "Local history storage is temporarily unavailable.") from exc
-                summary = {}
-            oldest, newest = summary.get("oldest"), summary.get("newest")
-            local_retained_from = oldest.isoformat() if oldest else None
-            local_retained_to = newest.isoformat() if newest else None
-            if oldest and newest and (oldest >= to_ts or newest < from_ts):
-                estimated_missing = 0
-        if hasattr(session, "execute"):
-            acked = await fetch_one(
+    hp = get_history_provider()
+    if hp is not None and history_mode == "signal_operational":
+        ep = await _active_epoch_for(session, tenant_id)
+        try:
+            summary = await hp.storage_overview_metrics(tenant_id, active_epoch=ep, include_disk=False)
+        except TDEngineError as exc:
+            if not _is_missing_td_object(exc):
+                raise AppError(503, "HISTORY_UNAVAILABLE", "Local history storage is temporarily unavailable.") from exc
+            summary = {}
+        oldest, newest = summary.get("oldest"), summary.get("newest")
+        local_retained_from = oldest.isoformat() if oldest else None
+        local_retained_to = newest.isoformat() if newest else None
+        if oldest and newest and (oldest >= to_ts or newest < from_ts):
+            estimated_missing = 0
+    if hasattr(session, "execute"):
+        acked = await fetch_one(
+            session,
+            """
+            SELECT MIN(NULLIF(payload_json->>'event_time', '')::timestamptz) AS rf,
+                   MAX(NULLIF(payload_json->>'event_time', '')::timestamptz) AS rt
+            FROM replication_outbox
+            WHERE tenant_id = :tid AND stream_kind = :hm AND state = 'ACKED'
+            """,
+            {"tid": tenant_id, "hm": history_mode},
+        ) or {}
+        replicated_from = acked["rf"].isoformat() if acked.get("rf") else None
+        replicated_to = acked["rt"].isoformat() if acked.get("rt") else None
+        if estimated_missing is None:
+            gap = await fetch_one(
                 session,
                 """
-                SELECT MIN(NULLIF(payload_json->>'event_time', '')::timestamptz) AS rf,
-                       MAX(NULLIF(payload_json->>'event_time', '')::timestamptz) AS rt
-                FROM replication_outbox
-                WHERE tenant_id = :tid AND stream_kind = :hm AND state = 'ACKED'
+                SELECT SUM(estimated_count) AS est FROM replication_gap_ranges
+                WHERE tenant_id = :tid AND stream_kind = :hm AND resolution = 'UNRESOLVED'
+                  AND (from_ts IS NULL OR from_ts < :tts) AND (to_ts IS NULL OR to_ts >= :fts)
                 """,
-                {"tid": tenant_id, "hm": history_mode},
+                {"tid": tenant_id, "hm": history_mode, "fts": from_ts, "tts": to_ts},
             ) or {}
-            replicated_from = acked["rf"].isoformat() if acked.get("rf") else None
-            replicated_to = acked["rt"].isoformat() if acked.get("rt") else None
-            if estimated_missing is None:
-                gap = await fetch_one(
-                    session,
-                    """
-                    SELECT SUM(estimated_count) AS est FROM replication_gap_ranges
-                    WHERE tenant_id = :tid AND stream_kind = :hm AND resolution = 'UNRESOLVED'
-                      AND (from_ts IS NULL OR from_ts < :tts) AND (to_ts IS NULL OR to_ts >= :fts)
-                    """,
-                    {"tid": tenant_id, "hm": history_mode, "fts": from_ts, "tts": to_ts},
-                ) or {}
-                if int(gap.get("est") or 0) > 0:
-                    estimated_missing = int(gap["est"])
-            if profile and profile.get("installation_id"):
-                policy = await fetch_one(
-                    session,
-                    "SELECT default_mode, rules_json FROM sync_policies WHERE tenant_id = :tid AND origin_installation_id = :oid",
-                    {"tid": tenant_id, "oid": as_uuid(profile["installation_id"])},
-                ) or {}
-                policy_exclusions = sum(r.get("mode") == "LOCAL_ONLY" for r in (policy.get("rules_json") or []))
-                if not policy_exclusions and policy.get("default_mode") == "LOCAL_ONLY":
-                    policy_exclusions = 1
-    else:
-        params: dict[str, Any] = {"tid": tenant_id}
-        caps_filter = gap_filter = ""
-        if origin_installation_id is not None:
-            params["oiid"] = origin_installation_id
-            caps_filter = " AND m.origin_installation_id = :oiid"
-            gap_filter = " AND origin_installation_id = :oiid"
-        caps = await fetch_all(
-            session,
-            """
-            SELECT MIN(c.edge_retained_from) AS erf, MAX(c.edge_retained_to) AS ert,
-                   MIN(COALESCE(c.replicated_from, c.coverage_start)) AS rf,
-                   MAX(COALESCE(c.replicated_to, c.coverage_end)) AS rt,
-                   SUM(CASE WHEN c.policy_excluded OR c.effective_mode = 'LOCAL_ONLY' THEN 1 ELSE 0 END) AS excl
-            FROM replica_source_capabilities c
-            JOIN replica_identity_map m ON m.tenant_id = c.tenant_id AND m.center_id = c.mapped_source_id
-            WHERE c.tenant_id = :tid
-            """ + caps_filter,
-            params,
-        )
-        row = caps[0] if caps else {}
-        if row.get("erf"):
-            local_retained_from = row["erf"].isoformat()
-        if row.get("ert"):
-            local_retained_to = row["ert"].isoformat()
-        if row.get("rf"):
-            replicated_from = row["rf"].isoformat()
-        if row.get("rt"):
-            replicated_to = row["rt"].isoformat()
-        policy_exclusions = int(row.get("excl") or 0)
-        gap_row = await fetch_one(
-            session,
-            """
-            SELECT COALESCE(SUM(estimated_count), 0) AS est
-            FROM replication_gap_ranges
-            WHERE tenant_id = :tid AND stream_kind = :hm AND resolution = 'UNRESOLVED'
-              AND (from_ts IS NULL OR from_ts < :tts) AND (to_ts IS NULL OR to_ts >= :fts)
-            """ + gap_filter,
-            {**params, "hm": history_mode, "fts": from_ts, "tts": to_ts},
-        )
-        estimated_missing = int((gap_row or {}).get("est") or 0)
+            if int(gap.get("est") or 0) > 0:
+                estimated_missing = int(gap["est"])
+        if profile and profile.get("installation_id"):
+            policy = await fetch_one(
+                session,
+                "SELECT default_mode, rules_json FROM sync_policies WHERE tenant_id = :tid AND origin_installation_id = :oid",
+                {"tid": tenant_id, "oid": as_uuid(profile["installation_id"])},
+            ) or {}
+            policy_exclusions = sum(r.get("mode") == "LOCAL_ONLY" for r in (policy.get("rules_json") or []))
+            if not policy_exclusions and policy.get("default_mode") == "LOCAL_ONLY":
+                policy_exclusions = 1
 
     return {
         "history_mode": history_mode,
