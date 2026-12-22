@@ -366,12 +366,11 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
     return { recommended: rec, others: rest };
   }, [availableTypes, parent]);
 
-  // Keep the selected type valid for the chosen parent.
+  // Suggestions are advisory. Opening with a preselected parent must not
+  // silently assign a type from the previous parent or fallback catalog.
   useEffect(() => {
-    if (!isOpen) return;
-    const valid = availableTypes.some((item) => item.key === type);
-    if (!valid) setType(recommended[0]?.key || others[0]?.key || availableTypes[0]?.key || '');
-  }, [isOpen, availableTypes, recommended, others, type]);
+    if (isOpen && type && !availableTypes.some((item) => item.key === type)) setType('');
+  }, [isOpen, availableTypes, type]);
 
   // The key of a new type follows its name until the user edits it.
   useEffect(() => {
@@ -654,6 +653,7 @@ export const AddResourceModal: React.FC<AddResourceModalProps> = ({
                   onChange={(event) => setType(event.target.value)}
                   className={`${FIELD_BASE} ${FIELD_OK}`}
                 >
+                  <option value="" disabled>Select a type…</option>
                   {recommended.length > 0 && (
                     <optgroup label={`Suggested under ${resourceTypeLabel(parent?.type).toLowerCase()}`}>
                       {recommended.map((item) => (
