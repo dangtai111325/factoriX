@@ -48,3 +48,34 @@ Application 634c2fc, 2026-12-21 20:33:24 to 22:33:24 UTC. Keep the sample scope 
 - Visible Signals observations with a source clock covered 18 IDs from one origin and 22 from the other. Across the two runs, source to first DOM observation p95 was 2,157 and 2,166 ms on the Edges and 2,371 ms at Center. The two-second Edge goal remains open. Investigate acquisition phase and browser delivery independently. Do not claim first paint, all-ID timing, or WAN performance from these figures.
 - All 121 minute checks found 450 current signals per origin under five seconds old. There were no new database deadlocks or restarts. One OPC UA timeout and late response occurred. Monitor per-process memory beyond two hours before extrapolating.
 - Four operational history streams matched at Edge TDengine, Center ledger and Center TDengine for all 28,790 events, including the gap relative to a nominal 28,800 readings. Verify by identity even for unchanged values. The 1,440 Center Stored rows matched independently. Capture model snapshots promptly because their comparison window can be shorter.
+
+## Verify application replacement in place
+
+| Responsibility | Edge | Center | Shared |
+|---|---|---|---|
+| OT and history | Acquire, spool, ingest, authorize export and keep local history | Materialize permitted replica history and run local enterprise models | UI, identity, storage services and the application image |
+| Asset ownership | Mutate the local catalog and its ordered journal in one transaction | Keep a local parent and read-only per-origin projections | An installation keeps its own ID, tenant and storage |
+| Live | Send the newest authorized representation | Apply by origin and mapped ID | HTTP and HTTPS have separate hubs. Only the leader schedules writers |
+
+The source directory `apps/center` also contains Edge services. Verify the installation role and effective capabilities before selecting checks.
+
+1. Record commit, image ID, release metadata, schema head, installation and site aliases, ports, mounts, roles, peer and scope fingerprints. Prepare the original immutable image. Compare configuration without printing environment files. Build from a clean committed tree. Reject drift before stopping any app.
+2. For an approved interruption use the lower safe time across both outboxes and the shared disk. Subtract the measured recovery reserve, leave headroom and recheck after build. Check broker, inflight work, acquisition spool, gap count and active shares. Resume the original Center early if the margin falls. Do not treat raw capacity as a downtime budget.
+3. Stop only the target application gracefully. Verify exit, drain and loss counters before starting its replacement. Never run two collectors for one factory. Preserve data services, pairing, Agent state and control mounts. Roll back an incompatible app using the previous compatible image. Do not roll back just one database.
+4. Separately time readiness, latest acquisition, peer online, receipt, application and backlog drain. Compare stable UTC windows before, during and after the change. Distinguish source downtime, skipped observations, retained but unauthorized history and pending work. Recheck irreversible operations only with isolated fixtures.
+
+## Exercise the failure boundaries
+
+| UI action | Contract or effect | Verification |
+|---|---|---|
+| Backfill preview and create | POST /api/v1/sync/backfill/preview and POST /api/v1/sync/backfill | Reorder and remove a peer during preview. Pin origin and scope. One intent retries with one key. A changed request using the same key conflicts. |
+| Progress, Backfill and cancel | Inspect queue by origin and job state separately | Use 499, 500 and 501 rows, equal timestamps, quota at a UTF-8 boundary, interruption, changed policy, cancellation and a late progress report. Verify applied rows separately from COMPLETE. |
+| Signal edit or published dashboard mutation | Domain transaction plus catalog journal | Force journal failure in a fixture. Expect rollback and no success response. Recheck both peers after restore. |
+| Dashboard viewer and single-panel edit | Published revision, draft version, origin-specific history | Freeze an in-flight multi-origin request. Advance one epoch, resolve the old request last. Check the other series, selection, layout and unchanged widgets. |
+| Software Updates | GET /api/software-updates/status and signed Agent status | Compare managed and running revisions. A mismatch of full Git identifiers must block Apply. Do not trigger an update to verify status. |
+
+For coverage, expand each route into control, role, prerequisites, action, API, expected mutation, reload, cleanup and evidence. Count verified actions individually. A route visit proves only navigation.
+
+## Measure without confusing transport and display
+
+T0 source, T1 acquisition, T2 Edge commit, T3 send, T4 receive, T5 Center commit, T6 browser frame and T7 DOM render require the same origin, signal, epoch and event. Report missing source clocks, callback delay and observer overhead. A server ACK is never a DOM timestamp. Test both listeners. Compare the same factory across builds with matched window, protocol, load and policy. Classify as improved only beyond repeated control noise with confidence bounds and no correctness regression. Name inconclusive measurements separately from equivalence and regressions.

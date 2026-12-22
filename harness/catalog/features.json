@@ -137,7 +137,9 @@
       "apps/center/tests/unit/test_live_freshness.py",
       "apps/center/tests/unit/test_freshness_service.py",
       "apps/center/tests/contracts/test_freshness_matrix.py",
-      "apps/center/tests/integration/ingestion/test_live_state_5_protocols_e2e.py"
+      "apps/center/tests/integration/ingestion/test_live_state_5_protocols_e2e.py",
+      "apps/center/tests/unit/test_listener_reliability.py",
+      "apps/web/tests/liveStreamResync.test.ts"
     ],
     "summary": "Latest values come from a typed provider backed by TDengine LAST_ROW with a bounded LRU, freshness/effective status from FreshnessService, and pushes are coalesced per signal in the hub. The browser degrades to REST polling when no frame arrives within the documented window."
   },
@@ -387,7 +389,8 @@
       "apps/center/tests/unit/test_dashboard_canvas_and_symbols.py",
       "apps/center/tests/unit/test_dashboard_extra_registry.py",
       "apps/center/tests/unit/test_dashboard_api.py",
-      "apps/center/tests/integration/dashboards/test_dashboards_api.py"
+      "apps/center/tests/integration/dashboards/test_dashboards_api.py",
+      "apps/web/tests/dashboardEpoch.test.ts"
     ],
     "summary": "Read-side context that stores metadata only: strict document v1 models with legacy upgrade, a widget registry and Dynamic Property Engine served to the client, source resolution/capabilities, templates, publish/revision/restore/duplicate and import/export. Server coverage is broad; the TypeScript mirror and the studio UI have no test that any script or CI job executes."
   },
@@ -477,7 +480,12 @@
       "apps/center/tests/unit/replication/test_sync_engine_and_ack.py",
       "apps/center/tests/unit/replication/test_catalog_and_mounts.py",
       "apps/center/tests/unit/replication/test_edge_review_regressions.py",
-      "apps/center/tests/integration/test_edge_review_integration.py"
+      "apps/center/tests/integration/test_edge_review_integration.py",
+      "apps/center/tests/unit/replication/test_backfill_recovery.py",
+      "apps/center/tests/unit/replication/test_edge_delivery_recovery.py",
+      "apps/center/tests/unit/test_backfill_route.py",
+      "apps/center/tests/unit/test_catalog_backfill_transactions.py",
+      "apps/web/tests/syncRequests.test.ts"
     ],
     "summary": "Center-side fleet registry and pairing, Edge-side durable capture with a quota guard, Center durable inbox, dual ACK, epoch transition, backfill and read-only mirrored catalogs. The earlier Edge daemon path (edge-sync M2M, factorix_edge) is retired: its routes answer 410 and collector_mode=edge is ignored. Verification is unit gates plus an isolated-PostgreSQL scenario suite; no CI job runs two nodes end to end."
   },
@@ -751,6 +759,30 @@
       "apps/web/src/App.tsx"
     ],
     "tests": [],
-    "summary": "Placeholder only. App.tsx and the sidebar agree on /administration, but App.tsx also keeps a document-title entry for '/admin' that matches no registered route."
+    "summary": "The generic administration landing page and unfinished children are placeholders. Software Updates has its own implemented route and administrator checks."
+  },
+  {
+    "id": "software-updates",
+    "title": "Software Updates and per-installation Agent",
+    "domains": [
+      "web-console",
+      "installation-lifecycle",
+      "platform-runtime"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/web/src/pages/Administration/SoftwareUpdatesPage.tsx",
+      "apps/web/src/features/softwareUpdates/api.ts",
+      "apps/web/src/features/softwareUpdates/model.ts",
+      "apps/center/src/factorix/transport/http/routers/software_updates.py",
+      "apps/center/src/factorix/application/software_updates.py",
+      "apps/center/src/factorix/platform/update_gate.py",
+      "apps/bootstrap/src/apply_update.rs"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_software_updates.py",
+      "apps/web/tests/softwareUpdates.test.ts"
+    ],
+    "summary": "Administration → Software Updates shows the managed release and highlights a differing running Git revision. Check and Apply operate on this installation. Agent polling, preflight, commit and recovery remain host responsibilities."
   }
 ]

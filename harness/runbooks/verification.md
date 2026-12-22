@@ -17,3 +17,7 @@ Identify the relevant layer: unit tests cover bounded logic, contract tests cros
 - `SKIP`: legacy compatibility, not a passing required check. Preserve the docs-only product-test exception and explain actual skipped coverage.
 
 Use `firsthand`, `independently_reviewed`, `reported` or `unknown` for provenance, with sanitized evidence and observed revision/time where known. Do not upgrade reported evidence to firsthand. Required checks must pass; exceptions to scope must be explicit, not manufactured after failure. Verification, authorized technical disposition and owner business acceptance are separate; see [governance](../rules/governance.md).
+
+## Separate test results from operational readiness
+
+For a distributed change follow [Edge and Center acceptance](edge-center-acceptance.md). Attach the exact SHA, image, roles, UTC interval, prerequisites, action, expected and observed result, metric definition, test counts and redacted evidence. Use PASS, FAIL, PARTIAL, BLOCKED, NOT_RUN or NOT_APPLICABLE per check. Record readiness, rollback image, cleanup and missing checks separately. A skipped isolated test, a green unit suite and a successful deployment each describe different evidence.

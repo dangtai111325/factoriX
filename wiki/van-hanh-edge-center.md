@@ -128,3 +128,15 @@ Dải Live stream (Raw) và danh sách đã chọn hiển thị cùng nhãn ngu�
 Bản ứng dụng 634c2fc chạy trên cùng VPS trong hai giờ, mỗi nhà máy có 450 tín hiệu hoạt động. Mỗi Edge chia sẻ 448 nguồn ở Latest và hai nguồn RM-201 ở Full history. Việc cấp lịch sử là lựa chọn riêng trong demo. Center không tự nhận lịch sử của toàn bộ 900 tín hiệu.
 
 Trong lần đo này, 28.790 sự kiện lịch sử ở Edge khớp cả sổ nhận và kho vật lý Center. Mốc lý tưởng một mẫu mỗi giây là 28.800. Khi thấy thiếu mẫu, cần so sự kiện thật ở Edge, giờ nguồn và giờ thu trước khi yêu cầu backfill. Không tự tạo số liệu để lấp khoảng trống. P95 hiển thị tại hai Edge vẫn có lượt trên 2 giây. Đọc [phạm vi và giới hạn phép đo](../harness/runbooks/edge-center-acceptance.md#reference-run-on-the-two-plant-demo) trước khi dùng kết quả.
+
+### Kiểm tra khi dữ liệu đứng yên
+
+Mở cùng một tín hiệu trên Edge và Center. Kiểm tra nhãn Edge, đường dẫn thiết bị, chất lượng và **Last read**. Giá trị không đổi vẫn có thể được đọc đều. **Last change** có thể cũ hơn lần đọc gần nhất. Với OPC UA, thời gian tại nguồn còn phụ thuộc cách thiết bị đóng dấu thời gian. Một kết nối báo **Online** chưa chứng minh dữ liệu vừa về tới biểu đồ.
+
+Nếu chỉ một đường truy cập bị đứng, so sánh thời điểm đọc mới ở HTTP và HTTPS theo chính sách truy cập của nhà máy. Ghi lại mốc giờ, nguồn và trang gặp lỗi để người vận hành đối chiếu. Khi có thông báo mất sự kiện, trình duyệt yêu cầu lại trạng thái mới. Trên dashboard nhiều nhà máy, thay đổi thế hệ dữ liệu ở một Edge chỉ làm mới lịch sử thuộc nguồn đó.
+
+### Đọc tiến độ chuyển lịch sử
+
+Trong **Synchronization → Backfill**, chọn đúng nhà máy, loại lịch sử và khoảng giờ. Khi danh sách Edge đổi thứ tự, lựa chọn vẫn gắn với nhà máy cũ. Nếu nguồn biến mất, chọn lại và xem trước lần nữa. Khoảng truy vấn gồm mốc đầu, loại mốc cuối. Khi mất phản hồi, kiểm tra danh sách công việc trước. Gửi lại từ cùng biểu mẫu với yêu cầu giữ nguyên dùng lại mã yêu cầu. Sau khi đóng hoặc tải lại trang, kiểm tra công việc đã tạo trước khi gửi yêu cầu khác.
+
+**Progress** hiển thị hàng chờ theo nguồn. **COMPLETE** cho biết Edge đã xử lý xong việc tạo dữ liệu chuyển đi. Để xác nhận lịch sử đã về, kiểm tra tiến độ áp dụng, khoảng trống và bản ghi ở Center trong đúng khoảng thời gian. Khi hết dung lượng hàng chờ, Edge giữ vị trí để tiếp tục. Nếu nguồn hoặc quyền thay đổi, xem phần chưa hoàn tất và kiểm lại phạm vi trước khi yêu cầu mới. Việc chỉ chia sẻ dữ liệu mới nhất không tự tạo lịch sử cho các tín hiệu đó.

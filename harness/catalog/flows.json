@@ -545,7 +545,10 @@
       "apps/center/tests/unit/test_dashboard_service.py",
       "apps/center/tests/integration/dashboards/test_dashboards_api.py",
       "apps/center/tests/unit/test_freshness_service.py",
-      "apps/web/tests/dashboardExtra.test.ts"
+      "apps/web/tests/dashboardExtra.test.ts",
+      "apps/web/tests/dashboardEpoch.test.ts",
+      "apps/center/tests/unit/test_listener_reliability.py",
+      "apps/web/tests/liveStreamResync.test.ts"
     ],
     "failure": "A widget is stale while the Signals page is live, or it flickers between values and blanks. Causes to separate: the draft was edited but never published (the view reads the published revision); a binding did not resolve, so it was kept as unresolved metadata and publish stayed blocked; the widget needs history but its source reports no recorded capability, so only the latest value ever arrives; the socket dropped and the page is polling; or the widget was coalesced to only the newest value by design and a short-lived spike therefore never renders."
   },
@@ -1105,5 +1108,54 @@
     ],
     "failure": "An attachment outside the instance, a label or identity mismatch, a changed plan fingerprint or an incomplete uninstall in another mode all stop the operation with the objects preserved. Volume removal never claims a secure erase.",
     "tests": []
+  },
+  {
+    "id": "software-update-check",
+    "title": "Check a managed installation before updating",
+    "domains": [
+      "web-console",
+      "installation-lifecycle",
+      "platform-runtime"
+    ],
+    "keywords": [
+      "software updates",
+      "agent offline",
+      "check for updates",
+      "installed version",
+      "cập nhật phần mềm",
+      "OTA"
+    ],
+    "steps": [
+      {
+        "path": "apps/web/src/pages/Administration/SoftwareUpdatesPage.tsx",
+        "symbol": "SoftwareUpdatesPage",
+        "note": "Open the administrator page for the current installation."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/http/routers/software_updates.py",
+        "symbol": "software_update_check",
+        "note": "Administrator authentication and CSRF checks precede work."
+      },
+      {
+        "path": "apps/center/src/factorix/application/software_updates.py",
+        "symbol": "queue_check",
+        "note": "Queue one operation for the local Agent."
+      },
+      {
+        "path": "apps/center/src/factorix/transport/http/routers/software_updates.py",
+        "symbol": "software_update_agent_poll",
+        "note": "Signed Agent polls carry status and pending work."
+      },
+      {
+        "path": "apps/center/src/factorix/application/software_updates.py",
+        "symbol": "admin_status",
+        "note": "Compare reported release with runtime identity before considering Apply."
+      }
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_software_updates.py",
+      "apps/web/tests/softwareUpdates.test.ts"
+    ],
+    "failure": "An offline Agent, mismatched full Git revisions, busy state or obsolete plan requires revalidation. Never edit the Agent state or use Apply to install a development image."
   }
 ]

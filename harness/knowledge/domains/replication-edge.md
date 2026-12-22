@@ -97,3 +97,7 @@ The background leader reconciles a scoped snapshot once per active Edge trust be
 - On Center, Live authorization and heartbeat access the fleet row before trust. After the TDengine wait, the history materializer reserves that origin's fleet row for its progress update, then rechecks trust and scope. Snapshot activation reserves the same fleet row before modifying the projection. Retain per-origin advisory serialization for permission changes. A peer lock alone cannot serialize Live readers.
 - On Edge, both capture implementations reserve the trust row before allocating stream sequence numbers. Immediate delivery and receipt polling adjust pending bytes before checkpoint advancement in the same transaction, based only on guarded transitions.
 - For an acceptance run sample pg_stat_database.deadlocks at both boundaries on all three databases. Check deltas, blocked sessions, terminal checkpoint progress and queue depth. Group incidents by affected relations without saving connection details or SQL parameters. An increasing counter with healthy status warrants investigation.
+
+## Ownership and recovery
+
+Use [the acceptance runbook](../../runbooks/edge-center-acceptance.md) for deployment and measurement. Backfill uses a tenant request key, an immutable source selection for paging and a private scheduling marker for locally created jobs. A job may finish producing records while deliveries remain pending. Check retained gaps, quarantine and the applied ledger independently. The browser stream and inter-installation transport are different connections.
