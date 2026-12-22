@@ -51,6 +51,7 @@ async def _rows(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
                COALESCE(b.model_id, rm.center_id) AS model_id, b.model_field_path,
                COALESCE(b.signal_id, rs.center_id) AS signal_id, b.target_column,
                b.status AS binding_status, b.source_data_type,
+               b.policy_config_json, o.recording_json, s.raw_inherit, s.raw_policy_changed_at,
                o.physical_db, o.physical_name, o.parent_name, o.display_name, o.status AS object_status, o.tags_json,
                COALESCE(m.display_name, rm.name) AS model_name,
                COALESCE(m.resource_id, rm.mapped_resource_id) AS model_resource_id,
@@ -223,7 +224,9 @@ def _item(r: dict[str, Any], machine: dict[str, Any] | None) -> dict[str, Any]:
     return item
 
 
-async def recorded_items(session: AsyncSession, tenant_id: UUID) -> list[dict[str, Any]]:
+async def recorded_items(
+    session: AsyncSession, tenant_id: UUID, *, include_policy: bool = False,
+) -> list[dict[str, Any]]:
     rows = await _rows(session, tenant_id)
     if not rows:
         return []
@@ -235,7 +238,17 @@ async def recorded_items(session: AsyncSession, tenant_id: UUID) -> list[dict[st
         rid = _machine_of(r, resources, signal_res, model_cache)
         res = resources.get(rid) if rid else None
         machine = {"id": res["id"], "name": res["name"], "code": res["code"], "type_key": res["type_key"]} if res else None
-        out.append(_item(r, machine))
+        item = _item(r, machine)
+        if include_policy:
+            cfg = _json(r.get("policy_config_json"), {})
+            rec = _json(r.get("recording_json"), {})
+            item.update(
+                mode=cfg.get("mode") or rec.get("mode"),
+                interval_ms=cfg.get("interval_ms") or rec.get("interval_ms"),
+                raw_inherit=r.get("raw_inherit"),
+                raw_changed_at=iso_ms(r["raw_policy_changed_at"]) if r.get("raw_policy_changed_at") else None,
+            )
+        out.append(item)
     return out
 
 

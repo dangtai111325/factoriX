@@ -28,6 +28,8 @@ import asyncpg
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from factorix.modules.recording_overview import list_streams
+
 from factorix.application.collector.schemas import SignalBulkPropertiesIn
 from factorix.application.collector.signal_bulk import bulk_properties_signals
 from factorix.domain import body as B
@@ -539,6 +541,14 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback() -> 
             assert await _raw_values(td, db_name, sig_b, t0 - timedelta(seconds=1), t0 + timedelta(seconds=14)) == [2.0, 20.0]
 
             # Versioned bulk Raw ON for A/B: new Raw rows resume; the Off bucket stays a gap.
+            async with sa_maker() as session:
+                off = await list_streams(session, tenant_id, lane="raw", state="OFF")
+                assert {str(sig_a), str(sig_b)} <= {row["token"] for row in off["items"]}
+                assert all(row["state"] == "OFF" for row in off["items"])
+                assert await list_streams(session, tenant_id, lane="raw", state="OFF", page=999) == {
+                    **off, "page": 999, "items": [],
+                }
+
             await _set_raw_inherit(sa_maker, tenant_id, actor, versions, True)
             await _wait_catalog_invalidated(worker, tenant_id)
             await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=8, t_bucket=buckets[3], a_val=1000.0, b_val=2000.0, seq=40)
@@ -753,6 +763,13 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
             await service._register(session,tid,'subtable',alt_spec,{'bindings':alt_bindings},db,alternate,'fixture-alternate')
         await td.execute_sql(f"CREATE TABLE `{db}`.`{alternate}` (`ts` TIMESTAMP, `event_key` VARCHAR(64), `value_f64` DOUBLE, `quality` VARCHAR(16))")
         async with maker() as session:
+            overview = await list_streams(session, tid, lane="managed", kind="signal", search="Test Edge")
+            assert overview["total"] == 2
+            assert {r["subtable"] for r in overview["items"]} == {sigsub, alternate}
+            assert all(r["raw_policy"] is None for r in overview["items"])
+            assert all(r["origin_installation_id"] == str(origin) for r in overview["items"])
+            assert all(r["mode"] == signal_mode for r in overview["items"])
+            assert not (await list_streams(session, tid, lane="managed", search="missing_column"))["items"]
             ambiguous=await query_historian(session,tid,{**payload,'sources':[str(sig_mapped)]},history_provider=TDengineHistoryRepository(td))
             assert not ambiguous['series_list'][0]['points']
             assert len(ambiguous['series_list'][0]['recorded_in'])==2
@@ -764,6 +781,8 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
             with pytest.raises(AppError) as denied:
                 await query_historian(session,tid,payload,history_provider=TDengineHistoryRepository(td))
             assert denied.value.code=='NOT_FOUND'
+            hidden = await list_streams(session, tid, lane="managed", search="Test Edge")
+            assert hidden["total"] == 0 and hidden["items"] == []
             payload['sources']=[str(sig_mapped)]
             revoked=await query_historian(session,tid,payload,history_provider=TDengineHistoryRepository(td))
             assert revoked['series_list'][0]['points']==[]

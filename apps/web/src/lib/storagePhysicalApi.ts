@@ -518,8 +518,8 @@ export async function getTDTopology(params?: {
 
 // --- Databases ---
 
-export async function listDatabases(): Promise<PaginatedList<TDDatabase>> {
-  return api('/api/v1/storage/td/databases');
+export async function listDatabases(signal?: AbortSignal): Promise<PaginatedList<TDDatabase>> {
+  return api('/api/v1/storage/td/databases', { signal });
 }
 
 export async function getDatabase(nameOrId: string): Promise<TDDatabase> {
@@ -809,6 +809,50 @@ export async function publishStorageDraft(id: string, idempotencyKey?: string): 
 /** DELETE /api/v1/storage/td/drafts/{id} → state CANCELLED (contract H9; 404/405 on older servers). */
 export async function discardStorageDraft(id: string): Promise<{ id: string; state: string }> {
   return api(`/api/v1/storage/td/drafts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+}
+
+export interface RecordingStream {
+  recording?: string;
+  binding_status?: string;
+  token: string;
+  database: string;
+  subtable?: string;
+  column?: string;
+  origin_label?: string;
+  origin_installation_id?: string;
+  source_kind: 'signal' | 'model_field';
+  model_name?: string;
+  field_path?: string;
+  signal_key?: string;
+  label?: string;
+  machine?: { name?: string; code?: string } | null;
+  unit?: string | null;
+  raw_policy?: 'INHERIT' | 'OFF' | 'INSTALLATION_OFF' | null;
+  raw_changed_at?: string | null;
+  expected_interval_ms?: number | null;
+  managed_count?: number;
+  mode?: string | null;
+  interval_ms?: number | null;
+  state: string;
+  target_receipt?: {
+    pending: number;
+    failed: number;
+    first_ack: string | null;
+    last_ack: string | null;
+  } | null;
+}
+
+export interface RecordingPage {
+  items: RecordingStream[];
+  total: number;
+  page: number;
+  page_size: number;
+  raw_database: string;
+  raw_enabled: boolean;
+}
+
+export function listRecordingStreams(params: URLSearchParams, signal: AbortSignal): Promise<RecordingPage> {
+  return api(`/api/v1/storage/recording/streams?${params}`, { signal });
 }
 
 export interface RecordingStatus {

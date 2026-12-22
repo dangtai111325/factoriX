@@ -4,12 +4,13 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules import storage_model_recorder as SMR
+from factorix.modules.recording_overview import list_streams
 from factorix.modules.common import fetch_all, iso_ms
 
 from factorix.transport.http.routers.storage.common import _bindings_of, _require_db, tenant_db
@@ -31,6 +32,24 @@ def register(router: APIRouter, ctx: StorageRouterContext) -> None:
         """Managed writer health: outbox pending/failed, last write, errors (guide H12.3)."""
         tenant_id, _actor = ids(principal)
         return await SMR.recording_status(session, tenant_id)
+
+    @router.get("/api/v1/storage/recording/streams", tags=["storage"])
+    async def recording_streams(
+        lane: Literal["managed", "raw"] = "managed",
+        search: str = Query("", max_length=200),
+        kind: Literal["signal", "model_field"] | None = None,
+        state: str | None = Query(None, max_length=32),
+        page: int = Query(1, ge=1, le=1_000_000),
+        page_size: int = Query(25, ge=1, le=100),
+        principal: dict[str, Any] = Depends(admin_dep),
+        session: AsyncSession = Depends(db_dep),
+    ) -> dict[str, Any]:
+        """Authorized recording policies and retained writer receipts, never inferred samples."""
+        tenant_id, _actor = ids(principal)
+        return await list_streams(
+            session, tenant_id, lane=lane, search=search, kind=kind,
+            state=state, page=page, page_size=page_size,
+        )
 
     @router.get("/api/v1/storage/recording/failures", tags=["storage"])
     async def recording_failures(

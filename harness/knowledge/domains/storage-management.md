@@ -17,6 +17,15 @@ The Storage Designer: a declarative document that describes databases, super tab
 - [apps/center/src/factorix/modules/storage_topology.py](../../../apps/center/src/factorix/modules/storage_topology.py)
 - [apps/center/src/factorix/transport/http/routers/storage/router.py](../../../apps/center/src/factorix/transport/http/routers/storage/router.py)
 
+- [Recording policies and target receipts](../../../apps/center/src/factorix/modules/recording_overview.py)
+- [Operator view](../../../apps/web/src/pages/storage-management/RecordingOverview.tsx)
+
+## Verify a recording
+
+The operator view defaults to Managed. Check each exact column via Historian, including when two targets use one Signal. A configured binding and a retained table confirmation do not prove that a specific column has a stored sample. Direct Signal writes can bypass the model outbox. Filter mirror sources with the current Historian grants before displaying counts, search results or provenance. Local Raw belongs to the owning installation.
+
+Run [the integration tests for Raw and Managed](../../../apps/center/tests/integration/ingestion/test_raw_inherit_managed_e2e.py) only against isolated test services. Cover opt-out, restoration, interval and change policies, physical readback and revocation. Keep the database identifier unchanged when toggling system storage visibility.
+
 ## Where the data lives
 
 - The design document is stored as a draft, then as an immutable published revision.
