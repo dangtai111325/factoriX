@@ -156,7 +156,7 @@ export function toPlain(node: JNode): unknown {
   }
 }
 
-const IDENT = /^[A-Za-z_$][A-Za-z0-9_$]*$/;
+const IDENT = /^[A-Za-z_][A-Za-z0-9_]*$/;
 
 /** Append a key or index to a JSONPath, using bracket notation for keys such as "line-01". */
 export function childPath(parent: string, key: string | number): string {
@@ -167,44 +167,50 @@ export function childPath(parent: string, key: string | number): string {
 
 type Segment = string | number;
 
-/** Parse a simple JSONPath ($, .key, ["key"], ['key'], [n]). Returns null for unsupported syntax. */
-export function parsePath(path: string): Segment[] | null {
-  const p = path.trim();
-  if (!p.startsWith('$')) return null;
-  const out: Segment[] = [];
-  let i = 1;
-  while (i < p.length) {
-    if (p[i] === '.') {
-      const m = /^\.([A-Za-z_$][A-Za-z0-9_$-]*)/.exec(p.slice(i));
-      if (!m) return null;
-      out.push(m[1]);
-      i += m[0].length;
-    } else if (p[i] === '[') {
-      const rest = p.slice(i);
-      const num = /^\[(\d+)\]/.exec(rest);
-      if (num) {
-        out.push(Number(num[1]));
-        i += num[0].length;
-        continue;
-      }
-      const dq = /^\["((?:[^"\\]|\\.)*)"\]/.exec(rest);
-      if (dq) {
-        out.push(JSON.parse(`"${dq[1]}"`) as string);
-        i += dq[0].length;
-        continue;
-      }
-      const sq = /^\['((?:[^'\\]|\\.)*)'\]/.exec(rest);
-      if (sq) {
-        out.push(sq[1].replace(/\\'/g, "'"));
-        i += sq[0].length;
-        continue;
-      }
-      return null;
-    } else {
-      return null;
+type PathToken = Segment | null;
+
+/** Match the collector's restricted JSONPath grammar. null tokens denote array wildcards. */
+function tokenize(path: string): PathToken[] | null {
+  const input = path.trim();
+  if (!input.startsWith('$') || Array.from(input).length > 512) return null;
+  const tokens: PathToken[] = [];
+  let wildcard = false;
+  let index = 1;
+  while (index < input.length) {
+    if (input[index] === '.') {
+      index++;
+      if (input[index] === '[') continue;
+      const key = /^[\p{L}\p{N}\p{M}_]+/u.exec(input.slice(index))?.[0];
+      if (!key || !/^(?:[\p{ID_Start}_]\p{ID_Continue}*|[\p{L}\p{N}_]+)$/u.test(key)) return null;
+      tokens.push(key);
+      index += key.length;
+      continue;
     }
+    const bracket = /^\[\s*(?:"((?:[^"\\]|\\.)*)"|'((?:[^'\\]|\\.)*)'|(-?\d+|\*))\s*\]/u.exec(input.slice(index));
+    if (!bracket) return null;
+    const [, doubleQuoted, singleQuoted, subscript] = bracket;
+    if (subscript === '*') {
+      if (wildcard) return null;
+      wildcard = true;
+      tokens.push(null);
+    } else if (subscript !== undefined) {
+      tokens.push(Number(subscript));
+    } else {
+      tokens.push((doubleQuoted ?? singleQuoted).replace(/\\(.)/gu, '$1'));
+    }
+    index += bracket[0].length;
   }
-  return out;
+  return tokens;
+}
+
+export function validMappingPath(path: string): boolean {
+  return tokenize(path) !== null;
+}
+
+/** Preview only a single value. Wildcards are resolved by the collector. */
+export function parsePath(path: string): Segment[] | null {
+  const tokens = tokenize(path);
+  return tokens?.every((token): token is Segment => token !== null) ? tokens : null;
 }
 
 /** Resolve a simple JSONPath in a node tree. Returns undefined when not found. */
@@ -215,7 +221,7 @@ export function evaluateNode(root: JNode, path: string): JNode | undefined {
   for (const seg of segments) {
     if (!cur) return undefined;
     if (typeof seg === 'number') {
-      cur = cur.kind === 'array' ? cur.items[seg] : undefined;
+      cur = cur.kind === 'array' ? cur.items[seg < 0 ? cur.items.length + seg : seg] : undefined;
     } else {
       cur = cur.kind === 'object' ? cur.entries.find(([k]) => k === seg)?.[1] : undefined;
     }

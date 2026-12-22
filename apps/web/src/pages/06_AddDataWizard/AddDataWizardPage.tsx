@@ -52,6 +52,7 @@ import {
   inferDataType,
   nodePreview,
   parseOrderedJson,
+  validMappingPath,
 } from './jsonTree';
 import {
   AddressSettings,
@@ -452,6 +453,9 @@ export const AddDataWizardPage: React.FC = () => {
     }
     setConnDetail(null);
     setSelectedConnectionId(id);
+    setMqttTopicFilter('');
+    setHttpPath('');
+    invalidateTest();
     setSamples([]);
     setDiscovered(null);
     chooseJob('', null);
@@ -465,34 +469,26 @@ export const AddDataWizardPage: React.FC = () => {
   // ---------------------------------------------------------------- Step 3 helpers
   const connectionSignals = useMemo(() => signals.filter((s) => s.sourceConnectionId === selectedConnectionId), [signals, selectedConnectionId]);
 
-  /** Addresses already used on this connection, rewritten to the target machine code where possible. */
+  // Only show real addresses. Replacing a machine code cannot infer its zone or line.
   const addressSuggestions = useMemo(() => {
-    if (!targetResource) return [] as string[];
-    const out = new Set<string>();
+    if (!targetResource) return [];
     const field = protocol === 'mqtt' ? 'topic' : 'path';
-    connectionSignals.forEach((s) => {
-      const value = String((s.addressJson as Record<string, unknown> | undefined)?.[field] || '');
-      if (!value) return;
-      const owner = resources.find((r) => r.id === s.resourceId);
-      if (owner?.code && owner.code !== targetResource.code && value.includes(owner.code)) {
-        out.add(value.split(owner.code).join(targetResource.code));
-      } else if (owner?.id === targetResource.id) {
-        out.add(value);
-      }
-    });
-    if (protocol === 'mqtt') {
-      const cfgTopics = (connDetail?.config_json?.topics as string[] | undefined) || [];
-      cfgTopics.forEach((t) => out.add(t));
-      (discovered || []).filter((t) => t.includes(targetResource.code)).forEach((t) => out.add(t));
+    const addresses = new Set<string>();
+    for (const signal of connectionSignals) {
+      if (signal.resourceId !== targetResource.id) continue;
+      const value = (signal.addressJson as Record<string, unknown> | undefined)?.[field];
+      if (typeof value === 'string' && value.trim()) addresses.add(value);
     }
-    return Array.from(out).slice(0, 12);
-  }, [connectionSignals, connDetail, discovered, protocol, resources, targetResource]);
-
-  useEffect(() => {
-    if (currentStep !== 3) return;
-    if (protocol === 'mqtt' && !mqttTopicFilter && addressSuggestions.length) setMqttTopicFilter(addressSuggestions[0]);
-    if (protocol === 'http' && !httpPath && addressSuggestions.length) setHttpPath(addressSuggestions[0]);
-  }, [currentStep, protocol, addressSuggestions, mqttTopicFilter, httpPath]);
+    if (protocol === 'mqtt') {
+      const topics = connDetail?.config_json?.topics;
+      if (Array.isArray(topics)) {
+        for (const topic of topics) {
+          if (typeof topic === 'string' && topic.trim()) addresses.add(topic);
+        }
+      }
+    }
+    return [...addresses].slice(0, 12);
+  }, [connectionSignals, connDetail, protocol, targetResource]);
 
   const handleDiscoverTopics = async () => {
     if (!selectedConnectionId) return;
@@ -795,8 +791,8 @@ export const AddDataWizardPage: React.FC = () => {
       setRowsError('The timestamp node ID is not a valid node ID.');
       return false;
     }
-    if (isJson && timestampMode === 'custom' && !timestampPath.trim().startsWith('$')) {
-      setRowsError('The timestamp JSONPath starts with $.');
+    if (isJson && timestampMode === 'custom' && !validMappingPath(timestampPath)) {
+      setRowsError('Enter a complete timestamp JSONPath, for example $.source_timestamp.');
       return false;
     }
     return !result.hasError && result.rows.length > 0;
@@ -1405,7 +1401,7 @@ export const AddDataWizardPage: React.FC = () => {
                 <div className="flex items-center justify-between mb-1">
                   <label className={labelCls} htmlFor="wiz-topic">Topic filter*</label>
                   <div className="flex items-center gap-3">
-                    <button type="button" onClick={() => { setMqttTopicFilter('#'); setAddressError(null); }} className="text-blue-600 hover:underline text-[11px] font-semibold">
+                    <button type="button" onClick={() => { setMqttTopicFilter('#'); setAddressError(null); invalidateTest(); }} className="text-blue-600 hover:underline text-[11px] font-semibold">
                       Use the broker root (#)
                     </button>
                     <button type="button" disabled={discovering} onClick={() => void handleDiscoverTopics()} className="text-blue-600 hover:underline text-[11px] font-semibold disabled:opacity-50">
@@ -1429,10 +1425,10 @@ export const AddDataWizardPage: React.FC = () => {
               </div>
               {addressSuggestions.length > 0 && (
                 <div>
-                  <span className={labelCls}>Suggested for {targetResource?.code}</span>
+                  <span className={labelCls}>Existing addresses</span>
                   <div className="flex flex-wrap gap-1.5">
                     {addressSuggestions.map((t) => (
-                      <button key={t} type="button" onClick={() => { setMqttTopicFilter(t); setAddressError(null); }} className={`px-2 py-0.5 rounded border font-mono text-[11px] ${mqttTopicFilter === t ? 'border-blue-500 bg-blue-50' : 'border-slate-200 hover:border-blue-400'}`}>
+                      <button key={t} type="button" onClick={() => { setMqttTopicFilter(t); setAddressError(null); invalidateTest(); }} className={`px-2 py-0.5 rounded border font-mono text-[11px] ${mqttTopicFilter === t ? 'border-blue-500 bg-blue-50' : 'border-slate-200 hover:border-blue-400'}`}>
                         {t}
                       </button>
                     ))}
@@ -1445,7 +1441,7 @@ export const AddDataWizardPage: React.FC = () => {
                   <span className={labelCls}>Topics seen on the broker ({discovered.length})</span>
                   <div className="max-h-48 overflow-y-auto border border-slate-200 rounded-lg divide-y divide-slate-100">
                     {discovered.map((t) => (
-                      <button key={t} type="button" onClick={() => { setMqttTopicFilter(t); setAddressError(null); }} className={`w-full text-left px-2 py-1 font-mono text-[11px] ${mqttTopicFilter === t ? 'bg-blue-50 font-bold' : 'hover:bg-slate-50'} ${targetResource && t.includes(targetResource.code) ? 'text-blue-800' : 'text-[#111B37]'}`}>
+                      <button key={t} type="button" onClick={() => { setMqttTopicFilter(t); setAddressError(null); invalidateTest(); }} className={`w-full text-left px-2 py-1 font-mono text-[11px] ${mqttTopicFilter === t ? 'bg-blue-50 font-bold' : 'hover:bg-slate-50'} ${targetResource && t.includes(targetResource.code) ? 'text-blue-800' : 'text-[#111B37]'}`}>
                         {t}
                       </button>
                     ))}
@@ -1480,7 +1476,7 @@ export const AddDataWizardPage: React.FC = () => {
               {addressSuggestions.length > 0 && (
                 <div className="flex flex-wrap gap-1.5">
                   {addressSuggestions.map((p) => (
-                    <button key={p} type="button" onClick={() => setHttpPath(p)} className={`px-2 py-0.5 rounded border font-mono text-[11px] ${httpPath === p ? 'border-blue-500 bg-blue-50' : 'border-slate-200 hover:border-blue-400'}`}>
+                    <button key={p} type="button" onClick={() => { setHttpPath(p); invalidateTest(); }} className={`px-2 py-0.5 rounded border font-mono text-[11px] ${httpPath === p ? 'border-blue-500 bg-blue-50' : 'border-slate-200 hover:border-blue-400'}`}>
                       {p}
                     </button>
                   ))}
@@ -2014,7 +2010,8 @@ export const AddDataWizardPage: React.FC = () => {
                     <tr className="bg-slate-50 border-b border-slate-200 text-[#657794] font-semibold">
                       <th className="py-2 px-3">Key</th>
                       <th className="py-2 px-3">Address</th>
-                      <th className="py-2 px-3">Datatype</th>
+                      <th className="py-2 px-3">Data type</th>
+                      <th className="py-2 px-3">Unit</th>
                       <th className="py-2 px-3">Value read</th>
                     </tr>
                   </thead>
@@ -2024,6 +2021,7 @@ export const AddDataWizardPage: React.FC = () => {
                         <td className="py-1.5 px-3 font-semibold text-[#111B37]">{row.key}</td>
                         <td className="py-1.5 px-3 text-[#657794] break-all">{buildAddressSummary(row, protocol)}</td>
                         <td className="py-1.5 px-3">{row.dataType}</td>
+                        <td className="py-1.5 px-3 break-all">{row.unit.trim() || '—'}</td>
                         <td className={`py-1.5 px-3 break-all ${liveValues[row.id] !== undefined ? 'text-emerald-700' : 'text-slate-400'}`}>{liveValues[row.id] ?? 'not returned'}</td>
                       </tr>
                     ))}
