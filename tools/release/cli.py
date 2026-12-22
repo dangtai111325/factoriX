@@ -62,9 +62,6 @@ def build(args, root: Path) -> dict:
         elif version in index["releases"] or (root / "qualified" / version).exists() or (root / "candidates" / version).exists():
             raise FileExistsError(f"Release version {version} already exists; choose a new version")
         build_key = f"{version}-r{build_id}" if build_id else version
-        app_alias = f"factorix/appliance:{build_key}"
-        if images.image_id(app_alias) is not None:
-            raise FileExistsError(f"Docker alias {app_alias} already exists; refusing to overwrite it")
         started = utc()
         with tempfile.TemporaryDirectory(prefix=f"build-{version}-", dir=root / "staging") as tmp:
             work = Path(tmp); src = work / "source"
@@ -72,6 +69,15 @@ def build(args, root: Path) -> dict:
             ota_channel = None
             if profile == "online" and rebuild_from is None:
                 ota_channel = ota_profile.prepare_archive(src, version, staging_root=staging_root)
+            elif rebuild_from is not None:
+                # Legacy installer-only rebuilds must never inherit a new embedded trust root.
+                (src / "apps/bootstrap/src/ota-trust-root.json").write_bytes(b"null\n")
+            # An earlier installer-only build may already own the plain version tag.
+            # Never reuse or replace it, even on a clean install of the OTA baseline.
+            tag = f"{version}-ota-{commit[:12]}" if ota_channel else build_key
+            app_alias = f"factorix/appliance:{tag}"
+            if images.image_id(app_alias) is not None:
+                raise FileExistsError(f"Docker alias {app_alias} already exists; refusing to overwrite it")
             builder.ensure_builder()
             builder.build_launchers(src, work / "bin")
             builder.require_capacity(root)

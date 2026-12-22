@@ -680,7 +680,7 @@ def test_online_build_exports_only_app_and_merges_dependency_pins(tmp_path: Path
     src_lock = ROOT / "infrastructure/distribution/image-lock.json"
     app_config = "sha256:" + hashlib.sha256(b"online-app-config").hexdigest()
     app_manifest = "sha256:" + hashlib.sha256(b"online-app-manifest").hexdigest()
-    app_alias = f"factorix/appliance:{VERSION}"
+    app_alias = f"factorix/appliance:{VERSION}-ota-{COMMIT[:12]}"
     captured = {}
     original_make_manifest = manifest.make_manifest
     state = {"ids": [None, app_config]}

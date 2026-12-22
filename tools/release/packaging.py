@@ -112,6 +112,13 @@ def assemble(source: Path, binaries: Path, root: Path, manifest: dict, info: dic
     shutil.copyfile(templates / "THIRD-PARTY-NOTICES.txt", root / "licenses/THIRD-PARTY-NOTICES.txt")
     for name in ("README.md", "README.html", "RELEASE-NOTES.md"):
         text = (templates / name).read_text(encoding="utf-8")
+        guidance = (
+            "In Administration → Software Updates, an administrator can check for signed application "
+            "updates and approve a restart. Keep the host Update Agent running. Plan for a short "
+            "interruption to collection and the web interface. Storage services are not replaced."
+            if ota else "This package does not include an Update Agent. Use the installer for a new installation."
+        )
+        text = text.replace("@UPDATE_GUIDANCE@", guidance)
         (root / name).write_text(text.replace("@VERSION@", manifest["version"]).replace("@COMMIT@", manifest["source_commit"]), encoding="utf-8")
     dump(root / "release/manifest.json", manifest)
     dump(root / "release/build-info.json", info)
