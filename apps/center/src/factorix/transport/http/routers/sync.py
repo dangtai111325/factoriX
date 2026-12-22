@@ -36,6 +36,7 @@ from factorix.application.replication import (
     run_edge_sender_cycle,
 )
 from factorix.modules.common import as_uuid, fetch_all, parse_uuid
+from factorix.application.replication.delivery import public_backfill_job
 from factorix.modules.history_repository import get_history_provider
 from factorix.platform.errors import AppError
 from factorix.transport.http.deps import _commit_now, _ids, admin, db_session
@@ -245,7 +246,7 @@ async def sync_backfill_list(
         "SELECT * FROM replication_backfill_jobs WHERE tenant_id = :tid ORDER BY created_at DESC LIMIT 100",
         {"tid": tenant_id},
     )
-    return {"items": [{**r, "id": str(r["id"]), "origin_installation_id": str(r["origin_installation_id"])} for r in rows]}
+    return {"items": [public_backfill_job(row) for row in rows]}
 
 
 @router.post("/api/v1/sync/backfill/preview")
@@ -286,12 +287,14 @@ async def sync_backfill_create(
         actor_id=actor_id,
         origin_installation_id=oiid,
         client_request_id=body.client_request_id or uuid4().hex,
+        local_edge=is_edge,
         selector=body.selector,
         history_mode=body.history_mode,
         from_ts=body.from_ts,
         to_ts=body.to_ts,
     )
-    if is_edge:
+    created = job.pop("_created")
+    if is_edge and created:
         job = await run_backfill_job_on_edge(session, tenant_id=tenant_id, job_id=parse_uuid(job["id"]))
     await _commit_now(session)
     return job

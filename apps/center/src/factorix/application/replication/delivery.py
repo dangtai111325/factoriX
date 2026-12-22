@@ -2603,7 +2603,7 @@ def _backfill_selector(history_mode: str, selector: dict[str, Any] | None) -> di
             if key not in allowed[history_mode] or not isinstance(values, list) or not values:
                 raise ValueError
             if key != "model_fields":
-                normalized[key] = list(dict.fromkeys(str(UUID(value)) for value in values if isinstance(value, str)))
+                normalized[key] = sorted({str(UUID(value)) for value in values if isinstance(value, str)})
                 if any(not isinstance(value, str) for value in values):
                     raise ValueError
                 continue
@@ -2638,6 +2638,16 @@ def _selector_field_filter(selector: dict[str, Any], model_column: str, path_col
     )"""
 
 
+def public_backfill_job(row: dict[str, Any]) -> dict[str, Any]:
+    """Worker scheduling state is private to the installation that accepted the request."""
+    result = {**row, "id": str(row["id"]), "origin_installation_id": str(row["origin_installation_id"])}
+    if "coverage_json" in result:
+        result["coverage_json"] = {
+            key: value for key, value in (row.get("coverage_json") or {}).items() if not key.startswith("_")
+        }
+    return result
+
+
 async def create_backfill_job(
     session: AsyncSession,
     *,
@@ -2649,18 +2659,11 @@ async def create_backfill_job(
     history_mode: str,
     from_ts: datetime,
     to_ts: datetime,
+    local_edge: bool = False,
 ) -> dict[str, Any]:
     if from_ts >= to_ts:
         raise AppError(422, "INVALID_RANGE", "Backfill 'from_ts' must be strictly before 'to_ts'.")
     selector = _backfill_selector(history_mode, selector)
-    existing = await fetch_one(
-        session,
-        "SELECT * FROM replication_backfill_jobs WHERE tenant_id = :tid AND client_request_id = :crid",
-        {"tid": tenant_id, "crid": client_request_id},
-    )
-    if existing is not None:
-        return {**existing, "id": str(existing["id"]), "origin_installation_id": str(existing["origin_installation_id"])}
-
     job_id = uuid4()
     now = utcnow()
     await execute(
@@ -2668,15 +2671,17 @@ async def create_backfill_job(
         """
         INSERT INTO replication_backfill_jobs (
             id, tenant_id, origin_installation_id, client_request_id, selector_json,
-            history_mode, from_ts, to_ts, status, created_at, updated_at
+            history_mode, from_ts, to_ts, status, coverage_json, created_at, updated_at
         )
-        VALUES (:id, :tid, :oiid, :crid, CAST(:sel AS jsonb), :hm, :fts, :tts, 'QUEUED', :now, :now)
+        VALUES (:id, :tid, :oiid, :crid, CAST(:sel AS jsonb), :hm, :fts, :tts, 'QUEUED', CAST(:coverage AS jsonb), :now, :now)
+        ON CONFLICT (tenant_id, client_request_id) DO NOTHING
         """,
         {
             "id": job_id,
             "tid": tenant_id,
             "oiid": origin_installation_id,
             "crid": client_request_id,
+            "coverage": canonical_json({"_edge_local": True} if local_edge else {}),
             "sel": canonical_json(selector),
             "hm": history_mode,
             "fts": from_ts,
@@ -2684,10 +2689,30 @@ async def create_backfill_job(
             "now": now,
         },
     )
-    await audit(session, tenant_id=tenant_id, event_type="BACKFILL_CREATED", actor_id=actor_id, entity_type="backfill_job", entity_id=job_id, before=None, after={"from": from_ts.isoformat(), "to": to_ts.isoformat()}, correlation_id=uuid4().hex)
-    row = await fetch_one(session, "SELECT * FROM replication_backfill_jobs WHERE id = :id", {"id": job_id})
-    assert row is not None
-    return {**row, "id": str(row["id"]), "origin_installation_id": str(row["origin_installation_id"])}
+    # A new READ COMMITTED statement observes the concurrent winner after ON CONFLICT waited.
+    row = await fetch_one(
+        session,
+        "SELECT * FROM replication_backfill_jobs WHERE tenant_id = :tid AND client_request_id = :crid",
+        {"tid": tenant_id, "crid": client_request_id},
+    )
+    if row is None:
+        raise AppError(409, "BACKFILL_REQUEST_CONFLICT", "Retry this backfill request.")
+    created = as_uuid(row["id"]) == job_id
+    if created:
+        await audit(
+            session, tenant_id=tenant_id, event_type="BACKFILL_CREATED", actor_id=actor_id,
+            entity_type="backfill_job", entity_id=job_id, before=None,
+            after={"from": from_ts.isoformat(), "to": to_ts.isoformat()}, correlation_id=uuid4().hex,
+        )
+    elif (
+        as_uuid(row["origin_installation_id"]) != origin_installation_id
+        or row["history_mode"] != history_mode
+        or row["from_ts"] != from_ts
+        or row["to_ts"] != to_ts
+        or _backfill_selector(history_mode, row["selector_json"]) != selector
+    ):
+        raise AppError(409, "BACKFILL_REQUEST_CONFLICT", "Request ID already used for a different backfill.")
+    return {**public_backfill_job(row), "_created": created}
 
 
 async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, job_id: UUID, page_limit: int = 500) -> dict[str, Any]:
@@ -2715,7 +2740,7 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
         row = await fetch_one(session, "SELECT * FROM replication_backfill_jobs WHERE id = :id AND tenant_id = :tid",
                               {"id": job_id, "tid": tenant_id})
         assert row is not None
-        return {**row, "id": str(row["id"]), "origin_installation_id": str(row["origin_installation_id"])}
+        return public_backfill_job(row)
 
     job = await fetch_one(
         session,
@@ -2725,7 +2750,7 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
     if job is None:
         raise AppError(404, "NOT_FOUND", "Backfill job not found.")
     if job["status"] in {"CANCELED", "COMPLETE", "FAILED"}:
-        return {**job, "id": str(job["id"]), "origin_installation_id": str(job["origin_installation_id"])}
+        return public_backfill_job(job)
 
     hmode = str(job.get("history_mode") or "signal_operational")
     try:
@@ -2739,7 +2764,7 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
         )
         row = await fetch_one(session, "SELECT * FROM replication_backfill_jobs WHERE id = :id AND tenant_id = :tid", {"id": job_id, "tid": tenant_id})
         assert row is not None
-        return {**row, "id": str(row["id"]), "origin_installation_id": str(row["origin_installation_id"])}
+        return public_backfill_job(row)
     from_ts = job["from_ts"]
     to_ts = job["to_ts"]
     cursor = dict(job.get("cursor_json") or {})
@@ -3117,7 +3142,7 @@ async def run_backfill_job_on_edge(session: AsyncSession, *, tenant_id: UUID, jo
     )
     updated = await fetch_one(session, "SELECT * FROM replication_backfill_jobs WHERE id = :id", {"id": job_id})
     assert updated is not None
-    return {**updated, "id": str(updated["id"]), "origin_installation_id": str(updated["origin_installation_id"])}
+    return public_backfill_job(updated)
 
 
 async def list_pending_backfill_for_peer(session: AsyncSession, *, peer: dict[str, Any]) -> dict[str, Any]:
@@ -3457,7 +3482,7 @@ async def cancel_backfill_job(session: AsyncSession, *, tenant_id: UUID, job_id:
     )
     if row is None:
         raise AppError(404, "NOT_FOUND", "Backfill job not found.")
-    return {**row, "id": str(row["id"])}
+    return public_backfill_job(row)
 
 
 async def list_sync_progress(session: AsyncSession, *, tenant_id: UUID) -> dict[str, Any]:

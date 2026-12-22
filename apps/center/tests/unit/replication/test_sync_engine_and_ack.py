@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -485,7 +485,11 @@ async def test_backfill_idempotent_creation_and_deterministic_paging(monkeypatch
 
     async def fake_execute(_s: Any, sql: str, params: dict[str, Any]) -> None:
         if "INSERT INTO replication_backfill_jobs" in sql:
+            assert "ON CONFLICT (tenant_id, client_request_id) DO NOTHING" in sql
+            if any(job["client_request_id"] == params["crid"] for job in jobs.values()):
+                return
             jobs[str(params["id"])] = {
+                "coverage_json": json.loads(params["coverage"]),
                 "id": params["id"],
                 "tenant_id": params["tid"],
                 "origin_installation_id": params["oiid"],
@@ -518,13 +522,35 @@ async def test_backfill_idempotent_creation_and_deterministic_paging(monkeypatch
     monkeypatch.setattr(del_mod, "fetch_one", fake_fetch_one)
     monkeypatch.setattr(del_mod, "execute", fake_execute)
     monkeypatch.setattr(del_mod, "fetch_all", fake_fetch_all)
-    monkeypatch.setattr(del_mod, "audit", lambda *_a, **_kw: _val(None))
+    from unittest.mock import AsyncMock
+
+    audit = AsyncMock()
+    monkeypatch.setattr(del_mod, "audit", audit)
     monkeypatch.setattr(del_mod, "capture_records", fake_cap)
 
-    j1 = await create_backfill_job(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), origin_installation_id=inst_id, client_request_id="req-1", selector={"signal_ids": [str(sig_id)]}, history_mode="signal_operational", from_ts=t0, to_ts=t1)  # type: ignore[arg-type]
-    j2 = await create_backfill_job(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), origin_installation_id=inst_id, client_request_id="req-1", selector={"signal_ids": [str(sig_id)]}, history_mode="signal_operational", from_ts=t0, to_ts=t1)  # type: ignore[arg-type]
-    assert j1["id"] == j2["id"]
+    other = uuid4()
+    args = dict(
+        tenant_id=tenant_id, actor_id=uuid4(), origin_installation_id=inst_id,
+        client_request_id="req-1", selector={"signal_ids": [str(sig_id), str(other)]},
+        history_mode="signal_operational", from_ts=t0, to_ts=t1, local_edge=True,
+    )
+    session = SimpleNamespace()
+    j1 = await create_backfill_job(session, **args)
+    args["selector"] = {"signal_ids": [str(other), str(sig_id), str(other)]}
+    j2 = await create_backfill_job(session, **args)
+    assert j1["id"] == j2["id"] and j1["_created"] and not j2["_created"]
+    assert j2["coverage_json"] == {} and jobs[j1["id"]]["coverage_json"]["_edge_local"]
+    for change in (
+        {"selector": {"signal_ids": [str(sig_id)]}}, {"origin_installation_id": uuid4()},
+        {"history_mode": "signal_recorded"}, {"from_ts": t0 + timedelta(seconds=1)},
+        {"to_ts": t1 + timedelta(seconds=1)},
+    ):
+        with pytest.raises(del_mod.AppError) as exc:
+            await create_backfill_job(session, **{**args, **change})
+        assert exc.value.code == "BACKFILL_REQUEST_CONFLICT"
+    audit.assert_awaited_once()
+    assert len(jobs) == 1
 
-    ran = await run_backfill_job_on_edge(SimpleNamespace(), tenant_id=tenant_id, job_id=uuid4() if False else __import__("uuid").UUID(j1["id"]))  # type: ignore[arg-type]
+    ran = await run_backfill_job_on_edge(session, tenant_id=tenant_id, job_id=UUID(j1["id"]))
     assert ran["status"] == "COMPLETE" and ran["produced_count"] == 1
     assert captured_Batches[0][0]["event_key"] == "bf-1"
