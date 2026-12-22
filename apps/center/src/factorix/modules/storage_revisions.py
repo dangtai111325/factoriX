@@ -34,6 +34,7 @@ from uuid import UUID, uuid4
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.modules import storage_bindings as SB
+from factorix.modules.recording_policy import global_operational_recording_enabled
 from factorix.modules.common import (
     execute,
     fetch_all,
@@ -797,7 +798,7 @@ class StorageRevisionService:
                     continue
                 sig = await fetch_one(
                     session,
-                    "SELECT id, key, data_type, unit FROM signal_definitions WHERE tenant_id = :tenant_id AND id = :id AND status = 'ACTIVE'",
+                    "SELECT id, key, data_type, unit, raw_inherit FROM signal_definitions WHERE tenant_id = :tenant_id AND id = :id AND status = 'ACTIVE'",
                     {"tenant_id": tenant_id, "id": sid_uuid},
                 )
                 source_data_type: str | None = str(sig["data_type"]) if sig else None
@@ -844,6 +845,7 @@ class StorageRevisionService:
                     "source_data_type": str(source_data_type), "column_type": column.td_type,
                     "source_origin": "LOCAL" if sig else "REPLICA",
                     "signal_key": signal_key, "unit": signal_unit,
+                    "raw_inherit": sig.get("raw_inherit") if sig else None,
                 }
                 if origin_installation_id:
                     binding_out["origin_installation_id"] = origin_installation_id
@@ -968,6 +970,18 @@ class StorageRevisionService:
             steps = build_create_subtable_plan(sub, tags)
             try:
                 bindings = await self.resolve_bindings(session, tenant_id, sub, cols, spec_data)
+                if global_operational_recording_enabled():
+                    raw_columns = [b["target_column"] for b in bindings if b.get("raw_inherit") is True]
+                    if raw_columns:
+                        warnings.append({
+                            "field": "bindings",
+                            "code": "RAW_AND_MANAGED",
+                            "message": (
+                                f"Raw history is enabled for the signals bound to {', '.join(raw_columns)}. "
+                                "Starting Managed recording stores them in both locations. "
+                                "Change Raw separately in Signals if you only need Managed history."
+                            ),
+                        })
             except StorageObjectError as exc:
                 warnings.extend(getattr(exc, "field_errors", []) or [])
         else:

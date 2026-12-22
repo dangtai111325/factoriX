@@ -1,3 +1,4 @@
+import { formatRetention } from './recordingFormat';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
@@ -1115,10 +1116,10 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
                           {db.is_system ? 'System · Read-only' : 'User database'}
                         </td>
                         <td className="text-[12px] text-[#657794] whitespace-nowrap font-mono">
-                          {db.keep ? `KEEP ${db.keep}` : db.retention_days ? `KEEP ${db.retention_days}d` : 'KEEP —'} · {db.precision || 'us'}
+                          KEEP {formatRetention(db.keep, db.retention_days)} · {db.precision || 'us'}
                         </td>
                         <td className="text-right tabular-nums text-[12px] text-[#334568] whitespace-nowrap">
-                          {db.stable_count ?? 0} supertables · {(db.subtable_count ?? 0).toLocaleString()} subtables
+                          {db.stable_count ?? '—'} {db.stable_count === 1 ? 'supertable' : 'supertables'} · {db.subtable_count?.toLocaleString() ?? '—'} {db.subtable_count === 1 ? 'subtable' : 'subtables'}
                         </td>
                         <td className="whitespace-nowrap">
                           <StorageStatusBadge status={db.status} />

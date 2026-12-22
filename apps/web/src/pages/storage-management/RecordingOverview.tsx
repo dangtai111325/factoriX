@@ -1,3 +1,4 @@
+import { assetCaption, cadence, formatRetention } from './recordingFormat';
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Database, Shield } from 'lucide-react';
@@ -26,7 +27,7 @@ const actionStyle = 'font-semibold text-[#155AA8] hover:underline focus-visible:
 
 function retention(db?: TDDatabase) {
   if (!db) return 'Unknown';
-  return db.keep || (db.retention_days != null ? db.retention_days + ' days' : 'Unknown');
+  return formatRetention(db.keep, db.retention_days);
 }
 
 function Evidence({ row, lane }: { row: RecordingStream; lane: Lane }) {
@@ -58,9 +59,9 @@ function Evidence({ row, lane }: { row: RecordingStream; lane: Lane }) {
         {series.status !== 'OK' && series.status !== 'NO_DATA' ? <p>{series.status}</p>
           : series.downsampled ? <p>Only aggregates available. Open Historian to inspect the range.</p>
           : last ? <>
-            <p>{physical.length.toLocaleString()} samples returned{series.truncated ? ' · partial range' : ''}</p>
+            <p>{physical.length.toLocaleString()} {physical.length === 1 ? 'sample' : 'samples'} returned{series.truncated ? ' · partial range' : ''}</p>
             <p>First returned <TimeCell iso={physical[0].ts} withDate /></p>
-            <p>Last returned <TimeCell iso={last.ts} withDate /> · {String(last.value)} {row.unit} · {last.quality || 'Quality unknown'}</p>
+            <p>Last returned <TimeCell iso={last.ts} withDate /> · <span className="break-all">{String(last.value)}</span> {row.unit} · {last.quality || 'Quality unknown'}</p>
           </> : <p>No samples in this window. An unchanged value may not produce a new row.</p>}
       </div>
       {receipt && <div>
@@ -179,13 +180,13 @@ export const RecordingOverview: React.FC<Props> = ({ refreshVersion, onSelectObj
               return <React.Fragment key={r.token}>
                 <tr>
                   <td><strong>{r.model_name ? [r.model_name, r.field_path].join(' · ') : r.signal_key || r.token}</strong>
-                    <div className="text-xs text-[#526584]" title={r.origin_installation_id}>{[r.origin_label || 'Local', r.machine?.code, r.machine?.name, r.unit].filter(Boolean).join(' · ')}</div></td>
+                    <div className="text-xs text-[#526584]" title={r.origin_installation_id}>{[r.origin_label || 'Local', assetCaption(r.machine?.code, r.machine?.name), r.unit].filter(Boolean).join(' · ')}</div></td>
                   <td><button className={actionStyle} onClick={() => onSelectObject(raw ? 'db:' + r.database : 'subtable:' + r.database + '.' + r.subtable)}>
                     {raw ? 'Operational History' : r.database + '.' + r.subtable}</button>
                     <div className="text-xs">{raw ? 'System' : r.column}</div></td>
                   <td>{raw ? 'Raw' : (r.mode || 'Unknown').replace(/_/g, ' ')}
-                    {r.interval_ms != null && <div>{r.interval_ms.toLocaleString()} ms</div>}
-                    {raw && r.expected_interval_ms != null && <div>Expected input · {r.expected_interval_ms} ms</div>}
+                    {r.interval_ms != null && <div>{cadence(r.interval_ms)}</div>}
+                    {raw && r.expected_interval_ms != null && <div>Expected input · {cadence(r.expected_interval_ms)}</div>}
                     {!raw && r.raw_policy && <div>{states[r.raw_policy]}</div>}
                     {duplicate && <div className="text-xs font-semibold text-amber-800">Raw + Managed configured</div>}</td>
                   <td>{retention(dbIndex.get(r.database))}
@@ -204,7 +205,7 @@ export const RecordingOverview: React.FC<Props> = ({ refreshVersion, onSelectObj
           </table>
         </div>
         <div className="flex items-center justify-end gap-3 text-xs" aria-live="polite">
-          <span>{data.total.toLocaleString()} streams · Page {page} of {pages}</span>
+          <span>{data.total.toLocaleString()} {data.total === 1 ? 'stream' : 'streams'} · Page {page} of {pages}</span>
           <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</Button>
           <Button variant="outline" size="sm" disabled={page >= pages} onClick={() => setPage(page + 1)}>Next</Button>
         </div>

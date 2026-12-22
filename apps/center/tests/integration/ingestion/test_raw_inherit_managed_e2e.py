@@ -159,7 +159,9 @@ async def _cleanup_tenant(pg_pool: asyncpg.Pool, td: TDEngineClient, tenant_id: 
         await conn.execute("DELETE FROM tenants WHERE id = $1", tenant_id)
 
 
-async def _seed_tenant(pg_pool: asyncpg.Pool, td: TDEngineClient) -> dict[str, Any]:
+async def _seed_tenant(
+    pg_pool: asyncpg.Pool, td: TDEngineClient, *, computed_only: bool = False,
+) -> dict[str, Any]:
     tenant_id = uuid4()
     site_id = uuid4()
     rtype_id = uuid4()
@@ -168,6 +170,7 @@ async def _seed_tenant(pg_pool: asyncpg.Pool, td: TDEngineClient) -> dict[str, A
     job_id = uuid4()
     sig_a, fld_a = uuid4(), uuid4()
     sig_b, fld_b = uuid4(), uuid4()
+    sig_c, fld_c = uuid4(), uuid4()
     sig_d, formula_id, model_id = uuid4(), uuid4(), uuid4()
     now = datetime.now(timezone.utc)
     valid_from = now - timedelta(hours=1)
@@ -221,6 +224,7 @@ async def _seed_tenant(pg_pool: asyncpg.Pool, td: TDEngineClient) -> dict[str, A
                 [
                     (sig_a, fld_a, "qa_a", "COLLECTED", True),
                     (sig_b, fld_b, "qa_b", "COLLECTED", True),
+                    (sig_c, fld_c, "qa_c", "COLLECTED", True),
                     (sig_d, None, "qa_d", "CALCULATED", False),
                 ]
             ):
@@ -276,7 +280,8 @@ async def _seed_tenant(pg_pool: asyncpg.Pool, td: TDEngineClient) -> dict[str, A
                 "VALUES ($1, $2, 'subtable', $3, $4, 'st_qa_abd', $4, '', 'ACTIVE', '{}'::jsonb, '{}'::jsonb, CAST($5 AS jsonb), 1, 1, $6, $6)",
                 obj_id, tenant_id, db_name, SUBTABLE, json.dumps(recording), now,
             )
-            for col, path in (("value_a", "a"), ("value_b", "b"), ("value_d", "d")):
+            for path in (("d",) if computed_only else ("a", "b", "d")):
+                col = f"value_{path}"
                 await conn.execute(
                     "INSERT INTO storage_bindings (id, tenant_id, subtable_id, physical_db, physical_subtable, canonical_source_id, "
                     "source_kind, target_column, model_id, model_field_path, row_assembly_policy, policy_config_json, "
@@ -295,6 +300,8 @@ async def _seed_tenant(pg_pool: asyncpg.Pool, td: TDEngineClient) -> dict[str, A
         "fld_a": fld_a,
         "sig_b": sig_b,
         "fld_b": fld_b,
+        "sig_c": sig_c,
+        "fld_c": fld_c,
         "sig_d": sig_d,
         "model_id": model_id,
         "model_spec": spec,
@@ -385,12 +392,20 @@ async def _publish_bucket(
     )
     await pub.publish_observation(obs_a)
     await pub.publish_observation(obs_b)
+    # A separate control source stays on Raw throughout both A/B policy changes.
+    await pub.publish_observation(_make_obs(
+        seeded, sig_id=seeded["sig_c"], field_id=seeded["fld_c"], value=float(seq),
+        acquired_at=t_bucket + timedelta(milliseconds=300), seq=seq + 2, key="c",
+    ))
 
     async def _acked() -> bool:
         return worker.metrics.acked_total >= expected_acked
 
     await _wait(_acked, 30.0, "ingestion ACK")
-    expected = {seeded["sig_a"]: a_val, seeded["sig_b"]: b_val, seeded["sig_d"]: a_val + b_val}
+    expected = {
+        seeded["sig_a"]: a_val, seeded["sig_b"]: b_val,
+        seeded["sig_c"]: float(seq), seeded["sig_d"]: a_val + b_val,
+    }
     await _wait(
         lambda: _latest_match(pg_pool, seeded["tenant_id"], expected),
         15.0,
@@ -462,7 +477,8 @@ def _json_obj(value: Any) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback() -> None:
+@pytest.mark.parametrize("computed_only", [False, True], ids=["atomic-abd", "only-computed-d"])
+async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback(computed_only: bool) -> None:
     suffix = uuid4().hex[:8]
     cfg = _broker_cfg(suffix)
     pg_pool = await asyncpg.create_pool(_pg_dsn(), min_size=1, max_size=4)
@@ -477,7 +493,7 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback() -> 
     configure_live_state_provider(None)
     configure_model_snapshot_provider(None)
     try:
-        seeded = await _seed_tenant(pg_pool, td)
+        seeded = await _seed_tenant(pg_pool, td, computed_only=computed_only)
         tenant_id = seeded["tenant_id"]
         REC.invalidate_bindings(tenant_id)
         model_def = models_engine.ModelDef(
@@ -514,9 +530,9 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback() -> 
 
         async with RabbitMQPublisher(cfg) as pub:
             # Baseline: A/B Raw inherit on (buckets 0 and 1); formula/model D = A + B (Raw off from creation).
-            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=2, t_bucket=buckets[0], a_val=1.0, b_val=2.0, seq=10)
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=3, t_bucket=buckets[0], a_val=1.0, b_val=2.0, seq=10)
             await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[0] + timedelta(seconds=1))
-            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=4, t_bucket=buckets[1], a_val=10.0, b_val=20.0, seq=20)
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=6, t_bucket=buckets[1], a_val=10.0, b_val=20.0, seq=20)
             await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[1] + timedelta(seconds=1))
 
             cat = worker._catalogs[tenant_id]
@@ -529,7 +545,7 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback() -> 
             actor = uuid4()
             versions = await _set_raw_inherit(sa_maker, tenant_id, actor, {sig_a: 1, sig_b: 1}, False)
             await _wait_catalog_invalidated(worker, tenant_id)
-            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=6, t_bucket=buckets[2], a_val=100.0, b_val=200.0, seq=30)
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=9, t_bucket=buckets[2], a_val=100.0, b_val=200.0, seq=30)
             await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[2] + timedelta(seconds=1))
 
             cat = worker._catalogs[tenant_id]
@@ -545,19 +561,24 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback() -> 
                 off = await list_streams(session, tenant_id, lane="raw", state="OFF")
                 assert {str(sig_a), str(sig_b)} <= {row["token"] for row in off["items"]}
                 assert all(row["state"] == "OFF" for row in off["items"])
+                control = await list_streams(session, tenant_id, lane="raw", search="qa_c")
+                assert [(r["token"], r["state"]) for r in control["items"]] == [(str(seeded["sig_c"]), "INHERIT")]
                 assert await list_streams(session, tenant_id, lane="raw", state="OFF", page=999) == {
                     **off, "page": 999, "items": [],
                 }
 
             await _set_raw_inherit(sa_maker, tenant_id, actor, versions, True)
             await _wait_catalog_invalidated(worker, tenant_id)
-            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=8, t_bucket=buckets[3], a_val=1000.0, b_val=2000.0, seq=40)
+            await _publish_bucket(pub, worker, pg_pool, seeded, expected_acked=12, t_bucket=buckets[3], a_val=1000.0, b_val=2000.0, seq=40)
             await _sample_model_and_dispatch(sa_maker, td, model_def, buckets[3] + timedelta(seconds=1))
             cat = worker._catalogs[tenant_id]
             assert cat.raw_inherit[sig_a] is True and cat.raw_inherit[sig_b] is True and cat.raw_inherit[sig_d] is False
 
         await worker.stop(drain_timeout_s=5.0)
-        assert worker.metrics.tdengine_writes == 6
+        assert worker.metrics.tdengine_writes == 10
+        assert await _raw_values(
+            td, db_name, seeded["sig_c"], t0 - timedelta(seconds=1), t0 + timedelta(seconds=20),
+        ) == [10.0, 20.0, 30.0, 40.0]
         assert worker.metrics.formula_writes == 0
         worker = None
         assert await _raw_values(td, db_name, sig_a, t0 - timedelta(seconds=1), t0 + timedelta(seconds=20)) == [1.0, 10.0, 1000.0]
@@ -570,11 +591,15 @@ async def test_raw_on_off_ab_formula_d_managed_interval_same_body_readback() -> 
             start=t0 - timedelta(seconds=1), end=t0 + timedelta(seconds=20),
             columns=("ts", "value_a", "value_b", "value_d"),
         )
-        assert [[float(r["value_a"]), float(r["value_b"]), float(r["value_d"])] for r in md_rows] == [
-            [1.0, 2.0, 3.0], [10.0, 20.0, 30.0], [100.0, 200.0, 300.0], [1000.0, 2000.0, 3000.0],
-        ]
         assert [_utc(r["ts"]) for r in md_rows] == buckets
-        assert all(float(r["value_d"]) == pytest.approx(float(r["value_a"]) + float(r["value_b"])) for r in md_rows)
+        assert [float(r["value_d"]) for r in md_rows] == [3.0, 30.0, 300.0, 3000.0]
+        if computed_only:
+            assert all(r["value_a"] is None and r["value_b"] is None for r in md_rows)
+        else:
+            assert [[float(r["value_a"]), float(r["value_b"]), float(r["value_d"])] for r in md_rows] == [
+                [1.0, 2.0, 3.0], [10.0, 20.0, 30.0], [100.0, 200.0, 300.0], [1000.0, 2000.0, 3000.0],
+            ]
+            assert all(float(r["value_d"]) == pytest.approx(float(r["value_a"]) + float(r["value_b"])) for r in md_rows)
 
         outbox = await pg_pool.fetch(
             "SELECT status, event_key FROM storage_record_outbox WHERE tenant_id = $1 AND physical_subtable = $2",

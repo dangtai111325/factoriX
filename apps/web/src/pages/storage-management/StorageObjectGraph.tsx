@@ -1,3 +1,4 @@
+import { formatRetention } from './recordingFormat';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ReactFlow,
@@ -132,7 +133,7 @@ const DatabaseNode: React.FC<{ data: NodeDataProps }> = ({ data }) => {
           {data.keep && (
             <>
               <span>·</span>
-              <span className="font-mono text-[#334568]">KEEP {data.keep}</span>
+              <span className="font-mono text-[#334568]">KEEP {formatRetention(data.keep)}</span>
             </>
           )}
         </div>

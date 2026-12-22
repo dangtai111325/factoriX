@@ -37,6 +37,7 @@ MODEL_SPEC = {
 
 class FakeDb:
     def __init__(self) -> None:
+        self.raw_inherit = True
         self.executed: list[tuple[str, dict[str, Any]]] = []
         self.bindings: list[dict[str, Any]] = []
         self.ops: dict[str, dict[str, Any]] = {}
@@ -57,7 +58,7 @@ class FakeDb:
         if "from storage_objects" in low:
             return None
         if "from signal_definitions" in low:
-            return {"id": SIGNAL, "key": "tph_direct", "data_type": "float64", "unit": "t/h"}
+            return {"id": SIGNAL, "key": "tph_direct", "data_type": "float64", "unit": "t/h", "raw_inherit": self.raw_inherit}
         return None
 
     async def fetch_all(self, _s: Any, sql: str, p: dict[str, Any]) -> list[dict[str, Any]]:
@@ -239,6 +240,20 @@ async def test_resolve_bindings_allows_coherent_model_interval_and_rejects_incoh
 
     on_change = _sub_spec(bindings=[_model_binding()], recording={"mode": "ON_CHANGE"})
     assert await _resolve_errors(service, on_change) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("installation,inherit,warn", [(True, True, True), (False, True, False), (True, False, False)])
+async def test_direct_signal_review_respects_raw_policy(fakedb, monkeypatch, installation, inherit, warn):
+    monkeypatch.setenv("FACTORIX_RECORD_OPERATIONAL", str(installation))
+    fakedb.raw_inherit = inherit
+    plan = await SR.StorageRevisionService(FakeTd()).plan_draft(
+        FakeSession(), TENANT, None, custom_spec={"kind": "subtable", "spec": _sub_spec()},
+    )
+    assert any(w.get("code") == "RAW_AND_MANAGED" for w in plan["warnings"]) is warn
+    assert plan["bindings"][0]["raw_inherit"] is inherit
+    assert plan["recording"]["start_recording"] is False
+    assert not fakedb.executed
 
 
 @pytest.mark.asyncio

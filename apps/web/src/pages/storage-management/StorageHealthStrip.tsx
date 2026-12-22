@@ -82,7 +82,7 @@ export const StorageHealthStrip: React.FC<StorageHealthStripProps> = ({
         label="Recording"
         value={n(recordingActive)}
         tone={recordingActive ? 'success' : 'muted'}
-        sub={recordingSub || (recordingActive ? 'subtables with an active binding' : 'nothing is recorded yet')}
+        sub={recordingSub || (recordingActive === 1 ? 'subtable with an active binding' : recordingActive ? 'subtables with an active binding' : 'no active Managed bindings')}
         hint="User subtables that are active and have at least one active binding"
       />
       {draftCount != null && (
