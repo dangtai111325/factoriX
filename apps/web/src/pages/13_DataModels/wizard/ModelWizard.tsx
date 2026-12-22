@@ -822,11 +822,10 @@ export const ModelWizard: React.FC<Props> = ({ modelId, models, allowReplicaSumm
               placeholder="e.g. Equipment state"
               className={`${fieldCls} ${touched && nameError ? 'border-red-400' : ''}`}
             />
-            {touched && nameError && (
-              <p id="dm-name-err" className="mt-1 text-[11px] text-red-700">
-                {nameError}
-              </p>
-            )}
+            {/* Reserve a line so blur validation cannot move the control being clicked. */}
+            <p id="dm-name-err" aria-live="polite" className="mt-1 min-h-4 text-[11px] leading-4 text-red-700">
+              {touched ? nameError : null}
+            </p>
           </div>
           <div>
             <label htmlFor="dm-desc" className={labelCls}>
