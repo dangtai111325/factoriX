@@ -1480,26 +1480,36 @@ class Acceptance:
         return total
 
     def _rabbitmq_auth(self, instance: dict[str, Any]) -> dict[str, Any]:
-        item = self._container(instance, "rabbitmq")
-        identity = item.get("Id")
-        script = 'read -r P; exec rabbitmqctl authenticate_user "$1" "$P"'
-        good = self.docker(
-            "exec", "-i", identity, "su-exec", "rabbitmq", "sh", "-c", script,
-            "_", instance["rmq_user"], timeout=60,
-            stdin=(instance["rmq_password"] + "\n").encode("utf-8"),
-        )
-        if good["returncode"] != 0:
-            raise RuntimeError("RabbitMQ rejected the packaged password: " + _detail(good))
-        wrong = self.docker(
-            "exec", "-i", identity, "su-exec", "rabbitmq", "sh", "-c", script,
-            "_", instance["rmq_user"], timeout=60,
-            stdin=("acceptance-wrong-" + secrets.token_hex(6) + "\n").encode("utf-8"),
-        )
-        if wrong["returncode"] == 0:
-            raise RuntimeError("RabbitMQ accepted a wrong password")
+        # Match the Manager's local management API probe. Keep credentials out of
+        # argv, pass them as data even when they start with "-" and emit only a status.
+        app_id = self._container(instance, "app")["Id"]
+        script = """import base64, http.client, sys
+auth = base64.b64encode(sys.stdin.buffer.read()).decode("ascii")
+conn = http.client.HTTPConnection("rabbitmq", 15672, timeout=10)
+try:
+    conn.request("GET", "/api/overview", headers={"Authorization": "Basic " + auth})
+    with conn.getresponse() as response:
+        print(response.status)
+finally:
+    conn.close()
+"""
+
+        def status(password: str) -> str:
+            result = self.docker(
+                "exec", "-i", app_id, "python3", "-c", script, timeout=60,
+                stdin=f"{instance['rmq_user']}:{password}".encode("utf-8"),
+            )
+            if result["returncode"] != 0:
+                raise RuntimeError("RabbitMQ authentication probe could not complete")
+            return result["stdout"].strip()
+
+        if status(instance["rmq_password"]) != "200":
+            raise RuntimeError("RabbitMQ did not authenticate the packaged user")
+        if status("acceptance-wrong-" + secrets.token_hex(6)) != "401":
+            raise RuntimeError("RabbitMQ did not confirm rejection of invalid credentials")
         return {
             "summary": "RabbitMQ authenticated the packaged user and rejected a wrong password",
-            "wrong_password_detail": _tail(wrong["stderr"], 300),
+            "wrong_password_detail": "HTTP 401",
         }
 
     def _td_sql(self, instance: dict[str, Any], sql: str, *, password: str | None = None) -> dict[str, Any]:

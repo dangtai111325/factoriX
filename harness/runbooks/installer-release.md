@@ -44,3 +44,7 @@ Bản online mới là mốc đầu tiên hỗ trợ OTA trên Linux và Windows
 - Dựng và kiểm gói trên đúng commit trước khi push. Đối chiếu CI và SHA của nhánh phát hành với ZIP. Nếu source thay đổi, dựng và kiểm lại. Quyết định merge thuộc chủ dự án.
 - [GitHub Releases](https://github.com/dangtai111325/factoriX/releases) chứa hai tên ZIP, hai tệp SHA-256 và hướng dẫn. Kiểm tải ẩn danh từng tệp, xác nhận tag trỏ đúng commit và bảo toàn bản dự phòng.
 - Kênh ứng dụng dùng GHCR theo digest và metadata ký trên Pages. Xem [thứ tự phát hành](ota-release.md#channels-and-publishing). Kiểm phiên bản và trạng thái của từng Agent sau phát hành.
+
+### RabbitMQ acceptance
+
+EDG-07 uses the management API on the isolated installation network from the app container. The packaged account must return HTTP 200 and the negative control must return HTTP 401. A timeout, a process failure or any other status fails the gate. Pass credentials only on standard input. Do not copy command diagnostics containing credentials into the report.

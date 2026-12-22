@@ -986,3 +986,32 @@ def test_probe_checks_identity_even_when_totals_match(kind: str) -> None:
         _verify_probe_inventory(before, replacement)
     with pytest.raises(RuntimeError, match="removed .*old"):
         _verify_probe_inventory(before, {**before, kind: []})
+
+
+@pytest.mark.parametrize("second_status", ["401", "503", "200", "error"])
+def test_rabbitmq_probe_uses_stdin_and_requires_explicit_rejection(monkeypatch, second_status):
+    from tools.release.validation import Acceptance
+
+    probe = object.__new__(Acceptance)
+    fixture = "-leading-dash-fixture"
+    monkeypatch.setattr(probe, "_container", lambda instance, service: {"Id": "app-id"})
+    calls = []
+
+    def docker(*args, stdin, timeout):
+        assert fixture not in " ".join(args)
+        calls.append(stdin)
+        status = "200" if len(calls) == 1 else second_status
+        return {"stdout": status + "\n", "stderr": fixture, "returncode": int(status == "error")}
+
+    monkeypatch.setattr(probe, "docker", docker)
+    instance = {"rmq_user": "fixture", "rmq_password": fixture}
+    if second_status == "401":
+        report = probe._rabbitmq_auth(instance)
+        assert report["wrong_password_detail"] == "HTTP 401"
+        assert fixture not in str(report)
+    else:
+        with pytest.raises(RuntimeError) as error:
+            probe._rabbitmq_auth(instance)
+        assert fixture not in str(error.value)
+    assert calls[0] == b"fixture:-leading-dash-fixture"
+    assert calls[1] != calls[0]
