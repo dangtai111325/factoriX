@@ -196,6 +196,19 @@ async def _seed_tenant(session, tid, *, materializer=False):
         """, id=uuid4())
 
 
+async def _map_resource(session, tid, origin, origin_tenant, mapped):
+    """Include both sides of the catalog identity used to authorize resource ancestry."""
+    source = uuid4()
+    await _sql(session, """
+        INSERT INTO replica_identity_map (id, tenant_id, origin_installation_id, origin_tenant_id, kind, origin_id, center_id)
+        VALUES (:id, :tid, :origin, :otid, 'resource', :source, :mapped)
+    """, id=uuid4(), tid=tid, origin=origin, otid=origin_tenant, source=source, mapped=mapped)
+    await _sql(session, """
+        INSERT INTO replica_resources (center_id, tenant_id, origin_installation_id, origin_id, type_key, code, name)
+        VALUES (:cid, :tid, :origin, :oid, 'fixture', 'FIX', 'Fixture resource')
+    """, cid=mapped, tid=tid, origin=origin, oid=source)
+
+
 async def _map_signal(session, tid, origin, origin_tenant, source, mapped, *, with_catalog=True):
     await _sql(session, """
         INSERT INTO replica_identity_map (id, tenant_id, origin_installation_id, origin_tenant_id, kind, origin_id, center_id)
@@ -203,10 +216,7 @@ async def _map_signal(session, tid, origin, origin_tenant, source, mapped, *, wi
     """, id=uuid4(), tid=tid, origin=origin, otid=origin_tenant, source=source, mapped=mapped)
     if with_catalog:
         catalog_resource = uuid4()
-        await _sql(session, """
-            INSERT INTO replica_resources (center_id, tenant_id, origin_installation_id, origin_id, type_key, code, name)
-            VALUES (:cid, :tid, :origin, :oid, 'fixture', 'FIX', 'Fixture resource')
-        """, cid=catalog_resource, tid=tid, origin=origin, oid=uuid4())
+        await _map_resource(session, tid, origin, origin_tenant, catalog_resource)
         await _sql(session, """
             INSERT INTO replica_signals (center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id,
                 key, display_name, data_type)
@@ -1450,10 +1460,7 @@ async def test_real_pg_enterprise_model_multi_edge_and_on_change_r19_r20() -> No
                 id=fleet, tid=tid, origin=origin, otid=edge_tid, label=f'Edge {i}', fp='a'*64, now=now)
             await _map_signal(center, tid, origin, edge_tid, source, mapped, with_catalog=False)
             await _seed_replica_peer(center, tid=tid, origin=origin, origin_tenant=edge_tid, fleet=fleet)
-            await _sql(center, """INSERT INTO replica_resources
-                (center_id, tenant_id, origin_installation_id, origin_id, type_key, code, name)
-                VALUES (:cid, :tid, :origin, :oid, 'fixture', 'FIX', 'Fixture resource')""",
-                cid=resource, tid=tid, origin=origin, oid=uuid4())
+            await _map_resource(center, tid, origin, edge_tid, resource)
             await _sql(center, """INSERT INTO replica_signals
                 (center_id, tenant_id, origin_installation_id, origin_id, mapped_resource_id, key, display_name, data_type, expected_interval_ms)
                 VALUES (:id, :tid, :origin, :source, :rid, 'temperature', 'Temperature', 'float64', 60000)""",

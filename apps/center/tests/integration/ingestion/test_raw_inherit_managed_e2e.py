@@ -620,6 +620,19 @@ async def _raw_values(td: TDEngineClient, db_name: str, sig_id: UUID, start: dat
     return [float(r["val"]) for r in rows]
 
 
+async def _trust_edge(conn, tid, fleet, origin, origin_tenant):
+    """A confirmed installation needs a matching active trust for Center reads."""
+    await conn.execute(
+        """
+        INSERT INTO peer_trust (
+            id, tenant_id, fleet_installation_id, direction, peer_installation_id, peer_tenant_id,
+            peer_role, peer_endpoint, peer_tls_fingerprint, credential_id
+        ) VALUES ($1, $2, $3, 'CENTER_TO_EDGE', $4, $5, 'EDGE', 'https://edge.invalid', $6, $7)
+        """,
+        uuid4(), tid, fleet, origin, origin_tenant, "a" * 64, uuid4(),
+    )
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("signal_mode", ["ON_CHANGE", "INTERVAL"])
 async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(signal_mode):
@@ -643,6 +656,7 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
         fields = [{'path': path, 'data_type': 'float64'} for path in ('a','b','d')]
         async with pg.acquire() as conn:
             await conn.execute("INSERT INTO fleet_installations (id,tenant_id,origin_installation_id,origin_tenant_id,label,peer_endpoint,tls_fingerprint,enrollment_state) VALUES ($1,$2,$3,$4,'Test Edge','https://edge.invalid','fixture','CONFIRMED')",fleet,tid,origin,otid)
+            await _trust_edge(conn, tid, fleet, origin, otid)
             await conn.execute("INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES ($1,$2,$3,$4,'model',$5,$6)",uuid4(),tid,origin,otid,source,mapped)
             await conn.execute("INSERT INTO replica_models (center_id,tenant_id,origin_installation_id,origin_id,name,fields_json) VALUES ($1,$2,$3,$4,'Live test model',$5::jsonb)",mapped,tid,origin,source,json.dumps(fields))
         stable_spec = {'database':db,'name':stable,'columns':[{'name':'ts','td_type':'TIMESTAMP'},{'name':'event_key','td_type':'VARCHAR','length':64,'primary_key':True}]+[{'name':f'value_{path}','td_type':'DOUBLE'} for path in ('a','b','d')]}
@@ -762,6 +776,7 @@ async def test_live_model_outbox_atomic_commit_and_physical_interval_readback(si
             await pg.execute('DELETE FROM replica_resources WHERE tenant_id=$1',tid)
             await pg.execute('DELETE FROM replica_models WHERE tenant_id=$1',tid)
             await pg.execute('DELETE FROM replica_identity_map WHERE tenant_id=$1',tid)
+            await pg.execute('DELETE FROM peer_trust WHERE tenant_id=$1', tid)
             await pg.execute('DELETE FROM fleet_installations WHERE tenant_id=$1',tid)
             await _cleanup_tenant(pg,td,tid,'test-w08-live-model')
         await td.close(); await engine.dispose(); await pg.close()
@@ -787,6 +802,7 @@ async def test_strict_center_model_physical_stored_rows():
         for number, values in enumerate(((125.,4500.),(150.,5200.)),1):
             origin,otid,fleet,rid,roid = (uuid4() for _ in range(5))
             await pg.execute("INSERT INTO fleet_installations (id,tenant_id,origin_installation_id,origin_tenant_id,label,peer_endpoint,tls_fingerprint,enrollment_state,link_status,last_seen_at) VALUES ($1,$2,$3,$4,$5,'https://edge.invalid','fixture','CONFIRMED','ONLINE',$6)",fleet,tid,origin,otid,f'Edge {number}',now)
+            await _trust_edge(pg, tid, fleet, origin, otid)
             await pg.execute("INSERT INTO replica_resources (center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name) VALUES ($1,$2,$3,$4,'machine','KF-301','KF-301')",rid,tid,origin,roid)
             await pg.execute("INSERT INTO replica_identity_map (id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id) VALUES ($1,$2,$3,$4,'resource',$5,$6)",uuid4(),tid,origin,otid,roid,rid)
             factory={'key':f'factory_{number:02}','origin_installation_id':str(origin)}
@@ -843,7 +859,7 @@ async def test_strict_center_model_physical_stored_rows():
     finally:
         if seeded is not None:
             tid=seeded['tenant_id'];REC.invalidate_bindings(tid)
-            for table in ('replica_latest','replica_signals','replica_resources','replica_identity_map','fleet_installations'):
+            for table in ('replica_latest','replica_signals','replica_resources','replica_identity_map','peer_trust','fleet_installations'):
                 await pg.execute(f'DELETE FROM {table} WHERE tenant_id=$1',tid)
             await _cleanup_tenant(pg,td,tid,'test-strict-stored')
         await td.close();await engine.dispose();await pg.close()

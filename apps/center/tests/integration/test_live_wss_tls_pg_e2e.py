@@ -289,6 +289,15 @@ async def _seed_pair(
                 )
                 await conn.execute(
                     """
+                    INSERT INTO replica_identity_map (
+                        id, tenant_id, origin_installation_id, origin_tenant_id, kind, origin_id, center_id
+                    ) VALUES ($1, $2, $3, $4, 'resource', $5, $6)
+                    """,
+                    uuid4(), ids["center_tid"], ids["edge_inst"], ids["edge_tid"],
+                    ids["edge_resource"], ids["center_resource"],
+                )
+                await conn.execute(
+                    """
                     INSERT INTO replica_resources (
                         center_id, tenant_id, origin_installation_id, origin_id, type_key,
                         code, name, status, accessible
@@ -324,6 +333,7 @@ async def _cleanup_pair(
         async with conn.transaction():
             for statement in (
                 "DELETE FROM replica_latest WHERE tenant_id = $1",
+                "DELETE FROM replica_source_capabilities WHERE tenant_id = $1",
                 "DELETE FROM replica_identity_map WHERE tenant_id = $1",
                 "DELETE FROM replica_signals WHERE tenant_id = $1",
                 "DELETE FROM replica_resources WHERE tenant_id = $1",
