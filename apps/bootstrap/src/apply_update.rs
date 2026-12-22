@@ -2096,6 +2096,53 @@ fn load_update_journal(root: &Path) -> Result<Option<UpdateJournal>> {
         .context("Update journal is malformed or inaccessible")
 }
 
+/// Each managed file is replaced atomically, but the set is not atomic. During
+/// restart, accept only the two recorded values for each file. Reconciliation
+/// still runs under the daemon and instance locks before the first IPC poll.
+pub(crate) fn agent_manifest(root: &Path, installation: &Installation) -> Result<Manifest> {
+    let original_error = match lifecycle::manifest(root, installation) {
+        Ok(manifest) => return Ok(manifest),
+        Err(error) => error,
+    };
+    let Some(update) = load_update_journal(root)? else {
+        return Err(original_error);
+    };
+    validate_journal_shape(&update, installation.plan.id, &installation.plan.daemon_id)?;
+    let expected = if installation.release_version == update.previous_version {
+        installation_for_previous(installation, &update)
+    } else {
+        ensure!(installation.release_version == update.candidate_version);
+        installation_for_candidate(installation, &update)
+    };
+    ensure!(
+        installation.plan.project == update.project
+            && installation.plan.package_sha256 == expected.plan.package_sha256
+            && installation.compose_sha256 == expected.compose_sha256
+            && installation.env_sha256 == expected.env_sha256
+            && installation.manifest_sha256 == expected.manifest_sha256,
+        "Installation does not match the interrupted update"
+    );
+    let recorded = |file: &str, before: &str, after: &str| -> Result<String> {
+        let path = root.join(file);
+        registry::no_links(&path)?;
+        let digest = verification::hash(&path)?;
+        ensure!(digest == before || digest == after, "Unrecognized interrupted update file");
+        Ok(digest)
+    };
+    let mut observed = expected;
+    observed.manifest_sha256 = recorded(
+        "release-manifest.json",
+        &update.previous_manifest_sha256,
+        &update.candidate_manifest_sha256,
+    )?;
+    observed.env_sha256 = recorded(
+        verification::ENV_FILE,
+        &update.previous_env_sha256,
+        &update.candidate_env_sha256,
+    )?;
+    lifecycle::manifest(root, &observed)
+}
+
 fn promote_real(
     d: &Docker,
     r: &Registry,
@@ -3401,6 +3448,28 @@ mod tests {
             .docker
             .compose(&fixture.root, &fixture.plan.project, APP_COMPOSE_ARGS, 150)?;
         Ok(update)
+    }
+
+    #[test]
+    fn agent_accepts_only_known_files_after_interrupted_manifest_replacement() -> Result<()> {
+        let fixture = Fixture::new()?;
+        let root = &fixture.root;
+        let previous = fixture.registry.read(fixture.id)?;
+        let previous_env = fs::read(root.join(verification::ENV_FILE))?;
+        let update = construct_replacement_journal(&fixture)?;
+        registry::write_json(&root.join("installation.json"), &previous)?;
+        registry::write(&root.join(verification::ENV_FILE), &previous_env)?;
+        assert!(lifecycle::manifest(root, &previous).is_err());
+        assert_eq!(agent_manifest(root, &previous)?.version, update.candidate_version);
+        let mut unrelated = previous.clone();
+        unrelated.plan.id = Uuid::new_v4();
+        assert!(agent_manifest(root, &unrelated).is_err());
+        registry::write(&root.join(verification::ENV_FILE), b"unknown")?;
+        assert!(agent_manifest(root, &previous).is_err());
+        registry::write(&root.join(verification::ENV_FILE), &previous_env)?;
+        remove_journal(root)?;
+        assert!(agent_manifest(root, &previous).is_err());
+        Ok(())
     }
 
     #[test]

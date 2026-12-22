@@ -255,7 +255,7 @@ pub fn run(id:Uuid) -> Result<()> {
     ensure!(registration["instance"]==id.to_string() && exe.canonicalize()?==binary(&root).canonicalize()? && registration["sha256"]==crate::verification::hash(&exe)?, "Wrong instance Agent");
     let _agent=r.lock(&agent_lock(id))?;
     let i=r.read(id)?;
-    ensure!(lifecycle::manifest(&root, &i)?.capabilities.ota, "Software updates are disabled for this installation");
+    ensure!(apply_update::agent_manifest(&root, &i)?.capabilities.ota, "Software updates are disabled for this installation");
     let key=key(&root)?;
     let client=Client::builder().no_proxy().redirect(Policy::none()).timeout(Duration::from_secs(4)).build()?;
     let mut status=json!({"current_version":i.release_version,"current_commit":"unknown","phase":"idle"});
@@ -366,7 +366,7 @@ mod agent_handles {
 }
 
 pub fn register(root:&Path,i:&Installation) -> Result<()> {
-    if !configured()? || !root.join(IPC_KEY).is_file() || !lifecycle::manifest(root, i)?.capabilities.ota {
+    if !configured()? || !root.join(IPC_KEY).is_file() || !apply_update::agent_manifest(root, i)?.capabilities.ota {
         return Ok(());
     }
     let path=binary(root);
