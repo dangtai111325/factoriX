@@ -454,6 +454,23 @@ def _poll_direct(phase: str, **extra: Any) -> dict[str, Any]:
     return json.loads(response_bytes)
 
 
+def test_managed_agent_revision_is_distinct_from_running_image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _configure(monkeypatch, tmp_path)
+    monkeypatch.setenv("FACTORIX_RELEASE_COMMIT", "a" * 40)
+    monkeypatch.setenv("FACTORIX_RELEASE_VERSION", "dev")
+    _poll_direct("available", current_commit="b" * 40, target_version="1.1.0", release_id="r", plan_id="p")
+    status = U.admin_status()
+    assert status["current_commit"] == "b" * 40
+    assert status["running_commit"] == "a" * 40
+    assert status["running_version"] == "dev"
+    with pytest.raises(AppError) as mismatch:
+        U.queue_apply("r", "p")
+    assert mismatch.value.code == "UPDATE_RUNTIME_MISMATCH"
+    monkeypatch.setenv("FACTORIX_RELEASE_COMMIT", "b" * 40)
+    assert "running_commit" not in U.admin_status()
+    assert U.queue_apply("r", "p")["phase"] == "preparing"
+
+
 def test_queue_eligibility_online_available_busy_and_exact_plan(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _configure(monkeypatch, tmp_path)
     with pytest.raises(AppError) as offline:

@@ -158,6 +158,12 @@ const UpdateControls: React.FC = () => {
                 <p className="text-xs font-semibold text-fx-muted">{snapshot && status ? 'Last reported installed version' : 'Installed version'}</p>
                 <p className="mt-1 break-words text-xl font-bold text-fx-ink">{status?.current_version || '—'}</p>
                 {status?.current_commit && <p className="mt-1 break-all font-mono text-xs text-fx-muted">{status.current_commit}</p>}
+                {status?.running_commit && (
+                  <div role="status" className="mt-2 rounded-md bg-fx-warning-soft p-3 text-sm text-amber-900">
+                    <p>The running image differs from the installed release. Installation is disabled until they match.</p>
+                    <p className="mt-1 break-all font-mono text-xs">{status.running_version} · {status.running_commit}</p>
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap gap-2">
                 <Button type="button" variant="secondary" loading={pending === 'status'} disabled={Boolean(pending)} onClick={() => void refresh()}>

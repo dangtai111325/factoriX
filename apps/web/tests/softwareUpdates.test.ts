@@ -105,6 +105,7 @@ test('check/apply availability refuses unmanaged, offline, busy and incomplete s
 
   const available = status({ phase: 'available', target_version: '2.0.0', release_id: 'rel-2', plan_id: 'plan-7' });
   assert.equal(canApplyUpdate(available), true);
+  assert.equal(canApplyUpdate({ ...available, running_commit: 'a'.repeat(40) }), false);
   assert.equal(canApplyUpdate({ ...available, managed: false }), false);
   assert.equal(canApplyUpdate({ ...available, agent_online: false }), false);
   assert.equal(canApplyUpdate({ ...available, plan_id: '' }), false);

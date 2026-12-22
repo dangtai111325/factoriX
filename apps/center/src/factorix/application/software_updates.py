@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import tempfile
 import threading
 import time
@@ -313,6 +314,17 @@ def _agent_online(state: Mapping[str, Any], now: float) -> bool:
     return isinstance(last_poll, (int, float)) and now - float(last_poll) <= AGENT_ONLINE_WINDOW_S
 
 
+def _runtime_mismatch(status: Mapping[str, Any]) -> bool:
+    """Compare full Git revisions only. Legacy or missing metadata is inconclusive."""
+    reported = str(status.get("current_commit") or "").lower()
+    running = _env_release_commit().lower()
+    return bool(
+        reported != running
+        and re.fullmatch(r"[0-9a-f]{40}", reported)
+        and re.fullmatch(r"[0-9a-f]{40}", running)
+    )
+
+
 def _admin_response(state: Mapping[str, Any], *, managed: bool, now: float) -> dict[str, Any]:
     if not managed:
         return {
@@ -331,6 +343,8 @@ def _admin_response(state: Mapping[str, Any], *, managed: bool, now: float) -> d
         "current_commit": str(status.get("current_commit") or _env_release_commit()),
         "phase": str(status.get("phase") or "idle"),
     }
+    if _runtime_mismatch(status):
+        response.update(running_version=_env_release_version(), running_commit=_env_release_commit())
     for key in _OPTIONAL_STATUS_FIELDS:
         value = status.get(key)
         if value is not None and value != "":
@@ -385,6 +399,8 @@ def _queue_operation(
         if phase in BUSY_PHASES:
             raise AppError(409, "UPDATE_AGENT_BUSY", "The update agent is busy with an update operation.")
         if kind == "apply":
+            if _runtime_mismatch(status):
+                raise AppError(409, "UPDATE_RUNTIME_MISMATCH", "The running image differs from the installed release.")
             if phase != "available":
                 raise AppError(409, "UPDATE_NOT_AVAILABLE", "No checked update is available to apply.")
             if status.get("release_id") != release_id or status.get("plan_id") != plan_id:

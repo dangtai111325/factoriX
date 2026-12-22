@@ -37,6 +37,8 @@ export interface SoftwareUpdateStatus {
   agent_online: boolean;
   current_version: string;
   current_commit: string;
+  running_commit?: string;
+  running_version?: string;
   phase: SoftwareUpdatePhase;
   target_version?: string;
   release_id?: string;
@@ -160,7 +162,7 @@ export function canCheckUpdates(status: SoftwareUpdateStatus | null | undefined)
 
 export function canApplyUpdate(status: SoftwareUpdateStatus | null | undefined): boolean {
   if (!status || !status.managed || !status.agent_online) return false;
-  if (normalizePhase(status.phase) !== 'available') return false;
+  if (status.running_commit || normalizePhase(status.phase) !== 'available') return false;
   return buildApplyPayload(status) !== null;
 }
 
