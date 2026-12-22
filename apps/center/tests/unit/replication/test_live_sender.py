@@ -684,6 +684,17 @@ def test_utf8_frame_respects_exact_wire_credit_without_dropping_pending(frame_ty
     assert frame[4] == [LS.DirtyKey.from_sample(sample) for sample in samples]
 
 
+def test_event_uid_control_character_contract_preserves_unicode() -> None:
+    for ch in [chr(n) for n in range(128)] + ["λ", "液", "\u0085"]:
+        sample = _sample(event_uid="edge-" + ch)
+        message = Delta(SESSION, 1, 120, 9, (sample,))
+        if ord(ch) < 32 or ord(ch) == 127:
+            with pytest.raises(LS.LiveProtocolError):
+                decode_live_message(encode_live_message(message))
+        else:
+            assert decode_live_message(encode_live_message(message)) == message
+
+
 def test_pack_snapshot_split_at_frame_and_total_limits_across_index_digits() -> None:
     samples = [_sample(str(UUID(int=i)), value="温" * 1400) for i in range(1, 12)]
     expected = _pack_snapshot(samples, max_items_per_frame=1)
@@ -700,9 +711,13 @@ def test_pack_snapshot_split_at_frame_and_total_limits_across_index_digits() -> 
         assert exc.value.code == code
 
 
-def test_450_samples_do_not_reencode_growing_prefixes(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("mixed", [False, True])
+def test_450_samples_do_not_reencode_growing_prefixes(monkeypatch: pytest.MonkeyPatch, mixed: bool) -> None:
     # Count work rather than assert a runtime tied to the host's speed.
-    samples = [_sample(str(UUID(int=i)), value=i) for i in range(1, 451)]
+    samples = [
+        _sample(str(UUID(int=i)), value='Đo "液位"\n' if mixed and i % 32 == 0 else i)
+        for i in range(1, 451)
+    ]
     ctx = _pack_context(samples)
     sender = LS.EdgeLiveSender(_callbacks(ctx))
     state = _pack_state()

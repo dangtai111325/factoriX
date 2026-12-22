@@ -1637,7 +1637,21 @@ class EdgeLiveSender:
             if self._is_observed(sample, state.last_confirmed.get(entry.key)) == first_observed
         )
         batch = list(islice(matching, budget_items))
-        if batch and all(type(sample.value) in (int, float, bool, type(None)) for _, sample, _ in batch):
+        if not batch:
+            return None
+        # A few short status strings are common in signal batches. Bound
+        # speculative encoding by one frame of escaped string data (JSON
+        # control characters can expand to six bytes). Large values and
+        # model bodies still use incremental sizing below.
+        char_budget = budget_bytes // 6
+        for _, sample, _ in batch:
+            if type(sample.value) is str:
+                char_budget -= len(sample.value)
+                if char_budget < 0:
+                    break
+            elif type(sample.value) not in (int, float, bool, type(None)):
+                break
+        else:
             frame_type = Observed if first_observed else Delta
             message = frame_type(
                 state.session, state.frame_seq + 1, state.catalog_rev, state.policy_rev,

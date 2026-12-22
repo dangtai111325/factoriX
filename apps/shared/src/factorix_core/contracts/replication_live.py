@@ -810,12 +810,15 @@ def _parse_token_field(
     return _parse_token(data[key], field_name=field_name, max_bytes=max_bytes, code=code)
 
 
+_EVENT_UID_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
 def _parse_event_uid(value: Any, *, field_name: str, limits: LiveProtocolLimits) -> str:
     if not isinstance(value, str):
         raise _fail(ErrorCode.INVALID_FIELD, "event_uid must be a string.", field_name)
     if not value or len(value.encode("utf-8")) > limits.max_event_uid_bytes:
         raise _fail(ErrorCode.INVALID_ID, "event_uid is malformed or too long.", field_name)
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+    if _EVENT_UID_CONTROL.search(value):
         raise _fail(ErrorCode.INVALID_ID, "event_uid contains control characters.", field_name)
     return value
 
