@@ -79,3 +79,10 @@ For coverage, expand each route into control, role, prerequisites, action, API, 
 ## Measure without confusing transport and display
 
 T0 source, T1 acquisition, T2 Edge commit, T3 send, T4 receive, T5 Center commit, T6 browser frame and T7 DOM render require the same origin, signal, epoch and event. Report missing source clocks, callback delay and observer overhead. A server ACK is never a DOM timestamp. Test both listeners. Compare the same factory across builds with matched window, protocol, load and policy. Classify as improved only beyond repeated control noise with confidence bounds and no correctness regression. Name inconclusive measurements separately from equivalence and regressions.
+
+## Verify late responses and revocation
+
+- In a separate QA session, subscribe on /stream, sign out through POST /api/v1/auth/logout and verify GET /api/v1/auth/me returns 401 for that session. Check that the next authorization check closes the stream with 4401, without a client ping. Distinguish bytes already sent before logout from a newly authorized send. Verify unrelated sessions stay active. Run test_websocket_rechecks_session_before_first_outbound_batch.
+- POST /api/v1/sync/backfill/{job_id}/cancel returns the persisted state. Race cancellation against completion on an isolated runner. Verify the winner by reading GET /api/v1/sync/backfill. Progress cannot reopen a terminal job. A successful response alone does not prove cancellation.
+- For coverage, compare the Center preview against granted mappings, applied history, stream kind, selected field and current origin epoch. Compare physical storage separately. A missing bound or estimate means unknown. Confirm no information about an excluded source appears in selected coverage.
+- Re-run the mixed scalar and UTF-8 credit boundary cases in test_live_sender.py. Record wire equality, including validation errors and zero credit. Compare first and burst delivery in test_listener_reliability.py. Per-frame session checks, browser buffering and observer traffic must be included when reporting live performance.

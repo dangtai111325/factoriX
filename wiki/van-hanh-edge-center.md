@@ -140,3 +140,7 @@ Nếu chỉ một đường truy cập bị đứng, so sánh thời điểm đ�
 Trong **Synchronization → Backfill**, chọn đúng nhà máy, loại lịch sử và khoảng giờ. Khi danh sách Edge đổi thứ tự, lựa chọn vẫn gắn với nhà máy cũ. Nếu nguồn biến mất, chọn lại và xem trước lần nữa. Khoảng truy vấn gồm mốc đầu, loại mốc cuối. Khi mất phản hồi, kiểm tra danh sách công việc trước. Gửi lại từ cùng biểu mẫu với yêu cầu giữ nguyên dùng lại mã yêu cầu. Sau khi đóng hoặc tải lại trang, kiểm tra công việc đã tạo trước khi gửi yêu cầu khác.
 
 **Progress** hiển thị hàng chờ theo nguồn. **COMPLETE** cho biết Edge đã xử lý xong việc tạo dữ liệu chuyển đi. Để xác nhận lịch sử đã về, kiểm tra tiến độ áp dụng, khoảng trống và bản ghi ở Center trong đúng khoảng thời gian. Khi hết dung lượng hàng chờ, Edge giữ vị trí để tiếp tục. Nếu nguồn hoặc quyền thay đổi, xem phần chưa hoàn tất và kiểm lại phạm vi trước khi yêu cầu mới. Việc chỉ chia sẻ dữ liệu mới nhất không tự tạo lịch sử cho các tín hiệu đó.
+
+Khi xem trước trên Center, hai mốc của khoảng đã nhận chỉ thể hiện dữ liệu đối chiếu được cho nguồn, loại lịch sử và thế hệ hiện tại. Vẫn có thể có khoảng trống ở giữa. Mốc trống hoặc ước tính chưa có nghĩa là chưa đủ thông tin. Kiểm tra dữ liệu còn được lưu ở Edge trước khi yêu cầu bù.
+
+Nếu có nhiều nhà máy cùng tên, đối chiếu mã nhận diện bên cạnh tên. Khi hủy, đọc trạng thái thực tế mà Center trả về. Công việc có thể vừa hoàn thành trước khi Center nhận yêu cầu hủy. Việc hủy không xóa dữ liệu đã chuyển. Nếu mất phản hồi, mở lại danh sách công việc trước khi quyết định gửi yêu cầu mới.

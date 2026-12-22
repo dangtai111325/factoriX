@@ -101,3 +101,11 @@ The background leader reconciles a scoped snapshot once per active Edge trust be
 ## Ownership and recovery
 
 Use [the acceptance runbook](../../runbooks/edge-center-acceptance.md) for deployment and measurement. Backfill uses a tenant request key, an immutable source selection for paging and a private scheduling marker for locally created jobs. A job may finish producing records while deliveries remain pending. Check retained gaps, quarantine and the applied ledger independently. The browser stream and inter-installation transport are different connections.
+
+## Replay and applied evidence
+
+The immutable identity check covers origin tenant, source kind and identifier, epoch and canonical content. Verify sequence ownership before returning a duplicate receipt. The applied checkpoint excludes fenced rows. A future epoch waits for its transition. Equal or older transitions leave the accepted cutoff and reason intact. See delivery.py and test_center_epoch_backfill.py.
+
+Center preview in backfill_preview.py resolves current grants through read_access.py. Keep coverage separate from aggregate source capabilities and local retention. Read the current stream and epoch within the selected half-open range. A recorded model field requires matching applied evidence. Check terminal state on cancellation and stale progress.
+
+The live apply path reuses ancestor paths only inside the frame's locked catalog. Signal pages select the latest valid COLLECTED_VIA relation with a deterministic tie break inside tenant and installation scope. Inspect test_center_performance_contracts.py before changing these queries.

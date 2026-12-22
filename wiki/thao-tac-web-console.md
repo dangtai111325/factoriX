@@ -81,3 +81,9 @@ Xem [vận hành nhiều Edge trên một Center](van-hanh-edge-center.md) để
 ### Đối chiếu phiên bản trong Software Updates
 
 **Installed version** là bản Agent báo đã cài. Nếu bản ứng dụng đang chạy có mã Git đầy đủ khác với bản này, trang hiển thị thêm phiên bản và mã đang chạy. Nút cài cập nhật bị khóa khi có sai khác. Liên hệ người quản lý bản cài để kiểm tra image và trạng thái Agent. Không chỉnh tệp điều khiển để bỏ qua cảnh báo. Khi mất kết nối, thông tin đã lưu trên màn hình có thể thuộc lần báo cáo trước.
+
+Khi hai mã phiên bản khác nhau, thông tin từ Agent chỉ mô tả bản cài do Agent quản lý. Xem **Running image** để biết mã ứng dụng thực tế.
+
+### Làm việc với nhiều tab
+
+Khi đăng xuất, luồng dữ liệu của cùng phiên sẽ đóng ở lần kiểm tra tiếp theo. Thao tác này có thể để lại số liệu cuối trên màn hình cũ trong giây lát. Đăng nhập lại trước khi dùng số liệu đó. Nếu mất phản hồi khi lưu dashboard, kiểm tra bản nháp và phiên bản đã công bố trước khi lưu lại. Nếu có người khác vừa lưu, đối chiếu thay đổi của họ trước khi sửa tiếp.
