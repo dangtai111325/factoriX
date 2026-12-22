@@ -297,6 +297,9 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
             return next((x for x in store["inbox"] if x["stream_kind"] == params["skind"] and x["event_key"] == params["ek"]), None)
         if "FROM replication_inbox" in sql and "seq = :seq" in sql:
             return next((x for x in store["inbox"] if x["stream_kind"] == params["skind"] and x["seq"] == params["seq"]), None)
+        if "INSERT INTO replica_origin_epochs" in sql:
+            store["epochs"][str(params["oiid"])] = params["ep"]
+            return {"current_epoch": params["ep"]}
         if "FROM replica_origin_epochs" in sql:
             ep = store["epochs"].get(str(params["oiid"]))
             return {"current_epoch": ep} if ep else None
@@ -413,8 +416,6 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
             for r in store["inbox"]:
                 if r["id"] == params["id"]:
                     r["state"] = "APPLIED" if "APPLIED" in sql else ("FENCED" if "FENCED" in sql else "WAITING_METADATA")
-        elif "INSERT INTO replica_origin_epochs" in sql:
-            store["epochs"][str(params["oiid"])] = params["ep"]
 
     monkeypatch.setattr(del_mod, "get_profile", lambda s: _val({"role": s.role, "installation_id": edge_inst if s.role == "EDGE" else center_inst}))
     monkeypatch.setattr(del_mod, "fetch_one", fake_fetch_one)

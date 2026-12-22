@@ -1730,8 +1730,14 @@ async def _materialize_peer_rows(
     latest_cache: dict[tuple[UUID, UUID, str], dict[str, Any] | None] = {}
     latest_writes: list[dict[str, Any]] = []
     capability_writes: list[tuple[tuple[UUID, UUID, UUID], dict[str, Any], tuple[UUID, UUID, str]]] = []
-    pending_epoch_fenced: list[tuple[Any, tuple[UUID, UUID, str, UUID], int, tuple[UUID, UUID, UUID]]] = []
-    pending_metadata_waits: list[tuple[Any, int, datetime, tuple[UUID, UUID, UUID]]] = []
+    pending_epoch_fenced: list[tuple[Any, tuple[UUID, UUID, UUID]]] = []
+    pending_metadata_waits: list[tuple[Any, int, datetime, tuple[UUID, UUID, UUID], str]] = []
+
+    def defer_metadata(row: dict[str, Any], scope: tuple[UUID, UUID, UUID], reason: str) -> None:
+        attempts = int(row.get("wait_attempts") or 0) + 1
+        delay_s = min(300, 5 * (2 ** min(attempts, 6)))
+        pending_metadata_waits.append((row["id"], attempts, now + timedelta(seconds=delay_s), scope, reason))
+
     policy_excluded_ids: list[tuple[Any, str]] = []
     quarantine_ids: list[tuple[Any, str]] = []
     row_latest_keys: dict[Any, tuple[UUID, UUID, str]] = {}
@@ -1890,15 +1896,18 @@ async def _materialize_peer_rows(
             epoch_cache[ep_key] = int((epoch_row or {}).get("current_epoch") or 1)
         active_epoch = epoch_cache[ep_key]
         if src_epoch < active_epoch:
-            pending_epoch_fenced.append((r["id"], stream_key, seq_val, ep_key))
+            pending_epoch_fenced.append((r["id"], ep_key))
+            continue
+        if src_epoch > active_epoch:
+            # An older Edge can race its reset announcement. Do not publish
+            # future data until its own origin's cutoff has arrived.
+            defer_metadata(r, ep_key, "EPOCH_PENDING")
             continue
 
         map_key = (tid, oiid, otid, src_kind, osrc_id)
         mapped_id = id_cache.get(map_key)
         if mapped_id is None:
-            attempts = int(r.get("wait_attempts") or 0) + 1
-            delay_s = min(300, 5 * (2 ** min(attempts, 6)))
-            pending_metadata_waits.append((r["id"], attempts, now + timedelta(seconds=delay_s), ep_key))
+            defer_metadata(r, ep_key, "UNKNOWN_SOURCE_METADATA")
             continue
         if map_key in mapping_conflict_keys:
             quarantine_ids.append((r["id"], MAPPING_ORIGIN_CONFLICT))
@@ -1911,9 +1920,7 @@ async def _materialize_peer_rows(
             if source_meta and source_meta.get("retired"):
                 policy_excluded_ids.append((r["id"], SOURCE_RETIRED))
             else:
-                attempts = int(r.get("wait_attempts") or 0) + 1
-                delay_s = min(300, 5 * (2 ** min(attempts, 6)))
-                pending_metadata_waits.append((r["id"], attempts, now + timedelta(seconds=delay_s), ep_key))
+                defer_metadata(r, ep_key, "UNKNOWN_SOURCE_METADATA")
             continue
         source_status = str(source_meta.get("status") or "").upper()
         if not source_meta.get("accessible") or source_status != "ACTIVE":
@@ -2183,7 +2190,7 @@ async def _materialize_peer_rows(
         scope for scope in authorized_scopes
         if peer_transports.get(scope) in {LEGACY_LIVE_TRANSPORT, WSS_V1_LIVE_TRANSPORT}
     }
-    for inbox_id, stream_key, seq_val, scope in pending_epoch_fenced:
+    for inbox_id, scope in pending_epoch_fenced:
         if scope not in authorized_final_scopes:
             unauthorized_ids.append(inbox_id)
             continue
@@ -2192,10 +2199,9 @@ async def _materialize_peer_rows(
             "UPDATE replication_inbox SET state = 'FENCED', reason_code = 'EPOCH_FENCED', applied_at = :now WHERE id = :id",
             {"id": inbox_id, "now": now},
         )
+        # FENCED is a terminal disposition, never evidence of applied history.
         fenced += 1
-        touched_seqs.setdefault(stream_key, []).append(seq_val)
-        touched_edges.add((stream_key[0], stream_key[1]))
-    for inbox_id, attempts, retry_after, scope in pending_metadata_waits:
+    for inbox_id, attempts, retry_after, scope, reason in pending_metadata_waits:
         if scope not in authorized_final_scopes:
             unauthorized_ids.append(inbox_id)
             continue
@@ -2203,11 +2209,11 @@ async def _materialize_peer_rows(
             session,
             """
             UPDATE replication_inbox
-            SET state = 'WAITING_METADATA', reason_code = 'UNKNOWN_SOURCE_METADATA',
+            SET state = 'WAITING_METADATA', reason_code = :reason,
                 wait_attempts = :att, retry_after = :ra
             WHERE id = :id
             """,
-            {"id": inbox_id, "att": attempts, "ra": retry_after},
+            {"id": inbox_id, "att": attempts, "ra": retry_after, "reason": reason},
         )
         waiting_meta += 1
     suppressed_scopes = {
@@ -2551,39 +2557,36 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
         return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
 
     now = utcnow()
-    # Fair per-Edge selection for RECEIVED + exponential-backoff retry for WAITING_METADATA (EDGE-021)
-    if _is_postgres(session):
-        received_rows = await fetch_all(
-            session,
-            """
-            SELECT * FROM (
-                SELECT *, ROW_NUMBER() OVER (PARTITION BY origin_installation_id ORDER BY received_at ASC, seq ASC) AS rn
-                FROM replication_inbox
-                WHERE state = 'RECEIVED'
-            ) ranked
-            WHERE rn <= 500
-            ORDER BY received_at ASC, seq ASC
-            LIMIT 1000
-            """,
-            {},
-        )
-    else:
-        received_rows = await fetch_all(
-            session,
-            "SELECT * FROM replication_inbox WHERE state = 'RECEIVED' ORDER BY received_at ASC, seq ASC LIMIT 1000",
-            {},
-        )
-    waiting_rows = await fetch_all(
+    # Only route keys cross the wire before the per-peer lock. Rank within
+    # each queue and interleave peers so an older backlog cannot fill a cycle.
+    rows = await fetch_all(
         session,
         """
-        SELECT * FROM replication_inbox
-        WHERE state = 'WAITING_METADATA' AND (retry_after IS NULL OR retry_after <= :now)
-        ORDER BY retry_after ASC NULLS FIRST, received_at ASC, seq ASC
-        LIMIT 100
+        WITH ranked AS (
+            SELECT id, tenant_id, origin_installation_id, state, received_at, seq, retry_after,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY state, tenant_id, origin_installation_id
+                       ORDER BY CASE WHEN state = 'WAITING_METADATA' THEN retry_after END NULLS FIRST,
+                                received_at, seq, id
+                   ) AS rn
+            FROM replication_inbox
+            WHERE state = 'RECEIVED'
+               OR (state = 'WAITING_METADATA' AND (retry_after IS NULL OR retry_after <= :now))
+        ), received AS (
+            SELECT id, tenant_id, origin_installation_id FROM ranked
+            WHERE state = 'RECEIVED' AND rn <= 500
+            ORDER BY rn, received_at, seq, id LIMIT 1000
+        ), waiting AS (
+            SELECT id, tenant_id, origin_installation_id FROM ranked
+            WHERE state = 'WAITING_METADATA'
+            ORDER BY rn, retry_after NULLS FIRST, received_at, seq, id LIMIT 100
+        )
+        SELECT id, tenant_id, origin_installation_id FROM received
+        UNION ALL
+        SELECT id, tenant_id, origin_installation_id FROM waiting
         """,
         {"now": now},
     )
-    rows = [*received_rows, *waiting_rows]
     if not rows:
         return {"applied": 0, "waiting_metadata": 0, "fenced": 0, "td_failed": 0}
     peer_rows_by_key: dict[tuple[UUID, UUID], list[Any]] = {}
@@ -2619,9 +2622,14 @@ async def run_center_materializer_cycle(session: AsyncSession, *, td_client: Any
 
 async def handle_epoch_transition(session: AsyncSession, *, peer: dict[str, Any], body: dict[str, Any]) -> dict[str, Any]:
     """Advance origin epoch on Center for this Edge ONLY, fencing stale latest rows."""
-    new_epoch = int(body.get("new_epoch") or 1)
+    new_epoch = body.get("new_epoch")
+    if type(new_epoch) is not int or not 0 < new_epoch < 2**63:
+        raise AppError(422, "INVALID_EPOCH", "A positive origin epoch is required.")
     cutoff_raw = body.get("cutoff_at")
-    cutoff = _parse_iso_dt(cutoff_raw) if cutoff_raw else utcnow()
+    try:
+        cutoff = _as_utc(_parse_iso_dt(cutoff_raw)) if cutoff_raw is not None else utcnow()
+    except (TypeError, ValueError, OverflowError):
+        raise AppError(422, "INVALID_EPOCH_CUTOFF", "Invalid origin epoch cutoff.") from None
     reason = str(body.get("reason") or "EDGE_RESET")
     tid = peer["tenant_id"]
     oiid = peer["origin_installation_id"]
@@ -2630,28 +2638,43 @@ async def handle_epoch_transition(session: AsyncSession, *, peer: dict[str, Any]
     await lock_replica_peer(session, tenant_id=tid, origin_installation_id=oiid)
     await _sync_tx(session, lock_key=74200404)
     now = utcnow()
-    await execute(
+    params = {"tid": tid, "oiid": oiid, "otid": otid, "ep": new_epoch, "cut": cutoff, "reason": reason, "now": now}
+    advanced = await fetch_one(
         session,
         """
         INSERT INTO replica_origin_epochs (tenant_id, origin_installation_id, origin_tenant_id, current_epoch, cutoff_at, transition_reason, updated_at)
         VALUES (:tid, :oiid, :otid, :ep, :cut, :reason, :now)
         ON CONFLICT (tenant_id, origin_installation_id, origin_tenant_id) DO UPDATE SET
-            current_epoch = GREATEST(replica_origin_epochs.current_epoch, EXCLUDED.current_epoch),
+            current_epoch = EXCLUDED.current_epoch,
             cutoff_at = EXCLUDED.cutoff_at,
             transition_reason = EXCLUDED.transition_reason,
             updated_at = EXCLUDED.updated_at
+        WHERE replica_origin_epochs.current_epoch < EXCLUDED.current_epoch
+        RETURNING current_epoch
         """,
-        {"tid": tid, "oiid": oiid, "otid": otid, "ep": new_epoch, "cut": cutoff, "reason": reason, "now": now},
+        params,
     )
-    # Fence stale replica_latest entries exclusively for this origin_installation_id
+    if advanced is None:
+        # The conditional UPSERT locks the conflicting row even on a no-op.
+        # A new statement sees the winner under READ COMMITTED.
+        current = await fetch_one(
+            session,
+            """SELECT current_epoch FROM replica_origin_epochs
+               WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id = :otid""",
+            params,
+        )
+        if not current:
+            raise AppError(409, "EPOCH_CHANGED", "The current origin epoch is unavailable. Retry the transition.")
+        return {"status": "FENCED", "origin_installation_id": str(oiid), "current_epoch": int(current["current_epoch"])}
+    # Only a strictly newer epoch may invalidate the matching origin's projection.
     await execute(
         session,
         """
         UPDATE replica_latest
         SET source_quality = 'STALE', source_evidence_json = CAST(:evidence AS jsonb), updated_at = :now
-        WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_epoch < :ep
+        WHERE tenant_id = :tid AND origin_installation_id = :oiid AND origin_tenant_id = :otid AND origin_epoch < :ep
         """,
-        {"evidence": '{"epoch_fenced":true}', "tid": tid, "oiid": oiid, "ep": new_epoch, "now": now},
+        {**params, "evidence": '{"epoch_fenced":true}'},
     )
     return {"status": "FENCED", "origin_installation_id": str(oiid), "current_epoch": new_epoch}
 
@@ -3322,13 +3345,20 @@ async def report_backfill_progress_from_edge(
     """Center endpoint: update backfill job progress reported by Edge worker (EDGE-006)."""
     st = str(body.get("status") or "RUNNING").upper()
     if st not in {"RUNNING", "COMPLETE", "PARTIAL", "FAILED"}:
-        st = "RUNNING"
+        raise AppError(422, "INVALID_BACKFILL_STATUS", "Invalid backfill progress status.")
     # Older Edges do not report the number of rows examined. Preserve unknown
     # separately from a verified empty window or from the number enqueued.
     produced = body.get("produced_count", 0)
     known = body.get("known_count")
-    if type(produced) is not int or produced < 0 or (known is not None and (type(known) is not int or known < 0)):
-        raise AppError(422, "INVALID_BACKFILL_COUNTS", "Backfill counts must be nonnegative integers.")
+    if type(produced) is not int or not 0 <= produced < 2**63 or (
+        known is not None and (type(known) is not int or not 0 <= known < 2**63)
+    ):
+        raise AppError(422, "INVALID_BACKFILL_COUNTS", "Backfill counts must be nonnegative 64-bit integers.")
+    cursor = body.get("cursor")
+    if cursor is not None and not isinstance(cursor, dict):
+        raise AppError(422, "INVALID_BACKFILL_CURSOR", "Invalid backfill cursor.")
+    # The UPDATE obtains the job row lock. PostgreSQL rechecks these predicates
+    # after a concurrent cancel or another progress report wins that lock.
     row = await fetch_one(
         session,
         """
@@ -3340,11 +3370,16 @@ async def report_backfill_progress_from_edge(
             error_message = :err,
             updated_at = :now
         WHERE id = :id AND tenant_id = :tid AND origin_installation_id = :oiid
+          AND status IN ('QUEUED', 'RUNNING')
+          AND produced_count <= :pcount
+          AND (known_count IS NULL OR CAST(:known AS bigint) IS NULL OR known_count <= CAST(:known AS bigint))
+          AND (status, produced_count, known_count, cursor_json, error_message) IS DISTINCT FROM
+              (:st, :pcount, COALESCE(CAST(:known AS bigint), known_count), CAST(:cjson AS jsonb), :err)
         RETURNING id, status, produced_count
         """,
         {
             "st": st,
-            "cjson": canonical_json(body.get("cursor") or {}),
+            "cjson": canonical_json(cursor or {}),
             "pcount": produced,
             "known": known,
             "err": body.get("error_message"),
@@ -3354,6 +3389,15 @@ async def report_backfill_progress_from_edge(
             "oiid": peer["origin_installation_id"],
         },
     )
+    if row is None:
+        # A stale report or a replay after a lost reply is a successful read
+        # of the persisted state. Never reveal another origin's job.
+        row = await fetch_one(
+            session,
+            """SELECT id, status, produced_count FROM replication_backfill_jobs
+               WHERE id = :id AND tenant_id = :tid AND origin_installation_id = :oiid""",
+            {"id": job_id, "tid": peer["tenant_id"], "oiid": peer["origin_installation_id"]},
+        )
     if row is None:
         raise AppError(404, "NOT_FOUND", "Backfill job not found for this peer.")
     return {"id": str(row["id"]), "status": str(row["status"]), "produced_count": int(row["produced_count"] or 0)}
@@ -3638,9 +3682,16 @@ async def preview_backfill_coverage(
 async def cancel_backfill_job(session: AsyncSession, *, tenant_id: UUID, job_id: UUID) -> dict[str, Any]:
     row = await fetch_one(
         session,
-        "UPDATE replication_backfill_jobs SET status = 'CANCELED', updated_at = :now WHERE id = :id AND tenant_id = :tid RETURNING *",
+        """UPDATE replication_backfill_jobs SET status = 'CANCELED', updated_at = :now
+           WHERE id = :id AND tenant_id = :tid AND status IN ('QUEUED', 'RUNNING', 'PAUSED')
+           RETURNING *""",
         {"id": job_id, "tid": tenant_id, "now": utcnow()},
     )
+    if row is None:
+        row = await fetch_one(
+            session, "SELECT * FROM replication_backfill_jobs WHERE id = :id AND tenant_id = :tid",
+            {"id": job_id, "tid": tenant_id},
+        )
     if row is None:
         raise AppError(404, "NOT_FOUND", "Backfill job not found.")
     return public_backfill_job(row)
