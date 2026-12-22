@@ -467,6 +467,7 @@ fn validate_project_postgres_target(
     network_info: &Value,
     pg_image: &verification::Image,
     other_endpoints: &[(String, Value)],
+    site: Option<&crate::docker::SiteBridge>,
 ) -> Result<()> {
     let pg_id = project_ids
         .get("postgres")
@@ -496,7 +497,17 @@ fn validate_project_postgres_target(
     let connected = network_info["Containers"]
         .as_object()
         .ok_or_else(|| anyhow!("Managed application network endpoint list is unavailable"))?;
-    let expected: BTreeSet<&str> = project_ids.values().map(String::as_str).collect();
+    // Docker keeps a stopped app in ps -a, but detaches its endpoints until start.
+    // Only that exact, previously identified container may be absent during restart.
+    let detached_app = project_ids.get("app").filter(|id| {
+        !connected.contains_key(*id) && other_endpoints.iter().any(|(cid, info)| {
+            cid == *id && info["Id"] == cid.as_str()
+                && info["State"]["Running"] == false && info["State"]["Status"] == "exited"
+        })
+    });
+    let expected: BTreeSet<&str> = project_ids.values()
+        .filter(|id| Some(*id) != detached_app)
+        .map(String::as_str).collect();
     ensure!(
         connected.keys().all(|id| expected.contains(id.as_str()))
             && expected.iter().all(|id| connected.contains_key(*id)),
@@ -518,10 +529,21 @@ fn validate_project_postgres_target(
         let other_nets = other["NetworkSettings"]["Networks"]
             .as_object()
             .ok_or_else(|| anyhow!("Managed project network state is unavailable"))?;
+        let bridge = site.filter(|_| service == "app");
+        let detached = service == "app" && detached_app.is_some();
+        let matches_id = |endpoint: &Value, id: &str| {
+            endpoint["NetworkID"] == id || (detached && endpoint["NetworkID"] == "")
+        };
+        if let Some(bridge) = bridge {
+            let endpoint = other_nets.get(&bridge.name).context("Application site bridge missing")?;
+            ensure!(matches_id(endpoint, &bridge.id) && has_alias(endpoint, &bridge.alias),
+                "Application site bridge identity or alias changed");
+        }
         ensure!(
-            other_nets.len() == 1 && other_nets.get(network_name).is_some_and(|endpoint| {
-                endpoint["NetworkID"] == network_id && !has_alias(endpoint, "postgres")
-            }),
+            other_nets.len() == 1 + usize::from(bridge.is_some())
+                && other_nets.get(network_name).is_some_and(|endpoint| {
+                    matches_id(endpoint, network_id) && !has_alias(endpoint, "postgres")
+                }),
             "Another project endpoint can resolve as PostgreSQL or uses an unexpected network"
         );
     }
@@ -555,6 +577,7 @@ fn verify_project_postgres_target(
     }
     validate_project_postgres_target(
         network_id, network_name, &ids, &postgres, network_info, pg_image, &others,
+        d.site_bridge(root, &i.plan.project)?.as_ref(),
     )
 }
 
@@ -1812,12 +1835,39 @@ mod tests {
             (td_id.clone(), base_other(&td_id, None)),
         ];
         let network = json!({"Containers": {pg_id.clone(): {}, rabbit_id.clone(): {}, td_id.clone(): {}}});
-        validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &pg_image, &others).unwrap();
+        validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &pg_image, &others, None).unwrap();
+        let app_id = "4".repeat(64);
+        let mut with_app = ids.clone();
+        with_app.insert("app".into(), app_id.clone());
+        let mut stopped = base_other(&app_id, None);
+        stopped["State"] = json!({"Running": false, "Status": "exited"});
+        stopped["NetworkSettings"]["Networks"][network_name]["NetworkID"] = json!("");
+        let validate = |app: &Value, net: &Value, site: Option<&crate::docker::SiteBridge>| {
+            let mut endpoints = others.clone();
+            endpoints.push((app_id.clone(), app.clone()));
+            validate_project_postgres_target(network_id, network_name, &with_app, &base_pg, net,
+                &pg_image, &endpoints, site)
+        };
+        validate(&stopped, &network, None).unwrap();
+        let mut running = base_other(&app_id, None);
+        running["State"] = json!({"Running": true, "Status": "running"});
+        assert!(validate(&running, &network, None).is_err());
+        let mut attached = network.clone();
+        attached["Containers"][&app_id] = json!({});
+        let site = crate::docker::SiteBridge {
+            name: "site".into(), id: "5".repeat(64), alias: "edge-01".into(),
+        };
+        running["NetworkSettings"]["Networks"]["site"] =
+            json!({"NetworkID": site.id, "Aliases": [site.alias]});
+        validate(&running, &attached, Some(&site)).unwrap();
+        assert!(validate(&running, &attached, None).is_err());
+        running["NetworkSettings"]["Networks"]["site"]["NetworkID"] = json!("wrong");
+        assert!(validate(&running, &attached, Some(&site)).is_err());
         let mut manifest_pg = base_pg.clone();
         manifest_pg["Image"] = json!(manifest_id);
-        validate_project_postgres_target(network_id, network_name, &ids, &manifest_pg, &network, &pg_image, &others).unwrap();
+        validate_project_postgres_target(network_id, network_name, &ids, &manifest_pg, &network, &pg_image, &others, None).unwrap();
         let config_only = verification::Image { manifest_digest: None, ..pg_image.clone() };
-        assert!(validate_project_postgres_target(network_id, network_name, &ids, &manifest_pg, &network, &config_only, &others).is_err());
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &manifest_pg, &network, &config_only, &others, None).is_err());
         let mut bad_pg = Vec::new();
         let mut v = base_pg.clone(); v["State"]["Health"]["Status"] = json!("starting"); bad_pg.push(v);
         v = base_pg.clone(); v["State"]["Running"] = json!(false); bad_pg.push(v);
@@ -1829,17 +1879,17 @@ mod tests {
         v = base_pg.clone(); v["NetworkSettings"]["Networks"][network_name]["Aliases"] = json!([]); v["NetworkSettings"]["Networks"][network_name]["DNSNames"] = json!([]); bad_pg.push(v);
         v = base_pg.clone(); v["NetworkSettings"]["Networks"]["extra"] = json!({}); bad_pg.push(v);
         for pg in bad_pg {
-            assert!(validate_project_postgres_target(network_id, network_name, &ids, &pg, &network, &pg_image, &others).is_err());
+            assert!(validate_project_postgres_target(network_id, network_name, &ids, &pg, &network, &pg_image, &others, None).is_err());
         }
         let mut bad_net = network.clone();
         bad_net["Containers"]["foreign"] = json!({});
-        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &bad_net, &pg_image, &others).is_err());
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &bad_net, &pg_image, &others, None).is_err());
         let mut bad_others = others.clone();
         bad_others[0].1["NetworkSettings"]["Networks"][network_name]["Aliases"] = json!(["postgres"]);
-        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &pg_image, &bad_others).is_err());
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &pg_image, &bad_others, None).is_err());
         bad_others = others.clone();
         bad_others[1].1["NetworkSettings"]["Networks"][network_name]["NetworkID"] = json!("other");
-        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &pg_image, &bad_others).is_err());
+        assert!(validate_project_postgres_target(network_id, network_name, &ids, &base_pg, &network, &pg_image, &bad_others, None).is_err());
     }
 
     #[test]
