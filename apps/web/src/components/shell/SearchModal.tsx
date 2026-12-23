@@ -1,3 +1,4 @@
+import { storageObjectPath } from '../../lib/storageRoutes';
 import { viewStorageSearch, type StorageHit, type StoragePage } from './storageSearch';
 import { catalogSearch } from '../../lib/catalogSearch';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -154,7 +155,7 @@ export const SearchModal: React.FC = () => {
           sub: [STORAGE_TYPE_LABEL[o.object_type] || o.object_type, o.parent_name ? `in ${o.parent_name}` : '', o.status ? o.status.toLowerCase() : '']
             .filter(Boolean)
             .join(' · '),
-          path: `/historian/storage/object/${encodeURIComponent(o.id)}`,
+          path: storageObjectPath(o.id),
         })),
         total: storage.total,
       },

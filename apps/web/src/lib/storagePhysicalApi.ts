@@ -902,8 +902,8 @@ export function isSystemStorageName(name: string | null | undefined): boolean {
 
 // --- Generic object lookup (by objectId which may be db/stable/subtable) ---
 
-export async function getStorageObject(objectId: string): Promise<TDDatabase | TDStable | TDSubtable> {
-  return api(`/api/v1/storage/td/objects/${encodeURIComponent(objectId)}`);
+export async function getStorageObject(objectId: string, signal?: AbortSignal): Promise<TDDatabase | TDStable | TDSubtable> {
+  return api(`/api/v1/storage/td/objects/${encodeURIComponent(objectId)}`, { signal });
 }
 
 export async function patchStorageObject(

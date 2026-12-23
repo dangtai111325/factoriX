@@ -6,6 +6,7 @@
  * Nothing is generated or simulated: when recording has not started, or no row exists yet, the
  * panel says so honestly and waits for the first real stored event.
  */
+import { storageObjectPath } from '../../lib/storageRoutes';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, Loader2, RefreshCw } from 'lucide-react';
@@ -104,7 +105,7 @@ export const StoredEventVerificationPanel: React.FC<StoredEventVerificationProps
   }, [startRecording, tokens, check]);
 
   if (!columns.length) return null;
-  const objectPath = objectId ? `/historian/storage/object/${encodeURIComponent(objectId)}` : null;
+  const objectPath = objectId ? storageObjectPath(objectId) : null;
 
   if (!startRecording) {
     return (

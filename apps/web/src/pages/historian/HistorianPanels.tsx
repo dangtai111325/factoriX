@@ -1,4 +1,5 @@
 /** Historian sub-panels: statistics, records table, events list, exports, inspector, saved-view dialogs. */
+import { storageObjectPath } from '../../lib/storageRoutes';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Activity, ArrowDownWideNarrow, ArrowUpWideNarrow, Download, ExternalLink, FileJson, FileSpreadsheet, RefreshCw, RotateCcw, Trash2, ZoomIn } from 'lucide-react';
@@ -619,7 +620,7 @@ export const PointInspector: React.FC<{
             </Button>
           )}
           {tableRef && (
-            <Button size="sm" variant="outline" icon={<ExternalLink className="w-3.5 h-3.5" />} onClick={() => navigate(`/historian/storage/object/${encodeURIComponent(`subtable:${tableRef}`)}`)}>
+            <Button size="sm" variant="outline" icon={<ExternalLink className="w-3.5 h-3.5" />} onClick={() => navigate(storageObjectPath(`subtable:${tableRef}`))}>
               Open table
             </Button>
           )}

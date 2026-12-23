@@ -31,6 +31,11 @@ type DetailTab = 'overview' | 'schema' | 'bindings' | 'ddl';
 
 export const StorageObjectDetailPage: React.FC = () => {
   const { objectId = '' } = useParams<{ objectId: string }>();
+  // Moving to another ID must also reset the tab, dialog and pending detail read.
+  return <StorageObjectDetail key={objectId} objectId={objectId} />;
+};
+
+const StorageObjectDetail: React.FC<{ objectId: string }> = ({ objectId }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const here = `${location.pathname}${location.search}`;
@@ -44,25 +49,29 @@ export const StorageObjectDetailPage: React.FC = () => {
   const [lifecycle, setLifecycle] = useState<LifecycleTarget | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
 
-  const fetchObject = useCallback(() => {
-    if (!objectId) return;
+  const refresh = useCallback(() => setReloadKey((k) => k + 1), []);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    const { signal } = controller;
     setLoading(true);
     setError(null);
-    getStorageObject(objectId)
-      .then((obj) => setObjectData({ ...obj, object_type: kindOfId(objectId) } as StorageObjectData))
+    getStorageObject(objectId, signal)
+      .then((obj) => {
+        if (!signal.aborted) setObjectData({ ...obj, object_type: kindOfId(objectId) } as StorageObjectData);
+      })
       .catch((err) => {
+        if (signal.aborted) return;
         setError(err);
         setObjectData(null);
       })
-      .finally(() => setLoading(false));
-  }, [objectId]);
+      .finally(() => {
+        if (!signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [objectId, reloadKey]);
 
-  useEffect(() => {
-    fetchObject();
-  }, [fetchObject, reloadKey]);
-
-  // The object, its bindings or its recording state changed elsewhere: refetch this page too.
-  useCatalogSync(['resources', 'signals', 'data_models', 'storage'], fetchObject);
+  useCatalogSync(['resources', 'signals', 'data_models', 'storage'], refresh);
 
   const kind = objectData?.object_type || kindOfId(objectId);
   const target = lifecycleTargetOf(objectId, objectData?.status);
@@ -150,7 +159,7 @@ export const StorageObjectDetailPage: React.FC = () => {
     return (
       <div className="space-y-4">
         {header}
-        <ErrorBanner error={error || new Error('Storage object not found')} subject={displayName} onRetry={fetchObject} />
+        <ErrorBanner error={error || new Error('Storage object not found')} subject={displayName} onRetry={refresh} />
       </div>
     );
   }
@@ -231,7 +240,7 @@ export const StorageObjectDetailPage: React.FC = () => {
             if (msg.startsWith('Deleted')) navigate(backTarget, { state: { notice: msg } });
             else {
               showToast({ message: msg, tone: 'success' });
-              setReloadKey((k) => k + 1);
+              refresh();
             }
           }}
         />

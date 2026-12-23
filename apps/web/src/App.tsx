@@ -1,5 +1,5 @@
 import React from 'react';
-import { Routes, Route, Navigate, useLocation } from 'react-router-dom';
+import { Routes, Route, Navigate, useLocation, useParams } from 'react-router-dom';
 import {
   ForgotPasswordPage,
   GuestOnly,
@@ -16,6 +16,7 @@ import { Sidebar } from './components/shell/Sidebar';
 import { Topbar } from './components/shell/Topbar';
 import { SearchModal } from './components/shell/SearchModal';
 import { RouteContentBoundary } from './components/common/RouteContentBoundary';
+import { legacyCatalogTarget } from './lib/storageRoutes';
 import { loadLazyModule } from './lib/lazyModuleLoad';
 
 import { OverviewPage } from './pages/01_Overview/OverviewPage';
@@ -71,11 +72,12 @@ const RedirectWithQuery: React.FC<{ to: string; extraParams?: Record<string, str
   return <Navigate to={destination} replace />;
 };
 
-// Legacy catalog/:id -> /historian/storage/object/:id
+// React Router already decoded the matched segment. Re-encoding the raw pathname
+// would turn a valid stable%3A... bookmark into stable%253A....
 const LegacyCatalogRedirect: React.FC = () => {
+  const { id } = useParams<'id'>();
   const location = useLocation();
-  const id = location.pathname.replace('/historian/catalog/', '');
-  return <Navigate to={`/historian/storage/object/${encodeURIComponent(id)}`} replace />;
+  return <Navigate to={legacyCatalogTarget(id, location)} replace />;
 };
 
 const ROUTE_TITLES: Record<string, string> = {
