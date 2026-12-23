@@ -383,6 +383,8 @@ export const IconMenu: React.FC<{ label: string; icon: React.ReactNode; items: I
                 title={item.hint}
                 onClick={() => {
                   setOpen(false);
+                  // The menu item unmounts. Give the next dialog a stable focus return target.
+                  buttonRef.current?.focus({ preventScroll: true });
                   item.onSelect();
                 }}
                 className={`w-full text-left px-3 py-1.5 flex items-center gap-2.5 text-[12px] outline-none disabled:opacity-45 disabled:cursor-not-allowed focus-visible:bg-[#F1F5FA] ${
