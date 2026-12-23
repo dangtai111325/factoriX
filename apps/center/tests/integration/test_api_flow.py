@@ -436,6 +436,58 @@ async def test_move_and_archive_cannot_leave_an_active_child_under_an_archived_p
             assert (child["parent_id"] == zone["id"]) == (parent["status"] == "ACTIVE")
 
 
+async def _verify_viewer_in_chrome(credentials: dict[str, str]) -> None:
+    """Serve the compiled SPA and the same guarded integration database over loopback."""
+    import socket
+
+    import uvicorn
+    from playwright.async_api import async_playwright, expect
+
+    assert (Path(os.environ["FACTORIX_WEB_DIST"]) / "index.html").is_file()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", access_log=False, log_level="warning"))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if serving.done():
+                        await serving
+                        pytest.fail("Loopback server exited during startup")
+                    await asyncio.sleep(0.05)
+
+            async with async_playwright() as driver:
+                browser = await driver.chromium.launch(channel="chrome")
+                try:
+                    page = await browser.new_page(base_url=origin)
+                    await page.goto("/login")
+                    await page.locator("#login-identity").fill(credentials["login"])
+                    await page.locator("#login-password").fill(credentials["password"])
+                    await page.locator("button[type=submit]").click()
+                    await page.locator("main").first.wait_for()
+                    await page.locator("#login-password").wait_for(state="hidden")
+                    await page.goto("/dashboards")
+                    await expect(page.get_by_text("No dashboards yet.", exact=True)).to_be_visible()
+                    for label in ("Import", "New dashboard"):
+                        await expect(page.get_by_role("button", name=label, exact=True)).to_have_count(0)
+                    profile = await page.request.get("/api/v1/auth/me")
+                    assert (await profile.json())["role"] == "VIEWER"
+                    cookies = {item["name"]: item["value"] for item in await page.context.cookies()}
+                    denied = await page.request.post(
+                        "/api/v1/dashboards",
+                        headers={"X-CSRF-Token": cookies["fx_csrf"], "Origin": origin},
+                        data={"name": "Denied by role"},
+                    )
+                    assert denied.status == 403
+                    assert (await denied.json())["error"]["code"] == "FORBIDDEN"
+                finally:
+                    await browser.close()
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, 10)
+
+
 @pytest.mark.asyncio
 async def test_viewer_tracks_leaf_visibility_without_write_access_and_loses_session_on_role_change() -> None:
     """Exercise real cookies, CSRF, role checks and catalog visibility on the isolated database."""
@@ -465,6 +517,8 @@ async def test_viewer_tracks_leaf_visibility_without_write_access_and_loses_sess
         assert profile["role"] == "VIEWER"
         assert "metadata.read" in profile["permissions"]
         assert "config.write" not in profile["permissions"]
+        if os.environ.get("FACTORIX_TEST_VIEWER_CHROME") == "1":
+            await _verify_viewer_in_chrome(reader)
 
         site = await admin.post("sites", json={"code": "Plant", "name": "Plant", "timezone": "UTC"})
         assert site.status_code == 201

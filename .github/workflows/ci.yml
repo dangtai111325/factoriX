@@ -147,6 +147,16 @@ jobs:
           python -m alembic downgrade 0012_outbox_confirmed_index
           python -m alembic upgrade head
 
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Build the SPA for the authenticated Viewer check
+        working-directory: apps/web
+        run: |
+          npm ci
+          npm run build
+          python -m pip install playwright==1.55.0
+          google-chrome --version
       - name: Run integration tests
         env:
           FACTORIX_ENVIRONMENT: test
@@ -161,6 +171,10 @@ jobs:
         run: |
           set -o pipefail
           python -m pytest apps/center/tests/integration apps/acquisition/tests/integration -v --tb=short --junitxml=pytest-integration.xml 2>&1 | tee /tmp/test_output.log
+
+          FACTORIX_WEB_DIST="$PWD/apps/web/dist" FACTORIX_TEST_VIEWER_CHROME=1 \
+            python -m pytest apps/center/tests/integration/test_api_flow.py -v --tb=short \
+              -k test_viewer_tracks_leaf_visibility --junitxml=pytest-viewer.xml 2>&1 | tee -a /tmp/test_output.log
 
       - name: Publish Test Summary
         if: always()
@@ -179,5 +193,6 @@ jobs:
           name: integration-test-results
           path: |
             pytest-integration.xml
+            pytest-viewer.xml
             /tmp/test_output.log
           if-no-files-found: ignore
