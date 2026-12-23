@@ -273,7 +273,7 @@ export const SignalEditDialog: React.FC<SignalEditDialogProps> = ({ signal, isOp
         }}
       >
         <Card className={`w-full ${protocol ? 'max-w-2xl' : 'max-w-md'} max-h-[90vh] overflow-y-auto p-5 bg-white border border-slate-300 shadow-xl space-y-4`}>
-          <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="space-y-4">
+          <div role="dialog" aria-modal="true" aria-labelledby={titleId} className="space-y-4 [overflow-wrap:anywhere]">
             <div>
               <h3 id={titleId} className="text-[14px] font-bold text-[#111B37]">
                 Edit signal

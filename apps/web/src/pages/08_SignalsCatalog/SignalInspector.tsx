@@ -69,23 +69,22 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
       style={{ top: 'var(--fx-topbar-height)' }}
       className="fixed bottom-0 right-0 w-full sm:w-96 bg-white border-l border-slate-200 shadow-xl z-20 flex flex-col justify-between"
     >
-      {/* Top Header */}
-      <div>
+      <div className="min-h-0 flex-1 overflow-y-auto [overflow-wrap:anywhere]">
         <div className="p-4 border-b border-slate-100 flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
             <Radio className="w-4 h-4 text-blue-600 shrink-0" />
-            <h3 className="text-[14px] font-bold text-[#111B37] truncate max-w-[240px]">
+            <h3 className="text-[14px] font-bold text-[#111B37] min-w-0">
               {signal.displayName || signal.name || signal.key}
             </h3>
             {signal.readOnly && (
-              <span className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600 whitespace-nowrap">
+              <span className="shrink-0 px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600 whitespace-nowrap">
                 Read-only
               </span>
             )}
           </div>
           <button
             onClick={onClose}
-            className="p-1 rounded text-slate-400 hover:text-slate-600 hover:bg-slate-100"
+            className="shrink-0 p-1 rounded text-slate-400 hover:text-slate-600 hover:bg-slate-100"
             aria-label="Close"
           >
             <X className="w-4 h-4" />
@@ -152,7 +151,7 @@ export const SignalInspector: React.FC<SignalInspectorProps> = ({
         </div>
 
         {/* Details List */}
-        <div className="p-4 space-y-4 text-[12px] overflow-y-auto max-h-[calc(100vh-320px)]">
+        <div className="p-4 space-y-4 text-[12px]">
           {/* Resource & Location */}
           <div className="space-y-1.5">
             <div className="text-[11px] font-bold uppercase text-[#657794] tracking-wider">

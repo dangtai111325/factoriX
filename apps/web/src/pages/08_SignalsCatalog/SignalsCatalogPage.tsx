@@ -1175,7 +1175,7 @@ export const SignalsCatalogPage: React.FC = () => {
                                 )}
                               </div>
                               {sig.displayName && sig.displayName !== (sig.key || sig.tag) && (
-                                <div className="text-[10px] text-[#657794] truncate max-w-[160px]">
+                                <div className="text-[10px] text-[#657794] truncate max-w-[160px]" title={sig.displayName}>
                                   {sig.displayName}
                                 </div>
                               )}
