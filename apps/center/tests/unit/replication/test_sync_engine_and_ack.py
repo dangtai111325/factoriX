@@ -34,6 +34,40 @@ async def _val(v: Any) -> Any:
     return v
 
 
+def test_inherited_rules_follow_the_current_path_and_do_not_cache_grants() -> None:
+    policy = {
+        "origin_installation_id": "edge",
+        "rules": [
+            {"selector_kind": "edge", "selector_id": "edge", "mode": "LATEST"},
+            {"selector_kind": "resource", "selector_id": "site", "mode": "LOCAL_ONLY"},
+            {"selector_kind": "resource", "selector_id": "line", "mode": "FULL_HISTORY",
+             "history_modes": ["model_recorded"]},
+            {"selector_kind": "model", "selector_id": "model", "mode": "LATEST"},
+            {"selector_kind": "field", "selector_id": "model", "field_path": "tank.level", "mode": "LOCAL_ONLY"},
+        ],
+    }
+    scope = {"mode": "SELECTED", "resource_ids": ["site", "other"]}
+
+    def resolve(path, model="sibling", field=None):
+        return resolve_effective_mode(
+            export_scope=scope, policy=policy, resource_id="machine", ancestor_resource_ids=path,
+            source_kind="model", source_id=model, field_path=field,
+        )
+
+    path = ["line", "site"]
+    mode, history = resolve(path)
+    assert (mode, history) == ("FULL_HISTORY", ["model_recorded"])
+    history.clear()
+    assert resolve(path) == ("FULL_HISTORY", ["model_recorded"])
+    assert resolve(["site", "line"]) == ("LOCAL_ONLY", [])
+    assert resolve(["other"]) == ("LATEST", [])
+    assert resolve(["line"]) == ("LOCAL_ONLY", [])
+    assert resolve(path, "model") == ("LATEST", [])
+    assert resolve(path, "model", "tank.level") == ("LOCAL_ONLY", [])
+    scope["denied_resource_ids"] = ["site"]
+    assert resolve(path, "model") == ("LOCAL_ONLY", [])
+
+
 def test_policy_precedence_and_duplicate_tie_rejection() -> None:
     sig_id = str(uuid4())
     res_child = str(uuid4())
