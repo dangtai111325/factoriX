@@ -1623,6 +1623,12 @@ class EdgeLiveSender:
         for entry in self.dirty.entries():
             if entry.generation is not None and entry.generation != context.generation:
                 continue
+            # mark() already computed the ordering key. Authorization may
+            # redact a model value, never its ordering evidence. Only the
+            # exact version awaiting ACK is ineligible for another send.
+            version = entry.version
+            if (entry.key, version) in state.in_flight_versions:
+                continue
             resource_id = _entry_resource_id(entry, context)
             sample = authorize_sample(entry.sample, context, resource_id=resource_id)
             if sample is None:
@@ -1631,9 +1637,6 @@ class EdgeLiveSender:
                     self.stats.invalid_items_skipped += 1
                 else:
                     self.stats.items_pruned += 1
-                continue
-            version = sample_ordering_key(sample)
-            if (entry.key, version) in state.in_flight_versions:
                 continue
             baseline = state.last_confirmed.get(entry.key)
             if baseline is not None and version <= sample_ordering_key(baseline):

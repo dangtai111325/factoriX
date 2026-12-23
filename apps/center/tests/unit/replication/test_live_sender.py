@@ -795,6 +795,41 @@ def test_450_samples_do_not_reencode_growing_prefixes(monkeypatch: pytest.Monkey
     assert visits == len(samples)
 
 
+def test_pending_version_skips_work_but_its_replacement_must_pass_policy(monkeypatch) -> None:
+    first = _sample(seq=1)
+    ctx = _pack_context([first])
+    sender = LS.EdgeLiveSender(_callbacks(ctx))
+    state = _pack_state()
+    sender.mark_dirty(first)
+    frame = sender._build_next_data_frame(ctx, state)
+    assert frame is not None
+    state.in_flight_versions.update(frame[3].items())
+
+    checked = []
+    authorize = LS.authorize_sample
+
+    def record(sample, context, *, resource_id):
+        checked.append(sample)
+        return authorize(sample, context, resource_id=resource_id)
+
+    monkeypatch.setattr(LS, "authorize_sample", record)
+    assert sender._build_next_data_frame(ctx, state) is None
+    assert not checked and len(sender.dirty) == 1
+
+    second = replace(first, sample_seq=2, value=126.0)
+    sender.mark_dirty(second)
+    updated = sender._build_next_data_frame(ctx, state)
+    assert updated and updated[0].items == (second,)
+    assert checked == [second]
+    assert sender.dirty.ack_applied(frame[3]) == 0
+    assert len(sender.dirty) == 1
+
+    denied = replace(ctx, export_scope={"denied_signal_ids": [second.source_id]})
+    assert sender._build_next_data_frame(denied, state) is None
+    assert checked == [second, second]
+    assert len(sender.dirty) == 0
+
+
 def test_two_bursts_keep_latest_when_one_sender_has_no_credit() -> None:
     # Reuse source IDs across installations. Stop credit on the second sender only.
     base = [_sample(str(UUID(int=i))) for i in range(1, 501)]
