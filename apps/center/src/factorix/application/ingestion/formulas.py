@@ -63,6 +63,7 @@ class _FormulaStage:
         overlay_latest: Mapping[UUID, dict[str, Any]],
         *,
         intent_hooks: tuple | None = None,
+        prior_rows: dict[UUID, list[dict[str, Any]]] | None = None,
     ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[UUID, dict[str, Any]], list[dict[str, Any]], bool]:
         """Compute published formulas up to depth 4 in causal order.
 
@@ -105,7 +106,7 @@ class _FormulaStage:
                     lambda: self.pg.fetch_latest_values(tenant_id, missing_from_cache)
                 )
             except _WorkerStoppingRetry:
-                return [], {}, [], True
+                return [], [], {}, [], True
             for sid, data in pg_latest.items():
                 if data["data_epoch"] == cat.active_epoch:
                     state_cache[sid] = (data["value"], data["quality"], data["received_time"])
@@ -303,7 +304,13 @@ class _FormulaStage:
                 continue
             sid = candidate["signal_id"]
             previous = calc_latest_rows.get(sid)
-            if previous is None or candidate["_sort_key"] > previous["_sort_key"]:
+            if previous is None:
                 calc_latest_rows[sid] = candidate
+                continue
+            if candidate["_sort_key"] > previous["_sort_key"]:
+                calc_latest_rows[sid] = candidate
+                candidate = previous
+            if prior_rows is not None:
+                prior_rows.setdefault(sid, []).append(candidate)
 
         return calc_td_records, calc_outputs, calc_latest_rows, calc_shadow_rows, False

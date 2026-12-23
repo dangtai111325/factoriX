@@ -70,6 +70,7 @@ from factorix_core.contracts.replication_live import (
     SnapshotEnd,
     SnapshotManifest,
     SnapshotScope,
+    contains_live_control,
     decode_live_message,
     encode_live_message,
     sample_ordering_key,
@@ -388,7 +389,7 @@ def _validate_sample_times(sample: LiveSample) -> None:
         raise LiveSenderError("INVALID_SEQUENCE", "sample_seq cannot be negative.")
     if not sample.event_uid or len(sample.event_uid.encode("utf-8")) > _DEFAULT_MAX_EVENT_UID_BYTES:
         raise LiveSenderError("INVALID_EVENT_UID", "event_uid must be non-empty and bounded.")
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in sample.event_uid):
+    if contains_live_control(sample.event_uid):
         raise LiveSenderError("INVALID_EVENT_UID", "event_uid contains control characters.")
     if (
         not sample.source_id
@@ -399,7 +400,7 @@ def _validate_sample_times(sample: LiveSample) -> None:
     if sample.field_path is not None and (
         not sample.field_path
         or len(sample.field_path.encode("utf-8")) > _DEFAULT_MAX_FIELD_PATH_BYTES
-        or any(ord(ch) < 32 or ord(ch) == 127 for ch in sample.field_path)
+        or contains_live_control(sample.field_path)
     ):
         raise LiveSenderError("INVALID_FIELD_PATH", "field_path is malformed or too long.")
     if sample.quality not in WIRE_QUALITIES:
@@ -754,7 +755,9 @@ def _is_postgres_session(session: Any) -> bool:
         return False
 
 
-async def load_edge_live_context(session: Any, *, now: datetime | None = None) -> EdgeLiveContext | None:
+async def load_edge_live_context(
+    session: Any, *, now: datetime | None = None, include_source_maps: bool = True,
+) -> EdgeLiveContext | None:
     """Read current Edge peer/scope/policy context using SELECTs only."""
     profile = await fetch_one(
         session,
@@ -833,18 +836,23 @@ async def load_edge_live_context(session: Any, *, now: datetime | None = None) -
 
     ancestor_rows = await load_resource_ancestors(session, tenant_uuid)
     ancestors = {str(k): tuple(str(item) for item in v) for k, v in ancestor_rows.items()}
-    signal_rows = await fetch_all(
-        session,
-        "SELECT id, resource_id FROM signal_definitions WHERE tenant_id = :tid AND status <> 'ARCHIVED'",
-        {"tid": tenant_uuid},
-    )
-    model_rows = await fetch_all(
-        session,
-        "SELECT id, resource_id FROM output_groups WHERE tenant_id = :tid AND status <> 'ARCHIVED'",
-        {"tid": tenant_uuid},
-    )
-    signal_resources = {str(r["id"]): str(r["resource_id"]) for r in signal_rows if r.get("resource_id")}
-    model_resources = {str(r["id"]): str(r["resource_id"]) for r in model_rows if r.get("resource_id")}
+    # Keyed reads already join the source and resource under the current tenant.
+    # Session validation and snapshot coverage still require the complete maps.
+    signal_resources: dict[str, str] = {}
+    model_resources: dict[str, str] = {}
+    if include_source_maps:
+        signal_rows = await fetch_all(
+            session,
+            "SELECT id, resource_id FROM signal_definitions WHERE tenant_id = :tid AND status <> 'ARCHIVED'",
+            {"tid": tenant_uuid},
+        )
+        model_rows = await fetch_all(
+            session,
+            "SELECT id, resource_id FROM output_groups WHERE tenant_id = :tid AND status <> 'ARCHIVED'",
+            {"tid": tenant_uuid},
+        )
+        signal_resources = {str(r["id"]): str(r["resource_id"]) for r in signal_rows if r.get("resource_id")}
+        model_resources = {str(r["id"]): str(r["resource_id"]) for r in model_rows if r.get("resource_id")}
 
     cat_row = await fetch_one(
         session,
@@ -886,6 +894,29 @@ async def load_edge_live_context(session: Any, *, now: datetime | None = None) -
     )
 
 
+async def read_pg_live_context(
+    session_factory: Callable[[], Any], *, include_source_maps: bool = True,
+) -> EdgeLiveContext | None:
+    """Read trust, scope, policy and catalog from the same PostgreSQL snapshot."""
+    async with session_factory() as session:
+        if _is_postgres_session(session):
+            await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+        return await load_edge_live_context(session, include_source_maps=include_source_maps)
+
+
+async def _checked_live_epoch(session: Any, context: EdgeLiveContext) -> int:
+    row = await fetch_one(
+        session,
+        "SELECT active_epoch FROM telemetry_generations WHERE tenant_id = :tid",
+        {"tid": as_uuid(context.tenant_id)},
+    )
+    # Missing generation metadata represents the initial epoch, as in load_edge_live_context.
+    epoch = int((row or {}).get("active_epoch") or 1)
+    if epoch != context.active_epoch:
+        raise LiveSenderResync("CONTEXT_CHANGED", "Telemetry epoch changed before the committed read.")
+    return epoch
+
+
 async def collect_committed_pg_snapshot(
     session: Any,
     *,
@@ -894,12 +925,7 @@ async def collect_committed_pg_snapshot(
 ) -> list[LiveSample]:
     """Read committed latest signal/model state inside the caller's consistent transaction."""
     tenant_uuid = as_uuid(context.tenant_id)
-    epoch_row = await fetch_one(
-        session,
-        "SELECT active_epoch FROM telemetry_generations WHERE tenant_id = :tid",
-        {"tid": tenant_uuid},
-    )
-    snapshot_epoch = max(1, int((epoch_row or {}).get("active_epoch") or context.active_epoch or 1))
+    snapshot_epoch = await _checked_live_epoch(session, context)
     page_size = max(1, min(500, limits.max_snapshot_items))
     max_scan = max(limits.max_snapshot_items * 8, 40_000)
     scanned = 0
@@ -1016,12 +1042,7 @@ async def read_pg_latest_for_keys(
         if _is_postgres_session(session):
             await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
         try:
-            epoch_row = await fetch_one(
-                session,
-                "SELECT active_epoch FROM telemetry_generations WHERE tenant_id = :tid",
-                {"tid": tenant_uuid},
-            )
-            epoch = max(1, int((epoch_row or {}).get("active_epoch") or context.active_epoch or 1))
+            epoch = await _checked_live_epoch(session, context)
             for start in range(0, len(signal_ids), 500):
                 chunk = [as_uuid(item) for item in signal_ids[start : start + 500]]
                 rows = await fetch_all(
@@ -1258,7 +1279,13 @@ class _SessionState:
     nonce_seq: int = 0
     next_context_check: float = 0.0
     next_reconcile: float = 0.0
-    next_latest_refresh: float = 0.0
+
+    def has_send_capacity(self) -> bool:
+        return (
+            len(self.in_flight) < self.limits.session.max_in_flight_frames
+            and self.credits_items > 0
+            and self.credits_bytes > 0
+        )
 
 
 class EdgeLiveSender:
@@ -1376,7 +1403,6 @@ class EdgeLiveSender:
             last_tx=now,
             next_context_check=now + max(self.config.scope_revalidate_s, 0.0),
             next_reconcile=now + max(self.config.reconcile_interval_s, 0.0),
-            next_latest_refresh=now + max(self.config.reconcile_interval_s, 0.0),
         )
         self.stats.successful_handshakes += 1
         _prune_dirty_for_context(self.dirty, context, self.stats)
@@ -1402,30 +1428,9 @@ class EdgeLiveSender:
                 continue
 
             # streaming phase
-            if self.callbacks.enumerate_latest is not None and now >= state.next_reconcile:
-                try:
-                    samples = await self.callbacks.enumerate_latest(context)
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    raise LiveSenderError(
-                        "LATEST_ENUMERATION_FAILED",
-                        f"Latest enumeration failed ({self._error_code(exc)}).",
-                    ) from exc
-                self._mark_callback_samples(samples)
+            if now >= state.next_reconcile:
+                await self._reconcile_latest(context)
                 state.next_reconcile = now + max(self.config.reconcile_interval_s, 0.001)
-            if self.callbacks.load_latest is not None and len(self.dirty) and now >= state.next_latest_refresh:
-                try:
-                    samples = await self.callbacks.load_latest(context, self.dirty.keys())
-                except asyncio.CancelledError:
-                    raise
-                except Exception as exc:
-                    raise LiveSenderError(
-                        "LATEST_REFRESH_FAILED",
-                        f"Committed latest refresh failed ({self._error_code(exc)}).",
-                    ) from exc
-                self._mark_callback_samples(samples)
-                state.next_latest_refresh = now + max(self.config.reconcile_interval_s, 0.001)
             if self.dirty.overflow:
                 raise LiveSenderResync("DIRTY_OVERFLOW", "Bounded dirty buffer overflowed; resnapshot required.")
 
@@ -1458,7 +1463,7 @@ class EdgeLiveSender:
                     raise LiveSenderError("HEARTBEAT_TIMEOUT", "Live socket missed heartbeat PONG.")
                 timeout = min(timeout, max(0.001, remaining))
             try:
-                if not state.in_flight and state.credits_items > 0 and state.credits_bytes > 0:
+                if state.has_send_capacity():
                     raw = await self._recv_until_dirty(ws, timeout)
                 else:
                     raw = await self._recv_ws(ws, timeout)
@@ -1466,8 +1471,26 @@ class EdgeLiveSender:
                 continue
             await self._handle_incoming(ws, raw, state=state, context=context)
 
+    async def _reconcile_latest(self, context: EdgeLiveContext) -> None:
+        """A full enumeration already includes dirty keys. Never read both in one pass."""
+        enumerate_latest = self.callbacks.enumerate_latest
+        load_latest = self.callbacks.load_latest
+        try:
+            if enumerate_latest is not None:
+                samples = await enumerate_latest(context)
+            elif load_latest is not None and len(self.dirty):
+                samples = await load_latest(context, self.dirty.keys())
+            else:
+                return
+        except (asyncio.CancelledError, LiveSenderResync):
+            raise
+        except Exception as exc:
+            code = "LATEST_ENUMERATION_FAILED" if enumerate_latest is not None else "LATEST_REFRESH_FAILED"
+            raise LiveSenderError(code, f"Committed latest read failed ({self._error_code(exc)}).") from exc
+        self._mark_callback_samples(samples)
+
     async def _recv_until_dirty(self, ws: Any, timeout: float) -> Any:
-        """Wake an idle sender on a committed sample. Never lose a simultaneous ACK."""
+        """Wake on a committed sample while the send window is open. Never lose a simultaneous ACK."""
         receive = asyncio.create_task(ws.recv())
         dirty = asyncio.create_task(self._dirty_ready.wait())
         try:
@@ -1567,11 +1590,7 @@ class EdgeLiveSender:
 
     async def _flush_dirty(self, ws: Any, context: EdgeLiveContext, state: _SessionState) -> int:
         sent = 0
-        while (
-            len(state.in_flight) < state.limits.session.max_in_flight_frames
-            and state.credits_items > 0
-            and state.credits_bytes > 0
-        ):
+        while state.has_send_capacity():
             frame = self._build_next_data_frame(context, state)
             if frame is None:
                 break
@@ -1604,6 +1623,12 @@ class EdgeLiveSender:
         for entry in self.dirty.entries():
             if entry.generation is not None and entry.generation != context.generation:
                 continue
+            # mark() already computed the ordering key. Authorization may
+            # redact a model value, never its ordering evidence. Only the
+            # exact version awaiting ACK is ineligible for another send.
+            version = entry.version
+            if (entry.key, version) in state.in_flight_versions:
+                continue
             resource_id = _entry_resource_id(entry, context)
             sample = authorize_sample(entry.sample, context, resource_id=resource_id)
             if sample is None:
@@ -1612,9 +1637,6 @@ class EdgeLiveSender:
                     self.stats.invalid_items_skipped += 1
                 else:
                     self.stats.items_pruned += 1
-                continue
-            version = sample_ordering_key(sample)
-            if (entry.key, version) in state.in_flight_versions:
                 continue
             baseline = state.last_confirmed.get(entry.key)
             if baseline is not None and version <= sample_ordering_key(baseline):
@@ -1637,7 +1659,21 @@ class EdgeLiveSender:
             if self._is_observed(sample, state.last_confirmed.get(entry.key)) == first_observed
         )
         batch = list(islice(matching, budget_items))
-        if batch and all(type(sample.value) in (int, float, bool, type(None)) for _, sample, _ in batch):
+        if not batch:
+            return None
+        # A few short status strings are common in signal batches. Bound
+        # speculative encoding by one frame of escaped string data (JSON
+        # control characters can expand to six bytes). Large values and
+        # model bodies still use incremental sizing below.
+        char_budget = budget_bytes // 6
+        for _, sample, _ in batch:
+            if type(sample.value) is str:
+                char_budget -= len(sample.value)
+                if char_budget < 0:
+                    break
+            elif type(sample.value) not in (int, float, bool, type(None)):
+                break
+        else:
             frame_type = Observed if first_observed else Delta
             message = frame_type(
                 state.session, state.frame_seq + 1, state.catalog_rev, state.policy_rev,

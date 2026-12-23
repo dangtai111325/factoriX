@@ -560,6 +560,12 @@ async def test_pg_committed_snapshot_is_read_only_consistent_and_scoped() -> Non
     model, signal = samples
     assert model.value == {"public": 1}
     assert model.received_time != model.acquired_at
+    # Keyed reads apply the same signal denials and model field filtering
+    # when the session-wide source maps are absent.
+    pending = replace(ctx, signal_resources={}, model_resources={})
+    keys = [LS.DirtyKey("signal", sid) for sid in (SIGNAL_ID, SIGNAL_ID_2)]
+    keys.append(LS.DirtyKey("model", MODEL_ID))
+    assert await LS.read_pg_latest_for_keys(factory, context=pending, keys=keys) == [signal, model]
     assert signal.event_uid == OBS_ID
     assert signal.received_time != signal.acquired_at
 
@@ -614,8 +620,8 @@ async def test_load_edge_live_context_reads_scope_policy_without_writes(monkeypa
             "telemetry_generations": [{"active_epoch": 4}],
         }
     )
-    session = factory()
-    ctx = await LS.load_edge_live_context(session)
+    ctx = await LS.read_pg_live_context(factory)
+    session = factory.sessions[0]
     assert ctx is not None
     assert ctx.token == "decrypted-token"
     assert ctx.catalog_rev == 15
@@ -626,8 +632,52 @@ async def test_load_edge_live_context_reads_scope_policy_without_writes(monkeypa
     assert ctx.signal_resources == {SIGNAL_ID: RESOURCE_ID}
     assert ctx.model_resources == {MODEL_ID: RESOURCE_ID}
     assert ctx.ancestors == {RESOURCE_ID: ()}
-    assert all(stmt.lstrip().upper().startswith("SELECT") for stmt in session.statements)
+    assert session.statements[0] == "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+    assert all(stmt.lstrip().upper().startswith("SELECT") for stmt in session.statements[1:])
 
+    # Dirty reads get the resource from the selected row. They still require
+    # the same current trust, scope, ancestors, policy and telemetry epoch.
+    pending = await LS.read_pg_live_context(factory, include_source_maps=False)
+    assert pending == replace(ctx, signal_resources={}, model_resources={})
+    statements = factory.sessions[-1].statements
+    assert statements == [
+        sql for sql in session.statements if "FROM signal_definitions" not in sql and "FROM output_groups" not in sql
+    ]
+    row = dict(
+        signal_id=SIGNAL_ID, resource_id=RESOURCE_ID, event_uid="denied", quality="GOOD",
+        value_json={"v": 1}, received_time=_dt("2026-12-18T03:00:05Z"), data_epoch=4,
+    )
+    factory.responses["FROM latest_signal_state"] = [
+        row, dict(row, signal_id=SIGNAL_ID_2, event_uid="allowed"),
+    ]
+    keys = [LS.DirtyKey("signal", sid) for sid in (SIGNAL_ID, SIGNAL_ID_2)]
+    full = await LS.read_pg_latest_for_keys(factory, context=ctx, keys=keys)
+    assert [sample.event_uid for sample in full] == ["allowed"]
+    assert await LS.read_pg_latest_for_keys(factory, context=pending, keys=keys) == full
+
+
+def test_live_read_schedule_banks_only_one_unused_interval() -> None:
+    from factorix.transport.background.live_worker import _next_read_deadline
+
+    # After idle, a second wave need not wait behind the first. A third
+    # requires a new slot. Even a long delay never banks an unlimited burst.
+    due = 0.0
+    starts = []
+    for arrival in (100, 100.05, 100.06, 100.10, 400, 400, 400):
+        start = max(due, arrival)
+        starts.append(start)
+        due = _next_read_deadline(due, start, 0.25)
+    assert starts == [100, 100.05, 100.25, 100.50, 400, 400, 400.25]
+
+
+def test_live_read_schedule_bounds_sustained_work() -> None:
+    from factorix.transport.background.live_worker import _next_read_deadline
+
+    due = 0.0
+    for index in range(1000):
+        start = max(due, 10.0)
+        assert start == 10.0 + max(0, index - 1) * 0.25
+        due = _next_read_deadline(due, start, 0.25)
 
 # --------------------------------------------------------------------------- snapshot checkpoint
 
@@ -684,6 +734,17 @@ def test_utf8_frame_respects_exact_wire_credit_without_dropping_pending(frame_ty
     assert frame[4] == [LS.DirtyKey.from_sample(sample) for sample in samples]
 
 
+def test_event_uid_control_character_contract_preserves_unicode() -> None:
+    for ch in [chr(n) for n in range(128)] + ["λ", "液", "\u0085"]:
+        sample = _sample(event_uid="edge-" + ch)
+        message = Delta(SESSION, 1, 120, 9, (sample,))
+        if ord(ch) < 32 or ord(ch) == 127:
+            with pytest.raises(LS.LiveProtocolError):
+                decode_live_message(encode_live_message(message))
+        else:
+            assert decode_live_message(encode_live_message(message)) == message
+
+
 def test_pack_snapshot_split_at_frame_and_total_limits_across_index_digits() -> None:
     samples = [_sample(str(UUID(int=i)), value="温" * 1400) for i in range(1, 12)]
     expected = _pack_snapshot(samples, max_items_per_frame=1)
@@ -700,9 +761,13 @@ def test_pack_snapshot_split_at_frame_and_total_limits_across_index_digits() -> 
         assert exc.value.code == code
 
 
-def test_450_samples_do_not_reencode_growing_prefixes(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("mixed", [False, True])
+def test_450_samples_do_not_reencode_growing_prefixes(monkeypatch: pytest.MonkeyPatch, mixed: bool) -> None:
     # Count work rather than assert a runtime tied to the host's speed.
-    samples = [_sample(str(UUID(int=i)), value=i) for i in range(1, 451)]
+    samples = [
+        _sample(str(UUID(int=i)), value='Đo "液位"\n' if mixed and i % 32 == 0 else i)
+        for i in range(1, 451)
+    ]
     ctx = _pack_context(samples)
     sender = LS.EdgeLiveSender(_callbacks(ctx))
     state = _pack_state()
@@ -728,6 +793,41 @@ def test_450_samples_do_not_reencode_growing_prefixes(monkeypatch: pytest.Monkey
         state.frame_seq += 1
     assert not len(sender.dirty)
     assert visits == len(samples)
+
+
+def test_pending_version_skips_work_but_its_replacement_must_pass_policy(monkeypatch) -> None:
+    first = _sample(seq=1)
+    ctx = _pack_context([first])
+    sender = LS.EdgeLiveSender(_callbacks(ctx))
+    state = _pack_state()
+    sender.mark_dirty(first)
+    frame = sender._build_next_data_frame(ctx, state)
+    assert frame is not None
+    state.in_flight_versions.update(frame[3].items())
+
+    checked = []
+    authorize = LS.authorize_sample
+
+    def record(sample, context, *, resource_id):
+        checked.append(sample)
+        return authorize(sample, context, resource_id=resource_id)
+
+    monkeypatch.setattr(LS, "authorize_sample", record)
+    assert sender._build_next_data_frame(ctx, state) is None
+    assert not checked and len(sender.dirty) == 1
+
+    second = replace(first, sample_seq=2, value=126.0)
+    sender.mark_dirty(second)
+    updated = sender._build_next_data_frame(ctx, state)
+    assert updated and updated[0].items == (second,)
+    assert checked == [second]
+    assert sender.dirty.ack_applied(frame[3]) == 0
+    assert len(sender.dirty) == 1
+
+    denied = replace(ctx, export_scope={"denied_signal_ids": [second.source_id]})
+    assert sender._build_next_data_frame(denied, state) is None
+    assert checked == [second, second]
+    assert len(sender.dirty) == 0
 
 
 def test_two_bursts_keep_latest_when_one_sender_has_no_credit() -> None:
@@ -1159,6 +1259,56 @@ async def test_session_delta_and_observed_classification_with_ack_checks() -> No
 
 
 @pytest.mark.asyncio
+async def test_spare_credit_wakes_sender_while_first_ack_is_pending() -> None:
+    """A fresh sample arriving during recv may use the negotiated second slot."""
+    ctx = _context()
+    stop = asyncio.Event()
+    applied = []
+
+    async def on_applied(context, ack, items):
+        applied.append(ack.frame_seq)
+        if len(applied) == 2:
+            stop.set()
+
+    sender = LS.EdgeLiveSender(
+        _callbacks(ctx, samples=[_sample(seq=1)], on_frame_applied=on_applied),
+        config=_config(flush_interval_ms=5000, ack_timeout_s=5.0),
+        stop_event=stop,
+    )
+    first = _sample(SIGNAL_ID_2, seq=1, event_uid="first")
+    second = _sample(seq=2, event_uid="second", value=2.0)
+    sender.mark_dirty(first)
+    frames = []
+
+    def hold_first_ack(frame):
+        frames.append(frame)
+        if len(frames) == 2:
+            for sent in frames:
+                ack = LiveAck(SESSION, sent.frame_seq, "APPLIED", 250, 256 * 1024)
+                center.ws.incoming.put_nowait(encode_live_message(ack))
+
+    center = ScriptedCenter(data_ack_hook=hold_first_ack)
+    receive = center.ws.recv
+    waiting = asyncio.Event()
+
+    async def recv():
+        if len(frames) == 1:
+            waiting.set()
+        return await receive()
+
+    center.ws.recv = recv
+    async with asyncio.timeout(2):
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(sender.run_session(center.ws, ctx))
+            await waiting.wait()
+            sender.mark_dirty(second)
+
+    assert [frame.items for frame in frames] == [(first,), (second,)]
+    assert applied == [frame.frame_seq for frame in frames]
+    assert len(sender.dirty) == 0
+
+
+@pytest.mark.asyncio
 async def test_credit_stall_coalesces_to_latest_and_respects_in_flight_bounds() -> None:
     ctx = _context()
     stop = asyncio.Event()
@@ -1518,3 +1668,70 @@ async def test_outer_loop_backoff_paused_and_cleanup() -> None:
     assert stats3.successful_handshakes == 1
     assert stats3.snapshots_applied == 1
     assert ws_holder["ws"].closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", ["snapshot", "latest"])
+async def test_epoch_change_before_read_requires_resnapshot_without_reading_old_rows(path: str) -> None:
+    ctx = _context(active_epoch=4)
+    factory = FakeFactory({"telemetry_generations": [{"active_epoch": 5}]})
+    with pytest.raises(LS.LiveSenderResync) as exc:
+        if path == "snapshot":
+            await LS.read_pg_committed_snapshot(factory, context=ctx, limits=LiveSessionLimits())
+        else:
+            await LS.read_pg_latest_for_keys(factory, context=ctx, keys=[LS.DirtyKey("signal", SIGNAL_ID)])
+    assert exc.value.code == "CONTEXT_CHANGED"
+    assert factory.sessions[0].rolled_back
+    assert not any("latest_signal_state" in sql or "model_state" in sql for sql in factory.sessions[0].statements)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("full", [True, False])
+async def test_reconciliation_reads_once_and_preserves_newer_pending_sample(full: bool) -> None:
+    ctx = _context()
+    old = _sample()
+    newer = _sample(seq=5, value=8.0, received_time="2026-12-18T03:00:10.000Z", event_uid="e5")
+    reads = []
+
+    async def snapshot(context):
+        reads.append("all")
+        return [old]
+
+    async def latest(context, keys):
+        assert list(keys) == [LS.DirtyKey.from_sample(old)]
+        reads.append("keys")
+        return [old]
+
+    callbacks = _callbacks(ctx, enumerate_latest=snapshot if full else None, load_latest=latest)
+    sender = LS.EdgeLiveSender(callbacks)
+    sender.mark_dirty(newer)
+    await sender._reconcile_latest(ctx)
+    assert reads == (["all"] if full else ["keys"])
+    assert [entry.sample for entry in sender.dirty.entries()] == [newer]
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_propagates_epoch_fence_without_using_old_keys() -> None:
+    async def changed(context):
+        raise LS.LiveSenderResync("CONTEXT_CHANGED", "epoch changed")
+
+    async def forbidden(context, keys):
+        pytest.fail("a stale context cannot be reused for a second read")
+
+    sender = LS.EdgeLiveSender(_callbacks(enumerate_latest=changed, load_latest=forbidden))
+    sender.mark_dirty(_sample())
+    with pytest.raises(LS.LiveSenderResync) as exc:
+        await sender._reconcile_latest(_context())
+    assert exc.value.code == "CONTEXT_CHANGED"
+    assert len(sender.dirty) == 1
+
+
+@pytest.mark.parametrize(("field", "code"), [("event_uid", "INVALID_EVENT_UID"), ("field_path", "INVALID_FIELD_PATH")])
+def test_live_identifier_controls_and_utf8_limits(field: str, code: str) -> None:
+    sample = _sample()
+    for value in ("Đ" * 128, "℃ Live", "x\u0085", "x\u2028", " "):
+        LS._validate_sample_times(replace(sample, **{field: value}))
+    for value in ("", "Đ" * 129, *(f"a{chr(i)}b" for i in (*range(32), 127))):
+        with pytest.raises(LS.LiveSenderError) as exc:
+            LS._validate_sample_times(replace(sample, **{field: value}))
+        assert exc.value.code == code

@@ -1,0 +1,21 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { graphMatchView } from '../src/pages/04_KnowledgeGraph/graphMatchView';
+
+const resource = { id: 'edge-02-sl-401' };
+const group = { id: 'telemetry-edge-02-sl-401' };
+const adjacent = { x: -200, y: 420, width: 560, height: 90 };
+
+test('graph search prioritizes the machine when the pair would center on empty space', () => {
+  for (const height of [2960, 6100]) {
+    const view = graphMatchView(resource.id, { ...adjacent, height }, 1568, 718);
+    assert.deepEqual(view.nodes, [resource]);
+  }
+  assert.deepEqual(graphMatchView(resource.id, adjacent, 320, 558).nodes, [resource]);
+});
+
+test('graph search keeps a nearby group only for the matched origin', () => {
+  assert.deepEqual(graphMatchView(resource.id, adjacent, 1100, 558).nodes, [resource, group]);
+  assert.deepEqual(graphMatchView(resource.id, null, 1100, 558).nodes, [resource]);
+  assert.deepEqual(graphMatchView(resource.id, adjacent, 0, 0).nodes, [resource]);
+});

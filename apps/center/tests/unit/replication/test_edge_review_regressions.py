@@ -671,7 +671,7 @@ async def test_r12_model_capture_after_reset_uses_active_epoch(monkeypatch: pyte
 async def test_r11_pending_epoch_transition_retries_after_reconnect(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock
 
-    tenant_id, transition_id = uuid4(), uuid4()
+    tenant_id, transition_id, origin = uuid4(), uuid4(), uuid4()
     cutoff = datetime(2026, 1, 1, tzinfo=timezone.utc)
     pending = {
         "id": transition_id, "previous_epoch": 1, "new_epoch": 2,
@@ -679,9 +679,11 @@ async def test_r11_pending_epoch_transition_retries_after_reconnect(monkeypatch:
     }
     trust = {"tenant_id": tenant_id, "encrypted_token": b"fixture", "peer_endpoint": "https://center.example.invalid", "peer_tls_fingerprint": "fixture"}
     session = SimpleNamespace(commit=AsyncMock())
-    fetch = AsyncMock(side_effect=[ConnectionError("offline"), (200, {}, "fixture")])
+    fetch = AsyncMock(side_effect=[
+        ConnectionError("offline"), (200, {"status": "FENCED", "current_epoch": 2, "origin_installation_id": str(origin)}, "fixture"),
+    ])
     execute = AsyncMock()
-    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE"}))
+    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
     monkeypatch.setattr(delivery, "get_settings", lambda: SimpleNamespace(data_key="fixture"))
     monkeypatch.setattr(delivery, "decrypt_secret", lambda *_: "fixture")
     monkeypatch.setattr(delivery, "fetch_one", AsyncMock(return_value=trust))
@@ -692,7 +694,7 @@ async def test_r11_pending_epoch_transition_retries_after_reconnect(monkeypatch:
     assert await delivery.flush_pending_epoch_transitions(session) == 0
     first = execute.await_args
     assert "last_error" in first.args[1] and "DELIVERED" not in first.args[1]
-    assert first.args[2] == {"id": transition_id, "err": "offline"}
+    assert first.args[2] == {"id": transition_id, "err": "PEER_UNREACHABLE"}
 
     assert await delivery.flush_pending_epoch_transitions(session) == 1
     assert fetch.await_count == 2
@@ -700,7 +702,7 @@ async def test_r11_pending_epoch_transition_retries_after_reconnect(monkeypatch:
                for call in fetch.await_args_list)
     assert "state = 'DELIVERED'" in execute.await_args.args[1]
     assert execute.await_args.args[2]["id"] == transition_id
-    assert session.commit.await_count == 2
+    assert session.commit.await_count == 4
 
 
 @pytest.mark.asyncio
@@ -752,7 +754,7 @@ async def test_backfill_history_pages_retry_without_advancing(monkeypatch: pytes
     from factorix.platform.tdengine import TDEngineError, to_td_timestamp_us
 
     tenant, job_id, origin, source, empty_source = (uuid4() for _ in range(5))
-    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    start = datetime(2026, 1, 1, microsecond=123457, tzinfo=timezone.utc)
     end = start + timedelta(days=1)
     ts1 = start + timedelta(seconds=1)
     ts2 = ts1 if mode == "signal_operational" else ts1 + timedelta(seconds=1)
@@ -812,6 +814,9 @@ async def test_backfill_history_pages_retry_without_advancing(monkeypatch: pytes
     records = [r for c in capture.call_args_list for r in c.kwargs["records"]]
     assert [r["event_time"] for r in records] == [ts1, ts2]
     assert len({r["event_key"] for r in records}) == 2
+    for call in read.call_args_list:
+        assert f"`ts` >= {to_td_timestamp_us(start)}" in call.args[0]
+        assert f"`ts` < {to_td_timestamp_us(end)}" in call.args[0]
     query = read.call_args_list[1].args[0]
     assert f"`ts` > {to_td_timestamp_us(ts1)}" in query
     assert "`data_epoch` >= 3" in query and "LIMIT 2" in query
@@ -860,9 +865,12 @@ async def test_backfill_preview_on_edge_and_center(monkeypatch: pytest.MonkeyPat
     assert edge["policy_exclusions"] == 1
     assert edge["local_retained_range"] == edge["already_replicated_range"] == {"from": start.isoformat(), "to": end.isoformat()}
     assert (await preview(end + timedelta(seconds=1), end + timedelta(days=1)))["estimated_missing_records"] == 0
+    from factorix.application.replication import backfill_preview
+
     profile.return_value = {"role": "CENTER"}
-    assert (await preview(start, end))["estimated_missing_records"] == 0
-    assert ":oiid" not in caps.call_args.args[1] and caps.call_args.args[2] == {"tid": tenant}
+    monkeypatch.setattr(backfill_preview, "fetch_all", caps)
+    assert (await preview(start, end))["estimated_missing_records"] is None
+    assert caps.call_args.args[2] == {"tid": tenant, "oiid": None, "kind": "signal"}
     with pytest.raises(delivery.AppError) as exc:
         await preview(end, start)
     assert exc.value.code == "INVALID_RANGE"
@@ -1238,7 +1246,7 @@ def test_r25_sparse_checkpoint_difference(expected, actual, missing) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('case', ['legacy', 'malformed', 'equal', 'regression', 'reset', 'pruned', 'no_evidence', 'reset_race'])
+@pytest.mark.parametrize('case', ['legacy', 'malformed', 'equal', 'regression', 'reset', 'pruned', 'no_evidence', 'reset_race', 'quota', 'lost_peer'])
 async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
     from unittest.mock import AsyncMock
 
@@ -1246,6 +1254,7 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
     generation = delivery.default_stream_generation(trust_id, 'signal_operational')
     other_generation = delivery.default_stream_generation(uuid4(), 'signal_operational')
     old_epoch = case in {'legacy', 'malformed', 'equal', 'regression'}
+    monkeypatch.setattr(delivery, 'sync_quota_bytes', lambda: 16 if case == 'quota' else 17)
     remote = False
     session = SimpleNamespace(commit=AsyncMock())
     monkeypatch.setattr(delivery, 'get_profile', AsyncMock(return_value={'installation_id': origin, 'role': 'EDGE'}))
@@ -1267,6 +1276,8 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
 
     async def one(_, sql, args):
         if 'FROM peer_trust' in sql:
+            if case == 'lost_peer' and remote:
+                return None
             return {'id': trust_id, 'tenant_id': tenant, 'peer_installation_id': center,
                     'encrypted_token': b'fixture', 'peer_endpoint': 'https://center.test', 'peer_tls_fingerprint': 'fixture'}
         if 'FROM replication_epoch_transitions' in sql:
@@ -1297,10 +1308,10 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
                      'contiguous_applied': 2 if case == 'equal' else 5,
                      'applied_ranges_json': [[5, 5]] if case == 'equal' else []}
                     for gen in (generation, other_generation)]
-        if 'SELECT id, source_id, seq FROM replication_outbox' in sql:
+        if 'SELECT id, source_id, seq,' in sql:
             assert 'source_epoch = :epoch' in sql and 'updated_at <= :snapshot_at' in sql
             assert args['lo'] == args['hi']
-            return [{'id': outbox_id, 'source_id': uuid4(), 'seq': 5}] if args['lo'] == 5 and case != 'pruned' else []
+            return [{'id': outbox_id, 'source_id': uuid4(), 'seq': 5, 'bytes': 17}] if args['lo'] == 5 and case != 'pruned' else []
         if 'UPDATE replication_outbox' in sql:
             assert args['ids'] == [outbox_id]
             return [{'bytes': 17}]
@@ -1311,16 +1322,16 @@ async def test_r25_checkpoint_reconciliation(monkeypatch, case) -> None:
     monkeypatch.setattr(delivery, 'fetch_all', all_rows)
     monkeypatch.setattr(delivery, 'execute', execute)
     result = await delivery.reconcile_checkpoints_with_center(session)
-    if case in {'legacy', 'malformed', 'equal', 'no_evidence', 'reset_race'}:
+    if case in {'legacy', 'malformed', 'equal', 'no_evidence', 'reset_race', 'lost_peer'}:
         assert result == dict(streams_checked=int(case == 'equal'), requeued=0, gaps_recorded=0)
         assert not inspected and not gap_params
         execute.assert_not_awaited()
     else:
-        assert result == dict(streams_checked=1, requeued=int(case != 'pruned'), gaps_recorded=1)
+        assert result == dict(streams_checked=1, requeued=int(case not in {'pruned', 'quota'}), gaps_recorded=1)
         epoch = 1 if case == 'regression' else 2
         assert inspected == [(3, 3, epoch), (5, 5, epoch)]
         assert [p['count'] for p in gap_params] == [2 if case == 'pruned' else 1]
-        if case == 'pruned':
+        if case in {'pruned', 'quota'}:
             execute.assert_not_awaited()
         else:
             assert execute.await_args.args[2] == {'ptid': trust_id, 'size': 17}

@@ -1,3 +1,4 @@
+import { storageObjectPath } from '../../lib/storageRoutes';
 import React, { useCallback, useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { ExternalLink, RefreshCw } from 'lucide-react';
@@ -43,7 +44,7 @@ export const RecordingFailuresDrawer: React.FC<{
 
   const openObject = useCallback(
     (f: RecordingFailure) =>
-      navigate(`/historian/storage/object/${encodeURIComponent(f.object_id)}`, { state: { from: `${location.pathname}${location.search}` } }),
+      navigate(storageObjectPath(f.object_id), { state: { from: `${location.pathname}${location.search}` } }),
     [navigate, location.pathname, location.search],
   );
 

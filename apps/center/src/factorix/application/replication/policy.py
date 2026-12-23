@@ -205,55 +205,59 @@ def resolve_effective_mode(
     field_path: str | None = None,
 ) -> tuple[str, list[str]]:
     """Deterministic precedence: local_deny > field > signal/model > closest ancestor resource > Edge default."""
-    scope = export_scope or {"mode": "ALL"}
-    denied_res = {str(x) for x in (scope.get("denied_resource_ids") or [])}
-    denied_sig = {str(x) for x in (scope.get("denied_signal_ids") or [])}
-    denied_fields = {str(x) for x in (scope.get("denied_field_paths") or [])}
-
-    ancestors = [str(x) for x in (ancestor_resource_ids or [])]
-    all_res_chain = ([str(resource_id)] if resource_id else []) + ancestors
-    if any(r in denied_res for r in all_res_chain):
-        return "LOCAL_ONLY", []
-    if source_kind == "signal" and source_id in denied_sig:
-        return "LOCAL_ONLY", []
-    if field_path and field_path in denied_fields:
-        return "LOCAL_ONLY", []
-    if str(scope.get("mode") or "ALL").upper() == "SELECTED":
-        allowed_roots = {str(x) for x in (scope.get("resource_ids") or [])}
-        if not any(r in allowed_roots for r in all_res_chain):
+    scope = export_scope or {}
+    denied = scope.get("denied_resource_ids")
+    selected = str(scope.get("mode") or "ALL").upper() == "SELECTED"
+    ancestors = ancestor_resource_ids or ()
+    if denied or selected:
+        chain = {str(item) for item in ancestors}
+        if resource_id:
+            chain.add(str(resource_id))
+        if denied and not chain.isdisjoint(map(str, denied)):
             return "LOCAL_ONLY", []
+        if selected and chain.isdisjoint(map(str, scope.get("resource_ids") or ())):
+            return "LOCAL_ONLY", []
+    if source_kind == "signal" and scope.get("denied_signal_ids") and source_id in map(str, scope["denied_signal_ids"]):
+        return "LOCAL_ONLY", []
+    if field_path and scope.get("denied_field_paths") and field_path in map(str, scope["denied_field_paths"]):
+        return "LOCAL_ONLY", []
 
-    pol = policy or {"default_mode": "LATEST", "rules_json": []}
-    rules = list(pol.get("rules_json") or pol.get("rules") or [])
-
-    # 1. Exact field rule
+    pol = policy or {}
+    rules = pol.get("rules_json") or pol.get("rules") or ()
     if field_path and source_id:
-        for r in rules:
-            if r.get("selector_kind") == "field" and str(r.get("selector_id")) == source_id and r.get("field_path") == field_path:
-                return str(r["mode"]), list(r.get("history_modes") or [])
-
-    # 2. Exact signal or model rule
-    for r in rules:
-        if r.get("selector_kind") == source_kind and str(r.get("selector_id")) == source_id:
-            return str(r["mode"]), list(r.get("history_modes") or [])
-
-    # 3. Closest resource ancestor (walk from resource -> parent -> ...)
-    for rid in all_res_chain:
-        for r in rules:
-            if r.get("selector_kind") == "resource" and str(r.get("selector_id")) == rid:
-                return str(r["mode"]), list(r.get("history_modes") or [])
-
-    # 4. Explicit edge selector applies to this installation's policy.
-    origin = str(pol.get("origin_installation_id") or "")
-    if origin:
         for rule in rules:
-            if rule.get("selector_kind") == "edge" and str(rule.get("selector_id")) == origin:
+            if (rule.get("selector_kind") == "field" and str(rule.get("selector_id")) == source_id
+                    and rule.get("field_path") == field_path):
                 return str(rule["mode"]), list(rule.get("history_modes") or [])
+    for rule in rules:
+        if rule.get("selector_kind") == source_kind and str(rule.get("selector_id")) == source_id:
+            return str(rule["mode"]), list(rule.get("history_modes") or [])
 
-    # 5. Edge default
+    # Inherited rules have lower precedence. Index once for this lookup instead
+    # of scanning all rules for each ancestor. Preserve first-match semantics.
+    if rules:
+        resources: dict[str, dict[str, Any]] = {}
+        origin = str(pol.get("origin_installation_id") or "")
+        edge_rule = None
+        for rule in rules:
+            kind = rule.get("selector_kind")
+            if kind == "resource":
+                resources.setdefault(str(rule.get("selector_id")), rule)
+            elif kind == "edge" and origin and edge_rule is None and str(rule.get("selector_id")) == origin:
+                edge_rule = rule
+        match = resources.get(str(resource_id)) if resource_id else None
+        if match is None and resources:
+            for ancestor in ancestors:
+                match = resources.get(str(ancestor))
+                if match is not None:
+                    break
+        if match is None:
+            match = edge_rule
+        if match is not None:
+            return str(match["mode"]), list(match.get("history_modes") or [])
+
     def_mode = str(pol.get("default_mode") or "LATEST").upper()
-    default_h = ["signal_operational"] if def_mode == "FULL_HISTORY" else []
-    return def_mode, default_h
+    return def_mode, ["signal_operational"] if def_mode == "FULL_HISTORY" else []
 
 
 async def get_edge_policy(session: AsyncSession, *, tenant_id: UUID, fleet_id: UUID | None = None) -> dict[str, Any]:

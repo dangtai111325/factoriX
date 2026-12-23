@@ -1,3 +1,5 @@
+import { storageObjectPath } from '../../lib/storageRoutes';
+import { viewStorageSearch, type StorageHit, type StoragePage } from './storageSearch';
 import { catalogSearch } from '../../lib/catalogSearch';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
@@ -48,46 +50,37 @@ function resourceContext(byId: Map<string, ResourceNode>, resourceId: string): {
   return { machine: own?.name || '', line: line || parentName };
 }
 
-/** R1-31: Historian & Storage objects (TDengine databases, supertables, subtables) from the storage catalog. */
-interface StorageHit {
-  id: string;
-  physical_name: string;
-  display_name?: string;
-  object_type: string;
-  parent_name?: string;
-  status?: string;
-}
-
 const STORAGE_TYPE_LABEL: Record<string, string> = { database: 'Database', stable: 'Supertable', subtable: 'Subtable' };
 
 /** Server-side search of the storage catalog, debounced; empty while the query is shorter than 2 characters. */
 function useStorageSearch(open: boolean, query: string): { items: StorageHit[]; total: number; loading: boolean } {
-  const [state, setState] = useState<{ items: StorageHit[]; total: number; loading: boolean }>({ items: [], total: 0, loading: false });
+  const [page, setPage] = useState<StoragePage | null>(null);
+  const q = open ? query.trim() : '';
   useEffect(() => {
-    const q = query.trim();
-    if (!open || q.length < 2) {
-      setState({ items: [], total: 0, loading: false });
-      return;
-    }
+    setPage(null);
+    if (q.length < 2) return;
     const controller = new AbortController();
-    setState((prev) => ({ ...prev, loading: true }));
     const timer = window.setTimeout(() => {
       const params = new URLSearchParams({ search: q, page: '1', page_size: String(SECTION_LIMIT) });
       api<{ items?: StorageHit[]; total?: number }>(`/api/v1/storage/td/catalog?${params}`, { signal: controller.signal })
-        .then((res) => setState({ items: res.items || [], total: Number(res.total ?? res.items?.length ?? 0), loading: false }))
+        .then((res) => {
+          if (controller.signal.aborted) return;
+          const items = res.items ?? [];
+          setPage({ query: q, items, total: Number(res.total ?? items.length) });
+        })
         .catch((error) => {
           if (controller.signal.aborted) return;
           // Search of the other sections still works; storage results are simply not shown.
           console.warn('Storage search failed', error);
-          setState({ items: [], total: 0, loading: false });
+          setPage({ query: q, items: [], total: 0 });
         });
     }, 250);
     return () => {
       window.clearTimeout(timer);
       controller.abort();
     };
-  }, [open, query]);
-  return state;
+  }, [q]);
+  return viewStorageSearch(q, page);
 }
 
 export const SearchModal: React.FC = () => {
@@ -162,7 +155,7 @@ export const SearchModal: React.FC = () => {
           sub: [STORAGE_TYPE_LABEL[o.object_type] || o.object_type, o.parent_name ? `in ${o.parent_name}` : '', o.status ? o.status.toLowerCase() : '']
             .filter(Boolean)
             .join(' · '),
-          path: `/historian/storage/object/${encodeURIComponent(o.id)}`,
+          path: storageObjectPath(o.id),
         })),
         total: storage.total,
       },
@@ -213,7 +206,8 @@ export const SearchModal: React.FC = () => {
 
   useEffect(() => {
     if (searchOpen) {
-      setTimeout(() => inputRef.current?.focus(), 50);
+      const timer = window.setTimeout(() => inputRef.current?.focus(), 50);
+      return () => window.clearTimeout(timer);
     } else {
       setSearchQuery('');
     }

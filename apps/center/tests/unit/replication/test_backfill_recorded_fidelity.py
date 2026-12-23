@@ -32,7 +32,8 @@ class _PagedRecordedTD:
 async def test_recorded_backfill_keeps_identity_quality_and_pages_tied_timestamps(monkeypatch):
     tenant, job_id, origin, resource, source = [uuid4() for _ in range(5)]
     start = datetime(2026, 1, 1, tzinfo=UTC)
-    ts = start + timedelta(minutes=5)
+    start += timedelta(microseconds=654321)
+    ts = start + timedelta(minutes=5, microseconds=3)
     job = {
         "id": job_id,
         "origin_installation_id": origin,
@@ -64,7 +65,8 @@ async def test_recorded_backfill_keeps_identity_quality_and_pages_tied_timestamp
     execute = AsyncMock()
     captured: list[list[dict]] = []
 
-    async def capture(_session, *, tenant_id, records, confirm_ready=True):
+    async def capture(_session, *, tenant_id, records, confirm_ready=True, backfill=False):
+        assert backfill
         captured.append(list(records))
         return {"captured": len(records), "skipped_policy": 0, "quota_gaps": 0}
 
@@ -99,7 +101,10 @@ async def test_recorded_backfill_keeps_identity_quality_and_pages_tied_timestamp
     assert third["value"] == {"power": 3.0}
     # The second run must resume from the last delivered event at the shared timestamp.
     page_sql = [q for q in td.queries if "WHERE" in q]
-    assert start.isoformat(timespec="microseconds") in page_sql[0]
+    for query in page_sql:
+        assert f"`ts` >= '{start.isoformat(timespec='microseconds')}'" in query
+        assert f"`ts` < '{job['to_ts'].isoformat(timespec='microseconds')}'" in query
+        assert "`data_epoch` >= 1" in query
     assert ts.isoformat(timespec="microseconds") in page_sql[1]
     assert "`event_key` > 'b'" in page_sql[1]
 

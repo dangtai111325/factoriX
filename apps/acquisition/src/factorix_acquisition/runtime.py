@@ -896,8 +896,14 @@ class AcquisitionRuntime:
                     await self.control_plane.flush_connection_reports(reports)
                 except Exception as exc:  # noqa: BLE001
                     logger.debug("Final connection report flush failed: %r", exc)
-        if self.notify_listener is not None:
-            await self.notify_listener.close()
-        if self.leader_lock is not None:
-            await self.leader_lock.release()
-        await self.publisher.drain_and_close()
+        # Keep the advisory lock until the publisher has confirmed or spooled
+        # its pending observations. A failed drain must still fail shutdown.
+        try:
+            if self.notify_listener is not None:
+                await self.notify_listener.close()
+        finally:
+            try:
+                await self.publisher.drain_and_close()
+            finally:
+                if self.leader_lock is not None:
+                    await self.leader_lock.release()

@@ -252,7 +252,10 @@ export class DashboardRuntimeStore {
   private latestVersion = new Map<string, number>();
   private settled = new Set<string>();
   private settleTimer: number | null = null;
-  private lastEpoch: number | null = null;
+  // /stream snapshots can omit provenance. Resolve the mapped token once so
+  // alternating Edge epochs never look like resets of the entire dashboard.
+  private originByToken = new Map<string, string>();
+  private epochByOrigin = new Map<string, number>();
 
   // latest (models)
   private models = new Map<string, ModelState>();
@@ -513,6 +516,11 @@ export class DashboardRuntimeStore {
           if (ref) next.set(sourceKey(ref), item);
         });
       });
+      for (const source of next.values()) {
+        if (!source.ok || !source.token) continue;
+        const origin = source.provenance?.origin_installation_id ?? source.resource?.origin_installation_id;
+        if (origin) this.originByToken.set(source.token, origin);
+      }
       this.resolved = next;
       this.resolveStatus = 'ready';
       this.resolveError = null;
@@ -565,24 +573,50 @@ export class DashboardRuntimeStore {
   }
 
   private onLatest(msg: LatestMsg): void {
-    this.applyLatest(String(msg.signal_id), latestFromRow(msg as unknown as Record<string, unknown>), true);
+    this.applyLatest(String(msg.signal_id), latestFromRow(msg as unknown as Record<string, unknown>));
   }
 
-  private applyLatest(id: string, next: RawLatest, pushed: boolean): void {
+  private applyLatest(id: string, next: RawLatest): void {
     this.contact();
     const prev = this.latest.get(id);
-    if (!pushed && prev && prev.ts !== null && next.ts !== null && next.ts < prev.ts) return;
+    const reportedOrigin = next.provenance?.origin_installation_id;
+    if (reportedOrigin) this.originByToken.set(id, reportedOrigin);
+    const origin = this.originByToken.get(id) ?? 'local';
+    const previousEpoch = this.epochByOrigin.get(origin);
+    if (next.epoch !== null && previousEpoch !== undefined && next.epoch < previousEpoch) return;
+    const reset = next.epoch !== null && previousEpoch !== undefined && next.epoch > previousEpoch;
+    // Snapshots, late pushes and polls can interleave. A reset starts a new
+    // timeline. Allow same-time quality changes and explicit no-data verdicts.
+    if (!reset && prev && prev.ts !== null && (next.ts === null ? next.found : next.ts < prev.ts)) return;
+    if (next.epoch !== null) this.epochByOrigin.set(origin, next.epoch);
+    if (reset) this.resetOrigin(origin);
     this.latest.set(id, next);
     this.latestVersion.set(id, (this.latestVersion.get(id) ?? 0) + 1);
     this.settled.add(id);
     if (next.ts !== null) this.lastUpdateAt = Math.max(this.lastUpdateAt ?? 0, next.ts);
-    // Telemetry reset (tenant-wide epoch change): appended points and cached history are invalid.
-    if (next.epoch !== null) {
-      if (this.lastEpoch !== null && next.epoch !== this.lastEpoch) this.invalidateHistory(true);
-      this.lastEpoch = next.epoch;
-    }
     if (next.found && next.ts !== null) this.appendLive(id, next.ts, next.value, next.quality, next.epoch);
     this.emit();
+  }
+
+  private async refreshLatest(ids: string[]): Promise<void> {
+    const versions = new Map(ids.map((id) => [id, this.latestVersion.get(id)]));
+    const rows = await getLatestObservations(ids);
+    this.contact();
+    // Capture concurrent changes before applying the batch. A legitimate
+    // epoch transition in its first row can itself reset all sibling versions.
+    const changed = new Set(ids.filter((id) => versions.get(id) !== this.latestVersion.get(id)));
+    for (const row of rows) {
+      const id = String(row.signal_id);
+      if (!versions.has(id)) continue;
+      const next = latestFromRow(row);
+      if (changed.has(id)) {
+        const current = this.latest.get(id);
+        const newerEpoch = next.epoch !== null && current?.epoch != null && next.epoch > current.epoch;
+        const newerSample = next.ts !== null && current?.ts != null && next.ts > current.ts;
+        if (!newerEpoch && !newerSample) continue;
+      }
+      this.applyLatest(id, next);
+    }
   }
 
   private scheduleSettle(): void {
@@ -592,8 +626,7 @@ export class DashboardRuntimeStore {
       const missing = Array.from(this.signalRefs.keys()).filter((id) => !this.settled.has(id));
       if (!missing.length) return;
       // No snapshot pushed yet: read the stored latest once, then the signal counts as settled either way.
-      getLatestObservations(missing)
-        .then((rows) => rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r), false)))
+      this.refreshLatest(missing)
         .catch(() => undefined)
         .finally(() => {
           missing.forEach((id) => this.settled.add(id));
@@ -780,12 +813,7 @@ export class DashboardRuntimeStore {
     const pushed = getPushedSignalIds();
     const notPushed = Array.from(this.signalRefs.keys()).filter((id) => !pushed.has(id));
     if (notPushed.length) {
-      getLatestObservations(notPushed)
-        .then((rows) => {
-          this.contact();
-          rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r), false));
-        })
-        .catch(() => undefined);
+      this.refreshLatest(notPushed).catch(() => undefined);
     }
     const open = getStreamStatus() === 'open';
     const now = Date.now();
@@ -800,9 +828,7 @@ export class DashboardRuntimeStore {
     // The server may have missed pushes: re-read latest values and history.
     const ids = Array.from(this.signalRefs.keys());
     if (ids.length) {
-      getLatestObservations(ids)
-        .then((rows) => rows.forEach((r) => this.applyLatest(String(r.signal_id), latestFromRow(r), false)))
-        .catch(() => undefined);
+      this.refreshLatest(ids).catch(() => undefined);
     }
     this.models.forEach((st, id) => st.refs > 0 && void this.fetchModel(id));
     this.invalidateHistory(true);
@@ -869,6 +895,36 @@ export class DashboardRuntimeStore {
     return { data: e.data, error: e.error, loading: e.inflight !== null || (e.stale && !e.data && !e.error) };
   }
 
+  private resetOrigin(origin: string): void {
+    // Local signals share one installation epoch. A Center may also have
+    // independently reset mirrors. Drop only the affected part of a mixed query.
+    for (const token of this.latest.keys()) {
+      if ((this.originByToken.get(token) ?? 'local') !== origin) continue;
+      this.latest.delete(token);
+      this.latestVersion.set(token, (this.latestVersion.get(token) ?? 0) + 1);
+      this.settled.delete(token);
+    }
+    for (const entry of this.entries.values()) {
+      const owner = this.originByToken.get(entry.token) ?? entry.data?.provenance?.origin_installation_id ?? 'local';
+      if (owner !== origin) continue;
+      if (entry.inflight) {
+        const key = entry.inflight;
+        this.requests.get(key)?.entries.delete(entry.key);
+        entry.inflight = null;
+        this.maybeAbort(key);
+      }
+      entry.data = null;
+      entry.error = null;
+      entry.stale = true;
+      entry.pending = [];
+      entry.caughtUp = false;
+      entry.appended = 0;
+      entry.version++;
+    }
+    this.scheduleFlush();
+    if (this.signalRefs.size) this.scheduleSettle();
+  }
+
   private invalidateHistory(dropAppended: boolean): void {
     this.entries.forEach((e) => {
       e.stale = true;
@@ -915,7 +971,10 @@ export class DashboardRuntimeStore {
           resolution: g.params.resolution,
           max_points: g.params.maxPoints,
         };
-        const reqKey = JSON.stringify(body);
+        // A request issued before a reset cannot serve the next epoch, even
+        // for an absolute window whose query body is byte-for-byte identical.
+        const epochs = part.map((token) => this.epochByOrigin.get(this.originByToken.get(token) ?? 'local'));
+        const reqKey = JSON.stringify([body, epochs]);
         const tokens = new Set(part);
         const entryKeys: string[] = [];
         this.entries.forEach((e) => {

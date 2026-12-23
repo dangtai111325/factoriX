@@ -1375,6 +1375,11 @@ async def test_real_pg_catalog_delta_create_rename_move_r16_r17(monkeypatch) -> 
         online = True
 
         async def request(base, path, *, method, json_body, **_kwargs):
+            if path == "/api/v1/replication/catalog/snapshot":
+                assert online and base == "https://center.test" and method == "POST"
+                outcome = await catalog_import.ingest_catalog_snapshot_chunk(center, peer=pair["peer"], body=json_body)
+                await center.commit()
+                return 200, outcome, None
             assert (base, path, method) == ('https://center.test', '/api/v1/replication/catalog/deltas', 'POST')
             if not online:
                 return 503, {}, None
@@ -1396,6 +1401,32 @@ async def test_real_pg_catalog_delta_create_rename_move_r16_r17(monkeypatch) -> 
         online = True
         assert await catalog_export.run_edge_catalog_sync_cycle(edge) == 1
         assert tuple(await mirrored(child)) == (initial.center_id, 'Renamed', (await mirrored(second)).center_id)
+        assert await catalog_export.run_edge_catalog_sync_cycle(edge) == 0
+
+        # An archived leaf disappears from current choices, but keeps its
+        # identity. A compound restore is journaled as a fresh snapshot.
+        async def visibility():
+            rows = await _sql(center, """SELECT center_id, status, accessible FROM replica_resources
+                WHERE tenant_id = :tid AND origin_installation_id = :origin AND origin_id = :id""",
+                tid=center_tid, origin=pair["edge_inst_id"], id=child)
+            return tuple(rows.one())
+
+        await _sql(edge, "UPDATE resources SET status='ARCHIVED', archived_at=now() WHERE id=:id", id=child)
+        await catalog_export.record_catalog_change(
+            edge, tenant_id=tid, entity_kind="resource", entity_id=child,
+            operation="TOMBSTONE", payload={"status": "ARCHIVED"},
+        )
+        assert await catalog_export.run_edge_catalog_sync_cycle(edge) == 1
+        assert await visibility() == (initial.center_id, "ARCHIVED", False)
+        assert await mirrored(second) is not None
+
+        await _sql(edge, "UPDATE resources SET status='ACTIVE', archived_at=NULL WHERE id=:id", id=child)
+        await catalog_export.record_catalog_change(
+            edge, tenant_id=tid, entity_kind="catalog_snapshot", entity_id=tid, operation="UPSERT", payload={},
+        )
+        assert await catalog_export.run_edge_catalog_sync_cycle(edge) == 1
+        assert await visibility() == (initial.center_id, "ACTIVE", True)
+        assert tuple(await mirrored(child)) == (initial.center_id, "Renamed", (await mirrored(second)).center_id)
         assert await catalog_export.run_edge_catalog_sync_cycle(edge) == 0
 
 
@@ -3211,6 +3242,7 @@ async def test_real_pg_picker_same_name_origins_and_missing_identity():
         tid=uuid4()
         await _seed_tenant(session,tid)
         origins=[]
+        origin_by_mapped = {}
         for _ in range(2):
             origin,otid,rid,roid,source,mapped,empty,eoid=(uuid4() for _ in range(8))
             await _seed_replica_peer(session,tid=tid,origin=origin,origin_tenant=otid)
@@ -3220,6 +3252,7 @@ async def test_real_pg_picker_same_name_origins_and_missing_identity():
             await _map_signal(session,tid,origin,otid,source,mapped,with_catalog=False)
             await _sql(session,"INSERT INTO replica_signals (center_id,tenant_id,origin_installation_id,origin_id,mapped_resource_id,key,display_name,data_type) VALUES (:id,:tid,:oi,:source,:rid,'power','Power','float64')",id=mapped,tid=tid,oi=origin,source=source,rid=rid)
             origins.append((origin,otid,rid,mapped,empty))
+            origin_by_mapped[str(mapped)] = (str(origin), str(source))
             obj_id = uuid4()
             subtable = f"power_{len(origins)}"
             await _sql(session, """INSERT INTO storage_objects
@@ -3241,6 +3274,8 @@ async def test_real_pg_picker_same_name_origins_and_missing_identity():
             assert {r['signal_id'] for r in result['sources']}==ids
             page=await list_unified_signals(session,tid,query='Power',limit=20)
             assert page['total']==len(ids) and {r['id'] for r in page['items']}==ids
+            for row in page["items"]:
+                assert (row["origin_installation_id"], row["origin_id"]) == origin_by_mapped[row["id"]]
             for index, (peer, _, _, signal, _) in enumerate(origins, 1):
                 bindings = await _bindings_of(session, tid, 'test_db', f'power_{index}')
                 if str(signal) not in ids:

@@ -343,19 +343,17 @@ export const StorageManagementPage: React.FC = () => {
       setDrawerError(null);
       return;
     }
-    let active = true;
+    const controller = new AbortController();
     setSelectedObjectData(null);
     setDrawerError(null);
-    getStorageObject(selectedObjectId)
+    getStorageObject(selectedObjectId, controller.signal)
       .then((obj) => {
-        if (active) setSelectedObjectData({ ...obj, object_type: kindOfId(selectedObjectId) } as StorageObjectData);
+        if (!controller.signal.aborted) setSelectedObjectData({ ...obj, object_type: kindOfId(selectedObjectId) } as StorageObjectData);
       })
       .catch((err) => {
-        if (active) setDrawerError(err);
+        if (!controller.signal.aborted) setDrawerError(err);
       });
-    return () => {
-      active = false;
-    };
+    return () => controller.abort();
   }, [selectedObjectId, drawerReload]);
 
   const notice = useCallback((message: string, tone: 'info' | 'success' | 'error' = 'info') => showToast({ message, tone }), [showToast]);

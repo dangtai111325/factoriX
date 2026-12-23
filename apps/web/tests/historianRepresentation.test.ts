@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  computeStats,
+  normalizeSeries,
   historianEventQuery,
   historianRecordCount,
   historianSeriesLabel,
@@ -13,6 +15,23 @@ import {
   historianStreamOn,
   type ViewState,
 } from '../src/pages/historian/historianModel';
+
+test('gap coverage distinguishes short silences from gaps and unavailable history', () => {
+  const series = normalizeSeries({
+    series_key: 'flow', display_name: 'Flow', source_kind: 'signal', status: 'OK', fidelity: 'raw',
+    points: [], total: 0, truncated: false, downsampled: false, coverage_notes: [],
+    stats: { min: null, max: null, avg: null, last: null, last_ts: null, count: 0, total: 0,
+      good_pct: null, gap_count: 1, gap_threshold_ms: 12000, coverage_pct: 0, max_silence_ms: 10000 },
+  }, '#123456', 'Flow');
+  const stats = (s: typeof series) => computeStats(s, 'operational', 0, 10000);
+  assert.equal(stats(series).coveragePct, 0);
+  assert.equal(stats({ ...series, fidelity: 'latest_only' }).gaps, null);
+  assert.equal(stats({ ...series, truncated: true }).coveragePct, null);
+  assert.equal(stats({ ...series, compare: true }).maxSilenceMs, null);
+  assert.equal(stats({ ...series, downsampled: true }).maxSilenceMs, null);
+  const raw = stats({ ...series, serverStats: { ...series.serverStats!, gap_count: 0, coverage_pct: 100, max_silence_ms: 7310 } });
+  assert.deepEqual([raw.gaps, raw.coveragePct, raw.gapThresholdMs, raw.maxSilenceMs], [0, 100, 12000, 7310]);
+});
 
 const SIGNAL = '11111111-1111-4111-8111-111111111111';
 const MODEL = 'mod:22222222-2222-4222-8222-222222222222:total';

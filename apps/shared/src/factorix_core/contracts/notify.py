@@ -183,7 +183,8 @@ class LatestIdsV2:
     """``{"v":2,"kind":"latest_ids","tenant_id",["max_acquired_at"],["connection_ids"],"signal_ids":[...]}``.
 
     The consumer reads the committed rows itself; ``connection_ids`` / ``max_acquired_at`` are delivery
-    evidence. ``to_payloads()`` packs ids into payloads below ``max_bytes``.
+    evidence. Only Center mirror writers set ``replica``. It selects a reader, never grants access.
+    ``to_payloads()`` packs ids into payloads below ``max_bytes``.
     """
 
     tenant_id: str
@@ -192,11 +193,14 @@ class LatestIdsV2:
     max_acquired_at: str | None = None
     version: int = 2
     kind: str = field(default="latest_ids")
+    replica: bool = False
 
     MAX_CONNECTION_IDS = 32
 
     def _head(self) -> dict[str, Any]:
         head: dict[str, Any] = {"v": 2, "kind": "latest_ids", "tenant_id": self.tenant_id}
+        if self.replica:
+            head["replica"] = True
         if self.max_acquired_at is not None:
             head["max_acquired_at"] = self.max_acquired_at
         if self.connection_ids:
@@ -221,10 +225,14 @@ class LatestIdsV2:
         ids = data.get("signal_ids")
         if not isinstance(ids, list) or not data.get("tenant_id"):
             return None
+        replica = data.get("replica", False)
+        if not isinstance(replica, bool):
+            return None
         conns = data.get("connection_ids")
         return cls(
             tenant_id=str(data["tenant_id"]),
             signal_ids=tuple(str(item) for item in ids),
+            replica=replica,
             connection_ids=tuple(str(c) for c in conns) if isinstance(conns, list) else (),
             max_acquired_at=str(data["max_acquired_at"]) if data.get("max_acquired_at") else None,
         )

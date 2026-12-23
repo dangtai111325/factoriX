@@ -59,7 +59,8 @@ def test_enforce_byte_cap_keeps_pending_when_terminal_pages_can_be_reclaimed(tmp
     try:
         spool.add_many([_row(f"u-{i}", "t1", 1, f"s-{i % 5}", payload_size=4000) for i in range(100)])
         spool.mark_sent([f"u-{i}" for i in range(90)])
-        spool.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        busy, _, _ = spool.connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+        assert busy == 0
         cap = 128 * 1024
         assert spool.db_bytes() > cap
         assert spool.enforce_byte_cap(cap) == 90

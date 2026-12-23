@@ -71,13 +71,17 @@
       "apps/center/src/factorix/transport/hub.py",
       "apps/center/src/factorix/application/live/latest_api.py",
       "apps/web/src/lib/liveStream.ts",
-      "apps/web/src/lib/connectivity.ts"
+      "apps/web/src/lib/connectivity.ts",
+      "apps/center/src/factorix/transport/app.py",
+      "apps/center/src/factorix/transport/background/notify_bridge.py"
     ],
     "tests": [
       "apps/center/tests/contracts/test_response_shapes.py",
-      "apps/center/tests/unit/test_pipeline_health.py"
+      "apps/center/tests/unit/test_pipeline_health.py",
+      "apps/center/tests/unit/test_listener_reliability.py",
+      "apps/web/tests/liveStreamResync.test.ts"
     ],
-    "summary": "Server: /stream subscribes signals, models, recorded tables, catalog and health with hard caps (5000 signals, 500 groups, 200 recorded tables) and a coalescing hub that emits a heartbeat every HEARTBEAT_INTERVAL_S; frames are shaped in application/live/latest_api.py. Client: liveStream.ts opens the socket on the page origin and connectivity.ts falls back to REST polling when frames stop (15 s rule documented in README.md). Gap: the TypeScript frame parser is mirrored by hand and no executed test compares it with the server frames (the only web test file is not run in CI)."
+    "summary": "Each HTTP or HTTPS process owns a /stream hub and PG listener. Only the leader feeds replication and schedules background work. Missed notifications, channel overflow and reconnect signal resync. The web client coalesces snapshot requests and refreshes catalog listeners. An ACK or heartbeat alone cannot establish UI freshness. Test both listeners with a changing acquisition time."
   },
   {
     "id": "internal-http-route-table",
@@ -209,9 +213,14 @@
     ],
     "tests": [
       "apps/center/tests/unit/replication/test_sync_engine_and_ack.py",
-      "apps/center/tests/unit/replication/test_edge_review_regressions.py"
+      "apps/center/tests/unit/replication/test_edge_review_regressions.py",
+      "apps/center/tests/unit/replication/test_backfill_recovery.py",
+      "apps/center/tests/unit/replication/test_edge_delivery_recovery.py",
+      "apps/center/tests/unit/test_backfill_route.py",
+      "apps/center/tests/unit/test_catalog_backfill_transactions.py",
+      "apps/web/tests/syncRequests.test.ts"
     ],
-    "summary": "Edge-side durable capture journal with a quota guard and no network I/O, Center-side durable inbox, deterministic policy precedence, dual ACK, epoch transition and backfill (delivery.py alone is ~2600 lines). Center adapters expose replicas read-only to Dashboards, Live, Historian, Signals and Overview. Verification: unit gate tests for ACK/policy/quota plus isolated-PostgreSQL scenario tests; there is no CI job that runs the two-node path end to end."
+    "summary": "Edge authorizes capture before sequence allocation and accounts for pending bytes. Center acknowledges durable receipt separately from application. Backfill pins an origin, selector, representation and UTC range to each tenant request key. COMPLETE closes production, not delivery. Replay may wait for quota. Check gaps and authorization independently of contiguous sequence progress."
   },
   {
     "id": "catalog-replication-mount",

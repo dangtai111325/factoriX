@@ -1,5 +1,7 @@
 # Distributed Edge and Center acceptance
 
+In Historian, compare identical closed windows by origin, mode, unit, row count and timestamps. Verify raw gaps strictly above the server threshold, including window edges. Check maximum silence independently of time coverage. An empty latest-only mirror or a truncated page must not imply a collection outage.
+
 Read the [operator guide](../../wiki/van-hanh-edge-center.md), [replication contract](../knowledge/domains/replication-edge.md), [freshness rules](../knowledge/domains/live-freshness.md) and [verification rules](verification.md). Record build identity, applied schema, time zone, measured clock uncertainty, loaded policies, scope revision and active counts for each installation before a trial. Record application and storage identities separately. Never log credentials or raw process values.
 
 ## Exercise the HTTP commit boundary
@@ -48,3 +50,97 @@ Application 634c2fc, 2026-12-21 20:33:24 to 22:33:24 UTC. Keep the sample scope 
 - Visible Signals observations with a source clock covered 18 IDs from one origin and 22 from the other. Across the two runs, source to first DOM observation p95 was 2,157 and 2,166 ms on the Edges and 2,371 ms at Center. The two-second Edge goal remains open. Investigate acquisition phase and browser delivery independently. Do not claim first paint, all-ID timing, or WAN performance from these figures.
 - All 121 minute checks found 450 current signals per origin under five seconds old. There were no new database deadlocks or restarts. One OPC UA timeout and late response occurred. Monitor per-process memory beyond two hours before extrapolating.
 - Four operational history streams matched at Edge TDengine, Center ledger and Center TDengine for all 28,790 events, including the gap relative to a nominal 28,800 readings. Verify by identity even for unchanged values. The 1,440 Center Stored rows matched independently. Capture model snapshots promptly because their comparison window can be shorter.
+
+## Verify application replacement in place
+
+| Responsibility | Edge | Center | Shared |
+|---|---|---|---|
+| OT and history | Acquire, spool, ingest, authorize export and keep local history | Materialize permitted replica history and run local enterprise models | UI, identity, storage services and the application image |
+| Asset ownership | Mutate the local catalog and its ordered journal in one transaction | Keep a local parent and read-only per-origin projections | An installation keeps its own ID, tenant and storage |
+| Live | Send the newest authorized representation | Apply by origin and mapped ID | HTTP and HTTPS have separate hubs. Only the leader schedules writers |
+
+The source directory `apps/center` also contains Edge services. Verify the installation role and effective capabilities before selecting checks.
+
+1. Record commit, image ID, release metadata, schema head, installation and site aliases, ports, mounts, roles, peer and scope fingerprints. Prepare the original immutable image. Compare configuration without printing environment files. Build from a clean committed tree. Reject drift before stopping any app.
+2. For an approved interruption use the lower safe time across both outboxes and the shared disk. Subtract the measured recovery reserve, leave headroom and recheck after build. Check broker, inflight work, acquisition spool, gap count and active shares. Resume the original Center early if the margin falls. Do not treat raw capacity as a downtime budget.
+3. Stop only the target application gracefully. Verify exit, drain and loss counters before starting its replacement. Never run two collectors for one factory. Preserve data services, pairing, Agent state and control mounts. Roll back an incompatible app using the previous compatible image. Do not roll back just one database.
+4. Separately time readiness, latest acquisition, peer online, receipt, application and backlog drain. Compare stable UTC windows before, during and after the change. Distinguish source downtime, skipped observations, retained but unauthorized history and pending work. Recheck irreversible operations only with isolated fixtures.
+
+## Exercise the failure boundaries
+
+| UI action | Contract or effect | Verification |
+|---|---|---|
+| Backfill preview and create | POST /api/v1/sync/backfill/preview and POST /api/v1/sync/backfill | Reorder and remove a peer during preview. Pin origin and scope. One intent retries with one key. A changed request using the same key conflicts. |
+| Progress, Backfill and cancel | Inspect queue by origin and job state separately | Use 499, 500 and 501 rows, equal timestamps, quota at a UTF-8 boundary, interruption, changed policy, cancellation and a late progress report. Verify applied rows separately from COMPLETE. |
+| Signal edit or published dashboard mutation | Domain transaction plus catalog journal | Force journal failure in a fixture. Expect rollback and no success response. Recheck both peers after restore. |
+| Dashboard viewer and single-panel edit | Published revision, draft version, origin-specific history | Freeze an in-flight multi-origin request. Advance one epoch, resolve the old request last. Check the other series, selection, layout and unchanged widgets. |
+| Software Updates | GET /api/software-updates/status and signed Agent status | Compare managed and running revisions. A mismatch of full Git identifiers must block Apply. Do not trigger an update to verify status. |
+
+For coverage, expand each route into control, role, prerequisites, action, API, expected mutation, reload, cleanup and evidence. Count verified actions individually. A route visit proves only navigation.
+
+## Measure without confusing transport and display
+
+T0 source, T1 acquisition, T2 Edge commit, T3 send, T4 receive, T5 Center commit, T6 browser frame and T7 DOM render require the same origin, signal, epoch and event. Report missing source clocks, callback delay and observer overhead. A server ACK is never a DOM timestamp. Test both listeners. Compare the same factory across builds with matched window, protocol, load and policy. Classify as improved only beyond repeated control noise with confidence bounds and no correctness regression. Name inconclusive measurements separately from equivalence and regressions.
+
+## Verify late responses and revocation
+
+- In a separate QA session, subscribe on /stream, sign out through POST /api/v1/auth/logout and verify GET /api/v1/auth/me returns 401 for that session. Check that the next authorization check closes the stream with 4401, without a client ping. Distinguish bytes already sent before logout from a newly authorized send. Verify unrelated sessions stay active. Run test_websocket_rechecks_session_before_first_outbound_batch.
+- POST /api/v1/sync/backfill/{job_id}/cancel returns the persisted state. Race cancellation against completion on an isolated runner. Verify the winner by reading GET /api/v1/sync/backfill. Progress cannot reopen a terminal job. A successful response alone does not prove cancellation.
+- For coverage, compare the Center preview against granted mappings, applied history, stream kind, selected field and current origin epoch. Compare physical storage separately. A missing bound or estimate means unknown. Confirm no information about an excluded source appears in selected coverage.
+- Re-run the mixed scalar and UTF-8 credit boundary cases in test_live_sender.py. Record wire equality, including validation errors and zero credit. Compare first and burst delivery in test_listener_reliability.py. Per-frame session checks, browser buffering and observer traffic must be included when reporting live performance.
+
+### Quick search on Edge and Center
+
+Use the top bar to find a known storage object. Replace the query with a unique
+non-match. While waiting for the catalog, neither clicking nor pressing Enter
+may select the old storage page. Check local sections remain usable. Try a
+one-character query, Escape, then reopen. Verify against the current bundle.
+
+### Interrupted JSON writes
+
+Use apps/web/tests/writeConfirmation.test.ts to exercise a lost response before
+and after HTTP headers. Verify that an incomplete body cannot acknowledge a
+dashboard write. A successful guarded update returns the same dashboard, its
+document and exactly the next version. Version conflicts must remain distinct
+from an unconfirmed save. Check the draft or revision history before retrying.
+Keep HTTP 204 for deletion and valid JSON null where allowed by the endpoint.
+
+### Edge Live consistent reads
+
+Read peer, policy, resource mappings and generation together in a read-only
+repeatable-read transaction for the background sender. The activation path
+retains its existing transaction and advisory lock. Test epoch changes after
+context lookup but before a snapshot or a key refresh. A mismatch requires a
+new session and snapshot. A complete periodic enumeration replaces the
+same-cycle key refresh, without suppressing the independent notification feed.
+See apps/center/tests/unit/replication/test_live_sender.py.
+
+### Dashboard access
+
+With only dashboard.read, check the list, draft card, templates and direct
+Studio URL. Keep Open and both JSON exports. Hide editing, import, duplicate,
+deletion and template writes. A direct Studio URL redirects to the viewer
+before loading the draft. Repeat with dashboard.write on a local dashboard.
+Panel editing stays unavailable in kiosk and remote views. Test UI affordances
+separately from API authorization. See apps/web/tests/dashboardAccess.test.ts
+and apps/center/tests/unit/test_authorization_and_audit.py.
+
+### Poll timing
+
+When several signals on one polling job have a shared gap, correlate the Edge
+application log entry `Poll overrun` with the gap and the job's failure log.
+A completed cycle past its next due time reports scheduling lag, the whole
+read call (including connection and mapping) and emit time in milliseconds.
+Each job reports at most once per minute. These timings include event-loop
+waits. They cannot identify a remote device or a network as the sole cause.
+A failed read follows the existing error and retry path. Never fill missing
+history by repeating a last-known value.
+
+### Signals export and origin
+
+Filter a shared signal key on two Edges and on Center. Compare the Center CSV
+`origin_signal_id` against each local CSV `signal_id` within the correct
+`origin_installation_id`. The Center `signal_id` remains the mapped ID.
+Test a mixed local/remote page boundary and an origin-only request. Verify
+revoked and unmapped rows are still excluded. See test_center_catalog_read_paths.py
+and test_real_pg_picker_same_name_origins_and_missing_identity.

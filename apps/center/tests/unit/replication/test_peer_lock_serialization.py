@@ -340,6 +340,12 @@ async def test_epoch_transition_takes_peer_lock_before_global_lock_and_writes(mo
     monkeypatch.setattr(delivery, "_sync_tx", sync_mock)
     monkeypatch.setattr(delivery, "execute", execute_mock)
 
+    async def insert_epoch(_session, sql, params):
+        assert "INSERT INTO replica_origin_epochs" in sql and "RETURNING current_epoch" in sql
+        order.append("advance")
+        return {"current_epoch": params["ep"]}
+
+    monkeypatch.setattr(delivery, "fetch_one", insert_epoch)
     result = await delivery.handle_epoch_transition(
         session,
         peer={"tenant_id": tenant, "origin_installation_id": origin, "origin_tenant_id": origin_tenant},
@@ -349,4 +355,4 @@ async def test_epoch_transition_takes_peer_lock_before_global_lock_and_writes(mo
     assert result["status"] == "FENCED"
     lock_mock.assert_awaited_once_with(session, tenant_id=tenant, origin_installation_id=origin)
     sync_mock.assert_awaited_once_with(session, lock_key=74200404)
-    assert order == ["peer_lock", "sync_tx", "execute", "execute"]
+    assert order == ["peer_lock", "sync_tx", "advance", "execute"]

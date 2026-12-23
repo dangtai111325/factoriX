@@ -28,18 +28,19 @@ export function sortSignals(
       case 'read':
         return Date.parse(sig.lastAcquiredAt || sig.receivedTime || sig.lastUpdated || '') || 0;
       case 'change':
-        return Date.parse(sig.lastValueChangedAt || sig.sourceTime || '') || 0;
+        return Date.parse(sig.lastValueChangedAt || '') || 0;
       default:
         return '';
     }
   };
   const factor = sortDir === 'asc' ? 1 : -1;
-  return [...filteredSignals].sort((a, b) => {
-    const ka = keyOf(a);
-    const kb = keyOf(b);
-    const cmp = typeof ka === 'number' && typeof kb === 'number' ? ka - kb : collator.compare(String(ka), String(kb));
+  // Derive timestamps, quality and resource labels once per snapshot, not per comparison.
+  const keyed = filteredSignals.map(signal => ({ signal, key: keyOf(signal) }));
+  keyed.sort(({ key: a }, { key: b }) => {
+    const cmp = typeof a === 'number' && typeof b === 'number' ? a - b : collator.compare(String(a), String(b));
     return cmp * factor;
   });
+  return keyed.map(entry => entry.signal);
 }
 
 // Build ancestry once per catalog revision. A broken parent chain must not block Live.
@@ -84,7 +85,7 @@ export function signalCsv(signals: readonly SignalItem[], resources: ReadonlyMap
     return [
       s.key || s.tag || '', s.displayName || s.name || '', resource?.name || s.resourcePath || '',
       s.value, s.unit, normalizeQuality(s.quality), s.lastAcquiredAt || s.receivedTime || s.lastUpdated,
-      s.lastValueChangedAt || s.sourceTime, s.originLabel || s.edgeName, s.sourceConnectionName,
+      s.lastValueChangedAt, s.originLabel || s.edgeName, s.sourceConnectionName,
       resource?.code, s.id, s.originInstallationId, s.originId,
     ].map(cell).join(',');
   });

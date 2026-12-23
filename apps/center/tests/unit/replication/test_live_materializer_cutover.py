@@ -1025,7 +1025,8 @@ async def test_catalog_metadata_unknown_and_retired_states_are_distinct(monkeypa
     assert not any("state='APPLIED'" in event.get("sql", "") or "state = 'APPLIED'" in event.get("sql", "") for event in harness.log)
     state_update = [
         event for event in harness.log
-        if event["kind"] == "execute" and expected_reason in event["sql"] and expected_state in event["sql"]
+        if event["kind"] == "execute" and expected_state in event["sql"]
+        and (expected_reason in event["sql"] or event["params"].get("reason") == expected_reason)
     ]
     assert len(state_update) == 1
     if expected_state == "WAITING_METADATA":
@@ -1160,3 +1161,30 @@ async def test_history_catchup_batches_only_confirmed_rows_and_preserves_gaps(mo
     checkpoint, = writes("UPDATE replication_checkpoints")
     assert checkpoint["ca"] == 1
     assert json.loads(checkpoint["ar"]) == [[3, 4]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("epoch", "reason"), [(1, "EPOCH_FENCED"), (3, "EPOCH_PENDING")])
+async def test_epoch_mismatch_never_advances_applied_or_writes_td(monkeypatch, epoch, reason):
+    scope = (uuid4(), uuid4(), uuid4())
+    source, mapped = uuid4(), uuid4()
+    row = _inbox_row(scope, stream_kind="signal_operational", event_key="epoch-race", source_id=source)
+    row["source_epoch"] = epoch
+    harness = _Harness([row], {(*scope, "signal", source): mapped}, {scope: "LEGACY"})
+    session = _install(monkeypatch, harness)
+    td = _TDClient(harness.log, _TDResult(succeeded_ids=[str(row["id"])]))
+
+    async def epoch_two(_session, sql, params):
+        if "FROM replica_origin_epochs" in sql:
+            return {"current_epoch": 2}
+        return await harness.fetch_one(_session, sql, params)
+
+    monkeypatch.setattr(delivery, "fetch_one", epoch_two)
+    result = await delivery._materialize_peer_rows(session, [row], td_client=td)
+    assert result["applied"] == 0 and result["fenced"] == int(epoch == 1)
+    assert result["waiting_metadata"] == int(epoch == 3)
+    assert not any(event["kind"] == "td_write" for event in harness.log)
+    updates = [e for e in harness.log if "UPDATE replication_inbox" in e.get("sql", "")]
+    assert len(updates) == 1
+    assert reason == updates[0]["params"].get("reason") or reason in updates[0]["sql"]
+    assert not any("INSERT INTO replication_checkpoints" in e.get("sql", "") for e in harness.log)

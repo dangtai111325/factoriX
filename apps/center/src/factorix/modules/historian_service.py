@@ -1011,6 +1011,7 @@ def _series_result(src: HSRC.SeriesSource, info: dict[str, Any], start_dt: datet
         "first_ts": points[0]["ts"] if points else None, "gap_count": gaps.get("gap_count"),
         "longest_gap_ms": gaps.get("longest_gap_ms"), "coverage_pct": gaps.get("coverage_pct"),
         "gap_threshold_ms": gap_threshold,
+        "max_silence_ms": gaps.get("max_silence_ms") if not info.get("truncated") else None,
     }
     notes = list(info.get("notes") or [])
     info.pop("times", None)

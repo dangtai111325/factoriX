@@ -1,4 +1,5 @@
 /** Historian sub-panels: statistics, records table, events list, exports, inspector, saved-view dialogs. */
+import { storageObjectPath } from '../../lib/storageRoutes';
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Activity, ArrowDownWideNarrow, ArrowUpWideNarrow, Download, ExternalLink, FileJson, FileSpreadsheet, RefreshCw, RotateCcw, Trash2, ZoomIn } from 'lucide-react';
@@ -91,8 +92,8 @@ export const StatsTable: React.FC<{
               {changeOnly ? 'Rows / changes' : 'Readings'}
             </th>
             <th className="text-right" title="Share of rows with GOOD quality">Good</th>
-            <th className="text-right" title="Periods with no reading longer than the expected interval (raw readings only)">Gaps</th>
-            <th className="text-right" title="Share of the window covered by readings">Coverage</th>
+            <th className="text-right" title="Intervals above the threshold shown per series. An empty history window counts as one gap.">Gaps</th>
+            <th className="text-right" title="Share of the window outside gaps. Short interruptions can still occur.">Time coverage</th>
           </tr>
         </thead>
         <tbody>
@@ -161,8 +162,17 @@ const StatsRow: React.FC<{
     </td>
     <td className="text-right tabular-nums whitespace-nowrap">{st.goodPct == null ? '—' : `${st.goodPct.toFixed(st.goodPct >= 99.95 || st.goodPct === 0 ? 0 : 1)} %`}</td>
     <td className="text-right tabular-nums whitespace-nowrap">
-      {st.gaps == null ? <span className="text-[#94A3B8]" title="Change-only data is silent by design">n/a</span> : st.gaps}
-      {st.longestGapMs ? <span className="block text-[10px] text-[#94A3B8]">longest {formatDuration(st.longestGapMs)}</span> : null}
+      {st.gaps == null ? <span className="text-[#94A3B8]" title="Gap statistics are unavailable for this series or window">n/a</span> : st.gaps}
+      {st.gapThresholdMs != null && (
+        <span className="block text-[11px] text-[#526382]">Threshold {st.gapThresholdMs / 1000} s</span>
+      )}
+      {st.maxSilenceMs != null ? (
+        <span className="block text-[11px] text-[#526382]" title="Longest interval without readings, including window boundaries">
+          Longest silence {st.maxSilenceMs / 1000} s
+        </span>
+      ) : st.longestGapMs ? (
+        <span className="block text-[11px] text-[#526382]">Longest gap {formatDuration(st.longestGapMs)}</span>
+      ) : null}
     </td>
     <td className="text-right tabular-nums whitespace-nowrap">{st.coveragePct == null ? '—' : `${st.coveragePct.toFixed(st.coveragePct >= 99.95 ? 0 : 1)} %`}</td>
   </tr>
@@ -610,7 +620,7 @@ export const PointInspector: React.FC<{
             </Button>
           )}
           {tableRef && (
-            <Button size="sm" variant="outline" icon={<ExternalLink className="w-3.5 h-3.5" />} onClick={() => navigate(`/historian/storage/object/${encodeURIComponent(`subtable:${tableRef}`)}`)}>
+            <Button size="sm" variant="outline" icon={<ExternalLink className="w-3.5 h-3.5" />} onClick={() => navigate(storageObjectPath(`subtable:${tableRef}`))}>
               Open table
             </Button>
           )}

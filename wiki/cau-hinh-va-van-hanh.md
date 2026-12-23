@@ -52,3 +52,7 @@ Cả Edge và Center giữ Overview gọn, không có hai panel chẩn đoán đ
 Trên cả Edge và Center, **Signals → Table** và **Live** hiển thị tối đa 100 tín hiệu một trang. Chọn số trang hoặc dùng **Previous** và **Next**. Bộ lọc, sắp xếp và tổng số áp dụng cho toàn bộ danh mục. Ở Edge, ô chọn trên tiêu đề bảng chỉ chọn các dòng sửa được ở trang hiện tại. Sau khi chọn cả trang, **Select all … matching across pages** mở rộng vùng chọn sang các trang còn lại. Khi thay đổi trang hoặc bộ lọc, kiểm tra số dòng ngoài trang vẫn đang được chọn trước khi sửa hàng loạt. **Clear selection** bỏ toàn bộ lựa chọn.
 
 Preview factory restructuring chỉ kiểm kê, không sửa cây. Xóa vĩnh viễn resource, signal và model chưa được mở mặc định; Archive là thao tác riêng, không thay cho xóa vĩnh viễn. Cần xác minh phục hồi và hoàn tất kiểm thử trước khi mở thao tác xóa hoặc đổi cấu trúc thực tế.
+
+### Thay phiên bản trên bản cài hiện hữu
+
+Trước khi dừng thu thập, xác minh đúng nhà máy, phiên bản đang chạy, dung lượng lưu tạm, hàng đợi và khả năng quay lại phiên bản trước. Giữ nguyên định danh, volume, mạng và ghép nối của từng bản cài. Không chạy hai bộ thu cùng một nhà máy trong lúc chuyển. Sau khởi động, kiểm tra lần đọc mới, số nguồn đang hoạt động và tiến độ đồng bộ của từng Edge. Ghi riêng khoảng thời gian ứng dụng không thu được mẫu. Xem [cách đối chiếu dữ liệu và lịch sử](van-hanh-edge-center.md).

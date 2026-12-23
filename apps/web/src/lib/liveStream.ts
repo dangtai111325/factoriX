@@ -129,6 +129,11 @@ let status: StreamStatus = 'closed'
 let reconnectTimer: number | null = null
 let pingTimer: number | null = null
 let flushQueued = false
+// A fresh snapshot can itself overflow a small channel. Retry at most once per
+// heartbeat interval while still notifying consumers of subsequent loss.
+let nextSnapshotAt = 0
+let resyncQueuedFor: WebSocket | null = null
+let resyncTimer: number | null = null
 let backoffMs = 1000
 /** Signal ids in the order of the last subscribe request sent to the server. */
 let lastRequestedSignalIds: string[] = []
@@ -221,6 +226,11 @@ function scheduleFlush(): void {
 }
 
 function clearTimers(): void {
+  if (resyncTimer !== null) {
+    window.clearTimeout(resyncTimer)
+    resyncTimer = null
+  }
+  resyncQueuedFor = null
   if (reconnectTimer !== null) {
     window.clearTimeout(reconnectTimer)
     reconnectTimer = null
@@ -294,6 +304,32 @@ function scheduleReconnect(): void {
   }, delay)
 }
 
+function scheduleResync(): void {
+  const current = socket
+  if (!current || resyncQueuedFor === current) return
+  resyncQueuedFor = current
+  const recover = () => {
+    if (resyncQueuedFor !== current) return
+    resyncQueuedFor = null
+    resyncTimer = null
+    if (current !== socket || current.readyState !== WebSocket.OPEN || !hasSubscribers()) return
+    nextSnapshotAt = Date.now() + heartbeatMs
+    scheduleFlush()
+    resyncListeners.forEach((listener) => {
+      try {
+        listener()
+      } catch (error) {
+        console.warn('liveStream: resync listener failed', error)
+      }
+    })
+  }
+  // Collapse duplicate loss markers in one batch. Further loss during recovery
+  // gets one trailing refresh, including catalog-only and health-only sockets.
+  const delay = nextSnapshotAt - Date.now()
+  if (delay > 0) resyncTimer = window.setTimeout(recover, delay)
+  else queueMicrotask(recover)
+}
+
 function dispatch(raw: unknown): void {
   // The server coalesces bursts into one frame: {type: "batch", messages: [...]}.
   if (raw && typeof raw === 'object' && (raw as { type?: unknown }).type === 'batch') {
@@ -317,7 +353,7 @@ function dispatch(raw: unknown): void {
       noteServerTime(msg.server_time)
       break
     case 'resync':
-      resyncListeners.forEach((listener) => listener())
+      scheduleResync()
       break
     case 'latest': {
       const id = String(msg.signal_id ?? '')
@@ -345,6 +381,8 @@ function dispatch(raw: unknown): void {
       catalogSubs.forEach((cb) => cb(msg as unknown as CatalogChangedMsg))
       break
     case 'subscribed': {
+      // Subtables share the same ack type but only report subtable_count.
+      if (msg.count === undefined) break
       const count = Number(msg.count)
       acknowledgedCount = Number.isFinite(count) ? count : 0
       rejectedIds = new Set(Array.isArray(msg.rejected) ? (msg.rejected as unknown[]).map(String) : [])
@@ -376,6 +414,7 @@ function connect(): void {
     backoffMs = 1000
     lastFrameAt = Date.now()
     heartbeatSeen = false
+    nextSnapshotAt = 0
     setStatus('open')
     sendSubscriptions()
     pingTimer = window.setInterval(() => send({ op: 'ping' }), PING_INTERVAL_MS)

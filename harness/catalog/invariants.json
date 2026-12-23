@@ -817,5 +817,26 @@
       "harness/tests/test_governance.py"
     ],
     "rule": "Verification, technical disposition and business disposition cannot imply one another."
+  },
+  {
+    "id": "backfill-intent-boundary",
+    "title": "Backfill retry cannot silently change scope",
+    "domains": [
+      "web-console",
+      "replication-edge"
+    ],
+    "paths": [
+      "apps/web/src/pages/16_Edge/syncRequests.ts",
+      "apps/center/src/factorix/transport/http/routers/sync.py",
+      "apps/center/src/factorix/application/replication/delivery.py"
+    ],
+    "tests": [
+      "apps/center/tests/unit/replication/test_backfill_recovery.py",
+      "apps/center/tests/unit/replication/test_edge_delivery_recovery.py",
+      "apps/center/tests/unit/test_backfill_route.py",
+      "apps/center/tests/unit/test_catalog_backfill_transactions.py",
+      "apps/web/tests/syncRequests.test.ts"
+    ],
+    "rule": "Reuse a tenant request key only for the same origin, normalized selectors, mode and half-open interval. A retry must not advance another page. Resume at the first deferred row or stop with explicit partial coverage."
   }
 ]

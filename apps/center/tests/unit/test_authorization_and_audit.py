@@ -1337,6 +1337,25 @@ def test_websocket_viewer_can_subscribe_to_allowed_stream(monkeypatch: pytest.Mo
         assert socket.receive_json()["type"] == "pong"
 
 
+def test_websocket_rechecks_session_before_first_outbound_batch(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A logout can commit between subscription and sending the queued response."""
+    monkeypatch.setattr(stream_mod, "session_factory", _fake_stream_factory)
+    active_checks = iter((True, True))  # handshake, then inbound subscribe
+
+    async def viewer(_session: Any, _token: str | None) -> dict[str, Any]:
+        if not next(active_checks, False):
+            raise AppError(401, "UNAUTHENTICATED", "Invalid session.")
+        return _principal(P.VIEWER)
+
+    monkeypatch.setattr(stream_mod, "principal_from_token", viewer)
+    client = TestClient(app_mod.app)
+    with client.websocket_connect("/stream", headers={"cookie": COOKIE}) as socket:
+        socket.send_json({"op": "subscribe_catalog"})
+        with pytest.raises(WebSocketDisconnect) as exc:
+            socket.receive_json()
+    assert exc.value.code == 4401
+
+
 def test_websocket_closes_when_session_is_revoked(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(stream_mod, "session_factory", _fake_stream_factory)
     state = {"active": True}

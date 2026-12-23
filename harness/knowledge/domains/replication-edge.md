@@ -68,6 +68,15 @@ Catalog activation rejects stale revisions, inconsistent staged manifests and re
 
 ## Live and durable transaction boundaries
 
+The Live notification reader can spend one unused interval on a second immediate read after idle.
+Sustained starts remain bounded at one per interval after the initial pair. No reads run in parallel
+within this worker. The keyed reader reloads trust, policy, ancestors and epoch. Its SQL already
+selects each resource, so it skips the two whole-catalog source maps. The sender still builds both
+maps for session validation, snapshot coverage and the authorization check before transmission.
+This pacing is independent of durable delivery and does not change WSS credit or OT polling.
+
+The Edge Live sender wakes on committed samples while both item and byte credit remain and the negotiated frame window has room. When the window is full it waits for the peer or the existing timeout. Only a terminal acknowledgement retires a frame. A socket message takes priority over a simultaneous wake. See the spare-credit, credit-stall and simultaneous-wake cases in `apps/center/tests/unit/replication/test_live_sender.py`.
+
 The authenticated Live route uses WSS on the pinned TLS listener. Snapshot activation and durable policy, catalog, trust and epoch mutations serialize per Center tenant and origin installation. Ordinary Live frames do not take that advisory lock. Lock the fleet before the credential, then validate the catalog, policy, source mapping and origin epoch in the same transaction as Latest. The first epoch has an explicit row before writes so a concurrent reset either fences the earlier commit or rejects the stale frame. A committed Live ACK never advances durable history coverage.
 
 The materializer rechecks access per origin. A denied record is not applied; prior accepted history is not erased. A transport change suppresses legacy Latest, not durable history. A successful TDengine write and a PostgreSQL commit are separate events: retry uses the original event identity.
@@ -97,3 +106,19 @@ The background leader reconciles a scoped snapshot once per active Edge trust be
 - On Center, Live authorization and heartbeat access the fleet row before trust. After the TDengine wait, the history materializer reserves that origin's fleet row for its progress update, then rechecks trust and scope. Snapshot activation reserves the same fleet row before modifying the projection. Retain per-origin advisory serialization for permission changes. A peer lock alone cannot serialize Live readers.
 - On Edge, both capture implementations reserve the trust row before allocating stream sequence numbers. Immediate delivery and receipt polling adjust pending bytes before checkpoint advancement in the same transaction, based only on guarded transitions.
 - For an acceptance run sample pg_stat_database.deadlocks at both boundaries on all three databases. Check deltas, blocked sessions, terminal checkpoint progress and queue depth. Group incidents by affected relations without saving connection details or SQL parameters. An increasing counter with healthy status warrants investigation.
+
+## Ownership and recovery
+
+Use [the acceptance runbook](../../runbooks/edge-center-acceptance.md) for deployment and measurement. Backfill uses a tenant request key, an immutable source selection for paging and a private scheduling marker for locally created jobs. A job may finish producing records while deliveries remain pending. Check retained gaps, quarantine and the applied ledger independently. The browser stream and inter-installation transport are different connections.
+
+## Replay and applied evidence
+
+The immutable identity check covers origin tenant, source kind and identifier, epoch and canonical content. Verify sequence ownership before returning a duplicate receipt. The applied checkpoint excludes fenced rows. A future epoch waits for its transition. Equal or older transitions leave the accepted cutoff and reason intact. See delivery.py and test_center_epoch_backfill.py.
+
+Center preview in backfill_preview.py resolves current grants through read_access.py. Keep coverage separate from aggregate source capabilities and local retention. Read the current stream and epoch within the selected half-open range. A recorded model field requires matching applied evidence. Check terminal state on cancellation and stale progress.
+
+The live apply path reuses ancestor paths only inside the frame's locked catalog. Signal pages select the latest valid COLLECTED_VIA relation with a deterministic tie break inside tenant and installation scope. Inspect test_center_performance_contracts.py before changing these queries.
+
+## Center notifications for mirrored signals
+
+Live apply and history materialization commit the mapped signal IDs with the v2 replica flag. The listener coalesces by tenant and reader. Read the current grants through the replica adapter for every batch. Do not enqueue these IDs into the Edge sender, infer access from a notification, or fall back to local values when a mirror is inaccessible. Keep the passive listener subscription filter, local cache updates, and legacy v2 path. Verify with tests/contracts/test_notify_payloads.py and tests/unit/test_listener_reliability.py under apps/center, then compare both Edge sources in the Center Signals screen.

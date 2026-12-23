@@ -13,6 +13,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from _ingestion_fakes import LatestReference
+
 from factorix.domain.canonical import CanonicalObservation, CanonicalProvenance, derive_event_uid
 from factorix.domain.quality import Origin, Quality
 from factorix.modules.ingestion_worker import (
@@ -142,6 +144,7 @@ class _FakePgStore:
         self.quarantined: list[dict[str, Any]] = []
         self.audits: list[dict[str, Any]] = []
         self.commits: list[dict[str, Any]] = []
+        self.latest = LatestReference()
         self.latest_values: dict[UUID, dict[str, Any]] = {}
         self.load_calls = 0
 
@@ -171,10 +174,9 @@ class _FakePgStore:
     async def fetch_latest_values(self, _tenant_id: UUID, signal_ids: list[UUID]) -> dict[UUID, dict[str, Any]]:
         return {sid: self.latest_values[sid] for sid in signal_ids if sid in self.latest_values}
 
-    async def commit_batch_metadata(self, **kwargs: Any) -> tuple[set[UUID], list[dict[str, Any]]]:
+    async def commit_batch_metadata(self, **kwargs: Any) -> tuple[dict[UUID, dict[str, Any]], list[dict[str, Any]]]:
         self.commits.append(kwargs)
-        replaced = {r["signal_id"] for r in kwargs["latest_rows"]}
-        return replaced, []
+        return self.latest.apply(kwargs["latest_rows"], kwargs["prior_rows"]), []
 
 
 class _FakeTDEngine:
@@ -1345,3 +1347,177 @@ async def test_late_oversize_delivery_during_stop_is_requeued_without_quarantine
     worker._safe_quarantine.assert_not_awaited()
     assert worker.metrics.dlq_total == 0
     assert len(worker._pending_live) == 0 and len(worker._pending_legacy) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fallback", [11.0, 0.0])
+async def test_latest_state_is_independent_of_all_batch_cuts(fallback: float) -> None:
+    """Compare every partition of a stream, including an unchanged tail and a reason change."""
+    cat, ids = _catalog_with_signal()
+    sid, tid = ids["signal_id"], ids["tenant_id"]
+    params = dict(ids)
+    params["source_field_id"] = params.pop("field_id")
+    samples = [
+        replace(
+            _make_obs(**params, acquired_at=_now() + timedelta(seconds=i), seq=i + 1, value=value,
+                      quality=Quality.BAD if value is None else Quality.GOOD),
+            quality_reason=reason,
+        )
+        for i, (value, reason) in enumerate(
+            [(10.0, None), (fallback, None), (None, "LOSS"), (None, "TIMEOUT"), (None, "TIMEOUT")]
+        )
+    ]
+    for cuts in range(1 << (len(samples) - 1)):
+        pg = _FakePgStore(cat)
+        worker = IngestionWorker(pg_store=pg, tdengine=_FakeTDEngine())
+        start = 0
+        for index in range(len(samples)):
+            if index != len(samples) - 1 and not cuts & (1 << index):
+                continue
+            batch = samples[start:index + 1]
+            # Order inside a delivery window must not influence latest-state.
+            result = await worker.ingest_direct_bytes([
+                (o.to_json_bytes(), {}, o.event_uid, False) for o in reversed(batch)
+            ])
+            assert result == [ConsumeOutcome.ACK] * len(batch)
+            assert len(pg.commits[-1]["latest_rows"]) == len(pg.commits[-1]["stream_events"]) == 1
+            start = index + 1
+
+        state = worker._live_cache[tid][sid]
+        assert state.last_acquired_at == samples[-1].acquired_at
+        assert state.last_good_value == fallback and state.last_good_at == samples[1].acquired_at
+        assert state.last_value_changed_at == samples[3].acquired_at
+        assert (state.raw_quality, state.reason_code, state.value) == ("BAD", "TIMEOUT", None)
+        live = worker.live_provider.get_entry(tid, sid)
+        assert live is not None and live.record == state
+        assert live.last_good_source_time == samples[1].source_time
+
+
+@pytest.mark.asyncio
+async def test_latest_replay_duplicate_and_same_timestamp_use_full_order_key() -> None:
+    cat, ids = _catalog_with_signal()
+    tid, sid = ids["tenant_id"], ids["signal_id"]
+    ids["source_field_id"] = ids.pop("field_id")
+    pg = _FakePgStore(cat)
+    worker = IngestionWorker(pg_store=pg, tdengine=_FakeTDEngine())
+    first = _make_obs(**ids, value=0.0, seq=2, event_uid="sample-b")
+    stale = _make_obs(**ids, value=99.0, seq=1, event_uid="sample-z")
+    bad = _make_obs(**ids, value=None, quality=Quality.BAD, seq=2, event_uid="sample-c")
+    for batch in [[first], [bad, stale, replace(first, value=42.0)], [stale]]:
+        result = await worker.ingest_direct_bytes([(o.to_json_bytes(), {}, o.event_uid, True) for o in batch])
+        assert result == [ConsumeOutcome.ACK] * len(batch)
+    state = worker._live_cache[tid][sid]
+    assert state.event_uid == bad.event_uid and state.last_good_value == 0.0
+    assert state.raw_quality == "BAD" and state.value is None
+    assert worker.live_provider.get_entry(tid, sid).record == state
+
+
+def _latest_row(sid: UUID, index: int, value: Any, *, epoch: int = 1) -> dict[str, Any]:
+    at = _now() + timedelta(seconds=index)
+    return dict(signal_id=sid, resource_id=uuid4(), observation_id=uuid4(), value_type="json", value=value,
+                quality="GOOD" if value is not None else "BAD", event_time=at, received_time=at,
+                last_acquired_at=at, source_time=at, config_revision=1, origin="LIVE", data_epoch=epoch,
+                reason_code=None, unit=None, source_sequence=index, event_uid=f"u{index}")
+
+
+@pytest.mark.asyncio
+async def test_latest_writes_once_in_lock_order_and_preserves_each_stream() -> None:
+    from factorix.application.ingestion.latest_state import _commit_latest
+
+    a, b, c = (UUID(int=i) for i in range(1, 4))
+    singles = [_latest_row(c, 2, None), _latest_row(b, 1, 5), _latest_row(a, 3, 10)]
+    prior = {a: [_latest_row(a, 1, 9), _latest_row(a, 2, 10)], c: [_latest_row(c, 1, 0)]}
+    conn = MagicMock()
+    conn.fetch = AsyncMock(side_effect=[[], [{"signal_id": sid} for sid in (a, b, c)]])
+    result = await _commit_latest(conn, uuid4(), _now(), singles, prior, True)
+    select, upsert = conn.fetch.await_args_list
+    assert select.args[2] == [a, c] and "ORDER BY signal_id" in select.args[0]
+    sql, *args = upsert.args
+    assert "ON CONFLICT" in sql and args[2] == [a, b, c]
+    assert args[18] == ["u3", "u1", "u2"]
+    assert [json.loads(v)["v"] for v in args[19]] == [10, 5, 0]
+    assert args[-1] == [prior[a][-1]["event_time"], singles[1]["event_time"], singles[0]["event_time"]]
+    assert result[c]["last_good_source_time"] == prior[c][0]["source_time"]
+
+
+def test_transition_fold_tracks_epoch_null_reason_and_json_types() -> None:
+    from factorix.application.ingestion.latest_state import _fold_transitions
+
+    sid = uuid4()
+    previous = _latest_row(sid, 1, {"x": [0]})
+    previous.update(value_json=json.dumps({"v": previous["value"]}), last_value_changed_at=previous["event_time"])
+    same = _latest_row(sid, 2, {"x": [0.0]})
+    changed = _latest_row(sid, 3, {"x": [False]})
+    repeated = _latest_row(sid, 4, {"x": [False]})
+    assert _fold_transitions(previous, [], same).changed_at == previous["event_time"]
+    assert _fold_transitions(previous, [same, changed], repeated).changed_at == changed["event_time"]
+    repeated["reason_code"] = "FLAG"
+    assert _fold_transitions(previous, [same, changed], repeated).changed_at == repeated["event_time"]
+    reset = _latest_row(sid, 1, None, epoch=2)
+    folded = _fold_transitions(previous, [changed, repeated], reset)
+    assert folded.good is None and folded.changed_at == reset["event_time"]
+    assert _fold_transitions(previous, [], {**previous, "value": 99}) is None
+
+
+def test_latest_args_reuse_encoded_good_and_preserve_null_and_types(monkeypatch: pytest.MonkeyPatch) -> None:
+    from factorix.application.ingestion import latest_state
+
+    values = [0, False, "", 1.25, {"x": [1, False]}, None, 9]
+    rows = [
+        dict(signal_id=uuid4(), resource_id=uuid4(), observation_id=uuid4(), value_type="json", value=value,
+             quality="BAD" if i == 6 else "GOOD", event_time=_now(), received_time=_now(), last_acquired_at=_now(),
+             source_time=None, config_revision=1, origin="LIVE", data_epoch=1, source_sequence=i, reason_code=None,
+             unit=None, event_uid=f"v{i}")
+        for i, value in enumerate(values)
+    ]
+    encode = MagicMock(wraps=json.dumps)
+    monkeypatch.setattr(latest_state.json, "dumps", encode)
+    args = latest_state._latest_args(uuid4(), _now(), rows, True)
+    assert len(args) == 22 and encode.call_count == len(rows)
+    assert [json.loads(encoded)["v"] for encoded in args[6]] == values
+    assert [type(json.loads(encoded)["v"]) for encoded in args[6]] == list(map(type, values))
+    assert all(args[19][i] is args[6][i] for i in range(5))
+    assert args[19][-2:] == args[20][-2:] == [None, None]
+    rows[0]["value"] = float("nan")
+    with pytest.raises(ValueError):
+        latest_state._latest_args(uuid4(), _now(), rows, False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("initially_present", [False, True])
+async def test_compact_latest_rechecks_racing_insert_or_update_and_notifies_once(initially_present: bool) -> None:
+    from factorix.application.ingestion.pg_store import PgIngestionStore
+
+    store = PgIngestionStore("postgresql://localhost/test")
+    conn = MagicMock()
+    pool = MagicMock()
+    store._pool = pool
+    store.notify_format = "v2"
+    store.async_latest_commit = False
+    pool.acquire.return_value.__aenter__.return_value = conn
+    conn.execute = AsyncMock()
+    tid, sid = uuid4(), uuid4()
+    first = _latest_row(sid, 0, 10)
+    first.update(value_json='{"v":10}', last_value_changed_at=first["event_time"])
+    stale = _latest_row(sid, 1, 99)
+    winner = _latest_row(sid, 2, 0)
+    winner.update(value_json='{"v":0}', last_value_changed_at=winner["event_time"])
+    bad = _latest_row(sid, 3, None)
+    accepted = dict(signal_id=sid, data_epoch=1, last_acquired_at=bad["event_time"],
+                    last_value_changed_at=bad["event_time"], last_good_event_time=winner["event_time"],
+                    retained_good='{"v":0}')
+    # First write is rejected by the version guard and leaves the conflicting row locked.
+    conn.fetch = AsyncMock(side_effect=[[first] if initially_present else [], [], [winner], [accepted]])
+    states, _ = await store.commit_batch_metadata(
+        tenant_id=tid, latest_rows=[bad], prior_rows={sid: [stale]}, connection_sample_times={},
+        stream_events=[{"kind": "latest", "signal_id": str(sid)}], shadow_pg_rows=[], now=_now(),
+    )
+    _, first_try, _, retry = conn.fetch.await_args_list
+    assert "latest_signal_state.observation_id::text" in first_try.args[0]
+    assert json.loads(first_try.args[-2])[str(sid)] == (str(first["observation_id"]) if initially_present else None)
+    assert json.loads(retry.args[-2])[str(sid)] == str(winner["observation_id"])
+    assert first_try.args[20] == ['{"v": 99}'] and retry.args[20] == [None]
+    conn.execute.assert_awaited_once()
+    assert len(conn.execute.await_args.args[2]) == 1
+    assert "last_good_source_time" not in states[sid]
+    assert states[sid]["retained_good"] == '{"v":0}'

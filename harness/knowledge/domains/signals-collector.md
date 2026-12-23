@@ -42,3 +42,7 @@ None of the twelve catalogued flows runs through this domain directly.
 ## Comparing live cards
 
 The Live comparison keeps up to four selected signal IDs across pages. Remove revoked sources when the current catalog changes. Use Historian operational queries with explicit time bounds and automatic resolution. The chart shares the Historian gap and quality model. Preserve the distinction between Latest only, unavailable history, empty data and an actual request failure. The user can remove a selected signal without navigating back to its page.
+
+## Signal label regression check
+
+At 320px and desktop width, filter the table by an unbroken key longer than 45 characters. Open the row on Edge and its mirror on Center. Verify that the table offers the full display name on hover, the inspector wraps it, and the last detail is reachable without covering the actions. Center must still show the origin and read-only state. On Edge, open Edit signal. Check the entire key fits inside the dialog, type a Unicode draft, cancel, and reopen to verify the original name and immutable key. Do not save the test value.

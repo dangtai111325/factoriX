@@ -89,6 +89,36 @@ def _stamp(moment: datetime) -> str:
     return moment.isoformat().replace("+00:00", "Z")
 
 
+async def _check_independent_model_copy(client: AsyncClient, headers: dict, source: dict, signal_id: str) -> None:
+    path = f"/api/v1/data-models/{source['id']}"
+    duplicate = await client.post(path + "/duplicate", headers=headers, json={"name": "Mapped copy", "state": "RUNNING"})
+    assert duplicate.status_code == 201, duplicate.text
+    copy_id = duplicate.json()["created"][0]["id"]
+    assert copy_id and copy_id != source["id"]
+    copy_path = f"/api/v1/data-models/{copy_id}"
+    initial = (await client.get(copy_path)).json()
+    mapping = {"key": "temperature_copy", "type": "field", "mode": "mapping", "ref": {"signal_id": signal_id}}
+    patch = {
+        "version": initial["version"],
+        "spec": {"version": 2, "root": {"type": "object", "children": [mapping]}},
+    }
+    saved = await client.patch(copy_path, headers=headers, json=patch)
+    assert saved.status_code == 200, saved.text
+    assert (await client.patch(copy_path, headers=headers, json=patch)).status_code == 409
+    current = saved.json()
+    for operation, expected in (("pause", "PAUSED"), ("resume", "RUNNING")):
+        change = await client.post(copy_path + "/" + operation, headers=headers, json={"version": current["version"]})
+        assert change.status_code == 200, change.text
+        reloaded = (await client.get(copy_path)).json()
+        assert reloaded["version"] > current["version"]
+        assert reloaded["state"] == expected
+        assert reloaded["spec"]["root"]["children"][0]["key"] == "temperature_copy"
+        current = reloaded
+    original = (await client.get(path)).json()
+    assert original["version"] == source["version"]
+    assert original["spec"] == source["spec"]
+
+
 @pytest.mark.asyncio
 async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.MonkeyPatch) -> None:
     await _wipe()
@@ -312,6 +342,7 @@ async def test_auth_resource_ingest_formula_dashboard(monkeypatch: pytest.Monkey
         assert preview.json()["body"].startswith('{"source_timestamp":') and '"temperature":0' in preview.json()["body"]
         usage = await client.get(f"/api/v1/signals/{signal_id}/usage")
         assert [m["id"] for m in usage.json()["models"]] == [model.json()["id"]]
+        await _check_independent_model_copy(client, headers, model.json(), signal_id)
         dashboard = await client.post("/api/v1/dashboards", headers=headers, json={"name": "Chuyen lap rap", "site_id": site_id})
         assert dashboard.status_code == 201, dashboard.text
         drafted = await client.patch(
@@ -434,3 +465,139 @@ async def test_move_and_archive_cannot_leave_an_active_child_under_an_archived_p
             child = (await client.get(child_path)).json()
             assert child["status"] == "ACTIVE"
             assert (child["parent_id"] == zone["id"]) == (parent["status"] == "ACTIVE")
+
+
+async def _verify_viewer_in_chrome(credentials: dict[str, str]) -> None:
+    """Serve the compiled SPA and the same guarded integration database over loopback."""
+    import socket
+
+    import uvicorn
+    from playwright.async_api import async_playwright, expect
+
+    assert (Path(os.environ["FACTORIX_WEB_DIST"]) / "index.html").is_file()
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        origin = f"http://127.0.0.1:{listener.getsockname()[1]}"
+        server = uvicorn.Server(uvicorn.Config(app, lifespan="off", access_log=False, log_level="warning"))
+        serving = asyncio.create_task(server.serve(sockets=[listener]))
+        try:
+            async with asyncio.timeout(10):
+                while not server.started:
+                    if serving.done():
+                        await serving
+                        pytest.fail("Loopback server exited during startup")
+                    await asyncio.sleep(0.05)
+
+            async with async_playwright() as driver:
+                browser = await driver.chromium.launch(channel="chrome")
+                try:
+                    page = await browser.new_page(base_url=origin)
+                    await page.goto("/login")
+                    await page.locator("#login-identity").fill(credentials["login"])
+                    await page.locator("#login-password").fill(credentials["password"])
+                    await page.locator("button[type=submit]").click()
+                    await page.locator("main").first.wait_for()
+                    await page.locator("#login-password").wait_for(state="hidden")
+                    await page.goto("/dashboards")
+                    await expect(page.get_by_text("No dashboards yet.", exact=True)).to_be_visible()
+                    for label in ("Import", "New dashboard"):
+                        await expect(page.get_by_role("button", name=label, exact=True)).to_have_count(0)
+                    profile = await page.request.get("/api/v1/auth/me")
+                    assert (await profile.json())["role"] == "VIEWER"
+                    cookies = {item["name"]: item["value"] for item in await page.context.cookies()}
+                    denied = await page.request.post(
+                        "/api/v1/dashboards",
+                        headers={"X-CSRF-Token": cookies["fx_csrf"], "Origin": origin},
+                        data={"name": "Denied by role"},
+                    )
+                    assert denied.status == 403
+                    assert (await denied.json())["error"]["code"] == "FORBIDDEN"
+                finally:
+                    await browser.close()
+        finally:
+            server.should_exit = True
+            await asyncio.wait_for(serving, 10)
+
+
+@pytest.mark.asyncio
+async def test_viewer_tracks_leaf_visibility_without_write_access_and_loses_session_on_role_change() -> None:
+    """Exercise real cookies, CSRF, role checks and catalog visibility on the isolated database."""
+    await _wipe()
+    transport = ASGITransport(app=app)
+    async with (
+        AsyncClient(transport=transport, base_url="http://localhost/api/v1/") as admin,
+        AsyncClient(transport=transport, base_url="http://localhost/api/v1/") as viewer,
+    ):
+        owner = {"login": "fxadmin", "password": "Correct-Horse-9"}
+        reader = {"login": "fxreader", "password": "Reader-Horse-9"}
+        created = await admin.post(
+            "auth/bootstrap",
+            headers={"X-Bootstrap-Token": "integration-bootstrap-token"},
+            json={**owner, "email": "fxadmin@example.com", "display_name": "FactoriX", "tenant_code": "primary"},
+        )
+        assert created.status_code == 201
+        assert (await admin.post("auth/login", json=owner)).status_code == 200
+        admin.headers["X-CSRF-Token"] = admin.cookies["fx_csrf"]
+        account = await admin.post(
+            "admin/users", json={**reader, "email": "fxreader@example.com", "role": "VIEWER"},
+        )
+        assert account.status_code == 201
+        assert (await viewer.post("auth/login", json=reader)).status_code == 200
+        viewer.headers["X-CSRF-Token"] = viewer.cookies["fx_csrf"]
+        profile = (await viewer.get("auth/me")).json()
+        assert profile["role"] == "VIEWER"
+        assert "metadata.read" in profile["permissions"]
+        assert "config.write" not in profile["permissions"]
+        if os.environ.get("FACTORIX_TEST_VIEWER_CHROME") == "1":
+            await _verify_viewer_in_chrome(reader)
+
+        site = await admin.post("sites", json={"code": "Plant", "name": "Plant", "timezone": "UTC"})
+        assert site.status_code == 201
+        leaf = await admin.post(
+            "resources",
+            json={"type_key": "machine", "code": "Pump-1", "name": "Pump", "site_id": site.json()["id"]},
+        )
+        assert leaf.status_code == 201
+        key = leaf.json()["id"]
+        path = f"resources/{key}"
+        zone = await admin.post(
+            "resources", json={"type_key": "zone", "code": "Zone", "name": "Zone", "site_id": site.json()["id"]},
+        )
+        assert zone.status_code == 201
+        renamed = await admin.patch(path, json={"name": "Renamed pump", "version": leaf.json()["version"]})
+        assert renamed.status_code == 200, renamed.text
+        moved = await admin.post(
+            path + "/move", json={"parent_id": zone.json()["id"], "version": renamed.json()["version"]},
+        )
+        assert moved.status_code == 200, moved.text
+        impact = await admin.get(path + "/archive-impact")
+        assert impact.status_code == 200, impact.text
+
+        async def visible(view: str) -> list[str]:
+            response = await viewer.get("resources", params={"view": view, "q": "Pump-1"})
+            assert response.status_code == 200
+            return [item["id"] for item in response.json()["items"]]
+
+        assert await visible("all") == [key]
+        for operation in ("archive", "restore"):
+            denied = await viewer.post(f"{path}/{operation}", json={})
+            assert denied.status_code == 403
+            assert denied.json()["error"]["code"] == "FORBIDDEN"
+            assert (await admin.post(f"{path}/{operation}", json={})).status_code == 200
+            archived = operation == "archive"
+            assert await visible("all") == ([] if archived else [key])
+            assert await visible("archived") == ([key] if archived else [])
+
+        restored = (await viewer.get(path)).json()
+        assert restored["id"] == key
+        assert restored["parent_id"] == zone.json()["id"]
+        assert restored["name"] == "Renamed pump"
+
+        changed = await admin.patch(f"admin/users/{account.json()['id']}", json={"role": "AUDITOR"})
+        assert changed.status_code == 200
+        assert (await viewer.get("auth/me")).status_code == 401
+        assert (await viewer.get(path)).status_code == 401
+        assert (await viewer.post("auth/login", json=reader)).status_code == 200
+        assert (await viewer.get("auth/me")).json()["role"] == "AUDITOR"
+        assert (await viewer.get(path)).status_code == 403
+        assert (await admin.get(path)).json()["status"] == "ACTIVE"

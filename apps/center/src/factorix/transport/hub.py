@@ -84,8 +84,8 @@ def coalesce_key(message: dict[str, Any]) -> tuple[str, ...] | None:
         return ("model_body", str(message["group_id"]))
     if kind == "health" and message.get("id") is not None:
         return ("health", str(message.get("entity") or ""), str(message["id"]))
-    if kind == "heartbeat":
-        return ("heartbeat",)
+    if kind in {"heartbeat", "resync"}:
+        return (kind,)
     return None
 
 
@@ -108,6 +108,7 @@ class Channel:
         self.catalog = False
         self.max_pending = max_pending
         self.dropped = 0
+        self._resync_pending = False
         self.closed = False
         self._buffer: OrderedDict[tuple[str, ...], dict[str, Any]] = OrderedDict()
         self._sequence = 0
@@ -133,6 +134,7 @@ class Channel:
             if len(self._buffer) >= self.max_pending:
                 self._buffer.popitem(last=False)
                 self.dropped += 1
+                self._resync_pending = True
             self._buffer[key] = message
         self._wake.set()
 
@@ -152,6 +154,10 @@ class Channel:
                 # flush instead of one per signal (per-message sends were ~20% of Center CPU).
                 await asyncio.sleep(FLUSH_INTERVAL_S)
                 messages = self.drain()
+                # The loss marker must survive eviction even in a one-slot queue.
+                if self._resync_pending:
+                    messages.append({"type": "resync", "reason": "stream_overflow"})
+                    self._resync_pending = False
                 if not messages:
                     continue
                 frame = messages[0] if len(messages) == 1 else {"type": "batch", "messages": messages}
@@ -214,12 +220,13 @@ class Hub:
                         self.observer(event, message)
                     except Exception:  # noqa: BLE001 - evidence must never block delivery
                         logger.debug("Delivery evidence update failed", exc_info=True)
-                if self.refresher is not None:
+                targets = [ch for ch in self.channels if ch.tenant_id == tenant and signal_id in ch.signals]
+                # Evidence is pipeline-wide. Only subscribers need a fresh browser payload.
+                if targets and self.refresher is not None:
                     try:
                         message = self.refresher(message)
                     except Exception:  # noqa: BLE001
                         logger.debug("Freshness refresh failed", exc_info=True)
-                targets = [ch for ch in self.channels if ch.tenant_id == tenant and signal_id in ch.signals]
             elif kind == "health":
                 targets = [ch for ch in self.channels if ch.tenant_id == tenant]
             elif kind == "subtable_row":

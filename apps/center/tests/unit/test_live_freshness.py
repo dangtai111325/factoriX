@@ -223,3 +223,35 @@ def test_bridge_parses_v2_latest_ids_payload() -> None:
     assert parsed == ("t", ["a", "b"])
     assert app_mod.get_pipeline_evidence().delivered[cid.lower()] == datetime(2026, 11, 18, 2, 29, 59, tzinfo=timezone.utc)
     assert app_mod._parse_latest_ids('{"events": []}') is None
+
+
+def test_hub_observes_all_deliveries_but_only_refreshes_for_subscribers() -> None:
+    async def noop(_frame: dict[str, Any]) -> None:
+        return None
+
+    hub = Hub()
+    sid, other = str(uuid4()), str(uuid4())
+    observed, refreshed = [], []
+
+    def refresh(message):
+        refreshed.append(message["signal_id"])
+        return {**message, "status_checked": True}
+
+    hub.observer = lambda event, message: observed.append(message["signal_id"])
+    hub.refresher = refresh
+    wrong_tenant = Channel(noop, "t2")
+    wrong_tenant.signals.add(sid)
+    hub.register(wrong_tenant)
+    event = {"kind": "latest", "tenant_id": "t1", "signal_id": sid, "payload": _msg(sid, 1)}
+    hub.dispatch([event])
+    listeners = [Channel(noop, "t1"), Channel(noop, "t1")]
+    for channel in listeners:
+        channel.signals.add(sid)
+        hub.register(channel)
+    hub.dispatch([event, {"kind": "latest", "tenant_id": "t1", "signal_id": other, "payload": _msg(other, 1)}])
+    assert observed == [sid, sid, other]
+    assert refreshed == [sid]
+    assert wrong_tenant.drain() == []
+    for channel in listeners:
+        (message,) = channel.drain()
+        assert message["status_checked"] is True

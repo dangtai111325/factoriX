@@ -20,6 +20,14 @@ The Storage Designer: a declarative document that describes databases, super tab
 - [Recording policies and target receipts](../../../apps/center/src/factorix/modules/recording_overview.py)
 - [Operator view](../../../apps/web/src/pages/storage-management/RecordingOverview.tsx)
 
+## Storage links and refresh
+
+Use [the route helper](../../../apps/web/src/lib/storageRoutes.ts) with a decoded physical object ID.
+React Router already decodes the catalog parameter. Preserve the search and fragment when redirecting.
+Check [bookmark round trips](../../../apps/web/tests/storageRoutes.test.ts), including an encoded colon.
+Open a different object while a read is pending. The old response, dialog and selected tab must not
+follow the new ID. Refreshes of the same object keep its current tab.
+
 ## Verify a recording
 
 The operator view defaults to Managed. Check each exact column via Historian, including when two targets use one Signal. A configured binding and a retained table confirmation do not prove that a specific column has a stored sample. Direct Signal writes can bypass the model outbox. Filter mirror sources with the current Historian grants before displaying counts, search results or provenance. Local Raw belongs to the owning installation.

@@ -209,6 +209,10 @@ def to_utc_datetime(val: Any) -> datetime | None:
     return _td_sql.to_utc_datetime(val, error=TDEngineError)
 
 
+def _utf8_size(text: str) -> int:
+    return len(text) if text.isascii() else len(text.encode("utf-8"))
+
+
 def sql_literal(value: Any, *, value_type: str | None = None) -> str:
     return _td_sql.sql_literal(value, value_type=value_type, error=TDEngineError)
 
@@ -756,7 +760,8 @@ class TDEngineClient:
 
         succeeded: list[str] = []
         failures: list[BatchWriteFailure] = []
-        prepared: list[tuple[SubtableWriteItem, str, str]] = []
+        # Group as we render, preserving arrival order within each subtable.
+        grouped_prepared: dict[str, list[tuple[SubtableWriteItem, str]]] = {}
         # Identifier validation/quoting of the subtable header once per distinct subtable, not per row.
         headers: dict[tuple[str, str, tuple[Any, ...], tuple[str, ...]], str] = {}
 
@@ -767,44 +772,39 @@ class TDEngineClient:
                 if header is None:
                     header = headers[header_key] = self._format_subtable_header(database, item)
                 val_tuple = self._format_values_tuple(item)
-                prepared.append((item, header, val_tuple))
+                grouped_prepared.setdefault(header, []).append((item, val_tuple))
             except TDEngineError as exc:
                 failures.append(BatchWriteFailure(item.item_id, item.subtable, exc.code, exc.message))
 
-        # Group items by exact subtable header first (preserving per-subtable arrival order)
-        # so multi-sample bursts emit one ``USING ... TAGS (...) VALUES (...), (...)`` per subtable.
-        grouped_prepared: dict[str, list[tuple[SubtableWriteItem, str]]] = {}
-        for item, header, val_tuple in prepared:
-            grouped_prepared.setdefault(header, []).append((item, val_tuple))
-
-        chunks: list[tuple[list[SubtableWriteItem], dict[str, list[str]], list[tuple[SubtableWriteItem, str, str]]]] = []
+        chunks: list[tuple[dict[str, list[str]], list[tuple[SubtableWriteItem, str, str]]]] = []
         max_rows = max(1, int(self._config.batch_chunk_rows))
         max_bytes = max(1024, int(self._config.max_sql_bytes))
 
-        cur_items: list[SubtableWriteItem] = []
         cur_groups: dict[str, list[str]] = {}
         cur_flat: list[tuple[SubtableWriteItem, str, str]] = []
-        approx_len = len("INSERT INTO ")
+        prefix_bytes = len("INSERT INTO ")
+        chunk_bytes = prefix_bytes
 
         for header, rows in grouped_prepared.items():
-            hdr_overhead = len(header) + 9  # " " + " VALUES "
+            header_bytes = _utf8_size(header) + len(" VALUES ")
             for item, val_tuple in rows:
-                is_new_hdr = header not in cur_groups
-                add_len = (hdr_overhead if is_new_hdr else 2) + len(val_tuple)
-                if cur_items and (len(cur_items) >= max_rows or approx_len + add_len > max_bytes):
-                    chunks.append((cur_items, cur_groups, cur_flat))
-                    cur_items = []
+                value_bytes = _utf8_size(val_tuple)
+                if header in cur_groups:
+                    extra = len(", ") + value_bytes
+                else:
+                    extra = (len(" ") if cur_groups else 0) + header_bytes + value_bytes
+                if cur_flat and (len(cur_flat) >= max_rows or chunk_bytes + extra > max_bytes):
+                    chunks.append((cur_groups, cur_flat))
                     cur_groups = {}
                     cur_flat = []
-                    approx_len = len("INSERT INTO ")
-                    is_new_hdr = True
-                    add_len = hdr_overhead + len(val_tuple)
-                cur_items.append(item)
+                    chunk_bytes = prefix_bytes
+                    extra = header_bytes + value_bytes
+                # An indivisible oversized row is sent alone for the driver's verdict.
                 cur_groups.setdefault(header, []).append(val_tuple)
                 cur_flat.append((item, header, val_tuple))
-                approx_len += add_len
-        if cur_items:
-            chunks.append((cur_items, cur_groups, cur_flat))
+                chunk_bytes += extra
+        if cur_flat:
+            chunks.append((cur_groups, cur_flat))
 
         # Independent chunks run concurrently (bounded, leaving pool threads for reads).
         # A retryable failure only fails its own chunk; the caller retries exactly those ids.
@@ -836,7 +836,7 @@ class TDEngineClient:
                         ]
                     return await self._bisect_insert(flat_chunk)
 
-        results = await asyncio.gather(*(run_chunk(grouped, flat) for _items, grouped, flat in chunks))
+        results = await asyncio.gather(*(run_chunk(grouped, flat) for grouped, flat in chunks))
         for ok_ids, chunk_failures in results:
             succeeded.extend(ok_ids)
             failures.extend(chunk_failures)

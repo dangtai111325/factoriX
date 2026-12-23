@@ -9,6 +9,7 @@ is not seeded as GOOD (CT-02).
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import os
 import time
@@ -17,6 +18,7 @@ from uuid import UUID
 
 import asyncpg
 
+from factorix.application.replication.adapters import load_replica_latest_states
 from factorix.modules import telemetry
 from factorix.modules.live_state import get_live_state_provider, get_pipeline_evidence, record_from_pg_row
 from factorix.modules.providers import LiveSignalRecord
@@ -132,7 +134,7 @@ def _note_health_evidence(events: list[dict[str, Any]]) -> None:
             evidence.note_source(payload.get("id"), payload.get("last_success_at"), payload.get("health"))
 
 
-async def _dispatch_latest_ids(tenant_id: str, signal_ids: list[str]) -> None:
+async def _dispatch_latest_ids(tenant_id: str, signal_ids: list[str], *, replica: bool = False) -> None:
     """NOTIFY v2 (``{"v":2,"kind":"latest_ids",...}``): read the committed rows and push them."""
     try:
         tid = UUID(str(tenant_id))
@@ -146,9 +148,12 @@ async def _dispatch_latest_ids(tenant_id: str, signal_ids: list[str]) -> None:
             continue
     if not ids:
         return
+    # Mirror commits name Center IDs. Re-read through the grant-checked adapter
+    # even when the producer checked access. A revoked row must not fall back to local data.
+    read = load_replica_latest_states if replica else telemetry.latest_states
     async with session_factory()() as session:
         for start in range(0, len(ids), _NOTIFY_FETCH_CHUNK):
-            rows = await telemetry.latest_states(session, tid, ids[start : start + _NOTIFY_FETCH_CHUNK])
+            rows = await read(session, tid, ids[start : start + _NOTIFY_FETCH_CHUNK])
             _seed_live_cache_from_rows(tid, rows)
             hub.dispatch(
                 [{"kind": "latest", "tenant_id": str(tid), "signal_id": str(row["signal_id"]), "payload": _latest_message(row)} for row in rows]
@@ -156,14 +161,21 @@ async def _dispatch_latest_ids(tenant_id: str, signal_ids: list[str]) -> None:
 
 
 def _seed_live_cache_from_rows(tenant_id: UUID, rows: list[dict[str, Any]]) -> None:
-    """CT-03: the v2 path refreshes the API live cache (read by the model engine and Data Models) from the
-    committed rows it read, exactly like the v1 path does from the event payloads. Ordering/epoch guards
-    of the provider apply; a row the cache already holds is a no-op."""
+    """Seed observed mirrors and fill cache misses without reapplying local display rows.
+
+    latest_states already updates the provider from local storage before it
+    evaluates freshness. Re-seeding that projection can incorrectly verify a
+    restored record. A mirror without an observation is never a cache sample.
+    """
     provider = get_live_state_provider()
     if provider is None:
         return
     for row in rows:
         try:
+            if not row.get("raw_quality") or not (row.get("last_acquired_at") or row.get("received_time")):
+                continue
+            if not row.get("read_only") and provider.get_entry(tenant_id, row["signal_id"]) is not None:
+                continue
             rec, seq, _upd = record_from_pg_row(row, tenant_id=tenant_id)
             provider.seed_from_record(
                 rec,
@@ -191,23 +203,29 @@ def _notify_coalesce_delay_s() -> float:
         return default
 
 
-async def _latest_ids_worker(queue: "asyncio.Queue[tuple[str, list[str]]]") -> None:
+async def _latest_ids_worker(queue: "asyncio.Queue[LatestIdsV2]") -> None:
+    # Rate-limit query starts. An idle stream has already paid the interval.
+    # A burst still merges duplicate identities while the worker waits.
+    last_start: float | None = None
     while True:
-        tenant_id, ids = await queue.get()
-        delay = _notify_coalesce_delay_s()
-        if delay > 0:
-            await asyncio.sleep(delay)
-        merged: dict[str, set[str]] = {tenant_id: set(ids)}
-        while not queue.empty():  # coalesce a burst of NOTIFYs into one read per tenant
-            more_tenant, more_ids = queue.get_nowait()
-            merged.setdefault(more_tenant, set()).update(more_ids)
-        for tid, tid_ids in merged.items():
+        first = await queue.get()
+        if last_start is not None:
+            remaining = _notify_coalesce_delay_s() - (time.monotonic() - last_start)
+            if remaining > 0:
+                await asyncio.sleep(remaining)
+        last_start = time.monotonic()
+        merged = {(first.tenant_id, first.replica): set(first.signal_ids)}
+        while not queue.empty():
+            more = queue.get_nowait()
+            merged.setdefault((more.tenant_id, more.replica), set()).update(more.signal_ids)
+        for (tid, replica), tid_ids in merged.items():
             try:
-                await _dispatch_latest_ids(tid, sorted(tid_ids))
+                await _dispatch_latest_ids(tid, sorted(tid_ids), replica=replica)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001
                 logger.warning("Live push of %d committed signal(s) failed", len(tid_ids), exc_info=True)
+                _resync("notify_read_failed", tid)
 
 
 def _latest_ids_request(msg: LatestIdsV2) -> tuple[str, list[str]]:
@@ -310,7 +328,41 @@ def _hub_events(channel: str, msg: StreamEventsV1 | HealthChanged | LatestIdsV2 
     return []
 
 
-async def _pg_notify_bridge_loop() -> None:
+def _resync(reason: str, tenant: str | None = None) -> None:
+    for channel in tuple(hub.channels):
+        if tenant is None or channel.tenant_id == tenant:
+            channel.offer({"type": "resync", "reason": reason})
+
+
+def _queue_latest(
+    queue: asyncio.Queue[LatestIdsV2],
+    request: LatestIdsV2,
+    *,
+    is_leader: bool,
+) -> None:
+    tenant, ids = _latest_ids_request(request)
+    if is_leader:
+        if not request.replica:
+            from factorix.transport.background.live_worker import note_committed_ids
+
+            note_committed_ids(tenant, "signal", ids)
+    else:
+        # The passive listener has no model engine. Read only subscribed signals.
+        # New subscriptions always start with a committed snapshot.
+        subscribers = [ch.signals for ch in hub.channels if ch.tenant_id == tenant and ch.signals]
+        if not subscribers:
+            return
+        wanted = [sid for sid in ids if any(sid in signals for signals in subscribers)]
+        if not wanted:
+            return
+        request = replace(request, signal_ids=tuple(wanted))
+    try:
+        queue.put_nowait(request)
+    except asyncio.QueueFull:
+        _resync("notify_overflow", tenant)
+
+
+async def _pg_notify_bridge_loop(*, is_leader: bool) -> None:
     """Subscribe to PG LISTEN/NOTIFY channels so out-of-process IngestionWorker pushes /stream live.
 
     Accepts the v1 ``{"events": [...]}`` payload, health payloads, and the v2 ``latest_ids`` payload
@@ -322,7 +374,7 @@ async def _pg_notify_bridge_loop() -> None:
         logger.warning("PG NOTIFY bridge disabled: database URL is not PostgreSQL; live push will not work")
         return
     backoff = 0.5
-    ids_queue: asyncio.Queue[tuple[str, list[str]]] = asyncio.Queue(maxsize=10_000)
+    ids_queue: asyncio.Queue[LatestIdsV2] = asyncio.Queue(maxsize=10_000)
     worker = asyncio.create_task(_latest_ids_worker(ids_queue), name="pg-notify-latest-ids")
     catalog_queue: asyncio.Queue[tuple[str | None, str]] = asyncio.Queue(maxsize=1_000)
     catalog_worker = asyncio.create_task(_catalog_changed_worker(catalog_queue), name="pg-notify-catalog")
@@ -351,17 +403,12 @@ async def _pg_notify_bridge_loop() -> None:
                         try:
                             catalog_queue.put_nowait(_config_changed_request(payload))
                         except asyncio.QueueFull:
-                            logger.debug("Catalog change queue full; dropping one notification")
+                            tenant, _ = _config_changed_request(payload)
+                            _resync("catalog_overflow", tenant)
                         return
                     msg = parse_stream_events(payload) if channel == Channel.STREAM_EVENTS else parse_health_changed(payload)
                     if isinstance(msg, LatestIdsV2):
-                        request = _latest_ids_request(msg)
-                        from factorix.transport.background.live_worker import note_committed_ids
-                        note_committed_ids(request[0], "signal", request[1])
-                        try:
-                            ids_queue.put_nowait(request)
-                        except asyncio.QueueFull:
-                            logger.warning("Live push queue full; dropping %d signal id(s)", len(request[1]))
+                        _queue_latest(ids_queue, msg, is_leader=is_leader)
                         return
                     events = _hub_events(channel, msg)
                     if events:
@@ -383,8 +430,7 @@ async def _pg_notify_bridge_loop() -> None:
                 if had_connection:
                     _bridge_state["reconnects"] += 1
                     logger.info("PG NOTIFY bridge reconnected; asking browsers to resync")
-                    for channel in list(hub.channels):
-                        channel.offer({"type": "resync", "reason": "notify_bridge_reconnected"})
+                    _resync("notify_bridge_reconnected")
                 had_connection = True
                 while not stop_ev.is_set() and not conn.is_closed():
                     try:
@@ -409,6 +455,7 @@ async def _pg_notify_bridge_loop() -> None:
                     except Exception:  # noqa: BLE001
                         conn.terminate()
     finally:
+        _bridge_state["connected"] = False
         worker.cancel()
         catalog_worker.cancel()
         try:

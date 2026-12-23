@@ -1,0 +1,72 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { backfillIntent, backfillQuery, canCancelBackfill, cancelResult, currentPreview, pinOrigin, queueOrigin, readSyncTab } from '../src/pages/16_Edge/syncRequests';
+import type { FleetEdgeItem, SyncStatusResponse } from '../src/features/edge';
+
+const a = { label: 'Plant', origin_installation_id: '11111111-aaaa' } as FleetEdgeItem;
+const b = { label: 'Plant', origin_installation_id: '22222222-bbbb' } as FleetEdgeItem;
+
+test('initial origin stays pinned through reorder, removal requires a new explicit choice', () => {
+  const initial = pinOrigin(null, [a, b]);
+  assert.equal(initial, a.origin_installation_id);
+  assert.equal(pinOrigin(initial, [b, a]), initial);
+  const removed = pinOrigin(initial, [b]);
+  assert.equal(removed, '');
+  assert.equal(pinOrigin(removed, [b, a]), '');
+  assert.equal(pinOrigin(b.origin_installation_id, [a, b]), b.origin_installation_id);
+});
+
+test('preview and retry use the complete request, successful submit ends the intent', () => {
+  const from = '2026-01-01T00:00:00Z';
+  const to = '2026-01-01T01:00:00Z';
+  const make = (origin = 'A', mode = 'signal_operational', start = from, end = to,
+    selector = {}, installation = 'local') => backfillQuery(installation, origin, mode, start, end, selector)!;
+  const { key, payload } = make();
+  assert.equal(payload.origin_installation_id, 'A');
+  assert.equal(make('A', undefined, '2026-01-01T07:00:00+07:00').key, key);
+  assert.equal(make('A', undefined, to, from), null);
+  const previous = backfillIntent(null, key);
+  const preview = { key, value: { estimated_missing_records: 7 } };
+  assert.equal(currentPreview(preview, key), preview.value);
+  assert.equal(currentPreview(preview, null), null);
+  assert.equal(backfillIntent(previous, key).clientRequestId, previous.clientRequestId);
+  for (const { key: other } of [
+    make('B'), make('A', 'signal_recorded'), make('A', undefined, '2026-01-01T00:05:00Z'),
+    make('A', undefined, from, '2026-01-01T02:00:00Z'),
+    make('A', undefined, from, to, { signal_ids: ['s'] }), make('A', undefined, from, to, {}, 'other'),
+  ]) {
+    assert.equal(currentPreview(preview, other), null);
+    assert.notEqual(backfillIntent(previous, other).clientRequestId, previous.clientRequestId);
+  }
+  assert.notEqual(backfillIntent(null, key).clientRequestId, previous.clientRequestId);
+});
+
+test('only Progress reads queue counts, only Backfill reads jobs', async () => {
+  const calls: string[] = [];
+  const read = (name: string) => async () => { calls.push(name); return name; };
+  for (const tab of ['policies', 'health', 'progress', 'backfill'] as const) {
+    calls.length = 0;
+    await readSyncTab(tab, read('summary'), read('counts'), read('jobs'));
+    assert.deepEqual(calls, tab === 'progress' ? ['summary', 'counts'] : tab === 'backfill' ? ['summary', 'jobs'] : ['summary']);
+  }
+});
+
+test('stream counts remain attributable for two peers with the same label', () => {
+  const status = { role: 'CENTER', edges: [a, b] } as SyncStatusResponse;
+  assert.notEqual(queueOrigin(status, a.origin_installation_id), queueOrigin(status, b.origin_installation_id));
+  assert.equal(queueOrigin(status, 'missing-origin'), 'missing-origin');
+  assert.equal(queueOrigin(status), 'Unknown origin');
+  const c = { ...a, origin_installation_id: '11111111-cccc' };
+  status.edges = [a, c];
+  assert.notEqual(queueOrigin(status, a.origin_installation_id), queueOrigin(status, c.origin_installation_id));
+});
+
+test('a cancel racing completion reports the actual terminal status returned by Center', () => {
+  for (const state of ['QUEUED', 'RUNNING', 'PAUSED']) assert.equal(canCancelBackfill(state), true);
+  for (const state of ['FAILED', 'PARTIAL', 'COMPLETE', 'UNKNOWN']) {
+    assert.equal(canCancelBackfill(state), false);
+    assert.match(cancelResult(state), new RegExp('not canceled.*' + state));
+  }
+  assert.equal(canCancelBackfill('CANCELED'), false);
+  assert.equal(cancelResult('CANCELED'), 'Backfill job canceled.');
+});

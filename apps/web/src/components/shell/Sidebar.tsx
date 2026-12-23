@@ -469,9 +469,10 @@ export const Sidebar: React.FC = () => {
                       {group.children.map((child) => {
                         const childActive = isChildActive(child.path);
                         return (
-                          <NavLink
+                          <Link
                             key={child.path}
                             to={child.path}
+                            aria-current={childActive ? 'page' : undefined}
                             className={`flex items-center justify-between px-3 py-1.5 rounded-md text-[13px] font-medium transition-colors ${
                               childActive
                                 ? 'text-[#EF1B24] font-bold bg-[#FEF2F2]'
@@ -491,7 +492,7 @@ export const Sidebar: React.FC = () => {
                                 Soon
                               </span>
                             )}
-                          </NavLink>
+                          </Link>
                         );
                       })}
                     </div>

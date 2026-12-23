@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 import pytest
 
@@ -32,6 +32,40 @@ from factorix.platform.security import encrypt_secret, new_fernet
 
 async def _val(v: Any) -> Any:
     return v
+
+
+def test_inherited_rules_follow_the_current_path_and_do_not_cache_grants() -> None:
+    policy = {
+        "origin_installation_id": "edge",
+        "rules": [
+            {"selector_kind": "edge", "selector_id": "edge", "mode": "LATEST"},
+            {"selector_kind": "resource", "selector_id": "site", "mode": "LOCAL_ONLY"},
+            {"selector_kind": "resource", "selector_id": "line", "mode": "FULL_HISTORY",
+             "history_modes": ["model_recorded"]},
+            {"selector_kind": "model", "selector_id": "model", "mode": "LATEST"},
+            {"selector_kind": "field", "selector_id": "model", "field_path": "tank.level", "mode": "LOCAL_ONLY"},
+        ],
+    }
+    scope = {"mode": "SELECTED", "resource_ids": ["site", "other"]}
+
+    def resolve(path, model="sibling", field=None):
+        return resolve_effective_mode(
+            export_scope=scope, policy=policy, resource_id="machine", ancestor_resource_ids=path,
+            source_kind="model", source_id=model, field_path=field,
+        )
+
+    path = ["line", "site"]
+    mode, history = resolve(path)
+    assert (mode, history) == ("FULL_HISTORY", ["model_recorded"])
+    history.clear()
+    assert resolve(path) == ("FULL_HISTORY", ["model_recorded"])
+    assert resolve(["site", "line"]) == ("LOCAL_ONLY", [])
+    assert resolve(["other"]) == ("LATEST", [])
+    assert resolve(["line"]) == ("LOCAL_ONLY", [])
+    assert resolve(path, "model") == ("LATEST", [])
+    assert resolve(path, "model", "tank.level") == ("LOCAL_ONLY", [])
+    scope["denied_resource_ids"] = ["site"]
+    assert resolve(path, "model") == ("LOCAL_ONLY", [])
 
 
 def test_policy_precedence_and_duplicate_tie_rejection() -> None:
@@ -113,7 +147,7 @@ async def test_capture_quota_gap_and_prepared_to_ready(monkeypatch: pytest.Monke
         if "OCTET_LENGTH" in sql:
             return {"used_bytes": db_state["used_bytes"]}
         if "FROM replication_outbox" in sql and "event_key = :ek" in sql:
-            return next((r for r in db_state["outbox"] if r["event_key"] == params["ek"] and r["stream_kind"] == params["skind"]), None)
+            return next((r for r in db_state["outbox"] if r["ek"] == params["ek"] and r["skind"] == params["skind"]), None)
         if "INSERT INTO replication_checkpoints" in sql:
             k = (params["skind"], params["sgen"])
             nxt = db_state["seq"].get(k, 1)
@@ -163,6 +197,27 @@ async def test_capture_quota_gap_and_prepared_to_ready(monkeypatch: pytest.Monke
     )
     assert res_q["quota_gaps"] == 1 and len(db_state["gaps"]) == 1
     assert db_state["gaps"][0]["reason"] == "SYNC_CAPACITY_EXCEEDED"
+
+    # One duplicate at capacity is free. Only a prefix of this UTF-8 batch fits.
+    record = dict(stream_kind="signal_operational", source_kind="signal", source_id=sig_id,
+                  value_type="string", value="mét", event_time=datetime.now(timezone.utc))
+    db_state["used_bytes"] = 0
+    await capture_records(SimpleNamespace(), tenant_id=tenant_id, records=[dict(record, event_key="ev-2")])
+    size = db_state["outbox"][-1]["pbytes"]
+    assert size == len(db_state["outbox"][-1]["payload"].encode("utf-8"))
+    db_state["used_bytes"] = 1024**2 - size
+    batch = [dict(record, event_key=f"ev-{i}") for i in (2, 3, 4)]
+    limited = await capture_records(SimpleNamespace(), tenant_id=tenant_id, records=batch, backfill=True)
+    assert limited["captured"] == limited["deferred"] == limited["existing"] == 1
+    assert not limited["quota_gaps"] and len(db_state["gaps"]) == 1
+    assert [r["seq"] for r in db_state["outbox"]] == [1, 2, 3]
+    db_state["used_bytes"] = 1024**2 - size + 1
+    missing = await capture_records(SimpleNamespace(), tenant_id=tenant_id, records=batch)
+    assert missing["quota_gaps"] == 1 and missing["captured"] == 0
+    assert db_state["gaps"][-1]["cnt"] == 1
+    db_state["used_bytes"] = 0
+    await capture_records(SimpleNamespace(), tenant_id=tenant_id, records=batch)
+    assert [r["seq"] for r in db_state["outbox"]] == [1, 2, 3, 4]
 
 
 async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch_fence(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -276,6 +331,9 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
             return next((x for x in store["inbox"] if x["stream_kind"] == params["skind"] and x["event_key"] == params["ek"]), None)
         if "FROM replication_inbox" in sql and "seq = :seq" in sql:
             return next((x for x in store["inbox"] if x["stream_kind"] == params["skind"] and x["seq"] == params["seq"]), None)
+        if "INSERT INTO replica_origin_epochs" in sql:
+            store["epochs"][str(params["oiid"])] = params["ep"]
+            return {"current_epoch": params["ep"]}
         if "FROM replica_origin_epochs" in sql:
             ep = store["epochs"].get(str(params["oiid"]))
             return {"current_epoch": ep} if ep else None
@@ -392,8 +450,6 @@ async def test_dual_ack_fairness_identity_conflict_latest_monotonicity_and_epoch
             for r in store["inbox"]:
                 if r["id"] == params["id"]:
                     r["state"] = "APPLIED" if "APPLIED" in sql else ("FENCED" if "FENCED" in sql else "WAITING_METADATA")
-        elif "INSERT INTO replica_origin_epochs" in sql:
-            store["epochs"][str(params["oiid"])] = params["ep"]
 
     monkeypatch.setattr(del_mod, "get_profile", lambda s: _val({"role": s.role, "installation_id": edge_inst if s.role == "EDGE" else center_inst}))
     monkeypatch.setattr(del_mod, "fetch_one", fake_fetch_one)
@@ -485,7 +541,11 @@ async def test_backfill_idempotent_creation_and_deterministic_paging(monkeypatch
 
     async def fake_execute(_s: Any, sql: str, params: dict[str, Any]) -> None:
         if "INSERT INTO replication_backfill_jobs" in sql:
+            assert "ON CONFLICT (tenant_id, client_request_id) DO NOTHING" in sql
+            if any(job["client_request_id"] == params["crid"] for job in jobs.values()):
+                return
             jobs[str(params["id"])] = {
+                "coverage_json": json.loads(params["coverage"]),
                 "id": params["id"],
                 "tenant_id": params["tid"],
                 "origin_installation_id": params["oiid"],
@@ -510,7 +570,7 @@ async def test_backfill_idempotent_creation_and_deterministic_paging(monkeypatch
             {"signal_id": sig_id, "resource_id": res_id, "event_time": t0, "source_time": t0, "received_time": t0, "value_type": "float64", "value_json": {"v": 5.5}, "unit": "C", "quality": "GOOD", "event_uid": "bf-1", "data_epoch": 1}
         ]
 
-    async def fake_cap(_s: Any, *, tenant_id: Any, records: list[dict[str, Any]], confirm_ready: bool = True) -> dict[str, int]:
+    async def fake_cap(_s: Any, *, tenant_id: Any, records: list[dict[str, Any]], confirm_ready: bool = True, backfill: bool = False) -> dict[str, int]:
         del tenant_id, confirm_ready
         captured_Batches.append(records)
         return {"captured": len(records), "skipped_policy": 0, "quota_gaps": 0}
@@ -518,13 +578,35 @@ async def test_backfill_idempotent_creation_and_deterministic_paging(monkeypatch
     monkeypatch.setattr(del_mod, "fetch_one", fake_fetch_one)
     monkeypatch.setattr(del_mod, "execute", fake_execute)
     monkeypatch.setattr(del_mod, "fetch_all", fake_fetch_all)
-    monkeypatch.setattr(del_mod, "audit", lambda *_a, **_kw: _val(None))
+    from unittest.mock import AsyncMock
+
+    audit = AsyncMock()
+    monkeypatch.setattr(del_mod, "audit", audit)
     monkeypatch.setattr(del_mod, "capture_records", fake_cap)
 
-    j1 = await create_backfill_job(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), origin_installation_id=inst_id, client_request_id="req-1", selector={"signal_ids": [str(sig_id)]}, history_mode="signal_operational", from_ts=t0, to_ts=t1)  # type: ignore[arg-type]
-    j2 = await create_backfill_job(SimpleNamespace(), tenant_id=tenant_id, actor_id=uuid4(), origin_installation_id=inst_id, client_request_id="req-1", selector={"signal_ids": [str(sig_id)]}, history_mode="signal_operational", from_ts=t0, to_ts=t1)  # type: ignore[arg-type]
-    assert j1["id"] == j2["id"]
+    other = uuid4()
+    args = dict(
+        tenant_id=tenant_id, actor_id=uuid4(), origin_installation_id=inst_id,
+        client_request_id="req-1", selector={"signal_ids": [str(sig_id), str(other)]},
+        history_mode="signal_operational", from_ts=t0, to_ts=t1, local_edge=True,
+    )
+    session = SimpleNamespace()
+    j1 = await create_backfill_job(session, **args)
+    args["selector"] = {"signal_ids": [str(other), str(sig_id), str(other)]}
+    j2 = await create_backfill_job(session, **args)
+    assert j1["id"] == j2["id"] and j1["_created"] and not j2["_created"]
+    assert j2["coverage_json"] == {} and jobs[j1["id"]]["coverage_json"]["_edge_local"]
+    for change in (
+        {"selector": {"signal_ids": [str(sig_id)]}}, {"origin_installation_id": uuid4()},
+        {"history_mode": "signal_recorded"}, {"from_ts": t0 + timedelta(seconds=1)},
+        {"to_ts": t1 + timedelta(seconds=1)},
+    ):
+        with pytest.raises(del_mod.AppError) as exc:
+            await create_backfill_job(session, **{**args, **change})
+        assert exc.value.code == "BACKFILL_REQUEST_CONFLICT"
+    audit.assert_awaited_once()
+    assert len(jobs) == 1
 
-    ran = await run_backfill_job_on_edge(SimpleNamespace(), tenant_id=tenant_id, job_id=uuid4() if False else __import__("uuid").UUID(j1["id"]))  # type: ignore[arg-type]
+    ran = await run_backfill_job_on_edge(session, tenant_id=tenant_id, job_id=UUID(j1["id"]))
     assert ran["status"] == "COMPLETE" and ran["produced_count"] == 1
     assert captured_Batches[0][0]["event_key"] == "bf-1"

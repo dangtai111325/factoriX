@@ -700,6 +700,8 @@ export interface SeriesStats {
   gaps: number | null;
   longestGapMs: number | null;
   coveragePct: number | null;
+  gapThresholdMs: number | null;
+  maxSilenceMs: number | null;
   changes: number | null; // value changes (discrete series)
   distinct: number | null;
 }
@@ -733,7 +735,9 @@ export function computeStats(s: Series, _mode: HistorianMode, startMs: number, e
   const goodPct = withQ.length && !s.downsampled ? (withQ.filter((p) => p.q === 'GOOD').length / withQ.length) * 100 : s.serverStats?.good_pct ?? null;
   // Gaps and coverage are the server's (computed over the queried window); while a zoom waits for its answer
   // they do not describe the visible window, so they are not shown.
-  const serverWindow = !s.compare && inWindow && s.serverStats != null;
+  // A snapshot-only mirror has no history obligation. A partial page cannot establish coverage.
+  const serverWindow = !s.compare && inWindow && !s.truncated && s.serverStats != null &&
+    (s.status === 'OK' || s.status === 'NO_DATA') && !(isLatestOnlySeries(s) && !pts.length);
   const gaps = serverWindow ? s.serverStats?.gap_count ?? null : null;
   const longest = serverWindow ? s.serverStats?.longest_gap_ms ?? null : null;
   const coverage = serverWindow ? s.serverStats?.coverage_pct ?? null : null;
@@ -758,6 +762,8 @@ export function computeStats(s: Series, _mode: HistorianMode, startMs: number, e
     gaps,
     longestGapMs: longest,
     coveragePct: coverage,
+    gapThresholdMs: serverWindow && gaps != null ? s.serverStats?.gap_threshold_ms ?? null : null,
+    maxSilenceMs: serverWindow && !s.downsampled ? s.serverStats?.max_silence_ms ?? null : null,
     changes,
     distinct,
   };

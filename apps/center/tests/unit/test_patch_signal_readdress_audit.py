@@ -18,7 +18,7 @@ OLD_FIELD, NEW_FIELD = uuid4(), uuid4()
 
 @pytest.fixture()
 def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
-    seen: dict[str, list[Any]] = {"audits": [], "readdress": [], "notify": []}
+    seen: dict[str, list[Any]] = {"audits": [], "readdress": [], "notify": [], "journal": []}
     source = {"source_field_id": OLD_FIELD, "binding_id": uuid4(), "acquisition_job_id": uuid4(), "address_kind": "modbus",
               "address_json": {"register": 10}, "native_datatype": "uint16", "edge_id": None, "connection_id": uuid4(),
               "protocol": "modbus_tcp", "enabled": True}
@@ -47,6 +47,11 @@ def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
     async def notify(_s: Any, tid: UUID) -> None:
         seen["notify"].append(tid)
 
+    async def journal(_s: Any, **kw: Any) -> int:
+        seen["journal"].append((kw["tenant_id"], kw["entity_kind"], kw["entity_id"]))
+        return len(seen["journal"])
+
+    monkeypatch.setattr("factorix.application.replication.catalog_export.record_catalog_change", journal)
     monkeypatch.setattr(SIG, "_signal", _signal)
     monkeypatch.setattr(SIG, "_current_sources", _current_sources)
     monkeypatch.setattr(SIG, "execute_rowcount", execute_rowcount)
@@ -60,6 +65,7 @@ def patched(monkeypatch: pytest.MonkeyPatch) -> dict[str, list[Any]]:
 
 async def test_readdress_audit_records_old_and_new_source_field(patched: dict[str, list[Any]]) -> None:
     out = await SIG.patch_signal(object(), TENANT, ACTOR, SIGNAL, SignalPatch(version=3, address_patch={"register": 20}), "corr")
+    assert patched["journal"] == [(TENANT, "signal", SIGNAL)]
     assert patched["readdress"] == [(SIGNAL, {"register": 20})]
     (addr_audit,) = [a for a in patched["audits"] if a["event_type"] == "SIGNAL_ADDRESS_UPDATE"]
     assert addr_audit["before"] == {"address": {"register": 10}, "source_field_id": str(OLD_FIELD)}
@@ -71,4 +77,5 @@ async def test_readdress_audit_records_old_and_new_source_field(patched: dict[st
 async def test_metadata_only_patch_writes_no_address_audit(patched: dict[str, list[Any]]) -> None:
     await SIG.patch_signal(object(), TENANT, ACTOR, SIGNAL, SignalPatch(version=3, display_name="Temperature"), "corr")
     assert [a["event_type"] for a in patched["audits"]] == ["SIGNAL_UPDATE"]
+    assert patched["journal"] == [(TENANT, "signal", SIGNAL)]
     assert patched["readdress"] == [] and patched["notify"] == []

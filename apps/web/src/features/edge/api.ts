@@ -247,14 +247,16 @@ export function previewBackfillCoverage(payload: {
   from_ts: string;
   to_ts: string;
   selector?: Record<string, unknown>;
-}): Promise<BackfillCoveragePreview> {
+}, signal?: AbortSignal): Promise<BackfillCoveragePreview> {
   return api<BackfillCoveragePreview>('/api/v1/sync/backfill/preview', {
+    signal,
     method: 'POST',
     body: JSON.stringify(payload),
   });
 }
 
 export function createBackfillJob(payload: {
+  client_request_id: string;
   origin_installation_id?: string | null;
   history_mode?: string;
   from_ts: string;

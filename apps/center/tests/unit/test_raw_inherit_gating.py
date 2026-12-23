@@ -9,6 +9,8 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from _ingestion_fakes import LatestReference
+
 from factorix.application.ingestion.catalog import TenantCatalog, raw_recording_enabled
 from factorix.application.ingestion.pg_store import PgIngestionStore
 from factorix.application.replication import capture
@@ -136,6 +138,7 @@ class _FakePgStore:
         self.quarantined: list[dict[str, Any]] = []
         self.audits: list[dict[str, Any]] = []
         self.commits: list[dict[str, Any]] = []
+        self.latest = LatestReference()
         self.latest_values: dict[UUID, dict[str, Any]] = {}
         self.load_calls = 0
 
@@ -168,10 +171,9 @@ class _FakePgStore:
     async def write_audit(self, **kwargs: Any) -> None:
         self.audits.append(kwargs)
 
-    async def commit_batch_metadata(self, **kwargs: Any) -> tuple[set[UUID], list[dict[str, Any]]]:
+    async def commit_batch_metadata(self, **kwargs: Any) -> tuple[dict[UUID, dict[str, Any]], list[dict[str, Any]]]:
         self.commits.append(kwargs)
-        replaced = {r["signal_id"] for r in kwargs["latest_rows"]}
-        return replaced, []
+        return self.latest.apply(kwargs["latest_rows"], kwargs["prior_rows"]), []
 
 
 class _FakeTDEngine:

@@ -597,12 +597,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [])
 
   /** Merge one live state; older epoch or older acquisition never overwrites newer state. */
-  const applyLive = useCallback((signalId: string, next: LiveState): boolean => {
-    if (next.evaluatedAt) {
-      const serverTs = timeOf(next.evaluatedAt)
-      if (serverTs > 0) serverOffsetMsRef.current = serverTs - Date.now()
-    }
+  const applyLive = useCallback((signalId: string, next: LiveState, changedDuringRead = false): boolean => {
     const current = liveRef.current.get(signalId)
+    let unchanged = false
     if (current) {
       const curEpoch = current.dataEpoch ?? 1
       const nextEpoch = next.dataEpoch ?? curEpoch
@@ -610,7 +607,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const curTs = timeOf(current.lastAcquiredAt || current.receivedTime)
       const nextTs = timeOf(next.lastAcquiredAt || next.receivedTime)
       if (nextEpoch === curEpoch && curTs && nextTs && nextTs < curTs) return false
-      if (
+      if (changedDuringRead && nextEpoch === curEpoch && (!curTs || nextTs <= curTs)) return false
+      unchanged =
         nextEpoch === curEpoch &&
         curTs === nextTs &&
         current.value === next.value &&
@@ -624,10 +622,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         current.storageHealth === next.storageHealth &&
         current.staleAfterMs === next.staleAfterMs &&
         current.freshness === next.freshness
-      ) {
-        return false
-      }
     }
+    if (next.evaluatedAt) {
+      const serverTs = timeOf(next.evaluatedAt)
+      if (serverTs > 0) serverOffsetMsRef.current = serverTs - Date.now()
+    }
+    if (unchanged) return false
     liveRef.current.set(signalId, next)
     return true
   }, [])
@@ -635,6 +635,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const fetchLatest = useCallback(async (ids: string[]) => {
     const unique = Array.from(new Set(ids.filter(Boolean)))
     if (!unique.length) return
+    const before = new Map(unique.map((id) => [id, liveRef.current.get(id)]))
     const chunks: string[][] = []
     for (let i = 0; i < unique.length; i += LATEST_CHUNK) chunks.push(unique.slice(i, i + LATEST_CHUNK))
     const pages = await Promise.all(
@@ -648,7 +649,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     let changed = false
     for (const page of pages) {
       for (const row of page.items || []) {
-        if (applyLive(text(row.signal_id), liveFromRow(row))) changed = true
+        const id = text(row.signal_id)
+        if (!before.has(id)) continue
+        if (applyLive(id, liveFromRow(row), before.get(id) !== liveRef.current.get(id))) changed = true
       }
     }
     if (changed) scheduleLiveFlush()

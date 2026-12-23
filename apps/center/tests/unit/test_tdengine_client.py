@@ -363,3 +363,26 @@ def test_managed_timestamps_are_utc_and_independent_of_database_precision():
     assert client._format_values_tuple(row) == f"({literal}, {literal}, 3.5, NULL)"
     system = client._format_values_tuple(replace(row, use_iso_timestamps=False))
     assert str(int(timestamp.timestamp() * 1_000_000)) in system
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tag,value", [("north", "温度" * 88), ("温" * 60, "x" * 400)], ids=["value", "tag"])
+async def test_chunk_budget_counts_utf8_bytes_in_tags_and_values(
+    monkeypatch: pytest.MonkeyPatch, tag: str, value: str
+) -> None:
+    client = TDEngineClient(TDEngineConfig(dsn="ws://localhost:6041", max_sql_bytes=1024))
+    execute = AsyncMock(return_value=0)
+    monkeypatch.setattr(client, "execute_sql", execute)
+    try:
+        items = [
+            SubtableWriteItem(str(i), "sensors", "motor", (tag,), ("ts", "val"), (i, value))
+            for i in range(3)
+        ]
+        result = await client.write_batch("plant", items)
+        assert not result.failures
+        assert result.succeeded_ids == ("0", "1", "2")
+        sizes = [len(call.args[0].encode("utf-8")) for call in execute.await_args_list]
+        assert max(sizes) <= 1024, sizes
+        assert len(sizes) == 3
+    finally:
+        await client.close()

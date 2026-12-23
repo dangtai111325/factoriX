@@ -1,3 +1,4 @@
+import { storageObjectPath } from '../../lib/storageRoutes';
 import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Activity, Edit, ExternalLink, Plus, Settings2 } from 'lucide-react';
@@ -93,7 +94,7 @@ export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ object
         }
         actions={
           <>
-            <Button size="sm" variant="outline" icon={<ExternalLink className="w-3.5 h-3.5" />} onClick={() => navigate(`/historian/storage/object/${encodeURIComponent(objectId)}`, { state: { from } })}>
+            <Button size="sm" variant="outline" icon={<ExternalLink className="w-3.5 h-3.5" />} onClick={() => navigate(storageObjectPath(objectId), { state: { from } })}>
               Open page
             </Button>
             {!locked && (

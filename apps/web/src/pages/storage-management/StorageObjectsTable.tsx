@@ -1,3 +1,4 @@
+import { storageObjectPath } from '../../lib/storageRoutes';
 import { formatRetention } from './recordingFormat';
 import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
@@ -681,7 +682,7 @@ export const StorageObjectsTable: React.FC<StorageObjectsTableProps> = ({
         key: 'view',
         label: 'View details',
         icon: <ExternalLink className="w-3.5 h-3.5" />,
-        onSelect: () => navigate(`/historian/storage/object/${encodeURIComponent(obj.id)}`, { state: { from } }),
+        onSelect: () => navigate(storageObjectPath(obj.id), { state: { from } }),
       },
     ];
     if (!locked) {

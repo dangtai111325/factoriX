@@ -1,3 +1,4 @@
+import { storageObjectPath } from '../../../lib/storageRoutes';
 import React, { useState, useEffect, useRef } from 'react';
 import { useSearchParams, useNavigate, useLocation, Link } from 'react-router-dom';
 import {
@@ -242,7 +243,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
             variant="outline"
             onClick={() => {
               const id = conflict.kind === 'database' ? `db:${conflict.name}` : `${conflict.kind}:${conflict.database}.${conflict.name}`;
-              navigate(`/historian/storage/object/${encodeURIComponent(id)}`, { state: { from: backTarget } });
+              navigate(storageObjectPath(id), { state: { from: backTarget } });
             }}
           >
             Open it
@@ -553,7 +554,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
       showToast({
         tone: 'success',
         message: `Created ${noun} ${key.split('.').pop() || key}`,
-        action: { label: 'View', run: () => navigate(`/historian/storage/object/${encodeURIComponent(objectId)}`) },
+        action: { label: 'View', run: () => navigate(storageObjectPath(objectId)) },
       });
       setSubmitting(false);
       setActiveOperation(null);
@@ -941,7 +942,7 @@ export const CreateStorageObjectWizard: React.FC = () => {
           <p className="text-[13px] text-[#334568]">The object exists in TDengine, its schema and tags were read back, and it is registered.</p>
           <div className="flex flex-wrap gap-2 pt-3 border-t border-slate-100">
             <Button variant="primary" size="sm" onClick={again}>Create another</Button>
-            <Button variant="outline" size="sm" onClick={() => navigate(`/historian/storage/object/${encodeURIComponent(created.objectId)}`, { state: { from: backTarget } })}>
+            <Button variant="outline" size="sm" onClick={() => navigate(storageObjectPath(created.objectId), { state: { from: backTarget } })}>
               Open {created.kind === 'stable' ? 'supertable' : created.kind}
             </Button>
             <Button variant="ghost" size="sm" onClick={() => navigate(backTarget)}>Back to Storage Management</Button>

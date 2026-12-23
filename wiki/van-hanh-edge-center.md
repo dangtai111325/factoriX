@@ -128,3 +128,45 @@ Dải Live stream (Raw) và danh sách đã chọn hiển thị cùng nhãn ngu�
 Bản ứng dụng 634c2fc chạy trên cùng VPS trong hai giờ, mỗi nhà máy có 450 tín hiệu hoạt động. Mỗi Edge chia sẻ 448 nguồn ở Latest và hai nguồn RM-201 ở Full history. Việc cấp lịch sử là lựa chọn riêng trong demo. Center không tự nhận lịch sử của toàn bộ 900 tín hiệu.
 
 Trong lần đo này, 28.790 sự kiện lịch sử ở Edge khớp cả sổ nhận và kho vật lý Center. Mốc lý tưởng một mẫu mỗi giây là 28.800. Khi thấy thiếu mẫu, cần so sự kiện thật ở Edge, giờ nguồn và giờ thu trước khi yêu cầu backfill. Không tự tạo số liệu để lấp khoảng trống. P95 hiển thị tại hai Edge vẫn có lượt trên 2 giây. Đọc [phạm vi và giới hạn phép đo](../harness/runbooks/edge-center-acceptance.md#reference-run-on-the-two-plant-demo) trước khi dùng kết quả.
+
+### Kiểm tra khi dữ liệu đứng yên
+
+Mở cùng một tín hiệu trên Edge và Center. Kiểm tra nhãn Edge, đường dẫn thiết bị, chất lượng và **Last read**. Giá trị không đổi vẫn có thể được đọc đều. **Last change** có thể cũ hơn lần đọc gần nhất. Với OPC UA, thời gian tại nguồn còn phụ thuộc cách thiết bị đóng dấu thời gian. Một kết nối báo **Online** chưa chứng minh dữ liệu vừa về tới biểu đồ.
+
+Nếu chỉ một đường truy cập bị đứng, so sánh thời điểm đọc mới ở HTTP và HTTPS theo chính sách truy cập của nhà máy. Ghi lại mốc giờ, nguồn và trang gặp lỗi để người vận hành đối chiếu. Khi có thông báo mất sự kiện, trình duyệt yêu cầu lại trạng thái mới. Trên dashboard nhiều nhà máy, thay đổi thế hệ dữ liệu ở một Edge chỉ làm mới lịch sử thuộc nguồn đó.
+
+### Đọc tiến độ chuyển lịch sử
+
+Trong **Synchronization → Backfill**, chọn đúng nhà máy, loại lịch sử và khoảng giờ. Khi danh sách Edge đổi thứ tự, lựa chọn vẫn gắn với nhà máy cũ. Nếu nguồn biến mất, chọn lại và xem trước lần nữa. Khoảng truy vấn gồm mốc đầu, loại mốc cuối. Khi mất phản hồi, kiểm tra danh sách công việc trước. Gửi lại từ cùng biểu mẫu với yêu cầu giữ nguyên dùng lại mã yêu cầu. Sau khi đóng hoặc tải lại trang, kiểm tra công việc đã tạo trước khi gửi yêu cầu khác.
+
+**Progress** hiển thị hàng chờ theo nguồn. **COMPLETE** cho biết Edge đã xử lý xong việc tạo dữ liệu chuyển đi. Để xác nhận lịch sử đã về, kiểm tra tiến độ áp dụng, khoảng trống và bản ghi ở Center trong đúng khoảng thời gian. Khi hết dung lượng hàng chờ, Edge giữ vị trí để tiếp tục. Nếu nguồn hoặc quyền thay đổi, xem phần chưa hoàn tất và kiểm lại phạm vi trước khi yêu cầu mới. Việc chỉ chia sẻ dữ liệu mới nhất không tự tạo lịch sử cho các tín hiệu đó.
+
+Khi xem trước trên Center, hai mốc của khoảng đã nhận chỉ thể hiện dữ liệu đối chiếu được cho nguồn, loại lịch sử và thế hệ hiện tại. Vẫn có thể có khoảng trống ở giữa. Mốc trống hoặc ước tính chưa có nghĩa là chưa đủ thông tin. Kiểm tra dữ liệu còn được lưu ở Edge trước khi yêu cầu bù.
+
+Nếu có nhiều nhà máy cùng tên, đối chiếu mã nhận diện bên cạnh tên. Khi hủy, đọc trạng thái thực tế mà Center trả về. Công việc có thể vừa hoàn thành trước khi Center nhận yêu cầu hủy. Việc hủy không xóa dữ liệu đã chuyển. Nếu mất phản hồi, mở lại danh sách công việc trước khi quyết định gửi yêu cầu mới.
+
+### Khi thế hệ dữ liệu thay đổi trong lúc đồng bộ
+
+Nếu epoch đổi giữa lúc đọc cấu hình và lấy dữ liệu đã commit, Edge yêu cầu đồng bộ lại phiên Live. Có thể thấy trạng thái kết nối chuyển tiếp trong lúc nhận snapshot mới. Edge vẫn lấy các thay đổi theo thông báo. Khi đã đọc toàn bộ trạng thái mới nhất trong một lượt đối soát định kỳ, Edge không cần đọc lại cùng tập khóa trong lượt đó. Kiểm tra tuổi dữ liệu và tiến độ lịch sử riêng sau khi phiên ổn định. Không reset dữ liệu để xử lý một lần đổi epoch.
+
+### Nhiều tín hiệu của cùng một job bị thiếu nhịp
+
+So sánh lịch sử đã đóng trên Edge và Center, rồi đối chiếu log Edge theo giờ UTC.
+Với chu kỳ POLL hoàn thành trễ, tìm `Poll overrun` cùng mã job. Trường `lag_ms`
+là thời gian bắt đầu muộn so với lịch, `read_ms` gồm lấy kết nối, đọc và ánh xạ,
+`emit_ms` là thời gian chuyển mẫu cho bộ phát. Mỗi job ghi tối đa một cảnh báo
+loại này mỗi phút. Lần đọc lỗi vẫn đi theo luồng báo lỗi và thử lại hiện có.
+Các số đo bao gồm thời gian chờ tác vụ bất đồng bộ. Muốn xác định lỗi thiết bị
+hay đường truyền cần thêm số đo ở đầu kia. Không lấp khoảng trống bằng mẫu cũ.
+
+### Đối chiếu CSV trong Signals
+
+Trong tệp xuất từ Edge, `signal_id` là ID tại nhà máy. Với một dòng mirror ở
+Center, `signal_id` là ID ánh xạ tại Center, `origin_signal_id` là ID tín hiệu
+trên Edge và `origin_installation_id` xác định Edge. Dùng cặp ID nguồn để đối
+chiếu kể cả khi hai nhà máy đặt tên giống nhau. Các dòng cục bộ có thể để
+trống hai cột nguồn. Hai lần xuất cách nhau có thể có giá trị mới khác nhau.
+
+### Đối chiếu tín hiệu khi Center nhận cập nhật
+
+Khi kiểm tra hai tín hiệu trùng tên, đối chiếu cả nhãn Edge và thời điểm thu. Center kiểm tra lại quyền đọc bản sao trước khi chuyển giá trị mới tới màn hình. Nếu phạm vi chia sẻ đã đổi, làm mới danh sách và kiểm tra chính sách của đúng nguồn. Không lấy giá trị của một nguồn trùng tên để thay cho tín hiệu không còn được chia sẻ.

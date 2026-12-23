@@ -810,12 +810,20 @@ def _parse_token_field(
     return _parse_token(data[key], field_name=field_name, max_bytes=max_bytes, code=code)
 
 
+_LIVE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def contains_live_control(value: str) -> bool:
+    """Live event identifiers and field paths exclude C0 and DEL, not all Unicode controls."""
+    return _LIVE_CONTROL.search(value) is not None
+
+
 def _parse_event_uid(value: Any, *, field_name: str, limits: LiveProtocolLimits) -> str:
     if not isinstance(value, str):
         raise _fail(ErrorCode.INVALID_FIELD, "event_uid must be a string.", field_name)
     if not value or len(value.encode("utf-8")) > limits.max_event_uid_bytes:
         raise _fail(ErrorCode.INVALID_ID, "event_uid is malformed or too long.", field_name)
-    if any(ord(ch) < 32 or ord(ch) == 127 for ch in value):
+    if contains_live_control(value):
         raise _fail(ErrorCode.INVALID_ID, "event_uid contains control characters.", field_name)
     return value
 
@@ -886,7 +894,7 @@ def _parse_sample(raw: Any, *, field_name: str, limits: LiveProtocolLimits) -> L
         if (
             not raw_path
             or len(raw_path.encode("utf-8")) > limits.max_field_path_bytes
-            or any(ord(ch) < 32 or ord(ch) == 127 for ch in raw_path)
+            or contains_live_control(raw_path)
         ):
             raise _fail(ErrorCode.INVALID_ID, "field_path is malformed or too long.", f"{field_name}.field_path")
         field_path = raw_path

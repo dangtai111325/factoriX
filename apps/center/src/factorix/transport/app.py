@@ -83,11 +83,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
     _wire_hub_freshness()
     stream_heartbeat_task = asyncio.create_task(hub.heartbeat_loop(lambda: iso_ms(utcnow())), name="stream-heartbeat")
-    bg_tasks: list[asyncio.Task[Any]] = [stream_heartbeat_task]
+    # HTTP and HTTPS have separate in-process hubs. Both need committed events,
+    # but only the process holding the advisory lock may schedule writers.
+    notify_task = asyncio.create_task(_pg_notify_bridge_loop(is_leader=is_leader), name="pg-notify-bridge")
+    bg_tasks: list[asyncio.Task[Any]] = [stream_heartbeat_task, notify_task]
     if is_leader:
-        task = asyncio.create_task(_background_health_loop(), name="health-loop")
-        notify_task = asyncio.create_task(_pg_notify_bridge_loop(), name="pg-notify-bridge")
-        bg_tasks.extend([task, notify_task])
+        bg_tasks.append(asyncio.create_task(_background_health_loop(), name="health-loop"))
         from factorix.transport.background.health_loop import start_replication_workers
 
         from factorix.platform.after_commit import listen, unlisten
@@ -111,11 +112,10 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
-        await _stop(stream_heartbeat_task)
+        for task in bg_tasks:
+            await _stop(task)
         if is_leader:
             unlisten(note_models)
-            for t in bg_tasks[1:]:
-                await _stop(t)
             await models_engine.ENGINE.stop()
             from factorix.modules import storage_model_recorder
 

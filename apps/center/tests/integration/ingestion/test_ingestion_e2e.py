@@ -638,3 +638,72 @@ async def test_epoch_fence_drops_old_epoch_and_accepts_active_epoch() -> None:
         await td.close()
         await pg_pool.close()
         await _cleanup_broker(cfg)
+
+
+@pytest.mark.asyncio
+async def test_latest_signal_state_preserves_transitions_in_one_pg_transaction() -> None:
+    """Exercise the compact latest-state UPSERT and compare combined and split deliveries."""
+    store = PgIngestionStore(_pg_dsn(), min_pool=1, max_pool=2)
+    td = TDEngineClient(_td_dsn())
+    await store.start()
+    pool = store.pool
+    assert pool is not None
+    fixture = await _seed_tenant_fixture(pool, include_formula=False)
+    tid = fixture["tenant_id"]
+    sid, _ = fixture["sigs"]["float64"]
+    now = datetime.now(timezone.utc) - timedelta(minutes=1)
+
+    def sample(index: int, value: float | None, *, epoch: int = 1) -> dict[str, Any]:
+        at = now + timedelta(seconds=index)
+        return dict(
+            signal_id=sid, resource_id=fixture["resource_id"], observation_id=uuid4(), value_type="float64",
+            value=value, unit=None, quality="GOOD" if value is not None else "BAD", event_time=at, received_time=at,
+            last_acquired_at=at, source_time=at, config_revision=1, origin="LIVE", data_epoch=epoch,
+            source_sequence=index, reason_code=None if value is not None else "TIMEOUT", event_uid=uuid4().hex,
+            ingested_at=at,
+        )
+
+    async def commit(*rows: dict[str, Any]) -> dict[UUID, dict[str, Any]]:
+        states, _ = await store.commit_batch_metadata(
+            tenant_id=tid, latest_rows=[rows[-1]], prior_rows={sid: list(rows[:-1])} if len(rows) > 1 else {},
+            connection_sample_times={}, stream_events=[], shadow_pg_rows=[], now=datetime.now(timezone.utc),
+        )
+        return states
+
+    async def read() -> tuple[Any, ...]:
+        row = await pool.fetchrow("""
+            SELECT last_acquired_at, (last_good_value_json->>'v')::float8, last_good_event_time,
+                   last_value_changed_at, quality, reason_code, event_uid
+            FROM latest_signal_state WHERE tenant_id = $1 AND signal_id = $2
+        """, tid, sid)
+        assert row is not None
+        return tuple(row)
+
+    try:
+        initial, good, bad, unchanged = sample(1, 10.0), sample(2, 0.0), sample(3, None), sample(4, None)
+        await commit(initial)
+        merged = await commit(good, bad, unchanged)
+        assert json.loads(merged[sid]["retained_good"])["v"] == 0.0
+        assert merged[sid]["last_good_source_time"] == good["source_time"]
+        combined = await read()
+        assert combined == (
+            unchanged["event_time"], 0.0, good["event_time"], bad["event_time"], "BAD", "TIMEOUT",
+            unchanged["event_uid"],
+        )
+        await pool.execute("DELETE FROM latest_signal_state WHERE tenant_id = $1 AND signal_id = $2", tid, sid)
+        for row in (initial, good, bad, unchanged):
+            await commit(row)
+        assert await read() == combined
+
+        # Old GOOD and same-key redelivery must not replace the retained zero.
+        assert not await commit(initial, {**unchanged, "value": 42.0, "quality": "GOOD"})
+        assert await read() == combined
+        await commit(initial, sample(5, None))
+        assert (await read())[1:4] == combined[1:4]
+        reset = sample(1, None, epoch=2)
+        await commit(reset)
+        assert (await read())[1:4] == (None, None, reset["event_time"])
+    finally:
+        await _cleanup_tenant_fixture(pool, td, tid)
+        await td.close()
+        await store.close()

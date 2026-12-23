@@ -64,3 +64,30 @@ test('global, graph and signal search distinguish exact labels even when the ass
   assert.ok(catalogSearch('sl-401', origins)('Edge 02', 'SL-401'));
   assert.ok(catalogSearch('z04 sl-401', [])(undefined, 'SL-401 · Z04'));
 });
+
+test('source timestamps never stand in for change evidence on mirrors', () => {
+  const sourceTime = '2026-12-22T15:00:00Z';
+  const changed = '2026-12-18T00:00:00Z';
+  const known = { ...signal(1), lastValueChangedAt: changed };
+  const unknown = { ...signal(2), sourceTime, lastAcquiredAt: sourceTime };
+  assert.deepEqual(sortSignals([unknown, known], resources.byId, 'change', 'desc'), [known, unknown]);
+  const [, first, second] = signalCsv([known, unknown], resources.byId).split('\r\n');
+  assert.equal(first.split(',')[7], '"' + changed + '"');
+  assert.equal(second.split(',')[6], '"' + sourceTime + '"');
+  assert.equal(second.split(',')[7], '""');
+});
+
+test('live timestamp sorting resolves each key once, keeps ties stable and leaves input untouched', () => {
+  let reads = 0;
+  const rows = [3, 1, 2, 4].map(n => ({
+    ...signal(n),
+    get lastAcquiredAt() {
+      reads++;
+      return n === 4 ? 'invalid' : n === 1 ? '2026-01-01T00:00:00Z' : '2026-02-01T00:00:00Z';
+    },
+  }));
+  const result = sortSignals(rows, resources.byId, 'read', 'desc');
+  assert.deepEqual(result.map(row => row.id), ['3', '2', '1', '4']);
+  assert.deepEqual(rows.map(row => row.id), ['3', '1', '2', '4']);
+  assert.equal(reads, rows.length);
+});

@@ -98,6 +98,16 @@ async def _lock_capture_conn(conn: Any) -> None:
     await conn.execute("SELECT pg_advisory_xact_lock($1::bigint)", _CAPTURE_ADVISORY_LOCK_KEY)
 
 
+def needs_resource_ancestors(scope: dict[str, Any], policy: dict[str, Any] | None) -> bool:
+    """Only subtree scope, denies or resource rules can consult a parent chain."""
+    if str(scope.get("mode") or "ALL").upper() != "ALL" or scope.get("denied_resource_ids"):
+        return True
+    rules = (policy or {}).get("rules_json") or (policy or {}).get("rules") or []
+    return not isinstance(rules, list) or any(
+        not isinstance(rule, dict) or rule.get("selector_kind") == "resource" for rule in rules
+    )
+
+
 def _eligible_for_policy(stream_kind: str, eff_mode: str, history_modes: list[str]) -> bool:
     if eff_mode == "LOCAL_ONLY":
         return False
@@ -171,8 +181,9 @@ async def capture_records(
     tenant_id: UUID,
     records: list[dict[str, Any]],
     confirm_ready: bool = True,
+    backfill: bool = False,
 ) -> dict[str, int]:
-    """Durably enqueue eligible canonical records into `replication_outbox` without any network call."""
+    """Enqueue canonical records. Backfill can resume at a blocked row instead of creating gaps."""
     if not records:
         return {"captured": 0, "skipped_policy": 0, "quota_gaps": 0}
 
@@ -227,60 +238,20 @@ async def capture_records(
         )
         used_bytes = int((usage_row or {}).get("used_bytes") or 0)
     quota_bytes = sync_quota_bytes()
-    if used_bytes >= quota_bytes:
-        grouped: dict[tuple[str, str | None, int], dict[str, Any]] = {}
-        for rec in records:
-            sk = str(rec.get("stream_kind") or "signal_operational")
-            sid = str(rec.get("source_id")) if rec.get("source_id") else None
-            ep = int(rec.get("source_epoch") or 1)
-            et = rec.get("event_time") or utcnow()
-            key = (sk, sid, ep)
-            bucket = grouped.get(key)
-            if bucket is None:
-                grouped[key] = {"from_ts": et, "to_ts": et, "count": 1}
-            else:
-                if et < bucket["from_ts"]:
-                    bucket["from_ts"] = et
-                if et > bucket["to_ts"]:
-                    bucket["to_ts"] = et
-                bucket["count"] += 1
-        now_gap = utcnow()
-        for (sk, sid, ep), b in grouped.items():
-            await execute(
-                session,
-                """
-                INSERT INTO replication_gap_ranges (
-                    id, tenant_id, origin_installation_id, mapped_source_id, stream_kind,
-                    source_epoch, from_ts, to_ts, reason, estimated_count, resolution, created_at, updated_at
-                )
-                VALUES (
-                    :id, :tid, :oid, :msid, :skind, :ep, :fts, :tts, :reason, :cnt, 'UNRESOLVED', :now, :now
-                )
-                """,
-                {
-                    "id": uuid4(),
-                    "tid": tenant_id,
-                    "oid": inst_id,
-                    "msid": UUID(sid) if sid else None,
-                    "skind": sk,
-                    "ep": ep,
-                    "fts": b["from_ts"],
-                    "tts": b["to_ts"],
-                    "reason": "SYNC_CAPACITY_EXCEEDED",
-                    "cnt": b["count"],
-                    "now": now_gap,
-                },
-            )
-        return {"captured": 0, "skipped_policy": 0, "quota_gaps": len(records)}
-
-    ancestors_map = await load_resource_ancestors(session, tenant_id)
+    overflow: list[dict[str, Any]] = []
+    deferred = 0
+    existing = 0
+    blocked = 0
+    ancestors_map = (
+        await load_resource_ancestors(session, tenant_id) if needs_resource_ancestors(export_scope, policy) else {}
+    )
     captured = 0
     skipped = 0
     added_bytes = 0
     now = utcnow()
     state_val = "READY" if confirm_ready else "PREPARED"
 
-    for rec in records:
+    for index, rec in enumerate(records):
         stream_kind = str(rec["stream_kind"])
         if stream_kind not in ALL_STREAMS:
             skipped += 1
@@ -288,7 +259,10 @@ async def capture_records(
         source_kind = str(rec["source_kind"])
         source_id = UUID(str(rec["source_id"]))
         res_id = str(rec.get("resource_id") or "")
-        ancestors = [str(a) for a in (rec.get("ancestor_resource_ids") or [])] or ancestors_map.get(res_id, [])
+        # A backfill page may have waited on TDengine since its initial policy check.
+        ancestors = ancestors_map.get(res_id, [])
+        if not backfill and res_id not in ancestors_map:
+            ancestors = [str(a) for a in (rec.get("ancestor_resource_ids") or [])]
         field_path = rec.get("field_path")
 
         if not is_record_authorized(
@@ -338,30 +312,12 @@ async def capture_records(
                     {"id": dup["id"], "now": now},
                 )
                 captured += 1
+            elif dup.get("state") in {"QUARANTINED", "FENCED", "REPAIR", "GAP"}:
+                blocked += 1
+            else:
+                existing += 1
             continue
 
-        ckpt = await fetch_one(
-            session,
-            """
-            INSERT INTO replication_checkpoints (
-                tenant_id, peer_installation_id, stream_kind, stream_generation,
-                contiguous_received, contiguous_applied, next_send_seq, updated_at
-            )
-            VALUES (:tid, :pid, :skind, :sgen, 0, 0, 2, :now)
-            ON CONFLICT (tenant_id, peer_installation_id, stream_kind, stream_generation) DO UPDATE SET
-                next_send_seq = replication_checkpoints.next_send_seq + 1,
-                updated_at = EXCLUDED.updated_at
-            RETURNING next_send_seq - 1 AS assigned_seq
-            """,
-            {
-                "tid": tenant_id,
-                "pid": as_uuid(trust["peer_installation_id"]),
-                "skind": stream_kind,
-                "sgen": stream_gen,
-                "now": now,
-            },
-        )
-        seq = int((ckpt or {}).get("assigned_seq") or 1)
         envelope = rec.get("payload") or canonical_record_envelope(
             installation_id=inst_id,
             tenant_id=tenant_id,
@@ -388,6 +344,36 @@ async def capture_records(
         )
         payload_str = canonical_json(envelope)
         payload_bytes = len(payload_str.encode("utf-8"))
+        # Check the exact UTF-8 size before allocating a sequence. Existing rows
+        # cost no additional bytes, even when the outbox is already full.
+        if used_bytes + added_bytes + payload_bytes > quota_bytes:
+            if backfill:
+                deferred = len(records) - index
+                break
+            overflow.append({**rec, "event_time": rec.get("event_time") or now})
+            continue
+        ckpt = await fetch_one(
+            session,
+            """
+            INSERT INTO replication_checkpoints (
+                tenant_id, peer_installation_id, stream_kind, stream_generation,
+                contiguous_received, contiguous_applied, next_send_seq, updated_at
+            )
+            VALUES (:tid, :pid, :skind, :sgen, 0, 0, 2, :now)
+            ON CONFLICT (tenant_id, peer_installation_id, stream_kind, stream_generation) DO UPDATE SET
+                next_send_seq = replication_checkpoints.next_send_seq + 1,
+                updated_at = EXCLUDED.updated_at
+            RETURNING next_send_seq - 1 AS assigned_seq
+            """,
+            {
+                "tid": tenant_id,
+                "pid": as_uuid(trust["peer_installation_id"]),
+                "skind": stream_kind,
+                "sgen": stream_gen,
+                "now": now,
+            },
+        )
+        seq = int((ckpt or {}).get("assigned_seq") or 1)
         chash = canonical_hash(envelope)
         await execute(
             session,
@@ -436,11 +422,43 @@ async def capture_records(
             {"b": added_bytes, "ptid": peer_trust_id},
         )
 
-    return {"captured": captured, "skipped_policy": skipped, "quota_gaps": 0}
+    if overflow:
+        for (kind, source, epoch), group in _group_gap_records(overflow).items():
+            await execute(
+                session,
+                """INSERT INTO replication_gap_ranges (
+                       id, tenant_id, origin_installation_id, mapped_source_id, stream_kind,
+                       source_epoch, from_ts, to_ts, reason, estimated_count, resolution, created_at, updated_at
+                   ) VALUES (:id, :tid, :oid, :msid, :skind, :ep, :fts, :tts,
+                             :reason, :cnt, 'UNRESOLVED', :now, :now)""",
+                {"id": uuid4(), "tid": tenant_id, "oid": inst_id, "msid": UUID(source) if source else None,
+                 "skind": kind, "ep": epoch, "fts": group["from_ts"], "tts": group["to_ts"],
+                 "reason": "SYNC_CAPACITY_EXCEEDED", "cnt": group["count"], "now": now},
+            )
+
+    result = {"captured": captured, "skipped_policy": skipped, "quota_gaps": len(overflow)}
+    if backfill:
+        result.update(existing=existing, blocked=blocked, deferred=deferred)
+    return result
 
 
 async def reconcile_outbox_byte_counters(session: AsyncSession) -> int:
-    """Periodic O(1) counter reconciliation against active pending outbox rows (EDGE-020)."""
+    """Reconcile active peers without overwriting a concurrent admission or ACK."""
+    scope = ""
+    params = {}
+    if _is_postgres(session):
+        # Under READ COMMITTED, take the aggregate snapshot *after* waiting for
+        # counter writers. A single SELECT ... FOR UPDATE can have a stale SUM.
+        locked = await fetch_all(
+            session,
+            """SELECT id FROM peer_trust WHERE direction = 'EDGE_TO_CENTER'
+               AND state IN ('ACTIVE', 'ROTATING') ORDER BY id FOR UPDATE""",
+            {},
+        )
+        if not locked:
+            return 0
+        scope = " AND pt.id = ANY(:ids)"
+        params["ids"] = [row["id"] for row in locked]
     rows = await fetch_all(
         session,
         """
@@ -452,8 +470,8 @@ async def reconcile_outbox_byte_counters(session: AsyncSession) -> int:
                ), 0) AS actual_bytes
         FROM peer_trust pt
         WHERE pt.direction = 'EDGE_TO_CENTER' AND pt.state IN ('ACTIVE', 'ROTATING')
-        """,
-        {},
+        """ + scope,
+        params,
     )
     for r in rows:
         await execute(
@@ -1033,7 +1051,7 @@ async def capture_ingestion_batch_in_conn(
     parents = {
         str(r["id"]): str(r["parent_id"]) if r["parent_id"] else None
         for r in await conn.fetch("SELECT id, parent_id FROM resources WHERE tenant_id = $1", tenant_id)
-    }
+    } if needs_resource_ancestors(export_scope, policy) else {}
     captured = added_bytes = 0
     overflow: list[dict[str, Any]] = []
     quota = sync_quota_bytes()

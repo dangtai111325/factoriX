@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import logging
 from dataclasses import dataclass
 from time import monotonic
 from typing import Any
@@ -19,8 +18,6 @@ from factorix.modules.common import as_uuid, execute, fetch_all, fetch_one, utcn
 from factorix.platform.errors import AppError
 from factorix.platform.security import decrypt_secret
 from factorix.platform.settings import get_settings
-
-logger = logging.getLogger(__name__)
 
 
 def canonical_json(obj: Any) -> str:
@@ -635,21 +632,24 @@ async def emit_catalog_change_safely(
     entity_id: UUID,
     operation: str = "UPSERT",
     payload: dict[str, Any] | None = None,
-) -> int | None:
-    """Safely append an ordered catalog delta inside the active domain transaction (EDGE-011)."""
+) -> int:
+    """Require the journal entry and domain mutation to commit or roll back together."""
     try:
-        async with session.begin_nested():
-            return await record_catalog_change(
-                session,
-                tenant_id=tenant_id,
-                entity_kind=entity_kind,
-                entity_id=entity_id,
-                operation=operation,
-                payload=dict(payload or {}),
-            )
-    except Exception:
-        logger.exception("Catalog change for %s %s could not be journalled", entity_kind, entity_id)
-        return None
+        return await record_catalog_change(
+            session,
+            tenant_id=tenant_id,
+            entity_kind=entity_kind,
+            entity_id=entity_id,
+            operation=operation,
+            payload=dict(payload or {}),
+        )
+    except Exception as exc:
+        raise AppError(
+            503,
+            "CATALOG_WRITE_FAILED",
+            "The catalog change could not be recorded. No changes were saved.",
+            retryable=True,
+        ) from exc
 
 
 def _require_catalog_ack(response: Any, revision: int) -> None:

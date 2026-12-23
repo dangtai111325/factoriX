@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import asyncio
 import re
-import time
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -42,8 +41,6 @@ STREAM_MAX_GROUPS = 500
 #: Recorded table keys are ``<database>.<subtable>`` (TDengine identifiers).
 _SUBTABLE_KEY = re.compile(r"^[A-Za-z0-9_]+\.[A-Za-z0-9_]+$")
 STREAM_MAX_SUBTABLES = 200
-#: Revalidate the session cookie while a socket streams (heartbeats guarantee this runs when idle).
-STREAM_SESSION_REVALIDATE_S = 2.0
 
 
 def _stream_ids(values: Any, limit: int) -> list[UUID]:
@@ -303,26 +300,25 @@ async def stream(socket: WebSocket) -> None:
         await socket.close(code=1011)
 
     channel: Channel | None = None
-    last_session_check = time.monotonic()
 
-    async def _session_still_active(*, force: bool = False) -> bool:
-        nonlocal last_session_check
-        now = time.monotonic()
-        if not force and now - last_session_check < STREAM_SESSION_REVALIDATE_S:
-            return True
+    # One check per incoming operation or coalesced outbound frame. A cached
+    # principal can outlive logout or a role change on the other listener.
+    async def _session_still_active() -> bool:
         fresh = await _stream_principal_from_token(token)
-        last_session_check = time.monotonic()
+        if channel is not None and channel.closed:
+            return False
         fresh_role = normalize_role(fresh.get("role")) if fresh else None
         still_valid = bool(
             fresh is not None
             and fresh_role == role
+            and str(fresh.get("tenant_id") or "") == str(principal.get("tenant_id") or "")
             and str(fresh.get("admin_id") or "") == str(principal.get("admin_id") or "")
             and str(fresh.get("session_id") or "") == str(principal.get("session_id") or "")
         )
         if not still_valid:
-            await _audit_stream_denied(principal, "session_invalid")
             if channel is not None:
                 channel.close()
+            await _audit_stream_denied(principal, "session_invalid")
             try:
                 await socket.close(code=4401)
             except Exception:  # noqa: BLE001 - socket may already be gone
@@ -330,7 +326,7 @@ async def stream(socket: WebSocket) -> None:
         return still_valid
 
     channel = Channel(
-        _scoped_socket_send(socket, role, validate_session=lambda: _session_still_active(force=False)),
+        _scoped_socket_send(socket, role, validate_session=_session_still_active),
         str(tenant_id),
         on_close=_close_socket,
     )
@@ -350,7 +346,7 @@ async def stream(socket: WebSocket) -> None:
                 continue
             if not isinstance(message, dict):
                 continue
-            if not await _session_still_active(force=True):
+            if not await _session_still_active():
                 break
             op = message.get("op")
             if isinstance(op, str) and op in _SUBSCRIPTION_OPS and not stream_op_allowed(role, op):

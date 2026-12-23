@@ -73,8 +73,12 @@ def _patches(db: _DB, notify: AsyncMock, audit: AsyncMock):  # noqa: ANN202
 async def _run(db: _DB, body: collect.SignalBulkPropertiesIn) -> tuple[dict[str, Any], AsyncMock, AsyncMock]:
     bump, audit = AsyncMock(), AsyncMock()
     p1, p2, p3, p4, p5, p6 = _patches(db, bump, audit)
-    with p1, p2, p3, p4, p5, p6:
+    journal = AsyncMock(return_value=1)
+    with p1, p2, p3, p4, p5, p6, patch("factorix.application.replication.catalog_export.record_catalog_change", journal):
         result = await collect.bulk_properties_signals(None, uuid4(), uuid4(), body, "corr")
+    assert [str(call.kwargs["entity_id"]) for call in journal.await_args_list] == [
+        item["signal_id"] for item in result["updated"]
+    ]
     return result, bump, audit
 
 

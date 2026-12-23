@@ -37,6 +37,8 @@ export interface SoftwareUpdateStatus {
   agent_online: boolean;
   current_version: string;
   current_commit: string;
+  running_commit?: string;
+  running_version?: string;
   phase: SoftwareUpdatePhase;
   target_version?: string;
   release_id?: string;
@@ -160,7 +162,7 @@ export function canCheckUpdates(status: SoftwareUpdateStatus | null | undefined)
 
 export function canApplyUpdate(status: SoftwareUpdateStatus | null | undefined): boolean {
   if (!status || !status.managed || !status.agent_online) return false;
-  if (normalizePhase(status.phase) !== 'available') return false;
+  if (status.running_commit || normalizePhase(status.phase) !== 'available') return false;
   return buildApplyPayload(status) !== null;
 }
 
@@ -273,6 +275,29 @@ export function describePhase(phase: unknown): PhasePresentation {
         busy: false,
       };
   }
+}
+
+/** Agent phases describe the installed release. A different running image
+ * cannot inherit a release-channel verdict or an install recommendation. */
+export function describeUpdateStatus(status: SoftwareUpdateStatus | null): PhasePresentation {
+  const phase = describePhase(status?.phase);
+  if (!status?.running_commit) return phase;
+  if (status.phase === 'up_to_date') {
+    return {
+      ...phase,
+      label: 'Installed release up to date',
+      tone: 'neutral',
+      description: 'The Update Agent found no newer release for the installed version. The running image was not checked.',
+    };
+  }
+  if (status.phase === 'available') {
+    return {
+      ...phase,
+      label: 'Update available for installed release',
+      description: 'The Update Agent found a newer release. Installation is disabled while the running image differs.',
+    };
+  }
+  return phase;
 }
 
 export function shouldPollStatus(status: SoftwareUpdateStatus | null | undefined, awaitingAuthoritative: boolean): boolean {

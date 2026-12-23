@@ -30,6 +30,7 @@ import { translateApiError } from '../../utils/apiErrors';
 import { ancestorPath, compareResourcesByName, descendantIds } from '../../utils/resourceHierarchy';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useCatalogSync } from '../../lib/catalogSync';
+import { graphMatchView } from './graphMatchView';
 import { layoutGraph } from './graphLayout';
 import { LabeledEdge, relationVerb } from './LabeledEdge';
 import {
@@ -539,7 +540,6 @@ export const KnowledgeGraphPage: React.FC = () => {
     });
   }, [normalizedQuery, matchedIds, topologyFingerprint, setNodes]);
 
-  // Whole-model zoom makes a single machine unreadable. Frame that machine and its signals.
   const jumpToMatch = (step: number) => {
     const graph = flowRef.current;
     if (!graph || !matches.length) return;
@@ -547,10 +547,10 @@ export const KnowledgeGraphPage: React.FC = () => {
     const { id } = matches[index];
     setMatchId(id);
     setSelected(null);
-    void graph.fitView({
-      nodes: [{ id }, { id: 'telemetry-' + id }],
-      minZoom: 0.8, maxZoom: 1.15, padding: 0.18, duration: 250,
-    });
+    const canvas = canvasRef.current;
+    const group = graph.getNode(`telemetry-${id}`);
+    const pair = group ? graph.getNodesBounds([id, group.id]) : null;
+    void graph.fitView(graphMatchView(id, pair, canvas?.clientWidth ?? 0, canvas?.clientHeight ?? 0));
   };
 
   // Live quality counts on data nodes, without re-layout.

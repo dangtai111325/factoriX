@@ -68,6 +68,12 @@ export function errorInfo(error: unknown, fallback = 'The request failed.'): Err
   return { status: null, code: 'UNKNOWN', message: fallback, issues: [] };
 }
 
+/** A dropped response cannot tell us whether a versioned write committed. */
+export function dashboardWriteUnconfirmed(error: unknown): boolean {
+  if (error instanceof ApiError) return error.status >= 500 || error.status === 408;
+  return error instanceof TypeError || (error instanceof DOMException && error.name === 'AbortError');
+}
+
 /** One line for toasts: "message (CODE)". */
 export function errorLine(error: unknown, fallback?: string): string {
   const info = errorInfo(error, fallback);
@@ -98,11 +104,29 @@ export function getDashboard(id: string, signal?: AbortSignal): Promise<Dashboar
   return api<DashboardDetail>(`${BASE}/${enc(id)}`, { signal });
 }
 
+// Guarded writes increment the version exactly once and return the same dashboard.
+// Never mark the draft as saved on a missing, stale or unrelated acknowledgement.
+async function writeDashboard<T extends { version: number }>(
+  id: string,
+  action: '' | '/publish' | '/restore' | '/archive' | '/unarchive',
+  body: T,
+): Promise<DashboardDetail> {
+  const detail = await api<DashboardDetail>(`${BASE}/${enc(id)}${action}`, {
+    method: action ? 'POST' : 'PATCH',
+    body: json(body),
+  });
+  if (typeof detail?.id !== 'string' || detail.id.toLowerCase() !== id.toLowerCase()
+    || detail.version !== body.version + 1 || !Array.isArray(detail.document?.widgets)) {
+    throw new TypeError('Dashboard change unconfirmed. Check the current version before retrying.');
+  }
+  return detail;
+}
+
 export function patchDashboard(
   id: string,
   body: { version: number; name?: string; description?: string; document?: DashboardDocument },
 ): Promise<DashboardDetail> {
-  return api<DashboardDetail>(`${BASE}/${enc(id)}`, { method: 'PATCH', body: json(body) });
+  return writeDashboard(id, '', body);
 }
 
 export function validateDashboard(id: string, document?: DashboardDocument, signal?: AbortSignal): Promise<ValidationResult> {
@@ -110,7 +134,7 @@ export function validateDashboard(id: string, document?: DashboardDocument, sign
 }
 
 export function publishDashboard(id: string, body: { version: number; note?: string }): Promise<DashboardDetail> {
-  return api<DashboardDetail>(`${BASE}/${enc(id)}/publish`, { method: 'POST', body: json(body) });
+  return writeDashboard(id, '/publish', body);
 }
 
 export function getPublished(id: string, signal?: AbortSignal): Promise<PublishedDashboard> {
@@ -126,7 +150,7 @@ export function getRevision(id: string, revision: number, signal?: AbortSignal):
 }
 
 export function restoreRevision(id: string, body: { revision: number; version: number }): Promise<DashboardDetail> {
-  return api<DashboardDetail>(`${BASE}/${enc(id)}/restore`, { method: 'POST', body: json({ revision: body.revision, version: body.version }) });
+  return writeDashboard(id, '/restore', { revision: body.revision, version: body.version });
 }
 
 export function duplicateDashboard(id: string, name: string): Promise<DashboardDetail> {
@@ -134,11 +158,11 @@ export function duplicateDashboard(id: string, name: string): Promise<DashboardD
 }
 
 export function archiveDashboard(id: string, version: number): Promise<DashboardDetail> {
-  return api<DashboardDetail>(`${BASE}/${enc(id)}/archive`, { method: 'POST', body: json({ version }) });
+  return writeDashboard(id, '/archive', { version });
 }
 
 export function unarchiveDashboard(id: string, version: number): Promise<DashboardDetail> {
-  return api<DashboardDetail>(`${BASE}/${enc(id)}/unarchive`, { method: 'POST', body: json({ version }) });
+  return writeDashboard(id, '/unarchive', { version });
 }
 
 /** Permanently delete a dashboard and all its revisions (`force=true` skips the archived state check). */

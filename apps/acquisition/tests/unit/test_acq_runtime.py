@@ -16,7 +16,7 @@ from factorix_acquisition.config_provider import ConfigProvider, LkgSnapshotStor
 from factorix_acquisition.connectors.errors import ConnectorError
 from factorix_acquisition.jobs import build_specs
 from factorix_acquisition.mapping import Sample
-from factorix_acquisition.publisher import ObservationPublisher
+from factorix_acquisition.publisher import AcquisitionDrainIncomplete, ObservationPublisher
 from factorix_acquisition.runtime import AcquisitionRuntime
 from factorix_acquisition.spool import AcquisitionSpool
 
@@ -339,6 +339,36 @@ async def test_unbound_connection_is_idle(tmp_path: Path) -> None:
     await runtime.close()
     assert report[idle_cid]["state"] == "IDLE"
     assert report[_uid("conn", "a")]["state"] == "UP"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incomplete", [False, True])
+async def test_shutdown_holds_leadership_until_publisher_finishes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, incomplete: bool,
+) -> None:
+    lock = FakeLeaderLock()
+    await lock.probe()
+    runtime, _, _ = _runtime({"snap": _snapshot([])}, tmp_path, {}, leader_lock=lock)
+    drain = runtime.publisher.drain_and_close
+    drained = False
+
+    async def checked_drain() -> None:
+        nonlocal drained
+        assert lock.is_leader
+        await drain()
+        assert lock.is_leader
+        drained = True
+        if incomplete:
+            raise AcquisitionDrainIncomplete(ram_buffered=1, inflight_flushes=0)
+
+    monkeypatch.setattr(runtime.publisher, "drain_and_close", checked_drain)
+    if incomplete:
+        with pytest.raises(AcquisitionDrainIncomplete):
+            await runtime.close()
+    else:
+        await runtime.close()
+    assert drained
+    assert not lock.is_leader
 
 
 @pytest.mark.asyncio

@@ -8,6 +8,8 @@
  * A template can be created from (with role mapping), renamed, updated from another dashboard, or deleted.
  */
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { dashboardActions } from '../../features/dashboard/access';
+import { useDashboardWrite } from '../../features/dashboard/useDashboardWrite';
 import { portableDashboard } from '../../features/dashboard/portableDashboard';
 import { useNavigate } from 'react-router-dom';
 import { useInstallation } from '../../features/installation/InstallationContext';
@@ -50,6 +52,7 @@ const LAYOUT_LABEL: Record<string, string> = { grid: 'Grid', canvas: 'Canvas' };
 
 export const DashboardListPage: React.FC = () => {
   const navigate = useNavigate();
+  const writable = useDashboardWrite();
   const { profile, capabilities } = useInstallation();
   const canViewRemote = profile?.role === 'CENTER' && capabilities.can_view_mirrors;
   const [items, setItems] = useState<DashboardSummary[]>([]);
@@ -150,7 +153,7 @@ export const DashboardListPage: React.FC = () => {
     <div className="space-y-4">
       <PageHeader
         title="Dashboards"
-        actions={
+        actions={writable && (
           <>
             <Button variant="outline" icon={<Upload className="w-4 h-4" />} onClick={() => setImportOpen(true)}>
               Import
@@ -159,7 +162,7 @@ export const DashboardListPage: React.FC = () => {
               New dashboard
             </Button>
           </>
-        }
+        )}
       />
 
       <Tabs
@@ -221,7 +224,11 @@ export const DashboardListPage: React.FC = () => {
               ))}
             </div>
           ) : loaded && items.length === 0 && !filtersActive ? (
-            <ListEmptyState onCreate={() => openNew()} onImport={() => setImportOpen(true)} />
+            writable ? (
+              <ListEmptyState onCreate={() => openNew()} onImport={() => setImportOpen(true)} />
+            ) : (
+              <div className="py-12 text-center text-[13px] text-[#657794]">No dashboards yet.</div>
+            )
           ) : loaded && filtered.length === 0 ? (
             <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No dashboard matches the filters.</div>
           ) : (
@@ -260,6 +267,7 @@ export const DashboardListPage: React.FC = () => {
         />
       ) : (
         <TemplatesPanel
+          writable={writable}
           dashboards={items}
           onCreateFrom={(id) => openNew(id)}
           onChanged={() => notifyCatalogChanged('dashboards')}
@@ -268,7 +276,7 @@ export const DashboardListPage: React.FC = () => {
       )}
 
       <NewDashboardDialog
-        open={newOpen}
+        open={writable && newOpen}
         initialTemplateId={newTemplateId}
         onClose={() => {
           setNewOpen(false);
@@ -282,7 +290,7 @@ export const DashboardListPage: React.FC = () => {
         }}
       />
       <ImportDashboardDialog
-        open={importOpen}
+        open={writable && importOpen}
         onClose={() => setImportOpen(false)}
         onImported={(d) => {
           setItems((prev) => [{ ...emptySummary(), ...pickSummary(d) } as DashboardSummary, ...prev.filter((x) => x.id !== d.id)]);
@@ -291,7 +299,7 @@ export const DashboardListPage: React.FC = () => {
         onOpen={(id) => navigate(`/dashboards/${id}/edit`)}
       />
       <DuplicateDialog
-        source={dup}
+        source={writable ? dup : null}
         onClose={() => setDup(null)}
         onDone={(id, name) => {
           setDup(null);
@@ -300,7 +308,7 @@ export const DashboardListPage: React.FC = () => {
         }}
       />
       <SaveTemplateDialog
-        open={!!tplFor}
+        open={writable && !!tplFor}
         defaultName={tplFor ? `${tplFor.name} template` : ''}
         dirty={false}
         onClose={() => setTplFor(null)}
@@ -314,7 +322,7 @@ export const DashboardListPage: React.FC = () => {
         }}
       />
       <ConfirmDialog
-        isOpen={!!toDelete}
+        isOpen={writable && !!toDelete}
         title={`Delete “${toDelete?.name ?? ''}” permanently?`}
         message="The dashboard, its draft and every published revision are deleted. This cannot be undone. Links to it from other dashboards stop working."
         confirmLabel="Delete permanently"
@@ -498,11 +506,12 @@ const RemoteDashboardsPanel: React.FC<{
 // ------------------------------------------------------------------ templates tab
 
 const TemplatesPanel: React.FC<{
+  writable: boolean;
   dashboards: DashboardSummary[];
   onCreateFrom: (templateId: string) => void;
   onChanged: () => void;
   onShowToast: (message: string, tone?: 'success' | 'error') => void;
-}> = ({ dashboards, onCreateFrom, onChanged, onShowToast }) => {
+}> = ({ writable, dashboards, onCreateFrom, onChanged, onShowToast }) => {
   const [templates, setTemplates] = useState<DashboardTemplate[] | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<unknown>(null);
@@ -590,7 +599,7 @@ const TemplatesPanel: React.FC<{
         </div>
       ) : templates && templates.length === 0 ? (
         <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 px-6 text-center text-[13px] text-[#657794]">
-          No saved template yet. Open a dashboard, use <span className="font-semibold text-[#334568]">Save as template</span> in its card menu.
+          No saved template yet.{writable && <> Open a dashboard and choose <strong>Save as template</strong> in its card menu.</>}
         </div>
       ) : (
         <ul className="space-y-2" aria-label="Saved templates">
@@ -630,48 +639,50 @@ const TemplatesPanel: React.FC<{
                     ) : null}
                   </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => onCreateFrom(t.id)}>
-                    New dashboard
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    icon={<Pencil className="w-3.5 h-3.5" />}
-                    onClick={() => {
-                      setRenameError(null);
-                      setRenameValue(t.label);
-                      setRenaming(t);
-                    }}
-                  >
-                    Rename
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => {
-                      setUpdateError(null);
-                      setUpdateFrom('');
-                      setUpdating(t);
-                    }}
-                    disabled={dashboards.length === 0}
-                    title={dashboards.length === 0 ? 'Create a dashboard first' : 'Replace the template content with a dashboard layout'}
-                  >
-                    Update from dashboard…
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="ghost"
-                    icon={<Trash2 className="w-3.5 h-3.5" />}
-                    onClick={() => {
-                      setDeleteError(null);
-                      setToDelete(t);
-                    }}
-                    aria-label={`Delete template ${t.label}`}
-                  >
-                    Delete
-                  </Button>
-                </div>
+                {writable && (
+                  <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => onCreateFrom(t.id)}>
+                      New dashboard
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      icon={<Pencil className="w-3.5 h-3.5" />}
+                      onClick={() => {
+                        setRenameError(null);
+                        setRenameValue(t.label);
+                        setRenaming(t);
+                      }}
+                    >
+                      Rename
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => {
+                        setUpdateError(null);
+                        setUpdateFrom('');
+                        setUpdating(t);
+                      }}
+                      disabled={dashboards.length === 0}
+                      title={dashboards.length === 0 ? 'Create a dashboard first' : 'Replace the template content with a dashboard layout'}
+                    >
+                      Update from dashboard…
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      icon={<Trash2 className="w-3.5 h-3.5" />}
+                      onClick={() => {
+                        setDeleteError(null);
+                        setToDelete(t);
+                      }}
+                      aria-label={`Delete template ${t.label}`}
+                    >
+                      Delete
+                    </Button>
+                  </div>
+                )}
               </li>
             );
           })}
@@ -679,7 +690,7 @@ const TemplatesPanel: React.FC<{
       )}
 
       <Dialog
-        open={!!renaming}
+        open={writable && !!renaming}
         onClose={() => setRenaming(null)}
         busy={renameBusy}
         title="Rename template"
@@ -715,7 +726,7 @@ const TemplatesPanel: React.FC<{
       </Dialog>
 
       <Dialog
-        open={!!updating}
+        open={writable && !!updating}
         onClose={() => setUpdating(null)}
         busy={updateBusy}
         title={`Update “${updating?.label ?? ''}” from a dashboard`}
@@ -751,7 +762,7 @@ const TemplatesPanel: React.FC<{
       </Dialog>
 
       <ConfirmDialog
-        isOpen={!!toDelete}
+        isOpen={writable && !!toDelete}
         title={`Delete template “${toDelete?.label ?? ''}”?`}
         message="Dashboards already created from it are not changed. This cannot be undone."
         confirmLabel="Delete template"
@@ -830,6 +841,8 @@ const DashboardCard: React.FC<{
   onSaveTemplate: () => void;
   onDelete: () => void;
 }> = ({ d, now, onOpen, onEdit, onDuplicate, onExport, onExportRoles, onSaveTemplate, onDelete }) => {
+  const writable = useDashboardWrite();
+  const openDraft = writable && !d.published_revision;
   const menu = [
     { key: 'open', label: 'Open', icon: <Eye className="w-3.5 h-3.5" />, onSelect: onOpen },
     { key: 'edit', label: 'Edit', icon: <Pencil className="w-3.5 h-3.5" />, onSelect: onEdit },
@@ -849,7 +862,7 @@ const DashboardCard: React.FC<{
         <span className="mt-0.5 w-8 h-8 rounded-lg bg-[#EEF5FF] text-[#134074] flex items-center justify-center shrink-0" aria-hidden="true">
           <LayoutDashboard className="w-4 h-4" />
         </span>
-        <button type="button" onClick={d.published_revision ? onOpen : onEdit} className="min-w-0 flex-1 text-left outline-none" aria-label={`${d.published_revision ? 'Open' : 'Edit'} ${d.name}`}>
+        <button type="button" onClick={openDraft ? onEdit : onOpen} className="min-w-0 flex-1 text-left outline-none" aria-label={`${openDraft ? 'Edit' : 'Open'} ${d.name}`}>
           <h3 className="text-[14px] font-bold text-[#111B37] truncate group-hover:text-[#134074]" title={d.name}>
             {d.name}
           </h3>
@@ -857,7 +870,7 @@ const DashboardCard: React.FC<{
             {d.description || <span className="text-[#94A3B8]">No description</span>}
           </p>
         </button>
-        <IconMenu label={`Actions for ${d.name}`} icon={<EllipsisVertical className="w-4 h-4" />} items={menu} />
+        <IconMenu label={`Actions for ${d.name}`} icon={<EllipsisVertical className="w-4 h-4" />} items={dashboardActions(menu, writable)} />
       </div>
       <div className="px-4 mt-2">
         <DashboardStatusChip published_revision={d.published_revision} has_unpublished_changes={d.has_unpublished_changes} />
@@ -877,9 +890,11 @@ const DashboardCard: React.FC<{
         <Button size="sm" variant="outline" icon={<Eye className="w-3.5 h-3.5" />} onClick={onOpen} disabled={!d.published_revision} title={d.published_revision ? undefined : 'Publish the dashboard first'}>
           Open
         </Button>
-        <Button size="sm" variant="outline" icon={<Pencil className="w-3.5 h-3.5" />} onClick={onEdit}>
-          Edit
-        </Button>
+        {writable && (
+          <Button size="sm" variant="outline" icon={<Pencil className="w-3.5 h-3.5" />} onClick={onEdit}>
+            Edit
+          </Button>
+        )}
         {d.published_at && (
           <span className="ml-auto text-[10px] text-[#94A3B8]" title={new Date(d.published_at).toLocaleString()}>
             Published {timeAgo(d.published_at, now)}
