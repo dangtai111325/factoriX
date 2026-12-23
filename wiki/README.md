@@ -222,7 +222,9 @@ flowchart LR
 |---|---|---|
 | `Raw` (API `operational`) | Kiểm tra tín hiệu vận hành hoặc dữ liệu thu thập gốc | Nguồn hoạt động, chế độ ghi lịch sử vận hành bật và thời điểm còn trong retention |
 | `Stored` (API `recorded`) | Theo dõi các field/bản ghi được lưu theo chính sách riêng | Có storage object, binding hợp lệ và recording đã tạo hàng |
-| `Reconstructed` (API `reconstructed`) | Xem chuỗi đã tái tạo ở Center từ dữ liệu replica | Có Edge đã ghép, chính sách cho phép và lịch sử đã được áp dụng cho đúng phạm vi |
+| `Reconstructed` (API `reconstructed`) | Dựng dòng thời gian từ các điểm đã ghi. Dùng được cả ở Edge và Center. | Chọn nguồn có lịch sử đã ghi. Với nguồn từ Edge, Center cần quyền và đúng loại lịch sử đã đồng bộ. |
+
+**Đọc đúng khoảng trống.** Đường biểu diễn có thể giữ giá trị giữa hai lần ghi. Các đoạn này không tạo thêm mẫu đo. Kiểm tra thời điểm và chất lượng từng điểm trong `Stored`. Nếu Center chỉ nhận `LATEST`, giá trị hiện tại của nguồn từ xa không thay thế lịch sử.
 
 ### Thiết lập bản ghi TDengine
 
