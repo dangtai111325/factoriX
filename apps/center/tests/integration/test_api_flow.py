@@ -434,3 +434,68 @@ async def test_move_and_archive_cannot_leave_an_active_child_under_an_archived_p
             child = (await client.get(child_path)).json()
             assert child["status"] == "ACTIVE"
             assert (child["parent_id"] == zone["id"]) == (parent["status"] == "ACTIVE")
+
+
+@pytest.mark.asyncio
+async def test_viewer_tracks_leaf_visibility_without_write_access_and_loses_session_on_role_change() -> None:
+    """Exercise real cookies, CSRF, role checks and catalog visibility on the isolated database."""
+    await _wipe()
+    transport = ASGITransport(app=app)
+    async with (
+        AsyncClient(transport=transport, base_url="http://localhost/api/v1/") as admin,
+        AsyncClient(transport=transport, base_url="http://localhost/api/v1/") as viewer,
+    ):
+        owner = {"login": "fxadmin", "password": "Correct-Horse-9"}
+        reader = {"login": "fxreader", "password": "Reader-Horse-9"}
+        created = await admin.post(
+            "auth/bootstrap",
+            headers={"X-Bootstrap-Token": "integration-bootstrap-token"},
+            json={**owner, "email": "fxadmin@example.com", "display_name": "FactoriX", "tenant_code": "primary"},
+        )
+        assert created.status_code == 201
+        assert (await admin.post("auth/login", json=owner)).status_code == 200
+        admin.headers["X-CSRF-Token"] = admin.cookies["fx_csrf"]
+        account = await admin.post(
+            "admin/users", json={**reader, "email": "fxreader@example.com", "role": "VIEWER"},
+        )
+        assert account.status_code == 201
+        assert (await viewer.post("auth/login", json=reader)).status_code == 200
+        viewer.headers["X-CSRF-Token"] = viewer.cookies["fx_csrf"]
+        profile = (await viewer.get("auth/me")).json()
+        assert profile["role"] == "VIEWER"
+        assert "metadata.read" in profile["permissions"]
+        assert "config.write" not in profile["permissions"]
+
+        site = await admin.post("sites", json={"code": "Plant", "name": "Plant", "timezone": "UTC"})
+        assert site.status_code == 201
+        leaf = await admin.post(
+            "resources",
+            json={"type_key": "machine", "code": "Pump-1", "name": "Pump", "site_id": site.json()["id"]},
+        )
+        assert leaf.status_code == 201
+        key = leaf.json()["id"]
+        path = f"resources/{key}"
+
+        async def visible(view: str) -> list[str]:
+            response = await viewer.get("resources", params={"view": view, "q": "Pump-1"})
+            assert response.status_code == 200
+            return [item["id"] for item in response.json()["items"]]
+
+        assert await visible("all") == [key]
+        for operation in ("archive", "restore"):
+            denied = await viewer.post(f"{path}/{operation}", json={})
+            assert denied.status_code == 403
+            assert denied.json()["error"]["code"] == "FORBIDDEN"
+            assert (await admin.post(f"{path}/{operation}", json={})).status_code == 200
+            archived = operation == "archive"
+            assert await visible("all") == ([] if archived else [key])
+            assert await visible("archived") == ([key] if archived else [])
+
+        changed = await admin.patch(f"admin/users/{account.json()['id']}", json={"role": "AUDITOR"})
+        assert changed.status_code == 200
+        assert (await viewer.get("auth/me")).status_code == 401
+        assert (await viewer.get(path)).status_code == 401
+        assert (await viewer.post("auth/login", json=reader)).status_code == 200
+        assert (await viewer.get("auth/me")).json()["role"] == "AUDITOR"
+        assert (await viewer.get(path)).status_code == 403
+        assert (await admin.get(path)).json()["status"] == "ACTIVE"
