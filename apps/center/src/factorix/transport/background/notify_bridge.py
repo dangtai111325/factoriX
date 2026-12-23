@@ -9,6 +9,7 @@ is not seeded as GOOD (CT-02).
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import json
 import os
 import time
@@ -17,6 +18,7 @@ from uuid import UUID
 
 import asyncpg
 
+from factorix.application.replication.adapters import load_replica_latest_states
 from factorix.modules import telemetry
 from factorix.modules.live_state import get_live_state_provider, get_pipeline_evidence, record_from_pg_row
 from factorix.modules.providers import LiveSignalRecord
@@ -132,7 +134,7 @@ def _note_health_evidence(events: list[dict[str, Any]]) -> None:
             evidence.note_source(payload.get("id"), payload.get("last_success_at"), payload.get("health"))
 
 
-async def _dispatch_latest_ids(tenant_id: str, signal_ids: list[str]) -> None:
+async def _dispatch_latest_ids(tenant_id: str, signal_ids: list[str], *, replica: bool = False) -> None:
     """NOTIFY v2 (``{"v":2,"kind":"latest_ids",...}``): read the committed rows and push them."""
     try:
         tid = UUID(str(tenant_id))
@@ -146,9 +148,12 @@ async def _dispatch_latest_ids(tenant_id: str, signal_ids: list[str]) -> None:
             continue
     if not ids:
         return
+    # Mirror commits name Center IDs. Re-read through the grant-checked adapter
+    # even when the producer checked access. A revoked row must not fall back to local data.
+    read = load_replica_latest_states if replica else telemetry.latest_states
     async with session_factory()() as session:
         for start in range(0, len(ids), _NOTIFY_FETCH_CHUNK):
-            rows = await telemetry.latest_states(session, tid, ids[start : start + _NOTIFY_FETCH_CHUNK])
+            rows = await read(session, tid, ids[start : start + _NOTIFY_FETCH_CHUNK])
             _seed_live_cache_from_rows(tid, rows)
             hub.dispatch(
                 [{"kind": "latest", "tenant_id": str(tid), "signal_id": str(row["signal_id"]), "payload": _latest_message(row)} for row in rows]
@@ -198,24 +203,24 @@ def _notify_coalesce_delay_s() -> float:
         return default
 
 
-async def _latest_ids_worker(queue: "asyncio.Queue[tuple[str, list[str]]]") -> None:
+async def _latest_ids_worker(queue: "asyncio.Queue[LatestIdsV2]") -> None:
     # Rate-limit query starts. An idle stream has already paid the interval.
     # A burst still merges duplicate identities while the worker waits.
     last_start: float | None = None
     while True:
-        tenant_id, ids = await queue.get()
+        first = await queue.get()
         if last_start is not None:
             remaining = _notify_coalesce_delay_s() - (time.monotonic() - last_start)
             if remaining > 0:
                 await asyncio.sleep(remaining)
         last_start = time.monotonic()
-        merged: dict[str, set[str]] = {tenant_id: set(ids)}
-        while not queue.empty():  # coalesce a burst of NOTIFYs into one read per tenant
-            more_tenant, more_ids = queue.get_nowait()
-            merged.setdefault(more_tenant, set()).update(more_ids)
-        for tid, tid_ids in merged.items():
+        merged = {(first.tenant_id, first.replica): set(first.signal_ids)}
+        while not queue.empty():
+            more = queue.get_nowait()
+            merged.setdefault((more.tenant_id, more.replica), set()).update(more.signal_ids)
+        for (tid, replica), tid_ids in merged.items():
             try:
-                await _dispatch_latest_ids(tid, sorted(tid_ids))
+                await _dispatch_latest_ids(tid, sorted(tid_ids), replica=replica)
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001
@@ -330,16 +335,17 @@ def _resync(reason: str, tenant: str | None = None) -> None:
 
 
 def _queue_latest(
-    queue: asyncio.Queue[tuple[str, list[str]]],
-    request: tuple[str, list[str]],
+    queue: asyncio.Queue[LatestIdsV2],
+    request: LatestIdsV2,
     *,
     is_leader: bool,
 ) -> None:
-    tenant, ids = request
+    tenant, ids = _latest_ids_request(request)
     if is_leader:
-        from factorix.transport.background.live_worker import note_committed_ids
+        if not request.replica:
+            from factorix.transport.background.live_worker import note_committed_ids
 
-        note_committed_ids(tenant, "signal", ids)
+            note_committed_ids(tenant, "signal", ids)
     else:
         # The passive listener has no model engine. Read only subscribed signals.
         # New subscriptions always start with a committed snapshot.
@@ -349,7 +355,7 @@ def _queue_latest(
         wanted = [sid for sid in ids if any(sid in signals for signals in subscribers)]
         if not wanted:
             return
-        request = (tenant, wanted)
+        request = replace(request, signal_ids=tuple(wanted))
     try:
         queue.put_nowait(request)
     except asyncio.QueueFull:
@@ -368,7 +374,7 @@ async def _pg_notify_bridge_loop(*, is_leader: bool) -> None:
         logger.warning("PG NOTIFY bridge disabled: database URL is not PostgreSQL; live push will not work")
         return
     backoff = 0.5
-    ids_queue: asyncio.Queue[tuple[str, list[str]]] = asyncio.Queue(maxsize=10_000)
+    ids_queue: asyncio.Queue[LatestIdsV2] = asyncio.Queue(maxsize=10_000)
     worker = asyncio.create_task(_latest_ids_worker(ids_queue), name="pg-notify-latest-ids")
     catalog_queue: asyncio.Queue[tuple[str | None, str]] = asyncio.Queue(maxsize=1_000)
     catalog_worker = asyncio.create_task(_catalog_changed_worker(catalog_queue), name="pg-notify-catalog")
@@ -402,7 +408,7 @@ async def _pg_notify_bridge_loop(*, is_leader: bool) -> None:
                         return
                     msg = parse_stream_events(payload) if channel == Channel.STREAM_EVENTS else parse_health_changed(payload)
                     if isinstance(msg, LatestIdsV2):
-                        _queue_latest(ids_queue, _latest_ids_request(msg), is_leader=is_leader)
+                        _queue_latest(ids_queue, msg, is_leader=is_leader)
                         return
                     events = _hub_events(channel, msg)
                     if events:

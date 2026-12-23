@@ -118,3 +118,7 @@ The immutable identity check covers origin tenant, source kind and identifier, e
 Center preview in backfill_preview.py resolves current grants through read_access.py. Keep coverage separate from aggregate source capabilities and local retention. Read the current stream and epoch within the selected half-open range. A recorded model field requires matching applied evidence. Check terminal state on cancellation and stale progress.
 
 The live apply path reuses ancestor paths only inside the frame's locked catalog. Signal pages select the latest valid COLLECTED_VIA relation with a deterministic tie break inside tenant and installation scope. Inspect test_center_performance_contracts.py before changing these queries.
+
+## Center notifications for mirrored signals
+
+Live apply and history materialization commit the mapped signal IDs with the v2 replica flag. The listener coalesces by tenant and reader. Read the current grants through the replica adapter for every batch. Do not enqueue these IDs into the Edge sender, infer access from a notification, or fall back to local values when a mirror is inaccessible. Keep the passive listener subscription filter, local cache updates, and legacy v2 path. Verify with tests/contracts/test_notify_payloads.py and tests/unit/test_listener_reliability.py under apps/center, then compare both Edge sources in the Center Signals screen.

@@ -2561,7 +2561,7 @@ async def _materialize_peer_rows(
                 WHERE rs.tenant_id=:tid AND rs.center_id=ANY(CAST(:ids AS uuid[]))
                   AND rs.accessible=TRUE AND rs.status='ACTIVE' AND fi.enrollment_state <> 'REVOKED'
                 """, {"tid":tid,"ids":list(changed_ids)})
-            payloads = _latest_ids_payloads(tid, sorted(str(r["center_id"]) for r in visible), [], None)
+            payloads = _latest_ids_payloads(tid, sorted(str(r["center_id"]) for r in visible), [], None, replica=True)
             if payloads:
                 await execute(session, "SELECT pg_notify(:channel, payload) FROM unnest(CAST(:payloads AS text[])) AS chunks(payload)",
                               {"channel":NOTIFY_CHANNEL_STREAM,"payloads":payloads})

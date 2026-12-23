@@ -9,6 +9,7 @@ import pytest
 from factorix.transport import app
 from factorix.transport.background import notify_bridge as bridge
 from factorix.transport.hub import Channel
+from factorix_core.contracts.notify import LatestIdsV2
 
 
 async def test_https_worker_starts_listener_without_starting_writers(monkeypatch):
@@ -66,14 +67,14 @@ async def test_listener_routes_latest_without_duplicate_replication(monkeypatch,
     dirty = []
     monkeypatch.setattr(live_worker, "note_committed_ids", lambda *args: dirty.append(args))
     queue = asyncio.Queue(maxsize=1)
-    bridge._queue_latest(queue, (tenant, [signal]), is_leader=leader)
+    bridge._queue_latest(queue, LatestIdsV2(tenant, (signal,)), is_leader=leader)
     assert dirty == ([(tenant, "signal", [signal])] if leader else [])
     assert queue.qsize() == int(leader or subscriber)
     if subscriber:
-        assert queue.get_nowait() == (tenant, [signal])
-        bridge._queue_latest(queue, (tenant, [str(uuid4()), signal]), is_leader=leader)
-        bridge._queue_latest(queue, (tenant, [signal]), is_leader=leader)
-        assert queue.get_nowait() == (tenant, [signal])
+        assert queue.get_nowait() == LatestIdsV2(tenant, (signal,))
+        bridge._queue_latest(queue, LatestIdsV2(tenant, (str(uuid4()), signal)), is_leader=leader)
+        bridge._queue_latest(queue, LatestIdsV2(tenant, (signal,)), is_leader=leader)
+        assert queue.get_nowait() == LatestIdsV2(tenant, (signal,))
         assert channel.drain() == [{"type": "resync", "reason": "notify_overflow"}]
 
 
@@ -83,11 +84,12 @@ async def test_first_commit_after_idle_dispatches_before_burst_timer(monkeypatch
     tenant = str(uuid4())
     first, second = str(uuid4()), str(uuid4())
 
-    async def dispatch(tid, signals):
+    async def dispatch(tid, signals, *, replica):
+        assert not replica
         calls.append((tid, signals))
         if len(calls) == 1:
-            queue.put_nowait((tenant, [second]))
-            queue.put_nowait((tenant, [second]))
+            queue.put_nowait(LatestIdsV2(tenant, (second,)))
+            queue.put_nowait(LatestIdsV2(tenant, (second,)))
 
     async def sleep(delay):
         assert 0 < delay <= 5
@@ -96,7 +98,7 @@ async def test_first_commit_after_idle_dispatches_before_burst_timer(monkeypatch
     monkeypatch.setattr(bridge, "_notify_coalesce_delay_s", lambda: 5)
     monkeypatch.setattr(bridge, "asyncio", SimpleNamespace(sleep=sleep, CancelledError=asyncio.CancelledError))
     monkeypatch.setattr(bridge, "_dispatch_latest_ids", dispatch)
-    queue.put_nowait((tenant, [first]))
+    queue.put_nowait(LatestIdsV2(tenant, (first,)))
     task = asyncio.create_task(bridge._latest_ids_worker(queue))
     try:
         await asyncio.sleep(0)
@@ -105,3 +107,63 @@ async def test_first_commit_after_idle_dispatches_before_burst_timer(monkeypatch
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
+
+async def test_mirror_notifications_are_coalesced_separately_and_never_exported(monkeypatch):
+    from factorix.transport.background import live_worker
+
+    tenant, other, signal = str(uuid4()), str(uuid4()), str(uuid4())
+    queue = asyncio.Queue()
+    dirty = []
+    calls = []
+    done = asyncio.Event()
+
+    async def dispatch(tid, ids, *, replica):
+        calls.append((tid, ids, replica))
+        if len(calls) == 3:
+            done.set()
+
+    monkeypatch.setattr(live_worker, "note_committed_ids", lambda *args: dirty.append(args))
+    monkeypatch.setattr(bridge, "_dispatch_latest_ids", dispatch)
+    mirror = LatestIdsV2(tenant, (signal,), replica=True)
+    local = LatestIdsV2(tenant, (signal,))
+    for msg in (mirror, local, mirror, LatestIdsV2(other, (signal,), replica=True)):
+        bridge._queue_latest(queue, msg, is_leader=True)
+    assert dirty == [(tenant, "signal", [signal])]
+    task = asyncio.create_task(bridge._latest_ids_worker(queue))
+    try:
+        await asyncio.wait_for(done.wait(), 1)
+        assert calls == [(tenant, [signal], True), (tenant, [signal], False), (other, [signal], True)]
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+
+async def test_passive_mirror_keeps_only_subscriptions_and_never_falls_back_on_revocation(monkeypatch):
+    from contextlib import asynccontextmanager
+
+    tenant, subscribed, ignored = uuid4(), uuid4(), uuid4()
+    channel = Channel(AsyncMock(), str(tenant))
+    channel.signals.add(str(subscribed))
+    monkeypatch.setattr(bridge.hub, "channels", {channel})
+    queue = asyncio.Queue()
+    request = LatestIdsV2(str(tenant), (str(subscribed), str(ignored)), replica=True)
+    bridge._queue_latest(queue, request, is_leader=False)
+    filtered = queue.get_nowait()
+    assert filtered.signal_ids == (str(subscribed),)
+    assert filtered.replica
+
+    @asynccontextmanager
+    async def session():
+        yield connection
+
+    connection = object()
+    mirror = AsyncMock(return_value=[])
+    local = AsyncMock()
+    monkeypatch.setattr(bridge, "session_factory", lambda: session)
+    monkeypatch.setattr(bridge, "load_replica_latest_states", mirror)
+    monkeypatch.setattr(bridge.telemetry, "latest_states", local)
+    await bridge._dispatch_latest_ids(str(tenant), list(filtered.signal_ids), replica=filtered.replica)
+    mirror.assert_awaited_once_with(connection, tenant, [subscribed])
+    local.assert_not_awaited()
+    assert channel.pending == 0

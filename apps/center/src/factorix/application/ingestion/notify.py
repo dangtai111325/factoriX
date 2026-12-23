@@ -28,6 +28,8 @@ def _latest_ids_payloads(
     signal_ids: Sequence[str],
     connection_ids: Sequence[str],
     max_acquired_at: datetime | None,
+    *,
+    replica: bool = False,
 ) -> list[str]:
     """Pack committed signal ids into v2 ``latest_ids`` NOTIFY payloads, each < NOTIFY_CHUNK_MAX_BYTES
     (typed contract ``factorix_core.contracts.notify.LatestIdsV2``, R2-E C6)."""
@@ -36,6 +38,7 @@ def _latest_ids_payloads(
     return LatestIdsV2(
         tenant_id=str(tenant_id),
         signal_ids=tuple(signal_ids),
+        replica=replica,
         connection_ids=tuple(connection_ids or ()),
         max_acquired_at=iso_ms(max_acquired_at) if max_acquired_at is not None else None,
     ).to_payloads(NOTIFY_CHUNK_MAX_BYTES)

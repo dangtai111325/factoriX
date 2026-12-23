@@ -395,3 +395,19 @@ async def test_v2_local_row_needs_post_boot_acquisition_before_model_verificatio
             assert entry is not None and entry.record.last_acquired_at == at
             assert entry.restored_unverified is not post_boot
             assert live_provider.is_verified_in_session(tenant, sid) is post_boot
+
+def test_replica_notification_is_explicit_and_legacy_payload_is_unchanged() -> None:
+    from factorix_core.contracts.notify import LatestIdsV2, parse_stream_events
+
+    ids = [str(uuid4()) for _ in range(500)]
+    local = IW._latest_ids_payloads(UUID(TENANT), ids[:1], [], None)[0]
+    assert "replica" not in json.loads(local)
+    assert parse_stream_events(local) == LatestIdsV2(TENANT, tuple(ids[:1]))
+    parts = IW._latest_ids_payloads(UUID(TENANT), ids, [], None, replica=True)
+    assert len(parts) > 1
+    decoded = [parse_stream_events(p) for p in parts]
+    assert all(len(p.encode()) < IW.NOTIFY_CHUNK_MAX_BYTES for p in parts)
+    assert all(isinstance(msg, LatestIdsV2) and msg.replica is True for msg in decoded)
+    assert [sid for msg in decoded for sid in msg.signal_ids] == ids
+    for invalid in ("false", 1, None):
+        assert parse_stream_events(json.dumps({**json.loads(local), "replica": invalid})) is None

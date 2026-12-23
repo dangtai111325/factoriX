@@ -166,3 +166,7 @@ Center, `signal_id` là ID ánh xạ tại Center, `origin_signal_id` là ID tí
 trên Edge và `origin_installation_id` xác định Edge. Dùng cặp ID nguồn để đối
 chiếu kể cả khi hai nhà máy đặt tên giống nhau. Các dòng cục bộ có thể để
 trống hai cột nguồn. Hai lần xuất cách nhau có thể có giá trị mới khác nhau.
+
+### Đối chiếu tín hiệu khi Center nhận cập nhật
+
+Khi kiểm tra hai tín hiệu trùng tên, đối chiếu cả nhãn Edge và thời điểm thu. Center kiểm tra lại quyền đọc bản sao trước khi chuyển giá trị mới tới màn hình. Nếu phạm vi chia sẻ đã đổi, làm mới danh sách và kiểm tra chính sách của đúng nguồn. Không lấy giá trị của một nguồn trùng tên để thay cho tín hiệu không còn được chia sẻ.

@@ -2293,9 +2293,14 @@ listens to it — CT-17, ADR corrected.)
 
 * Built by `application/ingestion/notify.py::_latest_ids_payloads`, each payload < 7800 bytes (~190 ids), as many NOTIFYs
   as needed; `connection_ids` is capped at 32 per payload; `max_acquired_at` / `connection_ids` are optional.
+* Center Live apply and history materialization add the optional boolean `replica: true` for mapped IDs.
+  These notifications use the same v2 channel and chunk budget. Coalescing separates tenants and replica
+  reads. The bridge checks current mirror grants via `load_replica_latest_states` before delivery and
+  never re-exports a mirror. Absent or false selects the existing general reader. Older readers ignore
+  the extra property. The marker conveys no authorization.
 * The bridge recognises v2 by its `v`/`kind` markers (`factorix_core.contracts.notify.parse_stream_events`,
-  CT-04 fixed), notes delivery evidence for the listed connections, coalesces bursts per tenant and reads the
-  rows itself (`telemetry.latest_states`, 200 ids per query), **seeds the API live cache from those rows**
+  CT-04 fixed), notes delivery evidence for the listed connections, coalesces bursts by tenant and reader and reads the
+  rows itself (general reader `telemetry.latest_states`, 200 ids per query), **seeds the API live cache from those rows**
   (CT-03 fixed) and dispatches. **v2 is the default since ARCH-C** (bench 336 × 30: 11 NOTIFYs / 72 KB instead
   of 178 / 1.26 MB).
 * A v2 payload is never mistaken for v1 (`parse_pg_notify_events` returns `[]` for it).

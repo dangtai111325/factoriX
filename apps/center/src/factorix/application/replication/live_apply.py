@@ -135,7 +135,7 @@ async def persist_live_latest(
 
         await record_live_managed_samples(session, tenant_id=tenant_id, samples=committed)
     payloads = _latest_ids_payloads(tenant_id, sorted(str(row["mapped_source_id"]) for row in changed
-                                                    if row["representation"] == "signal"), [], None)
+                                                    if row["representation"] == "signal"), [], None, replica=True)
     if payloads:
         await execute(session, "SELECT pg_notify(:channel, payload) FROM unnest(CAST(:payloads AS text[])) AS data(payload)",
                       {"channel": NOTIFY_CHANNEL_STREAM, "payloads": payloads})
