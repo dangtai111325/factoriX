@@ -10,7 +10,7 @@ from factorix.modules.common import audit, execute, fetch_all, fetch_one
 from factorix.platform.errors import AppError
 
 from .contracts import RuleDraft, Sample
-from .evaluator import advance
+from .evaluator import advance, clear_threshold
 from .sources import catalog, readings, valid_source
 
 
@@ -189,7 +189,7 @@ async def journal(session, incident, transition, at, *, actor=None, note=None, d
     saved = await fetch_one(session, """SELECT spec FROM alarm_rule_revisions WHERE tenant_id=:tenant AND rule_id=:rule
         AND revision=:revision""", {**params, "rule":incident["rule_id"], "revision":incident["rule_revision"]})
     config = saved["spec"] if saved else {}
-    evidence = {**envelope, "threshold":config.get("threshold"), "clear_threshold":config.get("clear_threshold"),
+    evidence = {**envelope, "threshold":config.get("threshold"), "clear_threshold":clear_threshold(RuleDraft.model_validate(config)) if config else None,
                 "group":config.get("group",""), "group_mode":config.get("group_mode","ALL"),
                 "source_event_id":sample.source_event_id if sample else None,
                 "source_at":sample.source_at.isoformat() if sample and sample.source_at else None}
@@ -241,7 +241,7 @@ async def ack(session, tenant, actor, iid, note, expected_revision):
         raise AppError(403, "ALARM_NOT_OWNER", "Acknowledge this incident on its owning installation.")
     if incident["acked_at"] is not None:
         return incident
-    if incident["revision"] != expected_revision:
+    if incident["state"] not in {"ACTIVE", "CLEARED"} or incident["revision"] != expected_revision:
         raise changed()
     at = datetime.now(timezone.utc)
     row = await fetch_one(
@@ -271,6 +271,16 @@ async def process_rule(session, row, sample, epoch, worker):
     runtime = row["runtime"] or {}
     active = row["active_incident"]
     at = sample.at
+    previous_epoch = runtime.get("epoch")
+    if active and previous_epoch is None:
+        # Pre-fence active incidents already carry their immutable origin epoch.
+        previous = await incident_record(session, row["tenant_id"], active)
+        previous_epoch = previous["origin_epoch"]
+    if previous_epoch != epoch:
+        if active:
+            await close_incident(session, row["tenant_id"], row, None, "Telemetry epoch changed", at)
+            active = None
+        runtime = {}
     last = datetime.fromisoformat(runtime["last_at"]) if runtime.get("last_at") else None
     continuous = row["owner_generation"] == worker and last and timedelta(0) <= at - last <= timedelta(seconds=3)
     if (
@@ -279,10 +289,8 @@ async def process_rule(session, row, sample, epoch, worker):
         and [at.isoformat(), sample.source_event_id] <= runtime["last_event"]
     ):
         return
-    if config.condition == "MODEL_INVALID":
-        status = "UNKNOWN" if sample.freshness != "FRESH" else ("VALID" if sample.quality == "GOOD" else "INCOMPLETE")
-        sample = sample.model_copy(update={"value": status})
     state, edge = advance(config, runtime, sample, active=bool(active), continuous=bool(continuous))
+    state["epoch"] = epoch
     if sample.source_event_id:
         state["last_event"] = [at.isoformat(), sample.source_event_id]
     elif runtime.get("last_event"):
@@ -384,9 +392,9 @@ async def tick(session, worker, limit=100):
         for rule in rules:
             events = by_rule.get(rule["id"], [])
             for item in events[:64]:
-                if item["epoch"] != rule["epoch"] or not timedelta(0) <= now - item["received_at"] <= timedelta(
-                    seconds=3
-                ):
+                # Capture accepts only committed LIVE observations from this rule revision.
+                # Scheduler delay does not invalidate evidence that was fresh when received.
+                if item["epoch"] != rule["epoch"] or item["received_at"] > now:
                     continue
                 valid = timedelta(0) <= item["received_at"] - item["source_at"] <= timedelta(seconds=3)
                 qual = item["quality"] if item["quality"] in {"GOOD", "BAD", "UNCERTAIN"} else "UNKNOWN"

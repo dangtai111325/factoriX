@@ -12,7 +12,7 @@ import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { SearchField } from '../../components/common/SearchPicker';
 import { listOutputs, type Output } from '../integrations/outputsApi';
 import { alarmGet, alarmWrite, alarmUrl, type AlarmKind, type AlarmSource, type Condition, type Page, type Rule, type Severity } from './alarmApi';
-import { conditionChoices, ruleInitial, rulePayload, type RuleInput } from './ruleModel';
+import { conditionChoices, conditionDefaults, ruleInitial, rulePayload, type RuleInput } from './ruleModel';
 
 type Preview = { transitions: { transition: string; at: string }[]; state: string };
 const kinds: { value: AlarmKind; label: string }[] = [
@@ -96,7 +96,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
   }, [rule?.id]);
 
   function changeCondition(condition: Condition) {
-    update({ condition, threshold: condition === 'BOOLEAN' ? true : condition === 'STATE' ? '' : null, clear_threshold: null });
+    update(conditionDefaults(condition));
   }
   async function previewRule() {
     setError(''); setPreview(null);
@@ -133,7 +133,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
           <Select className="mt-1" value={draft.source_kind} onChange={e => {
             const kind = e.target.value as AlarmKind;
             setSource(null); setQuery(''); setPages([null]);
-            update({ source_kind: kind, source_id: '', condition: conditionChoices(kind)[0], threshold: null, clear_threshold: null });
+            update({ source_kind: kind, source_id: '', ...conditionDefaults(conditionChoices(kind)[0]) });
           }}>{kinds.map(kind => <option key={kind.value} value={kind.value}>{kind.label}</option>)}</Select>
         </label>
         <SearchField label="Search alarm sources" placeholder="Name or path" value={query} onChange={value => { setQuery(value); setPages([null]); }} />
@@ -143,7 +143,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
         <div className="max-h-48 overflow-auto divide-y divide-fx-border">
           {sources?.items.map(item => <button type="button" key={item.id} aria-pressed={draft.source_id === item.id}
             className="block w-full rounded-control p-2 text-left hover:bg-fx-bg-soft aria-pressed:bg-[#FFF0F1] aria-pressed:text-[#A61119] focus-visible:outline-fx-primary [overflow-wrap:anywhere]" onClick={() => {
-              setSource(item); update({ source_id: item.id, condition: conditionChoices(draft.source_kind, item.data_type)[0], threshold: null, clear_threshold: null });
+              setSource(item); update({ source_id: item.id, ...conditionDefaults(conditionChoices(draft.source_kind, item.data_type)[0]) });
             }}><strong>{item.label}</strong><span className="block text-xs text-fx-muted">{item.path} · {item.data_type} {item.unit || ''} · {item.origin_id}</span></button>)}
         </div>
         <div className="flex items-center gap-2">
@@ -185,7 +185,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
       <div className="grid gap-3 sm:grid-cols-2">
         {(['activation_delay_ms', 'clear_delay_ms'] as const).map(field => <label className="text-xs" key={field}>
           {field === 'activation_delay_ms' ? 'Activation delay (ms)' : 'Clear delay (ms)'}
-          <NumberInput min={0} step={1} className="mt-1" value={draft[field]}
+          <NumberInput min={0} max={86_400_000} step={1} className="mt-1" value={draft[field]}
             onChange={e => update({ [field]: Number(e.target.value) })} />
         </label>)}
         <label className="text-xs">Severity<Select className="mt-1" value={draft.severity} onChange={e => update({ severity: e.target.value as Severity })}>

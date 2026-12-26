@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from uuid import UUID
 
 from factorix.application.data_api.model_contracts import _body
 from factorix.application.live.latest_api import latest_states
+from factorix.application.health.health_service import collector_report_state
+from factorix.domain.health import effective_connection_health, heartbeat_fresh
 from factorix.domain.signal_state import canonical_stale_after_ms
 from factorix.modules.common import fetch_all
 from factorix.modules.storage_bindings import extract_field
@@ -49,7 +52,7 @@ def valid_source(rule, source):
     if rule.condition == "BOOLEAN":
         return source["data_type"] in {"bool", "boolean"}
     if rule.condition == "STATE":
-        return source["data_type"] in {"string", "text"}
+        return source["data_type"] in {"string", "enum", "text"}
     return True
 
 
@@ -58,10 +61,22 @@ async def readings(session, tenant, rules, now):
     for rule in rules:
         required.setdefault(rule["source_kind"], set()).add(rule["source_id"])
     result = {}
+    collector = {}
+    if required.keys() & {"connection", "system"}:
+        rows = await fetch_all(session, """SELECT health,last_heartbeat,queues_json
+            FROM collector_runtime_status WHERE role='acquisition'
+            ORDER BY last_heartbeat DESC NULLS LAST LIMIT 1""", {})
+        collector = rows[0] if rows else {}
     for kind, ids in required.items():
         params = {"tenant": tenant, "ids": list(ids)}
         if kind == "signal":
             for row in await latest_states(session, tenant, list(ids)):
+                if row.get("origin") != "LIVE":
+                    continue
+                stamp = row.get("last_acquired_at") or row.get("received_time")
+                acquired = datetime.fromisoformat(stamp.replace("Z", "+00:00")) if isinstance(stamp, str) else stamp
+                if acquired is None or acquired.tzinfo is None or acquired > now:
+                    continue
                 value = row.get("value_json")
                 if isinstance(value, dict) and "v" in value:
                     value = value["v"]
@@ -98,7 +113,7 @@ async def readings(session, tenant, rules, now):
                 value = None
                 quality = "UNKNOWN"
                 freshness = "NO_DATA"
-                if proof:
+                if proof and row["sampled_at"] and row["sampled_at"] <= now:
                     found, value = extract_field(_body(row["body_text"]), row["field_path"])
                     outcome = (row["field_outcomes"] or {}).get(row["field_path"], {})
                     quality = "GOOD" if found and outcome.get("quality") == "GOOD" else "BAD"
@@ -111,30 +126,53 @@ async def readings(session, tenant, rules, now):
                 if not isinstance(value, (bool, int, float, str)):
                     value = None
                 result[kind, row["point_id"]] = Sample(at=now, value=value, quality=quality, freshness=freshness)
-        elif kind in {"edge", "connection"}:
-            query = (
-                "SELECT id,link_status AS health FROM fleet_installations WHERE enrollment_state='CONFIRMED' AND revoked_at IS NULL"
-                if kind == "edge"
-                else "SELECT id,health FROM connections WHERE status='ACTIVE' AND archived_at IS NULL"
-            )
-            rows = await fetch_all(session, query + " AND tenant_id=:tenant AND id=ANY(CAST(:ids AS uuid[]))", params)
+        elif kind == "edge":
+            from factorix.application.fleet.service import HEARTBEAT_OFFLINE_AFTER_S
+
+            rows = await fetch_all(session, """SELECT id, link_status, last_seen_at FROM fleet_installations
+                WHERE tenant_id=:tenant AND enrollment_state='CONFIRMED' AND revoked_at IS NULL
+                  AND id=ANY(CAST(:ids AS uuid[]))""", params)
             for row in rows:
-                health = str(row.get("health") or "UNKNOWN").upper()
-                result[kind, row["id"]] = Sample(
-                    at=now, value=health, quality="GOOD" if health != "UNKNOWN" else "UNKNOWN", freshness="FRESH"
-                )
+                status = row["link_status"]
+                if status == "ONLINE":
+                    seen = row["last_seen_at"]
+                    if seen and seen > now:
+                        status = "UNKNOWN"
+                    elif not seen or (now - seen).total_seconds() > HEARTBEAT_OFFLINE_AFTER_S:
+                        status = "OFFLINE"
+                result[kind, row["id"]] = Sample(at=now, value=status, quality="GOOD", freshness="FRESH")
+        elif kind == "connection":
+            rows = await fetch_all(session, """SELECT c.id, c.status, c.health,
+                    EXISTS (SELECT FROM signal_bindings b JOIN source_fields f ON f.id=b.source_field_id
+                            JOIN acquisition_jobs j ON j.id=f.acquisition_job_id
+                            JOIN signal_definitions s ON s.id=b.signal_id AND s.tenant_id=c.tenant_id AND s.status='ACTIVE'
+                            WHERE j.connection_id=c.id AND j.enabled AND b.enabled AND b.valid_to IS NULL) AS bound
+                FROM connections c WHERE c.tenant_id=:tenant AND c.status='ACTIVE'
+                  AND c.archived_at IS NULL AND c.id=ANY(CAST(:ids AS uuid[]))""", params)
+            heartbeat = collector.get("last_heartbeat")
+            runtime = (collector.get("queues_json") or {}).get("runtime")
+            online = (heartbeat and heartbeat <= now and collector.get("health") in {"HEALTHY", "ONLINE", "DEGRADED", "ACTIVE"}
+                      and collector_report_state(heartbeat, runtime, now).current)
+            for row in rows:
+                status = effective_connection_health(status=row["status"], health=row["health"],
+                    active_bindings=int(row["bound"]), edge_health="ONLINE" if online else "UNKNOWN")
+                known = status in {"HEALTHY", "DEGRADED"}
+                result[kind, row["id"]] = Sample(at=now, value=status, quality="GOOD" if known else "UNKNOWN",
+                    freshness="FRESH" if known else "UNKNOWN")
         elif kind == "system":
-            rows = await fetch_all(session, "SELECT health,last_heartbeat FROM collector_runtime_status", {})
-            known = [r for r in rows if r["last_heartbeat"] and 0 <= (now - r["last_heartbeat"]).total_seconds() <= 20]
-            health = (
-                "UNKNOWN"
-                if not known
-                else ("DOWN" if any(r["health"] in {"DOWN", "OFFLINE"} for r in known) else "ONLINE")
-            )
+            beat = collector.get("last_heartbeat")
+            health = "UNKNOWN"
+            freshness = "NO_DATA"
+            quality = "UNKNOWN"
+            if beat and beat <= now:
+                freshness = "FRESH" if heartbeat_fresh(beat, now) else "STALE"
+                health = str(collector.get("health") or "UNKNOWN").upper()
+                if health in {"DOWN", "OFFLINE", "DEGRADED", "UNHEALTHY"}:
+                    quality = "BAD"
+                elif health in {"HEALTHY", "ONLINE", "ACTIVE"}:
+                    quality = "GOOD"
             for sid in ids:
-                result[kind, sid] = Sample(
-                    at=now, value=health, quality="UNKNOWN" if health == "UNKNOWN" else "GOOD", freshness="FRESH"
-                )
+                result[kind, sid] = Sample(at=now, value=health, quality=quality, freshness=freshness)
     # Attach only a proven direct acquisition dependency. A model with competing
     # upstream causes remains ungrouped; a coincident failure is insufficient.
     affected = {sid for (kind,sid),sample in result.items() if kind=="signal" and sample.freshness=="STALE"}

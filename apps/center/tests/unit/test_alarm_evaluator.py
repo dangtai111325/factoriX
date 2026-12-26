@@ -70,3 +70,83 @@ def test_restart_cannot_extend_pending_timer_and_false_is_a_value():
 def test_invalid_rule_config(change):
     with pytest.raises(ValidationError):
         RuleDraft.model_validate({**RULE.model_dump(), **change})
+
+
+@pytest.mark.parametrize("kind,condition,failed,indeterminate,recovered", [
+    ("connection", "CONNECTION_LOST", "DEGRADED", "IDLE", "HEALTHY"),
+    ("edge", "EDGE_OFFLINE", "OFFLINE", "AUTH_ERROR", "ONLINE"),
+])
+def test_status_alarm_needs_explicit_fresh_recovery(kind, condition, failed, indeterminate, recovered):
+    rule = RuleDraft(name="Link", source_kind=kind, source_id=uuid4(), condition=condition)
+    request = Preview(rule=rule, samples=[sample(0, failed), sample(1, indeterminate),
+        sample(2, recovered, freshness="STALE"), sample(3, recovered)])
+    assert [(r["transition"], r["at"]) for r in preview(request)["transitions"]] == [
+        ("ACTIVATE", sample(0, failed).at), ("CLEAR", sample(3, recovered).at)]
+
+
+@pytest.mark.parametrize("kind,condition", [
+    ("model_field", "MODEL_INVALID"), ("signal", "BAD_QUALITY"), ("system", "BAD_QUALITY"),
+])
+def test_quality_recovery_uses_current_evidence_not_last_value(kind, condition):
+    rule = RuleDraft(name="Quality", source_kind=kind, source_id=uuid4(), condition=condition)
+    # False is a valid field result. Missing committed data can have a null value.
+    view = preview(Preview(rule=rule, samples=[sample(0, None, "BAD", "NO_DATA"),
+        sample(1, None, "BAD"), sample(2, None, "UNKNOWN"), sample(3, False, "GOOD", "STALE"),
+        sample(4, False)]))
+    assert [r["at"] for r in view["transitions"]] == [sample(1, None).at, sample(4, False).at]
+    assert view["state"] == "NORMAL"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,raw,age,expected", [
+    ("system", "DOWN", 1, ("DOWN", "BAD", "FRESH")),
+    ("system", "DEGRADED", 1, ("DEGRADED", "BAD", "FRESH")),
+    ("system", "HEALTHY", 1, ("HEALTHY", "GOOD", "FRESH")),
+    ("system", "HEALTHY", 100, ("HEALTHY", "GOOD", "STALE")),
+    ("system", "HEALTHY", -1, ("UNKNOWN", "UNKNOWN", "NO_DATA")),
+    ("system", None, None, ("UNKNOWN", "UNKNOWN", "NO_DATA")),
+    ("edge", "ONLINE", 21, ("OFFLINE", "GOOD", "FRESH")),
+    ("edge", "ONLINE", 20, ("ONLINE", "GOOD", "FRESH")),
+    ("connection", "DEGRADED", 1, ("DEGRADED", "GOOD", "FRESH")),
+    ("connection", "HEALTHY", 100, ("UNKNOWN", "UNKNOWN", "UNKNOWN")),
+])
+async def test_owner_source_evidence(monkeypatch, kind, raw, age, expected):
+    from unittest.mock import AsyncMock
+    from factorix.application.alarms import sources
+
+    sid = uuid4()
+    at = START - timedelta(seconds=age) if age is not None else None
+    rows = [{"id": sid, "health": raw, "status": "ACTIVE", "bound": True, "link_status": raw,
+             "heartbeat": at, "last_heartbeat": at, "last_seen_at": at}] if raw else []
+    monkeypatch.setattr(sources, "fetch_all", AsyncMock(return_value=rows))
+    found = await sources.readings(None, uuid4(), [{"source_kind": kind, "source_id": sid}], START)
+    observed = found[kind, sid]
+    assert (observed.value, observed.quality, observed.freshness) == expected
+
+
+@pytest.mark.asyncio
+async def test_latest_owner_rule_ignores_non_live_evidence(monkeypatch):
+    from unittest.mock import AsyncMock
+    from factorix.application.alarms import sources
+
+    ids = [uuid4() for _ in range(5)]
+    rows = [{"signal_id": sid, "value_json": {"v": True}, "quality": "GOOD", "freshness": "FRESH",
+             "origin": origin, "last_acquired_at": stamp} for sid, origin, stamp in zip(ids,
+                ["LIVE", "REPLAYED", "TEST", "LIVE", "LIVE"],
+                [START.isoformat(), START, START, None, START + timedelta(seconds=1)])]
+    monkeypatch.setattr(sources, "latest_states", AsyncMock(return_value=rows))
+    observed = await sources.readings(None, uuid4(), [{"source_kind": "signal", "source_id": sid} for sid in ids], START)
+    assert list(observed) == [("signal", ids[0])]
+
+
+@pytest.mark.parametrize("direction,activation,band,normal,at_clear,beyond_clear", [
+    ("HIGH_HIGH", 90, 2, 91, 88, 87), ("LOW_LOW", 50, 5, 49, 55, 56),
+])
+def test_effective_deadband_matches_clear_boundary_saved_in_journal(direction, activation, band, normal, at_clear, beyond_clear):
+    from factorix.application.alarms.evaluator import clear_threshold
+
+    rule = RuleDraft(name="Band", source_kind="signal", source_id=uuid4(), condition=direction,
+                     threshold=activation, deadband=band)
+    assert clear_threshold(rule) == at_clear
+    events = preview(Preview(rule=rule, samples=[sample(0, normal), sample(1, at_clear), sample(2, beyond_clear)]))
+    assert [row["at"] for row in events["transitions"]] == [sample(0, normal).at, sample(2, beyond_clear).at]

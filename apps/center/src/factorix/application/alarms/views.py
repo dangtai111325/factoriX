@@ -67,7 +67,7 @@ def incident_view(r, *, ack):
         )
     } | {
         "value": r["value_json"],
-        "can_ack": ack and not r["replica"] and r["acked_at"] is None,
+        "can_ack": ack and not r["replica"] and r["state"] in {"ACTIVE", "CLEARED"} and r["acked_at"] is None,
         "group_size": r.get("group_size", 1),
         "link_state": r.get("link_state", "LOCAL"),
     }

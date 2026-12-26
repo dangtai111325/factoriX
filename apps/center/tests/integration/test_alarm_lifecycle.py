@@ -108,6 +108,12 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
                 "ADMIN_CLOSE",
             ]
             assert (await views.counts(s, p["tenant"]))["active"] == 0
+            closed_row = next(row for row in (await views.incidents(s, views.args(p["tenant"]), can_ack=True))["items"]
+                              if row["state"] == "CLOSED")
+            assert not closed_row["can_ack"]
+            with pytest.raises(AppError) as denied:
+                await service.ack(s, p["tenant"], p["actor"], closed_row["id"], "After closure", closed_row["revision"])
+            assert denied.value.status == 409
             # Both short edges were actually sampled in one ingestion commit. The current
             # value alone is normal; retaining only that final row would lose the incident.
             from factorix.application.alarms.capture import capture
@@ -116,7 +122,7 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             await service.save_rule(s, p["tenant"], p["actor"], zero, rule_id=rule["id"], expected_revision=2)
             connection = await s.connection()
             driver = (await connection.get_raw_connection()).driver_connection
-            now = datetime.now(timezone.utc)
+            now = datetime.now(timezone.utc) - timedelta(seconds=10)  # owner evaluator backlog
 
             def event(name, offset, value):
                 at = now - timedelta(milliseconds=offset)
@@ -133,7 +139,7 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
 
             high, clear = event("captured-high", 220, 1600), event("captured-clear", 20, 1400)
             await sql(
-                "UPDATE alarm_rules SET updated_at=clock_timestamp()-interval '1 second' WHERE id=:id", id=rule["id"]
+                "UPDATE alarm_rules SET updated_at=clock_timestamp()-interval '11 seconds' WHERE id=:id", id=rule["id"]
             )
             await capture(driver, p["tenant"], [clear], {p["signal"]: [high]}, {p["signal"]: {}})
             await service.tick(s, p["worker"])
@@ -223,6 +229,15 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             assert len(copied) == 3 and all(not i["can_ack"] for i in copied)
             with pytest.raises(AppError):
                 await service.ack(s, p["ct"], p["actor"], copied[0]["id"], "", copied[0]["revision"])
+            # Center must infer a lost Edge even before the periodic fleet sweep updates its row.
+            from factorix.application.alarms.sources import readings
+            await sql("UPDATE fleet_installations SET last_seen_at=clock_timestamp()-interval '21 seconds' WHERE id=:fleet")
+            targets = [{"source_kind": "edge", "source_id": p["fleet"]},
+                       {"source_kind": "connection", "source_id": uuid4()},
+                       {"source_kind": "system", "source_id": p["center"]}]
+            samples = await readings(s, p["ct"], targets, datetime.now(timezone.utc))
+            assert samples["edge", p["fleet"]].value == "OFFLINE"
+            assert samples["system", p["center"]].freshness == "NO_DATA"
             await sql("UPDATE fleet_installations SET link_status='OFFLINE' WHERE id=:fleet")
             assert (await views.incidents(s, views.args(p["ct"])))["items"][0]["link_state"] == "LAST_KNOWN"
             await sql("UPDATE peer_trust SET state='REVOKED',revoked_at=now() WHERE id=:recv")
@@ -239,6 +254,20 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             await service.process_rule(s,record,Sample(at=t+timedelta(seconds=1),value=1550,quality="GOOD",freshness="FRESH"),1,p["worker"])
             shown=(await views.incidents(s,views.args(p["tenant"],state="active")))["items"]
             assert [x["condition"] for x in shown]==["HIGH"]
+            # Old measurements cannot naturally clear an incident from a different epoch.
+            old_active = shown[0]["id"]
+            high_rule = await service.rule_record(s, p["tenant"], shown[0]["rule_id"], lock=True)
+            # Existing deployments may have an active incident but no epoch in runtime.
+            high_rule["runtime"].pop("epoch", None)
+            await service.process_rule(s, high_rule, Sample(at=t+timedelta(seconds=3), value=1400,
+                quality="GOOD", freshness="FRESH"), 2, p["worker"])
+            old_events = (await views.timeline(s, p["tenant"], incident_id=old_active))["items"]
+            assert old_events[0]["transition"] == "ADMIN_CLOSE" and old_events[0]["origin_epoch"] == 1
+            assert old_events[0]["note"] == "Telemetry epoch changed"
+            await service.process_rule(s, high_rule, Sample(at=t+timedelta(seconds=4), value=1700,
+                quality="GOOD", freshness="FRESH"), 2, p["worker"])
+            new_active = (await views.incidents(s, views.args(p["tenant"], state="active")))["items"]
+            assert len(new_active) == 1 and new_active[0]["origin_epoch"] == 2 and new_active[0]["id"] != old_active
             await s.rollback()
     finally:
         await engine.dispose()

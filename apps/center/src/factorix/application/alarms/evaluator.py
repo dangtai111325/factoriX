@@ -5,21 +5,42 @@ from datetime import datetime, timedelta
 from .contracts import Preview, RuleDraft, Sample
 
 
+def clear_threshold(rule: RuleDraft):
+    if rule.condition not in {"HIGH", "HIGH_HIGH", "LOW", "LOW_LOW"}:
+        return None
+    if rule.clear_threshold is not None:
+        return rule.clear_threshold
+    band = rule.deadband or 0
+    return rule.threshold - band if rule.condition.startswith("HIGH") else rule.threshold + band
+
+
 def evidence(rule: RuleDraft, sample: Sample, active: bool) -> bool | None:
     """True means the pending edge still holds; None means no continuous evidence."""
     condition = rule.condition
     if condition == "BAD_QUALITY":
-        if sample.quality == "UNKNOWN":
+        if sample.freshness != "FRESH" or sample.quality not in {"GOOD", "BAD", "UNCERTAIN"}:
             return None
         abnormal = sample.quality in {"BAD", "UNCERTAIN"}
     elif condition == "STALE":
         if sample.freshness in {"UNKNOWN", "NO_DATA"}:
             return None
         abnormal = sample.freshness == "STALE"
-    elif condition in {"CONNECTION_LOST", "EDGE_OFFLINE", "MODEL_INVALID"}:
-        if sample.value in {None, "UNKNOWN", "NO_DATA"}:
+    elif condition == "MODEL_INVALID":
+        if sample.freshness != "FRESH" or sample.quality not in {"GOOD", "BAD", "UNCERTAIN"}:
             return None
-        abnormal = sample.value in {"INCOMPLETE", "INVALID", "LOST", "OFFLINE", "DOWN", "UNHEALTHY"}
+        abnormal = sample.quality != "GOOD"
+    elif condition in {"CONNECTION_LOST", "EDGE_OFFLINE"}:
+        if sample.freshness != "FRESH" or sample.quality != "GOOD":
+            return None
+        if condition == "CONNECTION_LOST":
+            failed = {"DEGRADED", "DOWN", "OFFLINE", "DISCONNECTED", "LOST", "UNHEALTHY"}
+            healthy = {"HEALTHY", "UP", "ONLINE"}
+        else:
+            failed = {"OFFLINE"}
+            healthy = {"ONLINE"}
+        if sample.value not in failed | healthy:
+            return None
+        abnormal = sample.value in failed
     else:
         if sample.quality != "GOOD" or sample.freshness != "FRESH" or sample.value is None:
             return None
@@ -33,9 +54,7 @@ def evidence(rule: RuleDraft, sample: Sample, active: bool) -> bool | None:
             high = condition.startswith("HIGH")
             threshold = rule.threshold
             if active:
-                clear = rule.clear_threshold
-                if clear is None:
-                    clear = threshold - (rule.deadband or 0) if high else threshold + (rule.deadband or 0)
+                clear = clear_threshold(rule)
                 return sample.value < clear if high else sample.value > clear
             return sample.value > threshold if high else sample.value < threshold
     return not abnormal if active else abnormal
