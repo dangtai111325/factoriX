@@ -785,7 +785,7 @@ export const KnowledgeGraphPage: React.FC = () => {
     );
   }
 
-  if (resources.length === 0) {
+  if (resources.length === 0 && mode === 'Structure') {
     return (
       <div className="space-y-3">
         <h1 className="fx-page-title">Knowledge Graph</h1>
@@ -851,11 +851,16 @@ export const KnowledgeGraphPage: React.FC = () => {
             )}
           </nav>
           <h1 className="fx-page-title">{focus ? `Knowledge Graph: ${focus.name}` : 'Knowledge Graph'}</h1>
-          <p className="fx-page-subtitle">
-            {viewResources.length} {viewResources.length === 1 ? 'resource' : 'resources'} · {groupCount}{' '}
-            {groupCount === 1 ? 'resource with data' : 'resources with data'} · {signalTotal}{' '}
-            {signalTotal === 1 ? 'signal' : 'signals'}
-          </p>
+          {mode === 'Structure' ? <>
+            <p className="fx-page-subtitle">
+              Visible in tree · {viewResources.length} {viewResources.length === 1 ? 'resource' : 'resources'} · {groupCount}{' '}
+              {groupCount === 1 ? 'resource with data' : 'resources with data'} · {signalTotal}{' '}
+              {signalTotal === 1 ? 'signal' : 'signals'}
+            </p>
+            <p className="text-xs text-fx-muted">Expand a branch to show its children and their signals.</p>
+          </> : <p className="fx-page-subtitle">
+            {mode === 'Data flow' ? 'Source data flow' : 'Source dependencies'} · Select a source to explore its recorded links.
+          </p>}
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -902,7 +907,7 @@ export const KnowledgeGraphPage: React.FC = () => {
               </span>
             </div>
           )}
-          <div
+          {mode === 'Structure' && <div
             role="status"
             aria-busy={viewLine.tone === 'loading' || undefined}
             className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-semibold ${
@@ -919,7 +924,7 @@ export const KnowledgeGraphPage: React.FC = () => {
               <Activity className="w-4 h-4" aria-hidden="true" />
             )}
             <span>{viewLine.text}</span>
-          </div>
+          </div>}
           {!focus && roots.length > BRANCH_PAGE * (branchPages[''] ?? 1) && (
             <button type="button" className="fx-btn-secondary" onClick={() => setPage('', (branchPages[''] ?? 1) + 1)}>
               More roots
@@ -947,11 +952,11 @@ export const KnowledgeGraphPage: React.FC = () => {
       </div>
 
       <nav aria-label="Graph mode" className="flex flex-wrap gap-2">
-        <button type="button" disabled={!back.length} className="fx-btn-secondary" onClick={goBack}>Back</button>
-        <select aria-label="Graph origin" value={origin} onChange={e=>{remember();setOrigin(e.target.value);setRevealId('');setBranchPages({});setSelected(null);}}>
+        <Button type="button" size="sm" variant="secondary" disabled={!back.length} onClick={goBack}>Back</Button>
+        <select className="h-8 rounded-control border border-[#D4DFEC] bg-white px-2 text-[12px] text-[#334568]" aria-label="Graph origin" value={origin} onChange={e=>{remember();setOrigin(e.target.value);setRevealId('');setBranchPages({});setSelected(null);}}>
           <option value="">All origins</option>{[...origins].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>{(['Structure','Data flow','Dependencies'] as const).map(m=>
-        <button key={m} type="button" aria-pressed={m===mode} className={m===mode?'fx-btn-primary':'fx-btn-secondary'}
-          onClick={()=>{if(m!==mode){remember();setMode(m);}}}>{m}</button>)}</nav>
+        <Button key={m} type="button" size="sm" variant={m===mode?'primary':'secondary'} aria-pressed={m===mode}
+          onClick={()=>{if(m!==mode){remember();setMode(m);}}}>{m}</Button>)}</nav>
       {mode!=='Structure' && <PointGraph initialPointId={searchParams.get('pointId') || undefined} mode={mode} assetId={focus?.id} originId={origin && origin!=='local'?origin:undefined}/>}
       {focusParam && !focus && (
         <p role="status" className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800">

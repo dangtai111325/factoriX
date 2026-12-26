@@ -1,4 +1,6 @@
 import React, {useEffect,useMemo,useRef,useState} from 'react';
+import { Button } from '../../components/common/Button';
+import { Check, ListFilter } from 'lucide-react';
 import {api} from '../../api/client';
 import {subscribeSignals,type LatestMsg} from '../../lib/liveStream';
 import {useApp} from '../../store/AppContext';
@@ -7,6 +9,7 @@ import {checkBindings,sourcePath,type Kind,type Source} from './api';
 import {SourceInspector} from './SourceInspector';
 import {allMatches} from './selection';
 
+const control = 'h-8 rounded-control border border-[#D4DFEC] bg-white px-2 text-[12px] text-[#334568] focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/25';
 interface Props {
   onChoose:(sources:Source[])=>void; max?:number; kind?:Kind; assetId?:string; originId?:string;
   historyOnly?:boolean; dataType?:string; title?:string;
@@ -100,47 +103,47 @@ export function SharedSourcePicker({onChoose,max=1,kind:fixedKind,assetId,origin
     }catch(e){if(!ctrl.signal.aborted)setError(e instanceof Error?e.message:'Source lookup failed.');}
     finally{if(!ctrl.signal.aborted)setWork(false);}
   }
-  return <section aria-label={title} className="rounded-lg border bg-white p-3 space-y-2 text-sm">
-    <h3 className="font-semibold">{title}</h3><div className="flex flex-wrap gap-2">
+  return <section aria-label={title} className="space-y-3 rounded-lg border border-[#D4DFEC] bg-white p-3 text-[13px] text-[#111B37]">
+    <h3 className="flex items-center gap-2 font-semibold"><ListFilter size={16} className="text-[#657794]"/>{title}</h3><div className="flex flex-wrap gap-2">
       <input type="search" value={q} placeholder="Search origin, asset, signal or field" aria-label="Search sources"
-        className="min-w-0 flex-1 rounded border px-2 py-1" onChange={e=>setQ(e.target.value)}/>
-      {!fixedKind && <select aria-label="Source kind" value={kind} onChange={e=>setKind(e.target.value as Kind|'')}>
+        className={control+" min-w-0 flex-1"} onChange={e=>setQ(e.target.value)}/>
+      {!fixedKind && <select className={control} aria-label="Source kind" value={kind} onChange={e=>setKind(e.target.value as Kind|'')}>
         <option value="">All kinds</option><option value="signal">Signals</option><option value="model_field">Model fields</option></select>}</div>
     <div className="flex flex-wrap gap-2">
-      {!originId && origins.size>0 && <select aria-label="Origin" value={origin} onChange={e=>{setOrigin(e.target.value);setAsset('');}}>
+      {!originId && origins.size>0 && <select className={control} aria-label="Origin" value={origin} onChange={e=>{setOrigin(e.target.value);setAsset('');}}>
         <option value="">All origins</option>{[...origins].map(([id,name])=><option key={id} value={id}>{name}</option>)}</select>}
-      {!assetId && <select aria-label="Factory, zone or asset" className="max-w-64" value={asset} onChange={e=>setAsset(e.target.value)}>
+      {!assetId && <select aria-label="Factory, zone or asset" className={control+" max-w-64"} value={asset} onChange={e=>setAsset(e.target.value)}>
         <option value="">All assets</option>{resources.filter(r=>!origin || (r.originInstallationId || profile?.installation_id)===origin).map(r=>
           <option key={r.id} value={r.id}>{r.originLabel || profile?.display_name} · {r.name} · {r.code}</option>)}</select>}
-      <select aria-label="Quality or freshness" value={quality} onChange={e=>setQuality(e.target.value)}>
+      <select className={control} aria-label="Quality or freshness" value={quality} onChange={e=>setQuality(e.target.value)}>
         <option value="">All qualities</option>{['GOOD','BAD','UNCERTAIN','STALE','NO_DATA'].map(v=><option key={v}>{v}</option>)}</select>
-      {!dataType && <input className="rounded border px-2 w-28" aria-label="Data type" placeholder="Data type" value={dtype} onChange={e=>setDtype(e.target.value)}/>}
-      <input className="rounded border px-2 w-28" aria-label="Protocol" placeholder="Protocol" value={protocol} onChange={e=>setProtocol(e.target.value)}/>
-      {!historyOnly && <label><input type="checkbox" checked={history} onChange={e=>setHistory(e.target.checked)}/> Has history</label>}
+      {!dataType && <input className={control+" w-28"} aria-label="Data type" placeholder="Data type" value={dtype} onChange={e=>setDtype(e.target.value)}/>}
+      <input className={control+" w-28"} aria-label="Protocol" placeholder="Protocol" value={protocol} onChange={e=>setProtocol(e.target.value)}/>
+      {!historyOnly && <label className="flex items-center gap-1.5 text-[12px] text-[#334568]"><input type="checkbox" checked={history} onChange={e=>setHistory(e.target.checked)}/> Has history</label>}
     </div>
     {(error || pageError) && <p role="alert">{error || pageError} <button type="button" onClick={()=>setReload(n=>n+1)}>Reload</button></p>}
-    <ul ref={list} className="max-h-72 overflow-auto divide-y">{page?.items.map(s=>{
+    <ul ref={list} className="max-h-72 overflow-auto divide-y divide-[#E3EAF3] rounded border border-[#E3EAF3]">{page?.items.map(s=>{
       const pushed=live[s.point_id], value=pushed?pushed.value:s.preview?.value;
-      return <li data-signal={s.kind==='signal'?s.point_id:undefined} className="flex items-center gap-2 py-1" key={s.point_id}>
+      return <li data-signal={s.kind==='signal'?s.point_id:undefined} className="flex items-center gap-2 px-2 py-2 hover:bg-[#F9FAFD]" key={s.point_id}>
         <label className="flex flex-1 items-center gap-2 min-w-0"><input type="checkbox" checked={selected.has(s.point_id)}
           disabled={work || (maximum>1 && selected.size>=maximum && !selected.has(s.point_id))} onChange={()=>toggle(s)}/>
-          <span>{s.label}<small className="block text-slate-500">{sourcePath(s)} · {s.data_type}{s.unit?' · '+s.unit:''}</small>
-            <small>{value==null?'—':String(value)} · {pushed?.effective_status || s.preview?.quality || 'No reading'} · {pushed?.freshness || s.preview?.freshness || '—'}</small></span></label>
-        <button type="button" className="underline" onClick={()=>setInspect(s.point_id)}>Inspect</button></li>;
+          <span>{s.label}<small className="block text-[12px] text-[#657794]">{sourcePath(s)} · {s.data_type}{s.unit?' · '+s.unit:''}</small>
+            <small className="text-[12px] text-[#657794]">{value==null?'—':String(value)} · {pushed?.effective_status || s.preview?.quality || 'No reading'} · {pushed?.freshness || s.preview?.freshness || '—'}</small></span></label>
+        <Button type="button" size="sm" variant="ghost" onClick={()=>setInspect(s.point_id)}>Inspect</Button></li>;
     })}</ul>
     {!page && !pageError && <p role="status">Loading sources…</p>}
     {page?.items.length===0 && <p>No matching sources.</p>}
     <div className="flex gap-2">
-      {cursors.length>1 && <button type="button" onClick={()=>setNav({filter,cursors:cursors.slice(0,-1)})}>Previous page</button>}
-      {page?.next_cursor && <button type="button" onClick={()=>setNav({filter,cursors:[...cursors,page.next_cursor]})}>Next page</button>}</div>
+      {cursors.length>1 && <Button type="button" size="sm" variant="secondary" onClick={()=>setNav({filter,cursors:cursors.slice(0,-1)})}>Previous page</Button>}
+      {page?.next_cursor && <Button type="button" size="sm" variant="secondary" onClick={()=>setNav({filter,cursors:[...cursors,page.next_cursor]})}>Next page</Button>}</div>
     {maximum>1 && selection.length>0 && <ul aria-label="Selected sources" className="max-h-28 overflow-y-auto">{selection.map(s=>
       <li key={s.point_id}>{sourcePath(s)} <button type="button" disabled={work} onClick={()=>toggle(s)}>Remove</button></li>)}</ul>}
     <div className="flex flex-wrap gap-2">
-      {maximum>1 && <><button type="button" disabled={!page?.items.length || work} onClick={selectPage}>Select this page</button>
-        <button type="button" disabled={!page?.items.length || work} onClick={()=>void run(true)}>Select all matching</button>
+      {maximum>1 && <><Button type="button" size="sm" variant="secondary" disabled={!page?.items.length || work} onClick={selectPage}>Select this page</Button>
+        <Button type="button" size="sm" variant="secondary" disabled={!page?.items.length || work} onClick={()=>void run(true)}>Select all matching</Button>
         <span>Limit {maximum}</span></>}
-      {selection.length>0 && <button type="button" disabled={work} onClick={()=>setSelection([])}>Clear</button>}
-      <button type="button" disabled={!selection.length || work} className="fx-btn-primary" onClick={()=>void run(false)}>Choose ({selection.length})</button>
+      {selection.length>0 && <Button type="button" size="sm" variant="ghost" disabled={work} onClick={()=>setSelection([])}>Clear</Button>}
+      <Button type="button" size="sm" icon={<Check size={14}/>} disabled={!selection.length || work} onClick={()=>void run(false)}>Choose ({selection.length})</Button>
       {work && <span role="status">Checking sources…</span>}</div>
     {inspect && <SourceInspector pointId={inspect} onClose={()=>setInspect(null)}/>}
   </section>;

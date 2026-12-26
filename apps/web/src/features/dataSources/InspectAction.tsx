@@ -1,4 +1,6 @@
 import React, {useEffect,useState} from 'react';
+import {Button} from '../../components/common/Button';
+import {ScanSearch,Calculator} from 'lucide-react';
 import {api} from '../../api/client';
 import type {Source} from './api';
 import {SourceInspector} from './SourceInspector';
@@ -18,8 +20,8 @@ export function InspectAction({signalId,modelId,path,revision}:{signalId?:string
     return ()=>ctrl.abort();
   },[open,signalId,modelId,path,revision]);
   const id=signalId || resolved;
-  return <><button type="button" className="text-xs underline text-blue-700" onClick={()=>{setOpen(true);}}
-    aria-label={modelId?'Explain field calculation':'Inspect source'}>{modelId?'ƒx · Calculation':'Inspect source'}</button>
+  return <><Button type="button" size="sm" variant="ghost" icon={modelId?<Calculator size={14}/>:<ScanSearch size={14}/>} onClick={()=>{setOpen(true);}}
+    aria-label={modelId?'Explain field calculation':'Inspect source'}>{modelId?'Calculation':'Inspect source'}</Button>
     {open && id && <SourceInspector pointId={id} initialTab={modelId?'Calculation':'Overview'} onClose={()=>setOpen(false)}/>}
     {open && !id && <span role="status">{error || 'Resolving field…'} <button onClick={()=>setOpen(false)} type="button">Close</button></span>}</>;
 }

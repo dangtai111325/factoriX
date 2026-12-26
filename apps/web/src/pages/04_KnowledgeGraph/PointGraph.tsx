@@ -1,3 +1,5 @@
+import { Button } from '../../components/common/Button';
+import { ArrowLeft, Search, ScanSearch, Network, Map as MapIcon } from 'lucide-react';
 import React, {useEffect,useMemo,useState} from 'react';
 import {ReactFlow,Controls,Background,MiniMap,Position,MarkerType} from '@xyflow/react';
 import {api} from '../../api/client';
@@ -79,20 +81,20 @@ export function PointGraph({mode,assetId,originId,initialPointId}:{mode:'Data fl
   const choose=(next:Source)=>{if(source&&source.point_id!==next.point_id)setHistory(old=>[...old,source]);setSource(next);setPick(false);};
   return <section className="space-y-3">
     <div className="flex flex-wrap items-center gap-2">
-      {history.length>0 && <button type="button" className="fx-btn-secondary" onClick={()=>{setSource(history[history.length-1]);setHistory(history.slice(0,-1));}}>Back</button>}
-      {source && <><button type="button" className="fx-btn-secondary" onClick={()=>setPick(!pick)}>Choose source</button>
-        <button type="button" className="fx-btn-secondary" onClick={()=>setInspect(true)}>Inspect {source.label}</button></>}
-      {evidence && <select aria-label="Direction" value={direction} onChange={e=>setDirection(e.target.value)}>
+      {history.length>0 && <Button type="button" size="sm" variant="secondary" icon={<ArrowLeft size={14}/>} onClick={()=>{setSource(history[history.length-1]);setHistory(history.slice(0,-1));}}>Back</Button>}
+      {source && <><Button type="button" size="sm" variant="secondary" icon={<Search size={14}/>} onClick={()=>setPick(!pick)}>Choose source</Button>
+        <Button type="button" size="sm" variant="secondary" icon={<ScanSearch size={14}/>} onClick={()=>setInspect(true)}>Inspect {source.label}</Button></>}
+      {evidence && <select className="h-8 rounded-control border border-[#D4DFEC] bg-white px-2 text-[12px] text-[#334568]" aria-label="Direction" value={direction} onChange={e=>setDirection(e.target.value)}>
         <option value="both">Both directions</option><option value="upstream">Upstream</option><option value="downstream">Downstream</option></select>}
       {mode==='Data flow' && evidence && [...new Set(evidence.dependencies.map(d=>d.kind+':'+d.relation))].map(g=>
-        <button key={g} type="button" className="fx-btn-secondary" aria-pressed={opened.has(g)}
+        <Button key={g} type="button" size="sm" variant="secondary" icon={<Network size={14}/>} aria-pressed={opened.has(g)}
           onClick={()=>setOpened(old=>{const n=new Set(old);if(n.has(g))n.delete(g);else n.add(g);return n;})}>
-          {opened.has(g)?'Collapse':'Expand'} {g.split(':')[0]}</button>)}
-      {evidence && <button type="button" aria-pressed={map} className="fx-btn-secondary" onClick={()=>setMap(!map)}>Minimap</button>}
+          {opened.has(g)?'Collapse':'Expand'} {g.split(':')[0]}</Button>)}
+      {evidence && <Button type="button" size="sm" variant="secondary" icon={<MapIcon size={14}/>} aria-pressed={map} onClick={()=>setMap(!map)}>Minimap</Button>}
     </div>
     {pick && <SharedSourcePicker assetId={assetId} originId={originId} onChoose={s=>choose(s[0])}/>}
     {id && !evidence && <p role="status">{record?.id===id&&record.error?record.error:'Loading source links…'}</p>}
-    {evidence && <><div className="h-[520px] rounded border bg-slate-50"><ReactFlow key={id+mode} nodes={graph.nodes} edges={graph.edges}
+    {evidence && <><div className="h-[520px] overflow-hidden rounded-lg border border-[#D4DFEC] bg-[#F8FAFC] text-[13px]"><ReactFlow key={id+mode} nodes={graph.nodes} edges={graph.edges}
       fitView fitViewOptions={{padding:0.18,maxZoom:1.15}} nodesConnectable={false} nodesDraggable={false}
       onNodeDoubleClick={(_,n)=>{if(n.id.startsWith('group:')){const g=n.id.slice(6);setOpened(old=>{const next=new Set(old);if(next.has(g))next.delete(g);else next.add(g);return next;});}
         else if(n.id===id)setInspect(true);else{
@@ -103,8 +105,8 @@ export function PointGraph({mode,assetId,originId,initialPointId}:{mode:'Data fl
       {!graph.total && <p>No recorded links visible for this source.</p>}
       {graph.total>limit && <button type="button" className="fx-btn-secondary" onClick={()=>setLimit(limit+20)}>Show more links</button>}
     </>}
-    {evidence?.next_dependency_offset!=null && id && <button type="button" className="fx-btn-secondary"
-      onClick={()=>{setLimit(n=>n+50);setRequestedOffset({id,offset:evidence.next_dependency_offset!});}}>Load more linked objects</button>}
+    {evidence?.next_dependency_offset!=null && id && <Button type="button" size="sm" variant="secondary"
+      onClick={()=>{setLimit(n=>n+50);setRequestedOffset({id,offset:evidence.next_dependency_offset!});}}>Load more linked objects</Button>}
     {inspect && id && <SourceInspector pointId={id} onClose={()=>setInspect(false)}/>}
   </section>;
 }
