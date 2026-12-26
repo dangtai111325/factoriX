@@ -1017,7 +1017,7 @@ async def ingest_catalog_deltas(session: AsyncSession, *, peer: dict[str, Any], 
                     )
                     VALUES (:cid, :tid, :oiid, :oid, :rcid, :name, :st, :sver, CAST(:fields AS jsonb), CAST(:spec AS jsonb), :rev, TRUE, :now)
                     ON CONFLICT (center_id) DO UPDATE SET
-                        mapped_resource_id = COALESCE(EXCLUDED.mapped_resource_id, replica_models.mapped_resource_id),
+                        mapped_resource_id = EXCLUDED.mapped_resource_id,
                         name = EXCLUDED.name, status = EXCLUDED.status, schema_version = EXCLUDED.schema_version,
                         fields_json = EXCLUDED.fields_json, safe_spec_json = EXCLUDED.safe_spec_json,
                         revision = EXCLUDED.revision, accessible = TRUE, updated_at = EXCLUDED.updated_at
