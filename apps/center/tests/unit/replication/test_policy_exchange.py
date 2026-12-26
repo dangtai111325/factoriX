@@ -123,8 +123,10 @@ async def test_center_ack_fence(monkeypatch, revision, rejected):
 
 
 @pytest.mark.asyncio
-async def test_fenced_snapshot_updates_policy_without_inventing_coverage(monkeypatch):
+@pytest.mark.parametrize("unbound_model", [False, True])
+async def test_fenced_snapshot_updates_policy_without_inventing_coverage(monkeypatch, unbound_model):
     source, mapped, origin, resource = (uuid4() for _ in range(4))
+    model = dict(origin_id=uuid4(), center_id=uuid4(), mapped_resource_id=None, data_type="json", unit=None)
     peer = dict(origin_installation_id=origin, origin_tenant_id=uuid4(), tenant_id=uuid4(),
                 peer_trust_id=uuid4(), key_version=1)
     state = dict(desired_policy_revision=2, applied_policy_revision=2, applied_revision=7, export_scope_json={})
@@ -134,7 +136,7 @@ async def test_fenced_snapshot_updates_policy_without_inventing_coverage(monkeyp
     monkeypatch.setattr(live_apply, "fetch_one", find)
     monkeypatch.setattr(live_apply, "fetch_all", AsyncMock(side_effect=[
         [dict(origin_id=source, center_id=mapped, mapped_resource_id=resource, data_type="float64", unit=None)],
-        [], [dict(center_id=resource, mapped_parent_id=None, origin_id=uuid4())],
+        [model] if unbound_model else [], [dict(center_id=resource, mapped_parent_id=None, origin_id=uuid4())],
     ]))
     write = AsyncMock()
     monkeypatch.setattr(live_apply, "execute", write)
@@ -150,4 +152,7 @@ async def test_fenced_snapshot_updates_policy_without_inventing_coverage(monkeyp
     assert "origin_installation_id FROM sync_policies" in find.await_args_list[1].args[1]
     sql, params = write.await_args.args[1:]
     assert "coverage_start" not in sql and "coverage_end" not in sql
-    assert json.loads(params["caps"]) == [{"id": str(mapped), "mode": "LATEST", "streams": []}]
+    expected = [{"id": str(mapped), "mode": "LATEST", "streams": []}]
+    if unbound_model:
+        expected.append({"id": str(model["center_id"]), "mode": "LOCAL_ONLY", "streams": []})
+    assert json.loads(params["caps"]) == expected

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import uuid4
@@ -114,6 +115,9 @@ async def _run_frames(
             else:
                 raise AppError(422, "LIVE_FRAME_NOT_SUPPORTED", "This Live frame is not accepted by Center.")
     except (AppError, LiveProtocolError) as exc:
+        if live_trace.ENABLED:
+            # Only locally generated reason codes. Do not log frame data, peer IDs or tokens.
+            logging.getLogger(__name__).info("Live receiver resync (%s)", exc.code)
         await send(ResyncRequired(session_id, str(exc.code), {"action": "snapshot"}))
         await socket.close(code=1008)
     finally:
