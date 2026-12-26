@@ -42,3 +42,7 @@ The React single-page console: authentication screens, hierarchy and connection 
 - The client does not decide freshness. It displays the verdict the server sent.
 - The editor and the viewer read different endpoints: draft for editing, published for viewing.
 - There is very little front-end test coverage. Treat UI changes as unverified until exercised in a browser.
+
+## Catalog layout
+
+Use the shared CatalogLayoutToggle and useCatalogLayout hook for Data Models, Connections, Edge Instances and the local Dashboards tab. Only the display mode is saved per origin and catalog. With storage blocked the controls remain usable in memory. Keep selection, search, pagination and permission checks independent of display mode. Check keyboard access, mirrored read-only actions and empty results in both layouts.

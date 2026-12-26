@@ -1,3 +1,4 @@
+import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 /**
  * Dashboards (/dashboards): the tenant's dashboards as cards with search, status filter and sort, and a
  * Templates tab for the layouts saved from a dashboard.
@@ -61,6 +62,7 @@ export const DashboardListPage: React.FC = () => {
   const [error, setError] = useState<unknown>(null);
   const [q, setQ] = useState('');
   const [status, setStatus] = useState<StatusFilter>('all');
+  const view = useCatalogLayout('dashboards', 'grid');
   const [sort, setSort] = useState<SortKey>('updated');
   const [view, setView] = useState<ViewTab>('dashboards');
   const [remoteItems, setRemoteItems] = useState<RemoteDashboardItem[]>([]);
@@ -207,6 +209,7 @@ export const DashboardListPage: React.FC = () => {
               <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
                 {`${filtersActive ? `${filtered.length} of ${items.length}` : items.length} dashboard${items.length === 1 ? '' : 's'}`}
               </span>
+              <CatalogLayoutToggle label="Dashboard view" {...view} />
               <button type="button" onClick={() => void load()} disabled={loading} aria-label="Reload" title="Reload" className="p-1.5 rounded text-slate-500 hover:bg-slate-100 disabled:opacity-50">
                 <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
               </button>
@@ -232,9 +235,12 @@ export const DashboardListPage: React.FC = () => {
           ) : loaded && filtered.length === 0 ? (
             <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No dashboard matches the filters.</div>
           ) : (
-            <div role="list" aria-label="Dashboards" className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            <div role="list" aria-label="Dashboards" className={view.layout === 'grid'
+              ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4'
+              : 'divide-y divide-slate-100 rounded-xl border border-fx-border bg-white'}>
               {filtered.map((d) => (
                 <DashboardCard
+                  compact={view.layout === 'list'}
                   key={d.id}
                   d={d}
                   now={now}
@@ -831,6 +837,7 @@ function emptySummary(): DashboardSummary {
 }
 
 const DashboardCard: React.FC<{
+  compact: boolean;
   d: DashboardSummary;
   now: number;
   onOpen: () => void;
@@ -840,7 +847,7 @@ const DashboardCard: React.FC<{
   onExportRoles: () => void;
   onSaveTemplate: () => void;
   onDelete: () => void;
-}> = ({ d, now, onOpen, onEdit, onDuplicate, onExport, onExportRoles, onSaveTemplate, onDelete }) => {
+}> = ({ compact, d, now, onOpen, onEdit, onDuplicate, onExport, onExportRoles, onSaveTemplate, onDelete }) => {
   const writable = useDashboardWrite();
   const openDraft = writable && !d.published_revision;
   const menu = [
@@ -853,6 +860,31 @@ const DashboardCard: React.FC<{
     { key: 'delete', label: 'Delete permanently…', icon: <Trash2 className="w-3.5 h-3.5" />, onSelect: onDelete, danger: true, separator: true },
   ];
   const themeLabel = THEME_PRESET_LABEL[d.theme_preset as ThemePresetId] || d.theme_preset || '—';
+  const actions = <IconMenu label={`Actions for ${d.name}`} icon={<EllipsisVertical className="w-4 h-4" />} items={dashboardActions(menu, writable)} />;
+  const status = <DashboardStatusChip published_revision={d.published_revision} has_unpublished_changes={d.has_unpublished_changes} />;
+  if (compact) {
+    return (
+      <div role="listitem" className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3 text-[12px] text-fx-body hover:bg-fx-surface">
+        <button type="button" onClick={openDraft ? onEdit : onOpen} aria-label={`${openDraft ? 'Edit' : 'Open'} ${d.name}`}
+          className="flex min-w-0 flex-[1_1_14rem] items-center gap-2 text-left">
+          <LayoutDashboard size={16} aria-hidden="true" className="shrink-0 text-fx-muted" />
+          <span className="min-w-0">
+            <span className="block truncate text-[13px] font-semibold text-fx-ink" title={d.name}>{d.name}</span>
+            {d.description && <span className="block truncate text-fx-muted" title={d.description}>{d.description}</span>}
+          </span>
+        </button>
+        <div className="w-40">{status}</div>
+        <span className="w-20">{d.widget_count} {d.widget_count === 1 ? 'widget' : 'widgets'}</span>
+        <span className="w-36 truncate text-fx-muted" title={new Date(d.updated_at).toLocaleString()}>Updated {timeAgo(d.updated_at, now)}</span>
+        <div className="ml-auto flex items-center gap-2">
+          <Button size="sm" variant="outline" onClick={openDraft ? onEdit : onOpen} disabled={!openDraft && !d.published_revision}>
+            {openDraft ? 'Edit' : 'Open'}
+          </Button>
+          {actions}
+        </div>
+      </div>
+    );
+  }
   return (
     <div
       role="listitem"
@@ -870,10 +902,10 @@ const DashboardCard: React.FC<{
             {d.description || <span className="text-[#94A3B8]">No description</span>}
           </p>
         </button>
-        <IconMenu label={`Actions for ${d.name}`} icon={<EllipsisVertical className="w-4 h-4" />} items={dashboardActions(menu, writable)} />
+        {actions}
       </div>
       <div className="px-4 mt-2">
-        <DashboardStatusChip published_revision={d.published_revision} has_unpublished_changes={d.has_unpublished_changes} />
+        {status}
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 mt-2.5 text-[11px] text-[#334568]">
         <span>

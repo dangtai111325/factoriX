@@ -54,3 +54,7 @@ Before saving a changed model, resolve which field identities the edit retires. 
 A model_body event keeps the ordered body string intact. Its fields array carries sample-specific path, quality and optional reason from the same evaluation as the managed recording. A strict missing input invalidates dependent totals. Diagnostic status and coverage can still be valid observations of an incomplete result. Dashboard subscribers replace the field verdicts with the body, discard older responses and prefer a push on an equal timestamp. A legacy push without fields has unknown quality. The REST source summary can also reflect current source status while a model is paused.
 
 Signal engineering units are optional operator metadata. A new strict summary requires all three units explicitly. The wizard must not populate them from keys or example placeholders. Validate configured input units exactly. Changing labels does not convert numeric values. See the [operator guide](../../../wiki/van-hanh-edge-center.md).
+
+## Catalog and Fields
+
+The default list and the live preview grid use the same paginated summaries and selection. Switching views does not reset the page. The Fields disclosure starts collapsed for each newly opened model. Expand it before inspecting rules, functions or calculations. The evaluated body and its errors stay visible independently. Refreshing samples must not reset the disclosure.

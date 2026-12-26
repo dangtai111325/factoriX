@@ -1,3 +1,4 @@
+import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 // Catalog of Data Models: a grid of cards with a live mini preview, search and filters.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, Boxes, Clock, Copy, CopyPlus, EllipsisVertical, Pause, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
@@ -217,7 +218,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
   const setMachine = (machine: string) => setQuery(prev => ({ ...prev, machine, page: 0 }));
   const setState = (state: string) => setQuery(prev => ({ ...prev, state, page: 0 }));
   const setPage = (page: number) => setQuery(prev => ({ ...prev, page }));
-  const [view, setView] = useState<'table' | 'cards'>('table');
+  const view = useCatalogLayout('models');
   const [selecting, setSelecting] = useState(false);
   const [selectionError, setSelectionError] = useState<string | null>(null);
   const bulkRequest = useRef<AbortController | null>(null);
@@ -319,10 +320,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
           <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
             {filtersActive ? `${pageInfo.matched} of ${pageInfo.total}` : pageInfo.total} model{pageInfo.total === 1 ? '' : 's'} · {runningShown} running
           </span>
-          <select aria-label="Model view" className={selectCls} value={view}
-            onChange={e => { setView(e.target.value as 'table' | 'cards'); setPage(0); }}>
-            <option value="table">Table view</option><option value="cards">Card view</option>
-          </select>
+          <CatalogLayoutToggle label="Model view" {...view} />
           <button type="button" onClick={onReload} disabled={loading} aria-label="Reload" title="Reload" className="p-1.5 rounded text-slate-500 hover:bg-slate-100 disabled:opacity-50">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -384,7 +382,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
         <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No data model matches the filters.</div>
       ) : (
         <div className="rounded-xl border border-[#CBD5E1] bg-white">
-          {view === 'table' ? <ModelTable models={visibleModels} actions={actions} busyIds={busyIds}
+          {view.layout === 'list' ? <ModelTable models={visibleModels} actions={actions} busyIds={busyIds}
             selection={selection} onToggle={toggle} /> :
             <div role="list" aria-label="Data models" className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3 p-3">
               {visibleModels.map((m) => <ModelCard key={m.id} model={m} actions={actions} busy={busyIds.has(m.id)}

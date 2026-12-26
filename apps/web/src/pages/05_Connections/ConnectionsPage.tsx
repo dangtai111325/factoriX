@@ -1,3 +1,4 @@
+import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/CatalogLayout';
 import { collectorAccess } from '../../features/collector/collectorAccess';
 import { useAuth } from '../../features/auth';
 import React, { useEffect, useState, useMemo } from 'react';
@@ -129,6 +130,12 @@ export const ConnectionsPage: React.FC = () => {
 
   const [selectedConnId, setSelectedConnId] = useState<string | null>(null);
   const [kpiFilter, setKpiFilter] = useState<KpiFilter>('all');
+  const view = useCatalogLayout('connections');
+  const grid = view.layout === 'grid';
+  const Container = grid ? 'div' : 'table';
+  const Items = grid ? 'ul' : 'tbody';
+  const Row = grid ? 'li' : 'tr';
+  const Cell = grid ? 'div' : 'td';
   const [protocolFilter, setProtocolFilter] = useState<ProtocolType | 'all'>('all');
   const [searchTerm, setSearchTerm] = useState('');
 
@@ -463,6 +470,7 @@ export const ConnectionsPage: React.FC = () => {
               : `Test all shown (${testableConnections.length})`}
           </button>
         )}
+        <CatalogLayoutToggle label="Connection view" {...view} />
         <select
           aria-label="Filter by protocol"
           value={protocolFilter}
@@ -535,8 +543,8 @@ export const ConnectionsPage: React.FC = () => {
           </div>
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[820px] text-left text-xs border-collapse">
-              <thead>
+            <Container className={grid ? 'p-3 text-left text-xs' : 'w-full min-w-[820px] text-left text-xs border-collapse'}>
+              {!grid && <thead>
                 <tr className="border-b border-[#E2E8F0] bg-[#F8FAFC] text-[11px] font-bold text-[#475569] uppercase tracking-wider">
                   <th className="py-3 px-4">Name & Protocol</th>
                   <th className="py-3 px-4">Endpoint</th>
@@ -546,23 +554,26 @@ export const ConnectionsPage: React.FC = () => {
                   <th className="py-3 px-4">Status</th>
                   <th className="py-3 px-4 text-right">Actions</th>
                 </tr>
-              </thead>
-              <tbody className="divide-y divide-[#F1F5F9]">
+              </thead>}
+              <Items aria-label="Connections" className={grid ? 'grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3' : 'divide-y divide-[#F1F5F9]'}>
                 {filteredConnections.map((conn) => (
-                  <tr
+                  <Row
                     key={conn.id}
                     onClick={() => {
                       setSelectedConnId(conn.id);
                       setSearchParams({ connectionId: conn.id });
                     }}
-                    className="hover:bg-[#F8FAFC] cursor-pointer transition-colors group"
+                    className={grid
+                      ? 'group grid min-w-0 cursor-pointer grid-cols-[minmax(0,1fr)_auto] items-center gap-2 rounded-xl border border-fx-border bg-white p-4 shadow-sm hover:border-slate-400'
+                      : 'hover:bg-[#F8FAFC] cursor-pointer transition-colors group'}
                   >
-                    <td className="py-3.5 px-4">
-                      <div className="flex items-center gap-2.5">
+                    <Cell className={grid ? 'col-span-2 min-w-0' : 'py-3.5 px-4'}>
+                      <div className="flex min-w-0 items-center gap-2.5">
                         <div className="p-1.5 rounded-lg bg-[#F1F5F9]">{getProtocolIcon(conn.protocol)}</div>
-                        <div>
+                        <div className="min-w-0">
                           <div className="font-bold text-[#0B2545] group-hover:text-[#134074] transition-colors flex flex-wrap items-center gap-1.5">
-                            <span>{conn.name}</span>
+                            <button type="button" className="text-left [overflow-wrap:anywhere] hover:underline"
+                              aria-label={`Open ${conn.name}`}>{conn.name}</button>
                             {conn.originLabel && (
                               <span
                                 className="px-1.5 py-0.5 rounded bg-slate-100 text-[10px] font-semibold text-slate-600"
@@ -590,18 +601,23 @@ export const ConnectionsPage: React.FC = () => {
                           <div className="text-[10px] font-mono text-[#64748B]">{PROTOCOL_LABEL[conn.protocol]}</div>
                         </div>
                       </div>
-                    </td>
-                    <td className="py-3.5 px-4 font-mono text-xs text-[#475569] break-all max-w-[280px]" title={conn.endpoint}>
+                    </Cell>
+                    <Cell className={grid ? 'col-span-2 truncate font-mono text-fx-muted' : 'py-3.5 px-4 font-mono text-xs text-[#475569] break-all max-w-[280px]'} title={conn.endpoint}>
                       {conn.endpoint}
-                    </td>
-                    <td className="py-3.5 px-4 text-xs font-semibold text-[#0B2545]" title={edgeName(conn)}>{collectorSiteLabel(edgeName(conn))}</td>
-                    <td className="py-3.5 px-4 font-mono font-bold text-xs text-[#0B2545]" title={conn.readOnly && conn.signalsCount === 0 ? 'No signal-to-connection catalog links replicated yet' : undefined}>
-                      {conn.readOnly && conn.signalsCount === 0 ? '—' : conn.signalsCount}
-                    </td>
-                    <td className="py-3.5 px-4 text-xs text-[#64748B]" title={readingsFor(conn)?.lastRead || 'No reading available for visible signals'}>
-                      {timeAgo(readingsFor(conn)?.lastRead)}
-                    </td>
-                    <td className="py-3.5 px-4">
+                    </Cell>
+                    <Cell className={grid ? 'col-span-2 flex min-w-0 justify-between gap-2 text-right font-semibold text-fx-body' : 'py-3.5 px-4 text-xs font-semibold text-[#0B2545]'} title={edgeName(conn)}>
+                      {grid && <span className="shrink-0 font-normal text-fx-muted">Collector site</span>}
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{collectorSiteLabel(edgeName(conn))}</span>
+                    </Cell>
+                    <Cell className={grid ? 'col-span-2 flex min-w-0 justify-between gap-2 text-right font-semibold text-fx-body' : 'py-3.5 px-4 font-mono font-bold text-xs text-[#0B2545]'} title={conn.readOnly && conn.signalsCount === 0 ? 'No signal-to-connection catalog links replicated yet' : undefined}>
+                      {grid && <span className="shrink-0 font-normal text-fx-muted">Signals</span>}
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{conn.readOnly && conn.signalsCount === 0 ? '—' : conn.signalsCount}</span>
+                    </Cell>
+                    <Cell className={grid ? 'col-span-2 flex min-w-0 justify-between gap-2 text-right font-semibold text-fx-body' : 'py-3.5 px-4 text-xs text-[#64748B]'} title={readingsFor(conn)?.lastRead || 'No reading available for visible signals'}>
+                      {grid && <span className="shrink-0 font-normal text-fx-muted">Last signal read</span>}
+                      <span className="min-w-0 [overflow-wrap:anywhere]">{timeAgo(readingsFor(conn)?.lastRead)}</span>
+                    </Cell>
+                    <Cell className={grid ? 'min-w-0 pt-1' : 'py-3.5 px-4'}>
                       {lifecyclePending[conn.id] ? (
                         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[#475569]" role="status">
                           <Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
@@ -616,8 +632,8 @@ export const ConnectionsPage: React.FC = () => {
                         result={testResults[conn.id]}
                         onOpen={() => setTestPanelId(conn.id)}
                       />
-                    </td>
-                    <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
+                    </Cell>
+                    <Cell className={grid ? 'pt-1 text-right' : 'py-3.5 px-4 text-right'} onClick={(e: React.MouseEvent) => e.stopPropagation()}>
                       {conn.readOnly || (!access.canConfigure && !access.canOperate) ? (
                         <span className="inline-flex flex-wrap items-center justify-end gap-2">
                           <span className="text-[11px] font-semibold text-[#64748B]">Read-only</span>
@@ -665,7 +681,7 @@ export const ConnectionsPage: React.FC = () => {
                           createPortal(
                             <div
                               role="menu"
-                              onClick={(e) => e.stopPropagation()}
+                              onClick={(e: React.MouseEvent) => e.stopPropagation()}
                               style={{ position: 'fixed', top: menuPos.top, left: menuPos.left }}
                               className="w-52 bg-white border border-[#CBD5E1] rounded-xl shadow-xl z-50 p-1 space-y-0.5 text-left text-xs font-semibold"
                             >
@@ -707,11 +723,11 @@ export const ConnectionsPage: React.FC = () => {
                           )}
                       </div>
                       )}
-                    </td>
-                  </tr>
+                    </Cell>
+                  </Row>
                 ))}
-              </tbody>
-            </table>
+              </Items>
+            </Container>
           </div>
         )}
       </div>
