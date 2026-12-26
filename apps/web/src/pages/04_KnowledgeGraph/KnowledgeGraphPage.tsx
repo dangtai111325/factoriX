@@ -33,7 +33,7 @@ import { ancestorPath } from '../../utils/resourceHierarchy';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useCatalogSync } from '../../lib/catalogSync';
 import { assetViewport, graphMatchView } from './graphMatchView';
-import { layoutGraph } from './graphLayout';
+import { assetLayout } from './assetLayout';
 import { LabeledEdge, relationVerb } from './LabeledEdge';
 import {
   ResourceNodeComponent,
@@ -125,7 +125,7 @@ type SelectedEntity =
 
 type GraphPlace = { focus: string; origin: string; reveal: string; opened: ReadonlySet<string>;
   selection: SelectedEntity | null; viewport?: {x:number;y:number;zoom:number};
-  positions: Map<string,{x:number;y:number}> };
+  dragged: string[]; positions: Map<string,{x:number;y:number}> };
 const returnPlaces = new Map<string, {place: GraphPlace; query: string}>();
 
 function protocolLabel(value: string): string {
@@ -274,7 +274,6 @@ export const KnowledgeGraphPage: React.FC = () => {
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
   const [selected, setSelected] = useState<SelectedEntity | null>(prior?.place.selection || null);
-  const [isLoading, setIsLoading] = useState(false);
   const [layoutTrigger, setLayoutTrigger] = useState(0);
   const [expansions, setExpansions] = useState<Record<string, Expansion>>({});
   const expansionsRef = useRef(expansions);
@@ -291,6 +290,7 @@ export const KnowledgeGraphPage: React.FC = () => {
   /** Search: filters/highlights resources by name or code (the graph keeps its layout). */
   const [query, setQuery] = useState(prior?.query || '');
   const nodesRef = useRef<Node[]>([]);
+  const dragged = useRef(new Set<string>());
   nodesRef.current = nodes;
   const appliedLayoutTrigger = useRef(0);
   const flowRef = useRef<ReactFlowInstance | null>(null);
@@ -373,7 +373,7 @@ export const KnowledgeGraphPage: React.FC = () => {
   const [back,setBack] = useState<GraphPlace[]>([]);
   const restore = useRef<GraphPlace | null>(prior?.place || null);
   const capture = (): GraphPlace => ({ focus:focusParam,origin,reveal:revealId,opened,selection:selected,
-    viewport:flowRef.current?.getViewport(),positions:new Map(nodesRef.current.map(n=>[n.id,n.position])) });
+    viewport:flowRef.current?.getViewport(),dragged:[...dragged.current],positions:new Map(nodesRef.current.map(n=>[n.id,n.position])) });
   const remember = () => setBack(prev => [...prev.slice(-19), capture()]);
   const navigate = (url: string) => {
     if (scope) {
@@ -456,153 +456,125 @@ export const KnowledgeGraphPage: React.FC = () => {
 
   useEffect(() => {
     let active = true;
-    void (async () => {
-      try {
-        if (viewResources.length === 0) {
-          setNodes([]);
-          setEdges([]);
-          return;
+    const arrange = () => {
+      if (viewResources.length === 0) {
+        setNodes([]);
+        setEdges([]);
+        return;
+      }
+      const rawNodes: Node[] = viewResources.map((r) => ({
+        id: r.id,
+        type: 'resource',
+        position: { x: 0, y: 0 },
+        data: {
+          label: r.name,
+          name: r.name,
+          code: r.code,
+          type: r.type,
+          type_key: r.type,
+          isCenter: r.id === focus?.id,
+          signalCount: signalsByResource.get(r.id)?.length ?? 0,
+          signalsOpen: opened.has(r.id),
+          onToggleSignals: () => toggleSignals(r.id, !opened.has(r.id)),
+          readOnly: Boolean(r.readOnly || r.mirrored),
+          mirrored: Boolean(r.mirrored),
+          ownerKind: r.ownerKind,
+          originKind: r.originKind,
+          originInstallationId: r.originInstallationId,
+          originLabel: r.originLabel,
+          branch: branches.get(r.id),
+          onDoubleClick: () => focusOn(r.id),
+          linkStatus: r.linkStatus,
+          fleetInstallationId: r.fleetInstallationId,
+          mountAlias: r.mountAlias,
+          isMountRoot: r.isMountRoot,
+        },
+      }));
+      const rawEdges: Edge[] = [];
+      for (const r of viewResources) {
+        const parent = r.parentId ? resourceById.get(r.parentId) : undefined;
+        if (parent && viewIds.has(parent.id)) {
+          rawEdges.push(labeledEdge(`${parent.id}->${r.id}-CONTAINS`, parent.id, r.id, 'CONTAINS', parent.name, r.name, '#134074'));
         }
-        const rawNodes: Node[] = viewResources.map((r) => ({
-          id: r.id,
-          type: 'resource',
+      }
+      // Data nodes follow the resource order (Map iteration order is insertion order, not sorted).
+      const dataOrder = viewResources.filter((r) => opened.has(r.id) && signalsByResource.has(r.id)).map((r) => r.id);
+      dataOrder.forEach((resId) => {
+        const list = signalsByResource.get(resId) || [];
+        const res = resourceById.get(resId);
+        const groupId = `telemetry-${resId}`;
+        rawNodes.push({
+          id: groupId,
+          type: 'telemetryGroup',
           position: { x: 0, y: 0 },
           data: {
-            label: r.name,
-            name: r.name,
-            code: r.code,
-            type: r.type,
-            type_key: r.type,
-            isCenter: r.id === focus?.id,
-            signalCount: signalsByResource.get(r.id)?.length ?? 0,
-            signalsOpen: opened.has(r.id),
-            onToggleSignals: () => toggleSignals(r.id, !opened.has(r.id)),
-            readOnly: Boolean(r.readOnly || r.mirrored),
-            mirrored: Boolean(r.mirrored),
-            ownerKind: r.ownerKind,
-            originKind: r.originKind,
-            originInstallationId: r.originInstallationId,
-            originLabel: r.originLabel,
-            branch: branches.get(r.id),
-            onDoubleClick: () => focusOn(r.id),
-            linkStatus: r.linkStatus,
-            fleetInstallationId: r.fleetInstallationId,
-            mountAlias: r.mountAlias,
-            isMountRoot: r.isMountRoot,
+            kind: 'telemetryGroup',
+            resourceId: resId,
+            resourceName: res?.name || '',
+            ...groupCounts(list, valuesReady),
           },
-        }));
-        const rawEdges: Edge[] = [];
-        for (const r of viewResources) {
-          const parent = r.parentId ? resourceById.get(r.parentId) : undefined;
-          if (parent && viewIds.has(parent.id)) {
-            rawEdges.push(labeledEdge(`${parent.id}->${r.id}-CONTAINS`, parent.id, r.id, 'CONTAINS', parent.name, r.name, '#134074'));
-          }
-        }
-        // Data nodes follow the resource order (Map iteration order is insertion order, not sorted).
-        const dataOrder = viewResources.filter((r) => opened.has(r.id) && signalsByResource.has(r.id)).map((r) => r.id);
-        dataOrder.forEach((resId) => {
-          const list = signalsByResource.get(resId) || [];
-          const res = resourceById.get(resId);
-          const groupId = `telemetry-${resId}`;
-          rawNodes.push({
-            id: groupId,
-            type: 'telemetryGroup',
-            position: { x: 0, y: 0 },
-            data: {
-              kind: 'telemetryGroup',
-              resourceId: resId,
-              resourceName: res?.name || '',
-              ...groupCounts(list, valuesReady),
-            },
-          });
-          rawEdges.push(labeledEdge(`${resId}->${groupId}-HAS_SIGNAL`, resId, groupId, 'HAS_SIGNAL', res?.name || '', 'Signals', '#10B981'));
         });
-        const nodeIds = new Set(rawNodes.map((n) => n.id));
-        for (const [, exp] of visibleExpansions) {
-          for (const node of exp.nodes) {
-            if (!nodeIds.has(node.id)) {
-              nodeIds.add(node.id);
-              rawNodes.push(node);
-            }
+        rawEdges.push(labeledEdge(`${resId}->${groupId}-HAS_SIGNAL`, resId, groupId, 'HAS_SIGNAL', res?.name || '', 'Signals', '#10B981'));
+      });
+      const nodeIds = new Set(rawNodes.map((n) => n.id));
+      for (const [, exp] of visibleExpansions) {
+        for (const node of exp.nodes) {
+          if (!nodeIds.has(node.id)) {
+            nodeIds.add(node.id);
+            rawNodes.push(node);
           }
         }
-        const edgeIds = new Set(rawEdges.map((e) => e.id));
-        for (const [, exp] of visibleExpansions) {
-          for (const edge of exp.edges) {
-            if (!edgeIds.has(edge.id) && nodeIds.has(edge.source) && nodeIds.has(edge.target)) {
-              edgeIds.add(edge.id);
-              rawEdges.push(edge);
-            }
-          }
-        }
-
-        // Keep the user's arrangement unless new nodes appeared or Reset layout was pressed.
-        const resetRequested = appliedLayoutTrigger.current !== layoutTrigger;
-        const current = nodesRef.current;
-        if (!resetRequested && current.length > 0) {
-          const positions = new Map(current.map((n) => [n.id, n.position]));
-          if (rawNodes.every((n) => positions.has(n.id))) {
-            setNodes(rawNodes.map((n) => ({ ...n, position: positions.get(n.id) || n.position })));
-            setEdges(rawEdges);
-            const reveal = pendingReveal.current;
-            pendingReveal.current = null;
-            if (reveal) {
-              const extra = expansionsRef.current[reveal]?.nodes.map((node) => node.id) || [];
-              window.setTimeout(() => {
-                if (active) void frameSelection(reveal, extra);
-              }, 60);
-            }
-            return;
-          }
-        }
-
-        setIsLoading(true);
-        const layouted = await layoutGraph(rawNodes, rawEdges, 'RIGHT');
-        if (!active) return;
-        appliedLayoutTrigger.current = layoutTrigger;
-        const saved=restore.current;restore.current=null;
-        const anchors=saved?.positions || (!resetRequested?new Map(current.map(n=>[n.id,n.position])):new Map());
-        const occupied=[...anchors.values()];
-        const placed=layouted.nodes.map(n=>{
-          const pinned=anchors.get(n.id);if(pinned)return {...n,position:pinned};
-          const parent = n.type === 'telemetryGroup' ? anchors.get(String(n.data.resourceId)) : undefined;
-          const pos = parent ? { x: parent.x + 304, y: parent.y } : { ...n.position };
-          while(anchors.size && occupied.some(other=>Math.abs(pos.x-other.x)<235 && Math.abs(pos.y-other.y)<106))pos.y+=110;
-          occupied.push(pos);return {...n,position:pos};
-        });
-        setNodes(placed);
-        setEdges(layouted.edges);
-        // Wait for this topology to reach React Flow. Its automatic first fit otherwise
-        // competes with signal navigation and can shrink a selected node back to a dot.
-        const frame = (attempt: number) => {
-          if (!active) return;
-          const flow = flowRef.current;
-          const canvas = canvasRef.current;
-          const reveal = pendingReveal.current;
-          const anchor = focus?.id ?? roots[0]?.id ?? placed[0]?.id;
-          if (!canvas?.clientWidth || !flow?.viewportInitialized || !flow.getNode(anchor)
-              || (reveal && opened.has(reveal) && !flow.getNode(`telemetry-${reveal}`))) {
-            if (attempt < 60) requestAnimationFrame(() => frame(attempt + 1));
-            return;
-          }
-          pendingReveal.current = null;
-          if (saved?.viewport) {
-            void flow.setViewport(saved.viewport);
-          } else if (reveal) {
-            const extra = expansionsRef.current[reveal]?.nodes.map(node => node.id) || [];
-            void frameSelection(reveal, extra);
-          } else if (resetRequested || !current.length) {
-            const bounds = flow.getNodesBounds(placed.map(node => node.id));
-            void flow.setViewport(assetViewport(bounds, flow.getNodesBounds([anchor]), canvas.clientWidth, canvas.clientHeight));
-          }
-        };
-        requestAnimationFrame(() => frame(0));
-      } catch (err) {
-        console.error('Failed to lay out the knowledge graph', err);
-      } finally {
-        if (active) setIsLoading(false);
       }
-    })();
+      const edgeIds = new Set(rawEdges.map((e) => e.id));
+      for (const [, exp] of visibleExpansions) {
+        for (const edge of exp.edges) {
+          if (!edgeIds.has(edge.id) && nodeIds.has(edge.source) && nodeIds.has(edge.target)) {
+            edgeIds.add(edge.id);
+            rawEdges.push(edge);
+          }
+        }
+      }
+
+      const resetRequested = appliedLayoutTrigger.current !== layoutTrigger;
+      const current = nodesRef.current;
+      const saved = restore.current;
+      restore.current = null;
+      if (resetRequested) dragged.current.clear();
+      if (saved) dragged.current = new Set(saved.dragged);
+      appliedLayoutTrigger.current = layoutTrigger;
+      const anchors = saved?.positions ?? new Map(current
+        .filter(node => dragged.current.has(node.id))
+        .map(node => [node.id, node.position]));
+      const placed = assetLayout(rawNodes, rawEdges, anchors);
+      setNodes(placed);
+      setEdges(rawEdges);
+      // Wait for this topology to reach React Flow. Its automatic first fit otherwise
+      // competes with signal navigation and can shrink a selected node back to a dot.
+      const frame = (attempt: number) => {
+        if (!active) return;
+        const flow = flowRef.current;
+        const canvas = canvasRef.current;
+        const reveal = pendingReveal.current;
+        const anchor = focus?.id ?? viewResources.find(r => !r.parentId || !viewIds.has(r.parentId))?.id ?? placed[0].id;
+        if (!canvas?.clientWidth || !flow?.viewportInitialized || !flow.getNode(anchor)
+            || (reveal && opened.has(reveal) && !flow.getNode(`telemetry-${reveal}`))) {
+          if (attempt < 60) requestAnimationFrame(() => frame(attempt + 1));
+          return;
+        }
+        pendingReveal.current = null;
+        if (saved?.viewport) {
+          void flow.setViewport(saved.viewport);
+        } else if (reveal) {
+          const extra = expansionsRef.current[reveal]?.nodes.map(node => node.id) || [];
+          void frameSelection(reveal, extra);
+        } else if (resetRequested || !current.length) {
+          const bounds = flow.getNodesBounds(placed.map(node => node.id));
+          void flow.setViewport(assetViewport(bounds, flow.getNodesBounds([anchor]), canvas.clientWidth, canvas.clientHeight));
+        }
+      };
+      requestAnimationFrame(() => frame(0));
+    };
+    arrange();
     return () => {
       active = false;
     };
@@ -1010,21 +982,16 @@ export const KnowledgeGraphPage: React.FC = () => {
 
       <div className="relative h-[560px] md:h-[720px] rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] shadow-sm overflow-hidden flex">
         <div ref={canvasRef} className="flex-1 h-full relative">
-          {isLoading && (
-            <div className="absolute inset-0 bg-white/70 backdrop-blur-xs flex items-center justify-center z-10">
-              <div className="flex items-center gap-2 text-xs font-semibold text-[#0B2545]">
-                <Loader2 className="w-4 h-4 animate-spin text-[#134074]" aria-hidden="true" />
-                <span>Arranging the graph…</span>
-              </div>
-            </div>
-          )}
-
           <ReactFlow
             nodes={nodes}
             edges={edges}
             nodeTypes={nodeTypes}
             edgeTypes={edgeTypes}
             onNodesChange={onNodesChange}
+            onNodeDragStop={(_, node, moved) => {
+              dragged.current.add(node.id);
+              for (const item of moved) dragged.current.add(item.id);
+            }}
             onEdgesChange={onEdgesChange}
             onNodeClick={handleNodeClick}
             onPaneClick={() => setSelected(null)}

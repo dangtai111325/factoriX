@@ -48,7 +48,7 @@ export function ModelConnections({ modelId, revision }: {modelId: string; revisi
   const revoked = (result?.outputs.length ?? 0) - outputs.length;
 
   return <details className="fx-card p-4 text-[13px] text-fx-body" onToggle={e => setExpanded(e.currentTarget.open)}>
-    <summary className="cursor-pointer font-semibold text-fx-ink">Outputs and dependencies</summary>
+    <summary className="cursor-pointer font-semibold text-fx-ink">Data outputs</summary>
     {expanded && <div className="mt-3 space-y-4">
       {error ? <div className="flex flex-wrap items-center gap-2">
         <InlineNotice>{error}</InlineNotice>

@@ -4,6 +4,7 @@ import {
   EdgeLabelRenderer,
   EdgeProps,
   getBezierPath,
+  getSmoothStepPath,
 } from '@xyflow/react';
 
 const RELATION_VERB_MAP: Record<string, string> = {
@@ -38,16 +39,15 @@ export const LabeledEdge: React.FC<EdgeProps> = ({
 }) => {
   const [isHovered, setIsHovered] = useState(false);
 
-  const [edgePath, labelX, labelY] = getBezierPath({
-    sourceX,
-    sourceY,
-    sourcePosition,
-    targetX,
-    targetY,
-    targetPosition,
-  });
-
   const relationCode = String(data?.relation_code || 'CONNECTED_TO');
+  // Siblings share a vertical rail. A hand-drawn reverse or short link keeps its curve.
+  const rail = relationCode === 'CONTAINS' && targetX - sourceX >= 160;
+  const path = { sourceX, sourceY, sourcePosition, targetX, targetY, targetPosition };
+  const [edgePath, middleX, middleY] = rail
+    ? getSmoothStepPath({ ...path, borderRadius: 12, centerX: sourceX + 50 })
+    : getBezierPath(path);
+  const labelX = rail ? targetX - 68 : middleX;
+  const labelY = rail ? targetY : middleY;
   const verb = relationVerb(relationCode);
   const sourceLabel = String(data?.sourceLabel || 'Source');
   const targetLabel = String(data?.targetLabel || 'Target');
