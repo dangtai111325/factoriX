@@ -1,3 +1,5 @@
+import { collectorAccess } from '../../features/collector/collectorAccess';
+import { useAuth } from '../../features/auth';
 import React, { useEffect, useState, useMemo } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
@@ -84,6 +86,8 @@ const RowTestState: React.FC<{ queued: boolean; running: boolean; result?: Commi
 export const ConnectionsPage: React.FC = () => {
   const { connections: listedConnections, signals, scopedResources, edges, refresh, loadState } = useApp();
   const { capabilities } = useInstallation();
+  const { state: authState } = useAuth();
+  const access = collectorAccess(authState.status === 'authenticated' ? authState.user.permissions : null, capabilities);
   const readingsFor = useMemo(() => indexConnectionReadings(signals), [signals]);
 
   // R1-19: after Pause / Resume the row, its menu and the drawer follow the server's answer at once,
@@ -353,13 +357,15 @@ export const ConnectionsPage: React.FC = () => {
 
   const isCenterReadOnly = !capabilities.can_collect_ot;
 
+  if (!access.canRead) return <p role="alert">Connection access is required.</p>;
+
   return (
     <div className="space-y-4 animate-in fade-in duration-200 pb-8">
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
           <h1 className="text-[20px] font-bold text-[#111B37]">Data Connections</h1>
         </div>
-        {!isCenterReadOnly && (
+        {access.canConfigure && (
           <Button
             variant="primary"
             size="lg"
@@ -437,7 +443,7 @@ export const ConnectionsPage: React.FC = () => {
             className="w-full text-xs font-medium text-[#0B2545] outline-none placeholder:text-[#94A3B8]"
           />
         </div>
-        {!isCenterReadOnly && (
+        {access.canOperate && (
           <button
             type="button"
             disabled={testAll.pending || testableConnections.length === 0}
@@ -612,7 +618,7 @@ export const ConnectionsPage: React.FC = () => {
                       />
                     </td>
                     <td className="py-3.5 px-4 text-right" onClick={(e) => e.stopPropagation()}>
-                      {conn.readOnly || isCenterReadOnly ? (
+                      {conn.readOnly || (!access.canConfigure && !access.canOperate) ? (
                         <span className="inline-flex flex-wrap items-center justify-end gap-2">
                           <span className="text-[11px] font-semibold text-[#64748B]">Read-only</span>
                           {conn.mirrored && conn.edgeId && (
@@ -663,10 +669,13 @@ export const ConnectionsPage: React.FC = () => {
                               style={{ position: 'fixed', top: menuPos.top, left: menuPos.left }}
                               className="w-52 bg-white border border-[#CBD5E1] rounded-xl shadow-xl z-50 p-1 space-y-0.5 text-left text-xs font-semibold"
                             >
+                              {access.canOperate && (
                               <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); void handleTest(conn.id); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2">
                                 <Activity className="w-3.5 h-3.5 text-[#134074]" />
                                 <span>Test connection</span>
                               </button>
+                              )}
+                              {access.canConfigure && (<>
                               <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); navigate(`/collector/add-data?connectionId=${encodeURIComponent(conn.id)}`); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2">
                                 <PlusCircle className="w-3.5 h-3.5 text-[#10B981]" />
                                 <span>Add data from this</span>
@@ -675,6 +684,8 @@ export const ConnectionsPage: React.FC = () => {
                                 <Edit2 className="w-3.5 h-3.5 text-[#64748B]" />
                                 <span>Edit</span>
                               </button>
+                              </>)}
+                              {access.canOperate && (
                               <button type="button" role="menuitem" disabled={lifecycle.pending} onClick={() => { setActiveMenuId(null); handlePauseResume(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-[#F1F5FA] text-[#0B2545] flex items-center gap-2 disabled:opacity-50">
                                 {conn.lifecycleStatus === 'PAUSED' ? <Play className="w-3.5 h-3.5 text-[#10B981]" /> : <Pause className="w-3.5 h-3.5 text-[#64748B]" />}
                                 <span>
@@ -683,11 +694,14 @@ export const ConnectionsPage: React.FC = () => {
                                     : conn.lifecycleStatus === 'PAUSED' ? 'Resume' : 'Pause…'}
                                 </span>
                               </button>
+                              )}
+                              {access.canConfigure && (<>
                               <div className="h-px bg-[#F1F5F9] my-1" />
                               <button type="button" role="menuitem" onClick={() => { setActiveMenuId(null); setArchivingConn(conn); }} className="w-full px-3 py-1.5 rounded-lg hover:bg-red-50 text-red-600 flex items-center gap-2">
                                 <Trash2 className="w-3.5 h-3.5" />
                                 <span>Archive</span>
                               </button>
+                              </>)}
                             </div>,
                             document.body,
                           )}
@@ -718,6 +732,8 @@ export const ConnectionsPage: React.FC = () => {
           onTest={(id) => void handleTest(id)}
           onPauseResume={handlePauseResume}
           pauseBusy={lifecycle.pending}
+          canConfigure={access.canConfigure}
+          canOperate={access.canOperate}
           onEdit={openEdit}
           onJobsChanged={() => {
             notifyModelChanged('connection');
@@ -728,7 +744,7 @@ export const ConnectionsPage: React.FC = () => {
       )}
 
       <ConnectionFormModal
-        isOpen={isFormOpen}
+        isOpen={access.canConfigure && isFormOpen}
         onClose={() => setIsFormOpen(false)}
         connectionToEdit={editingConn}
         onSuccess={() => {
@@ -740,7 +756,7 @@ export const ConnectionsPage: React.FC = () => {
       />
 
       <ConfirmDialog
-        isOpen={Boolean(archivingConn)}
+        isOpen={access.canConfigure && Boolean(archivingConn)}
         title={`Archive "${archivingConn?.name}"?`}
         message={`The connection is paused first. Its ${archivingConn?.signalsCount ?? 0} signal(s) stop collecting.`}
         confirmText="Pause and archive"

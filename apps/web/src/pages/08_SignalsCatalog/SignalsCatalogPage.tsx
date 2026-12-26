@@ -1,3 +1,4 @@
+import { collectorAccess } from '../../features/collector/collectorAccess';
 import { DependencyLinks } from '../../features/dataSources/DependencyLinks';
 import { InspectAction } from '../../features/dataSources/InspectAction';
 import { traceDom } from '../../lib/browserTrace';
@@ -256,7 +257,8 @@ export const SignalsCatalogPage: React.FC = () => {
     () => factoryCatalog(allSignals, allConnections, members), [allSignals, allConnections, members],
   );
   const edgeBranches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
-  const isReadOnlyCenter = !capabilities.can_collect_ot;
+  const access = collectorAccess(session?.permissions, capabilities);
+  const canConfigure = access.canConfigure;
   const [bulkAddressOpen, setBulkAddressOpen] = useState(false);
   const [bulkPropertiesOpen, setBulkPropertiesOpen] = useState(false);
 
@@ -301,8 +303,8 @@ export const SignalsCatalogPage: React.FC = () => {
   // Bulk Selection
   // Bulk selection with Shift+click ranges over the visible (filtered) order; see below.
   const selectableSignalIds = useMemo(
-    () => (isReadOnlyCenter ? [] : signals.filter((s) => !s.readOnly).map((s) => s.id)),
-    [signals, isReadOnlyCenter],
+    () => (!canConfigure ? [] : signals.filter((s) => !s.readOnly).map((s) => s.id)),
+    [signals, canConfigure],
   );
   const [trendSignals, setTrendSignals] = useState<SignalItem[]>([]);
   // R1-39: sortable table columns (null = source order, the default).
@@ -464,12 +466,12 @@ export const SignalsCatalogPage: React.FC = () => {
   // clears the current page and leaves other selections alone. Mirrored read-only
   // signals are never selectable (mutations belong to the origin Edge installation).
   const filteredEditableIds = useMemo(
-    () => sortedSignals.filter((s) => !s.readOnly && !isReadOnlyCenter).map((s) => s.id),
-    [sortedSignals, isReadOnlyCenter],
+    () => sortedSignals.filter((s) => !s.readOnly && canConfigure).map((s) => s.id),
+    [sortedSignals, canConfigure],
   );
   const selectableVisibleIds = useMemo(
-    () => displayedSignals.filter((s) => !s.readOnly && !isReadOnlyCenter).map((s) => s.id),
-    [displayedSignals, isReadOnlyCenter],
+    () => displayedSignals.filter((s) => !s.readOnly && canConfigure).map((s) => s.id),
+    [displayedSignals, canConfigure],
   );
   const selection = useRangeSelection(selectableVisibleIds, selectableSignalIds);
   const selectedIds = useMemo(() => Array.from(selection.selected), [selection.selected]);
@@ -487,7 +489,7 @@ export const SignalsCatalogPage: React.FC = () => {
 
   const handleToggleSelect = (id: string, shift = false) => {
     const target = signals.find((signal) => signal.id === id);
-    if (isReadOnlyCenter || !target || target.readOnly) return;
+    if (!canConfigure || !target || target.readOnly) return;
     selection.toggle(id, shift);
   };
 
@@ -634,6 +636,8 @@ export const SignalsCatalogPage: React.FC = () => {
     URL.revokeObjectURL(url);
   };
 
+  if (!access.canRead) return <p role="alert">Signal access is required.</p>;
+
   return (
     <div className="space-y-4">
       {/* Top Header */}
@@ -690,7 +694,7 @@ export const SignalsCatalogPage: React.FC = () => {
             Refresh
           </Button>
 
-          {!isReadOnlyCenter && (
+          {canConfigure && (
             <Button
               variant="primary"
               size="sm"
@@ -942,7 +946,7 @@ export const SignalsCatalogPage: React.FC = () => {
           )}
 
           {/* Bulk actions for the selected signals */}
-          {!isReadOnlyCenter && selectedIds.length > 0 && (
+          {canConfigure && selectedIds.length > 0 && (
             <div role="toolbar" aria-label="Selected signals" className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-xl border border-blue-200 bg-blue-50/70 text-[12px] text-[#0B2545]">
               <span className="font-bold">
                 {selectedIds.length} selected
@@ -964,7 +968,7 @@ export const SignalsCatalogPage: React.FC = () => {
               <Button variant="outline" size="sm" onClick={() => openBulk('disable')}>
                 Disable…
               </Button>
-              {capabilities.can_permanent_delete && <Button variant="danger" size="sm" onClick={() => openBulk('delete')}>
+              {access.canDelete && <Button variant="danger" size="sm" onClick={() => openBulk('delete')}>
                 <Trash2 className="w-3.5 h-3.5" /> Delete…
               </Button>}
               <Button variant="outline" size="sm" onClick={() => setBulkPropertiesOpen(true)}>
@@ -1106,7 +1110,7 @@ export const SignalsCatalogPage: React.FC = () => {
                   <table className="w-full min-w-[1040px] text-left text-[12px]">
                     <thead className="bg-[#F8FAFC] border-b border-[#CBD5E1] text-fx-muted font-semibold uppercase text-[10px] tracking-wider">
                       <tr>
-                        {!isReadOnlyCenter && (
+                        {canConfigure && (
                           <th className="py-2.5 px-3 w-8">
                             <input
                               type="checkbox"
@@ -1133,7 +1137,7 @@ export const SignalsCatalogPage: React.FC = () => {
                       {displayedSignals.map((sig) => {
                         const res = resourceIndex.byId.get(sig.resourceId);
                         const isChecked = selection.isSelected(sig.id);
-                        const selectDisabled = Boolean(sig.readOnly) || isReadOnlyCenter;
+                        const selectDisabled = Boolean(sig.readOnly) || !canConfigure;
                         const formattedVal = formatCurrentSignalValue(sig.value, sig.quality, sig.enabled !== false);
 
                         return (
@@ -1151,7 +1155,7 @@ export const SignalsCatalogPage: React.FC = () => {
                               isChecked ? 'bg-blue-50/30' : ''
                             }`}
                           >
-                            {!isReadOnlyCenter && (
+                            {canConfigure && (
                               <td
                                 className="py-2.5 px-3 w-8"
                                 onClick={(e) => {
@@ -1266,11 +1270,11 @@ export const SignalsCatalogPage: React.FC = () => {
           });
           navigate(historianLinkForSignal(sig.id));
         }}
-        onEdit={isReadOnlyCenter || selectedSignal?.readOnly ? undefined : (sig) => setEditTarget(sig)}
-        onToggleEnabled={isReadOnlyCenter || selectedSignal?.readOnly ? undefined : handleToggleEnabled}
+        onEdit={!canConfigure || selectedSignal?.readOnly ? undefined : (sig) => setEditTarget(sig)}
+        onToggleEnabled={!canConfigure || selectedSignal?.readOnly ? undefined : handleToggleEnabled}
         togglePending={setEnabled.pending}
         onDelete={
-          isReadOnlyCenter || selectedSignal?.readOnly || !capabilities.can_permanent_delete
+          !canConfigure || selectedSignal?.readOnly || !access.canDelete
             ? undefined
             : (sig) => {
                 setDialogError(null);
@@ -1281,7 +1285,7 @@ export const SignalsCatalogPage: React.FC = () => {
       />
 
       {/* Signal Edit / Reassign Dialog */}
-      {editTarget && (
+      {canConfigure && editTarget && (
         <SignalEditDialog
           signal={editTarget}
           isOpen={Boolean(editTarget)}
@@ -1295,7 +1299,7 @@ export const SignalsCatalogPage: React.FC = () => {
       )}
 
       <BulkPropertiesDialog
-        isOpen={bulkPropertiesOpen}
+        isOpen={canConfigure && bulkPropertiesOpen}
         signals={signals.filter((s) => selectedIds.includes(s.id))}
         onClose={() => setBulkPropertiesOpen(false)}
         onApplied={(updated, unchanged) => {
@@ -1306,7 +1310,7 @@ export const SignalsCatalogPage: React.FC = () => {
       />
 
       <BulkAddressDialog
-        isOpen={bulkAddressOpen}
+        isOpen={canConfigure && bulkAddressOpen}
         signals={signals.filter((s) => selectedIds.includes(s.id))}
         resources={resources}
         onClose={() => setBulkAddressOpen(false)}
@@ -1318,7 +1322,7 @@ export const SignalsCatalogPage: React.FC = () => {
       />
 
       <ConfirmDialog
-        isOpen={Boolean(disableTarget)}
+        isOpen={canConfigure && Boolean(disableTarget)}
         title={`Disable signal "${disableTarget?.key || disableTarget?.name || ''}"?`}
         message="Collection of this signal stops until you enable it again. Its history stays in storage."
         confirmText="Disable signal"
@@ -1348,7 +1352,7 @@ export const SignalsCatalogPage: React.FC = () => {
       </ConfirmDialog>
 
       <ConfirmDialog
-        isOpen={Boolean(deleteTarget)}
+        isOpen={access.canDelete && Boolean(deleteTarget)}
         title={`Delete signal "${deleteTarget?.key || deleteTarget?.name || ''}"?`}
         message="Permanently deletes the signal only if it has no retained dependencies. Stored history is preserved."
         confirmText="Delete signal"
@@ -1374,7 +1378,7 @@ export const SignalsCatalogPage: React.FC = () => {
       </ConfirmDialog>
 
       <ConfirmDialog
-        isOpen={Boolean(bulkAction)}
+        isOpen={canConfigure && Boolean(bulkAction) && (bulkAction !== 'delete' || access.canDelete)}
         title={`${bulkAction === 'enable' ? 'Enable' : bulkAction === 'disable' ? 'Disable' : 'Delete'} ${selectedIds.length} signal${selectedIds.length === 1 ? '' : 's'}?`}
         message={
           bulkAction === 'enable'

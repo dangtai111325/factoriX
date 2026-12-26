@@ -26,6 +26,8 @@ interface ConnectionDetailDrawerProps {
   onPauseResume: (conn: ConnectionItem) => void;
   /** True while a pause / resume request runs. */
   pauseBusy?: boolean;
+  canConfigure: boolean;
+  canOperate: boolean;
   onEdit: (conn: ConnectionItem) => void;
   /** Called after a Job action so the connections list can refresh. */
   onJobsChanged?: () => void;
@@ -45,6 +47,8 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
   onTest,
   onPauseResume,
   pauseBusy = false,
+  canConfigure,
+  canOperate,
   onEdit,
   onJobsChanged,
 }) => {
@@ -258,22 +262,30 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
             </>
           ) : (
             <>
+              {canOperate && <>
               <button type="button" disabled={testing} onClick={() => onTest(connection.id)} className="py-1.5 px-2 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#134074] text-xs font-semibold text-[#134074] flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50">
                 <Activity className="w-3.5 h-3.5" />
                 <span>{testing ? 'Testing…' : 'Test'}</span>
               </button>
+              </>}
+              {canConfigure && <>
               <button type="button" onClick={() => onEdit(connection)} className="py-1.5 px-2 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#134074] text-xs font-semibold text-[#0B2545] flex items-center justify-center gap-1.5 shadow-sm">
                 <Edit2 className="w-3.5 h-3.5" />
                 <span>Edit</span>
               </button>
+              </>}
+              {canOperate && <>
               <button type="button" disabled={pauseBusy} onClick={() => onPauseResume(connection)} className="py-1.5 px-2 rounded-lg bg-white border border-[#CBD5E1] hover:border-[#134074] text-xs font-semibold text-[#0B2545] flex items-center justify-center gap-1.5 shadow-sm disabled:opacity-50">
                 {paused ? <Play className="w-3.5 h-3.5" /> : <Pause className="w-3.5 h-3.5" />}
                 <span>{pauseBusy ? (paused ? 'Resuming…' : 'Pausing…') : paused ? 'Resume' : 'Pause…'}</span>
               </button>
+              </>}
+              {canConfigure && <>
               <button type="button" onClick={() => navigate(`/collector/add-data?connectionId=${encodeURIComponent(connection.id)}`)} className="py-1.5 px-2 rounded-lg bg-[#EF1B24] hover:bg-[#D9141D] active:bg-[#C7111A] text-xs font-semibold text-white flex items-center justify-center gap-1.5 shadow-sm">
                 <PlusCircle className="w-3.5 h-3.5" />
                 <span>Add data</span>
               </button>
+              </>}
             </>
           )}
         </div>
@@ -439,7 +451,7 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
               ) : jobs.length === 0 ? (
                 !readOnly && (
                   <div className="p-8 text-center border-2 border-dashed border-[#CBD5E1] rounded-xl text-xs text-[#94A3B8]">
-                    No Jobs on this connection yet. Add a Job in Add Data to choose its source and schedule.
+                    No Jobs on this connection yet.{canConfigure ? ' Add a Job in Add Data to choose its source and schedule.' : ''}
                   </div>
                 )
               ) : (
@@ -469,7 +481,7 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                         {fieldCount} Field{fieldCount === 1 ? '' : 's'}
                         {hasSqlSource ? ' · SQL Snapshot query configured' : ''}
                       </div>
-                      <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      {canConfigure && <div className="flex flex-wrap items-center gap-2 pt-0.5">
                         <button
                           type="button"
                           disabled={Boolean(jobBusy) || readOnly}
@@ -509,7 +521,7 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
                           {jobBusy === 'delete' ? <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" /> : <Trash2 className="w-3 h-3" />}
                           <span>{jobBusy === 'delete' ? 'Deleting…' : 'Delete Job'}</span>
                         </button>
-                      </div>
+                      </div>}
                     </div>
                   );
                 })
@@ -520,7 +532,7 @@ export const ConnectionDetailDrawer: React.FC<ConnectionDetailDrawerProps> = ({
       </aside>
 
       <ConfirmDialog
-        isOpen={Boolean(deletingJob)}
+        isOpen={canConfigure && Boolean(deletingJob)}
         title={`Delete Job "${deletingJob?.name || ''}"?`}
         message="The Job is removed from this connection. A Job that still owns Fields cannot be deleted: remove its Fields first."
         confirmText="Delete Job"
