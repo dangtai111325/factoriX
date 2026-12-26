@@ -23,6 +23,7 @@ from apps.center.tests.integration import test_live_wss_two_edge_scope_e2e as tw
 from apps.center.tests.integration.conftest import assert_isolated_test_environment
 from apps.center.tests.integration.test_edge_review_integration import _ensure_center_test_db
 from factorix.application.installation.tls_identity import ensure_tls_identity
+from factorix.application.replication.catalog_export import canonical_hash
 from factorix.platform.db import to_asyncpg_dsn
 from factorix.platform.security import new_token
 
@@ -197,7 +198,7 @@ async def calibrate_link(rtt, mbps):
 
 
 @asynccontextmanager
-async def installation(tmp_path, monkeypatch, relay, *, with_history=False):
+async def installation(tmp_path, monkeypatch, relay, *, with_history=False, worker_factory=two._edge_worker):
     url = os.environ["FACTORIX_DATABASE_URL"]
     assert_isolated_test_environment()
     assert make_url(url).host == "postgres-test" and make_url(url).database == "factorix_test"
@@ -205,6 +206,7 @@ async def installation(tmp_path, monkeypatch, relay, *, with_history=False):
     # The real machine listener exclusively accepts direct WSS on port 8443.
     # The ciphertext relay runs in front on a separately configured fixture endpoint.
     monkeypatch.setattr(two, "LIVE_ENDPOINT", "https://127.0.0.1:18443")
+    history_digest = canonical_hash({"default_mode": "FULL_HISTORY", "rules": []}) if with_history else None
     ids = two._ids()
     center = ids["center"]
     cert, key, pin = ensure_tls_identity(tmp_path / "network-test", installation_id=str(center["inst"]))
@@ -231,13 +233,15 @@ async def installation(tmp_path, monkeypatch, relay, *, with_history=False):
                                  base_time=datetime.now(timezone.utc) - timedelta(seconds=5),
                                  values={"temp": 1.0, "aux": 5.0})
             if with_history:
-                await db.execute("UPDATE sync_policies SET default_mode='FULL_HISTORY' WHERE tenant_id=$1", node["tid"])
+                await db.execute("UPDATE sync_policies SET default_mode='FULL_HISTORY', policy_hash=$2 WHERE tenant_id=$1",
+                                 node["tid"], history_digest)
             nodes[label] = (node, db, db_url)
         previous = await two._prev_profile(receiver)
         stack.push_async_callback(two._cleanup_center, receiver, center["tid"], previous)
         await two._seed_center(receiver, ids, fingerprint=pin)
         if with_history:
-            await receiver.execute("UPDATE sync_policies SET default_mode='FULL_HISTORY' WHERE tenant_id=$1", center["tid"])
+            await receiver.execute("UPDATE sync_policies SET default_mode='FULL_HISTORY', policy_hash=$2 WHERE tenant_id=$1",
+                                   center["tid"], history_digest)
         await stack.enter_async_context(live._center_live_server(cert=cert, key=key, center_url=center_url, tmp_path=tmp_path))
         server = await asyncio.start_server(relay.handle, "127.0.0.1", 18443)
         await stack.enter_async_context(server)
@@ -249,7 +253,7 @@ async def installation(tmp_path, monkeypatch, relay, *, with_history=False):
                           f"logging.getLogger('factorix.application.replication.live_sender').addHandler("
                           f"logging.FileHandler({str(tmp_path / ('edge-' + label + '.log'))!r}))\n")
             monkeypatch.setattr(two, "_EDGE_WORKER_SCRIPT", diagnostic + worker_script)
-            send = await stack.enter_async_context(two._edge_worker(db_url, label))
+            send = await stack.enter_async_context(worker_factory(db_url, label))
             edges[label] = (node, db, send, center["by_edge"][label]["signals"]["temp"])
         initial = {values[3]: {"event_uid": f"{label}-temp-snapshot"} for label, values in edges.items()}
         try:
