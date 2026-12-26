@@ -154,6 +154,22 @@ async def test_transport_does_not_serialize_exception_or_secret(monkeypatch):
         assert result.status == "FAILED" and result.reason == "TLS_REJECTED" and KEY not in repr(result)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("wait", [ssl.SSLWantReadError, ssl.SSLWantWriteError])
+async def test_tls_backpressure_survives_timeout_wrapping(monkeypatch, wait):
+    monkeypatch.setattr(transport, "resolve", AsyncMock(return_value="10.1.2.3"))
+    pending = wait(KEY)
+    timeout = TimeoutError()
+    timeout.__context__ = pending
+    wrapped = httpx.ReadTimeout("receiver did not answer")
+    wrapped.__cause__ = timeout
+    for exc in (pending, timeout, wrapped):
+        monkeypatch.setattr(transport, "_webhook", AsyncMock(side_effect=exc))
+        result = await transport.deliver(OUTPUT, b"{}", {"secret": KEY}, uuid4(), uuid4(), uuid4())
+        assert result.status == "RETRY" and result.reason == "TRANSPORT_UNAVAILABLE"
+        assert KEY not in repr(result)
+
+
 def test_paho_only_dials_pinned_address(monkeypatch):
     target = transport.parse_endpoint("mqtt", "mqtts://broker.example")
     client = transport._PinnedMQTT(target, "192.168.44.5", "test-output")

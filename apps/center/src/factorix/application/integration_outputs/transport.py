@@ -225,14 +225,14 @@ async def deliver(output: dict, raw: bytes, credential: dict, event_id: UUID, de
             return await asyncio.to_thread(_mqtt, target, pin, output["topic"], raw, output["id"], credential)
     except AppError as exc:
         return Result("RETRY", "DNS_UNAVAILABLE") if exc.status == 503 else Result("FAILED", "ENDPOINT_DENIED")
-    except ssl.SSLError:
-        return Result("FAILED", "TLS_REJECTED")
-    except (httpx.HTTPError, TimeoutError, OSError) as exc:
+    except (httpx.HTTPError, OSError) as exc:
         cause = exc
         seen = set()
         while cause and id(cause) not in seen:
             seen.add(id(cause))
-            if isinstance(cause, ssl.SSLError):
+            # Nonblocking TLS uses WANT_READ/WRITE for ordinary socket backpressure.
+            # A timeout can retain these exceptions in its context after a valid handshake.
+            if isinstance(cause, ssl.SSLError) and not isinstance(cause, (ssl.SSLWantReadError, ssl.SSLWantWriteError)):
                 return Result("FAILED", "TLS_REJECTED")
             cause = cause.__cause__ or cause.__context__
         return Result("RETRY", "TRANSPORT_UNAVAILABLE")
