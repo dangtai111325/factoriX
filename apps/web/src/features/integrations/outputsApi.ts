@@ -82,3 +82,22 @@ export function deliveryOutcome(output: Pick<Output, 'kind' | 'qos'>) {
   if (output.kind === 'webhook') return 'Receiver accepted';
   return output.qos === 0 ? 'Best effort · no acknowledgement' : 'Broker acknowledged';
 }
+
+export interface OutputPoint {
+  kind: 'signal' | 'model_field';
+  pointId: string;
+}
+
+export function matchingOutputSource(point: OutputPoint, items: OutputSource[]): OutputSource | null {
+  const [item] = items;
+  if (items.length !== 1 || item.point_id !== point.pointId || item.grant.source_kind !== point.kind ||
+      !item.permissions.includes('values.read')) return null;
+  return item;
+}
+
+export async function resolveOutputPoint(point: OutputPoint, signal: AbortSignal): Promise<OutputSource | null> {
+  const params = new URLSearchParams({ kind: point.kind, point_id: point.pointId });
+  const page = await api<{ items: OutputSource[] }>('/api/v1/integrations/grants?' + params,
+    { signal, cache: 'no-store' });
+  return matchingOutputSource(point, page.items);
+}

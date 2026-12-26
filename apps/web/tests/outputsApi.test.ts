@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { deliveryOutcome, outputEndpointValid, outputPolicy, outputScope } from '../src/features/integrations/outputsApi';
+import { deliveryOutcome, matchingOutputSource, outputEndpointValid, outputPolicy, outputScope } from '../src/features/integrations/outputsApi';
 import { integrationRouteCapability, integrationTabsFor } from '../src/features/integrations/navigation';
 
 test('output endpoints require TLS and forbid credentials, query and fragment', () => {
@@ -45,4 +45,16 @@ test('a successful send is labelled with the available acknowledgement', () => {
   assert.equal(deliveryOutcome({ kind: 'mqtt', qos: 0 }), 'Best effort · no acknowledgement');
   assert.equal(deliveryOutcome({ kind: 'mqtt', qos: 1 }), 'Broker acknowledged');
   assert.equal(deliveryOutcome({ kind: 'webhook' }), 'Receiver accepted');
+});
+
+test('deep-linked outputs require one eligible exact point and never fall back to a label', () => {
+  const point = { kind: 'model_field', pointId: 'point' } as const;
+  const grant = { origin_id: 'origin', origin_tenant_id: null, origin_epoch: null, source_kind: 'model_field',
+    source_id: 'model', field_path: 'v', field_id: 'field', include_descendants: false };
+  const item = { grant, point_id: 'point', label: 'Power', path: 'Line', origin_name: 'Edge', permissions: ['values.read'] };
+  assert.equal(matchingOutputSource(point, [item]), item);
+  for (const items of [[], [item, item], [{ ...item, point_id: 'other' }], [{ ...item, permissions: [] }],
+    [{ ...item, grant: { ...grant, source_kind: 'signal' } }]]) {
+    assert.equal(matchingOutputSource(point, items), null);
+  }
 });

@@ -15,10 +15,11 @@ import type { IntegrationContext } from './secretSession';
 import { useConnectivity } from '../../lib/connectivity';
 import { useAuth } from '../auth';
 import { canAccessIntegrations } from './navigation';
+import { canonicalId } from './sourceActionLinks';
 import { OutputForm } from './OutputForm';
 import { IntegrationMetricsCard } from './IntegrationMetricsCard';
 import {
-  duplicateOutput, listOutputs, outputDeliveries, outputState, replayDelivery, rotateWebhookSecret, testOutput,
+  resolveOutputPoint, type OutputSource, duplicateOutput, listOutputs, outputDeliveries, outputState, replayDelivery, rotateWebhookSecret, testOutput,
   type CreatedOutput, type Delivery, type Output, type OutputTrigger,
 } from './outputsApi';
 
@@ -86,16 +87,63 @@ function ActionConfirmation({ action, onCancel, onDone }: {
     onCancel={onCancel} onConfirm={apply} />;
 }
 
+function LinkedOutputForm({ query, triggers, onCreated, onCancel }: {
+  query: URLSearchParams; triggers: OutputTrigger[]; onCreated: (result: CreatedOutput) => void; onCancel: () => void;
+}) {
+  const [source, setSource] = useState<OutputSource | null>(null);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const kind = query.get('kind');
+  const pointId = query.get('pointId')?.toLowerCase();
+  const ambiguous = query.getAll('kind').length !== 1 || query.getAll('pointId').length !== 1;
+  useEffect(() => {
+    if (ambiguous || !pointId || !canonicalId(pointId) || (kind !== 'signal' && kind !== 'model_field')) {
+      setError('This source link is incomplete. Return to the source and open it again.');
+      return;
+    }
+    const controller = new AbortController();
+    setError('');
+    resolveOutputPoint({ kind, pointId }, controller.signal).then(item => {
+      if (controller.signal.aborted) return;
+      if (item) setSource(item);
+      else setError('This source is unavailable for output. Check its publication and sharing settings.');
+    }).catch(() => {
+      if (!controller.signal.aborted) setError('Could not verify this source. Check your connection and retry.');
+    });
+    return () => controller.abort();
+  }, [pointId, kind, attempt, ambiguous]);
+  if (source) return <OutputForm initialSource={source} triggers={triggers} onCreated={onCreated} onCancel={onCancel} />;
+  return <Card title="Create output">
+    {error ? <InlineNotice>{error}</InlineNotice> : <RemoteLoadingState subject="source" />}
+    <div className="mt-3 flex gap-2">
+      {error && <Button size="sm" variant="outline" onClick={() => setAttempt(n => n + 1)}>Retry</Button>}
+      <Button size="sm" variant="ghost" onClick={onCancel}>Cancel</Button>
+    </div>
+  </Card>;
+}
+
 function OutputsContent() {
   const { items, triggers, loading, error, reload } = useOutputs();
   const { lost } = useConnectivity();
+  const [query, setQuery] = useSearchParams();
+  const linked = query.has('pointId') || query.has('kind');
   const [creating, setCreating] = useState(false);
+  function closeForm() {
+    setCreating(false);
+    if (linked) {
+      const next = new URLSearchParams(query);
+      next.delete('pointId');
+      next.delete('kind');
+      setQuery(next, { replace: true });
+    }
+  }
   const [action, setAction] = useState<Action | null>(null);
   const { reveal } = useOutletContext<IntegrationContext>();
   const [notice, setNotice] = useState('');
   function created(result: CreatedOutput) {
     if (result.webhook_secret) reveal({ kind: 'webhook', value: result.webhook_secret });
-    setCreating(false); setAction(null); reload();
+    if (!action) closeForm();
+    setAction(null); reload();
     setNotice(action?.kind === 'rotate'
       ? 'Webhook secret rotated. Update the receiver before activating this output.'
       : 'Output draft created.');
@@ -111,10 +159,11 @@ function OutputsContent() {
       <span className="text-fx-muted">Send selected data and events to MQTT or HTTPS destinations.</span>
       <div className="flex gap-2">
         <Button variant="outline" icon={<RefreshCw size={15} />} disabled={loading || lost} onClick={reload}>Refresh</Button>
-        <Button icon={<Plus size={16} />} disabled={lost || creating || loading || !!error} onClick={() => { setCreating(true); setNotice(''); }}>New output</Button>
+        <Button icon={<Plus size={16} />} disabled={lost || linked || creating || loading || !!error} onClick={() => { setCreating(true); setNotice(''); }}>New output</Button>
       </div>
     </header>
-    {creating && <OutputForm triggers={triggers} onCreated={created} onCancel={() => setCreating(false)} />}
+    {linked ? <LinkedOutputForm key={query.toString()} query={query} triggers={triggers} onCreated={created} onCancel={closeForm} />
+      : creating && <OutputForm triggers={triggers} onCreated={created} onCancel={closeForm} />}
     {lost && <InlineNotice>Connection lost. Refresh before changing outputs.</InlineNotice>}
     {error && <InlineNotice>{error}</InlineNotice>}
     {notice && <p role="status" className="text-emerald-700">{notice}</p>}

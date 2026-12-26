@@ -62,7 +62,7 @@ function EventSourcePicker({ kind, selected, onChange }: {
     </div>)}
   </fieldset>;
 }
-export function OutputForm({ triggers, onCreated, onCancel }: { triggers: OutputTrigger[]; onCreated: (result: CreatedOutput) => void; onCancel: () => void }) {
+export function OutputForm({ triggers, initialSource, onCreated, onCancel }: { initialSource?: OutputSource; triggers: OutputTrigger[]; onCreated: (result: CreatedOutput) => void; onCancel: () => void }) {
   const { profile } = useInstallation();
   const [name, setName] = useState('');
   const [kind, setKind] = useState<OutputDraft['kind']>('webhook');
@@ -74,12 +74,12 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
   const [qos, setQos] = useState<0 | 1>(1);
   const [threshold, setThreshold] = useState('');
   const [interval, setInterval] = useState('1000');
-  const [sourceKind, setSourceKind] = useState<'signal' | 'model_field'>('signal');
+  const [sourceKind, setSourceKind] = useState<'signal' | 'model_field'>(initialSource?.grant.source_kind === 'model_field' ? 'model_field' : 'signal');
   const [query, setQuery] = useState('');
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
   const [next, setNext] = useState<string | null>(null);
   const [options, setOptions] = useState<OutputSource[]>([]);
-  const [selected, setSelected] = useState<OutputSource[]>([]);
+  const [selected, setSelected] = useState<OutputSource[]>(() => initialSource ? [initialSource] : []);
   const [events, setEvents] = useState<EventSource[]>([]);
   const [loading, setLoading] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -223,7 +223,7 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
           <Button type="button" size="sm" variant="outline" disabled={!next} onClick={() => { if (next) setCursors(old => [...old, next]); }}>Next</Button>
         </div>
         {selected.map(item => <div key={item.point_id} className="flex items-center justify-between gap-2 text-xs">
-          <span>{item.label} · {item.origin_name}</span><Button type="button" size="sm" variant="ghost" onClick={() => toggle(item)}>Remove</Button>
+          <span className="min-w-0 break-words">{item.origin_name} · {item.path}<code className="block text-fx-muted">{item.point_id}</code></span><Button type="button" size="sm" variant="ghost" onClick={() => toggle(item)}>Remove</Button>
         </div>)}
       </fieldset>}
       {error && <InlineNotice>{error}</InlineNotice>}
