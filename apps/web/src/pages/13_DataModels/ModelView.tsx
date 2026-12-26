@@ -326,7 +326,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
               className="flex w-full flex-wrap items-center gap-2 px-4 py-3 text-left hover:bg-fx-surface focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-fx-ink">
               {fieldsOpen ? <ChevronDown size={16} aria-hidden="true" /> : <ChevronRight size={16} aria-hidden="true" />}
               <span className="text-[14px] font-bold text-fx-ink">Fields</span>
-              <span className="text-[12px] text-fx-muted">{rows.filter(r => !isContainer(r.node)).length}</span>
+              <span className="text-[12px] text-fx-muted">{info?.field_count ?? (error ? 'Unavailable' : 'Loading…')}</span>
               {issueMap.size > 0 && <span className="text-[12px] font-semibold text-amber-800">
                 {issueMap.size} with issues
               </span>}

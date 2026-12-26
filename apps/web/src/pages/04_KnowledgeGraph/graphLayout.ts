@@ -42,8 +42,6 @@ export async function layoutGraph(
           ? 160
           : node.type === 'edgeNode'
           ? 150
-          : node.type === 'telemetryGroup'
-          ? 220
           : 220;
       const height =
         node.type === 'signal'
@@ -76,10 +74,12 @@ export async function layoutGraph(
     nodePositions.set(child.id, { x: child.x ?? 0, y: child.y ?? 0 });
   });
 
-  const layoutedNodes: Node[] = nodes.map((node) => {
+  const layoutedNodes: Node[] = nodes.map((node, index) => {
     const pos = nodePositions.get(node.id) || { x: 0, y: 0 };
     return {
       ...node,
+      initialWidth: graph.children[index].width,
+      initialHeight: graph.children[index].height,
       position: pos,
     };
   });

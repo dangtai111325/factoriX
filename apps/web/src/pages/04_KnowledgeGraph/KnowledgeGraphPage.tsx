@@ -32,7 +32,7 @@ import { assetView, signalOwner } from './assetView';
 import { ancestorPath } from '../../utils/resourceHierarchy';
 import { LoadStateNotice } from '../../components/common/LoadStateNotice';
 import { useCatalogSync } from '../../lib/catalogSync';
-import { graphMatchView } from './graphMatchView';
+import { assetViewport, graphMatchView } from './graphMatchView';
 import { layoutGraph } from './graphLayout';
 import { LabeledEdge, relationVerb } from './LabeledEdge';
 import {
@@ -48,8 +48,7 @@ import {
  * Frame the whole graph: the first paint shows every node with padding, never a clipped edge, even at
  * 1280×800 where a wide hierarchy used to lose its right-hand (data) nodes.
  */
-const FIT_ALL_OPTIONS = { padding: 0.14, minZoom: 0.05, maxZoom: 1, duration: 300 };
-const FIT_FIRST_PAINT = { padding: 0.14, minZoom: 0.05, maxZoom: 1, duration: 0 };
+const FIT_ALL_OPTIONS = { padding: 0.14, minZoom: 0.01, maxZoom: 1, duration: 300 };
 /** Space kept between revealed nodes and the canvas edge, in screen pixels. */
 const REVEAL_MARGIN = 32;
 /** Search highlight: matching nodes stand out, the rest fades. */
@@ -287,7 +286,8 @@ export const KnowledgeGraphPage: React.FC = () => {
   }, []);
   const [expanding, setExpanding] = useState<string | null>(null);
   const [expandError, setExpandError] = useState<string | null>(null);
-  const [showMiniMap, setShowMiniMap] = useState(false);
+  const [mapPreference, setMapPreference] = useState<boolean>();
+  const showMiniMap = mapPreference ?? (nodes.length > 16 && window.innerWidth >= 1024);
   /** Search: filters/highlights resources by name or code (the graph keeps its layout). */
   const [query, setQuery] = useState(prior?.query || '');
   const nodesRef = useRef<Node[]>([]);
@@ -295,22 +295,6 @@ export const KnowledgeGraphPage: React.FC = () => {
   const appliedLayoutTrigger = useRef(0);
   const flowRef = useRef<ReactFlowInstance | null>(null);
   const canvasRef = useRef<HTMLDivElement | null>(null);
-
-  /**
-   * Frame the whole graph with padding. Wait until React Flow has measured every node: on a busy
-   * browser a fixed delay fits against unmeasured (zero-size) nodes and clips the right-hand side.
-   */
-  const frameGraph = useCallback(async () => {
-    const instance = flowRef.current;
-    if (!instance) return;
-    for (let i = 0; i < 40; i += 1) {
-      const pending = instance.getNodes().some((node) => !node.measured?.width || !node.measured?.height);
-      if (!pending) break;
-      await new Promise((resolve) => window.setTimeout(resolve, 50));
-      if (flowRef.current !== instance) return;
-    }
-    await instance.fitView(FIT_FIRST_PAINT);
-  }, []);
 
   /** Fit button: every node inside the canvas (the canvas excludes the details panel). */
   const fitAll = useCallback(async () => {
@@ -350,7 +334,9 @@ export const KnowledgeGraphPage: React.FC = () => {
     if (!flow) return;
     const group = `telemetry-${id}`;
     if (!flow.getNode(group) || extra.length) return revealNodes([id, group, ...extra]);
-    return flow.fitView({ nodes: [{ id }, { id: group }], padding: 0.2, maxZoom: 1.1, duration: 250 });
+    const canvas = canvasRef.current;
+    const bounds = flow.getNodesBounds([id, group]);
+    return flow.fitView(graphMatchView(id, bounds, canvas?.clientWidth ?? 0, canvas?.clientHeight ?? 0));
   };
   /** Nodes to reveal once the next layout is applied (set by "Show in graph"). */
   const pendingReveal = useRef<string | null>(null);
@@ -358,11 +344,13 @@ export const KnowledgeGraphPage: React.FC = () => {
   const { profile } = useInstallation();
   const branches = useMemo(() => edgeBranchPresentation(resources, profile?.role === 'CENTER'), [resources, profile?.role]);
   const resourceById = useMemo(() => new Map(resources.map((item) => [item.id, item])), [resources]);
+  const roots = resources.filter(item => !item.parentId || !resourceById.has(item.parentId));
   const focus = focusParam ? resourceById.get(focusParam) : undefined;
 
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => prior?.place.opened ?? new Set());
   const toggleSignals = (id: string, open: boolean) => {
-    if (open && !opened.has(id)) pendingReveal.current = id;
+    if (!open) collapse(id);
+    else if (!opened.has(id)) pendingReveal.current = id;
     setOpened(previous => {
       const next = new Set(previous);
       if (open) next.add(id);
@@ -577,27 +565,38 @@ export const KnowledgeGraphPage: React.FC = () => {
         const occupied=[...anchors.values()];
         const placed=layouted.nodes.map(n=>{
           const pinned=anchors.get(n.id);if(pinned)return {...n,position:pinned};
-          const pos={...n.position};
+          const parent = n.type === 'telemetryGroup' ? anchors.get(String(n.data.resourceId)) : undefined;
+          const pos = parent ? { x: parent.x + 304, y: parent.y } : { ...n.position };
           while(anchors.size && occupied.some(other=>Math.abs(pos.x-other.x)<235 && Math.abs(pos.y-other.y)<106))pos.y+=110;
           occupied.push(pos);return {...n,position:pos};
         });
         setNodes(placed);
         setEdges(layouted.edges);
-        // Frame the new arrangement once React Flow has measured the nodes. After "Show in graph"
-        // the expanded resource and its new neighbours are brought into view instead.
-        const reveal = pendingReveal.current;
-        pendingReveal.current = null;
-        window.setTimeout(() => {
+        // Wait for this topology to reach React Flow. Its automatic first fit otherwise
+        // competes with signal navigation and can shrink a selected node back to a dot.
+        const frame = (attempt: number) => {
           if (!active) return;
+          const flow = flowRef.current;
+          const canvas = canvasRef.current;
+          const reveal = pendingReveal.current;
+          const anchor = focus?.id ?? roots[0]?.id ?? placed[0]?.id;
+          if (!canvas?.clientWidth || !flow?.viewportInitialized || !flow.getNode(anchor)
+              || (reveal && opened.has(reveal) && !flow.getNode(`telemetry-${reveal}`))) {
+            if (attempt < 60) requestAnimationFrame(() => frame(attempt + 1));
+            return;
+          }
+          pendingReveal.current = null;
           if (saved?.viewport) {
-            void flowRef.current?.setViewport(saved.viewport);
+            void flow.setViewport(saved.viewport);
           } else if (reveal) {
-            const extra = expansionsRef.current[reveal]?.nodes.map((node) => node.id) || [];
+            const extra = expansionsRef.current[reveal]?.nodes.map(node => node.id) || [];
             void frameSelection(reveal, extra);
           } else if (resetRequested || !current.length) {
-            void frameGraph();
+            const bounds = flow.getNodesBounds(placed.map(node => node.id));
+            void flow.setViewport(assetViewport(bounds, flow.getNodesBounds([anchor]), canvas.clientWidth, canvas.clientHeight));
           }
-        }, 60);
+        };
+        requestAnimationFrame(() => frame(0));
       } catch (err) {
         console.error('Failed to lay out the knowledge graph', err);
       } finally {
@@ -768,7 +767,7 @@ export const KnowledgeGraphPage: React.FC = () => {
           ? `conn-${selected.id}`
           : `model-${selected.id}`;
   useEffect(() => {
-    if (!selectedNodeId) return;
+    if (!selectedNodeId || pendingReveal.current) return;
     // Two frames: the panel is rendered and the canvas has its new width before measuring.
     let frame = window.requestAnimationFrame(() => {
       frame = window.requestAnimationFrame(() => void revealNodes([selectedNodeId]));
@@ -822,7 +821,6 @@ export const KnowledgeGraphPage: React.FC = () => {
         .map((id) => resourceById.get(id))
         .filter(Boolean) as ResourceNode[]
     : [];
-  const roots = resources.filter(item => !item.parentId || !resourceById.has(item.parentId));
   const groupCount = signalsByResource.size;
   const signalTotal = viewSignals.length;
 
@@ -997,7 +995,8 @@ export const KnowledgeGraphPage: React.FC = () => {
 
       <nav aria-label="Graph navigation" className="flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="secondary" disabled={!back.length} onClick={goBack}>Back</Button>
-        <select className="h-8 rounded-control border border-[#D4DFEC] bg-white px-2 text-[12px] text-[#334568]" aria-label="Graph origin" value={origin} onChange={e=>{remember();setOrigin(e.target.value);setRevealId('');setOpened(new Set());setSelected(null);}}>
+        <select className="h-8 rounded-control border border-[#D4DFEC] bg-white px-2 text-[12px] text-[#334568]" aria-label="Graph origin" value={origin} onChange={e=>{remember();setOrigin(e.target.value);setRevealId('');setOpened(new Set());setSelected(null);
+          setLayoutTrigger(value => value + 1);setSearchParams({}, {replace: true});}}>
           <option value="">All origins</option>{[...origins].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>
       </nav>
       {pointId && loadState === 'ready' && !targetOwner && (
@@ -1033,8 +1032,6 @@ export const KnowledgeGraphPage: React.FC = () => {
               flowRef.current = instance;
             }}
             nodesDraggable
-            fitView
-            fitViewOptions={FIT_FIRST_PAINT}
             minZoom={0.01}
             onlyRenderVisibleElements={nodes.length > 250}
             maxZoom={2.5}
@@ -1049,7 +1046,7 @@ export const KnowledgeGraphPage: React.FC = () => {
                 <Maximize className="w-3.5 h-3.5" aria-hidden="true" />
               </ControlButton>
               <ControlButton
-                onClick={() => setShowMiniMap((value) => !value)}
+                onClick={() => setMapPreference(!showMiniMap)}
                 title={showMiniMap ? 'Hide overview map' : 'Show overview map'}
                 aria-label={showMiniMap ? 'Hide overview map' : 'Show overview map'}
                 aria-pressed={showMiniMap}

@@ -12,3 +12,16 @@ export function graphMatchView(id: string, pair: Rect | null, width: number, hei
   }
   return { ...MATCH_VIEW, nodes };
 }
+
+/** Prefer a readable branch on first load. The Fit control still frames the entire tree. */
+export function assetViewport(bounds: Rect, anchor: Rect, width: number, height: number) {
+  const fit = getViewportForBounds(bounds, width, height, 0.01, 1, 0.14);
+  if (fit.zoom >= READABLE_PAIR_ZOOM) return fit;
+  const zoom = Math.min(1, Math.max(0.6, (width - 32) / anchor.width));
+  const offset = Math.min(width * 0.35, width - anchor.width * zoom - 16);
+  return {
+    x: Math.max(16, offset) - anchor.x * zoom,
+    y: height / 2 - (anchor.y + anchor.height / 2) * zoom,
+    zoom,
+  };
+}
