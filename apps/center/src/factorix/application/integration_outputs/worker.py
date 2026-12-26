@@ -290,6 +290,34 @@ async def _prepare(session: AsyncSession, output: dict, delivery: dict) -> tuple
     return raw, credential
 
 
+async def _record_late_success(session: AsyncSession, delivery: dict, result: Result) -> None:
+    """A pause cannot retract bytes already on the wire. Preserve the receipt, never the old policy."""
+    # The caller holds the output lock. Only a state transition may have closed this exact
+    # prepared attempt. An expired lease, replacement worker or replay owns its own outcome.
+    await execute(
+        session,
+        """
+        WITH receipt AS (
+            UPDATE integration_delivery_attempts
+               SET status='SUCCESS',reason=:reason,http_status=:http,finished_at=now()
+             WHERE id=:attempt AND delivery_id=:delivery AND payload_bytes>0
+               AND status='CANCELLED' AND reason='STATE_CHANGED'
+            RETURNING delivery_id
+        )
+        UPDATE integration_deliveries d
+           SET status='SUCCESS',updated_at=now(),last_error=NULL,next_attempt_at=NULL,envelope=NULL
+          FROM receipt r
+         WHERE d.id=r.delivery_id AND d.output_id=:output AND d.attempts=:attempts
+           AND d.lease_id IS NULL AND (d.status='PENDING'
+               OR (d.status='CANCELLED' AND d.last_error='STATE_CHANGED'))
+        """,
+        {
+            "output": delivery["output_id"], "delivery": delivery["id"], "attempt": delivery["lease_id"],
+            "attempts": delivery["attempts"], "reason": result.reason, "http": result.http_status,
+        },
+    )
+
+
 async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None:
     params = {"id": delivery["output_id"], "delivery": delivery["id"], "attempt": delivery["lease_id"]}
     current = await fetch_one(
@@ -299,7 +327,11 @@ async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None
     """,
         params,
     )
-    if not current or current["revision"] != delivery["revision"]:
+    if not current:
+        return
+    if current["revision"] != delivery["revision"]:
+        if result.status == "SUCCESS":
+            await _record_late_success(session, delivery, result)
         return
     state = result.status
     if current["qos"] == 0 and state == "RETRY":

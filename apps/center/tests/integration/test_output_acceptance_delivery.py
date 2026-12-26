@@ -358,7 +358,9 @@ async def test_l16_rejected_render_or_history_timeout_leaves_no_artifact_or_job_
         row = (await session.execute(text("SELECT status,issues,lease_id FROM report_runs WHERE id=:id"),
                                      {"id": job["id"]})).one()
         assert row.status == "FAILED" and row.lease_id is None
-        assert row.issues[0]["code"] == ("REPORT_TIMEOUT" if failure == "history" else "REPORT_FAILED")
+        assert row.issues[0]["code"] == {
+            "history": "REPORT_TIMEOUT", "quota": "REPORT_STORAGE_FULL", "permission": "REPORT_STORAGE_DENIED",
+        }[failure]
         assert (await session.execute(text("SELECT count(*) FROM report_artifacts WHERE run_id=:id"),
                                      {"id": job["id"]})).scalar_one() == 0
         assert (await session.execute(text("SELECT count(*) FROM report_runs WHERE tenant_id=:tenant"),
@@ -711,3 +713,29 @@ async def test_e05_paused_report_retains_original_event_and_retries_with_new_key
     retry = capture.await_args.args
     assert original[1] == retry[1] and original[3:5] == retry[3:5] and original[5] != retry[5]
     assert retry[2]["secret"] == secret and original[2]["secret"] != secret
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state_change", ["PAUSED", "REVOKED"])
+@pytest.mark.parametrize("ack", [True, False])
+async def test_output_status_during_publish_preserves_only_transport_evidence(monkeypatch, lab, state_change, ack):
+    item = await output_for(lab, "inflight", kind="mqtt")
+    monkeypatch.setattr(worker, "read_points", AsyncMock(return_value=[state(lab, 5)]))
+
+    async def publish(*args):
+        # Simulate a configuration transaction committing before PUBACK reaches the worker.
+        async with lab.factory.begin() as session:
+            await owner(session, lab).set_state(item.id, OutputState(state=state_change, revision=item.revision))
+        return Result("SUCCESS") if ack else Result("RETRY", "BROKER_TIMEOUT")
+
+    monkeypatch.setattr(worker, "deliver", publish)
+    await tick(lab, item.id)
+    async with lab.factory.begin() as session:
+        destination = owner(session, lab)
+        current = await destination.get(item.id)
+        assert current.state == state_change and current.pending == 0
+        assert current.last_success_at is None and current.last_error is None
+        row, = (await destination.deliveries(item.id, limit=10, after=None))[0]
+        assert row.status == ("SUCCESS" if ack else "CANCELLED")
+        assert row.attempt_history[0].status == row.status and row.attempts == 1
+        assert row.next_attempt_at is None
