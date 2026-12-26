@@ -8,7 +8,7 @@ The Overview separates the tenant raw-history snapshot and the PostgreSQL databa
 
 ## Administration → Health and storage
 
-The Administrator view at \`/administration/health\` reads \`GET /api/v1/system/health?minutes=60\`. It uses the installation's authenticated tenant. A request returns a point-in-time snapshot plus traffic for the requested UTC minute window. The latest minute may still be open. Refresh after a sample has arrived and the counter flush has completed.
+The Administrator view at `/administration/health` reads `GET /api/v1/system/health?minutes=60`. It uses the installation's authenticated tenant. A request returns a point-in-time snapshot plus traffic for the requested UTC minute window. The latest minute may still be open. Refresh after a sample has arrived and the counter flush has completed.
 
 - CPU uses cgroup CPU time divided by elapsed time and permitted cores. Memory shows cgroup bytes and the configured limit. An explicit unlimited cgroup is distinct from an unreadable limit. Both leave pressure unknown. Disk is the filesystem containing the appliance data directory. Warning starts at 80% and critical at 95%. At critical disk pressure the report worker stops before querying history or publishing files. It leaves telemetry, collector work and pending deliveries intact.
 - PostgreSQL groups include table and index allocations. Historian disk counters are scoped to the tenant database. The managed group covers the PostgreSQL registry and recording outbox. When a source cannot provide a measurement, the page shows Unknown. The collector rate comes from a current ingestion heartbeat. Signal freshness covers up to 2,000 active local signals. Center also reports Edge signal freshness separately. It samples up to 2,000 active, accessible candidates from confirmed peers and counts only rows returned by the authorized replica reader. The page marks limited samples. The diagnostic export retains only counts by known state, the measured total and the limit flag.
@@ -18,7 +18,7 @@ The Administrator view at \`/administration/health\` reads \`GET /api/v1/system/
 
 ### Diagnostic download
 
-Use Review diagnostic export to inspect the scope and choose a time window. The JSON download from \`POST /api/v1/system/diagnostics\` contains an allowlist of identity, resource, service and aggregate traffic measurements. It includes validated installation role, release metadata, protocol range and finite measurements. It has no device values, addresses, credentials, error text or raw logs. Check the returned request ID against the corresponding \`SYSTEM_DIAGNOSTICS_DOWNLOADED\` audit event. A failed audit prevents export. Keep the file in an authorized support location.
+Use Review diagnostic export to inspect the scope and choose a time window. The JSON download from `POST /api/v1/system/diagnostics` contains an allowlist of identity, resource, service and aggregate traffic measurements. It includes validated installation role, release metadata, protocol range and finite measurements. It has no device values, addresses, credentials, error text or raw logs. Check the returned request ID against the corresponding `SYSTEM_DIAGNOSTICS_DOWNLOADED` audit event. A failed audit prevents export. Keep the file in an authorized support location.
 
 ## What it owns
 

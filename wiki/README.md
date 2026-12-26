@@ -6,6 +6,13 @@ Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn h
 
 **Bộ cài:** tải [Demo Preview mới nhất đã phát hành](https://github.com/dangtai111325/factoriX/releases/latest) từ Releases của repo FactoriX. Kiểm tra SHA-256 trước khi giải nén; các tệp GitHub tự tạo tên Source code không phải bộ cài. Xem phạm vi nghiệm thu tại [trang chính](../README.md#tải-bộ-cài--demo-preview).
 
+## Bắt đầu với 1.1.0
+
+1. Đối chiếu phiên bản, checksum và hệ điều hành theo [hướng dẫn cài](#online-install). Nếu máy đang dùng 1.0.0, giữ lại bộ cài cũ. Agent từ chối bản cập nhật khác schema. Không gắn trực tiếp dữ liệu cũ vào một lần cài mới.
+2. Chọn vai trò mỗi máy và làm theo [quy trình ghép Edge với Center](van-hanh-edge-center.md). Kiểm tra chất lượng tín hiệu tại Edge, quyền đồng bộ và nguồn hiển thị trên Center trước khi tạo báo cáo.
+3. Trong [Web Console](thao-tac-web-console.md), mở **Signals**, chọn điểm rồi bấm **View in graph**. Kiểm tra cả nhãn nguồn và tài sản nếu hai nhà máy dùng cùng tên tín hiệu. Trên Center, vào **System Health** để kiểm tra riêng dữ liệu nhận từ Edge.
+4. Để cấp dữ liệu ra bên ngoài, đọc [hướng dẫn tích hợp](tich-hop-du-lieu.md). Xác minh bằng dữ liệu thử và thu hồi quyền thử khi đã xong.
+
 ## Mục lục
 
 - [Đọc dữ liệu, cấp quyền ứng dụng, chuyển sự kiện và đối soát báo cáo](tich-hop-du-lieu.md)

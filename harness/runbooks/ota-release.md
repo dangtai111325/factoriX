@@ -10,7 +10,7 @@ This runbook applies to new online installers with an embedded public trust root
 - Enrollment binds the actual installation, Docker identity, image, environment, Compose and manifest. A missing, stale or mismatched record blocks the update. Do not remove local TUF state to bypass a failed check.
 - Application updates require a newer compatible version, the same database schema and pinned storage dependencies. The Agent rechecks the approved plan and pulls the signed linux/amd64 digest before downtime. The installer, databases and Agent are outside app-only updates.
 
-The v1.1.0 source uses \`0040_output_policy\`. The Agent must reject an update from any installation with a different Alembic head, including the older v1.0.0 baseline. Check the two release manifests before assessing eligibility. A new installer does not authorize a schema upgrade or a repair with different media.
+The v1.1.0 source uses `0040_output_policy`. The Agent must reject an update from any installation with a different Alembic head, including the older v1.0.0 baseline. Check the two release manifests before assessing eligibility. A new installer does not authorize a schema upgrade or a repair with different media.
 
 ## Build and qualify
 
