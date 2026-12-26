@@ -3,6 +3,8 @@ import { ArrowLeft, Search, ScanSearch, Network, Map as MapIcon } from 'lucide-r
 import React, {useEffect,useMemo,useState} from 'react';
 import {ReactFlow,Controls,Background,MiniMap,Position,MarkerType} from '@xyflow/react';
 import {api} from '../../api/client';
+import {useCatalogSync} from '../../lib/catalogSync';
+import {useAuth} from '../../features/auth';
 import {SharedSourcePicker} from '../../features/dataSources/SharedSourcePicker';
 import {SourceInspector} from '../../features/dataSources/SourceInspector';
 import type {Source,Evidence} from '../../features/dataSources/api';
@@ -14,6 +16,12 @@ export function PointGraph({mode,assetId,originId,initialPointId}:{mode:'Data fl
   const [direction,setDirection]=useState('both'),[opened,setOpened]=useState<Set<string>>(new Set());
   const [requestedOffset,setRequestedOffset]=useState<{id:string;offset:number}|null>(null);
   const id=source?.point_id;
+  const [generation, setGeneration] = useState(0);
+  const { state: auth } = useAuth();
+  const identity = auth.status === 'authenticated' ? JSON.stringify([auth.user.tenant_id, auth.user.admin_id, auth.user.role]) : '';
+  useCatalogSync(['resources', 'signals', 'data_models', 'dashboards', 'storage', 'edge'], () => {
+    setRecord(undefined); setRequestedOffset(null); setGeneration(n => n + 1);
+  });
   useEffect(()=>{
     if(!id || requestedOffset?.id!==id)return;
     const ctrl=new AbortController();
@@ -25,16 +33,16 @@ export function PointGraph({mode,assetId,originId,initialPointId}:{mode:'Data fl
         return {id,e:{...next,dependencies:[...links.values()]}};
       });}).catch(e=>{if(!ctrl.signal.aborted)setRecord({id,error:e.message});});
     return ()=>ctrl.abort();
-  },[id,requestedOffset]);
+  },[id,requestedOffset,identity,generation]);
   useEffect(()=>{
     if (!id) return;
     const controller=new AbortController();
-    setLimit(20);setOpened(new Set());setRequestedOffset(null);
+    setRecord(undefined);setInspect(false);setLimit(20);setOpened(new Set());setRequestedOffset(null);
     api<Evidence>('/api/v1/data-sources/'+encodeURIComponent(id)+'/inspect',{signal:controller.signal})
       .then(e=>{if(!controller.signal.aborted)setRecord({id,e});})
       .catch(e=>{if(!controller.signal.aborted)setRecord({id,error:e.message});});
     return ()=>controller.abort();
-  },[id]);
+  },[id,identity,generation]);
   const evidence=record?.id===id?record?.e:undefined;
   const graph=useMemo(()=>{
     if(!evidence)return {nodes:[],edges:[],total:0};

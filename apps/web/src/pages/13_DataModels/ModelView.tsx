@@ -1,8 +1,8 @@
+import { ModelConnections } from './ModelConnections';
 import { FunctionReference } from './FunctionReference';
 import { InspectAction } from '../../features/dataSources/InspectAction';
 import { TableFrame } from '../../components/common/DataTable';
-// Model view: live full body (pretty / compact, copy, download), fields table, recent snapshots and the
-// "Outputs — coming soon" placeholder.
+// Model detail, field quality, snapshot history and configured links.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AlertTriangle, ArrowLeft, ChevronDown, ChevronRight, Clock, Copy, CopyPlus, Download, Pause, Pencil, Play, Radio, RefreshCw, Send, Trash2 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
@@ -384,21 +384,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
         </TableFrame>
       </section>
 
-      <section aria-label="Outputs" aria-disabled="true" className="bg-white border border-dashed border-[#CBD5E1] rounded-xl p-4 opacity-80">
-        <div className="flex flex-wrap items-center gap-2">
-          <h2 className="text-[14px] font-bold text-[#64748B]">Outputs</h2>
-          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#FEF2F2] text-[#EF1B24] border border-[#FECACA]">Coming soon</span>
-        </div>
-        <p className="mt-1 text-[12px] text-[#657794]">Deliver this body to other systems (MES, WMS, …). Today the body stays on the platform and is shown live here.</p>
-        <div className="mt-3 flex flex-wrap gap-2">
-          <Button variant="outline" size="sm" disabled icon={<Radio className="w-3.5 h-3.5" />} title="Coming soon">
-            MQTT topic
-          </Button>
-          <Button variant="outline" size="sm" disabled icon={<Send className="w-3.5 h-3.5" />} title="Coming soon">
-            REST endpoint
-          </Button>
-        </div>
-      </section>
+      {detail && <ModelConnections modelId={modelId} revision={detail.version} />}
     </div>
   );
 };

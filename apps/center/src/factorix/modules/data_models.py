@@ -468,6 +468,73 @@ async def list_models(session: AsyncSession, tenant_id: UUID, *, q: str | None =
     return out
 
 
+async def model_page(session: AsyncSession, tenant_id: UUID, *, q: str = "", state: str = "",
+                     machine: str = "", offset: int = 0, limit: int = 50) -> dict[str, Any]:
+    """Page the local model catalog. Use its reference index for filtering, never read a model body."""
+    if not 1 <= limit <= 200 or offset < 0:
+        raise AppError(422, "INVALID_PAGE", "Invalid model page.")
+    params = {"tenant": tenant_id}
+    rows = await fetch_all(session, """
+        SELECT g.id,g.display_name,g.description,g.state,g.version,g.sample_ms,g.created_at,g.updated_at,
+               s.sampled_at,s.error_count
+          FROM output_groups g LEFT JOIN model_state s ON s.group_id=g.id
+         WHERE g.tenant_id=:tenant AND g.status<>'ARCHIVED'
+         ORDER BY lower(g.display_name),g.id
+    """, params)
+    refs = await fetch_all(session, """
+        SELECT r.model_id,r.ref_kind,r.ref_id FROM model_refs r JOIN output_groups g ON g.id=r.model_id
+         WHERE r.tenant_id=:tenant AND g.tenant_id=:tenant AND g.status<>'ARCHIVED'
+    """, params)
+    machines = {}
+    counts = {}
+    if refs:
+        catalog = await E.load_catalog(session,tenant_id,{row["ref_id"] for row in refs if row["ref_kind"]=="signal"})
+        for row in refs:
+            mid = row["model_id"]
+            counts[mid] = counts.get(mid,0) + 1
+            rid = str(row["ref_id"])
+            if row["ref_kind"] == "signal":
+                signal = catalog.signal(rid)
+                if signal is None:
+                    continue
+                rid = signal.resource_id
+            resource = catalog.nearest_of_type(rid,"machine") or catalog.resource(rid)
+            if resource:
+                machines.setdefault(mid,{})[resource.id] = resource.name
+    needle = q.strip().casefold()
+    state = state.strip().upper()
+    machine = machine.strip().casefold()
+    matching = []
+    for row in rows:
+        labels = machines.get(row["id"],{})
+        if state and row["state"] != state:
+            continue
+        if machine and not any(machine == s.casefold() for s in (*labels.keys(), *labels.values())):
+            continue
+        if needle and not any(needle in s.casefold() for s in (row["display_name"],row["description"] or "",*labels.values())):
+            continue
+        matching.append(row)
+    offset = min(offset, ((len(matching)-1)//limit)*limit) if matching else 0
+    page = matching[offset:offset+limit]
+    # Leaf counts include non-indexed container/legacy spec forms; inspect only this page's specs.
+    specs = await fetch_all(session,"SELECT id,spec_json FROM output_groups WHERE tenant_id=:tenant AND id=ANY(CAST(:ids AS uuid[]))",
+                            {**params,"ids":[r["id"] for r in page]}) if page else []
+    fields = {row["id"]:B.field_count(_spec_of(row)) for row in specs}
+    items = []
+    for row in page:
+        mid = row["id"]
+        labels = sorted(machines.get(mid,{}).items(),key=lambda kv:(kv[1].casefold(),kv[0]))
+        items.append({"id":str(mid),"name":row["display_name"],"description":row["description"] or "",
+                      "sample_ms":row["sample_ms"],"state":row["state"],"version":row["version"],
+                      "field_count":fields.get(mid,0),"ref_count":counts.get(mid,0),
+                      "machine_ids":[key for key,_ in labels],"machines":[name for _,name in labels],
+                      "created_at":iso_ms(row["created_at"]),"updated_at":iso_ms(row["updated_at"]),
+                      "last_sampled_at":iso_ms(row["sampled_at"]),"error_count":row["error_count"] or 0})
+    return {"items":items,"offset":offset,"limit":limit,"total":len(rows),"matched":len(matching),
+            "running":sum(r["state"]=="RUNNING" for r in matching),
+            "machines":sorted({name for owners in machines.values() for name in owners.values()},key=str.casefold)}
+
+
 async def get_model(session: AsyncSession, tenant_id: UUID, model_id: UUID, *, catalog: R.Catalog | None = None) -> dict[str, Any]:
     row = await _model_row(session, tenant_id, model_id)
     stored = _spec_of(row)
@@ -663,7 +730,8 @@ def _version_conflict(current: int) -> AppError:
     )
 
 
-async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model_id: UUID, body: DataModelPatch, correlation_id: str) -> dict[str, Any]:
+async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model_id: UUID, body: DataModelPatch, correlation_id: str,
+                      *, permissions: frozenset[str] = frozenset()) -> dict[str, Any]:
     current = await _model_row(session, tenant_id, model_id, lock=True)
     if int(current["version"]) != body.version:
         raise _version_conflict(int(current["version"]))
@@ -680,6 +748,9 @@ async def patch_model(session: AsyncSession, tenant_id: UUID, actor: UUID, model
         issues.extend(await _strict_issues(session, tenant_id, stored))
         if B.has_errors(issues):
             raise _spec_error(issues)
+        if stored != _spec_of(current):
+            from factorix.modules.data_model_impact import require_compatible_consumers
+            await require_compatible_consumers(session, tenant_id, model_id, stored, permissions)
     try:
         updated = await execute_rowcount(
             session,

@@ -5,7 +5,7 @@ import { ActionToast, useActionToast } from '../../components/common/ActionToast
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
 import { once } from '../../lib/useSubmit';
 import { notifyCatalogChanged } from '../../lib/catalogSync';
-import { deleteModel, errorText, setRunning } from './api';
+import { deleteModel, errorText, setRunning, initialModelQuery, matchingModels } from './api';
 import { DuplicateDialog, DuplicateToMachinesDialog } from './DuplicateDialogs';
 import { useModelList } from './hooks';
 import { BulkActions, CardActions, ModelCatalog } from './ModelCatalog';
@@ -20,10 +20,13 @@ import { ModelWizard } from './wizard/ModelWizard';
 export const DataModelsPage: React.FC = () => {
   const [params, setParams] = useSearchParams();
   const { capabilities, profile } = useInstallation();
-  const list = useModelList();
+  const [query, setQuery] = useState(initialModelQuery);
+  const list = useModelList(query);
+  const [nameIndex, setNameIndex] = useState<ModelListItem[]>([]);
   const { toast, show, dismiss } = useActionToast();
   const [dup, setDup] = useState<ModelListItem | null>(null);
   const [dupMachines, setDupMachines] = useState<ModelListItem[] | null>(null);
+  const selectionCache = React.useRef(new Map<string, ModelListItem>());
   const [selection, setSelection] = useState<Set<string>>(new Set());
   const [bulkOp, setBulkOp] = useState<{ kind: 'pause' | 'resume' | 'delete'; models: ModelListItem[] } | null>(null);
   const [bulkError, setBulkError] = useState<string | null>(null);
@@ -34,6 +37,14 @@ export const DataModelsPage: React.FC = () => {
 
   const editParam = params.get('edit');
   const modelParam = params.get('model');
+  React.useEffect(() => {
+    if (!dup && !editParam) return;
+    const ctrl = new AbortController();
+    matchingModels(initialModelQuery, ctrl.signal).then(rows => {
+      if (!ctrl.signal.aborted) setNameIndex(rows);
+    }).catch(() => { if (!ctrl.signal.aborted) setNameIndex([]); });
+    return () => ctrl.abort();
+  }, [dup, editParam]);
 
   const go = useCallback(
     (next: { model?: string | null; edit?: string | null }) => {
@@ -139,7 +150,7 @@ export const DataModelsPage: React.FC = () => {
           key={editParam}
           allowReplicaSummary={profile?.role === 'CENTER' && capabilities.can_manage_fleet && capabilities.can_view_mirrors}
           modelId={editParam === 'new' ? null : editParam}
-          models={list.models}
+          models={nameIndex.length ? nameIndex : list.models}
           onCancel={() => go(editParam !== 'new' ? { model: editParam } : {})}
           onSaved={(id, message) => {
             void list.reload(true);
@@ -165,6 +176,7 @@ export const DataModelsPage: React.FC = () => {
         />
       ) : (
         <ModelCatalog
+          query={query} setQuery={setQuery} pageInfo={list.pageInfo} selectedCache={selectionCache}
           models={list.models}
           loading={list.loading}
           loaded={list.loaded}
@@ -181,7 +193,7 @@ export const DataModelsPage: React.FC = () => {
 
       <DuplicateDialog
         model={dup}
-        models={list.models}
+        models={nameIndex.length ? nameIndex : list.models}
         onClose={() => setDup(null)}
         onDone={(id, message) => {
           setDup(null);

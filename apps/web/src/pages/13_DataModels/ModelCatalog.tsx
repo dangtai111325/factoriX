@@ -5,7 +5,7 @@ import { Button } from '../../components/common/Button';
 import { SearchField } from '../../components/common/SearchPicker';
 import { DataTable, TablePagination, type TableColumn } from '../../components/common/DataTable';
 import { formatJsonText } from './json';
-import { modelPage } from './modelPage';
+import { errorText, matchingModels, MODEL_PAGE_SIZE, type ModelQuery } from './api';
 import { useModelBody } from './hooks';
 import type { ModelListItem } from './types';
 import { Banner, IconMenu, Skeleton, StateChip, sampleLabel, timeAgo, useNow } from './ui';
@@ -28,6 +28,10 @@ export interface BulkActions {
 }
 
 interface Props {
+  selectedCache: React.MutableRefObject<Map<string, ModelListItem>>;
+  query: ModelQuery;
+  setQuery: React.Dispatch<React.SetStateAction<ModelQuery>>;
+  pageInfo: {offset:number;total:number;matched:number;running:number;machines:string[]};
   models: ModelListItem[];
   loading: boolean;
   loaded: boolean;
@@ -207,27 +211,55 @@ function ModelTable({ models, actions, busyIds, selection, onToggle }: {
 
 const selectCls = 'h-8 px-2 border border-[#D4DFEC] rounded-lg text-[12px] bg-white text-[#334568] focus:outline-none focus:border-blue-500';
 
-export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, onReload, onCreate, actions, bulk, busyIds, selection, onSelection }) => {
-  const [q, setQ] = useState('');
-  const [machine, setMachine] = useState('');
-  const [state, setState] = useState('');
-  const [page, setPage] = useState(0);
+export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInfo, selectedCache, loading, loaded, error, onReload, onCreate, actions, bulk, busyIds, selection, onSelection }) => {
+  const { q, machine, state } = query;
+  const setQ = (q: string) => setQuery(prev => ({ ...prev, q, page: 0 }));
+  const setMachine = (machine: string) => setQuery(prev => ({ ...prev, machine, page: 0 }));
+  const setState = (state: string) => setQuery(prev => ({ ...prev, state, page: 0 }));
+  const setPage = (page: number) => setQuery(prev => ({ ...prev, page }));
   const [view, setView] = useState<'table' | 'cards'>('table');
+  const [selecting, setSelecting] = useState(false);
+  const [selectionError, setSelectionError] = useState<string | null>(null);
+  const bulkRequest = useRef<AbortController | null>(null);
+  useEffect(() => {
+    for (const id of selectedCache.current.keys()) if (!selection.has(id)) selectedCache.current.delete(id);
+    for (const row of models) if (selection.has(row.id)) selectedCache.current.set(row.id, row);
+  }, [models, selection, selectedCache]);
+  useEffect(() => {
+    setSelecting(false); setSelectionError(null);
+    return () => bulkRequest.current?.abort();
+  }, [query]);
   const now = useNow(5000);
   const anchor = useRef<string | null>(null);
-
-  const machineOptions = useMemo(() => Array.from(new Set(models.flatMap((m) => m.machines))).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })), [models]);
-  const needle = q.trim().toLowerCase();
-  const filtered = models
-    .filter((m) => (!state || m.state === state) && (!machine || m.machines.includes(machine)))
-    .filter((m) => !needle || m.name.toLowerCase().includes(needle) || m.description.toLowerCase().includes(needle) || m.machines.some((x) => x.toLowerCase().includes(needle)))
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-  const { page: currentPage, count: pageCount, rows: visibleModels } = modelPage(filtered, page);
+  const machineOptions = pageInfo.machines;
+  const filtered = models, visibleModels = models;
+  const currentPage = Math.floor(pageInfo.offset / MODEL_PAGE_SIZE);
+  const pageCount = Math.max(1, Math.ceil(pageInfo.matched / MODEL_PAGE_SIZE));
   const filtersActive = Boolean(q || machine || state);
-  // R4-DM-09: the counter describes what is shown ("11 of 47 models · 9 running").
-  const runningShown = filtered.filter((m) => m.state === 'RUNNING').length;
-  const selectedModels = models.filter((m) => selection.has(m.id));
-  const hiddenSelected = selectedModels.filter((m) => !filtered.some((f) => f.id === m.id)).length;
+  const runningShown = pageInfo.running;
+  const cached = new Map([...selectedCache.current, ...models.map(row => [row.id,row] as const)]);
+  const selectedModels = [...selection].flatMap(id => cached.get(id) || []);
+  const hiddenSelected = selectedModels.filter(m => !models.some(row => row.id === m.id)).length;
+  const selectMatching = async () => {
+    const ctrl = new AbortController();
+    bulkRequest.current?.abort(); bulkRequest.current = ctrl;
+    setSelecting(true); setSelectionError(null);
+    try {
+      const rows = await matchingModels(query, ctrl.signal);
+      if (ctrl.signal.aborted) return;
+      const next = new Set(selection);
+      const remove = rows.every(row => next.has(row.id));
+      for (const row of rows) {
+        if (remove) next.delete(row.id);
+        else { next.add(row.id); selectedCache.current.set(row.id, row); }
+      }
+      onSelection(next);
+    } catch (err) {
+      if (!ctrl.signal.aborted) setSelectionError(errorText(err, 'Could not select matching models.'));
+    } finally {
+      if (!ctrl.signal.aborted) setSelecting(false);
+    }
+  };
 
   const toggle = (id: string, shift: boolean) => {
     const next = new Set(selection);
@@ -240,7 +272,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
     anchor.current = id;
     onSelection(next);
   };
-  const allShownSelected = filtered.length > 0 && filtered.every((m) => selection.has(m.id));
+  const allShownSelected = selection.size >= pageInfo.matched && filtered.length > 0 && filtered.every((m) => selection.has(m.id));
 
   return (
     <div className="space-y-4">
@@ -253,13 +285,13 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
         </Button>
       </div>
 
-      {error && (
+      {(error || selectionError) && (
         <Banner tone="error" action={<Button size="sm" variant="outline" onClick={onReload}>Retry</Button>}>
-          {error}
+          {error || selectionError}
         </Banner>
       )}
 
-      {(models.length > 0 || filtersActive) && (
+      {(pageInfo.total > 0 || filtersActive) && (
         <div className="flex flex-wrap items-center gap-2 bg-white border border-[#CBD5E1] rounded-xl p-2.5">
           <div className="flex-1 min-w-[220px]">
             <SearchField label="Search data models" placeholder="Search by name, description or resource"
@@ -284,7 +316,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
             </Button>
           )}
           <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
-            {filtersActive ? `${filtered.length} of ${models.length}` : models.length} model{models.length === 1 ? '' : 's'} · {runningShown} running
+            {filtersActive ? `${pageInfo.matched} of ${pageInfo.total}` : pageInfo.total} model{pageInfo.total === 1 ? '' : 's'} · {runningShown} running
           </span>
           <select aria-label="Model view" className={selectCls} value={view}
             onChange={e => { setView(e.target.value as 'table' | 'cards'); setPage(0); }}>
@@ -306,15 +338,12 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
             <input
               type="checkbox"
               checked={allShownSelected}
-              onChange={() => {
-                const next = new Set(selection);
-                filtered.forEach((m) => (allShownSelected ? next.delete(m.id) : next.add(m.id)));
-                onSelection(next);
-              }}
+              disabled={selecting}
+              onChange={() => void selectMatching()}
               aria-label="Select all matching models"
             />
             {selection.size ? `${selection.size} selected` : 'Select'}
-            {hiddenSelected > 0 && <span className="font-normal text-[#657794]">({hiddenSelected} hidden by the filters)</span>}
+            {hiddenSelected > 0 && <span className="font-normal text-[#657794]">({hiddenSelected} off this page)</span>}
           </label>
           {selection.size > 0 && (
             <>
@@ -348,7 +377,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
             </div>
           ))}
         </div>
-      ) : loaded && models.length === 0 ? (
+      ) : loaded && pageInfo.total === 0 ? (
         <EmptyState onCreate={onCreate} />
       ) : filtered.length === 0 ? (
         <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No data model matches the filters.</div>

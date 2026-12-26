@@ -19,8 +19,9 @@ import {
 } from '@xyflow/react';
 import '@xyflow/react/dist/style.css';
 import { Activity, Cable, ChevronLeft, ChevronRight, Crosshair, History, ListTree, Loader2, Map as MapIcon, Maximize, RotateCcw, Search, X } from 'lucide-react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
+import { useLocation, useNavigate, useSearchParams } from 'react-router-dom';
 import { useApp } from '../../store/AppContext';
+import { useAuth } from '../../features/auth';
 import { Button } from '../../components/common/Button';
 import { api } from '../../api/client';
 import { ResourceNode, SignalItem } from '../../types';
@@ -123,6 +124,11 @@ type SelectedEntity =
   | { kind: 'telemetryGroup'; resourceId: string }
   | ({ kind: 'connection'; id: string; name: string; protocol: string; health: string } & MirrorAttribution)
   | ({ kind: 'model'; id: string; name: string; status: string } & MirrorAttribution);
+
+type GraphPlace = { focus: string; origin: string; reveal: string; pages: Record<string,number>;
+  selection: SelectedEntity | null; viewport?: {x:number;y:number;zoom:number};
+  mode: 'Structure'|'Data flow'|'Dependencies'; positions: Map<string,{x:number;y:number}> };
+const returnPlaces = new Map<string, {place: GraphPlace; query: string}>();
 
 function protocolLabel(value: string): string {
   const key = value.toLowerCase();
@@ -253,27 +259,36 @@ function groupCounts(list: SignalItem[], valuesReady: boolean) {
 
 export const KnowledgeGraphPage: React.FC = () => {
   const { resources: catalogResources, signals, setSelectedResourceId, loadState } = useApp();
-  const navigate = useNavigate();
+  const routerNavigate = useNavigate();
+  const { key: historyKey } = useLocation();
+  const { state: auth } = useAuth();
+  const scope = auth.status === 'authenticated' ? JSON.stringify([auth.user.tenant_id, auth.user.admin_id, auth.user.role, historyKey]) : '';
+  const prior = scope ? returnPlaces.get(scope) : undefined;
   const [searchParams, setSearchParams] = useSearchParams();
-  const [mode,setMode] = useState<'Structure'|'Data flow'|'Dependencies'>(()=>searchParams.get('pointId')?'Dependencies':'Structure');
-  const [origin,setOrigin] = useState('');
+  const [mode,setMode] = useState<'Structure'|'Data flow'|'Dependencies'>(()=>prior?.place.mode ?? (searchParams.get('pointId')?'Dependencies':'Structure'));
+  const [origin,setOrigin] = useState(prior?.place.origin || '');
   const origins = useMemo(()=>new Map(catalogResources.map(r=>[r.originInstallationId || 'local',r.originLabel || 'Local installation'])),[catalogResources]);
   const resources = useMemo(()=>origin?catalogResources.filter(r=>(r.originInstallationId || 'local')===origin):catalogResources,[catalogResources,origin]);
   const focusParam = searchParams.get('resourceId') || '';
 
   const [nodes, setNodes, onNodesChange] = useNodesState<Node>([]);
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([]);
-  const [selected, setSelected] = useState<SelectedEntity | null>(null);
+  const [selected, setSelected] = useState<SelectedEntity | null>(prior?.place.selection || null);
   const [isLoading, setIsLoading] = useState(false);
   const [layoutTrigger, setLayoutTrigger] = useState(0);
   const [expansions, setExpansions] = useState<Record<string, Expansion>>({});
   const expansionsRef = useRef(expansions);
   expansionsRef.current = expansions;
+  const neighborRequests = useRef(new Map<string, AbortController>());
+  useEffect(() => {
+    const requests = neighborRequests.current;
+    return () => { for (const request of requests.values()) request.abort(); requests.clear(); };
+  }, []);
   const [expanding, setExpanding] = useState<string | null>(null);
   const [expandError, setExpandError] = useState<string | null>(null);
   const [showMiniMap, setShowMiniMap] = useState(false);
   /** Search: filters/highlights resources by name or code (the graph keeps its layout). */
-  const [query, setQuery] = useState('');
+  const [query, setQuery] = useState(prior?.query || '');
   const nodesRef = useRef<Node[]>([]);
   nodesRef.current = nodes;
   const appliedLayoutTrigger = useRef(0);
@@ -337,14 +352,24 @@ export const KnowledgeGraphPage: React.FC = () => {
   const resourceById = useMemo(() => new Map(resources.map((item) => [item.id, item])), [resources]);
   const focus = focusParam ? resourceById.get(focusParam) : undefined;
 
-  const [branchPages, setBranchPages] = useState<Record<string, number>>({});
-  const [revealId, setRevealId] = useState('');
-  type Location = {focus:string;origin:string;reveal:string;pages:Record<string,number>;selection:SelectedEntity|null;
-    viewport?:{x:number;y:number;zoom:number};mode:typeof mode; positions:Map<string,{x:number;y:number}>};
-  const [back,setBack] = useState<Location[]>([]);
-  const restore = useRef<Location|null>(null);
-  const remember = () => setBack(prev=>[...prev.slice(-19),{focus:focusParam,origin,reveal:revealId,pages:branchPages,
-    selection:selected,viewport:flowRef.current?.getViewport(),mode,positions:new Map(nodesRef.current.map(n=>[n.id,n.position]))}]);
+  const [branchPages, setBranchPages] = useState<Record<string, number>>(prior?.place.pages || {});
+  const [revealId, setRevealId] = useState(prior?.place.reveal || '');
+  const [back,setBack] = useState<GraphPlace[]>([]);
+  const restore = useRef<GraphPlace | null>(prior?.place || null);
+  const capture = (): GraphPlace => ({ focus:focusParam,origin,reveal:revealId,pages:branchPages,selection:selected,
+    viewport:flowRef.current?.getViewport(),mode,positions:new Map(nodesRef.current.map(n=>[n.id,n.position])) });
+  const remember = () => setBack(prev => [...prev.slice(-19), capture()]);
+  const navigate = (url: string) => {
+    if (scope) {
+      returnPlaces.delete(scope);
+      if (returnPlaces.size >= 8) returnPlaces.delete(returnPlaces.keys().next().value!);
+      const place = capture();
+      // Preserve structural selections only; privileged metadata is always resolved afresh.
+      if (place.selection?.kind !== 'resource' && place.selection?.kind !== 'telemetryGroup') place.selection = null;
+      returnPlaces.set(scope,{place,query});
+    }
+    routerNavigate(url);
+  };
   const goBack = () => {
     const loc=back[back.length-1]; if(!loc)return;
     setBack(back.slice(0,-1));restore.current=loc;
@@ -392,7 +417,7 @@ export const KnowledgeGraphPage: React.FC = () => {
     return resources.filter(r => {
       const path:string[]=[];const seen=new Set<string>();let cur:ResourceNode|undefined=r;
       while(cur && !seen.has(cur.id)){seen.add(cur.id);path.push(cur.name,cur.code || '');cur=cur.parentId?resourceById.get(cur.parentId):undefined;}
-      return match(r.originLabel,path.join(' '));
+      return match(r.originLabel,[r.id, r.originInstallationId, ...path].filter(Boolean).join(' '));
     });
   }, [normalizedQuery, resources,resourceById]);
   const matchedIds = useMemo(() => new Set(matches.map(r => r.id)), [matches]);
@@ -604,13 +629,19 @@ export const KnowledgeGraphPage: React.FC = () => {
   currentGroupCounts.current = {signalsByResource, valuesReady};
   useEffect(() => {
     if(mode!=='Structure')return;
-    const update=()=>setNodes(prev=>prev.map(node=>{
-      if(node.type!=='telemetryGroup')return node;
-      const state=currentGroupCounts.current, list=state.signalsByResource.get(String(node.data?.resourceId || '')) || [];
-      const counts=groupCounts(list,state.valuesReady);
-      if((Object.keys(counts) as Array<keyof typeof counts>).every(key=>node.data?.[key]===counts[key]))return node;
-      return {...node,data:{...node.data,...counts}};
-    }));
+    const update = () => setNodes(prev => {
+      let changed = false;
+      const next = prev.map(node => {
+        if (node.type !== 'telemetryGroup') return node;
+        const state = currentGroupCounts.current;
+        const signals = state.signalsByResource.get(String(node.data?.resourceId || '')) || [];
+        const counts = groupCounts(signals, state.valuesReady);
+        if ((Object.keys(counts) as Array<keyof typeof counts>).every(key => node.data?.[key] === counts[key])) return node;
+        changed = true;
+        return { ...node, data: { ...node.data, ...counts } };
+      });
+      return changed ? next : prev;
+    });
     const timer=window.setInterval(update,1200);
     return ()=>window.clearInterval(timer);
   },[mode,setNodes]);
@@ -652,60 +683,53 @@ export const KnowledgeGraphPage: React.FC = () => {
       });
   };
 
-  const expand = useCallback(
-    async (resourceId: string) => {
-      setExpanding(resourceId);
-      setExpandError(null);
-      try {
-        const payload = await api<{ nodes?: NeighborNode[]; edges?: NeighborEdge[] }>(
-          `/api/v1/graph/neighbors?resource_id=${encodeURIComponent(resourceId)}&depth=2&include_data=true`,
-        );
-        const live = (payload.nodes || []).filter((node) => !node.archived_at);
-        const exp = buildExpansion({ nodes: live, edges: payload.edges }, resourceNames);
-        pendingReveal.current = resourceId;
-        setExpansions((prev) => ({ ...prev, [resourceId]: exp }));
-      } catch (caught) {
-        setExpandError(translateApiError(caught));
-      } finally {
-        setExpanding(null);
+  const loadNeighbors = useCallback(async (resourceId: string, reveal: boolean) => {
+    neighborRequests.current.get(resourceId)?.abort();
+    const controller = new AbortController();
+    neighborRequests.current.set(resourceId, controller);
+    if (reveal) { setExpanding(resourceId); setExpandError(null); }
+    try {
+      const payload = await api<{ nodes?: NeighborNode[]; edges?: NeighborEdge[] }>(
+        `/api/v1/graph/neighbors?resource_id=${encodeURIComponent(resourceId)}&depth=2&include_data=true`,
+        { signal: controller.signal },
+      );
+      if (controller.signal.aborted) return;
+      const live = (payload.nodes || []).filter(node => !node.archived_at);
+      const expansion = buildExpansion({ nodes: live, edges: payload.edges }, resourceNames);
+      if (reveal) pendingReveal.current = resourceId;
+      setExpansions(prev => ({ ...prev, [resourceId]: expansion }));
+    } catch (caught) {
+      if (controller.signal.aborted) return;
+      setExpandError(translateApiError(caught));
+      setExpansions(prev => {
+        if (!prev[resourceId]) return prev;
+        const next = { ...prev }; delete next[resourceId]; return next;
+      });
+    } finally {
+      if (neighborRequests.current.get(resourceId) === controller) {
+        neighborRequests.current.delete(resourceId);
+        setExpanding(prev => prev === resourceId ? null : prev);
       }
-    },
-    [resourceNames],
-  );
-
-  /**
-   * A catalog change (another tab, another admin, an Edge push): re-read the expansions already on the
-   * canvas, so their connections and data models are current. The base graph follows the app store.
-   */
-  const refreshExpansions = useCallback(async () => {
-    const ids = Object.keys(expansionsRef.current);
-    if (!ids.length) return;
-    const entries = await Promise.all(
-      ids.map(async (id) => {
-        try {
-          const payload = await api<{ nodes?: NeighborNode[]; edges?: NeighborEdge[] }>(
-            `/api/v1/graph/neighbors?resource_id=${encodeURIComponent(id)}&depth=2&include_data=true`,
-          );
-          const live = (payload.nodes || []).filter((node) => !node.archived_at);
-          return [id, buildExpansion({ nodes: live, edges: payload.edges }, resourceNames)] as const;
-        } catch {
-          return null;
-        }
-      }),
-    );
-    setExpansions((prev) => {
-      let changed = false;
-      const next = { ...prev };
-      for (const entry of entries) {
-        if (!entry || !next[entry[0]]) continue;
-        next[entry[0]] = entry[1];
-        changed = true;
-      }
-      return changed ? next : prev;
-    });
+    }
   }, [resourceNames]);
 
-  useCatalogSync(['resources', 'signals', 'data_models'], () => {
+  const expand = (id: string) => loadNeighbors(id, true);
+  useEffect(() => {
+    for (const [id, request] of neighborRequests.current) {
+      if (!viewIds.has(id) || mode !== 'Structure') {
+        request.abort();
+        neighborRequests.current.delete(id);
+        setExpanding(prev => prev === id ? null : prev);
+      }
+    }
+  }, [viewIds, mode]);
+  const refreshExpansions = useCallback(async () => {
+    await Promise.all(Object.keys(expansionsRef.current)
+      .filter(id => viewIds.has(id))
+      .map(id => loadNeighbors(id, false)));
+  }, [viewIds, loadNeighbors]);
+
+  useCatalogSync(['resources', 'signals', 'data_models', 'edge'], () => {
     void refreshExpansions();
   });
 
@@ -742,6 +766,9 @@ export const KnowledgeGraphPage: React.FC = () => {
   }, [selected]);
 
   const collapse = (resourceId: string) => {
+    neighborRequests.current.get(resourceId)?.abort();
+    neighborRequests.current.delete(resourceId);
+    setExpanding(prev => prev === resourceId ? null : prev);
     setExpansions((prev) => {
       const next = { ...prev };
       delete next[resourceId];
