@@ -36,6 +36,8 @@ STREAM_LIMITS = {
 _HEARTBEAT = 5.0
 _SEND_TIMEOUT = 3.0
 _POLL_INTERVAL = 1.0
+# Only overlap work already needed for a dirty group. Never advance a send.
+_MAX_READ_LEAD = 0.05
 _MAX_COMMANDS = 8
 _ID = Annotated[str, Field(pattern=r"^[A-Za-z0-9._-]{1,64}$")]
 
@@ -149,6 +151,11 @@ class _Group:
     due: float = 0.0
     samples: dict[str, LatestValue] = field(default_factory=dict)
     dirty: bool = True
+    read_lead: float = 0.0
+
+    @property
+    def read_at(self) -> float:
+        return self.due - self.read_lead
 
 
 @dataclass
@@ -303,12 +310,15 @@ class _Connection:
             timing = _RefreshTiming(len(groups), len(ids), int(max(0.0, late) * 1e6))
         for group in groups:
             group.dirty = False
-        if timing is not None:
-            phase = time.monotonic_ns()
+        read_start = time.monotonic()
         samples = await _shared_read(self.principal, ids, groups, timing)
+        read_duration = time.monotonic() - read_start
         if timing is not None:
-            timing.read_us = (time.monotonic_ns() - phase) // 1000
+            timing.read_us = int(read_duration * 1e6)
         for group in groups:
+            # Only read time contributes to the estimate. Socket backpressure
+            # and the time spent waiting for a grant check cannot inflate it.
+            group.read_lead = min(_MAX_READ_LEAD, read_duration * 0.8)
             command = group.command
             if any(sid not in samples for sid in command.point_ids):
                 self.groups.pop(group.id, None)
@@ -326,6 +336,11 @@ class _Connection:
                 # A late join or a health-only wake must not start a busy loop.
                 group.due = time.monotonic() + min(_POLL_INTERVAL, command.min_interval_ms / 1000)
                 continue
+            # A faster read must not reduce the advertised interval. Recheck
+            # credentials *after* the wait, including revocations during the read.
+            remaining = group.due - time.monotonic()
+            if remaining > 0:
+                await asyncio.sleep(remaining)
             if timing is not None:
                 phase = time.monotonic_ns()
             await _read(self.principal, [])
@@ -351,7 +366,7 @@ class _Connection:
 
     def timeout(self, now: float) -> float:
         deadlines = [self.next_check, self.next_heartbeat]
-        deadlines.extend(g.due for g in self.groups.values() if g.dirty)
+        deadlines.extend(g.read_at for g in self.groups.values() if g.dirty)
         return max(0.0, min(deadlines) - now)
 
     async def tick(self) -> None:
@@ -359,7 +374,7 @@ class _Connection:
         heartbeat = now >= self.next_heartbeat
         if heartbeat:
             self.wake(None)
-        due = [group for group in self.groups.values() if now >= group.due and group.dirty]
+        due = [group for group in self.groups.values() if now >= group.read_at and group.dirty]
         if due:
             await self.refresh(due)
         elif now >= self.next_check or heartbeat:

@@ -258,7 +258,7 @@ async def test_wake_uses_send_deadline_even_if_next_permission_poll_is_later(con
     assert not stream.woken.is_set()
     stream.wake({SID})
     assert stream.woken.is_set()
-    assert stream.timeout(group.due - 0.1) == pytest.approx(0.1)
+    assert stream.timeout(group.read_at - 0.1) == pytest.approx(0.1)
     await stream.tick()
     assert len(frames(stream)) == 1
     values[SID] = value(2)
@@ -350,3 +350,43 @@ async def test_refresh_timing_failure_cannot_break_delivery(connection, monkeypa
     await stream.refresh([group])
     assert [frame["sequence"] for frame in frames(stream)] == [1, 2]
     assert group.sequence == 2 and not live._flights
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_refresh_leads_with_read_but_never_advances_send_or_reuses_authorization(connection, monkeypatch, revoke):
+    stream, values = connection
+    clock = SimpleNamespace(now=10.0)
+    monkeypatch.setattr(live, "time", SimpleNamespace(
+        monotonic=lambda: clock.now, monotonic_ns=lambda: int(clock.now * 1e9),
+    ))
+    await stream.command(subscribe())
+    group, = stream.groups.values()
+    group.read_lead = live._MAX_READ_LEAD
+    due = group.due
+    values[SID] = value(2)
+    order = []
+
+    async def read(principal, ids):
+        order.append(("project" if ids else "authorize", clock.now))
+        if not ids and revoke:
+            raise AppError(401, "INVALID", "revoked")
+        return values if ids else {}
+
+    async def wait(delay):
+        assert 0 < delay <= live._MAX_READ_LEAD + 1e-9
+        clock.now += delay
+
+    monkeypatch.setattr(live, "_read", read)
+    monkeypatch.setattr(live.asyncio, "sleep", wait)
+    stream.wake({SID})
+    clock.now = group.read_at
+    if revoke:
+        with pytest.raises(AppError):
+            await stream.tick()
+        assert len(frames(stream)) == 1
+    else:
+        await stream.tick()
+        assert len(frames(stream)) == 2
+        assert group.due >= due + 1
+    assert order == [("project", due - live._MAX_READ_LEAD), ("authorize", due)]
