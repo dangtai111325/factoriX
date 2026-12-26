@@ -257,7 +257,7 @@ class SignalReader:
         if not 1 <= limit <= 201:
             raise AppError(422, "INVALID_LIMIT", "Page size must be between 1 and 200.")
         rows = await self._rows(None, "signals.read", q=q, after=after, count=limit)
-        return [{"cursor_id": str(r["id"]), "grant": _grant(r).to_dict(), "label": r["display_name"],
+        return [{"cursor_id": str(r["id"]), "point_id": str(r["id"]), "grant": _grant(r).to_dict(), "label": r["display_name"],
                  "path": r["display_name"] if r["replica"] else " / ".join([*r["labels"], r["display_name"]]), "origin_name": r["origin_name"] or str(r["origin_id"]),
                  "permissions": ["signals.read", "values.read", "history.read"]} for r in rows]
 

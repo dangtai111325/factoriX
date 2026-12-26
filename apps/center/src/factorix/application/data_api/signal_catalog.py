@@ -101,7 +101,9 @@ WHERE (CAST(:ids AS uuid[]) IS NULL OR s.id=ANY(CAST(:ids AS uuid[])))
   AND (CAST(:asset AS uuid) IS NULL OR s.resource_id=CAST(:asset AS uuid))
   AND (CAST(:admin AS boolean) OR s.original_id=ANY(CAST(:signals AS uuid[])) OR t.ancestors && CAST(:assets AS uuid[]))
   AND (:q='' OR strpos(lower(s.display_name),lower(:q))>0 OR strpos(lower(s.key),lower(:q))>0
-       OR (CAST(:admin AS boolean) AND NOT s.replica AND strpos(lower(array_to_string(t.labels,' / ')),lower(:q))>0))
+       OR (CAST(:admin AS boolean) AND NOT s.replica AND
+           strpos(translate(lower(array_to_string(t.labels,' / ')), '-_', '  '),
+                  translate(lower(:q), '-_', '  '))>0))
 ORDER BY s.id LIMIT :limit
 """
 

@@ -91,7 +91,13 @@ async def test_grants_require_both_current_peer_policy_and_external_export():
             assert len(second) == 1 and end is None
             assert first[0].source_id == second[0].source_id == str(p["sid"])
             assert first[0].origin_id != second[0].origin_id
-            assert len(await reader.grant_candidates(q="temp")) == 2
+            candidates = await reader.grant_candidates(q="temp")
+            assert {item["point_id"] for item in candidates} == {str(p["sid"]), str(p["mapped_signal"])}
+            # Same original Signal UUID on two installations must still yield distinct output points.
+            assert all(item["grant"]["source_id"] == str(p["sid"]) for item in candidates)
+            local_only, = await reader.grant_candidates(q="kf 301")
+            assert local_only["point_id"] == str(p["sid"])
+            assert not (await reader.search(object(), q="kf 301", limit=10))[0]
 
             await run("""UPDATE peer_trust SET export_scope_json=jsonb_build_object('mode','ALL',
                       'denied_signal_ids',jsonb_build_array(CAST(CAST(:sid AS uuid) AS text))) WHERE id=:trust""")
