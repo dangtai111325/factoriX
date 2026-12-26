@@ -74,7 +74,7 @@ def test_open_stream_revalidates_revoked_session_before_outbound_frame(monkeypat
 
     async def offer(sequence: int) -> None:
         channels = [channel for channel in stream_mod.hub.channels
-                    if channel.principal and channel.principal.get("admin_id") == str(admin_id)]
+                    if channel.principal and str(channel.principal.get("admin_id")) == str(admin_id)]
         assert len(channels) == 1
         channels[0].offer({"type": "latest", "signal_id": str(uuid4()), "value": sequence})
 
@@ -94,6 +94,9 @@ def test_open_stream_revalidates_revoked_session_before_outbound_frame(monkeypat
             headers = {"cookie": f"{stream_mod.SESSION_COOKIE}={token}", "origin": "http://localhost:8080"}
             with client.websocket_connect("/stream", headers=headers) as socket:
                 assert client.portal is not None
+                # The handshake precedes session lookup. Wait for an authenticated response.
+                socket.send_json({"op": "ping"})
+                assert socket.receive_json()["type"] == "pong"
                 client.portal.call(offer, 1)
                 assert socket.receive_json()["value"] == 1
 
