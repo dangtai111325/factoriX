@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { routeBreadcrumb } from '../src/components/shell/routeBreadcrumbs';
+import { consolePageTitle, routeBreadcrumb } from '../src/components/shell/routeBreadcrumbs';
 import { alarmTabs } from '../src/features/alarms/alarmNavigation';
 import { integrationTabsFor } from '../src/features/integrations/navigation';
 import { reportTabs } from '../src/features/reports/reportNavigation';
@@ -36,4 +36,12 @@ test('administration and existing detail routes retain their labels', () => {
 test('both planned Data Analyst links keep their original URLs and identify the selected tab', () => {
   assert.deepEqual(routeBreadcrumb('/analytics/workspace'), { group: 'Data Analyst', title: 'Analysis Workspace' });
   assert.deepEqual(routeBreadcrumb('/analytics/advanced'), { group: 'Data Analyst', title: 'Advanced Trends' });
+});
+
+test('browser titles use the current breadcrumb on deep links and trailing slashes', () => {
+  assert.equal(consolePageTitle('/administration/users/'), 'Users & Roles · Administration · FactoriX');
+  assert.equal(consolePageTitle('/dashboards/line-1/edit'), 'Studio · Dashboard · FactoriX');
+  assert.equal(consolePageTitle('/edge/instances/line-1'), 'Edge Instances · Edge · FactoriX');
+  assert.equal(consolePageTitle('/reports/generated'), 'Generated Reports · Reports · FactoriX');
+  assert.equal(consolePageTitle('/unknown'), 'Page not found · FactoriX');
 });

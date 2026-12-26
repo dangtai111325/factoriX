@@ -845,7 +845,9 @@ async def test_backfill_preview_on_edge_and_center(monkeypatch: pytest.MonkeyPat
         assert ":oiid IS NULL" not in sql
         if "replication_outbox" in sql:
             assert "state = 'ACKED'" in sql and params["hm"] == "signal_operational"
-            return {"rf": start, "rt": end}
+            if params["fts"] > end:
+                return {}
+            return {"rf": start, "rt": end - timedelta(seconds=1)}
         if "sync_policies" in sql:
             return {"rules_json": [{"mode": "LOCAL_ONLY"}]}
         return {"est": None}
@@ -863,8 +865,11 @@ async def test_backfill_preview_on_edge_and_center(monkeypatch: pytest.MonkeyPat
     summary.assert_awaited_once_with(tenant, active_epoch=4, include_disk=False)
     assert edge["estimated_missing_records"] is None
     assert edge["policy_exclusions"] == 1
-    assert edge["local_retained_range"] == edge["already_replicated_range"] == {"from": start.isoformat(), "to": end.isoformat()}
-    assert (await preview(end + timedelta(seconds=1), end + timedelta(days=1)))["estimated_missing_records"] == 0
+    assert edge["local_retained_range"] == {"from": start.isoformat(), "to": end.isoformat()}
+    assert edge["already_replicated_range"] == {"from": start.isoformat(), "to": (end - timedelta(seconds=1)).isoformat()}
+    later = await preview(end + timedelta(seconds=1), end + timedelta(days=1))
+    assert later["estimated_missing_records"] == 0
+    assert later["already_replicated_range"] == {"from": None, "to": None}
     from factorix.application.replication import backfill_preview
 
     profile.return_value = {"role": "CENTER"}

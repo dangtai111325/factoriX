@@ -3,6 +3,7 @@ use serde_json::Value;
 use std::{
     ffi::OsString,
     io::{Read, Write},
+    net::Ipv4Addr,
     path::Path,
     process::{Command, Stdio},
     thread,
@@ -19,11 +20,18 @@ pub(crate) struct SiteBridge {
     pub ot_endpoints: Option<String>,
 }
 
-impl SiteBridge {
+#[derive(Debug, PartialEq)]
+pub(crate) struct SiteOverlay {
+    pub bridge: SiteBridge,
+    pub local_relay: Option<Ipv4Addr>,
+}
+
+impl SiteOverlay {
     fn parse(env: &std::collections::BTreeMap<String, String>) -> Result<Option<Self>> {
         let keys = ["FX_SITE_NETWORK", "FX_SITE_NETWORK_ID", "FX_SITE_ALIAS"];
         let endpoints = env.get("FX_SITE_OT_ENDPOINTS");
-        if endpoints.is_none() && !keys.iter().any(|k| env.contains_key(*k)) {
+        let relay = env.get("FX_SITE_LOCAL_RELAY");
+        if relay.is_none() && endpoints.is_none() && !keys.iter().any(|k| env.contains_key(*k)) {
             return Ok(None);
         }
         let [Some(name), Some(id), Some(alias)] = keys.map(|k| env.get(k)) else {
@@ -52,18 +60,55 @@ impl SiteBridge {
                     "Invalid site alias or port");
             }
         }
-        Ok(Some(Self { name: name.clone(), id: id.clone(), alias: alias.clone(), ot_endpoints: endpoints.cloned() }))
+        let local_relay = if let Some(value) = relay {
+            ensure!(
+                ["FX_HTTP_BIND", "FX_HTTPS_BIND"].iter().all(|key|
+                    env.get(*key).map(String::as_str) == Some("127.0.0.1")),
+                "Site relay requires both listeners to bind to 127.0.0.1"
+            );
+            let address: Ipv4Addr = value.parse().context("Invalid site relay IPv4 address")?;
+            ensure!(address.is_private(), "Site relay must be an RFC1918 IPv4 address");
+            Some(address)
+        } else {
+            None
+        };
+        Ok(Some(Self {
+            bridge: SiteBridge {
+                name: name.clone(), id: id.clone(), alias: alias.clone(), ot_endpoints: endpoints.cloned(),
+            },
+            local_relay,
+        }))
+    }
+
+    fn verify_gateway(&self, network: &Value, name: &str, instance: &str) -> Result<()> {
+        let Some(relay) = self.local_relay else { return Ok(()) };
+        ensure!(
+            network["Name"] == name && network["Driver"] == "bridge" && network["Scope"] == "local"
+                && network["Labels"]["com.factorix.managed"] == "true"
+                && network["Labels"]["com.factorix.instance-id"] == instance,
+            "Site relay requires the installation's managed local bridge"
+        );
+        let configs = network["IPAM"]["Config"].as_array().context("Missing managed bridge IPAM")?;
+        ensure!(
+            configs.len() == 1 && configs[0]["Gateway"] == relay.to_string(),
+            "Site relay differs from the managed bridge gateway"
+        );
+        Ok(())
     }
 
     fn overlay(&self) -> Result<Vec<u8>> {
         let mut overlay = serde_json::json!({
             "services": {"app": {"networks": {
-                "factorix-net": null, "site-bridge": {"aliases": [&self.alias]}
+                "factorix-net": null, "site-bridge": {"aliases": [&self.bridge.alias]}
             }}},
-            "networks": {"site-bridge": {"external": true, "name": &self.name}}
+            "networks": {"site-bridge": {"external": true, "name": &self.bridge.name}}
         });
-        if let Some(value) = &self.ot_endpoints {
-            overlay["services"]["app"]["environment"] = serde_json::json!({"FACTORIX_OT_ALLOWLIST": value});
+        if let Some(value) = &self.bridge.ot_endpoints {
+            overlay["services"]["app"]["environment"]["FACTORIX_OT_ALLOWLIST"] = Value::from(value.as_str());
+        }
+        if let Some(relay) = self.local_relay {
+            overlay["services"]["app"]["environment"]["FACTORIX_INTEGRATION_LOOPBACK_RELAYS"] =
+                Value::from(relay.to_string());
         }
         Ok(serde_json::to_vec(&overlay)?)
     }
@@ -307,13 +352,31 @@ impl Docker {
         Ok(String::from_utf8_lossy(&bytes).trim().to_string())
     }
     pub(crate) fn site_bridge(&self, root: &Path, project: &str) -> Result<Option<SiteBridge>> {
+        Ok(self.site_overlay(root, project, None)?.map(|site| site.bridge))
+    }
+
+    pub(crate) fn site_overlay(
+        &self, root: &Path, project: &str, inspected_network: Option<&Value>,
+    ) -> Result<Option<SiteOverlay>> {
         let env = crate::verification::deployment_env(root)?;
-        let Some(site) = SiteBridge::parse(&env)? else { return Ok(None) };
-        ensure!(site.name != format!("{project}-net"), "Site bridge must be separate");
+        let Some(site) = SiteOverlay::parse(&env)? else { return Ok(None) };
+        let managed = format!("{project}-net");
+        ensure!(site.bridge.name != managed, "Site bridge must be separate");
         let identity = self.text(&[
-            "network", "inspect", "--format", "{{.Id}} {{.Driver}} {{.Scope}}", &site.name,
+            "network", "inspect", "--format", "{{.Id}} {{.Driver}} {{.Scope}}", &site.bridge.name,
         ])?;
-        ensure!(identity == format!("{} bridge local", site.id), "Site bridge identity changed");
+        ensure!(identity == format!("{} bridge local", site.bridge.id), "Site bridge identity changed");
+        if site.local_relay.is_some() {
+            ensure!(env.get("FX_NETWORK_NAME") == Some(&managed), "Managed network name changed");
+            let instance = env.get("FX_INSTANCE_ID").filter(|id| !id.is_empty())
+                .context("Missing installation ID")?;
+            if let Some(network) = inspected_network {
+                site.verify_gateway(network, &managed, instance)?;
+            } else {
+                let network = self.json(&["network", "inspect", "--format", "{{json .}}", &managed])?;
+                site.verify_gateway(&network, &managed, instance)?;
+            }
+        }
         Ok(Some(site))
     }
 
@@ -349,7 +412,7 @@ impl Docker {
         let databases_only = args.iter().any(|s| matches!(*s, "postgres" | "rabbitmq" | "tdengine"))
             && !args.contains(&"app");
         let overlay = if input.is_none() && args.first() == Some(&"up") && !databases_only {
-            self.site_bridge(root, project)?.map(|site| site.overlay()).transpose()?
+            self.site_overlay(root, project, None)?.map(|site| site.overlay()).transpose()?
         } else {
             None
         };
@@ -407,12 +470,12 @@ mod tests {
     #[test]
     fn site_bridge_is_explicit_and_app_only() -> Result<()> {
         let mut env = std::collections::BTreeMap::new();
-        assert_eq!(SiteBridge::parse(&env)?, None);
+        assert_eq!(SiteOverlay::parse(&env)?, None);
         env.insert("FX_SITE_NETWORK".into(), "site-lan".into());
-        assert!(SiteBridge::parse(&env).is_err());
+        assert!(SiteOverlay::parse(&env).is_err());
         env.insert("FX_SITE_NETWORK_ID".into(), "a".repeat(64));
         env.insert("FX_SITE_ALIAS".into(), "edge-01".into());
-        let site = SiteBridge::parse(&env)?.unwrap();
+        let site = SiteOverlay::parse(&env)?.unwrap();
         let doc: Value = serde_json::from_slice(&site.overlay()?)?;
         assert_eq!(doc["services"].as_object().unwrap().len(), 1);
         assert_eq!(doc["services"]["app"]["networks"]["site-bridge"]["aliases"][0], "edge-01");
@@ -420,16 +483,86 @@ mod tests {
         assert!(doc["services"]["app"].get("environment").is_none());
         let endpoints = "line-a:1102,line-b:5001";
         env.insert("FX_SITE_OT_ENDPOINTS".into(), endpoints.into());
-        let doc: Value = serde_json::from_slice(&SiteBridge::parse(&env)?.unwrap().overlay()?)?;
+        let doc: Value = serde_json::from_slice(&SiteOverlay::parse(&env)?.unwrap().overlay()?)?;
         assert_eq!(doc["services"]["app"]["environment"]["FACTORIX_OT_ALLOWLIST"], endpoints);
         for bad in ["", "line-a:0", "line-a:65536", "line-a:1,", "$host:22", "postgres:5432", "edge-01:22", "127.0.0.1:1"] {
             env.insert("FX_SITE_OT_ENDPOINTS".into(), bad.into());
-            assert!(SiteBridge::parse(&env).is_err());
+            assert!(SiteOverlay::parse(&env).is_err());
         }
         env.remove("FX_SITE_OT_ENDPOINTS");
         for alias in ["postgres", "edge/other", "$VAR", "-invalid", ""] {
             env.insert("FX_SITE_ALIAS".into(), alias.into());
-            assert!(SiteBridge::parse(&env).is_err());
+            assert!(SiteOverlay::parse(&env).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn site_relay_requires_complete_binding_and_two_loopback_listeners() -> Result<()> {
+        let mut env = std::collections::BTreeMap::from([
+            ("FX_SITE_LOCAL_RELAY".into(), "10.90.1.1".into()),
+            ("FX_HTTP_BIND".into(), "127.0.0.1".into()),
+            ("FX_HTTPS_BIND".into(), "127.0.0.1".into()),
+        ]);
+        assert!(SiteOverlay::parse(&env).is_err());
+        env.insert("FX_SITE_NETWORK".into(), "site-lan".into());
+        env.insert("FX_SITE_NETWORK_ID".into(), "a".repeat(64));
+        env.insert("FX_SITE_ALIAS".into(), "edge-01".into());
+        env.insert("FX_SITE_OT_ENDPOINTS".into(), "line-a:1102".into());
+        let doc: Value = serde_json::from_slice(&SiteOverlay::parse(&env)?.unwrap().overlay()?)?;
+        assert_eq!(doc["services"], serde_json::json!({"app": {
+            "environment": {
+                "FACTORIX_OT_ALLOWLIST": "line-a:1102",
+                "FACTORIX_INTEGRATION_LOOPBACK_RELAYS": "10.90.1.1"
+            },
+            "networks": {"factorix-net": null, "site-bridge": {"aliases": ["edge-01"]}}
+        }}));
+        for key in ["FX_HTTP_BIND", "FX_HTTPS_BIND"] {
+            env.remove(key);
+            assert!(SiteOverlay::parse(&env).is_err());
+            for bad in ["0.0.0.0", "127.0.0.2", "localhost", "::1"] {
+                env.insert(key.into(), bad.into());
+                assert!(SiteOverlay::parse(&env).is_err());
+            }
+            env.insert(key.into(), "127.0.0.1".into());
+        }
+        for bad in ["", "localhost", "127.0.0.1", "100.64.0.1", "172.32.0.1", "8.8.8.8",
+                    "::1", "10.90.1.1,10.90.1.2", "10.90.1.1:8080"] {
+            env.insert("FX_SITE_LOCAL_RELAY".into(), bad.into());
+            assert!(SiteOverlay::parse(&env).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn site_relay_must_match_the_managed_local_bridge_gateway() -> Result<()> {
+        let site = SiteOverlay {
+            bridge: SiteBridge {
+                name: "site-lan".into(), id: "a".repeat(64), alias: "edge-01".into(), ot_endpoints: None,
+            },
+            local_relay: Some("10.90.1.1".parse()?),
+        };
+        let network = serde_json::json!({
+            "Name": "edge-net", "Driver": "bridge", "Scope": "local",
+            "Labels": {"com.factorix.managed": "true", "com.factorix.instance-id": "fixture"},
+            "IPAM": {"Config": [{"Gateway": "10.90.1.1"}]}
+        });
+        site.verify_gateway(&network, "edge-net", "fixture")?;
+        assert!(site.verify_gateway(&network, "site-lan", "fixture").is_err());
+        assert!(site.verify_gateway(&network, "edge-net", "other").is_err());
+        for (key, value) in [("Scope", "global"), ("Driver", "overlay")] {
+            let mut changed = network.clone();
+            changed[key] = Value::from(value);
+            assert!(site.verify_gateway(&changed, "edge-net", "fixture").is_err());
+        }
+        for configs in [
+            serde_json::json!([]),
+            serde_json::json!([{"Gateway": "10.90.2.1"}]),
+            serde_json::json!([{"Gateway": "10.90.1.1"}, {"Gateway": "10.90.2.1"}]),
+        ] {
+            let mut changed = network.clone();
+            changed["IPAM"]["Config"] = configs;
+            assert!(site.verify_gateway(&changed, "edge-net", "fixture").is_err());
         }
         Ok(())
     }

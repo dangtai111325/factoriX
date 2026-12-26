@@ -154,7 +154,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
           {info ? (
             <>
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-[20px] font-bold text-[#111B37] [overflow-wrap:anywhere]">{info.name}</h1>
+                <h1 className="fx-page-title [overflow-wrap:anywhere]">{info.name}</h1>
                 <StateChip state={info.state} size="md" />
                 {running && (evaluation ? (
                   <span className={`rounded-md border px-2 py-1 text-xs font-semibold ${evaluation.valid
@@ -225,22 +225,22 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
       )}
 
       <div className="grid grid-cols-1 xl:grid-cols-[minmax(0,1.15fr)_minmax(0,1fr)] gap-4">
-        <section aria-label="Live body" className="bg-white border border-[#CBD5E1] rounded-xl p-4 flex flex-col min-h-[360px]">
+        <section aria-label="Live body" className="bg-white border border-[#CBD5E1] rounded-xl p-4 flex flex-col min-w-0 min-h-[360px]">
           <div className="flex flex-wrap items-center gap-2 mb-2">
             <h2 className="text-[14px] font-bold text-[#111B37] mr-auto inline-flex items-center gap-2">
               Live body
               {running && live.stream === 'open' && healthy && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700">
+                <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-emerald-700">
                   <span className="w-1.5 h-1.5 rounded-full bg-[#0DBA67] animate-pulse" /> live
                 </span>
               )}
               {running && !healthy && (evaluation || q.quality) && (
-                <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800" title="Some sources are paused, stale or missing; see the Fields table.">
+                <span className="inline-flex items-center gap-1 text-[12px] font-semibold text-amber-800" title="Some sources are paused, stale or missing; see the Fields table.">
                   <span className="w-1.5 h-1.5 rounded-full bg-amber-400" /> {evaluation ? 'summary unavailable' : 'sampling, sources degraded'}
                 </span>
               )}
             </h2>
-            <div role="group" aria-label="Format" className="inline-flex rounded-md border border-[#D4DFEC] overflow-hidden text-[11px] font-semibold">
+            <div role="group" aria-label="Format" className="inline-flex rounded-md border border-[#D4DFEC] overflow-hidden text-[12px] font-semibold">
               <button type="button" aria-pressed={pretty} onClick={() => setPretty(true)} className={`px-2 h-7 ${pretty ? 'bg-[#111B37] text-white' : 'bg-white text-[#334568]'}`}>
                 Pretty
               </button>
@@ -253,12 +253,12 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
               type="button"
               disabled={!body}
               onClick={() => body && downloadText(`${safeFileName(info?.name || 'data-model')}.json`, formatJsonText(body, pretty))}
-              className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[11px] font-semibold border border-[#D4DFEC] bg-white text-[#334568] hover:bg-[#F1F5FA] disabled:opacity-40"
+              className="inline-flex items-center gap-1 h-7 px-2 rounded-md text-[12px] font-semibold border border-[#D4DFEC] bg-white text-[#334568] hover:bg-[#F1F5FA] disabled:opacity-40"
             >
               <Download className="w-3 h-3" /> .json
             </button>
           </div>
-          <p className="text-[11px] text-[#657794] mb-2" aria-live="polite">
+          <p className="text-[12px] text-fx-muted mb-2" aria-live="polite">
             {running ? `Sampled ${timeAgo(live.sampledAt ?? info?.last_sampled_at ?? snapshots[0]?.sampledAt, now)}` : 'Paused: no new body is produced. The last body is shown.'}
             {live.error && <span className="text-red-700"> · {live.error}</span>}
           </p>
@@ -276,7 +276,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
           {errors.length > 0 && (
             <div className="mt-2 rounded-lg border border-red-200 bg-red-50 px-2.5 py-2 space-y-1 max-h-32 overflow-y-auto">
               {errors.map((e, i) => (
-                <p key={i} className="flex items-start gap-1.5 text-[11px] text-red-800">
+                <p key={i} className="flex items-start gap-1.5 text-[12px] text-red-800">
                   <AlertTriangle className="w-3.5 h-3.5 shrink-0 mt-px" />
                   <span>
                     {e.path && <span className="font-mono font-semibold">{e.path} </span>}
@@ -288,27 +288,27 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
           )}
         </section>
 
-        <section aria-label="Recent snapshots" className="bg-white border border-[#CBD5E1] rounded-xl p-4 flex flex-col min-h-[360px]">
+        <section aria-label="Recent snapshots" className="bg-white border border-[#CBD5E1] rounded-xl p-4 flex flex-col min-w-0 min-h-[360px]">
           <div className="flex items-center gap-2 mb-2">
             <h2 className="text-[14px] font-bold text-[#111B37] mr-auto">Recent snapshots</h2>
             <button type="button" onClick={() => void loadSnapshots()} className="p-1 rounded text-slate-500 hover:bg-slate-100" aria-label="Reload snapshots" title="Reload">
               <RefreshCw className="w-3.5 h-3.5" />
             </button>
           </div>
-          {snapError && <p className="text-[11px] text-red-700 mb-2">{snapError}</p>}
+          {snapError && <p className="text-[13px] text-red-700 mb-2">{snapError}</p>}
           <ul className="flex-1 overflow-y-auto divide-y divide-slate-100 border border-slate-100 rounded-lg max-h-[60vh]">
-            {snapshots.length === 0 && <li className="px-3 py-6 text-center text-[12px] text-[#657794]">{running ? 'No snapshot yet.' : 'No snapshots.'}</li>}
+            {!snapError && snapshots.length === 0 && <li className="px-3 py-6 text-center text-[12px] text-[#657794]">{running ? 'No snapshot yet.' : 'No snapshots.'}</li>}
             {snapshots.map((s, i) => {
               const key = `${s.id}-${i}`;
               const open = openSnap === key;
               return (
                 <li key={key}>
-                  <button type="button" aria-expanded={open} onClick={() => setOpenSnap(open ? null : key)} className="w-full flex items-center gap-2 px-3 py-1.5 text-left hover:bg-[#F8FAFC]">
+                  <button type="button" aria-expanded={open} onClick={() => setOpenSnap(open ? null : key)} className="w-full flex flex-wrap items-center gap-2 px-3 py-1.5 text-left hover:bg-[#F8FAFC]">
                     {open ? <ChevronDown className="w-3.5 h-3.5 text-slate-400" /> : <ChevronRight className="w-3.5 h-3.5 text-slate-400" />}
                     <span className="tabular-nums text-[12px] text-[#111B37]">{s.sampledAt ? new Date(s.sampledAt).toLocaleTimeString(undefined, { hour12: false }) : '—'}</span>
-                    <span className="text-[10px] text-[#94A3B8]">{timeAgo(s.sampledAt, now)}</span>
-                    {s.errorCount > 0 && <span className="ml-auto text-[10px] font-semibold text-red-700">{s.errorCount} error(s)</span>}
-                    {!open && !s.errorCount && <span className="ml-auto font-mono text-[10px] text-[#657794] truncate max-w-[55%]">{formatJsonText(s.body, false).slice(0, 80)}</span>}
+                    <span className="text-[12px] text-fx-muted">{timeAgo(s.sampledAt, now)}</span>
+                    {s.errorCount > 0 && <span className="ml-auto text-[12px] font-semibold text-red-700">{s.errorCount} error(s)</span>}
+                    {!open && !s.errorCount && <span className="ml-auto font-mono text-[12px] text-fx-muted truncate max-w-[55%]">{formatJsonText(s.body, false).slice(0, 80)}</span>}
                   </button>
                   {open && (
                     <div className="px-3 pb-2">
@@ -345,7 +345,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
         <div id="model-fields" hidden={!fieldsOpen} className="border-t border-slate-100">
           {fieldsOpen && (
             <TableFrame label="Model fields" minWidth={720}>
-                <thead className="bg-[#F8FAFC] text-[10px] uppercase tracking-wide text-[#657794]">
+                <thead className="bg-[#F8FAFC] text-[12px] uppercase tracking-wide text-fx-muted">
                   <tr>
                     <th scope="col" className="text-left font-bold px-4 py-2">Key path</th>
                     <th scope="col" className="text-left font-bold px-2 py-2">Type</th>
@@ -382,10 +382,10 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                         <td className="px-2 py-1.5 text-[#657794]">{container ? n.type : f!.valueType}</td>
                         <td className="px-2 py-1.5 max-w-[420px]">
                           {container ? (
-                            <span className="text-[#94A3B8]">{n.children.length} item(s)</span>
+                            <span className="text-fx-muted">{n.children.length} item(s)</span>
                           ) : f!.mode === 'mapping' ? (
                             <span
-                              className={`font-mono text-[11px] ${f!.missing ? 'text-red-700' : 'text-[#1D4ED8]'}`}
+                              className={`font-mono text-[12px] ${f!.missing ? 'text-red-700' : 'text-[#1D4ED8]'}`}
                               title={f!.missing ? f!.missingReason || 'The mapped data point was deleted or disabled.' : f!.signalId && index.sigById.has(f!.signalId) ? signalTooltip(index, f!.signalId) : f!.refTooltip}
                             >
                               {ref || '—'}
@@ -398,7 +398,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                           {value || (container ? '' : '—')}
                         </td>
                         <td className="px-2 py-1.5">{!container && <InspectAction modelId={modelId} path={fieldPath} revision={detail?.version}/>} {fq && running ? <QualityDot quality={fq.quality} reason={fq.reason} /> : null}</td>
-                        <td className="px-4 py-1.5 text-[11px] text-red-700">{errs.map((e: { message: string }) => e.message).join(' · ')}</td>
+                        <td className="px-4 py-1.5 text-[12px] text-red-700">{errs.map((e: { message: string }) => e.message).join(' · ')}</td>
                       </tr>
                     );
                   })}

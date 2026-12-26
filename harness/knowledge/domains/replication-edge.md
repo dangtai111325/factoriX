@@ -42,6 +42,8 @@ How an Edge sends recorded history to its Center and how the Center accepts it: 
 
 - `replication-contiguous-ack` — Edge acknowledges only contiguous applied history
 
+A batch acknowledgement must cover every sent event once. Check HTTP success, batch identity, stream, generation, sequence, event key and recognized status before changing checkpoints. A received event is not yet proof of application. Edge backfill previews scope acknowledged event times to the active epoch and requested half-open interval. A gap estimate counts overlapping groups and is not an exact lost-sample count.
+
 ## Gotchas
 
 - Acknowledgement covers only a contiguous applied prefix; a hole keeps the range open.

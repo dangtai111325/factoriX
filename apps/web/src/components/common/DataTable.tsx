@@ -26,7 +26,7 @@ export function DataTable<T>({ label, rows, columns, rowKey, minWidth = 0 }: {
 }
 
 export function TablePagination({ page, count, onPage }: { page: number; count: number; onPage: (page: number) => void }) {
-  return <nav aria-label="Table pages" className="flex items-center justify-end gap-3 py-2 text-[13px] text-fx-muted">
+  return <nav aria-label="Table pages" className="flex flex-wrap items-center justify-end gap-3 py-2 text-[13px] text-fx-muted">
     <Button type="button" variant="outline" size="sm" disabled={page <= 0} onClick={() => onPage(page - 1)}>Previous</Button>
     <span aria-live="polite">Page {page + 1} of {count}</span>
     <Button type="button" variant="outline" size="sm" disabled={page + 1 >= count} onClick={() => onPage(page + 1)}>Next</Button>

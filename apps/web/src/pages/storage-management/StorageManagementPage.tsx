@@ -446,7 +446,7 @@ export const StorageManagementPage: React.FC = () => {
               ]}
             />
             {stats?.observed_at && (
-              <span className="text-[11px] text-[#94A3B8]">
+              <span className="text-[12px] text-fx-muted">
                 Observed <TimeCell iso={stats.observed_at} />
               </span>
             )}

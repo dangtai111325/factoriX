@@ -2,11 +2,12 @@ import { CatalogLayoutToggle, useCatalogLayout } from '../../components/common/C
 import { useReplicationAccess } from './useReplicationAccess';
 import { useStatusRefresh } from './useStatusRefresh';
 import React, { useCallback, useState } from 'react';
-import { KeyRound, Plus, RefreshCw, Search } from 'lucide-react';
+import { KeyRound, Plus, RefreshCw } from 'lucide-react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
+import { SearchField } from '../../components/common/SearchPicker';
 import { ModalPortal } from '../../components/modals/ModalPortal';
 import { useInstallation } from '../../features/installation';
 import {
@@ -53,18 +54,22 @@ export const EdgeInstancesPage: React.FC = () => {
       q: search.trim() || undefined, link_status: linkFilter, sync_state: syncFilter, limit, offset,
     });
     return () => {
+      if (offset && offset >= res.total) {
+        setOffset(Math.max(0, Math.floor((res.total - 1) / limit) * limit));
+        return;
+      }
       setItems(res.items);
       setSummary(res.summary);
       setTotal(res.total);
     };
   }, [search, linkFilter, syncFilter, offset]);
-  const { load, loading, refreshStatus } = useStatusRefresh(read, addOpen || inviteOpen, 200);
+  const { load, loading, refreshStatus, failure } = useStatusRefresh(read, addOpen || inviteOpen, 200);
 
   if (!capabilities.can_manage_fleet) {
     return (
       <div className="max-w-2xl mx-auto py-12">
         <Card className="p-6 space-y-3">
-          <h1 className="text-[18px] font-bold text-[#111B37]">Edge Instances Require Center Role</h1>
+          <h1 className="fx-page-title">Edge Instances Require Center Role</h1>
           <p className="text-[13px] text-[#657794]">
             This installation is an Edge node. Manage its Center link from Center Connection.
           </p>
@@ -73,6 +78,8 @@ export const EdgeInstancesPage: React.FC = () => {
       </div>
     );
   }
+
+  const filtered = !!search.trim() || linkFilter !== 'ALL' || syncFilter !== 'ALL';
 
   const handleCenterInvite = async () => {
     try {
@@ -111,7 +118,7 @@ export const EdgeInstancesPage: React.FC = () => {
       )}
 
       {/* Summary KPI cards */}
-      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+      <div className="grid grid-cols-2 sm:grid-cols-4 gap-3" aria-busy={loading}>
         {[
           { label: 'Total paired', val: summary.total, filter: 'ALL', color: 'text-[#111B37]' },
           { label: 'Online', val: summary.online, filter: 'ONLINE', color: 'text-emerald-700' },
@@ -120,34 +127,28 @@ export const EdgeInstancesPage: React.FC = () => {
         ].map((kpi) => (
           <button
             key={kpi.label}
+            aria-pressed={linkFilter === kpi.filter}
             type="button"
             onClick={() => {
               setLinkFilter(kpi.filter);
               setOffset(0);
             }}
-            className={`rounded-2xl border p-4 text-left bg-white transition-all ${
+            className={`rounded-2xl border p-3 sm:p-4 text-left bg-white transition-all ${
               linkFilter === kpi.filter ? 'border-[#0B2545] ring-2 ring-[#0B2545]/10' : 'border-[#E3EAF3] hover:border-[#CBD5E1]'
             }`}
           >
-            <div className="text-[11px] font-bold uppercase tracking-wider text-[#657794]">{kpi.label}</div>
-            <div className={`text-2xl font-black mt-1 font-mono ${kpi.color}`}>{kpi.val}</div>
+            <div className="text-[12px] font-bold uppercase tracking-wide text-fx-muted">{kpi.label}</div>
+            <div className={`text-2xl font-black mt-1 font-mono ${kpi.color}`}>{loading || failure ? '—' : kpi.val}</div>
           </button>
         ))}
       </div>
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[220px] max-w-sm">
-          <Search className="w-4 h-4 absolute left-3 top-2.5 text-[#94A3B8]" />
-          <input
-            value={search}
-            onChange={(e) => {
-              setSearch(e.target.value);
-              setOffset(0);
-            }}
-            placeholder="Search name, address, or alias…"
-            className="fx-input !pl-9 h-9 w-full text-[13px]"
-          />
+        <div className="flex-1 min-w-[220px]">
+          <SearchField label="Search Edge installations" value={search}
+            onChange={value => { setSearch(value); setOffset(0); }}
+            placeholder="Search name, address, or alias…" />
         </div>
         <select
           aria-label="Filter by link status"
@@ -156,7 +157,7 @@ export const EdgeInstancesPage: React.FC = () => {
             setLinkFilter(e.target.value);
             setOffset(0);
           }}
-          className="fx-input h-9 text-[13px]"
+          className="fx-input h-9 w-auto max-w-full"
         >
           <option value="ALL">Link: All</option>
           <option value="ONLINE">Online</option>
@@ -170,7 +171,7 @@ export const EdgeInstancesPage: React.FC = () => {
             setSyncFilter(e.target.value);
             setOffset(0);
           }}
-          className="fx-input h-9 text-[13px]"
+          className="fx-input h-9 w-auto max-w-full"
         >
           <option value="ALL">Sync: All</option>
           <option value="UP_TO_DATE">Up to date</option>
@@ -178,20 +179,26 @@ export const EdgeInstancesPage: React.FC = () => {
           <option value="PAUSED">Paused</option>
         </select>
         <CatalogLayoutToggle label="Edge instance view" {...view} />
-        <Button variant="secondary" size="sm" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => void load()} disabled={loading}>
+        <Button variant="secondary" icon={<RefreshCw className="w-3.5 h-3.5" />} onClick={() => void load()} disabled={loading}>
           Refresh
         </Button>
       </div>
 
       {/* Fleet Table */}
       <Card className="overflow-hidden">
-        {items.length === 0 && !loading ? (
-          <div className="p-10 text-center space-y-3">
-            <div className="text-[15px] font-bold text-[#111B37]">No Edge installations match</div>
-            <p className="text-[13px] text-[#657794]">{manageFleet ? 'Add your first Edge node over LAN or reset your active filters.' : 'Check your active filters or contact an administrator.'}</p>
-            <div className="flex justify-center gap-2">
-              {(search || linkFilter !== 'ALL' || syncFilter !== 'ALL') && (
-                <Button variant="secondary" onClick={() => { setSearch(''); setLinkFilter('ALL'); setSyncFilter('ALL'); }}>
+        {loading ? (
+          <p role="status" className="p-8 text-center text-[13px] text-fx-muted">Loading Edge installations…</p>
+        ) : failure ? (
+          <div className="p-8 text-center">
+            <Button variant="secondary" onClick={() => void load()}>Retry</Button>
+          </div>
+        ) : items.length === 0 ? (
+          <div className="p-5 sm:p-10 text-center space-y-3">
+            <div className="text-[15px] font-bold text-[#111B37]">{filtered ? 'No Edge installations match' : 'No Edge installations yet'}</div>
+            <p className="text-[13px] text-fx-muted">{filtered ? 'Try another name, address, alias or status.' : manageFleet ? 'Add your first Edge node over LAN.' : 'Contact an administrator to add an Edge node.'}</p>
+            <div className="flex flex-wrap justify-center gap-2">
+              {filtered && (
+                <Button variant="secondary" onClick={() => { setSearch(''); setLinkFilter('ALL'); setSyncFilter('ALL'); setOffset(0); }}>
                   Clear filters
                 </Button>
               )}
@@ -199,7 +206,7 @@ export const EdgeInstancesPage: React.FC = () => {
             </div>
           </div>
         ) : view.layout === 'grid' ? (
-          <ul aria-label="Edge instances" className="grid grid-cols-1 gap-4 p-3 md:grid-cols-2 2xl:grid-cols-3">
+          <ul aria-label="Edge instances" className="grid grid-cols-1 gap-4 p-3 lg:grid-cols-2 2xl:grid-cols-3">
             {items.map(edge => (
               <li key={edge.id} className="min-w-0">
                 <Link to={`/edge/instances/${encodeURIComponent(edge.id)}`}
@@ -208,7 +215,7 @@ export const EdgeInstancesPage: React.FC = () => {
                     <span className="truncate text-[14px] font-semibold text-fx-ink" title={edge.label}>{edge.label}</span>
                     <Badge variant={linkBadgeVariant(edge.link_status)}>{edge.link_status}</Badge>
                   </div>
-                  <p className="mt-1 truncate font-mono text-[11px] text-fx-muted" title={edge.peer_endpoint}>{edge.peer_endpoint}</p>
+                  <p className="mt-1 truncate font-mono text-[12px] text-fx-muted" title={edge.peer_endpoint}>{edge.peer_endpoint}</p>
                   <dl className="mt-3 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1.5 [&>dt]:text-fx-muted [&>dd]:break-words [&>dd]:text-right">
                     <dt>Installation</dt><dd className="font-mono">{edge.origin_installation_id.slice(0, 8)}…</dd>
                     <dt>Mount</dt><dd>{edge.mount_status === 'ACTIVE' ? (edge.mount_alias || 'Mounted') : edge.mount_status}</dd>
@@ -223,7 +230,7 @@ export const EdgeInstancesPage: React.FC = () => {
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-[13px]">
-              <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase tracking-wider text-[#657794]">
+              <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[12px] font-bold uppercase tracking-wide text-fx-muted">
                 <tr>
                   <th className="px-4 py-3">Name</th>
                   <th className="px-4 py-3">Mount</th>
@@ -244,7 +251,7 @@ export const EdgeInstancesPage: React.FC = () => {
                     <td className="px-4 py-3">
                       <Link className="font-semibold text-[#111B37]" onClick={event => event.stopPropagation()}
                         to={`/edge/instances/${encodeURIComponent(edge.id)}`}>{edge.label}</Link>
-                      <div className="text-[11px] font-mono text-[#94A3B8]">{edge.origin_installation_id.slice(0, 8)}…</div>
+                      <div className="text-[12px] font-mono text-fx-muted">{edge.origin_installation_id.slice(0, 8)}…</div>
                     </td>
                     <td className="px-4 py-3 text-[12px] text-[#334568]">
                       {edge.mount_status === 'ACTIVE' ? (edge.mount_alias || 'Mounted') : edge.mount_status}
@@ -268,8 +275,8 @@ export const EdgeInstancesPage: React.FC = () => {
         )}
       </Card>
 
-      {total > limit && (
-        <div className="flex items-center justify-between text-[12px] text-[#657794]">
+      {!loading && !failure && total > limit && (
+        <div className="flex flex-wrap gap-2 items-center justify-between text-[12px] text-fx-muted">
           <span>Showing {offset + 1}–{Math.min(offset + limit, total)} of {total}</span>
           <div className="flex gap-2">
             <Button variant="secondary" size="sm" disabled={offset === 0} onClick={() => setOffset(Math.max(0, offset - limit))}>
@@ -286,9 +293,9 @@ export const EdgeInstancesPage: React.FC = () => {
 
       {inviteOpen && invite && (
         <ModalPortal>
-          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
-          <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-lg shadow-xl space-y-4">
-            <h2 className="text-[17px] font-bold text-[#111B37]">Center Outbound Pairing Code</h2>
+          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="center-pairing-title">
+          <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-lg shadow-xl space-y-4 max-h-[90dvh] overflow-y-auto">
+            <h2 id="center-pairing-title" className="text-[17px] font-bold text-[#111B37]">Center Outbound Pairing Code</h2>
             <p className="text-[12px] text-[#657794]">
               Use this code and fingerprint on an Edge installation via <em>Connect to Center</em> (valid 10 minutes).
             </p>
@@ -298,7 +305,7 @@ export const EdgeInstancesPage: React.FC = () => {
             </div>
             <div className="rounded-xl border border-[#E3EAF3] p-3 text-[12px] space-y-1">
               <div className="font-semibold text-[#334568]">Center TLS Fingerprint:</div>
-              <code className="block font-mono text-[11px] text-[#111B37] break-all">{invite.tls_fingerprint}</code>
+              <code className="block font-mono text-[12px] text-[#111B37] break-all">{invite.tls_fingerprint}</code>
             </div>
             <div className="flex justify-end">
               <Button variant="primary" onClick={() => setInviteOpen(false)}>Done</Button>

@@ -33,7 +33,8 @@ import {
 import { notifyCatalogChanged } from '../../lib/catalogSync';
 import { translateApiError } from '../../utils/apiErrors';
 
-type DetailTab = 'overview' | 'resources' | 'data' | 'dashboards' | 'storage';
+const detailTabs = ['overview', 'resources', 'data', 'dashboards', 'storage'] as const;
+type DetailTab = typeof detailTabs[number];
 
 export const EdgeDetailPage: React.FC = () => {
   const { manageFleet } = useReplicationAccess();
@@ -42,7 +43,7 @@ export const EdgeDetailPage: React.FC = () => {
   const [searchParams, setSearchParams] = useSearchParams();
   const { resources: centerResources } = useApp();
 
-  const tab = (searchParams.get('tab') as DetailTab) || 'overview';
+  const tab = detailTabs.find(item => item === searchParams.get('tab')) ?? 'overview';
   const [edge, setEdge] = useState<FleetEdgeItem | null>(null);
   const [mirrors, setMirrors] = useState<EdgeMirrorTabsResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -68,9 +69,11 @@ export const EdgeDetailPage: React.FC = () => {
     if (!edgeId) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const res = await testFleetEdge(edgeId);
-      setNotice(res.reachable && res.tls_verified ? 'Edge reachable and TLS fingerprint matched.' : 'Edge test failed.');
+      if (res.reachable && res.tls_verified) setNotice('Edge reachable and TLS fingerprint matched.');
+      else setError('Edge test failed.');
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Connection test failed.');
     } finally {
@@ -139,11 +142,23 @@ export const EdgeDetailPage: React.FC = () => {
     }
   };
 
-  if (loading && !edge) {
+  if (loading && edge?.id !== edgeId) {
     return (
-      <div className="py-16 flex items-center justify-center gap-2 text-[13px] text-[#657794]">
+      <div role="status" className="py-16 flex items-center justify-center gap-2 text-[13px] text-[#657794]">
         <Loader2 className="w-4 h-4 animate-spin" /> Loading Edge details…
       </div>
+    );
+  }
+
+  if (!edge || edge.id !== edgeId) {
+    return (
+      <Card className="p-6 space-y-3">
+        {refreshStatus}
+        <div className="flex flex-wrap gap-2">
+          <Button variant="secondary" onClick={() => navigate('/edge/instances')}>Edge Instances</Button>
+          <Button onClick={() => void load()}>Retry</Button>
+        </div>
+      </Card>
     );
   }
 
@@ -193,7 +208,7 @@ export const EdgeDetailPage: React.FC = () => {
   return (
     <div className="space-y-5 pb-10 animate-in fade-in duration-200">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
+        <div className="min-w-0 [overflow-wrap:anywhere]">
           <button
             type="button"
             onClick={() => navigate('/edge/instances')}
@@ -244,11 +259,13 @@ export const EdgeDetailPage: React.FC = () => {
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
 
       {/* Tabs */}
-      <div className="flex flex-wrap gap-1 border-b border-[#E3EAF3]">
-        {(['overview', 'resources', 'data', 'dashboards', 'storage'] as const).map((t) => (
+      <div className="flex flex-wrap gap-1 border-b border-[#E3EAF3]" role="tablist" aria-label="Edge details">
+        {detailTabs.map((t) => (
           <button
             key={t}
             type="button"
+            role="tab"
+            aria-selected={tab === t}
             onClick={() => setTab(t)}
             className={`px-4 py-2 text-[13px] font-semibold border-b-2 transition-colors capitalize ${
               tab === t ? 'border-[#0B2545] text-[#0B2545]' : 'border-transparent text-[#657794] hover:text-[#111B37]'
@@ -261,15 +278,15 @@ export const EdgeDetailPage: React.FC = () => {
 
       {tab === 'overview' && edge && (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <Card className="p-5 space-y-2 text-[13px]">
+          <Card className="min-w-0 p-5 space-y-2 text-[13px] [overflow-wrap:anywhere]">
             <h2 className="text-[15px] font-bold text-[#111B37]">Identity &amp; TLS Trust</h2>
             <div><strong>Label:</strong> {edge.label}</div>
             <div><strong>Endpoint:</strong> <span className="font-mono">{edge.peer_endpoint}</span></div>
             <div><strong>Software Version:</strong> {edge.software_version}</div>
             <div><strong>Protocol:</strong> v{edge.protocol_min}–v{edge.protocol_max}</div>
-            <div><strong>TLS SHA-256:</strong> <code className="block text-[11px] font-mono break-all mt-1">{edge.tls_fingerprint}</code></div>
+            <div><strong>TLS SHA-256:</strong> <code className="block text-[12px] font-mono break-all mt-1">{edge.tls_fingerprint}</code></div>
           </Card>
-          <Card className="p-5 space-y-2 text-[13px]">
+          <Card className="min-w-0 p-5 space-y-2 text-[13px] [overflow-wrap:anywhere]">
             <h2 className="text-[15px] font-bold text-[#111B37]">7-Axis Fleet &amp; Sync Health</h2>
             <div><strong>Link Health:</strong> {edge.link_status}</div>
             <div><strong>Runtime Health:</strong> {edge.runtime_health} · Acquisition {axisHealth('runtime_health', 'acquisition_ok')} · Ingestion {axisHealth('runtime_health', 'ingestion_ok')}</div>
@@ -297,7 +314,7 @@ export const EdgeDetailPage: React.FC = () => {
               <p className="text-[12px] text-[#657794]">Mount status: {edge?.mount_status} {edge?.mount_alias ? `· Alias "${edge.mount_alias}"` : ''}</p>
             </div>
             {manageFleet && (
-              <div className="flex gap-2">
+              <div className="flex flex-wrap gap-2">
                 {edge?.mount_status === 'ACTIVE' && (
                   <Button variant="secondary" size="sm" icon={<Unlink className="w-3.5 h-3.5" />} onClick={() => void handleDetach()} disabled={busy}>
                     Detach mount
@@ -335,7 +352,7 @@ export const EdgeDetailPage: React.FC = () => {
                   </tr>
                 ))}
                 {(mirrors?.resources.length ?? 0) === 0 && (
-                  <tr><td colSpan={4} className="px-3 py-6 text-center text-[#94A3B8]">No mirrored resources yet.</td></tr>
+                  <tr><td colSpan={4} className="px-3 py-6 text-center text-fx-muted">No mirrored resources yet.</td></tr>
                 )}
               </tbody>
             </table>
@@ -391,12 +408,12 @@ export const EdgeDetailPage: React.FC = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             {(mirrors?.dashboards || []).map((d) => (
               <div key={d.center_id} className="rounded-xl border border-[#E3EAF3] p-4 space-y-1">
-                <div className="font-semibold text-[#111B37]">{d.name}</div>
+                <div className="font-semibold text-[#111B37] [overflow-wrap:anywhere]">{d.name}</div>
                 <div className="text-[12px] text-[#657794]">Published Rev {d.published_revision}</div>
               </div>
             ))}
             {(mirrors?.dashboards.length ?? 0) === 0 && (
-              <div className="text-[12px] text-[#94A3B8]">No published dashboards replicated from this Edge.</div>
+              <div className="text-[12px] text-fx-muted">No published dashboards replicated from this Edge.</div>
             )}
           </div>
         </Card>
@@ -425,7 +442,7 @@ export const EdgeDetailPage: React.FC = () => {
                   </tr>
                 ))}
                 {(mirrors?.storage.length ?? 0) === 0 && (
-                  <tr><td colSpan={4} className="px-3 py-6 text-center text-[#94A3B8]">No storage inventory reported.</td></tr>
+                  <tr><td colSpan={4} className="px-3 py-6 text-center text-fx-muted">No storage inventory reported.</td></tr>
                 )}
               </tbody>
             </table>

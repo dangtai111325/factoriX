@@ -394,7 +394,7 @@ export const SynchronizationPage: React.FC = () => {
       {notice && <div role="status" className="rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-2.5 text-[13px] text-emerald-800">{notice}</div>}
       {error && <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">{error}</div>}
 
-      <div className="flex flex-wrap gap-2 border-b border-[#E3EAF3]" role="tablist">
+      <div className="flex flex-wrap gap-2 border-b border-[#E3EAF3]" role="tablist" aria-label="Synchronization">
         {SYNC_TABS.map(({ id, label }) => (
           <button
             key={id}
@@ -417,6 +417,8 @@ export const SynchronizationPage: React.FC = () => {
         <Card className="p-8 flex items-center justify-center gap-2 text-[13px] text-[#657794]">
           <Loader2 className="w-4 h-4 animate-spin" /> Loading synchronization summary…
         </Card>
+      ) : tab !== 'health' && (!status || (tab === 'progress' && !progress)) ? (
+        <Button variant="secondary" onClick={() => void load()}>Retry</Button>
       ) : tab === 'policies' ? (
         !isCenter ? (
           !status?.paired ? (
@@ -430,7 +432,7 @@ export const SynchronizationPage: React.FC = () => {
           ) : (
             <Card className="p-6 space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div>
+                <div className="min-w-0 [overflow-wrap:anywhere]">
                   <div className="flex items-center gap-2 flex-wrap">
                     <h2 className="text-[16px] font-bold text-[#111B37]">Target: {status.center?.label}</h2>
                     <Badge variant={connection.variant}>{connection.label}</Badge>
@@ -441,7 +443,7 @@ export const SynchronizationPage: React.FC = () => {
                   <p className="text-[12px] text-[#657794] font-mono mt-0.5">{status.center?.endpoint}</p>
                 </div>
                 {manageSync && (
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     <Button variant="primary" size="sm" onClick={() => void handlePushCatalog()} disabled={busy || status.effective_paused || status.paused}>
                       Push Catalog Snapshot
                     </Button>
@@ -478,7 +480,7 @@ export const SynchronizationPage: React.FC = () => {
                   disabled={busy}
                   value={selectedEdgeId}
                   onChange={(e) => void handleEdgeSelect(e.target.value)}
-                  className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
+                  className="max-w-full min-w-0 px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
                 >
                   {(status?.edges || []).map((e) => (
                     <option key={e.id} value={e.id}>{queueOrigin(status, e.origin_installation_id)} ({e.link_status})</option>
@@ -496,13 +498,13 @@ export const SynchronizationPage: React.FC = () => {
 
                   <div className="flex flex-wrap items-end gap-3">
                     <div>
-                      <label className="block text-[11px] font-bold uppercase text-[#657794] mb-1">Default Mode</label>
+                      <label className="block text-[12px] font-bold uppercase text-fx-muted mb-1">Default Mode</label>
                       <select
                         aria-label="Default policy mode"
                         disabled={!manageFleet || busy || loading}
                         value={draftMode}
                         onChange={(e) => { policyDirty.current = true; setDraftMode(e.target.value as PolicyMode); }}
-                        className="px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
+                        className="max-w-full min-w-0 px-3 py-1.5 rounded-lg border border-[#CBD5E1] text-[13px] bg-white text-[#111B37]"
                       >
                         <option value="LOCAL_ONLY">LOCAL_ONLY</option>
                         <option value="LATEST">LATEST</option>
@@ -524,7 +526,7 @@ export const SynchronizationPage: React.FC = () => {
               ) : selectedEdgeId ? (
                 <div role="status">Policy unavailable. Refresh to retry.</div>
               ) : (
-                <div className="text-[13px] text-[#94A3B8]">No paired Edge nodes available yet.</div>
+                <div className="text-[13px] text-fx-muted">No paired Edge nodes available yet.</div>
               )}
             </Card>
 
@@ -535,7 +537,7 @@ export const SynchronizationPage: React.FC = () => {
               </div>
               <div className="overflow-x-auto">
                 <table className="w-full text-left text-[13px]">
-                  <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase tracking-wider text-[#657794]">
+                  <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[12px] font-bold uppercase tracking-wide text-fx-muted">
                     <tr>
                       <th className="px-4 py-2.5">Edge</th>
                       <th className="px-4 py-2.5">Link</th>
@@ -555,7 +557,7 @@ export const SynchronizationPage: React.FC = () => {
                       </tr>
                     ))}
                     {(status?.edges?.length ?? 0) === 0 && (
-                      <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">No paired Edge nodes yet.</td></tr>
+                      <tr><td colSpan={5} className="px-4 py-6 text-center text-fx-muted">No paired Edge nodes yet.</td></tr>
                     )}
                   </tbody>
                 </table>
@@ -568,7 +570,7 @@ export const SynchronizationPage: React.FC = () => {
           <Card className="p-5 space-y-3">
             <h2 className="text-[15px] font-bold text-[#111B37]">Stream Queues ({progress?.role || '—'})</h2>
             {(progress?.stream_counts || []).length === 0 ? (
-              <div className="text-[13px] text-[#94A3B8]">No replication outbox/inbox items recorded yet.</div>
+              <div className="text-[13px] text-fx-muted">No replication outbox/inbox items recorded yet.</div>
             ) : (
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                 {(progress?.stream_counts || []).map((c) => (
@@ -594,7 +596,7 @@ export const SynchronizationPage: React.FC = () => {
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[12px]">
-                <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase text-[#657794]">
+                <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[12px] font-bold uppercase text-fx-muted">
                   <tr>
                     <th className="px-4 py-2.5">Stream Kind</th>
                     <th className="px-4 py-2.5">Peer</th>
@@ -614,7 +616,7 @@ export const SynchronizationPage: React.FC = () => {
                     </tr>
                   ))}
                   {(progress?.checkpoints?.length ?? 0) === 0 && (
-                    <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">No active stream checkpoints yet.</td></tr>
+                    <tr><td colSpan={5} className="px-4 py-6 text-center text-fx-muted">No active stream checkpoints yet.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -744,7 +746,7 @@ export const SynchronizationPage: React.FC = () => {
                       className="w-full px-3 py-1.5 border border-[#CBD5E1] rounded-lg text-[12px]"
                     />
                   </div>
-                  <div className="flex gap-2">
+                  <div className="flex flex-wrap gap-2">
                     {previewing ? (
                       <Button type="button" variant="secondary" size="sm" onClick={clearPreview}>Cancel preview</Button>
                     ) : (
@@ -763,7 +765,7 @@ export const SynchronizationPage: React.FC = () => {
                 <div className="rounded-xl border border-[#CBD5E1] bg-[#F8FAFC] p-3.5 text-[12px] grid grid-cols-2 md:grid-cols-4 gap-3" role="status">
                   {bfScope !== 'all' && <p className="col-span-full text-[#465772]">Preview shows confirmed replication evidence for the selected sources and time window. Unknown means no scoped evidence is available; it is not zero or confirmation of complete coverage.</p>}
                   <div>
-                    <div className="text-[11px] font-bold uppercase text-[#657794]">Local Retained Range</div>
+                    <div className="text-[12px] font-bold uppercase text-fx-muted">Local Retained Range</div>
                     <div className="font-mono text-[#111B37]">
                       {bfPreview.local_retained_range.from ? new Date(bfPreview.local_retained_range.from).toLocaleString() : '—'}
                       {' → '}
@@ -771,7 +773,7 @@ export const SynchronizationPage: React.FC = () => {
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] font-bold uppercase text-[#657794]">Already Replicated Range</div>
+                    <div className="text-[12px] font-bold uppercase text-fx-muted">Already Replicated Range</div>
                     <div className="font-mono text-[#111B37]">
                       {bfPreview.already_replicated_range.from ? new Date(bfPreview.already_replicated_range.from).toLocaleString() : '—'}
                       {' → '}
@@ -779,11 +781,11 @@ export const SynchronizationPage: React.FC = () => {
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] font-bold uppercase text-[#657794]">Estimated Missing Records</div>
+                    <div className="text-[12px] font-bold uppercase text-fx-muted">Estimated Missing Records</div>
                     <div className="font-mono font-bold text-[#0B2545]">{bfPreview.estimated_missing_records ?? 'Unknown'}</div>
                   </div>
                   <div>
-                    <div className="text-[11px] font-bold uppercase text-[#657794]">Policy Exclusions</div>
+                    <div className="text-[12px] font-bold uppercase text-fx-muted">Policy Exclusions</div>
                     <div className="font-mono font-bold text-[#111B37]">{bfPreview.policy_exclusions ?? 'Unknown'}</div>
                   </div>
                 </div>
@@ -798,7 +800,7 @@ export const SynchronizationPage: React.FC = () => {
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left text-[12px]">
-                <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase text-[#657794]">
+                <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[12px] font-bold uppercase text-fx-muted">
                   <tr>
                     <th className="px-4 py-2.5">Origin Edge</th>
                     <th className="px-4 py-2.5">Mode</th>
@@ -829,8 +831,8 @@ export const SynchronizationPage: React.FC = () => {
                       </td>
                     </tr>
                   ))}
-                  {backfills.length === 0 && (
-                    <tr><td colSpan={6} className="px-4 py-6 text-center text-[#94A3B8]">No backfill jobs created yet.</td></tr>
+                  {backfillReady && backfills.length === 0 && (
+                    <tr><td colSpan={6} className="px-4 py-6 text-center text-fx-muted">No backfill jobs created yet.</td></tr>
                   )}
                 </tbody>
               </table>
@@ -898,7 +900,7 @@ const ReplicationHealthPanel: React.FC = () => {
 
       <Card className="p-4 flex flex-wrap items-center justify-between gap-3 text-[13px]">
         <div className="flex items-center gap-3">
-          <span className="text-[11px] font-bold uppercase text-[#657794]">Replication status</span>
+          <span className="text-[12px] font-bold uppercase text-fx-muted">Replication status</span>
           <span className="font-bold text-[#111B37]">{replicationLabel}</span>
         </div>
         <Button variant="secondary" size="sm" icon={<RefreshCw className="w-4 h-4" />} onClick={() => void load()} disabled={loading}>
@@ -931,7 +933,7 @@ const ReplicationHealthPanel: React.FC = () => {
                     <div className="text-[12px] text-[#657794] font-mono">{e.peer_endpoint}</div>
                   </div>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Badge variant="error">{e.link_status}</Badge>
                   {e.mount_status === 'SCOPE_CONFLICT' && <Badge variant="warning">SCOPE_CONFLICT</Badge>}
                 </div>
@@ -948,7 +950,7 @@ const ReplicationHealthPanel: React.FC = () => {
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-[12px]">
-            <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase text-[#657794]">
+            <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[12px] font-bold uppercase text-fx-muted">
               <tr>
                 <th className="px-4 py-2.5">Stream</th>
                 <th className="px-4 py-2.5">Origin</th>
@@ -970,7 +972,7 @@ const ReplicationHealthPanel: React.FC = () => {
                 </tr>
               ))}
               {gaps.length === 0 && (
-                <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">No replication gaps recorded.</td></tr>
+                <tr><td colSpan={5} className="px-4 py-6 text-center text-fx-muted">No replication gaps recorded.</td></tr>
               )}
             </tbody>
           </table>
@@ -984,7 +986,7 @@ const ReplicationHealthPanel: React.FC = () => {
         </div>
         <div className="overflow-x-auto">
           <table className="w-full text-left text-[12px]">
-            <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[11px] font-bold uppercase text-[#657794]">
+            <thead className="bg-[#F8FAFC] border-b border-[#E3EAF3] text-[12px] font-bold uppercase text-fx-muted">
               <tr>
                 <th className="px-4 py-2.5">Stream</th>
                 <th className="px-4 py-2.5">Seq</th>
@@ -1010,7 +1012,7 @@ const ReplicationHealthPanel: React.FC = () => {
                 </tr>
               ))}
               {quarantine.length === 0 && (
-                <tr><td colSpan={5} className="px-4 py-6 text-center text-[#94A3B8]">Replication quarantine is empty.</td></tr>
+                <tr><td colSpan={5} className="px-4 py-6 text-center text-fx-muted">Replication quarantine is empty.</td></tr>
               )}
             </tbody>
           </table>

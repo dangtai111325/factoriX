@@ -1,9 +1,6 @@
-# `apps/` — bốn tiến trình của FactoriX
+# `apps/` — ứng dụng và công cụ cài đặt FactoriX
 
-Repository chứa bốn package độc lập, cùng được đóng vào **một image duy nhất** (`factorix:latest`) và được
-`infrastructure/docker/entrypoint.sh` khởi động theo *vai* của installation (`EDGE` hoặc `CENTER`, đọc từ
-`installation_profile.role`).
-Không có HTTP nội bộ giữa các tiến trình: chúng nói chuyện qua PostgreSQL (`LISTEN/NOTIFY`), RabbitMQ và TDengine.
+Image ứng dụng gồm API, thu thập, thư viện chung và Web Console. Khi khởi động, `infrastructure/docker/entrypoint.sh` đọc vai trò trong `installation_profile.role` để chọn worker. Trình cài đặt và Update Agent chạy trên máy chủ. Dịch vụ dữ liệu chạy trong ba container riêng của bản cài online.
 
 | Package | Tên phân phối | Vai trò | Ngôn ngữ / runtime |
 |---|---|---|---|
@@ -11,6 +8,7 @@ Không có HTTP nội bộ giữa các tiến trình: chúng nói chuyện qua P
 | `apps/acquisition` | `factorix-acquisition` | Thu thập OT đa giao thức, spool bền vững, publish telemetry | Python 3.12 |
 | `apps/shared` | `factorix_core` (không đóng gói) | Hợp đồng dùng chung: NOTIFY, runtime status, đặt tên/SQL TDengine, thời gian | Python 3.12 |
 | `apps/web` | `factorix-iiot-frontend` | Web Console (React 18 + TypeScript + Vite) | Node 22 build, tĩnh trong image |
+| `apps/bootstrap` | `factorixctl` | Setup, Manager, Update Agent và kiểm tra gói | Rust, Linux và Windows x64 |
 
 ## `apps/center` — control plane, ingestion và read-side
 
@@ -23,7 +21,7 @@ Thư mục gốc của package (`src/factorix/`):
 |---|---|
 | `domain/` | Mô hình thuần: `CanonicalObservation`, signal state, quality/freshness, epoch, quy ước UID |
 | `application/` | Bounded context: `collector`, `dashboards`, `fleet`, `health`, `history`, `ingestion`, `installation`, `live`, `replication`, `reset` |
-| `modules/` | 31 mô-đun hạ tầng dùng chung: `data_models`, `storage_revisions`, `storage_bindings`, `historian_service`, `history_repository`, `live_state`, ... |
+| `modules/` | Các mô-đun hạ tầng dùng chung: `data_models`, `storage_revisions`, `storage_bindings`, `historian_service`, `history_repository`, `live_state`, ... |
 | `platform/` | Cổng ra ngoài: `broker.py` (RabbitMQ), `tdengine.py` (WebSocket SQL), PostgreSQL, settings |
 | `ingestion/` | Worker tiêu thụ `factorix.telemetry.ingest.q`: epoch fence → UID idempotency → ghi TDengine → NOTIFY |
 | `transport/` | HTTP routers (`http/routers/*`), WebSocket hub/stream, `spa.py` (gzip asset), background workers (`background/`: leader lock, notify bridge, health loop) |
@@ -56,7 +54,7 @@ thiết bị OT; nó thay thế daemon Edge cũ (ADR-006).
 | Tệp | Trách nhiệm |
 |---|---|
 | `runtime.py` | Vòng đời worker, supervisor tác vụ, heartbeat, phản ứng với config revision |
-| `connectors/` | 5 giao thức: Modbus TCP (chỉ đọc; không có RTU), OPC UA, MQTT, HTTP(S) pull, WebSocket |
+| `connectors/` | Modbus TCP, OPC UA, MQTT, HTTP(S) pull, WebSocket, Siemens S7, Mitsubishi MC, EtherNet/IP, Omron FINS, Beckhoff ADS, BACnet/IP và SQL/Database |
 | `jobs.py` | Lập lịch job theo connection, backoff, `collect_now`, health |
 | `mapping.py` | Ánh xạ giá trị thô → `CanonicalObservation` (kiểu, chất lượng, đơn vị) |
 | `spool.py` | SQLite WAL spool: ghi bền vững trước khi ACK broker, replay sau sự cố, giới hạn dung lượng |
@@ -146,6 +144,7 @@ Nếu socket không mở được, UI tự lùi về polling REST (`src/lib/conn
 | `features/alarms` | `/alarms/active`, `/alarms/history`, `/alarms/rules` |
 | `features/reports` | `/reports/library`, `/reports/generated`, `/reports/schedules` |
 | `features/administration` | `/administration/users`, `/administration/audit`, `/administration/settings`, `/administration/health` |
+| `Administration` | `/administration/software-updates` |
 | `FutureModules` | `/analytics` và fallback của Administration |
 | `NotFound` | Route không khớp |
 

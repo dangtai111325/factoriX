@@ -125,7 +125,7 @@ def test_console_release_version_is_separate_from_the_public_contract():
     from factorix.transport.app import app, public_api
 
     assert app.version == (system.release_label("FACTORIX_RELEASE_VERSION", os.getenv("FACTORIX_RELEASE_VERSION"))
-                           or "1.1.0")
+                           or "1.1.1")
     assert public_api.version == "1.0.0"
     assert system.release_label("FACTORIX_RELEASE_VERSION", "1.1.0-rc.1") == "1.1.0-rc.1"
     assert system.release_label("FACTORIX_RELEASE_VERSION", "https://fixture.invalid/secret") is None

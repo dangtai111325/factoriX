@@ -228,9 +228,9 @@ export const SearchModal: React.FC = () => {
           if (e.target === e.currentTarget) setSearchOpen(false);
         }}
       >
-        <div className="w-full max-w-[620px] bg-white rounded-xl shadow-2xl border border-[#D4DFEC] overflow-hidden">
+        <div className="w-full max-w-[620px] bg-white rounded-xl shadow-2xl border border-[#D4DFEC] overflow-hidden max-h-[calc(100dvh-2rem)] sm:max-h-[calc(100dvh-7rem)] flex flex-col">
           {/* Input bar */}
-          <div className="flex items-center px-4 py-3.5 border-b border-[#E3EAF3] gap-3">
+          <div className="flex shrink-0 items-center px-4 py-3.5 border-b border-[#E3EAF3] gap-3">
             <Search className="w-5 h-5 text-[#657794] shrink-0" />
             <input
               ref={inputRef}
@@ -239,7 +239,7 @@ export const SearchModal: React.FC = () => {
               onChange={(e) => setSearchQuery(e.target.value)}
               placeholder="Search resources, signals, connections, data models, storage…"
               aria-label="Search resources, signals, connections, data models and storage objects"
-              className="flex-1 min-w-0 text-[15px] text-[#111B37] placeholder-[#94A3B8] outline-none"
+              className="flex-1 min-w-0 text-[15px] text-[#111B37] placeholder:text-fx-placeholder outline-none"
             />
             {searchQuery && (
               <button type="button" onClick={() => setSearchQuery('')} className="p-1 text-[#94A3B8] hover:text-[#111B37]" aria-label="Clear search">
@@ -252,20 +252,20 @@ export const SearchModal: React.FC = () => {
           </div>
 
           {/* Results Body */}
-          <div className="max-h-[min(380px,calc(100vh-8rem))] overflow-y-auto p-3 space-y-4">
+          <div className="max-h-[380px] overflow-y-auto p-3 space-y-4">
             {hasQuery && allResults.length === 0 && (
-              <div className="py-8 text-center text-[14px] text-[#657794]">
+              <div className="py-8 text-center text-[13px] text-fx-muted [overflow-wrap:anywhere]" role="status">
                 {loadState === 'loading' ? 'Loading search index…' : storage.loading ? 'Searching…' : `No results for "${searchQuery}"`}
               </div>
             )}
 
             {sections.map((section) => (
               <div key={section.key}>
-                <div className="text-[11px] font-bold uppercase text-[#94A3B8] px-2 mb-1.5 flex items-center gap-1.5">
+                <div className="text-[12px] font-bold uppercase text-fx-muted px-2 mb-1.5 flex flex-wrap items-center gap-1.5">
                   {section.icon}
                   <span>{section.label}</span>
                   {hasQuery && section.total > section.items.length && (
-                    <span className="ml-auto normal-case font-medium text-[#94A3B8]">
+                    <span className="ml-auto normal-case font-medium text-fx-muted">
                       {section.items.length} of {section.total} — refine the search
                     </span>
                   )}
@@ -285,12 +285,12 @@ export const SearchModal: React.FC = () => {
                         }`}
                       >
                         <div className="min-w-0">
-                          <div className={`text-[13px] font-semibold truncate ${isSelected ? 'text-[#0B2545]' : 'text-[#111B37] group-hover:text-[#EF1B24]'}`}>
+                          <div className={`text-[13px] font-semibold truncate ${isSelected ? 'text-[#0B2545]' : 'text-[#111B37] group-hover:text-fx-primary'}`}>
                             {item.title}
                           </div>
-                          <div className="text-[11px] text-[#657794] font-mono truncate">{item.sub}</div>
+                          <div className="text-[12px] text-fx-muted font-mono truncate">{item.sub}</div>
                         </div>
-                        <ArrowRight className={`w-4 h-4 shrink-0 ${isSelected ? 'text-[#0B2545]' : 'text-[#94A3B8] group-hover:text-[#EF1B24]'}`} />
+                        <ArrowRight className={`w-4 h-4 shrink-0 ${isSelected ? 'text-[#0B2545]' : 'text-[#94A3B8] group-hover:text-fx-primary'}`} />
                       </button>
                     );
                   })}

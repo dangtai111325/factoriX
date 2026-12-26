@@ -40,7 +40,13 @@ test('a different running image never inherits a release verdict or an install r
   const installed = status({ ...mismatch, phase: 'up_to_date' });
   assert.match(describeUpdateStatus(installed).label, /Installed release/);
   assert.doesNotMatch(describeUpdateStatus(installed).description, /running the latest/i);
-  assert.equal(describeUpdateStatus(installed).tone, 'neutral');
+  assert.equal(describeUpdateStatus(installed).tone, 'warning');
+  assert.match(describeUpdateStatus(installed).description, /Manager/);
+  const history = appendLocalHistory([], installed);
+  const [row] = compactHistory({ ...installed, history });
+  assert.equal(row.label, 'Installed release checked');
+  assert.equal(row.tone, 'neutral');
+  assert.equal(compactHistory(status({ history }))[0].label, 'Up to date');
   assert.equal(canApplyUpdate(installed), false);
   const available = status({ ...mismatch, phase: 'available', plan_id: 'p', release_id: 'r' });
   assert.match(describeUpdateStatus(available).description, /disabled/);

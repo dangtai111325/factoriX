@@ -109,7 +109,7 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
     <div
       ref={ref}
       role="listitem"
-      className={`group relative flex flex-col bg-white border rounded-xl shadow-sm hover:shadow-md transition focus-within:ring-2 focus-within:ring-blue-300 ${
+      className={`group relative flex min-w-0 flex-col bg-white border rounded-xl shadow-sm hover:shadow-md transition focus-within:ring-2 focus-within:ring-blue-300 ${
         selected ? 'border-blue-500 ring-1 ring-blue-300' : 'border-[#CBD5E1] hover:border-[#9FB4D1]'
       }`}
     >
@@ -132,14 +132,14 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
           <h3 className="text-[14px] font-bold text-[#111B37] truncate group-hover:text-[#134074]" title={model.name}>
             {model.name}
           </h3>
-          <p className="text-[11px] text-[#657794] truncate" title={model.description}>
+          <p className="text-[12px] text-fx-muted truncate" title={model.description}>
             {model.description || ' '}
           </p>
         </button>
         <StateChip state={model.state} />
         {items.length > 0 && <IconMenu label={`Actions for ${model.name}`} icon={<EllipsisVertical className="w-4 h-4" />} items={items} />}
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 mt-2 text-[11px] text-[#334568]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 mt-2 text-[12px] text-[#334568]">
         <span className="inline-flex items-center gap-1" title="Sampling rate">
           <Clock className="w-3 h-3 text-slate-400" /> every {sampleLabel(model.sample_ms)}
         </span>
@@ -152,18 +152,18 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
       </div>
       <div className="px-4 mt-1.5 flex flex-wrap gap-1 min-h-[20px]">
         {model.machines.slice(0, 4).map((m) => (
-          <span key={m} className="text-[10px] font-semibold px-1.5 py-0.5 rounded bg-[#EEF5FF] text-[#1D4ED8] border border-[#D2E3FA]">
+          <span key={m} className="text-[12px] font-semibold [overflow-wrap:anywhere] px-1.5 py-0.5 rounded bg-[#EEF5FF] text-[#1D4ED8] border border-[#D2E3FA]">
             {m}
           </span>
         ))}
-        {model.machines.length > 4 && <span className="text-[10px] text-[#657794]">+{model.machines.length - 4}</span>}
+        {model.machines.length > 4 && <span className="text-[12px] text-fx-muted">+{model.machines.length - 4}</span>}
       </div>
       <button
         type="button"
         tabIndex={-1}
         onClick={() => actions.open(model)}
         aria-hidden="true"
-        className="mx-4 mt-2.5 mb-2 text-left rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 h-[118px] overflow-hidden"
+        className="mx-4 mt-2.5 mb-2 text-left rounded-lg bg-[#F8FAFC] border border-[#E2E8F0] px-3 py-2 h-[130px] overflow-hidden"
       >
         {live.loading && !body ? (
           <div className="space-y-1.5">
@@ -172,12 +172,12 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
             <Skeleton className="h-2.5 w-1/2" />
           </div>
         ) : lines.length ? (
-          <pre className={`font-mono text-[10.5px] leading-[1.45] text-[#334568] whitespace-pre overflow-hidden ${running ? '' : 'opacity-60'}`}>{lines.join('\n')}</pre>
+          <pre className={`font-mono text-[12px] leading-4 whitespace-pre overflow-hidden ${running ? 'text-fx-body' : 'text-fx-muted'}`}>{lines.join('\n')}</pre>
         ) : (
-          <span className="text-[11px] text-slate-400">{running ? 'Waiting for the first sample…' : 'Paused — no body is produced.'}</span>
+          <span className="text-[12px] text-fx-muted">{running ? 'Waiting for the first sample…' : 'Paused — no body is produced.'}</span>
         )}
       </button>
-      <div className="flex items-center justify-between px-4 pb-3 text-[10px] text-[#94A3B8]">
+      <div className="flex items-center justify-between px-4 pb-3 text-[12px] text-fx-muted">
         <span>Last sample {timeAgo(sampledAt, now)}</span>
         {running && visible && live.stream === 'open' && <span className="inline-flex items-center gap-1 text-emerald-700"><span className="w-1.5 h-1.5 rounded-full bg-[#0DBA67] animate-pulse" /> live</span>}
       </div>
@@ -216,7 +216,7 @@ function ModelTable({ models, actions, busyIds, selection, onToggle }: {
   return <DataTable label="Data models" rows={models} columns={columns} rowKey={model => model.id} minWidth={650} />;
 }
 
-const selectCls = 'h-8 px-2 border border-[#D4DFEC] rounded-lg text-[12px] bg-white text-[#334568] focus:outline-none focus:border-blue-500';
+const selectCls = 'fx-input w-auto min-w-0 max-w-full';
 
 export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInfo, selectedCache, loading, loaded, error, onReload, onCreate, actions, bulk, busyIds, selection, onSelection }) => {
   const { q, machine, state } = query;
@@ -323,7 +323,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
               Clear
             </Button>
           )}
-          <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
+          <span className="ml-auto text-[12px] text-fx-muted" aria-live="polite">
             {filtersActive ? `${pageInfo.matched} of ${pageInfo.total}` : pageInfo.total} model{pageInfo.total === 1 ? '' : 's'} · {runningShown} running
           </span>
           <CatalogLayoutToggle label="Model view" {...view} />
@@ -373,7 +373,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
       )}
 
       {!loaded && loading ? (
-        <div className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4" aria-busy="true" aria-label="Loading data models">
+        <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-4" aria-busy="true" aria-label="Loading data models">
           {Array.from({ length: 6 }).map((_, i) => (
             <div key={i} className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-3">
               <Skeleton className="h-4 w-1/2" />
@@ -390,7 +390,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, query, setQuery, pageInf
         <div className="rounded-xl border border-[#CBD5E1] bg-white">
           {view.layout === 'list' ? <ModelTable models={visibleModels} actions={actions} busyIds={busyIds}
             selection={selection} onToggle={toggle} /> :
-            <div role="list" aria-label="Data models" className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3 p-3">
+            <div role="list" aria-label="Data models" className="grid grid-cols-1 gap-4 lg:grid-cols-2 2xl:grid-cols-3 p-3">
               {visibleModels.map((m) => <ModelCard key={m.id} model={m} actions={actions} busy={busyIds.has(m.id)}
                 now={now} selected={selection.has(m.id)} onToggle={(shift) => toggle(m.id, shift)} />)}
             </div>}

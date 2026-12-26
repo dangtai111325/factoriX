@@ -71,7 +71,7 @@ pub const ENV_KEYS: &[&str] = &[
 /// this module, so verification must accept them and require them where compose demands them.
 pub const OPTIONAL_ENV_KEYS: &[&str] = &[
     "FX_PROVISIONING_ID", "FX_APP_SECRET_FILES", "FX_SITE_NETWORK", "FX_SITE_NETWORK_ID", "FX_SITE_ALIAS",
-    "FX_SITE_OT_ENDPOINTS",
+    "FX_SITE_OT_ENDPOINTS", "FX_SITE_LOCAL_RELAY",
 ];
 
 /// Packaged app-only credentials delivered as fixed, owner-only files under the installation root.

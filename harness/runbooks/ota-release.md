@@ -10,7 +10,11 @@ This runbook applies to new online installers with an embedded public trust root
 - Enrollment binds the actual installation, Docker identity, image, environment, Compose and manifest. A missing, stale or mismatched record blocks the update. Do not remove local TUF state to bypass a failed check.
 - Application updates require a newer compatible version, the same database schema and pinned storage dependencies. The Agent rechecks the approved plan and pulls the signed linux/amd64 digest before downtime. The installer, databases and Agent are outside app-only updates.
 
-The v1.1.0 source uses `0040_output_policy`. The Agent must reject an update from any installation with a different Alembic head, including the older v1.0.0 baseline. Check the two release manifests before assessing eligibility. A new installer does not authorize a schema upgrade or a repair with different media.
+Versions 1.1.0 and 1.1.1 use `0040_output_policy`. The Agent must reject an update from any installation with a different Alembic head, including the older v1.0.0 baseline. Check the two release manifests before assessing eligibility. A new installer does not authorize a schema upgrade or a repair with different media.
+
+## Operator acceptance
+
+Use **Check for updates** in Administration → Software Updates for each installation. Compare the running build, Agent registration, installed version and target. A release in GitHub Releases alone does not establish eligibility. When a signed plan is available, cancel once and confirm that the running version stays unchanged. Recheck and choose **Install update** and **Confirm downtime and install** on the intended machine. After reconnecting, reload the tab, compare the commit, check readiness and storage identities, and verify the linked sources before continuing. A host-side image override cannot demonstrate this flow. Never manufacture an enrollment record or roll application binaries back across a schema change.
 
 ## Build and qualify
 
@@ -72,5 +76,7 @@ Use Manager on the host while the web service restarts. Opening Manager attempts
 ## Existing site bridge
 
 A managed application can retain an explicitly bound local site bridge. Provision the network name, full Docker network ID and alias as a single set of `FX_SITE_NETWORK`, `FX_SITE_NETWORK_ID` and `FX_SITE_ALIAS` in the installation environment before enrollment. The environment digest protects this selection. If the app requires additional OT endpoints on this bridge, supply an explicit list of site aliases and ports in `FX_SITE_OT_ENDPOINTS` during provisioning, for example `line-a:1102,line-b:5001`. The app receives these entries in `FACTORIX_OT_ALLOWLIST`. No endpoint is inferred from an asset name. A partial binding, changed network ID or unexpected endpoint blocks replacement. No additional bridge is attached to data services or maintenance jobs. Do not edit an enrolled environment by hand.
+
+The optional `FX_SITE_LOCAL_RELAY` setting is for a site with an explicitly trusted loopback-only host relay. Both HTTP and HTTPS must bind to 127.0.0.1. Provide one private IPv4 matching the gateway of the installation's managed Docker network. The Agent checks identity and port bindings, and passes the verified address only to the application. This requires the 1.1.1 host tooling. An app-only update does not upgrade an older Agent or authorize a new relay.
 
 See [technical contracts](../../docs/README.md) and [remaining commercialization work](../../COMMERCIALIZATION_BACKLOG.md). Record actual pass/fail per ZIP. This guide describes the procedure and does not certify a particular build.

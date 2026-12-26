@@ -56,7 +56,7 @@ function DenyList({ options, selectedIds, label, singular, disabled, onToggle }:
         <input type="checkbox" checked={deniedOnly} onChange={(e) => { setDeniedOnly(e.target.checked); setPage(0); }} />
         Show denied only
       </label>
-      <div className="text-[11px] text-[#657794]" aria-live="polite">
+      <div className="text-[12px] text-fx-muted" aria-live="polite">
         Showing {view.first}–{view.last} of {view.matched} matching {label.toLowerCase()} ({options.length} total)
       </div>
       <PickerResults rows={view.rows} rowKey={option => option.id} page={view.pageIndex} pageCount={view.pageCount}
@@ -65,7 +65,7 @@ function DenyList({ options, selectedIds, label, singular, disabled, onToggle }:
           <input type="checkbox" className="mt-1 shrink-0" checked={selected.has(option.id)} onChange={() => onToggle(option.id)} />
           <span className="min-w-0">
             <span className="block text-[12px] font-medium text-[#111B37] break-words">Deny: {option.label}</span>
-            <span className="block text-[10px] text-[#657794] break-all">{option.pathCode ? option.pathCode + ' · ' : ''}ID: {option.id}</span>
+            <span className="block text-[12px] text-fx-muted break-all">{option.pathCode ? option.pathCode + ' · ' : ''}ID: {option.id}</span>
           </span>
         </label>} />
     </fieldset>
@@ -85,7 +85,7 @@ export function SharingScopePicker({ state, reload, scope, disabled, onToggle }:
   }
   if (state.status === 'error') {
     return (
-      <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 flex items-center justify-between gap-3 text-[12px] text-red-700">
+      <div role="alert" className="rounded-lg border border-red-200 bg-red-50 p-3 flex flex-wrap items-center justify-between gap-3 text-[12px] text-red-700">
         Could not load all local resources and signals. Existing rules remain selected.
         <Button type="button" variant="secondary" size="sm" onClick={reload}>Retry</Button>
       </div>

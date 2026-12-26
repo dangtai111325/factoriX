@@ -46,22 +46,19 @@ for (const [group, tabs] of [
 }
 ROUTE_BREADCRUMBS['/integrations'] = { title: 'Integrations' };
 
+export function consolePageTitle(path: string): string {
+  const { group, title } = routeBreadcrumb(path);
+  const page = title === 'FactoriX' ? 'Page not found' : title;
+  return [page, group, 'FactoriX'].filter(Boolean).join(' · ');
+}
+
 export function routeBreadcrumb(path: string): { group?: string; title: string } {
+  path = path.replace(/\/+$/, '');
   const matched = ROUTE_BREADCRUMBS[path];
   if (matched) return matched;
-  if (path.startsWith('/factory/structure') || path.startsWith('/assets/structure')) return { group: 'Asset Model', title: 'Asset Hierarchy' };
-  if (path.startsWith('/factory/graph') || path.startsWith('/assets/graph')) return { group: 'Asset Model', title: 'Knowledge Graph' };
-  if (path.startsWith('/factory/') || path.startsWith('/assets/')) return { group: 'Asset Model', title: 'Asset Hierarchy' };
-  if (path.startsWith('/edge/instances')) return { group: 'Edge', title: 'Edge Instances' };
-  if (path.startsWith('/edge/sync')) return { group: 'Edge', title: 'Synchronization' };
-  if (path.startsWith('/edge/connection')) return { group: 'Edge', title: 'Center Connection' };
-  if (path.startsWith('/collector/signals')) return { group: 'Data Collector', title: 'Signals' };
-  if (path.startsWith('/collector/connections')) return { group: 'Data Collector', title: 'Connections' };
-  if (path.startsWith('/models')) return { title: 'Data Models' };
-  if (path.startsWith('/dashboards/') && path.endsWith('/edit')) return { group: 'Dashboard', title: 'Studio' };
-  if (path.startsWith('/dashboards/')) return { group: 'Dashboard', title: 'View' };
-  if (path.startsWith('/historian/storage')) return { group: 'Historian & Storage', title: 'Storage Management' };
-  if (path.startsWith('/historian')) return { group: 'Historian & Storage', title: 'Historian' };
-  if (path.startsWith('/administration/')) return { group: 'Administration', title: 'Administration' };
+  if (/^\/edge\/instances\/[^/]+$/.test(path)) return { group: 'Edge', title: 'Edge Instances' };
+  if (/^\/dashboards\/[^/]+\/edit$/.test(path)) return { group: 'Dashboard', title: 'Studio' };
+  if (/^\/dashboards\/[^/]+$/.test(path)) return { group: 'Dashboard', title: 'View' };
+  if (/^\/historian\/storage\/(create|bulk|edit\/[^/]+|object\/[^/]+)$/.test(path)) return ROUTE_BREADCRUMBS['/historian/storage'];
   return { title: 'FactoriX' };
 }

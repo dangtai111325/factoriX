@@ -4,7 +4,7 @@ Revision `@COMMIT@`.
 
 @UPDATE_GUIDANCE@
 
-This release includes scoped read-only integrations, authenticated live streams, MQTT and HTTPS outputs, alarm journals, scheduled reports and operator diagnostics. Check the product capabilities for the installed role and the administrator's grant configuration before use. Preserve the original media for repairs. A change of database schema requires a separately validated migration, outside the application-only update process.
+This release verifies replication replies before advancing Edge checkpoints, scopes backfill evidence to the active epoch and requested time range, and clarifies failed connection checks and update status. It includes scoped read-only integrations, authenticated live streams, MQTT and HTTPS outputs, alarm journals, scheduled reports and operator diagnostics. Check the product capabilities for the installed role and the administrator's grant configuration before use. Preserve the original media for repairs. A change of database schema requires a separately validated migration, outside the application-only update process.
 
 Check the separate acceptance report for exact tested platforms, modes and results. This ZIP includes only the FactoriX application image. PostgreSQL 17.11, RabbitMQ 4.4.0 and TDengine 3.4.3.9 are fetched by Docker from their official pinned digests after plan confirmation. No dependency image is bundled or redistributed. First-run network access and permission under applicable vendor terms are required. No managed database encryption or secure erase. Do not use real customer data.
 

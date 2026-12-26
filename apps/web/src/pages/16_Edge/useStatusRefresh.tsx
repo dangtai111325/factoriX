@@ -46,7 +46,7 @@ export function useBackgroundRefresh(active: boolean, read: ReadStatus) {
   if (!active) return null;
   return missed
     ? <div role="alert" className="text-xs text-amber-800">Refresh failed. Showing the previous status. Retrying automatically.</div>
-    : <div className="text-xs text-slate-500">Status refreshes every 10 seconds while visible.</div>;
+    : <div className="text-xs text-fx-muted">Status refreshes every 10 seconds while visible.</div>;
 }
 
 /** Initial, manual and background reads share one request shape. Actions retain their own notices. */
@@ -80,6 +80,6 @@ export function useStatusRefresh(read: ReadStatus, paused: boolean, debounceMs =
   }, [load, debounceMs]);
 
   const hint = useBackgroundRefresh(!paused && !loading && !failure, read);
-  const refreshStatus = failure ? <div role="alert" className="text-sm text-red-700">{failure}</div> : hint;
-  return { loading, load, refreshStatus };
+  const refreshStatus = failure ? <div role="alert" className="text-[13px] text-red-700">{failure}</div> : hint;
+  return { loading, load, refreshStatus, failure };
 }

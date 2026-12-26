@@ -5,6 +5,7 @@ import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
 import { ConfirmDialog } from '../../components/common/ConfirmDialog';
+import { useInstallation } from '../../features/installation';
 import { useAuth } from '../../features/auth';
 import { connectivityDelay, onConnectivityRestored, useConnectivity } from '../../lib/connectivity';
 import { formatTimestamp } from '../../lib/format';
@@ -46,6 +47,13 @@ const UpdateControls: React.FC = () => {
   const [observed, setObserved] = useState<SoftwareUpdateHistoryEntry[]>([]);
   const inFlight = useRef(false);
   const { lost } = useConnectivity();
+  const { profile, refresh: refreshInstallation } = useInstallation();
+  const loadedVersion = useRef(profile?.release_version);
+  useEffect(() => {
+    if (status?.phase === 'committed' && !status.running_commit && status.current_version !== profile?.release_version) {
+      void refreshInstallation();
+    }
+  }, [status?.phase, status?.running_commit, status?.current_version, profile?.release_version, refreshInstallation]);
 
   // Serializing requests prevents a stale status response from overwriting a queued operation.
   const refresh = useCallback(async (quiet = false) => {
@@ -160,7 +168,7 @@ const UpdateControls: React.FC = () => {
                 {status?.current_commit && <p className="mt-1 break-all font-mono text-xs text-fx-muted">{status.current_commit}</p>}
                 {status?.running_commit && (
                   <div role="status" className="mt-2 rounded-md bg-fx-warning-soft p-3 text-sm text-amber-900">
-                    <p>The running image differs from the installed release. Installation is disabled until they match.</p>
+                    <p>Updates are paused. The running image differs from the installed release. Check both versions in FactoriX Manager before you proceed.</p>
                     <p className="mt-1 break-all font-mono text-xs">Running image: {status.running_version && `${status.running_version} · `}{status.running_commit}</p>
                   </div>
                 )}
@@ -219,6 +227,14 @@ const UpdateControls: React.FC = () => {
                     <p className="mt-1 whitespace-pre-wrap break-words text-sm text-fx-body">{status.release_notes}</p>
                   </div>
                 )}
+                {phase === 'committed' && !status.running_commit && loadedVersion.current !== status.current_version && (
+                  <div className="flex flex-wrap items-center gap-3">
+                    <p className="text-sm text-fx-body">Reload this tab to use the updated Web Console.</p>
+                    <Button type="button" variant="secondary" onClick={() => window.location.reload()}>
+                      Reload console
+                    </Button>
+                  </div>
+                )}
                 {phase === 'available' && (
                   <div className="flex flex-wrap items-center gap-3">
                     <Button type="button" icon={<Download className="h-4 w-4" aria-hidden="true" />}
@@ -239,7 +255,7 @@ const UpdateControls: React.FC = () => {
         <Card
           title={<h2 className="text-sm font-bold">Update history</h2>}
           subtitle={status?.running_commit
-            ? 'Update Agent history for the installed release'
+            ? 'Recent checks of the installed release only'
             : reportedHistory ? 'Recent updates reported by this appliance' : 'Recent states observed in this browser'}
         >
           <ul className="divide-y divide-fx-border">
@@ -250,7 +266,7 @@ const UpdateControls: React.FC = () => {
                   {row.version && <span className="font-semibold">{row.version}</span>}
                   {row.timestamp && <time dateTime={row.timestamp}>{formatTimestamp(row.timestamp)}</time>}
                 </div>
-                {row.detail && <p className="mt-1 break-words">{row.detail}</p>}
+                {row.detail && <p className="mt-1 break-all">{row.detail}</p>}
               </li>
             ))}
           </ul>

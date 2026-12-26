@@ -116,6 +116,10 @@ These were suspected while reading and are recorded here so they are not re-inve
 
 The user manual covers workflows and the primary Console controls; a read-only Edge walkthrough does not verify backend writes, conditional Center views, every nested dialog/keyboard state or individual device behavior. Classify those as source-documented or unverified, not GUI acceptance. See the [control reference](../../wiki/thao-tac-web-console.md) and the [verification runbook](../runbooks/verification.md).
 
+## Current scope for 1.1.1
+
+The original line references below and above this section are historical. The root README now directs readers to the wiki and contracts. The online media use a pinned root. Validation must distinguish the signed channel from a GitHub release and confirm the update from each console. A manual replacement of the running image can leave a stale installation record. See [OTA acceptance](../runbooks/ota-release.md#operator-acceptance).
+
 ## 1.1.0 verification boundaries
 
 - The [source catalog tests](domains/operator-sources.md) cover identity and pagination with two origins of 450 points each. For throughput, latency and resource limits, record the topology, interval, hardware and elapsed window in the [acceptance runbook](../runbooks/edge-center-acceptance.md).

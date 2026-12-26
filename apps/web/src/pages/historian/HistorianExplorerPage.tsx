@@ -1072,7 +1072,7 @@ export const HistorianExplorerPage: React.FC = () => {
           {physicalOnly ? 'Physical storage columns show Stored history.' : 'Physical storage columns always show Stored rows. The selected history mode applies to the other series.'}
         </p>
       )}
-      <p className="text-[11px] text-[#94A3B8] px-0.5">
+      <p className="text-[12px] text-fx-muted px-0.5">
         Latest = current snapshot only (never stored history) · Raw = every reading · Stored = recorded rows · Reconstructed = stored rows as a continuous timeline.
       </p>
       {explainOpen && (
@@ -1109,7 +1109,7 @@ export const HistorianExplorerPage: React.FC = () => {
           <span
             key={s.token}
             role="listitem"
-            className={`inline-flex items-center gap-1.5 h-7 pl-2 pr-1 rounded-full border text-[12px] max-w-full ${hidden ? 'bg-white border-dashed border-[#CBD5E1] text-[#94A3B8]' : 'bg-white border-[#D4DFEC] text-[#334568]'}`}
+            className={`inline-flex items-center gap-1.5 h-7 pl-2 pr-1 rounded-full border text-[12px] max-w-full ${hidden ? 'bg-white border-dashed border-[#CBD5E1] text-fx-muted' : 'bg-white border-[#D4DFEC] text-[#334568]'}`}
             title={`${legendName}${s.unit ? ` (${s.unit})` : ''}${st ? ` — ${st}` : ''}${prov ? ` — ${prov}` : ''}`}
           >
             <span className="w-2.5 h-2.5 rounded-sm shrink-0" style={{ background: hidden ? '#CBD5E1' : s.color }} aria-hidden="true" />
@@ -1118,10 +1118,10 @@ export const HistorianExplorerPage: React.FC = () => {
             ) : (
               <span className="truncate max-w-[240px] font-semibold">{legendName}</span>
             )}
-            {s.unit && <span className="text-[11px] text-[#94A3B8]">{s.unit}</span>}
+            {s.unit && <span className="text-[12px] text-fx-muted">{s.unit}</span>}
             {(replicated || latestOnly) && (
               <span
-                className={`shrink-0 inline-flex items-center rounded-full border px-1.5 py-[0.5px] text-[9px] font-bold uppercase tracking-wide ${
+                className={`shrink-0 inline-flex items-center rounded-full border px-1.5 py-[0.5px] text-[11px] font-bold uppercase tracking-wide ${
                   latestOnly ? 'border-amber-200 bg-amber-50 text-amber-900' : 'border-indigo-200 bg-indigo-50 text-indigo-800'
                 }`}
                 title={prov || 'Edge mirrored series'}
@@ -1130,7 +1130,7 @@ export const HistorianExplorerPage: React.FC = () => {
               </span>
             )}
             {s.status === 'LOADING' && <RefreshCw className="w-3 h-3 animate-spin text-[#94A3B8]" aria-label="loading" />}
-            {st && <span className="text-[10px] font-semibold text-amber-700">{st}</span>}
+            {st && <span className="text-[12px] font-semibold text-amber-800">{st}</span>}
             <button type="button" onClick={() => toggleHidden(s.token)} aria-label={hidden ? `Show ${legendName}` : `Hide ${legendName}`} className="p-0.5 rounded-full hover:bg-slate-100">
               {hidden ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
             </button>
@@ -1263,7 +1263,7 @@ export const HistorianExplorerPage: React.FC = () => {
         <div>
           <h3 className="text-[13px] font-bold text-[#111B37] mb-1.5">Statistics of this window</h3>
           <StatsTable series={allSeries.filter((s) => s.status !== 'LOADING')} compare={compareSeries} compareLabel={compareLabel} mode={state.mode} startMs={win.startMs} endMs={win.endMs} hidden={state.hidden} />
-          <p className="mt-1 text-[11px] text-[#94A3B8]">Per series only — values with different units are never combined.</p>
+          <p className="mt-1 text-[12px] text-fx-muted">Per series only — values with different units are never combined.</p>
         </div>
       </div>
     );

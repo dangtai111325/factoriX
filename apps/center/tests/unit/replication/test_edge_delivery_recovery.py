@@ -134,3 +134,67 @@ async def test_reconcile_reads_after_peer_lock_in_separate_statement(monkeypatch
     assert "ORDER BY id FOR UPDATE" in lock.args[1]
     assert "SUM(" in aggregate.args[1] and aggregate.args[2] == {"ids": [peer]}
     assert execute.await_args.args[2] == {"id": peer, "b": 53}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [
+    "http", "batch", "generation", "sequence", "missing", "duplicate", "malformed", "unknown",
+])
+async def test_invalid_batch_reply_requeues_without_advancing_coverage(monkeypatch, failure):
+    tenant, origin, peer = uuid4(), uuid4(), uuid4()
+    session = SimpleNamespace(commit=AsyncMock(), execute=AsyncMock())
+    trust = dict(id=peer, tenant_id=tenant, encrypted_token=b"fixture", peer_endpoint="https://center.invalid",
+                 peer_tls_fingerprint="fixture", peer_installation_id=uuid4(), export_scope_json={"mode": "ALL"})
+    row = dict(id=uuid4(), stream_kind="signal_operational", stream_generation=uuid4(), seq=1,
+               source_kind="signal", source_id=uuid4(), source_epoch=1, event_key="known",
+               metadata_revision=1, policy_revision=1, payload_json={}, content_hash="fixture", attempt_count=2)
+
+    async def rows(_session, sql, params):
+        if "LIMIT 100)" in sql:
+            return [row]
+        if "RETURNING id" in sql:
+            return [{"id": row["id"]}]
+        return []
+
+    async def request(_base, _path, *, json_body, **kwargs):
+        event = json_body["events"][0]
+        result = {key: event[key] for key in ("stream_kind", "stream_generation", "seq", "event_key")}
+        result["status"] = "APPLIED"
+        body = {"batch_id": json_body["batch_id"], "results": [result]}
+        if failure == "batch":
+            body["batch_id"] = str(uuid4())
+        elif failure == "generation":
+            result["stream_generation"] = str(uuid4())
+        elif failure == "sequence":
+            result["seq"] += 1
+        elif failure == "missing":
+            body["results"] = []
+        elif failure == "duplicate":
+            body["results"].append(dict(result, status="QUARANTINED"))
+        elif failure == "malformed":
+            body["results"] = [None]
+        elif failure == "unknown":
+            result["status"] = "UNKNOWN"
+        return (409 if failure == "http" else 200), body, ""
+
+    execute, checkpoints, debit = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(delivery, "_is_postgres", lambda session: True)
+    monkeypatch.setattr(delivery, "get_profile", AsyncMock(return_value={"role": "EDGE", "installation_id": origin}))
+    monkeypatch.setattr(delivery, "fetch_one", AsyncMock(side_effect=[trust, None, row]))
+    monkeypatch.setattr(delivery, "fetch_all", rows)
+    monkeypatch.setattr(delivery, "fetch_peer_json", request)
+    monkeypatch.setattr(delivery, "flush_pending_epoch_transitions", AsyncMock())
+    monkeypatch.setattr(delivery, "execute", execute)
+    monkeypatch.setattr(delivery, "_record_edge_applied_checkpoints", checkpoints)
+    monkeypatch.setattr(delivery, "_decrement_pending_bytes", debit)
+    monkeypatch.setattr(delivery, "decrypt_secret", lambda *_: "fixture")
+    monkeypatch.setattr(delivery, "get_settings", lambda: SimpleNamespace(data_key=b"fixture"))
+
+    stats = await delivery.run_edge_sender_cycle(session, poll_acks=False)
+    assert stats == {"sent": 0, "receipted": 0, "acked": 0, "requeued": 1, "quarantined": 0}
+    checkpoints.assert_not_awaited()
+    debit.assert_not_awaited()
+    _, sql, params = execute.await_args.args
+    assert "state = 'READY'" in sql and "lease_token = :ltok" in sql and "state = 'IN_FLIGHT'" in sql
+    assert params["id"] == row["id"] and params["next_at"] > params["now"]
+    assert params["ecode"] == ("HTTP_409" if failure == "http" else "INVALID_BATCH_ACK")

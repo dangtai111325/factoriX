@@ -4,6 +4,10 @@ Ghi chép lượt rà hai tài liệu sản phẩm của worktree harness (basel
 Mục tiêu: lần sau ai sửa hai tệp này biết **kiểm tra ở đâu**, **điều gì đã đúng**, và **chỗ nào còn là khoảng trống
 của sản phẩm** thay vì lỗi văn bản.
 
+## Phiên bản 1.1.1
+
+README hiện tập trung vào cài đặt, cập nhật và tra cứu. Hướng dẫn thao tác nằm ở [wiki](../../wiki/README.md). Đối chiếu nguồn qua [sổ kiểm tra](../catalog/doc-claims.jsonl). Các con số, số dòng, đường dẫn và mục lục dưới đây mô tả riêng mốc `5bb8200`, không phải danh mục hiện hành.
+
 ## Phạm vi
 
 | Tệp | Vai trò |

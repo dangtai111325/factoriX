@@ -6,7 +6,7 @@ Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn h
 
 **Bộ cài:** tải [Demo Preview mới nhất đã phát hành](https://github.com/dangtai111325/factoriX/releases/latest) từ Releases của repo FactoriX. Kiểm tra SHA-256 trước khi giải nén; các tệp GitHub tự tạo tên Source code không phải bộ cài. Xem phạm vi nghiệm thu tại [trang chính](../README.md#tải-bộ-cài--demo-preview).
 
-## Bắt đầu với 1.1.0
+## Bắt đầu với 1.1.1
 
 1. Đối chiếu phiên bản, checksum và hệ điều hành theo [hướng dẫn cài](#online-install). Nếu máy đang dùng 1.0.0, giữ lại bộ cài cũ. Agent từ chối bản cập nhật khác schema. Không gắn trực tiếp dữ liệu cũ vào một lần cài mới.
 2. Chọn vai trò mỗi máy và làm theo [quy trình ghép Edge với Center](#7-edge-và-center). Kiểm tra chất lượng tín hiệu tại Edge, quyền đồng bộ và nguồn hiển thị trên Center trước khi tạo báo cáo.
@@ -604,12 +604,16 @@ manager="${XDG_DATA_HOME:-$HOME/.local/share}/factorix/bin/factorixctl"
 
 ### Cập nhật ứng dụng
 
+**Từ 1.1.0 lên 1.1.1.** Cả hai phiên bản dùng cùng cấu trúc dữ liệu. Kiểm tra từng máy, bắt đầu ở Center rồi lần lượt từng Edge. Tài khoản quản trị Center không thay bạn xác nhận trên Edge. Trước mỗi lần cập nhật, lưu công việc ở những tab khác và ghi nhận trạng thái tín hiệu, liên kết và hàng đợi.
+
+Nếu **Installed version** khác **Running image**, kết quả kiểm tra chỉ áp dụng cho bản đã cài. Dừng thao tác và mở Manager trên máy chủ để kiểm tra đúng bản cài. Không dùng ZIP khác để Repair, không thay image bằng tay và không xóa dữ liệu của Agent. Máy đã thay image ngoài Manager cần người quản trị xác minh lại gói gốc và dữ liệu trước khi tiếp tục.
+
 1. Đăng nhập quản trị viên trên đúng máy cần cập nhật. Mở **Administration → Software Updates**. So sánh **Installed version** và commit với hồ sơ cài đặt. Mỗi Edge và Center có quyết định riêng.
 2. Bấm **Refresh status** để đọc trạng thái Agent. **Check for updates** yêu cầu Agent kiểm tra kênh đã ký. Cài đặt không được quản lý sẽ hiện **Unmanaged installation**. Nếu Agent ngoại tuyến, kiểm tra FactoriX Manager trên máy chủ.
    Khi mở, Manager thử khởi động lại từng Agent đã đăng ký. Nếu một Agent không khởi động được, bạn vẫn có thể mở Manager để sửa bản cài.
 3. Khi có bản tương thích, xem phiên bản đích và ghi chú. Chọn thời gian cho phép tạm ngừng giao diện và thu thập. Bấm **Install update** rồi **Confirm downtime and install**. Hủy nếu kế hoạch đã đổi hoặc chưa được phép gián đoạn.
-4. Agent tải image trước khi dừng app. Trong lúc ứng dụng khởi động lại, xem tiến độ trong Manager. Khi kết nối lại, kiểm tra phiên bản, đăng nhập, số tín hiệu Good, dữ liệu lịch sử và **Edge Instances**. Kiểm tra từng máy trước khi tiếp tục máy kế tiếp.
-5. Nếu không xác minh được kênh, kiểm tra kết nối, đồng hồ và hạn metadata với người quản lý phát hành. Nếu Agent báo đã phục hồi, kiểm phiên bản cũ. Nếu yêu cầu phục hồi thủ công, giữ nguyên nhật ký, dữ liệu và bộ cài gốc. Không xóa volume, chạy dọn Docker hay gửi lại lệnh cài liên tục.
+4. Agent tải image trước khi dừng app. Trong lúc ứng dụng khởi động lại, xem tiến độ trong Manager. Khi kết nối lại, tải lại tab để nhận giao diện mới. Nếu có nút **Reload console**, bạn có thể dùng nút đó. Kiểm tra phiên bản, đăng nhập, số tín hiệu Good, dữ liệu lịch sử và **Edge Instances**. Kiểm tra từng máy trước khi tiếp tục máy kế tiếp.
+5. Nếu tab dừng ở bước cài, mở lại **Software Updates** và bấm **Refresh status** trước khi thử thao tác khác. Nếu không xác minh được kênh, kiểm tra kết nối, đồng hồ và hạn metadata với người quản lý phát hành. Nếu Agent báo đã phục hồi, kiểm phiên bản cũ. Nếu yêu cầu phục hồi thủ công, giữ nguyên nhật ký, dữ liệu và bộ cài gốc. Không xóa volume, chạy dọn Docker hay gửi lại lệnh cài liên tục.
 
 Trước khi xác nhận chuyển phiên bản, Agent chỉ tự quay lui khi kiểm tra được bản mới vẫn bị chặn ghi. Nếu không xác nhận được, giữ nguyên nhật ký và mở Manager để phục hồi thủ công.
 

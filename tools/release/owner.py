@@ -995,7 +995,7 @@ def _export_installer_aliases(source: Path, verified: Any, destination: Path) ->
     }
     updates = (
         "Open Administration → Software Updates to check for signed application updates. "
-        "Only compatible releases with the same database schema can be applied. Review the changes before selecting Update. Data collection may pause briefly."
+        "Only compatible releases with the same database schema can be applied. Check each installation separately. Choose Check for updates, review the target, then choose Install update and Confirm downtime and install. Data collection may pause briefly. After reconnecting, reload the console and verify the installed version."
         if metadata["ota"] else "This installer does not enable software updates."
     )
     readme = f"""# FactoriX IIoT Platform {version} — Demo Preview
