@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Link, Navigate, NavLink, Outlet } from 'react-router-dom';
-import { PageHeader } from '../../components/common/SelectionControls';
+import { Link, Navigate, Outlet } from 'react-router-dom';
+import { Copy, Download, FileText, Pencil, Plus, RefreshCw } from 'lucide-react';
+import { FeaturePage } from '../../components/common/FeaturePage';
 import { Badge } from '../../components/common/Badge';
 import { Button } from '../../components/common/Button';
 import { Card } from '../../components/common/Card';
@@ -14,17 +15,15 @@ import type { ReportInfo, ReportRun, ReportTemplate, Scope, TimeRange } from './
 
 export function ReportsLayout() {
   const { info, loading } = useReportAccess();
-  if (loading) return <p role="status">Checking report access…</p>;
+  if (loading) return <p className="py-2 text-[13px] text-fx-muted" role="status">Checking report access…</p>;
   if (!info?.capabilities.includes('reports.read')) return <Card title="Reports unavailable"><p>Report access is unavailable for this account or installation.</p></Card>;
   const tabs = [{ path: '/reports/library', label: 'Report Library' }, { path: '/reports/generated', label: 'Generated Reports' },
     { path: '/reports/schedules', label: 'Schedules' }];
-  return <div className="space-y-4">
-    <PageHeader title="Reports" subtitle="Manage templates, generated reports and schedules." />
-    <nav aria-label="Reports" className="flex flex-wrap gap-2 border-b border-fx-border pb-2">
-      {tabs.map(t => <NavLink key={t.path} to={t.path} className={({ isActive }) =>
-        'rounded-control px-3 py-2 text-[13px] font-semibold ' + (isActive ? 'bg-fx-bg-soft text-[#1D63BD]' : 'text-fx-muted hover:bg-fx-bg-soft')}>{t.label}</NavLink>)}
-    </nav><Outlet />
-  </div>;
+  return (
+    <FeaturePage title="Reports" subtitle="Manage templates, generated reports and schedules." tabs={tabs}>
+      <Outlet />
+    </FeaturePage>
+  );
 }
 function GeneratePanel({ template, info, onClose, onGenerated }: { template: ReportTemplate; info: ReportInfo; onClose: () => void; onGenerated: (run: ReportRun) => void }) {
   const [range, setRange] = useState<TimeRange | null>(null);
@@ -47,7 +46,7 @@ function GeneratePanel({ template, info, onClose, onGenerated }: { template: Rep
       <label className="flex items-center gap-2"><input type="checkbox" checked={override} onChange={e => setOverride(e.target.checked)} /> Adjust scope for this run only</label>
       {override && <ScopeEditor scope={scope} onChange={setScope} />}
       <RangeInputs maxDays={info.limits.max_window_days} onRange={setRange} />
-      {error && <p role="alert">{error}</p>}
+      {error && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{error}</p>}
       <div className="flex gap-2"><Button disabled={!range || busy} onClick={() => void submit()}>Queue report</Button>
         <Button variant="outline" disabled={busy} onClick={onClose}>Cancel</Button></div>
     </div>
@@ -77,23 +76,23 @@ function Library({ info }: { info: ReportInfo }) {
     {generating && <GeneratePanel template={generating} info={info} onClose={() => setGenerating(null)}
       onGenerated={run => { setGenerating(null); setNotice('Report queued · ' + run.id); }} />}
     <Card title="Report Library" subtitle="Manage versioned report templates and generate reports from saved revisions."
-      action={info.capabilities.includes('reports.manage') && <Button size="sm" onClick={() => { setEditing('new'); setGenerating(null); }}>New template</Button>}>
+      action={info.capabilities.includes('reports.manage') && <Button size="sm" icon={<Plus size={14} />} onClick={() => { setEditing('new'); setGenerating(null); }}>New template</Button>}>
       <div className="space-y-3">
-        <SearchField label="Search report templates" placeholder="Template name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
-        {loading && <p role="status">Loading templates…</p>}{(error || loadError) && <p role="alert">{error || loadError}</p>}
-        {notice && <p role="status">{notice} <Link to="/reports/generated" className="underline">Generated Reports</Link></p>}
-        {page && !page.items.length && <p>No templates match this search.</p>}
-        <div className="overflow-x-auto"><table className="w-full text-left text-[13px]">
+        <div className="max-w-sm"><SearchField label="Search report templates" placeholder="Template name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} /></div>
+        {loading && <p className="py-2 text-[13px] text-fx-muted" role="status">Loading templates…</p>}{(error || loadError) && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{error || loadError}</p>}
+        {notice && <p role="status" className="rounded-control bg-fx-success-soft px-3 py-2 text-[13px] text-fx-body">{notice} <Link to="/reports/generated" className="ml-1 font-semibold underline underline-offset-2">Generated Reports</Link></p>}
+        {page && !page.items.length && <p className="py-5 text-center text-fx-muted">No templates match this search.</p>}
+        <div className="overflow-x-auto"><table className="fx-table">
           <thead><tr className="border-b border-fx-border text-xs text-fx-muted"><th className="py-2">Template</th><th>Type</th><th>Revision</th><th>Updated</th><th>Actions</th></tr></thead>
-          <tbody>{page?.items.map(item => <tr key={item.id} className="border-b border-fx-border align-top">
-            <td className="py-3 pr-3"><strong>{item.name}</strong><p className="text-xs text-fx-muted">{item.description}</p></td>
+          <tbody>{page?.items.map(item => <tr key={item.id} className="align-middle">
+            <td className="max-w-sm break-words"><strong className="font-semibold text-fx-ink">{item.name}</strong><p className="text-xs text-fx-muted">{item.description}</p></td>
             <td className="pr-3">{templateLabels[item.template_kind]}</td><td className="pr-3">{item.revision}</td>
-            <td className="pr-3 text-xs">{displayUtc(item.updated_at)}</td>
+            <td className="whitespace-nowrap text-xs tabular-nums">{displayUtc(item.updated_at)}</td>
             <td><div className="flex flex-wrap gap-1">
               {item.can_edit && info.capabilities.includes('reports.manage') && <>
-                <Button size="sm" variant="outline" onClick={() => { setEditing(item); setGenerating(null); }}>Edit</Button>
-                <Button size="sm" variant="ghost" disabled={busy} onClick={() => void duplicate(item)}>Duplicate</Button></>}
-              {item.can_generate && info.capabilities.includes('reports.generate') && <Button size="sm" onClick={() => setGenerating(item)}>Generate</Button>}
+                <Button size="sm" variant="outline" icon={<Pencil size={13} />} onClick={() => { setEditing(item); setGenerating(null); }}>Edit</Button>
+                <Button size="sm" variant="ghost" icon={<Copy size={13} />} disabled={busy} onClick={() => void duplicate(item)}>Duplicate</Button></>}
+              {item.can_generate && info.capabilities.includes('reports.generate') && <Button size="sm" variant="outline" icon={<FileText size={14} />} onClick={() => setGenerating(item)}>Generate</Button>}
             </div></td>
           </tr>)}</tbody>
         </table></div>
@@ -129,31 +128,31 @@ function Runs({ info }: { info: ReportInfo }) {
     try { await downloadReport(run.id, format); } catch (err) { setError(reportError(err)); }
   }
   return <Card title="Generated Reports" subtitle="Inspect report state, coverage, issues and available artifacts."
-    action={<Button size="sm" variant="outline" onClick={() => setRefresh(n => n + 1)}>Refresh</Button>}>
+    action={<Button size="sm" variant="outline" icon={<RefreshCw size={14} />} onClick={() => setRefresh(n => n + 1)}>Refresh</Button>}>
     <div className="space-y-3 text-[13px]">
-      <div className="grid gap-2 sm:grid-cols-2"><SearchField label="Search reports" placeholder="Report name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
+      <div className="grid items-end gap-3 sm:grid-cols-[minmax(0,24rem)_12rem]"><SearchField label="Search reports" placeholder="Report name" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
         <label className="text-xs">State<select className="fx-input mt-1" value={state} onChange={e => { setState(e.target.value); setCursors([null]); }}>
           <option value="">All states</option>{['QUEUED', 'GENERATING', 'COMPLETED', 'PARTIAL', 'FAILED', 'CANCELLED'].map(s => <option key={s}>{s}</option>)}</select></label></div>
-      {(error || loadError) && <p role="alert">{error || loadError}</p>}{notice && <p role="status">{notice}</p>}
-      {loading && <p role="status">Loading reports…</p>}{page && !page.items.length && <p>No generated reports match.</p>}
+      {(error || loadError) && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{error || loadError}</p>}{notice && <p role="status" className="rounded-control bg-fx-success-soft px-3 py-2 text-[13px] text-fx-body">{notice}</p>}
+      {loading && <p className="py-2 text-[13px] text-fx-muted" role="status">Loading reports…</p>}{page && !page.items.length && <p className="py-5 text-center text-fx-muted">No generated reports match.</p>}
       {selected && <div className="space-y-2 rounded-card border border-fx-border p-3">
         <div className="flex justify-between"><strong>{selected.template_name} · v{selected.version}</strong><Button size="sm" variant="ghost" onClick={() => setSelected(null)}>Close</Button></div>
-        <p className="break-all">{selected.id} · template revision {selected.template_revision}</p><RangeText range={selected.range} />
+        <p className="break-all font-mono text-xs text-fx-muted">{selected.id} · template revision {selected.template_revision}</p><RangeText range={selected.range} />
         {selected.coverage && <p>Coverage · {selected.coverage.valid_sources}/{selected.coverage.required_sources} sources · {selected.coverage.time_fraction === null ? 'Time coverage unknown' : Math.round(selected.coverage.time_fraction * 100) + '%'}</p>}
         {selected.issues.map((issue, i) => <p key={i}>{issue.code} · {issue.message}</p>)}
         {selected.previous_run_id && <p className="break-all">Previous run · {selected.previous_run_id}</p>}
-        {selected.artifacts.map(a => <p key={a.format} className="break-all text-xs">{a.format.toUpperCase()} · {a.bytes} bytes · SHA-256 {a.sha256}</p>)}
+        {selected.artifacts.map(a => <p key={a.format} className="break-all font-mono text-xs text-fx-muted">{a.format.toUpperCase()} · {a.bytes} bytes · SHA-256 {a.sha256}</p>)}
       </div>}
-      <div className="overflow-x-auto"><table className="w-full text-left"><thead><tr className="border-b border-fx-border text-xs text-fx-muted">
+      <div className="overflow-x-auto"><table className="fx-table"><thead><tr className="border-b border-fx-border text-xs text-fx-muted">
         <th className="py-2">Report</th><th>Range</th><th>State</th><th>Actions</th></tr></thead>
-        <tbody>{page?.items.map(run => <tr key={run.id} className="border-b border-fx-border align-top">
-          <td className="py-3 pr-3"><strong>{run.template_name}</strong><p className="text-xs text-fx-muted">v{run.version} · {displayUtc(run.created_at)}</p></td>
-          <td className="pr-3 text-xs"><RangeText range={run.range} /></td>
-          <td className="pr-3"><Badge variant={run.state === 'FAILED' ? 'error' : run.state === 'PARTIAL' ? 'warning' : 'neutral'}>{run.state}</Badge></td>
+        <tbody>{page?.items.map(run => <tr key={run.id} className="align-middle">
+          <td className="max-w-sm break-words"><strong className="font-semibold text-fx-ink">{run.template_name}</strong><p className="text-xs text-fx-muted">v{run.version} · {displayUtc(run.created_at)}</p></td>
+          <td className="whitespace-nowrap text-xs tabular-nums"><RangeText range={run.range} /></td>
+          <td className="pr-3"><Badge variant={run.state === 'FAILED' ? 'error' : run.state === 'PARTIAL' ? 'warning' : run.state === 'COMPLETED' ? 'good' : 'neutral'}>{run.state}</Badge></td>
           <td><div className="flex flex-wrap gap-1">
             <Button size="sm" variant="outline" onClick={() => setSelected(run)}>Details</Button>
             {run.can_download && info.capabilities.includes('reports.download') && run.artifacts.filter(a => a.available).map(a =>
-              <Button key={a.format} size="sm" variant="outline" onClick={() => void download(run, a.format)}>{a.format.toUpperCase()}</Button>)}
+              <Button key={a.format} size="sm" variant="outline" icon={<Download size={14} />} onClick={() => void download(run, a.format)}>{a.format.toUpperCase()}</Button>)}
             {run.can_cancel && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void action(run, 'cancel')}>Cancel</Button>}
             {run.can_regenerate && info.capabilities.includes('reports.generate') && <Button size="sm" variant="ghost" disabled={busy} onClick={() => void action(run, 'regenerate')}>Regenerate</Button>}
           </div></td>

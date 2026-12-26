@@ -30,6 +30,6 @@ export function FilterBar({ children }: { children: React.ReactNode }) {
   return <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{children}</div>;
 }
 export function PageHeader({ title, subtitle, action }: { title: string; subtitle?: string; action?: React.ReactNode }) {
-  return <header className="flex flex-wrap items-center justify-between gap-3"><div><h1 className="fx-page-title">{title}</h1>
+  return <header className="flex flex-wrap items-center justify-between gap-3"><div className="min-w-0"><h1 className="fx-page-title break-words">{title}</h1>
     {subtitle && <p className="fx-page-subtitle">{subtitle}</p>}</div>{action}</header>;
 }

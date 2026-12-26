@@ -7,13 +7,28 @@ export const templateLabels: Record<TemplateKind, string> = {
   blank: 'Blank', production: 'Production', energy: 'Energy', equipment_downtime: 'Equipment & downtime',
   alarm_event: 'Alarm & event', data_quality_connectivity: 'Data quality & connectivity', integration: 'Integration',
 };
-export const suggestedSections: Record<TemplateKind, string[]> = {
-  blank: [], production: ['Production quantity', 'Production trend', 'Target comparison'],
-  energy: ['Energy consumption', 'Consumption trend', 'Energy by equipment'],
-  equipment_downtime: ['Operating duration', 'Downtime trend', 'Downtime by equipment'],
-  alarm_event: ['Alarm summary', 'Alarm events'],
-  data_quality_connectivity: ['Data quality summary', 'Connectivity trend'],
-  integration: ['Integration summary', 'Delivery events'],
+type Section = { title: string; kind: ReportBlock['kind']; ratio?: boolean };
+export const suggestedSections: Record<TemplateKind, Section[]> = {
+  blank: [],
+  production: [
+    { title: 'Production quantity', kind: 'kpi' }, { title: 'Production rate minimum', kind: 'kpi' },
+    { title: 'Production rate maximum', kind: 'kpi' }, { title: 'Production rate time mean', kind: 'kpi' },
+    { title: 'Operating state duration', kind: 'kpi' }, { title: 'Target comparison', kind: 'bar' },
+  ],
+  energy: [
+    { title: 'Energy consumption', kind: 'kpi' }, { title: 'Power time mean', kind: 'kpi' },
+    { title: 'Power peak', kind: 'kpi' }, { title: 'Energy per production ratio', kind: 'kpi', ratio: true },
+    { title: 'Energy trend', kind: 'trend' }, { title: 'Energy by equipment', kind: 'bar' },
+  ],
+  equipment_downtime: [
+    { title: 'Operating state duration', kind: 'kpi' }, { title: 'Downtime trend', kind: 'trend' },
+    { title: 'Downtime by equipment', kind: 'bar' },
+  ],
+  alarm_event: [{ title: 'Alarm summary', kind: 'kpi' }, { title: 'Alarm events', kind: 'alarm_table' }],
+  data_quality_connectivity: [
+    { title: 'Data quality summary', kind: 'kpi' }, { title: 'Connectivity trend', kind: 'trend' },
+  ],
+  integration: [{ title: 'Integration summary', kind: 'table' }, { title: 'Integration delivery metrics', kind: 'table' }],
 };
 export function makeBlock(kind: ReportBlock['kind'], title = ''): ReportBlock {
   const base = { id: crypto.randomUUID(), title };
@@ -28,11 +43,12 @@ export function makeBlock(kind: ReportBlock['kind'], title = ''): ReportBlock {
   }
 }
 export function templateSkeleton(kind: TemplateKind, timezone = 'UTC'): TemplateDraft {
-  const titles = suggestedSections[kind];
+  const sections = suggestedSections[kind].map(section => {
+    const block = makeBlock(section.kind, section.title);
+    return block.kind === 'kpi' && section.ratio ? { ...block, calculation: 'ratio' as const } : block;
+  });
   return { name: '', description: '', template_kind: kind, scope: emptyScope(), timezone, shift_id: null, destination_ids: [],
-    blocks: [makeBlock('header'), ...titles.map((title, index) => makeBlock(
-      kind === 'alarm_event' ? (index === 0 ? 'kpi' : 'alarm_table') :
-      index === 0 ? 'kpi' : index === 1 ? 'trend' : 'bar', title)), makeBlock('footer')] };
+    blocks: [makeBlock('header'), ...sections, makeBlock('footer')] };
 }
 export function suggestedMethod(source: ReportSource): SourceBinding['method'] {
   if (source.kind === 'alarm_journal') return 'alarm_summary';
@@ -64,6 +80,9 @@ export function validateTemplate(draft: TemplateDraft, maxBlocks = 50, maxSource
           return 'Ratio inputs must use integral or counter_delta over the same report window.';
       }
       for (const binding of block.bindings) {
+        if (block.kind === 'alarm_table' && binding.kind !== 'alarm_journal') return 'Alarm tables require an alarm journal source.';
+        if (binding.kind !== 'alarm_journal' && draft.scope.origin_ids.length && !draft.scope.origin_ids.includes(binding.origin_id))
+          return 'A mapped source is outside the selected origins. Remove it or adjust the scope.';
         if (!binding.mode && (binding.kind === 'signal' || binding.kind === 'model_field')) return 'Select a source with available history for every data block.';
         if (binding.max_gap_ms !== null && (!Number.isInteger(binding.max_gap_ms) || binding.max_gap_ms <= 0)) return 'Maximum gap must be positive whole milliseconds.';
         if (binding.reset_policy === 'declared_rollover' && (binding.rollover_value === null || !Number.isFinite(binding.rollover_value) || binding.rollover_value <= 0)) return 'Enter a positive rollover value.';
@@ -95,8 +114,9 @@ export function sourceSuggestion(source: ReportSource, blockTitle: string): stri
   if (/alarm|incident/.test(title) && source.kind === 'alarm_journal') return 'Alarm journal matches this section';
   if (/quality|connectivity|integration|delivery/.test(title) && source.kind === 'operational_metric') return 'Operational metric matches this section';
   if (source.kind !== 'signal' && source.kind !== 'model_field') return null;
-  if (/energy|consumption/.test(title) && ['kw', 'kwh', 'mw', 'mwh'].includes(unit)) return 'Energy or power unit matches this section';
-  if (/production|target/.test(title) && ['t', 't/h', 'kg', 'kg/h', 'ton', 'ton/h'].includes(unit)) return 'Production unit matches this section';
+  if (/quality|connectivity/.test(title)) return 'Source history can show valid and unknown time';
+  if (/energy|consumption|power/.test(title) && ['w', 'wh', 'kw', 'kwh', 'mw', 'mwh'].includes(unit)) return 'Energy or power unit matches this section';
+  if (/production|target/.test(title) && ['t', 't/h', 'kg', 'kg/h', 'ton', 'ton/h', 'm3/h', 'm³/h'].includes(unit)) return 'Production unit matches this section';
   if (/duration|downtime|operating/.test(title) && /bool|str|state|enum/i.test(source.data_type)) return 'State type matches this section';
   return null;
 }
@@ -104,4 +124,35 @@ export function sourceSuggestion(source: ReportSource, blockTitle: string): stri
 export function scopeIsNarrower(base: Scope, candidate: Scope): boolean {
   return (Object.keys(base) as (keyof Scope)[]).every(key =>
     !base[key].length || (candidate[key].length > 0 && candidate[key].every(id => base[key].includes(id))));
+}
+
+
+export function mappingAdvice(source: ReportSource, title: string): { method: SourceBinding['method']; note: string } | null {
+  const match = sourceSuggestion(source, title);
+  if (!match || source.latest_only) return null;
+  const section = title.toLowerCase();
+  if (source.kind === 'alarm_journal') return { method: 'alarm_summary', note: 'Count journal transitions in the selected window.' };
+  if (source.kind === 'operational_metric') return { method: 'metric_summary', note: 'Use recorded operational metrics. Missing periods remain unknown.' };
+  const unit = (source.unit || '').toLowerCase().replace(/\s/g, '');
+  if (/quality|connectivity/.test(section))
+    return { method: 'quality_summary', note: 'Show valid and unknown time. Confirm the maximum evidence gap.' };
+  if (/duration|downtime|operating/.test(section) && /bool|str|state|enum/i.test(source.data_type))
+    return { method: 'state_duration', note: 'Confirm that the source represents RUN, STOP and TRIP states.' };
+  if (/minimum|\bmin\b/.test(section)) return { method: 'min', note: 'Minimum of valid samples.' };
+  if (/maximum|peak|\bmax\b/.test(section)) return { method: 'max', note: 'Maximum of valid samples.' };
+  if (/time mean|average/.test(section)) return { method: 'time_mean', note: 'Time-weighted mean over valid intervals.' };
+  if (['kw','mw','w','t/h','kg/h','m3/h','m³/h'].includes(unit))
+    return { method: 'integral', note: 'Integrate the rate over time. Confirm unit, interpolation and maximum gap.' };
+  if (['kwh','mwh','wh','t','kg','ton'].includes(unit))
+    return { method: 'counter_delta', note: 'Use counter delta only if this is a cumulative counter. For batch quantities, select batch_sum with verified batch IDs.' };
+  return { method: suggestedMethod(source), note: 'Confirm the method and units for this source.' };
+}
+
+export function displayedRange(rows: Record<string, unknown>[]) {
+  const values = rows.filter(row => row.metric === 'observation' && typeof row.value === 'number' && Number.isFinite(row.value))
+    .map(row => row.value as number);
+  // Never combine different sources or units into one apparent statistic.
+  const identities = new Set(rows.filter(row => row.metric === 'observation').map(row =>
+    JSON.stringify([row.source_id, row.origin_id, row.unit])));
+  return values.length && identities.size === 1 ? { min: Math.min(...values), max: Math.max(...values), count: values.length } : null;
 }

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { bindSource, displayUtc, emptyScope, makeBlock, moveItem, scopeIsNarrower, templateSkeleton, utcRange, validateTemplate } from '../src/features/reports/reportModel';
+import { bindSource, displayedRange, displayUtc, emptyScope, mappingAdvice, makeBlock, moveItem, scopeIsNarrower, templateSkeleton, utcRange, validateTemplate } from '../src/features/reports/reportModel';
 import type { ReportSource } from '../src/features/reports/reportTypes';
 
 const source: ReportSource = { id: 'point', kind: 'signal', origin_id: 'origin', label: 'Power', path: '/power',
@@ -11,7 +11,7 @@ test('report skeletons have unique block identities and require real mappings', 
   draft.name = 'Energy';
   assert.equal(new Set(draft.blocks.map(b => b.id)).size, draft.blocks.length);
   assert.ok(validateTemplate(draft));
-  for (const block of draft.blocks) if ('bindings' in block) block.bindings = [bindSource(source)];
+  for (const block of draft.blocks) if ('bindings' in block) block.bindings = block.kind === 'kpi' && block.calculation === 'ratio' ? [{ ...bindSource(source), method: 'integral' }, { ...bindSource(source), method: 'integral' }] : [bindSource(source)];
   assert.equal(validateTemplate(draft), null);
   const kpi = draft.blocks.find(b => b.kind === 'kpi');
   if (kpi?.kind !== 'kpi') throw new Error('Missing KPI');
@@ -48,4 +48,39 @@ test('temporary scope cannot remove or broaden saved restrictions', () => {
   assert.equal(scopeIsNarrower(base, { ...base, origin_ids: ['a'] }), true);
   assert.equal(scopeIsNarrower(base, { ...base, origin_ids: [] }), false);
   assert.equal(scopeIsNarrower(base, { ...base, origin_ids: ['c'] }), false);
+});
+
+
+test('all six templates require explicit mappings and suggest only supported evidence', () => {
+  for (const kind of ['production', 'energy', 'equipment_downtime', 'alarm_event', 'data_quality_connectivity', 'integration'] as const) {
+    const draft = templateSkeleton(kind);
+    draft.name = kind;
+    assert.ok(draft.blocks.some(b => 'bindings' in b));
+    assert.ok(validateTemplate(draft));
+  }
+  assert.equal(mappingAdvice(source, 'Energy consumption')?.method, 'integral');
+  assert.equal(mappingAdvice(source, 'Power peak')?.method, 'max');
+  assert.equal(mappingAdvice({ ...source, unit: 't/h' }, 'Production rate minimum')?.method, 'min');
+  assert.equal(mappingAdvice({ ...source, unit: 'kWh' }, 'Energy consumption')?.method, 'counter_delta');
+  assert.equal(mappingAdvice({ ...source, data_type: 'bool' }, 'Operating state duration')?.method, 'state_duration');
+  assert.equal(mappingAdvice({ ...source, kind: 'alarm_journal' }, 'Alarm summary')?.method, 'alarm_summary');
+  assert.equal(mappingAdvice(source, 'Data quality summary')?.method, 'quality_summary');
+  assert.equal(mappingAdvice({ ...source, kind: 'operational_metric' }, 'Integration summary')?.method, 'metric_summary');
+  assert.equal(mappingAdvice({ ...source, latest_only: true }, 'Energy consumption'), null);
+  assert.equal(mappingAdvice({ ...source, unit: 'unknown' }, 'Energy consumption'), null);
+});
+
+test('preview min and max use only displayed numeric observations of one source and unit', () => {
+  const row = { source_id: 'a', origin_id: 'o', unit: 'kW', metric: 'observation' };
+  assert.equal(displayedRange([{ ...row, value: null }]), null);
+  assert.equal(displayedRange([{ ...row, value: 0 }, { ...row, source_id: 'b', value: 4 }]), null);
+  assert.deepEqual(displayedRange([{ ...row, value: 0 }, { ...row, value: 4 }]), { min: 0, max: 4, count: 2 });
+  assert.equal(displayedRange([{ ...row, metric: 'integral', value: 9 }]), null);
+});
+
+test('fixed sources outside selected origins are rejected before preview', () => {
+  const draft = templateSkeleton('production');
+  draft.name = 'Production'; draft.scope.origin_ids = ['other'];
+  for (const block of draft.blocks) if ('bindings' in block) block.bindings = [bindSource(source)];
+  assert.match(validateTemplate(draft) || '', /outside/);
 });

@@ -7,9 +7,11 @@ import { MultiSelect } from '../../components/common/SelectionControls';
 import { SearchField } from '../../components/common/SearchPicker';
 import { useApp } from '../../store/AppContext';
 import { useInstallation } from '../installation';
-import { useReportPage, PageControls, RangeInputs, RangeText } from './reportUi';
+import { useReportPage, PageControls, RangeInputs } from './reportUi';
+import { ReportPreviewPanel } from './ReportPreviewPanel';
+import { ShiftPicker, ShiftRangeInputs } from './ReportShiftRange';
 import { previewTemplate, reportError, reportUrl, saveTemplate } from './reportApi';
-import { bindSource, blockKinds, displayUtc, makeBlock, methodOptions, moveItem, sourceSuggestion, templateLabels, templateSkeleton, validateTemplate } from './reportModel';
+import { bindSource, blockKinds, displayUtc, makeBlock, mappingAdvice, methodOptions, moveItem, templateLabels, templateSkeleton, validateTemplate } from './reportModel';
 import type { ReportBlock, ReportInfo, ReportPreview, ReportSource, ReportTemplate, Scope, SourceBinding, SourceKind, TemplateDraft, TemplateKind, TimeRange } from './reportTypes';
 
 type ScopeKey = keyof Scope;
@@ -42,25 +44,30 @@ export function ScopeEditor({ scope, onChange }: { scope: Scope; onChange: (scop
       value={scope[field]} onChange={value => onChange({ ...scope, [field]: value })} />
   </fieldset>;
 }
-function SourcePicker({ blockTitle, onSelect, onClose }: { blockTitle: string; onSelect: (source: ReportSource) => void; onClose: () => void }) {
-  const [kind, setKind] = useState<SourceKind>('signal');
+function SourcePicker({ blockTitle, blockKind, scope, templateKind, onSelect, onClose }: {
+  blockTitle: string; blockKind: ReportBlock['kind']; scope: Scope; templateKind: TemplateKind;
+  onSelect: (source: ReportSource) => void; onClose: () => void;
+}) {
+  const initialKind: SourceKind = blockKind === 'alarm_table' || templateKind === 'alarm_event' ? 'alarm_journal' :
+    templateKind === 'integration' ? 'operational_metric' : 'signal';
+  const [kind, setKind] = useState<SourceKind>(initialKind);
   const [query, setQuery] = useState('');
   const [cursors, setCursors] = useState<(string | null)[]>([null]);
-  const { page, loading, error } = useReportPage<ReportSource>(reportUrl('/sources', { kind, q: query.trim(), limit: '50', cursor: cursors[cursors.length - 1] }));
+  const { page, loading, error } = useReportPage<ReportSource>(reportUrl('/sources', { kind, q: query.trim(), origin_id: scope.origin_ids.length === 1 && kind !== 'alarm_journal' ? scope.origin_ids[0] : null, limit: '50', cursor: cursors[cursors.length - 1] }));
   return <fieldset className="space-y-2 rounded-card border border-fx-border p-3">
     <legend className="px-1 font-semibold">Select a source</legend>
     <label className="text-xs">Source type<select className="fx-input mt-1" value={kind} onChange={e => { setKind(e.target.value as SourceKind); setCursors([null]); }}>
-      {(['signal', 'model_field', 'alarm_journal', 'operational_metric'] as SourceKind[]).map(k => <option key={k}>{k}</option>)}
+      {(['signal', 'model_field', 'alarm_journal', 'operational_metric'] as SourceKind[]).map(k => <option key={k} disabled={blockKind === 'alarm_table' && k !== 'alarm_journal'}>{k}</option>)}
     </select></label>
     <SearchField label="Search report sources" placeholder="Name or path" value={query} onChange={q => { setQuery(q); setCursors([null]); }} />
-    {loading && <p role="status">Loading sources…</p>}{error && <p role="alert">{error}</p>}
+    {loading && <p role="status">Loading sources…</p>}{error && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{error}</p>}
     {page && !page.items.length && <p className="text-xs">No authorized sources match.</p>}
     <div className="max-h-48 overflow-auto divide-y divide-fx-border">{page?.items.map(source =>
       <button key={source.id} type="button" disabled={source.latest_only || ((source.kind === 'signal' || source.kind === 'model_field') && !source.history_modes.length)}
         className="block w-full p-2 text-left text-xs hover:bg-fx-bg-soft disabled:opacity-60" onClick={() => onSelect(source)}>
         <strong>{source.label}</strong><span className="block text-fx-muted">{source.path} · {source.data_type} · {source.unit || 'No unit'} · {source.origin_id}</span>
         <span className="block text-fx-muted">{source.latest_only ? 'Latest only · unavailable for historical reports. Choose a source with history.' : source.history_modes.join(', ') || 'No history mode'} · {displayUtc(source.available_from)} – {displayUtc(source.available_to)}</span>
-        {sourceSuggestion(source, blockTitle) && <span className="block text-[#1D63BD]">Suggested · {sourceSuggestion(source, blockTitle)}</span>}
+        {mappingAdvice(source, blockTitle) && <span className="block text-[#1D63BD]">Suggested · {mappingAdvice(source, blockTitle)?.note}</span>}
         {source.expected_interval_ms !== null && <span className="block text-fx-muted">Expected interval · {source.expected_interval_ms} ms</span>}
       </button>)}</div>
     <PageControls cursors={cursors} next={page?.next_cursor} setCursors={setCursors} />
@@ -68,7 +75,7 @@ function SourcePicker({ blockTitle, onSelect, onClose }: { blockTitle: string; o
   </fieldset>;
 }
 function BindingEditor({ binding, source, onChange }: { binding: SourceBinding; source?: ReportSource; onChange: (binding: SourceBinding) => void }) {
-  const modes = source ? (source.latest_only ? ['snapshot' as const] : source.history_modes) : (binding.mode ? [binding.mode] : []);
+  const modes = source ? (source.latest_only ? [] : source.history_modes) : (binding.mode ? [binding.mode] : []);
   const methods = binding.kind === 'alarm_journal' ? ['alarm_summary'] :
     binding.kind === 'operational_metric' ? ['metric_summary', 'quality_summary'] : methodOptions.filter(m => !['alarm_summary', 'metric_summary'].includes(m));
   const patch = (p: Partial<SourceBinding>) => onChange({ ...binding, ...p });
@@ -77,7 +84,7 @@ function BindingEditor({ binding, source, onChange }: { binding: SourceBinding; 
       {Array.from(new Set([...methods, binding.method])).map(m => <option key={m}>{m}</option>)}</select></label>
     <label>History mode<select className="fx-input mt-1" value={binding.mode || ''} onChange={e => patch({ mode: (e.target.value || null) as SourceBinding['mode'] })}>
       {!modes.length && <option value="">None</option>}{modes.map(m => <option key={m}>{m}</option>)}</select></label>
-    <label>Quality policy<select className="fx-input mt-1" value={binding.quality_policy} onChange={e => patch({ quality_policy: e.target.value as SourceBinding['quality_policy'] })}>
+    {(binding.kind === 'signal' || binding.kind === 'model_field') && <><label>Quality policy<select className="fx-input mt-1" value={binding.quality_policy} onChange={e => patch({ quality_policy: e.target.value as SourceBinding['quality_policy'] })}>
       <option value="valid_only">Valid only</option><option value="include_uncertain">Include uncertain</option></select></label>
     <label>Interpolation<select className="fx-input mt-1" value={binding.interpolation} onChange={e => patch({ interpolation: e.target.value as SourceBinding['interpolation'] })}>
       {['none', 'step', 'linear'].map(m => <option key={m}>{m}</option>)}</select></label>
@@ -86,10 +93,13 @@ function BindingEditor({ binding, source, onChange }: { binding: SourceBinding; 
       {['none', 'declared_reset', 'declared_rollover'].map(m => <option key={m}>{m}</option>)}</select></label>
     {binding.reset_policy === 'declared_rollover' && <label>Rollover value<input type="number" step="any" min={0} className="fx-input mt-1"
       value={binding.rollover_value ?? ''} onChange={e => patch({ rollover_value: e.target.value ? Number(e.target.value) : null })} /></label>}
+    </>}
     <p className="text-fx-muted">Unit · {binding.unit || 'None'} · revision {binding.schema_revision ?? '—'}</p>
   </div>;
 }
-function BlockEditor({ block, onChange }: { block: ReportBlock; onChange: (block: ReportBlock) => void }) {
+function BlockEditor({ block, scope, templateKind, onChange }: {
+  block: ReportBlock; scope: Scope; templateKind: TemplateKind; onChange: (block: ReportBlock) => void;
+}) {
   const [inspectId, setInspectId] = useState<string | null>(null);
   const [picking, setPicking] = useState(false);
   const [sources, setSources] = useState<Record<string, ReportSource>>({});
@@ -122,9 +132,14 @@ function BlockEditor({ block, onChange }: { block: ReportBlock; onChange: (block
           <Button size="sm" variant="ghost" onClick={() => onChange({ ...block, bindings: block.bindings.filter((_, n) => n !== i) })}>Remove</Button></div>
         <BindingEditor binding={binding} source={sources[binding.source_id]} onChange={next => onChange({ ...block, bindings: block.bindings.map((b, n) => n === i ? next : b) })} />
       </div>)}
-      {picking ? <SourcePicker blockTitle={block.title} onClose={() => setPicking(false)} onSelect={source => {
+      {picking ? <SourcePicker blockTitle={block.title} blockKind={block.kind} scope={scope} templateKind={templateKind} onClose={() => setPicking(false)} onSelect={source => {
         setSources(old => ({ ...old, [source.id]: source }));
         const binding = bindSource(source);
+        const advice = mappingAdvice(source, block.title);
+        if (advice) {
+          binding.method = advice.method;
+          if (advice.method === 'integral' || advice.method === 'time_mean' || advice.method === 'state_duration') binding.interpolation = 'step';
+        }
         if (block.kind === 'kpi' && block.calculation === 'ratio') {
           const unit = (source.unit || '').toLowerCase().replace(/\s/g, '');
           if (['kw', 'mw', 't/h', 'kg/h', 'm3/h', 'm³/h'].includes(unit)) {
@@ -154,7 +169,8 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
   const [addKind, setAddKind] = useState<ReportBlock['kind']>('text');
   const [destinations, setDestinations] = useState<{ id: string; name: string }[]>([]);
   const [destinationError, setDestinationError] = useState('');
-  const [shifts, setShifts] = useState<{ id: string; name: string }[]>([]);
+  const [rangeMode, setRangeMode] = useState<'utc' | 'shift'>('utc');
+  const previewVersion = React.useRef(0);
   React.useEffect(() => {
     const controller = new AbortController();
     import('../integrations/outputsApi').then(({ listOutputs }) => listOutputs(controller.signal)).then(data => {
@@ -163,12 +179,6 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
     }).catch(() => { if (!controller.signal.aborted) setDestinationError('Output destinations could not be loaded. Existing selections are retained.'); });
     return () => controller.abort();
   }, [existing]);
-  React.useEffect(() => {
-    const controller = new AbortController();
-    import('./reportApi').then(({ reportGet }) => reportGet<{ items: { id: string; name: string }[] }>('/shifts?limit=50', controller.signal))
-      .then(data => { if (!controller.signal.aborted) setShifts(data.items); }).catch(() => {});
-    return () => controller.abort();
-  }, []);
   const dirty = JSON.stringify(draft) !== initial.current;
   React.useEffect(() => {
     if (!dirty) return;
@@ -180,7 +190,15 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
     const skeleton = templateSkeleton(kind, draft.timezone);
     update({ template_kind: kind, blocks: skeleton.blocks });
   }
-  function update(patch: Partial<TemplateDraft>) { setDraft(old => ({ ...old, ...patch })); setPreview(null); setError(''); }
+  function update(patch: Partial<TemplateDraft>) {
+    previewVersion.current++;
+    if ('shift_id' in patch) { setRangeMode('utc'); setRange(null); }
+    if (patch.timezone && rangeMode === 'utc') setRange(old => old ? { ...old, timezone: patch.timezone! } : old);
+    setDraft(old => ({ ...old, ...patch })); setPreview(null); setError('');
+  }
+  function changeRange(next: TimeRange | null) {
+    previewVersion.current++; setRange(next); setPreview(null);
+  }
   function updateBlock(index: number, block: ReportBlock) { update({ blocks: draft.blocks.map((b, i) => i === index ? block : b) }); }
   async function save() {
     const invalid = validateTemplate(draft, info.limits.max_blocks, info.limits.max_sources);
@@ -191,9 +209,12 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
   async function runPreview() {
     const invalid = validateTemplate(draft, info.limits.max_blocks, info.limits.max_sources);
     if (invalid || !range) { setError(invalid || 'Choose a valid UTC range.'); return; }
+    const version = ++previewVersion.current;
     setBusy(true); setError(''); setPreview(null);
-    try { setPreview(await previewTemplate(draft, { ...range, timezone: draft.timezone })); }
-    catch (err) { setError(reportError(err)); } finally { setBusy(false); }
+    try {
+      const result = await previewTemplate(draft, range);
+      if (version === previewVersion.current) setPreview(result);
+    } catch (err) { if (version === previewVersion.current) setError(reportError(err)); } finally { setBusy(false); }
   }
   return <Card title={existing ? 'Edit report template' : 'Report builder'} subtitle="Configure blocks and map each data block to authorized catalog sources.">
     <div className="space-y-4 text-[13px]">
@@ -209,10 +230,9 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
         <label>Report name<input className="fx-input mt-1" maxLength={128} value={draft.name} onChange={e => update({ name: e.target.value })} /></label>
         <label>Timezone (IANA)<input className="fx-input mt-1" value={draft.timezone} onChange={e => update({ timezone: e.target.value })} /></label>
         <label className="sm:col-span-2">Description<input className="fx-input mt-1" value={draft.description} onChange={e => update({ description: e.target.value })} /></label>
-        <label>Production shift<select className="fx-input mt-1" value={draft.shift_id || ''} onChange={e => update({ shift_id: e.target.value || null })}>
-          <option value="">No shift</option>{draft.shift_id && !shifts.some(s => s.id === draft.shift_id) && <option value={draft.shift_id}>{draft.shift_id}</option>}
-          {shifts.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
       </div>
+      <ShiftPicker value={draft.shift_id} onChange={shift_id => update({ shift_id })} />
+      <p className="text-xs text-fx-muted">Changing scope can invalidate fixed source mappings. Preview and save check the current scope.</p>
       <ScopeEditor scope={draft.scope} onChange={scope => update({ scope })} />
       <fieldset className="space-y-2"><legend className="font-semibold">Report blocks</legend>
         {draft.blocks.map((block, i) => <details key={block.id} className="rounded-card border border-fx-border p-3" open={undefined}>
@@ -226,7 +246,7 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
               }}>Duplicate</Button>
               <Button size="sm" variant="ghost" onClick={() => update({ blocks: draft.blocks.filter((_, n) => n !== i) })}>Remove</Button>
             </div>
-            <BlockEditor block={block} onChange={b => updateBlock(i, b)} />
+            <BlockEditor block={block} scope={draft.scope} templateKind={draft.template_kind} onChange={b => updateBlock(i, b)} />
           </div>
         </details>)}
         <div className="flex flex-wrap items-end gap-2">
@@ -236,7 +256,7 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
         </div>
       </fieldset>
       <fieldset className="space-y-2"><legend className="font-semibold">Report destinations</legend>
-        {destinationError && <p role="alert">{destinationError}</p>}
+        {destinationError && <p role="alert" className="rounded-control bg-fx-error-soft px-3 py-2 text-[13px] text-red-800">{destinationError}</p>}
         {!existing && <p className="text-xs text-fx-muted">Save the template first, then configure a report output and attach it here.</p>}
         {destinations.map(o => <label key={o.id} className="flex items-center gap-2"><input type="checkbox" checked={draft.destination_ids.includes(o.id)}
           onChange={e => update({ destination_ids: e.target.checked ? [...draft.destination_ids, o.id] : draft.destination_ids.filter(id => id !== o.id) })} />{o.name}</label>)}
@@ -244,16 +264,16 @@ export function ReportBuilder({ existing, info, onSaved, onCancel }: {
           <Button size="sm" variant="ghost" onClick={() => update({ destination_ids: draft.destination_ids.filter(x => x !== id) })}>Remove</Button></p>)}
       </fieldset>
       <fieldset className="space-y-2 rounded-card border border-fx-border p-3"><legend className="px-1 font-semibold">Sample preview</legend>
-        <RangeInputs maxDays={info.limits.max_window_days} onRange={setRange} />
-        <Button size="sm" variant="outline" disabled={busy || !range} onClick={() => void runPreview()}>Preview</Button>
-        {preview && <div className="space-y-2"><p className="text-xs text-fx-muted">Sample preview · no report artifact created.</p>
-          {preview.blocks.map(b => <details key={b.block_id} className="rounded border border-fx-border p-2">
-            <summary className="cursor-pointer">{draft.blocks.find(x => x.id === b.block_id)?.title || b.block_id} · {b.coverage.valid_sources}/{b.coverage.required_sources} sources</summary>
-            {b.issues.map((issue, n) => <p key={n}>{issue.code} · {issue.message}</p>)}
-            <pre className="overflow-auto text-xs">{JSON.stringify(b.rows, null, 2)}</pre>
-          </details>)}
-          {preview.issues.map((issue, i) => <p key={i}>{issue.code} · {issue.message}</p>)}
+        {draft.shift_id && <div className="flex gap-2">
+          {(['utc', 'shift'] as const).map(mode => <Button key={mode} size="sm" variant={rangeMode === mode ? 'primary' : 'outline'}
+            onClick={() => { setRangeMode(mode); changeRange(null); }}>{mode === 'utc' ? 'UTC range' : 'Production shift'}</Button>)}
         </div>}
+        {rangeMode === 'shift' && draft.shift_id ?
+          <ShiftRangeInputs shiftId={draft.shift_id} onRange={changeRange} /> :
+          <RangeInputs maxDays={info.limits.max_window_days} onRange={next => changeRange(next ? { ...next, timezone: draft.timezone } : null)} />}
+        {range && <p className="text-xs text-fx-muted">Selected window · {range.from} – {range.to} · {range.timezone}</p>}
+        <Button size="sm" variant="outline" disabled={busy || !range} onClick={() => void runPreview()}>Preview</Button>
+        {preview && <ReportPreviewPanel preview={preview} blocks={draft.blocks} />}
       </fieldset>
       {error && <p role="alert" className="text-red-700">{error}</p>}
       <div className="flex gap-2"><Button disabled={busy} onClick={() => void save()}>Save template</Button>
