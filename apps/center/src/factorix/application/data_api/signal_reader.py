@@ -14,6 +14,7 @@ from factorix.application.data_api.contracts_v1 import (
 )
 from factorix.application.data_api.signal_catalog import candidates
 from factorix.application.dashboards.sources import history_state
+from factorix.application.fleet.clock import current_error
 from factorix.application.integration_access.contracts import Application, Grant, Principal, Target
 from factorix.application.integration_access.service import IntegrationAccess
 from factorix.application.live.latest_api import latest_states
@@ -82,7 +83,8 @@ async def _replica_samples(session: AsyncSession, tenant: UUID, ids: list[UUID])
     return await fetch_all(session, """
         SELECT r.mapped_source_id AS id, r.origin_installation_id, r.origin_tenant_id, r.origin_epoch,
                r.value_json, r.unit, r.source_quality, r.event_time, r.edge_received_time, r.source_time,
-               r.source_evidence_json, f.link_status, f.last_seen_at
+               r.source_evidence_json, f.link_status, f.last_seen_at,
+               f.health_summary_json->'clock_bound' AS clock_bound
           FROM replica_latest r JOIN fleet_installations f ON f.tenant_id=r.tenant_id
                AND f.origin_installation_id=r.origin_installation_id AND f.origin_tenant_id=r.origin_tenant_id
                AND f.enrollment_state='CONFIRMED' AND f.revoked_at IS NULL
@@ -103,12 +105,19 @@ def _replica_value(row: dict, latest: dict, now: datetime) -> LatestValue:
     if raw not in {q.value for q in Quality}:
         state = SignalEvaluationResult("UNCERTAIN", "UNKNOWN", "UNCERTAIN", "UNKNOWN_SOURCE_QUALITY",
                                       now.isoformat(), canonical_stale_after_ms(row["expected_interval_ms"]), None)
+    error_ms = current_error(latest.get("clock_bound"), now) if live else None
     result = LatestValue.from_observation(
         point_id=str(row["id"]), origin_id=str(row["origin_id"]), value=value, unit=latest["unit"] or row["unit"],
-        state=state, acquired_at=acquired, served_at=now, clock_comparable=False, source_time=latest["source_time"],
+        state=state, acquired_at=acquired, served_at=now, clock_comparable=error_ms is not None, source_time=latest["source_time"],
         epoch=latest["origin_epoch"], sample_id=evidence.get("event_uid") if live else None,
         version=evidence.get("source_sequence") if live else None,
     )
+    if error_ms is not None:
+        result = result.model_copy(update={"clock_error_ms": error_ms})
+        if (result.freshness == Freshness.FRESH and result.age_ms is not None
+                and result.age_ms + error_ms > state.stale_after_ms):
+            result = result.model_copy(update={"freshness": Freshness.UNKNOWN, "reason": "CLOCK_UNCERTAINTY",
+                                              "usable": False})
     # Connectivity is known independently of comparability of clocks on different hosts.
     if _effective_link(latest, now=now) != "ONLINE":
         result = result.model_copy(update={"freshness": Freshness.STALE, "reason": "EDGE_OFFLINE", "usable": False})

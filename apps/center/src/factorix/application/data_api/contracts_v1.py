@@ -117,6 +117,7 @@ class LatestValue(Contract):
     last_change_at: Timestamp | None = None
     committed_at: Timestamp | None = None
     served_at: Timestamp
+    clock_error_ms: int | None = Field(default=None, ge=0)
     age_basis: Literal["acquired_at"] | None
     age_ms: int | None = Field(ge=0)
     usable: bool

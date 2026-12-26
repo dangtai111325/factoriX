@@ -7,6 +7,7 @@ import hashlib
 import json
 import secrets
 from datetime import datetime, timedelta, timezone
+from time import monotonic
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -14,6 +15,7 @@ from fastapi import Depends
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.fleet.clock import HeartbeatClock, error_bound
 from factorix.application.fleet.endpoint_policy import (
     fetch_peer_json,
     normalize_fingerprint,
@@ -1871,7 +1873,11 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
     # Bind the issuer statement to the authenticated peer, independently of client-provided axes.
     from factorix.application.replication.external_export import received_export_proof
 
-    proof = received_export_proof(summary["axes"].get("metadata_health"), peer)
+    metadata = summary["axes"].get("metadata_health")
+    clock = error_bound(metadata, now)
+    if clock is not None:
+        summary["clock_bound"] = clock
+    proof = received_export_proof(metadata, peer)
     if proof:
         summary["external_export"] = proof
     row = await fetch_one(
@@ -2004,6 +2010,9 @@ async def _sync_heartbeat_policy(
     await session.commit()
     await fetch_peer_json(endpoint, "/api/v1/replication/policy/ack", method="POST",
                           json_body={"applied_revision": revision, "rejected_rules": [], "policy_hash": digest}, **peer)
+
+
+_heartbeat_clock = HeartbeatClock()
 
 
 async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
@@ -2142,6 +2151,10 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
         "effective_paused": eff_p,
         "axes": axes,
     }
+    peer_generation = (str(trust["id"]), int(trust.get("key_version") or 0))
+    started = monotonic()
+    sent = utcnow()
+    axes["metadata_health"]["clock"] = _heartbeat_clock.evidence(peer_generation, sent)
     status_code, hb_body, _ = await fetch_peer_json(
         str(trust["peer_endpoint"]),
         "/api/v1/replication/heartbeat",
@@ -2153,6 +2166,7 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
     )
     if status_code == 200:
         now = utcnow()
+        _heartbeat_clock.record(peer_generation, sent, started, now, hb_body.get("server_time"))
         # EDGE-016: Center updates ONLY `center_paused`; NEVER overwrites Edge admin's `local_paused`!
         desired_paused = bool(hb_body.get("desired_paused"))
         new_eff = local_p or desired_paused or sec_p

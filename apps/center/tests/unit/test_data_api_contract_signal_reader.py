@@ -171,3 +171,20 @@ async def test_grant_candidates_hide_unauthorized_mirrors(monkeypatch):
     result = await service.grant_candidates()
     assert len(result) == 1 and result[0]["grant"]["source_id"] == str(a["original_id"])
     assert result[0]["path"] == "Factory / Line / KF-301"
+
+
+def test_live_replica_uses_clock_bound_and_never_refreshes_a_replay():
+    from datetime import timedelta
+
+    now = datetime.now(timezone.utc)
+    r = row(55, replica=True)
+    latest = dict(value_json={"v": 0}, source_evidence_json={"live_version": 1, "source_sequence": 12,
+                  "event_uid": "sample-42"}, event_time=now - timedelta(seconds=1), edge_received_time=now,
+                  source_time=None, unit=None, origin_epoch=2, link_status="ONLINE", last_seen_at=now,
+                  source_quality="GOOD", clock_bound={"server": now.isoformat(), "error_ms": 40})
+    value = sr._replica_value(r, latest, now)
+    assert value.usable and value.age_ms == 1000 and value.clock_error_ms == 40
+    latest["event_time"] = now - timedelta(hours=1)
+    assert sr._replica_value(r, latest, now).freshness == "STALE"
+    latest["event_time"] = now + timedelta(milliseconds=10)
+    assert sr._replica_value(r, latest, now).freshness == "UNKNOWN"
