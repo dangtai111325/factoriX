@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "baseline_alembic_head": "0034_integration_outputs",
+  "baseline_alembic_head": "0035_model_result_consent",
   "postgres": {
     "before_first_run": {"exact": {"alembic_version": 1, "archive_retention_state": 1}, "nonempty_system_tables": [], "required_predicates": ["archive_retention_state.enabled_at IS NOT NULL"]},
     "after_first_run_before_login": {
