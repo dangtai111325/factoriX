@@ -11,6 +11,8 @@
     "test": "node scripts/run-tests.mjs"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "6.0.0",
+    "@fontsource-variable/jetbrains-mono": "6.0.0",
     "@xyflow/react": "^12.12.1",
     "clsx": "^2.1.1",
     "echarts": "6.1.0",

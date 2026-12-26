@@ -15,7 +15,7 @@ import React, { useMemo } from 'react';
 import type { WidgetRendererProps } from '../types';
 import { mapValue, STATE_LABEL, valueKey } from '../format';
 import { formatDuration, gapThreshold, historyNotes, medianInterval, timeFull, uniqueNotes } from './data';
-import { EChart, esc, timeAxis, tooltipBase, type ChartOption } from './EChart';
+import { EChart, FONT_FAMILY, esc, timeAxis, tooltipBase, type ChartOption } from './EChart';
 import { BodyMessage, clamp, fontScale, FOOTNOTE_H, Footnote, hexAlpha, latestState, neutralColor, optBool, optMappings, readableOn, useNow } from './shared';
 
 interface Seg {
@@ -161,7 +161,7 @@ export function StateTimelineWidget({ options: o, data, theme, size, timeRange, 
               style: tail
                 ? { fill: hexAlpha(sg.color, theme.dark ? 0.18 : 0.14), stroke: hexAlpha(sg.color, 0.7), lineWidth: 1, lineDash: [3, 3] }
                 : { fill: sg.color, stroke: theme.surface, lineWidth: w > 3 ? 1 : 0 },
-              textContent: text ? { style: { text, fill: tail ? theme.text_muted : readableOn(sg.color), fontSize: fontPx, fontWeight: 600, fontFamily: 'Inter, system-ui, sans-serif' } } : undefined,
+              textContent: text ? { style: { text, fill: tail ? theme.text_muted : readableOn(sg.color), fontSize: fontPx, fontWeight: 600, fontFamily: FONT_FAMILY } } : undefined,
               textConfig: text ? { position: 'inside' } : undefined,
             };
           },

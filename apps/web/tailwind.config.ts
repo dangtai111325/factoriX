@@ -39,8 +39,9 @@ export default {
         card: '0 3px 16px rgba(24,44,75,0.04)',
       },
       fontFamily: {
-        ui: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
-        mono: ['JetBrains Mono', 'monospace'],
+        sans: ['var(--fx-font-ui)'],
+        ui: ['var(--fx-font-ui)'],
+        mono: ['var(--fx-font-mono)'],
       },
     },
   },

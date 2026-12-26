@@ -197,8 +197,8 @@ async def request_context(request: Request, call_next):  # type: ignore[no-untyp
     # img-src data: — Dashboard image widgets embed their (validated PNG/JPEG/WebP/GIF) image as a data URL
     # and the grid's resize handle is an inline SVG; without it the browser blocks every such image.
     response.headers["Content-Security-Policy"] = (
-        "default-src 'self'; img-src 'self' data:; style-src 'self' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; frame-ancestors 'none'; base-uri 'self'"
+        "default-src 'self'; img-src 'self' data:; style-src 'self'; "
+        "font-src 'self'; frame-ancestors 'none'; base-uri 'self'"
     )
     return response
 

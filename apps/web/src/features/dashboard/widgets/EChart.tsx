@@ -84,7 +84,7 @@ export type EChartsInstance = echarts.ECharts;
 // ECharts option objects are deeply polymorphic; renderers build them as plain objects.
 export type ChartOption = Record<string, any>;
 
-export const FONT_FAMILY = "Inter, ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
+export const FONT_FAMILY = "'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif";
 
 export interface EChartProps {
   option: ChartOption;
