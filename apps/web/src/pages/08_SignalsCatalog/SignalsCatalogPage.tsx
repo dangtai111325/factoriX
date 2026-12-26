@@ -1,3 +1,4 @@
+import { clampSignalPage } from './signalPagination';
 import { catalogSearch } from '../../lib/catalogSearch';
 import { exportSelection, indexResources, matchesSignal, signalCsv, sortSignals, type SortKey } from './signalCatalog';
 import React, { useEffect, useState, useMemo } from 'react';
@@ -415,8 +416,15 @@ export const SignalsCatalogPage: React.FC = () => {
   const [fleetPage, setFleetPage] = useState(0);
   const fleetPageSize = 100;
   const fleetPages = Math.max(1, Math.ceil(sortedSignals.length / fleetPageSize));
-  const fleetCurrentPage = Math.min(fleetPage, fleetPages - 1);
-  useEffect(() => setFleetPage(0), [searchTerm, typeFilter, qualityFilter, selectedFilter, resourceFilter, connectionFilter, sortKey, sortDir, viewMode, currentPlant]);
+  const fleetCurrentPage = clampSignalPage(fleetPage, fleetPages);
+  // Background refresh replaces the plant object even when the user has not changed scope.
+  useEffect(() => setFleetPage(0), [
+    searchTerm, typeFilter, qualityFilter, selectedFilter, resourceFilter, connectionFilter,
+    sortKey, sortDir, viewMode, currentPlant.id,
+  ]);
+  useEffect(() => {
+    if (loadState === 'ready') setFleetPage(page => clampSignalPage(page, fleetPages));
+  }, [fleetPages, loadState]);
   const pageStart = fleetCurrentPage * fleetPageSize;
   const displayedSignals = useMemo(
     () => sortedSignals.slice(pageStart, pageStart + fleetPageSize),
