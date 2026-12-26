@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import logging
-
 import asyncio
 import hashlib
 import json
@@ -15,7 +13,6 @@ from uuid import UUID, uuid4
 
 from fastapi import Depends
 from sqlalchemy import text
-from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from factorix.application.fleet.clock import HeartbeatClock, error_bound
@@ -2231,35 +2228,14 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
             session, local_tenant=local_tenant, origin=as_uuid(profile["installation_id"]),
             trust=trust, token=token, heartbeat=hb_body,
         )
-        if hb_body.get("model_evaluations_v1") is True and not new_eff and not hb_body.get("pending_rotation"):
-            from factorix.application.replication.model_evaluations import PATH, send_page
+        if not new_eff and not hb_body.get("pending_rotation"):
+            from factorix.application.fleet.transfer import Work
 
-            async def send_fields(payload):
-                status, _, _ = await fetch_peer_json(
-                    str(trust["peer_endpoint"]),PATH,method="POST",json_body=payload,
-                    headers={"Authorization":f"Bearer {token}"},
-                    expected_fingerprint=str(trust["peer_tls_fingerprint"]),timeout_s=4.0,
-                )
-                return status
-
-            # Isolate the optional transfer from health, pairing and policy acknowledgements.
-            try:
-                async with session.begin_nested():
-                    await send_page(session,local_tenant,trust,export_proof,send_fields)
-            except (AppError, OSError, TimeoutError, SQLAlchemyError):
-                logging.getLogger(__name__).warning("Scoped model transfer unavailable on this heartbeat.")
-        if isinstance(hb_body.get("alarm_checkpoint"),dict) and not new_eff and not hb_body.get("pending_rotation"):
-            from factorix.application.alarms.replication import PATH as alarm_path, outgoing as alarm_page
-
-            try:
-                async with session.begin_nested():
-                    page=await alarm_page(session,local_tenant,trust,hb_body["alarm_checkpoint"])
-                    if page:
-                        await fetch_peer_json(str(trust["peer_endpoint"]),alarm_path,method="POST",
-                            json_body=page.model_dump(mode="json"),headers={"Authorization":f"Bearer {token}"},
-                            expected_fingerprint=str(trust["peer_tls_fingerprint"]),timeout_s=4.0)
-            except (AppError,OSError,TimeoutError,SQLAlchemyError):
-                logging.getLogger(__name__).warning("Alarm journal page awaiting retry.")
+            model_proof=export_proof if hb_body.get("model_evaluations_v1") is True else None
+            checkpoint=hb_body.get("alarm_checkpoint")
+            if model_proof or isinstance(checkpoint,dict):
+                session.info["fx_optional_peer_transfer"]=Work(local_tenant,trust["id"],trust["key_version"],model_proof,
+                                                              checkpoint if isinstance(checkpoint,dict) else None)
         return True
     return False
 

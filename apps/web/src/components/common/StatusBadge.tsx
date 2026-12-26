@@ -17,18 +17,25 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, label, classNa
     dotColor = '#0DBA67';
     bgClasses = 'bg-emerald-50 text-emerald-800 border-emerald-200';
     if (!label) defaultLabel = norm === 'GOOD' ? 'Good' : norm === 'ONLINE' ? 'Online' : norm === 'ACTIVE' ? 'Active' : 'Published';
-  } else if (norm === 'UNCERTAIN' || norm === 'DEGRADED' || norm === 'WARN' || norm === 'WARNING') {
+  } else if (norm === 'UNCERTAIN' || norm === 'DEGRADED' || norm === 'WARN' || norm === 'WARNING' || norm === 'STALE' || norm === 'PARTIAL' || norm === 'DELAYED') {
     dotColor = '#F59E0B';
     bgClasses = 'bg-amber-50 text-amber-800 border-amber-200';
-    if (!label) defaultLabel = norm === 'UNCERTAIN' ? 'Uncertain' : 'Degraded';
+    if (!label) defaultLabel = norm.charAt(0) + norm.slice(1).toLowerCase();
   } else if (norm === 'BAD' || norm === 'OFFLINE' || norm === 'ERROR' || norm === 'FAILED' || norm === 'CRITICAL') {
     dotColor = '#EF4444';
     bgClasses = 'bg-red-50 text-red-800 border-red-200';
     if (!label) defaultLabel = norm === 'BAD' ? 'Bad' : norm === 'OFFLINE' ? 'Offline' : 'Error';
-  } else if (norm === 'STALE' || norm === 'PAUSED') {
+  } else if (norm === 'RUNNING' || norm === 'PROCESSING' || norm === 'GENERATING' || norm === 'QUEUED') {
+    dotColor = '#2563EB';
+    bgClasses = 'bg-blue-50 text-blue-800 border-blue-200';
+    if (!label) defaultLabel = norm.charAt(0) + norm.slice(1).toLowerCase();
+  } else if (norm === 'READ_ONLY' || norm === 'MIRRORED') {
+    dotColor = '#7C3AED';
+    bgClasses = 'bg-violet-50 text-violet-800 border-violet-200';
+  } else if (norm === 'PAUSED') {
     dotColor = '#64748B';
     bgClasses = 'bg-slate-100 text-slate-700 border-slate-200';
-    if (!label) defaultLabel = norm === 'STALE' ? 'Stale' : 'Paused';
+    if (!label) defaultLabel = 'Paused';
   } else if (norm === 'NO_CONNECTION' || norm === 'UNKNOWN') {
     dotColor = '#CBD5E1';
     bgClasses = 'bg-slate-50 text-slate-600 border-slate-200';
@@ -51,7 +58,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, label, classNa
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[11px] font-semibold border ${bgClasses} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[12px] font-semibold border ${bgClasses} ${className}`}
     >
       <span className="w-1.5 h-1.5 rounded-full flex-shrink-0" style={{ backgroundColor: dotColor }} />
       <span>{text}</span>

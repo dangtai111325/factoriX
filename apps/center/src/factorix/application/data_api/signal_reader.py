@@ -176,34 +176,9 @@ class SignalReader:
 
     async def history_sources(self, app: Application, rows: list[dict]) -> dict[UUID, dict[str, UUID | None]]:
         """Only provider-backed modes, with one verifiable local dataset for recorded signals."""
-        modes: dict[UUID, dict[str, UUID | None]] = {row["id"]: {} for row in rows}
-        if "history.read" not in app.scope.permissions or not history_state()["history"]:
-            return modes
-        for row in rows:
-            if row["replica"]:
-                if row["data_type"] in REPLICA_STABLES and "signal_operational" in (row["history_modes"] or []):
-                    modes[row["id"]]["operational"] = None
-            elif row["data_type"] in OP_STABLES:
-                modes[row["id"]]["operational"] = None
-        local = [row["id"] for row in rows if not row["replica"]]
-        if local:
-            bindings = await fetch_all(self.session, """
-                SELECT r.signal_id, r.dataset_id
-                  FROM storage_physical_registry r
-                  JOIN storage_field_bindings b ON b.tenant_id=r.tenant_id AND b.dataset_id=r.dataset_id
-                    AND b.signal_id=r.signal_id AND b.source_kind='signal'
-                  JOIN storage_datasets d ON d.tenant_id=r.tenant_id AND d.id=r.dataset_id
-                  JOIN storage_designs design ON design.tenant_id=r.tenant_id AND design.id=r.design_id
-                 WHERE r.tenant_id=:tenant AND r.signal_id=ANY(:ids)
-                   AND r.tier='MANAGED' AND r.status IN ('ACTIVE','PAUSED')
-            """, {"tenant": app.tenant_id, "ids": local})
-            counts: dict[UUID, list[UUID]] = {}
-            for binding in bindings:
-                counts.setdefault(binding["signal_id"], []).append(binding["dataset_id"])
-            for sid, datasets in counts.items():
-                if len(datasets) == 1:
-                    modes[sid]["recorded"] = datasets[0]
-        return modes
+        if "history.read" not in app.scope.permissions:
+            return {row["id"]: {} for row in rows}
+        return await physical_modes(self.session, app.tenant_id, rows)
 
     async def _metadata(self, app: Application, rows: list[dict]) -> list[PointMetadata]:
         sources = await self.history_sources(app, rows)
@@ -259,7 +234,7 @@ class SignalReader:
         rows = await self._rows(None, "signals.read", q=q, after=after, count=limit)
         return [{"cursor_id": str(r["id"]), "point_id": str(r["id"]), "grant": _grant(r).to_dict(), "label": r["display_name"],
                  "path": r["display_name"] if r["replica"] else " / ".join([*r["labels"], r["display_name"]]), "origin_name": r["origin_name"] or str(r["origin_id"]),
-                 "permissions": ["signals.read", "values.read", "history.read"]} for r in rows]
+                 "permissions": ["signals.read", "values.read", "history.read","alarms.read"]} for r in rows]
 
     async def latest(self, principal: Principal, request: LatestBatchRequest) -> LatestBatch:
         app = await self.access.revalidate(principal)
@@ -288,3 +263,35 @@ class SignalReader:
             visible[str(sid)] = result
         await self.access.revalidate(principal)
         return LatestBatch.from_visible(request, visible)
+
+
+async def physical_modes(session: AsyncSession, tenant_id: UUID, rows: list[dict]) -> dict[UUID, dict[str, UUID | None]]:
+    """Resolve storage only after a caller has authorized each row."""
+    modes: dict[UUID, dict[str, UUID | None]] = {row["id"]: {} for row in rows}
+    if not history_state()["history"]:
+        return modes
+    for row in rows:
+        if row["replica"]:
+            if row["data_type"] in REPLICA_STABLES and "signal_operational" in (row["history_modes"] or []):
+                modes[row["id"]]["operational"] = None
+        elif row["data_type"] in OP_STABLES:
+            modes[row["id"]]["operational"] = None
+    local = [row["id"] for row in rows if not row["replica"]]
+    if local:
+        bindings = await fetch_all(session, """
+            SELECT r.signal_id, r.dataset_id
+              FROM storage_physical_registry r
+              JOIN storage_field_bindings b ON b.tenant_id=r.tenant_id AND b.dataset_id=r.dataset_id
+                AND b.signal_id=r.signal_id AND b.source_kind='signal'
+              JOIN storage_datasets d ON d.tenant_id=r.tenant_id AND d.id=r.dataset_id
+              JOIN storage_designs design ON design.tenant_id=r.tenant_id AND design.id=r.design_id
+             WHERE r.tenant_id=:tenant AND r.signal_id=ANY(:ids)
+               AND r.tier='MANAGED' AND r.status IN ('ACTIVE','PAUSED')
+        """, {"tenant": tenant_id, "ids": local})
+        counts: dict[UUID, list[UUID]] = {}
+        for binding in bindings:
+            counts.setdefault(binding["signal_id"], []).append(binding["dataset_id"])
+        for sid, datasets in counts.items():
+            if len(datasets) == 1:
+                modes[sid]["recorded"] = datasets[0]
+    return modes

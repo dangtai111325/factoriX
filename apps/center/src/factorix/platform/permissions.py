@@ -286,9 +286,39 @@ _add(CONFIG_WRITE,"POST /api/v1/alarms/rules","PUT /api/v1/alarms/rules/{rule_id
      "POST /api/v1/alarms/rules/{rule_id}/duplicate","POST /api/v1/alarms/preview")
 _add(CONNECTIONS_OPERATE,"POST /api/v1/alarms/incidents/{incident_id}/ack")
 
+_add(
+    HISTORY_READ,
+    "GET /api/v1/reports/info",
+    "GET /api/v1/reports/sources",
+    "GET /api/v1/reports/templates",
+    "GET /api/v1/reports/runs",
+    "GET /api/v1/reports/runs/{run_id}",
+    "GET /api/v1/reports/runs/{run_id}/pdf",
+    "GET /api/v1/reports/runs/{run_id}/csv",
+    "GET /api/v1/reports/shifts",
+)
+_add(
+    CONFIG_WRITE,
+    "POST /api/v1/reports/templates",
+    "PUT /api/v1/reports/templates/{template_id}",
+    "POST /api/v1/reports/templates/{template_id}/duplicate",
+    "POST /api/v1/reports/templates/preview",
+    "POST /api/v1/reports/runs",
+    "POST /api/v1/reports/runs/{run_id}/cancel",
+    "POST /api/v1/reports/runs/{run_id}/regenerate",
+    "GET /api/v1/reports/schedules",
+    "POST /api/v1/reports/schedules",
+    "PUT /api/v1/reports/schedules/{schedule_id}",
+    "POST /api/v1/reports/schedules/preview",
+    "POST /api/v1/reports/shifts",
+    "PUT /api/v1/reports/shifts/{shift_id}",
+    "POST /api/v1/reports/shifts/preview",
+)
+
 # Issuing an external credential or previewing its grant requires system administration.
 _add(
     ADMIN_SYSTEM,
+    "GET /api/v1/integrations/metrics",
     "GET /api/v1/integrations/outputs",
     "POST /api/v1/integrations/outputs",
     "PUT /api/v1/integrations/outputs/{output_id}/state",
@@ -331,6 +361,7 @@ _add(
 _add(
     ADMIN_USERS,
     "GET /api/v1/admin/users",
+    "GET /api/v1/admin/roles",
     "POST /api/v1/admin/users",
     "PATCH /api/v1/admin/users/{user_id}",
     "POST /api/v1/admin/users/{user_id}/password",
@@ -343,6 +374,8 @@ _add(
     "POST /api/v1/admin/telemetry-reset/execute",
     "GET /api/v1/admin/telemetry-reset/status",
     "GET /api/v1/admin/telemetry-reset/{operation_id}",
+    "GET /api/v1/system/health",
+    "POST /api/v1/system/diagnostics",
     "PATCH /api/v1/installation/settings",
     "GET /api/software-updates/status",
     "POST /api/software-updates/check",

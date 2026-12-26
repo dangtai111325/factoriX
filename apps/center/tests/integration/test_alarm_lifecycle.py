@@ -139,6 +139,23 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             await service.tick(s, p["worker"])
             short = (await views.timeline(s, p["tenant"]))["items"]
             assert [x["transition"] for x in sorted(short, key=lambda e: e["sequence"])][-2:] == ["ACTIVATE", "CLEAR"]
+            from types import SimpleNamespace
+            from unittest.mock import AsyncMock
+            from factorix.application.integration_access import Application,Grant,Scope
+            from factorix.application.data_api.alarms import AlarmReader
+
+            app=Application(uuid4(),p["tenant"],p["node"],"Test","",True,1,
+                            Scope(frozenset({"alarms.read"}),frozenset({Grant(p["node"],"signal",p["signal"])})))
+            access=SimpleNamespace(tenant_id=p["tenant"],installation_id=p["node"],revalidate=AsyncMock(return_value=app))
+            who=SimpleNamespace(tenant_id=p["tenant"],installation_id=p["node"])
+            external=AlarmReader(s,access)
+            events,tail=await external.history(who,limit=2)
+            assert len(events)==2 and tail and events[0].point_id==p["signal"]
+            assert "ack_note" not in events[0].model_dump() and "actor" not in events[0].model_dump()
+            from dataclasses import replace
+            access.revalidate.return_value=replace(app,scope=Scope(frozenset({"alarms.read"}),
+                                                    frozenset({Grant(p["node"],"signal",uuid4())})))
+            assert await external.history(who)==([],None)
             from factorix.application.alarms.replication import checkpoint, outgoing, receive
 
             p.update({k: uuid4() for k in ("center", "ct", "fleet", "recv", "send", "remote_signal", "remote_asset")})
@@ -210,6 +227,18 @@ async def test_owner_transaction_keeps_alarm_and_journal_consistent():
             assert (await views.incidents(s, views.args(p["ct"])))["items"][0]["link_state"] == "LAST_KNOWN"
             await sql("UPDATE peer_trust SET state='REVOKED',revoked_at=now() WHERE id=:recv")
             assert (await views.timeline(s, p["ct"]))["items"] == []
+            await sql("UPDATE installation_profile SET installation_id=:node,role='EDGE'")
+            for name,bound,kind in (("H",1500,"HIGH"),("HH",1600,"HIGH_HIGH")):
+                group=draft.model_copy(update={"name":name,"condition":kind,"threshold":bound,"clear_threshold":bound-10,
+                    "activation_delay_ms":0,"clear_delay_ms":0,"group":"kiln-group","group_mode":"HIGHEST"})
+                rr=await service.save_rule(s,p["tenant"],p["actor"],group)
+                record=await service.rule_record(s,p["tenant"],rr["id"],lock=True)
+                await service.process_rule(s,record,Sample(at=t,value=1650,quality="GOOD",freshness="FRESH"),1,p["worker"])
+            shown=(await views.incidents(s,views.args(p["tenant"],state="active")))["items"]
+            assert [x["condition"] for x in shown]==["HIGH_HIGH"]
+            await service.process_rule(s,record,Sample(at=t+timedelta(seconds=1),value=1550,quality="GOOD",freshness="FRESH"),1,p["worker"])
+            shown=(await views.incidents(s,views.args(p["tenant"],state="active")))["items"]
+            assert [x["condition"] for x in shown]==["HIGH"]
             await s.rollback()
     finally:
         await engine.dispose()

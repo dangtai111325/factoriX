@@ -168,6 +168,14 @@ async def list_users(principal: dict[str, Any] = Depends(admin), session: AsyncS
     return await identity.list_admin_users(session, as_uuid(principal["tenant_id"]))
 
 
+@router.get("/api/v1/admin/roles")
+async def list_roles(principal: dict[str, Any] = Depends(admin)) -> dict[str, Any]:
+    from factorix.platform.permissions import ROLE_CATALOG, ROLE_DISPLAY_NAMES, permissions_for_role
+
+    return {"items": [{"role": role, "label": ROLE_DISPLAY_NAMES[role],
+                       "permissions": permissions_for_role(role)} for role in ROLE_CATALOG]}
+
+
 @router.post("/api/v1/admin/users", status_code=201)
 async def create_user(
     body: identity.UserCreateIn,

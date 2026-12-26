@@ -5,7 +5,7 @@ export function TableFrame({ label, children, minWidth = 0 }: {
   label: string; children: React.ReactNode; minWidth?: number;
 }) {
   return <div className="overflow-x-auto">
-    <table aria-label={label} className="w-full text-left text-[12px]" style={{ minWidth }}>{children}</table>
+    <table aria-label={label} className="w-full text-left text-[13px]" style={{ minWidth }}>{children}</table>
   </div>;
 }
 
@@ -14,7 +14,7 @@ export function DataTable<T>({ label, rows, columns, rowKey, minWidth = 0 }: {
   label: string; rows: T[]; columns: TableColumn<T>[]; rowKey: (row: T) => React.Key; minWidth?: number;
 }) {
   return <TableFrame label={label} minWidth={minWidth}>
-    <thead className="bg-[#F8FAFC] text-[10px] uppercase tracking-wide text-[#657794]">
+    <thead className="bg-[#F8FAFC] text-[12px] uppercase tracking-wide text-[#657794]">
       <tr>{columns.map(column => <th key={column.key} scope="col" className={'px-3 py-2 font-bold ' + (column.className || '')}>{column.label}</th>)}</tr>
     </thead>
     <tbody className="divide-y divide-slate-100">
@@ -26,7 +26,7 @@ export function DataTable<T>({ label, rows, columns, rowKey, minWidth = 0 }: {
 }
 
 export function TablePagination({ page, count, onPage }: { page: number; count: number; onPage: (page: number) => void }) {
-  return <nav aria-label="Table pages" className="flex items-center justify-end gap-3 py-2 text-[12px] text-[#657794]">
+  return <nav aria-label="Table pages" className="flex items-center justify-end gap-3 py-2 text-[13px] text-[#657794]">
     <Button type="button" variant="outline" size="sm" disabled={page <= 0} onClick={() => onPage(page - 1)}>Previous</Button>
     <span aria-live="polite">Page {page + 1} of {count}</span>
     <Button type="button" variant="outline" size="sm" disabled={page + 1 >= count} onClick={() => onPage(page + 1)}>Next</Button>

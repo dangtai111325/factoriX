@@ -17,6 +17,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from factorix.application.data_api.alarms import AlarmHistoryItem,AlarmItem,AlarmReader
 from factorix.application.data_api.assets import (
     Asset, AssetQuery, AssetReader, AssetRelation, AssetType, Origin, OriginQuery,
 )
@@ -78,7 +79,7 @@ class ModelQuery(OriginQuery):
 
 def public_info(role: str) -> dict:
     return Info(role=role, capabilities=["assets.read", "signals.read", "values.read", "history.read",
-                                         "models.read", "dashboards.read", "monitoring.read"],
+                                         "models.read", "dashboards.read", "monitoring.read", "alarms.read"],
                 limits={**admission.limits(), **STREAM_LIMITS, "page_default": 50, "page_max": 200, "latest_batch_max": 200,
                         "history_series_max": MAX_SERIES, "history_limit_max": MAX_LIMIT,
                         "history_rows_max": MAX_ROWS, "history_days_max": MAX_WINDOW.days}).model_dump()
@@ -415,6 +416,16 @@ async def model_schema(ctx: Auth, model_id: str) -> ModelSchema:
 @read("/models/{model_id}/latest", "getModelLatest", permission="values.read")
 async def model_latest(ctx: Auth, model_id: str) -> ModelEvaluation:
     return _required(await ModelReader(ctx.session, ctx.access).latest(ctx.principal, model_id))
+
+
+@read("/alarms/active", "activeAlarms", permission="alarms.read")
+async def active_alarms(ctx: Auth,args: Annotated[OriginQuery,Query()]) -> Page[AlarmItem]:
+    return await _page(ctx,"/alarms/active",args,AlarmReader(ctx.session,ctx.access).active,AlarmItem)
+
+
+@read("/alarms/history", "alarmHistory", permission="alarms.read")
+async def alarm_history(ctx: Auth,args: Annotated[OriginQuery,Query()]) -> Page[AlarmHistoryItem]:
+    return await _page(ctx,"/alarms/history",args,AlarmReader(ctx.session,ctx.access).history,AlarmHistoryItem)
 
 
 @read("/dashboards", "listDashboards", permission="dashboards.read")

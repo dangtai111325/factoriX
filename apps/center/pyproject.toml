@@ -18,6 +18,9 @@ dependencies = [
   "aio-pika==10.2.3",
   "taos-ws-py==0.7.1",
   "PyYAML==6.0.3",
+  "reportlab==5.2.0",
+  "pillow==13.0.0",
+  "charset-normalizer==3.5.3",
 ]
 
 [tool.ruff]
@@ -28,3 +31,6 @@ target-version = "py312"
 pythonpath = ["src", "../shared/src"]
 asyncio_mode = "auto"
 filterwarnings = ["ignore::DeprecationWarning"]
+
+[tool.setuptools.package-data]
+"factorix.application.reports" = ["fonts/DejaVuSans.ttf", "fonts/LICENSE-DejaVu.txt"]

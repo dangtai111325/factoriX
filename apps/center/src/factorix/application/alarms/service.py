@@ -158,7 +158,7 @@ async def incident_record(session, tenant, iid, *, lock=False):
     return row
 
 
-async def journal(session, incident, transition, at, *, actor=None, note=None, destinations=()):
+async def journal(session, incident, transition, at, *, actor=None, note=None, destinations=(), sample=None):
     params = {"tenant": incident["tenant_id"], "origin": incident["origin_id"], "epoch": incident["origin_epoch"]}
     head = await fetch_one(
         session,
@@ -186,6 +186,13 @@ async def journal(session, incident, transition, at, *, actor=None, note=None, d
         "value": incident["value_json"],
         "quality": incident["quality"],
     }
+    saved = await fetch_one(session, """SELECT spec FROM alarm_rule_revisions WHERE tenant_id=:tenant AND rule_id=:rule
+        AND revision=:revision""", {**params, "rule":incident["rule_id"], "revision":incident["rule_revision"]})
+    config = saved["spec"] if saved else {}
+    evidence = {**envelope, "threshold":config.get("threshold"), "clear_threshold":config.get("clear_threshold"),
+                "group":config.get("group",""), "group_mode":config.get("group_mode","ALL"),
+                "source_event_id":sample.source_event_id if sample else None,
+                "source_at":sample.source_at.isoformat() if sample and sample.source_at else None}
     await execute(
         session,
         """INSERT INTO alarm_transitions(id,tenant_id,incident_id,origin_id,origin_epoch,sequence,
@@ -200,7 +207,7 @@ async def journal(session, incident, transition, at, *, actor=None, note=None, d
             "at": at,
             "actor": actor,
             "note": note,
-            "payload": json.dumps(envelope),
+            "payload": json.dumps(evidence),
         },
     )
     if destinations:
@@ -306,11 +313,11 @@ async def process_rule(session, row, sample, epoch, worker):
                 "quality": sample.quality,
                 "at": at,
                 "event": sample.source_event_id,
-                "cause": row["source_id"] if config.condition in {"CONNECTION_LOST", "EDGE_OFFLINE"} else None,
-                "cause_label": row["source_label"] if config.condition in {"CONNECTION_LOST", "EDGE_OFFLINE"} else None,
+                "cause": row["source_id"] if config.condition in {"CONNECTION_LOST", "EDGE_OFFLINE"} else sample.cause_id,
+                "cause_label": row["source_label"] if config.condition in {"CONNECTION_LOST", "EDGE_OFFLINE"} else sample.cause_label,
             },
         )
-        await journal(session, opened, edge, at, destinations=config.destination_ids)
+        await journal(session, opened, edge, at, destinations=config.destination_ids, sample=sample)
     elif edge == "CLEAR":
         closed = await fetch_one(
             session,
@@ -325,7 +332,7 @@ async def process_rule(session, row, sample, epoch, worker):
             },
         )
         if closed:
-            await journal(session, closed, edge, at, destinations=config.destination_ids)
+            await journal(session, closed, edge, at, destinations=config.destination_ids, sample=sample)
         active = None
     await execute(
         session,

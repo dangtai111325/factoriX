@@ -18,6 +18,8 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../../features/auth';
 import { canAccessIntegrations, integrationTabs, integrationTabsFor } from '../../features/integrations/navigation';
+import { hasPermission } from '../../features/administration/adminApi';
+import { useReportAccess } from '../../features/reports/reportApi';
 import { useAlarmAccess } from '../../features/alarms/alarmApi';
 import { useIntegrationManagement } from '../../features/integrations/useIntegrationManagement';
 import { useInstallation } from '../../features/installation';
@@ -93,35 +95,6 @@ const baseNav: NavGroup[] = [
   },
 ];
 
-const COMING_SOON_KEY = 'fx.sidebar.comingSoon.v2';
-const COMING_SOON_GROUPS_KEY = 'fx.sidebar.comingSoonSubGroups.v2';
-
-const comingSoonNav: NavGroup[] = [
-  {
-    id: 'analytics',
-    label: 'Analytics',
-    icon: LineChart,
-    path: '/analytics',
-    soon: true,
-    children: [
-      { label: 'Analysis Workspace', path: '/analytics/workspace' },
-      { label: 'Advanced Trends', path: '/analytics/advanced' },
-    ],
-  },
-  {
-    id: 'reports',
-    label: 'Reports',
-    icon: FileText,
-    path: '/reports',
-    soon: true,
-    children: [
-      { label: 'Report Library', path: '/reports/library' },
-      { label: 'Report Builder', path: '/reports/builder' },
-      { label: 'Schedules', path: '/reports/schedules' },
-    ],
-  },
-];
-
 // Software Updates shows availability for this release; the remaining items stay marked Soon.
 const administrationGroup: NavGroup = {
   id: 'administration',
@@ -141,6 +114,7 @@ export const Sidebar: React.FC = () => {
   const { capabilities, profile } = useInstallation();
   const { capabilities: integrationCapabilities } = useIntegrationManagement();
   const alarmAccess = useAlarmAccess();
+  const reportAccess = useReportAccess();
   const mainNav = React.useMemo<NavGroup[]>(() => {
     const edgeGroup: NavGroup = capabilities.can_manage_fleet
       ? {
@@ -167,10 +141,26 @@ export const Sidebar: React.FC = () => {
       children: [{ label: 'Active Alarms', path: '/alarms/active' }, { label: 'Alarm History', path: '/alarms/history' },
         { label: 'Alarm Rules', path: '/alarms/rules' }],
     }] : [];
-    return [...alarmGroup, ...baseNav.filter(group => group.id !== 'integrations' || integrationsAllowed)
+    const reportGroup: NavGroup[] = reportAccess.info?.capabilities.includes('reports.read') ? [{
+      id: 'reports', label: 'Reports', icon: FileText, path: '/reports',
+      children: [{ label: 'Report Library', path: '/reports/library' }, { label: 'Generated Reports', path: '/reports/generated' },
+        { label: 'Schedules', path: '/reports/schedules' }],
+    }] : [];
+    const adminChildren: NavChild[] = [];
+    if (state.status === 'authenticated') {
+      if (hasPermission(state.user, 'admin.system')) adminChildren.push(
+        { label: 'System Settings', path: '/administration/settings' },
+        { label: 'System Health', path: '/administration/health' },
+        { label: 'Software Updates', path: '/administration/software-updates' });
+      if (hasPermission(state.user, 'admin.users')) adminChildren.push({ label: 'Users & Roles', path: '/administration/users' });
+      if (hasPermission(state.user, 'audit.read')) adminChildren.push({ label: 'Audit Log', path: '/administration/audit' });
+    }
+    const groups = [...alarmGroup, ...reportGroup, ...baseNav.filter(group => group.id !== 'integrations' || integrationsAllowed)
       .map(group => group.id === 'integrations' ? { ...group, children: integrationTabsFor(integrationCapabilities) } : group),
-      edgeGroup, administrationGroup];
-  }, [capabilities.can_manage_fleet, state, integrationCapabilities, alarmAccess.capabilities]);
+      edgeGroup, ...(adminChildren.length ? [{ ...administrationGroup, children: adminChildren }] : [])];
+    const order = ['overview', 'dashboards', 'alarms', 'reports', 'factory', 'collector', 'models', 'historian', 'integrations', 'edge', 'administration'];
+    return groups.sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id));
+  }, [capabilities.can_manage_fleet, state, integrationCapabilities, alarmAccess.capabilities, reportAccess.info]);
   // R3-UI-01: below 768 px the sidebar is an off-canvas drawer opened from the top bar.
   const drawerOpen = useSidebarOpen();
   const studioOpen = /^\/dashboards\/[^/]+\/edit\/?$/.test(location.pathname);
@@ -233,28 +223,6 @@ export const Sidebar: React.FC = () => {
 
   // "Coming soon" section: collapsed by default so the released modules stay in view. The choice is
   // remembered per browser (".v2" keys: earlier builds stored "open" for everyone by default).
-  const [comingSoonOpen, setComingSoonOpen] = useState<boolean>(() => {
-    try {
-      return localStorage.getItem(COMING_SOON_KEY) === 'true';
-    } catch {
-      return false;
-    }
-  });
-
-  // Coming soon sub-groups: collapsed by default as well.
-  const [openComingSoonSubGroups, setOpenComingSoonSubGroups] = useState<Record<string, boolean>>(() => {
-    try {
-      const saved = localStorage.getItem(COMING_SOON_GROUPS_KEY);
-      if (saved) {
-        const parsed: unknown = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') return parsed as Record<string, boolean>;
-      }
-    } catch {
-      // Unreadable storage: fall back to everything collapsed.
-    }
-    return {};
-  });
-
   useEffect(() => {
     try {
       localStorage.setItem('fx.sidebar.groups', JSON.stringify(openGroups));
@@ -263,49 +231,8 @@ export const Sidebar: React.FC = () => {
     }
   }, [openGroups]);
 
-  useEffect(() => {
-    try {
-      localStorage.setItem(COMING_SOON_KEY, String(comingSoonOpen));
-    } catch {
-      // Storage unavailable: not remembered.
-    }
-  }, [comingSoonOpen]);
-
-  useEffect(() => {
-    const isAnyComingSoon = comingSoonNav.some(
-      (item) =>
-        location.pathname === item.path ||
-        Boolean(item.children?.some((c) => location.pathname === c.path)) ||
-        location.pathname.startsWith(item.path + '/')
-    );
-    if (isAnyComingSoon) {
-      setComingSoonOpen(true);
-      // Reveal the active sub-module as well.
-      const activeGroup = comingSoonNav.find(
-        (item) => Boolean(item.children?.some((c) => location.pathname === c.path)),
-      );
-      if (activeGroup) {
-        setOpenComingSoonSubGroups((prev) => (prev[activeGroup.id] ? prev : { ...prev, [activeGroup.id]: true }));
-      }
-    }
-  }, [location.pathname]);
-
-  useEffect(() => {
-    try {
-      localStorage.setItem(COMING_SOON_GROUPS_KEY, JSON.stringify(openComingSoonSubGroups));
-    } catch {
-      // Storage unavailable: not remembered.
-    }
-  }, [openComingSoonSubGroups]);
-
   const toggleGroup = (id: string) => {
     setOpenGroups((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const toggleComingSoonSubGroup = (id: string, e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    setOpenComingSoonSubGroups((prev) => ({ ...prev, [id]: !prev[id] }));
   };
 
   const isChildActive = (path: string): boolean => {
@@ -422,7 +349,9 @@ export const Sidebar: React.FC = () => {
 
           {/* Navigation Links: scroll inside, never under the footer */}
           <nav className="px-3 py-4 space-y-1 overflow-y-auto flex-1 min-h-0">
-            {mainNav.map((group) => {
+            {mainNav.map((group, index) => {
+              const section = ['overview', 'factory', 'edge'].includes(group.id) ? (group.id === 'overview' ? 'Operation' : group.id === 'factory' ? 'Engineering' : 'System') : '';
+              const heading = section ? <div className={index ? 'pt-4 pb-1 px-3 text-[11px] font-bold text-fx-muted uppercase tracking-wide' : 'pb-1 px-3 text-[11px] font-bold text-fx-muted uppercase tracking-wide'}>{section}</div> : null;
               const Icon = group.icon;
               const active = isGroupActive(group);
               const hasChildren = group.children && group.children.length > 0;
@@ -430,8 +359,7 @@ export const Sidebar: React.FC = () => {
 
               if (!hasChildren && group.path) {
                 return (
-                  <NavLink
-                    key={group.id}
+                  <React.Fragment key={group.id}>{heading}<NavLink
                     to={group.path}
                     aria-current={active ? 'page' : undefined}
                     className={() =>
@@ -444,12 +372,12 @@ export const Sidebar: React.FC = () => {
                   >
                     <Icon className={`w-5 h-5 ${active ? 'text-[#EF1B24]' : 'text-[#657794]'}`} />
                     <span>{group.label}</span>
-                  </NavLink>
+                  </NavLink></React.Fragment>
                 );
               }
 
               return (
-                <div key={group.id} className="space-y-0.5">
+                <React.Fragment key={group.id}>{heading}<div className="space-y-0.5">
                   <button
                     type="button"
                     onClick={() => toggleGroup(group.id)}
@@ -504,111 +432,10 @@ export const Sidebar: React.FC = () => {
                       })}
                     </div>
                   )}
-                </div>
+                </div></React.Fragment>
               );
             })}
 
-            {/* Coming Soon Group with Full Navigation Tree & Red Tone */}
-            <div className="pt-3">
-              <button
-                type="button"
-                onClick={() => setComingSoonOpen(!comingSoonOpen)}
-                aria-expanded={comingSoonOpen}
-                className="w-full flex items-center justify-between px-3 py-2 text-[13px] font-semibold text-[#64748B] hover:text-[#EF1B24] hover:bg-[#FFF5F5] rounded-lg transition-colors"
-              >
-                <div className="flex items-center gap-2.5">
-                  <span>Coming soon</span>
-                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-full bg-[#FEF2F2] text-[#EF1B24] border border-[#FECACA]">
-                    Soon
-                  </span>
-                </div>
-                <ChevronDown
-                  className={`w-4 h-4 text-[#94A3B8] transition-transform duration-200 ${
-                    comingSoonOpen ? 'rotate-180 text-[#EF1B24]' : ''
-                  }`}
-                />
-              </button>
-
-              {comingSoonOpen && (
-                <div className="ml-2 pl-2 border-l border-[#E2E8F0] space-y-1 py-1">
-                  {comingSoonNav.map((item) => {
-                    const Icon = item.icon;
-                    const isSubOpen = openComingSoonSubGroups[item.id] ?? false;
-                    const hasChildren = item.children && item.children.length > 0;
-                    const itemActive =
-                      location.pathname === item.path ||
-                      Boolean(item.children?.some((c) => location.pathname === c.path));
-
-                    return (
-                      <div key={item.id} className="space-y-0.5">
-                        <div className="flex items-center justify-between rounded-lg hover:bg-[#FFF5F5] transition-colors">
-                          <NavLink
-                            to={item.path || '#'}
-                            className={({ isActive }) =>
-                              `flex-1 min-w-0 flex items-center justify-between px-2.5 py-1.5 rounded-lg text-[13px] transition-colors ${
-                                isActive
-                                  ? 'bg-[#FEF2F2] text-[#EF1B24] font-semibold'
-                                  : 'text-[#64748B] hover:text-[#EF1B24]'
-                              }`
-                            }
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <Icon className={`w-4 h-4 flex-shrink-0 ${itemActive ? 'text-[#EF1B24]' : 'text-[#94A3B8]'}`} />
-                              <span className="whitespace-nowrap">{item.label}</span>
-                            </div>
-                            <span className="flex-shrink-0 ml-1.5 text-[10px] font-medium px-1.5 py-0.2 rounded bg-[#FEF2F2] text-[#EF1B24] border border-[#FECACA]">
-                              Soon
-                            </span>
-                          </NavLink>
-                          {hasChildren && (
-                            <button
-                              type="button"
-                              onClick={(e) => toggleComingSoonSubGroup(item.id, e)}
-                              className="p-1 text-[#94A3B8] hover:text-[#EF1B24] transition-colors rounded flex-shrink-0 mr-0.5"
-                              title={isSubOpen ? `Hide ${item.label} modules` : `Show ${item.label} modules`}
-                              aria-label={isSubOpen ? `Hide ${item.label} modules` : `Show ${item.label} modules`}
-                              aria-expanded={isSubOpen}
-                            >
-                              <ChevronDown
-                                className={`w-3.5 h-3.5 transition-transform duration-200 ${
-                                  isSubOpen ? 'rotate-180 text-[#EF1B24]' : ''
-                                }`}
-                              />
-                            </button>
-                          )}
-                        </div>
-
-                        {hasChildren && isSubOpen && (
-                          <div className="ml-4 pl-2.5 border-l border-[#E2E8F0] space-y-0.5 py-0.5">
-                            {item.children!.map((child) => {
-                              const childActive = location.pathname === child.path;
-                              return (
-                                <NavLink
-                                  key={child.path}
-                                  to={child.path}
-                                  className={`flex items-center gap-2 px-2.5 py-1 rounded-md text-[12px] font-medium transition-colors ${
-                                    childActive
-                                      ? 'text-[#EF1B24] font-bold bg-[#FEF2F2]'
-                                      : 'text-[#64748B] hover:text-[#EF1B24] hover:bg-[#FFF5F5]'
-                                  }`}
-                                >
-                                  <span
-                                    className={`w-1.5 h-1.5 rounded-full ${
-                                      childActive ? 'bg-[#EF1B24]' : 'bg-transparent border border-[#CBD5E1]'
-                                    }`}
-                                  />
-                                  <span className="truncate">{child.label}</span>
-                                </NavLink>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
           </nav>
         </div>
 

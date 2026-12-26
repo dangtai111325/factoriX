@@ -49,6 +49,14 @@ class Change(Contract):
     actor: UUID | None
     note: str | None = Field(max_length=500)
     incident: Snapshot
+    value: Scalar = None
+    quality: Literal["GOOD","BAD","UNCERTAIN","STALE","UNKNOWN"] = "UNKNOWN"
+    threshold: Scalar = None
+    clear_threshold: float | None = None
+    source_event_id: str | None = Field(default=None,max_length=256)
+    source_at: AwareDatetime | None = None
+    group: str = Field(default="",max_length=100)
+    group_mode: Literal["ALL","HIGHEST"] = "ALL"
 
 
 class Frame(Contract):
@@ -200,7 +208,7 @@ async def outgoing(session, tenant, trust, checkpoint):
     high = head["last_sequence"]
     rows = await fetch_all(
         session,
-        """SELECT a.*,t.id AS transition_id,t.sequence,t.transition,t.occurred_at,t.actor,t.note
+        """SELECT a.*,t.id AS transition_id,t.sequence,t.transition,t.occurred_at,t.actor,t.note,t.payload
         FROM alarm_transitions t JOIN alarm_incidents a ON a.tenant_id=t.tenant_id AND a.id=t.incident_id
         WHERE t.tenant_id=:tenant AND t.origin_id=:origin AND t.origin_epoch=:epoch AND NOT a.replica
           AND t.sequence>:after AND t.sequence<=:head ORDER BY t.sequence LIMIT :limit""",
@@ -209,13 +217,20 @@ async def outgoing(session, tenant, trust, checkpoint):
     if not rows or rows[0]["sequence"] != after + 1 or rows[-1]["sequence"] - after != len(rows):
         raise AppError(409, "ALARM_JOURNAL_GAP", "The owner journal has a gap.")
     allowed = await _origin_allowed(session, tenant, ctx, {(r["source_kind"], r["source_id"]) for r in rows})
+    causes = {("connection",r["cause_id"]) for r in rows if r["cause_id"] is not None}
+    allowed_causes = await _origin_allowed(session,tenant,ctx,causes) if causes else set()
     changes = []
     for r in rows:
         if (r["source_kind"], r["source_id"]) not in allowed:
             continue
         projection = {k: r[k] for k in Snapshot.model_fields if k not in {"value", "id"}}
+        if r["cause_id"]!=r["source_id"] and ("connection",r["cause_id"]) not in allowed_causes:
+            projection.update(cause_id=None,cause_label=None)
+        evidence = {k:r["payload"][k] for k in ("value","quality","threshold","clear_threshold","source_event_id","source_at","group","group_mode")
+                    if k in r["payload"]}
         changes.append(
             Change(
+                **evidence,
                 id=r["transition_id"],
                 sequence=r["sequence"],
                 transition=r["transition"],
@@ -327,7 +342,7 @@ async def receive(session, peer, frame: Frame):
             session,
             """INSERT INTO alarm_transitions(id,tenant_id,incident_id,origin_id,origin_epoch,sequence,
             origin_transition_id,transition,occurred_at,actor,note,payload)
-            VALUES(:id,:tenant,:incident,:origin,:epoch,:sequence,:oid,:transition,:at,:actor,:note,'{}'::jsonb)""",
+            VALUES(:id,:tenant,:incident,:origin,:epoch,:sequence,:oid,:transition,:at,:actor,:note,CAST(:payload AS jsonb))""",
             {
                 **params,
                 "id": uuid4(),
@@ -338,6 +353,8 @@ async def receive(session, peer, frame: Frame):
                 "at": change.occurred_at,
                 "actor": change.actor,
                 "note": change.note,
+                "payload": json.dumps(change.model_dump(mode="json", include={
+                    "value","quality","threshold","clear_threshold","source_event_id","source_at","group","group_mode"})),
             },
         )
     await execute(

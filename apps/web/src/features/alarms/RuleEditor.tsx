@@ -15,6 +15,32 @@ const kinds: { value: AlarmKind; label: string }[] = [
 ];
 const severities: Severity[] = ['INFO', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL'];
 
+type RuleRevision = { revision: number; spec: RuleInput; actor: string; reason: string | null; occurred_at: string };
+function RuleRevisions({ id }: { id: string }) {
+  const [open, setOpen] = useState(false);
+  const [rows, setRows] = useState<RuleRevision[] | null>(null);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    if (!open) return;
+    const controller = new AbortController();
+    setError('');
+    alarmGet<{ items: RuleRevision[] }>('/rules/' + encodeURIComponent(id) + '/revisions?limit=50', controller.signal)
+      .then(data => { if (!controller.signal.aborted) setRows(data.items); })
+      .catch(() => { if (!controller.signal.aborted) setError('Revision history could not be loaded.'); });
+    return () => controller.abort();
+  }, [id, open]);
+  return <details className="rounded border border-fx-border p-3" onToggle={e => setOpen(e.currentTarget.open)}>
+    <summary className="cursor-pointer font-semibold">Rule revisions</summary>
+    {error && <p role="alert">{error}</p>}{!rows && !error && <p role="status">Loading revisions…</p>}
+    {rows && !rows.length && <p>No revisions available.</p>}
+    <ol className="divide-y divide-fx-border">{rows?.map(row => <li key={row.revision} className="py-2 text-xs">
+      <strong>Revision {row.revision}</strong> · {row.occurred_at}
+      <p className="break-all text-fx-muted">Actor · {row.actor} · {row.reason || 'No reason recorded'}</p>
+      <p>{row.spec.condition} · {row.spec.severity} · {row.spec.enabled ? 'Enabled' : 'Disabled'}</p>
+    </li>)}</ol>
+  </details>;
+}
+
 export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: () => void; onCancel: () => void }) {
   const [draft, setDraft] = useState<RuleInput>(() => ruleInitial(rule));
   const [source, setSource] = useState<AlarmSource | null>(null);
@@ -90,6 +116,7 @@ export function RuleEditor({ rule, onSaved, onCancel }: { rule?: Rule; onSaved: 
   }
   return <Card title={rule ? 'Edit alarm rule' : 'New alarm rule'} subtitle="Preview uses test samples and does not send real events.">
     <div className="space-y-3 text-[13px] text-fx-body">
+      {rule && <RuleRevisions id={rule.id} />}
       <label className="block font-semibold">Rule name
         <input className="fx-input mt-1" maxLength={128} value={draft.name} onChange={e => update({ name: e.target.value })} />
       </label>

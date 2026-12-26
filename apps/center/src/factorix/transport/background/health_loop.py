@@ -56,6 +56,11 @@ async def _evaluate_edges(session: AsyncSession) -> None:
     await mark_stale_edges_offline(session)
     await session.commit()
     await send_edge_heartbeat_once(session)
+    work=session.info.pop("fx_optional_peer_transfer",None)
+    if work is not None:
+        await session.commit()
+        from factorix.application.fleet.transfer import publish
+        publish(work)
 
 
 async def _replication_loop(name: str, step: Any, interval: float) -> None:

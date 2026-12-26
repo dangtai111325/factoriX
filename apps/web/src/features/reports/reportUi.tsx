@@ -1,0 +1,56 @@
+import React, { useEffect, useState } from 'react';
+import { Button } from '../../components/common/Button';
+import { reportError, reportGet } from './reportApi';
+import { displayUtc, initialRange, utcRange } from './reportModel';
+import type { Page, TimeRange } from './reportTypes';
+
+export function useReportPage<T>(path: string | null, refresh = 0) {
+  const [result, setResult] = useState<{ path: string; data: Page<T> } | null>(null);
+  const [error, setError] = useState('');
+  const [loading, setLoading] = useState(false);
+  useEffect(() => {
+    if (!path) return;
+    const controller = new AbortController();
+    setLoading(true); setError('');
+    const timer = window.setTimeout(() => {
+      reportGet<Page<T>>(path, controller.signal).then(data => {
+        if (!controller.signal.aborted) setResult({ path, data });
+      }).catch(err => { if (!controller.signal.aborted) setError(reportError(err)); })
+        .finally(() => { if (!controller.signal.aborted) setLoading(false); });
+    }, 150);
+    return () => { controller.abort(); window.clearTimeout(timer); };
+  }, [path, refresh]);
+  return { page: result?.path === path ? result.data : null, error, loading };
+}
+export function PageControls({ cursors, next, setCursors }: {
+  cursors: (string | null)[]; next: string | null | undefined; setCursors: React.Dispatch<React.SetStateAction<(string | null)[]>>;
+}) {
+  return <div className="flex items-center gap-2 text-xs">
+    <Button size="sm" variant="outline" disabled={cursors.length <= 1} onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
+    <span>Page {cursors.length}</span>
+    <Button size="sm" variant="outline" disabled={!next} onClick={() => { if (next) setCursors(old => [...old, next]); }}>Next</Button>
+  </div>;
+}
+export function RangeInputs({ maxDays, onRange, label = 'UTC range' }: {
+  maxDays: number; onRange: (range: TimeRange | null) => void; label?: string;
+}) {
+  const [initial] = useState(initialRange);
+  const [from, setFrom] = useState(initial.from);
+  const [to, setTo] = useState(initial.to);
+  const [error, setError] = useState('');
+  const callback = React.useRef(onRange); callback.current = onRange;
+  useEffect(() => {
+    try { callback.current(utcRange(from, to, 'UTC', maxDays)); setError(''); }
+    catch (err) { callback.current(null); setError(err instanceof Error ? err.message : 'Invalid range.'); }
+  }, [from, to, maxDays]);
+  return <fieldset className="space-y-2">
+    <legend className="font-semibold text-sm">{label}</legend>
+    <div className="grid gap-2 sm:grid-cols-2">
+      <label className="text-xs">From (UTC)<input type="datetime-local" className="fx-input mt-1" value={from} onChange={e => setFrom(e.target.value)} /></label>
+      <label className="text-xs">To, exclusive (UTC)<input type="datetime-local" className="fx-input mt-1" value={to} onChange={e => setTo(e.target.value)} /></label>
+    </div>{error && <p role="alert" className="text-red-700 text-xs">{error}</p>}
+  </fieldset>;
+}
+export function RangeText({ range }: { range: TimeRange }) {
+  return <span>{displayUtc(range.from)} – {displayUtc(range.to)}</span>;
+}

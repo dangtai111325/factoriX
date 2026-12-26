@@ -1,0 +1,101 @@
+"""PostgreSQL transaction fencing, authority checks and durable report delivery."""
+
+import os
+from datetime import UTC, datetime, timedelta
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+
+from factorix.application.reports import catalog, definitions, jobs, worker, engine
+from factorix.application.reports.contracts import Template, Period, Schedule
+from factorix.application.reports.render import render
+from factorix.platform.errors import AppError
+
+
+@pytest.mark.asyncio
+async def test_report_fences_and_artifact_lifecycle():
+    db = create_async_engine(os.environ["FACTORIX_DATABASE_URL"])
+    try:
+        async with AsyncSession(db) as s:
+            tenant, actor, node = uuid4(), uuid4(), uuid4()
+            params = dict(tenant=tenant, actor=actor, node=node, code=tenant.hex[:12])
+
+            async def sql(query, **extra):
+                return await s.execute(text(query), {**params, **extra})
+
+            await sql("INSERT INTO tenants(id,code,display_name,created_at) VALUES(:tenant,:code,'Fixture',now())")
+            await sql("""INSERT INTO installation_profile(singleton_id,installation_id,role,display_name)
+                VALUES(1,:node,'EDGE','Test') ON CONFLICT(singleton_id) DO UPDATE SET installation_id=excluded.installation_id,role='EDGE'""")
+            await sql(
+                """INSERT INTO admin_accounts(id,tenant_id,login,email,password_hash,full_name,role,created_at)
+             VALUES(:actor,:tenant,:code,:email,'synthetic-unused-hash','Fixture','ADMINISTRATOR',now())""",
+                email=params["code"] + "@example.invalid",
+            )
+            ctx = await catalog.access(s, tenant, actor)
+            entries, _ = await catalog.sources(s, ctx)
+            (journal,) = [r for r in entries if r["kind"] == "alarm_journal"]
+            binding = dict(
+                origin_id=node, source_id=journal["id"], kind="alarm_journal", schema_revision=1, method="alarm_summary"
+            )
+            draft = Template(
+                name="Sự cố",
+                scope={},
+                timezone="UTC",
+                template_kind="alarm_event",
+                blocks=[dict(id=uuid4(), title="Alarm", kind="alarm_table", severity=[], bindings=[binding])],
+            )
+            saved = await definitions.save(s, ctx, "templates", draft)
+            template = await definitions.get(s, tenant, "templates", saved["id"])
+            now = datetime.now(UTC)
+            period = Period.model_validate({"from": now - timedelta(hours=1), "to": now, "timezone": "UTC"})
+            first = await jobs.enqueue(s, ctx, template, period, request_key="same")
+            assert first["id"] == (await jobs.enqueue(s, ctx, template, period, request_key="same"))["id"]
+            claimed = await worker.claim(s)
+            await jobs.cancel(s, ctx, first["id"])
+            with pytest.raises(worker.LeaseLost):
+                await worker.refresh(s, claimed, 80)
+            row = await jobs.enqueue(s, ctx, template, period, prior=first)
+            assert row["version"] == 2
+            claimed = await worker.claim(s)
+            _, _, sources = await worker.verify(s, claimed)
+            block, _ = await engine.evaluate_block(
+                s, ctx, draft.blocks[0], period, sources, sample=False, remaining=500
+            )
+            result = worker.combine([block], period, sample=False)
+            artifacts = render(
+                {**draft.payload(), "id": str(saved["id"]), "revision": 1}, dict(id=str(row["id"]), version=2), result
+            )
+            await worker.finish(s, claimed, result, artifacts)
+            assert await jobs.download(s, ctx, row["id"], "pdf") == artifacts["pdf"]
+            assert await jobs.download(s, ctx, row["id"], "csv") == artifacts["csv"]
+            assert (await jobs.listing(s, ctx, None, 20))["items"][0]["can_download"] or any(
+                r["can_download"] for r in (await jobs.listing(s, ctx, None, 20))["items"]
+            )
+            schedule = Schedule(
+                name="Daily",
+                template_id=saved["id"],
+                frequency="daily",
+                local_time="00:05",
+                timezone="UTC",
+                weekdays=[],
+                enabled=True,
+                grace_minutes=0,
+                missed_policy="catch_up_one",
+            )
+            scheduled = await definitions.save(s, ctx, "schedules", schedule)
+            for _ in range(2):
+                await sql(
+                    "UPDATE report_schedules SET next_run_at=now()-interval '1 day' WHERE id=:id", id=scheduled["id"]
+                )
+                assert await jobs.run_due(s, now)
+            assert (
+                await sql("SELECT count(*) FROM report_runs WHERE schedule_id=:id", id=scheduled["id"])
+            ).scalar_one() == 1
+            await sql("UPDATE admin_accounts SET disabled_at=now() WHERE id=:actor")
+            with pytest.raises(AppError):
+                await worker.verify(s, claimed)
+            await s.rollback()
+    finally:
+        await db.dispose()

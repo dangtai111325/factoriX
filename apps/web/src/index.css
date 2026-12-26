@@ -3,8 +3,8 @@
 @tailwind utilities;
 
 :root {
-  --fx-primary: #EF1B24;
-  --fx-primary-hover: #D9141D;
+  --fx-primary: #D9141D;
+  --fx-primary-hover: #C7111A;
   --fx-primary-active: #C7111A;
   --fx-primary-tint: #FFF0F1;
   --fx-primary-tint-light: #FFF7F8;
@@ -141,7 +141,7 @@ html:has([aria-modal='true']) {
 
 /* Same scale as the shared page header (hsUi PageHeader): 20px bold title, 13px muted subtitle. */
 .fx-page-title {
-  font-size: 20px;
+  font-size: 22px;
   font-weight: 700;
   line-height: 1.25;
   color: var(--fx-ink);
@@ -382,3 +382,8 @@ button:disabled[class*='bg-blue-6'] {
     transition: none;
   }
 }
+
+/* Shared form control sizes. */
+.fx-input.fx-control-compact { min-height: 32px; }
+.fx-input.fx-control-large { min-height: 40px; }
+.fx-choice { accent-color: #D9141D; }

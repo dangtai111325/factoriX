@@ -315,6 +315,7 @@ async def integration_stream(socket: WebSocket) -> None:
     connection = None
     try:
         principal = await _authenticate(socket)
+        socket.state.integration_principal = principal
         if len(_active) >= STREAM_LIMITS["stream_connections_per_process"] or sum(
             item.principal.application_id == principal.application_id for item in _active
         ) >= STREAM_LIMITS["stream_connections_per_app"]:

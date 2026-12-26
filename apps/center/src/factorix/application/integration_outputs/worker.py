@@ -7,10 +7,13 @@ import json
 import logging
 import random
 from datetime import datetime, timedelta, timezone
+from time import monotonic
+from types import SimpleNamespace
 from uuid import uuid4
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from factorix.application.integration_metrics import metrics
 from factorix.modules.common import execute, fetch_all, fetch_one
 from factorix.platform.db import session_factory
 from factorix.platform.errors import AppError
@@ -317,9 +320,12 @@ async def _work(output_id, factory) -> None:
         delivery = await _claim(session, output)
     if not delivery:
         return
+    start = monotonic()
+    size = 0
     try:
         async with factory() as session, session.begin():
             raw, credentials = await _prepare(session, output, delivery)
+        size = len(raw)
         result = await deliver(output, raw, credentials, delivery["event_id"], delivery["id"], delivery["lease_id"])
     except AppError as exc:
         result = (
@@ -329,6 +335,11 @@ async def _work(output_id, factory) -> None:
         result = Result("FAILED", "INVALID_CONFIGURATION")
     async with factory() as session, session.begin():
         await _finish(session, delivery, result)
+    owner = SimpleNamespace(tenant_id=output["tenant_id"], installation_id=output["installation_id"])
+    metrics.record(
+        owner, output["kind"], "attempt", result.status == "SUCCESS", size,
+        (monotonic() - start) * 1000, retry=delivery["attempts"] > 1,
+    )
 
 
 async def _purge(session: AsyncSession) -> None:

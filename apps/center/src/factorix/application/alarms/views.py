@@ -77,15 +77,26 @@ async def incidents(session, params, *, after=None, limit=50, can_ack=False):
     rows = await fetch_all(
         session,
         """WITH scoped AS (
-        SELECT a.*,CASE WHEN NOT a.replica THEN 'LOCAL' WHEN f.link_status='ONLINE'
+        SELECT a.*,COALESCE((SELECT t.payload->>'group' FROM alarm_transitions t WHERE t.tenant_id=a.tenant_id
+            AND t.incident_id=a.id ORDER BY t.sequence LIMIT 1),'') AS configured_group,
+          COALESCE((SELECT t.payload->>'group_mode' FROM alarm_transitions t WHERE t.tenant_id=a.tenant_id
+            AND t.incident_id=a.id ORDER BY t.sequence LIMIT 1),'ALL') AS group_mode,CASE WHEN NOT a.replica THEN 'LOCAL' WHEN f.link_status='ONLINE'
           AND f.last_seen_at>now()-interval '20 seconds' THEN 'ONLINE' ELSE 'LAST_KNOWN' END AS link_state,
           count(*) OVER (PARTITION BY a.origin_id,COALESCE(a.cause_id,a.id)) AS group_size
         """
         + _SCOPE
         + _FILTER
         + """)
-        SELECT * FROM scoped WHERE CAST(:after AS uuid) IS NULL OR (activated_at,id)<
-           (SELECT activated_at,id FROM scoped WHERE id=:after)
+        , ranked AS (
+            SELECT scoped.*,row_number() OVER (PARTITION BY origin_id,source_id,configured_group,state
+              ORDER BY CASE severity WHEN 'CRITICAL' THEN 5 WHEN 'HIGH' THEN 4 WHEN 'MEDIUM' THEN 3
+                    WHEN 'LOW' THEN 2 ELSE 1 END DESC,
+              CASE WHEN condition IN ('HIGH_HIGH','LOW_LOW') THEN 2 ELSE 1 END DESC,activated_at,id) AS group_rank
+            FROM scoped
+        ), displayed AS (SELECT * FROM ranked WHERE :phase<>'active' OR group_mode<>'HIGHEST'
+                          OR configured_group='' OR group_rank=1)
+        SELECT * FROM displayed WHERE CAST(:after AS uuid) IS NULL OR (activated_at,id)<
+           (SELECT activated_at,id FROM displayed WHERE id=:after)
          ORDER BY activated_at DESC,id DESC LIMIT :limit""",
         {**params, "visible": await visible_mirrors(session, params["tenant"]), "after": after, "limit": limit + 1},
     )
@@ -114,7 +125,9 @@ async def timeline(session, tenant, *, incident_id=None, after=None, limit=50):
         + _SCOPE
         + """), events AS (
         SELECT t.id,t.origin_transition_id,t.incident_id,t.transition,t.origin_id,t.origin_epoch,t.sequence,t.occurred_at,t.received_at,t.actor,t.note,
-               a.source_id,a.source_kind,a.rule_name,a.severity
+               a.source_id,a.source_kind,a.rule_name,a.severity,t.payload->'value' AS value,t.payload->>'quality' AS quality,
+               t.payload->'threshold' AS threshold,t.payload->'clear_threshold' AS clear_threshold,
+               t.payload->>'source_event_id' AS source_event_id,t.payload->>'source_at' AS source_at
           FROM alarm_transitions t JOIN allowed v ON v.id=t.incident_id JOIN alarm_incidents a ON a.id=v.id
          WHERE t.tenant_id=:tenant AND (CAST(:iid AS uuid) IS NULL OR t.incident_id=:iid)
     ) SELECT * FROM events WHERE CAST(:after AS uuid) IS NULL OR (occurred_at,id)<

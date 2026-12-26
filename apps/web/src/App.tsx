@@ -48,6 +48,14 @@ const EdgeInstancesPage = lazyNamed(() => import('./pages/16_Edge/EdgeInstancesP
 const EdgeDetailPage = lazyNamed(() => import('./pages/16_Edge/EdgeDetailPage'), 'EdgeDetailPage');
 const SynchronizationPage = lazyNamed(() => import('./pages/16_Edge/SynchronizationPage'), 'SynchronizationPage');
 import { IntegrationLayout } from './features/integrations/IntegrationLayout';
+const SystemHealthPage = lazyNamed(() => import('./features/administration/SystemHealthPage'), 'SystemHealthPage');
+const UsersPage = lazyNamed(() => import('./features/administration/UsersPage'), 'UsersPage');
+const AuditPageView = lazyNamed(() => import('./features/administration/AuditPage'), 'AuditPageView');
+const SystemSettingsPage = lazyNamed(() => import('./features/administration/SystemSettingsPage'), 'SystemSettingsPage');
+const ReportsLayout = lazyNamed(() => import('./features/reports/ReportsPage'), 'ReportsLayout');
+const ReportLibraryPage = lazyNamed(() => import('./features/reports/ReportsPage'), 'ReportLibraryPage');
+const ReportRunsPage = lazyNamed(() => import('./features/reports/ReportsPage'), 'ReportRunsPage');
+const ReportSchedulesPage = lazyNamed(() => import('./features/reports/ReportsPage'), 'ReportSchedulesPage');
 const ActiveAlarmsPage = lazyNamed(() => import('./features/alarms/AlarmPage'), 'ActiveAlarmsPage');
 const AlarmHistoryPage = lazyNamed(() => import('./features/alarms/AlarmPage'), 'AlarmHistoryPage');
 const AlarmRulesPage = lazyNamed(() => import('./features/alarms/AlarmPage'), 'AlarmRulesPage');
@@ -199,6 +207,11 @@ const ProtectedAppShell: React.FC = () => (
 
               {/* Administration */}
               <Route path="/administration/software-updates" element={<SoftwareUpdatesPage />} />
+              <Route path="/administration/settings" element={<SystemSettingsPage />} />
+              <Route path="/administration/health" element={<SystemHealthPage />} />
+              <Route path="/administration/general" element={<Navigate to="/administration/settings" replace />} />
+              <Route path="/administration/users" element={<UsersPage />} />
+              <Route path="/administration/audit" element={<AuditPageView />} />
 
               {/* Coming soon routes */}
               <Route path="/alarms" element={<Navigate to="/alarms/active" replace />} />
@@ -207,8 +220,12 @@ const ProtectedAppShell: React.FC = () => (
               <Route path="/alarms/rules" element={<AlarmRulesPage />} />
               <Route path="/analytics/*" element={<ComingSoonPage />} />
               <Route path="/analytics" element={<ComingSoonPage />} />
-              <Route path="/reports/*" element={<ComingSoonPage />} />
-              <Route path="/reports" element={<ComingSoonPage />} />
+              <Route path="/reports" element={<ReportsLayout />}>
+                <Route index element={<Navigate to="library" replace />} />
+                <Route path="library" element={<ReportLibraryPage />} />
+                <Route path="generated" element={<ReportRunsPage />} />
+                <Route path="schedules" element={<ReportSchedulesPage />} />
+              </Route>
               <Route path="/administration/*" element={<ComingSoonPage />} />
               <Route path="/administration" element={<ComingSoonPage />} />
 

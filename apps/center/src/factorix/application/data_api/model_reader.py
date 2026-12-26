@@ -353,7 +353,7 @@ class ModelReader:
                               after_point=after if kind=="model_field" else None,count=limit,group_models=kind=="model")
         return [{**({"point_id":str(r["point_id"])} if kind=="model_field" else {}),"cursor_id":str(r["model_id"] if kind=="model" else r["point_id"]), "grant":_scope(r,kind).to_dict(),"label":r["name"] if kind=="model" else r["field_path"],
                  "path":r["name"] if kind=="model" else r["name"]+" / "+r["field_path"],
-                 "origin_name":str(r["origin_id"]),"permissions":["models.read","values.read","history.read"]} for r in rows]
+                 "origin_name":str(r["origin_id"]),"permissions":["models.read","values.read","history.read","alarms.read"]} for r in rows]
 
     async def grants_available(self,grants: frozenset[Grant]) -> bool:
         if not grants or any(g.source_kind not in {"model","model_field"} for g in grants):

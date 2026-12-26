@@ -144,3 +144,9 @@ Filter a shared signal key on two Edges and on Center. Compare the Center CSV
 Test a mixed local/remote page boundary and an origin-only request. Verify
 revoked and unmapped rows are still excluded. See test_center_catalog_read_paths.py
 and test_real_pg_picker_same_name_origins_and_missing_identity.
+
+### Health and diagnostic evidence
+
+On each installation, open Administration → Health and storage. Confirm the installation identity, build and role. Compare current resource pressure, connection evidence, peer heartbeat and the independently applied Live and History checkpoints. Check the oldest pending output and traffic observations before and after restoring a stalled destination. Keep unknown intervals separate from observed zero counts. Verify pressure thresholds using isolated counters or a disposable volume. Leave existing process data and delivery backlogs in place.
+
+On an isolated fixture, place a synthetic marker in an error message and connection label. Download the reviewed diagnostic JSON as Administrator. Verify the marker, raw values and secret fields are absent. Check the audit event and request ID, then repeat as a restricted user and verify denial. Keep only sanitized evidence.

@@ -197,6 +197,34 @@ async def test_output_authority_lease_retry_and_revoke(monkeypatch):
             await sql("UPDATE alarm_rules SET revision=2 WHERE id=:rule")
             with pytest.raises(AppError):
                 await worker._prepare(session, row, second)
+            if "report" in await event_routes.available_triggers(session):
+                template, run_id = uuid4(), uuid4()
+                params.update(template=template, run_id=run_id)
+                await sql("""INSERT INTO report_templates(id,tenant_id,owner_id,name,revision,spec)
+                             VALUES(:template,:tenant,:inst,'Fixture',2,'{}')""")
+                report = OutputInput(name="Report", kind="webhook", endpoint="https://receiver.example/events",
+                                     point_ids=[], scope={"report_ids": [str(template)]}, trigger="report", interval_ms=1000)
+                destination, _ = await owner.create(report)
+                await owner.set_state(destination.id, OutputState(state="ACTIVE", revision=1))
+                params["destination"] = destination.id
+                await sql("""UPDATE report_templates SET destination_ids=ARRAY[CAST(:destination AS uuid)]
+                             WHERE id=:template""")
+                await sql("""INSERT INTO report_runs(id,tenant_id,actor_id,template_id,template_name,template_revision,
+                             destination_ids,version,window_start,window_end,snapshot,dedup_key,status,finished_at)
+                             VALUES(:run_id,:tenant,:inst,:template,'Fixture',2,ARRAY[CAST(:destination AS uuid)],1,
+                             now()-interval '1 hour',now(),'{}',:code,'PARTIAL',now())""")
+                report_event = dict(event="report.partial", status="PARTIAL", version=1,
+                                    run_id=str(run_id), template_id=str(template))
+                assert await event_routes.enqueue_report(session, tenant, [destination.id], report_event) == 1
+                assert await event_routes.enqueue_report(session, tenant, [destination.id], report_event) == 0
+                row = await owner.lock(destination.id)
+                delivery = await worker._claim(session, row)
+                raw, _ = await worker._prepare(session, row, delivery)
+                payload = json.loads(raw)
+                assert payload["event_id"] == str(run_id) and "rows" not in payload
+                await sql("UPDATE report_templates SET destination_ids='{}' WHERE id=:template")
+                with pytest.raises(AppError):
+                    await worker._prepare(session, row, delivery)
             await session.rollback()
     finally:
         await engine.dispose()

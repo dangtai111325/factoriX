@@ -99,6 +99,8 @@ class Acknowledge(Revision):
 
 class Sample(Contract):
     at: AwareDatetime
+    cause_id: UUID | None = None
+    cause_label: str | None = Field(default=None,max_length=512)
     source_event_id: str | None = Field(default=None, max_length=256)
     source_at: AwareDatetime | None = None
     value: Scalar = None

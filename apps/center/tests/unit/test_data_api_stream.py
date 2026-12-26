@@ -181,6 +181,7 @@ async def test_slow_writer_and_large_response_are_bounded(connection, monkeypatc
 @pytest.mark.asyncio
 async def test_connection_cleanup_on_malformed_frame(monkeypatch):
     incoming = SimpleNamespace(
+        state=SimpleNamespace(),
         accept=AsyncMock(), close=AsyncMock(), receive=AsyncMock(return_value={"type": "websocket.receive", "text": "bad"}),
     )
     monkeypatch.setattr(live, "_authenticate", AsyncMock(return_value=P))

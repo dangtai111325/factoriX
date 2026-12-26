@@ -15,6 +15,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install -r infrastructure/docker/requirements.txt
+          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/requirements-render.txt
           python -m pip install pytest pytest-asyncio
       - name: Verify single Alembic head
         working-directory: apps/center
@@ -63,6 +64,7 @@ jobs:
       - name: Install Python test and release dependencies
         run: |
           python -m pip install -r infrastructure/docker/requirements.txt
+          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/requirements-render.txt
           python -m pip install -r tools/release/requirements-release.txt
           python -m pip install pytest pytest-asyncio
       - name: Run release, distribution and installation contracts
@@ -134,6 +136,7 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install -r infrastructure/docker/requirements.txt
+          python -m pip install --require-hashes --only-binary=:all: -r infrastructure/docker/requirements-render.txt
           python -m pip install aio-pika taos-ws-py pyyaml pytest pytest-asyncio
       - name: Run Postgres migrations & downgrade round-trip
         env:

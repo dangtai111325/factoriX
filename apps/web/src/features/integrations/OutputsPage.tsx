@@ -12,6 +12,7 @@ import { useConnectivity } from '../../lib/connectivity';
 import { useAuth } from '../auth';
 import { canAccessIntegrations } from './navigation';
 import { OutputForm } from './OutputForm';
+import { IntegrationMetricsCard } from './IntegrationMetricsCard';
 import {
   duplicateOutput, listOutputs, outputDeliveries, outputState, replayDelivery, testOutput,
   type CreatedOutput, type Delivery, type Output, type OutputTrigger,
@@ -185,6 +186,7 @@ function DeliveryContent() {
   }, [id, cursor, refresh]);
   return <section className="space-y-4">
     <h2 className="text-[18px] font-bold">Delivery Monitor</h2>
+    <IntegrationMetricsCard outputId={id} />
     <Card title="Deliveries" subtitle="Review delivery attempts for an output.">
       <label className="block text-[13px] font-semibold">Output
         <select className="fx-input mt-1 w-full" value={id} onChange={e => { setId(e.target.value); setCursors([null]); }}>

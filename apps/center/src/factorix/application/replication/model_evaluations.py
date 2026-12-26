@@ -111,18 +111,18 @@ async def outgoing(session,tenant,trust,proof,after):
                        fields=fields) if fields else None),cursor
 
 
-async def send_page(session,tenant,trust,proof,send):
-    global _progress
+async def prepare_page(session,tenant,trust,proof):
     if not proof or not proof.get("revision"):
-        return
+        return None,None
     binding=(tenant,trust["id"],trust["key_version"],proof["epoch"],proof["policy_revision"],proof["scope_revision"],proof["revision"])
     after=_progress[1] if _progress and _progress[0]==binding else None
     frame,cursor=await outgoing(session,tenant,trust,proof,after)
-    if frame:
-        status=await send(frame.model_dump(mode="json"))
-        if status!=200:
-            return
-    _progress=(binding,cursor)
+    return frame,(binding,cursor)
+
+
+def confirm_page(progress):
+    global _progress
+    _progress=progress
 
 
 async def receive(session,peer,frame: ModelFrame):

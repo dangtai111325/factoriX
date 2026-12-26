@@ -1,0 +1,54 @@
+import { TextInput, Select, DateTimePicker, Checkbox } from '../../components/common/FormControls';
+import React, { useState } from 'react';
+import { Link } from 'react-router-dom';
+import { Button } from '../../components/common/Button';
+import { Card } from '../../components/common/Card';
+import { useInstallation } from '../installation';
+import { useAuth } from '../auth';
+import { adminError, hasPermission } from './adminApi';
+import { useReportAccess } from '../reports/reportApi';
+
+export function SystemSettingsPage() {
+  const { state } = useAuth();
+  const { profile, saveSettings } = useInstallation();
+  const { info: reports } = useReportAccess();
+  const [name, setName] = useState('');
+  const [timezone, setTimezone] = useState('');
+  const [version, setVersion] = useState<number | null>(null);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [busy, setBusy] = useState(false);
+  const allowed = state.status === 'authenticated' && hasPermission(state.user, 'admin.system');
+  if (!allowed) return <Card title="System Settings"><p>Access denied.</p></Card>;
+  if (!profile) return <Card title="System Settings"><p role="status">Installation profile unavailable.</p></Card>;
+  function edit() { if (!profile) return; setName(profile.display_name); setTimezone(profile.timezone); setVersion(profile.version); setError(''); setNotice(''); }
+  async function save() {
+    if (version === null || !name.trim() || !timezone.trim()) return;
+    try { new Intl.DateTimeFormat('en', { timeZone: timezone }).format(); }
+    catch { setError('Enter a valid IANA timezone.'); return; }
+    setBusy(true); setError('');
+    try { await saveSettings({ expected_version: version, display_name: name.trim(), timezone: timezone.trim() }); setVersion(null); setNotice('System settings saved. Stored timestamps are unchanged.'); }
+    catch (err) { setError(adminError(err)); } finally { setBusy(false); }
+  }
+  return <div className="space-y-4">
+    <Card title="System Settings" subtitle="Installation settings and time display.">
+      {version === null ? <div className="space-y-2 text-[13px]"><p>Display name · {profile.display_name}</p><p>Timezone · {profile.timezone}</p>
+        <Button size="sm" variant="outline" onClick={edit}>Edit settings</Button></div> :
+        <div className="space-y-3 text-[13px]"><label className="block">Display name<TextInput className="mt-1" value={name} onChange={e => setName(e.target.value)} /></label>
+          <label className="block">Timezone (IANA)<TextInput className="mt-1" value={timezone} onChange={e => setTimezone(e.target.value)} /></label>
+          <p className="text-xs text-fx-muted">Timezone changes affect display. Stored timestamps and existing schedule definitions remain unchanged.</p>
+          <div className="flex gap-2"><Button disabled={busy} onClick={() => void save()}>Save settings</Button><Button variant="outline" onClick={() => setVersion(null)}>Cancel</Button></div></div>}
+      {error && <p role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+    </Card>
+    <Card title="Date & Time"><p className="text-[13px]">Installation timezone · {profile.timezone}</p>
+      {reports?.capabilities.includes('reports.shifts') && <Link className="text-[#1D63BD] underline text-[13px]" to="/reports/schedules?tab=shifts">Manage production shifts</Link>}
+    </Card>
+    <Card title="System Information"><dl className="grid gap-2 text-[13px] sm:grid-cols-2">
+      {([['Installation', profile.installation_id], ['Role', profile.role], ['Release', profile.release_version || 'Unknown'],
+        ['Schema version', profile.schema_version], ['Settings revision', profile.version]] as const).map(([label, value]) =>
+        <div key={label} className="break-all"><dt className="text-xs text-fx-muted">{label}</dt><dd>{value}</dd></div>)}</dl>
+    </Card>
+    <Card title="System Health"><Link to="/administration/health" className="text-[#1D63BD] underline text-[13px]">Open health and capacity</Link></Card>
+    <Card title="Software Updates"><Link to="/administration/software-updates" className="text-[#1D63BD] underline text-[13px]">View software update status</Link></Card>
+  </div>;
+}

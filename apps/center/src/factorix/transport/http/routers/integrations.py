@@ -36,7 +36,7 @@ _BASE = "/api/v1/integrations"
 _APPS = _BASE + "/applications"
 _APP = _APPS + "/{application_id}"
 _KEYS = _APP + "/keys"
-_SIGNAL_PERMISSIONS = {"signals.read", "values.read", "history.read"}
+_SIGNAL_PERMISSIONS = {"signals.read", "values.read", "history.read","alarms.read"}
 
 
 class _Input(BaseModel):
@@ -123,7 +123,7 @@ class _Admin:
                 available.add("dashboards.read")
             if grant.source_kind in {"model", "model_field"}:
                 available.add("models.read")
-                available.update(("values.read", "history.read"))
+                available.update(("values.read", "history.read","alarms.read"))
             if grant.source_kind == "signal" or (grant.source_kind == "asset" and grant.include_descendants):
                 available.update(_SIGNAL_PERMISSIONS)
         if not scope.permissions <= available:

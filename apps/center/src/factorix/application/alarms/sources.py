@@ -135,4 +135,27 @@ async def readings(session, tenant, rules, now):
                 result[kind, sid] = Sample(
                     at=now, value=health, quality="UNKNOWN" if health == "UNKNOWN" else "GOOD", freshness="FRESH"
                 )
+    # Attach only a proven direct acquisition dependency. A model with competing
+    # upstream causes remains ungrouped; a coincident failure is insufficient.
+    affected = {sid for (kind,sid),sample in result.items() if kind=="signal" and sample.freshness=="STALE"}
+    affected_fields = {sid for (kind,sid),sample in result.items() if kind=="model_field" and sample.quality=="BAD"}
+    if affected or affected_fields:
+        edges=await fetch_all(session,"""WITH targets AS (
+            SELECT unnest(CAST(:ids AS uuid[])) AS point_id,'signal'::text AS kind
+            UNION ALL SELECT unnest(CAST(:fields AS uuid[])),'model_field'
+        ), inputs AS (
+            SELECT point_id,kind,point_id AS signal_id FROM targets WHERE kind='signal'
+            UNION ALL SELECT t.point_id,t.kind,r.ref_id FROM targets t JOIN integration_model_fields i ON i.point_id=t.point_id
+             AND i.tenant_id=:tenant JOIN model_refs r ON r.tenant_id=i.tenant_id AND r.model_id=i.model_id AND r.ref_kind='signal'
+             WHERE t.kind='model_field'
+        ) SELECT x.point_id,x.kind,(array_agg(c.id))[1] AS cause,(array_agg(c.name))[1] AS label
+            FROM inputs x LEFT JOIN signal_bindings b ON b.signal_id=x.signal_id AND b.enabled
+            LEFT JOIN source_fields f ON f.id=b.source_field_id LEFT JOIN acquisition_jobs j ON j.id=f.acquisition_job_id
+            LEFT JOIN connections c ON c.id=j.connection_id AND c.tenant_id=:tenant AND c.status='ACTIVE'
+            GROUP BY x.point_id,x.kind HAVING count(*)=count(c.id) AND count(DISTINCT c.id)=1
+             AND bool_and(c.health IN ('DOWN','OFFLINE','DEGRADED') AND c.last_error IS NOT NULL)""",
+            {"tenant":tenant,"ids":list(affected),"fields":list(affected_fields)})
+        for edge in edges:
+            key=edge["kind"],edge["point_id"]
+            result[key]=result[key].model_copy(update={"cause_id":edge["cause"],"cause_label":edge["label"]})
     return result
