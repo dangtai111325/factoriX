@@ -2,7 +2,8 @@
 
 FACTORIX_LIVE_TRACE=1 writes compact records in batches of at most 32 signals.
 T2/D2 rows are [event digest, signal digest, source_time_us, last_acquired_at_us].
-K2/K5 rows are [client identity digest, event digest]. Other rows contain event digests only. D2 and D5 are successful transactions
+K2/K5 rows are [client identity digest, event digest]. C3 rows are
+[previous event digest, replacement event digest, current-session state]. Other rows contain event digests only. D2 and D5 are successful transactions
 that did not advance the signal. A missing trace is never proof of a discard.
 """
 from __future__ import annotations
@@ -177,5 +178,18 @@ def center_commit(tenant: Any, authorized: list, changed: tuple, *, snapshot: bo
                     yield [key, event]
 
         _emit("K5", tenant, at, "snapshot" if snapshot else "live", keys())
+    except Exception:
+        return
+
+
+def replaced(tenant: Any, previous: Any, replacement: Any, state: str) -> None:
+    """Observe a dirty-map replacement. State describes this session, never delivery or loss."""
+    if not ENABLED or state not in {"PENDING", "IN_FLIGHT", "UNKNOWN"}:
+        return
+    try:
+        old = next(_events(tenant, [previous]), None)
+        new = next(_events(tenant, [replacement]), None)
+        if old and new and old != new:
+            _emit("C3", tenant, time.time_ns() // 1000, "replacement", [[old, new, state]])
     except Exception:
         return
