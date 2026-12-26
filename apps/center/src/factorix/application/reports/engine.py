@@ -8,7 +8,7 @@ from math import ceil
 from factorix.application.alarms import views as alarm_views
 from factorix.application.data_api.history import _points
 from factorix.application.data_api.history_contracts import SeriesInput
-from factorix.application.integration_metrics import BOUNDS_MS, _p95
+from factorix.application.integration_metrics import BOUNDS_MS, delivery_activity, percentile_upper
 from factorix.modules.common import fetch_all
 from factorix.modules.history_repository import get_history_provider
 from factorix.platform.errors import AppError
@@ -173,21 +173,18 @@ async def metrics(session, ctx, source, period):
     minutes = set()
     for r in rows:
         minutes.add(r["bucket"])
-        counters, hist = by_channel.setdefault((r["channel"], r["category"]), ({}, [0] * 10))
+        counters, hist = by_channel.setdefault((r["channel"], r["category"]), ({}, [0] * (len(BOUNDS_MS) + 1)))
         for key in ("succeeded", "failed", "bytes_sent", "retries"):
             counters[key] = counters.get(key, 0) + r[key]
         for i, count in enumerate(r["histogram"]):
             hist[i] += count
     result = []
     for (channel, category), (counters, hist) in by_channel.items():
-        target = ceil(sum(hist) * .99)
-        p99 = None
-        for upper, count in zip(BOUNDS_MS, hist):
-            target -= count
-            if target <= 0 and sum(hist):
-                p99 = upper
-                break
-        for key, value in {**counters, "p95_upper_ms": _p95(hist), "p99_upper_ms": p99}.items():
+        p99 = percentile_upper(hist, 99)
+        p95 = percentile_upper(hist, 95)
+        counters["observations"] = counters.get("succeeded", 0) + counters.get("failed", 0)
+        counters["latency_above_max"] = hist[-1]
+        for key, value in {**counters, "p95_upper_ms": p95, "p99_upper_ms": p99}.items():
             if value is not None:
                 result.append(
                     row_for(
@@ -198,6 +195,17 @@ async def metrics(session, ctx, source, period):
                         "ms" if key in {"p95_upper_ms", "p99_upper_ms"} else None,
                     )
                 )
+    activity = await delivery_activity(session, ctx.tenant, ctx.installation, period.start, period.end)
+    for group in activity:
+        hist = group["histogram"]
+        values = {k: group[k] for k in ("unique_events", "deliveries", "attempts", "retries",
+                                        "succeeded", "best_effort", "failed", "cancelled", "in_flight", "timed_attempts")}
+        values.update(p95_upper_ms=group["p95_upper_ms"], p99_upper_ms=percentile_upper(hist, 99),
+                      latency_above_max=hist[-1])
+        for key, value in values.items():
+            if value is not None:
+                result.append(row_for(source, period.start, f'{group["channel"]}.delivery.{key}',
+                                      value, "ms" if key.endswith("_ms") else None))
     spans = [Segment(start, start + timedelta(minutes=1), 1, 1) for start in sorted(minutes)]
     return result, spans
 

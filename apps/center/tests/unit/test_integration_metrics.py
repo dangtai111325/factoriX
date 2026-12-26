@@ -6,7 +6,7 @@ from uuid import uuid4
 
 import pytest
 
-from factorix.application.integration_metrics import Metrics, _p95
+from factorix.application.integration_metrics import Metrics, _p95, percentile_upper
 from factorix.transport.http import integration_metrics as transport
 
 
@@ -66,4 +66,42 @@ async def test_websocket_failed_frame_and_session_count_without_user_payload(mon
     assert rows["frame"].succeeded == 1 and rows["frame"].failed == 1
     assert rows["frame"].bytes_sent == 2
     assert rows["session"].failed == 1
+    assert not buffer.active_sockets
+
+
+
+def test_percentile_nearest_rank_inclusive_bounds_and_overflow():
+    assert percentile_upper([95, 0, 0, 0, 0, 0, 0, 0, 0, 5], 95) == 10
+    assert percentile_upper([94, 0, 0, 0, 0, 0, 0, 0, 0, 6], 95) is None
+    assert percentile_upper([0] * 10, 99) is None
+    assert percentile_upper([1, 1, 1, 0, 0, 0, 0, 0, 0, 0], 99) == 100
+    with pytest.raises(ValueError):
+        percentile_upper([1], 0)
+
+
+
+@pytest.mark.asyncio
+async def test_three_websocket_sessions_and_failed_rest_count_separately(monkeypatch):
+    buffer = Metrics()
+    monkeypatch.setattr(transport, "metrics", buffer)
+    owner = SimpleNamespace(tenant_id=uuid4(), installation_id=uuid4())
+
+    async def app(scope, receive, send):
+        scope["state"] = {"integration_principal": owner}
+        if scope["type"] == "websocket":
+            await send({"type": "websocket.accept"})
+            await send({"type": "websocket.send", "text": "frame"})
+            await send({"type": "websocket.close", "code": 1000})
+        else:
+            await send({"type": "http.response.start", "status": 503})
+            await send({"type": "http.response.body", "body": b"error"})
+
+    middleware = transport.IntegrationMetrics(app)
+    for _ in range(3):
+        await middleware({"type": "websocket", "path": "/api/integration/v1/stream"}, AsyncMock(), AsyncMock())
+    await middleware({"type": "http", "path": "/api/integration/v1/points"}, AsyncMock(), AsyncMock())
+    buckets = {key[-2:]: value for key, value in buffer.take()}
+    assert buckets["wss", "frame"].succeeded == 3
+    assert buckets["wss", "session"].succeeded == 3
+    assert buckets["api", "catalog"].failed == 1
     assert not buffer.active_sockets

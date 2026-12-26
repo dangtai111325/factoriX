@@ -297,7 +297,37 @@ async def test_metrics_use_measured_minutes_and_histogram_bounds(monkeypatch):
     async def fetch(*args):
         return rows
     monkeypatch.setattr(engine, "fetch_all", fetch)
+    async def no_activity(*args):
+        return []
+    monkeypatch.setattr(engine, "delivery_activity", no_activity)
     result, spans = await engine.metrics(None, SimpleNamespace(tenant=uuid4(), installation=uuid4()),
                                          dict(id=uuid4(), origin_id=uuid4(), label="Integration"), period(3))
     assert coverage(spans, period(3)) == (2 / 3, 60000)
     assert next(r["value"] for r in result if r["metric"].endswith("p99_upper_ms")) == 10000
+
+
+
+@pytest.mark.asyncio
+async def test_integration_report_keeps_durable_delivery_counts_and_latency_separate(monkeypatch):
+    from types import SimpleNamespace
+    from factorix.application.reports import engine
+
+    async def fetch(*args):
+        return [dict(bucket=START, channel="api", category="latest", succeeded=3, failed=1,
+                     bytes_sent=20, retries=0, histogram=[3, 0, 0, 0, 1, 0, 0, 0, 0, 0])]
+
+    async def activity(*args):
+        return [dict(channel="mqtt", unique_events=1, deliveries=2, attempts=3, retries=1,
+                     succeeded=2, best_effort=0, failed=1, cancelled=0, in_flight=0,
+                     timed_attempts=3, histogram=[1, 1, 1, 0, 0, 0, 0, 0, 0, 0], p95_upper_ms=100)]
+
+    monkeypatch.setattr(engine, "fetch_all", fetch)
+    monkeypatch.setattr(engine, "delivery_activity", activity)
+    rows, _ = await engine.metrics(None, SimpleNamespace(tenant=uuid4(), installation=uuid4()),
+                                   dict(id=uuid4(), origin_id=uuid4(), label="Integration"), period(1))
+    values = {row["metric"]: row["value"] for row in rows}
+    assert values["api.latest.observations"] == 4
+    assert values["mqtt.delivery.unique_events"] == 1
+    assert values["mqtt.delivery.attempts"] == 3
+    assert values["mqtt.delivery.retries"] == 1
+    assert values["mqtt.delivery.p99_upper_ms"] == 100
