@@ -26,12 +26,18 @@ class OutputInput(BaseModel):
     point_ids: list[UUID] = Field(max_length=50)
     trigger: Literal["periodic", "change", "alarm", "report"]
     interval_ms: int = Field(ge=1000, le=3600000, strict=True)
+    qos: int | None = Field(default=None, ge=0, le=1, strict=True, description="MQTT only. Defaults to 1.")
+    deadband: float | None = Field(default=None, gt=0, strict=True, allow_inf_nan=False)
 
     @model_validator(mode="after")
     def validate_input(self) -> Self:
         if not self.name.strip() or not self.name.isprintable() or len(set(self.point_ids)) != len(self.point_ids):
             raise ValueError("Use a name and distinct point identifiers.")
+        if self.deadband is not None and self.trigger != "change":
+            raise ValueError("A deadband requires an on-change output.")
         if self.kind == "mqtt":
+            if self.qos == 0 and self.trigger not in {"periodic", "change"}:
+                raise ValueError("Alarm and report deliveries require MQTT QoS 1.")
             if (
                 not self.topic
                 or validate_mqtt_topic(self.topic)
@@ -41,6 +47,8 @@ class OutputInput(BaseModel):
                 raise ValueError("Use a concrete MQTT topic without wildcards.")
             if bool(self.username) != bool(self.password and self.password.get_secret_value()):
                 raise ValueError("Provide both broker credentials or neither.")
+        elif self.qos is not None:
+            raise ValueError("QoS applies to MQTT only.")
         elif any(item is not None for item in (self.topic, self.username, self.password)):
             raise ValueError("Webhook uses its own signing secret.")
         return self
@@ -96,6 +104,8 @@ class Output(BaseModel):
     point_ids: list[UUID]
     trigger: Literal["periodic", "change", "alarm", "report"]
     interval_ms: int
+    qos: Literal[0, 1] | None
+    deadband: float | None
     revision: int
     state: Literal["DRAFT", "ACTIVE", "PAUSED", "REVOKED"]
     created_at: Timestamp

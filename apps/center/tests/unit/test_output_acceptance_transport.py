@@ -174,7 +174,11 @@ async def test_e03_e04_delivery_classification_and_backoff(monkeypatch, status):
 
 
 
-@pytest.mark.parametrize("unsupported", [{"qos": 0}, {"deadband": 2}, {"retain": True}])
+@pytest.mark.parametrize("unsupported", [
+    {"qos": 2}, {"qos": False}, {"qos": "0"}, {"qos": 0, "trigger": "alarm"}, {"qos": 0, "trigger": "report"},
+    {"deadband": 0}, {"deadband": -1}, {"deadband": "2"}, {"deadband": float("nan")}, {"deadband": float("inf")},
+    {"deadband": 2, "trigger": "periodic"}, {"retain": True},
+])
 def test_d02_d03_d05_unsupported_options_cannot_be_silently_accepted(unsupported):
     origin, point = uuid4(), uuid4()
     body = dict(name="Synthetic", kind="mqtt", endpoint="mqtts://broker.example:8883",
@@ -182,4 +186,41 @@ def test_d02_d03_d05_unsupported_options_cannot_be_silently_accepted(unsupported
                 scope=Scope(frozenset({"values.read"}), frozenset({Grant(origin, "signal", point)})).to_dict())
     with pytest.raises(ValidationError) as error:
         OutputInput.model_validate({**body, **unsupported})
-    assert error.value.errors()[0]["type"] == "extra_forbidden"
+    if "retain" in unsupported:
+        assert error.value.errors()[0]["type"] == "extra_forbidden"
+    assert OutputInput.model_validate({**body, "qos": 0, "deadband": 2}).deadband == 2
+    with pytest.raises(ValidationError):
+        OutputInput.model_validate({**body, "kind": "webhook", "endpoint": ENDPOINT, "topic": None, "qos": 1})
+
+
+@pytest.mark.asyncio
+async def test_d03_qos0_local_completion_without_puback(monkeypatch):
+    received = []
+    broker = Broker("fixture", received, True)
+    monkeypatch.setattr(transport, "_PinnedMQTT", lambda *args: broker)
+    monkeypatch.setattr(transport, "resolve", AsyncMock(return_value="192.0.2.1"))
+    output = {"id": uuid4(), "kind": "mqtt", "trigger": "periodic", "endpoint": "mqtts://broker.example",
+              "topic": "fixture", "qos": 0}
+    result = await transport.deliver(output, b"{}", {}, uuid4(), uuid4(), uuid4())
+    assert result == transport.Result("SUCCESS", "BEST_EFFORT")
+    assert received[0][3:] == (0, False) and broker.calls == 0
+    broker.acknowledge = False
+    result = await transport.deliver(output, b"{}", {}, uuid4(), uuid4(), uuid4())
+    assert result == transport.Result("FAILED", "BROKER_UNAVAILABLE")
+    assert len(received) == 2
+    result = await transport.deliver({**output, "trigger": "alarm"}, b"{}", {}, uuid4(), uuid4(), uuid4())
+    assert result == transport.Result("FAILED", "INVALID_CONFIGURATION")
+    assert len(received) == 2
+
+
+def test_d02_deadband_only_suppresses_same_type_numeric_changes():
+    base = dict(point_id="p", origin_id="o", epoch=1, quality="GOOD", freshness="FRESH", usable=True,
+                reason=None, value=0.1, unit="C")
+    assert not worker._outside_deadband([{**base, "value": 0.4}], [base], 0.3)
+    assert worker._outside_deadband([{**base, "value": 0.401}], [base], 0.3)
+    assert worker._outside_deadband([{**base, "value": -0.201}], [base], 0.3)
+    for field, value in (("quality", "BAD"), ("freshness", "STALE"), ("epoch", 2), ("reason", "MISSING"),
+                         ("unit", "K"), ("usable", False), ("value", 0), ("value", None)):
+        assert worker._outside_deadband([{**base, field: value}], [base], 2)
+    for old, new in ((False, True), (True, 1), ("X", "Y")):
+        assert worker._outside_deadband([{**base, "value": new}], [{**base, "value": old}], 2)

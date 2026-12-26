@@ -24,7 +24,7 @@ from .contracts import Delivery, Output, OutputInput, OutputState
 from .transport import MAX_BODY, parse_endpoint, resolve
 
 _FIELDS = """
-o.id,o.name,o.kind,o.endpoint,o.topic,o.scope_json AS scope,o.point_ids,o.trigger,o.interval_ms,
+o.id,o.name,o.kind,o.endpoint,o.topic,o.scope_json AS scope,o.point_ids,o.trigger,o.interval_ms,o.qos,o.deadband,
 o.state,o.revision,o.created_at,o.updated_at,o.last_success_at,o.last_error,
 (SELECT count(*) FROM integration_deliveries d WHERE d.output_id=o.id AND d.status IN ('PENDING','SENDING')) AS pending,
 (SELECT count(*) FROM integration_deliveries d WHERE d.output_id=o.id AND d.status='FAILED') AS failed
@@ -193,9 +193,9 @@ class OutputService:
             self.session,
             """
             INSERT INTO integration_outputs(id,tenant_id,installation_id,name,kind,endpoint,topic,credential_ciphertext,
-                scope_json,point_ids,trigger,interval_ms,state)
+                scope_json,point_ids,trigger,interval_ms,qos,deadband,state)
             VALUES (:id,:tenant,:installation,:name,:kind,:endpoint,:topic,:credential,
-                CAST(:scope AS jsonb),:ids,:trigger,:interval,'DRAFT')
+                CAST(:scope AS jsonb),:ids,:trigger,:interval,:qos,:deadband,'DRAFT')
         """,
             self._params(
                 id=output_id,
@@ -208,6 +208,8 @@ class OutputService:
                 ids=body.point_ids,
                 trigger=body.trigger,
                 interval=body.interval_ms,
+                qos=1 if body.kind == "mqtt" and body.qos is None else body.qos,
+                deadband=body.deadband,
             ),
         )
         return await self.get(output_id), secret
@@ -217,7 +219,7 @@ class OutputService:
         if original.state == "REVOKED":
             raise _conflict()
         fields = original.model_dump(
-            include={"kind", "endpoint", "topic", "scope", "point_ids", "trigger", "interval_ms"}
+            include={"kind", "endpoint", "topic", "scope", "point_ids", "trigger", "interval_ms", "qos", "deadband"}
         )
         return await self.create(OutputInput(name=original.name[:153] + " (copy)", **fields))
 
@@ -241,7 +243,7 @@ class OutputService:
             self.session,
             """
             UPDATE integration_outputs SET state=:state,revision=revision+1,updated_at=now(),next_read_at=now(),
-                last_fingerprint=NULL,last_error=NULL WHERE id=:id
+                last_fingerprint=NULL,last_baseline=NULL,last_error=NULL WHERE id=:id
         """,
             {"state": change.state, "id": output_id},
         )
@@ -305,7 +307,7 @@ class OutputService:
 
     async def replay(self, output_id: UUID, delivery_id: UUID) -> Delivery:
         row = await self.lock(output_id)
-        if row["state"] != "ACTIVE":
+        if row["state"] != "ACTIVE" or row["qos"] == 0:
             raise _conflict()
         if row["trigger"] in {"alarm", "report"}:
             previous = await fetch_one(

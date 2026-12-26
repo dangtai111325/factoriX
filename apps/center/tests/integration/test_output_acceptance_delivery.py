@@ -70,12 +70,12 @@ def owner(session, lab):
     return service.OutputService(session, lab.tenant, lab.node)
 
 
-async def output_for(lab, name, kind="webhook", trigger="periodic"):
+async def output_for(lab, name, kind="webhook", trigger="periodic", **policy):
     scope = Scope(frozenset({"values.read"}), frozenset({Grant(lab.node, "signal", lab.point)}))
     draft = OutputInput(
         name=name, kind=kind, endpoint="mqtts://broker.example:8883" if kind == "mqtt" else "https://sink.example/events",
         topic=f"factorix/{lab.node}/{name}" if kind == "mqtt" else None, trigger=trigger,
-        interval_ms=1000, scope=scope.to_dict(), point_ids=[lab.point],
+        interval_ms=1000, scope=scope.to_dict(), point_ids=[lab.point], **policy,
     )
     async with lab.factory.begin() as session:
         service = owner(session, lab)
@@ -530,3 +530,75 @@ async def test_e03_e06_retry_exhaustion_clears_envelope_and_rejects_replay(monke
             await dest.replay(item.id, failed.id)
         assert (await session.execute(text("SELECT envelope FROM integration_deliveries WHERE id=:id"),
                                      {"id": failed.id})).scalar_one() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["mqtt", "webhook"])
+async def test_d02_deadband_tracks_last_success_across_ticks_and_failures(monkeypatch, lab, kind):
+    item = await output_for(lab, "band", kind=kind, trigger="change", deadband=2)
+    assert item.deadband == 2 and item.qos == (1 if kind == "mqtt" else None)
+    capture = AsyncMock(return_value=Result("SUCCESS"))
+    monkeypatch.setattr(worker, "deliver", capture)
+    read = AsyncMock()
+    monkeypatch.setattr(worker, "read_points", read)
+    for value in (80, 81, 82, 83):
+        read.return_value = [state(lab, value)]
+        await tick(lab, item.id)
+    assert capture.await_count == 2
+    async with lab.factory.begin() as session:
+        output = owner(session, lab)
+        row = await output.lock(item.id)
+        encrypted = row["last_baseline"]
+        assert b'"value":83' not in encrypted
+        raw = service.decrypt_secret(service.get_settings().data_key, encrypted)
+        assert json.loads(raw)["items"][0]["value"] == 83
+        clone, _ = await output.duplicate(item.id)
+        assert (clone.qos, clone.deadband) == (item.qos, item.deadband)
+    read.return_value = [state(lab, 83, "UNCERTAIN")]
+    await tick(lab, item.id)
+    assert capture.await_count == 3
+    read.return_value = [state(lab, 80, "UNCERTAIN")]
+    capture.return_value = Result("FAILED", "BROKER_REJECTED")
+    await tick(lab, item.id)
+    capture.return_value = Result("SUCCESS")
+    await tick(lab, item.id)
+    sent = [json.loads(call.args[1])["items"][0] for call in capture.await_args_list]
+    assert [s["value"] for s in sent] == [80, 83, 83, 80, 80]
+    assert sent[2]["quality"] == "UNCERTAIN"
+    async with lab.factory.begin() as session:
+        output = owner(session, lab)
+        await output.set_state(item.id, OutputState(state="PAUSED", revision=item.revision))
+        assert (await output.lock(item.id))["last_baseline"] is None
+
+
+@pytest.mark.asyncio
+async def test_d03_best_effort_never_replays_or_recovers_an_uncertain_publish(monkeypatch, lab):
+    item = await output_for(lab, "best", kind="mqtt", qos=0)
+    assert item.qos == 0
+    monkeypatch.setattr(worker, "read_points", AsyncMock(return_value=[state(lab, 80)]))
+    capture = AsyncMock(side_effect=[Result("SUCCESS", "BEST_EFFORT"), Result("RETRY", "TRANSPORT_UNAVAILABLE")])
+    monkeypatch.setattr(worker, "deliver", capture)
+    await tick(lab, item.id)
+    async with lab.factory.begin() as session:
+        output = owner(session, lab)
+        assert (await output.get(item.id)).last_error is None
+        delivered, _ = await output.deliveries(item.id, limit=20, after=None)
+        assert delivered[0].last_error is None
+        assert delivered[0].attempt_history[0].reason == "BEST_EFFORT"
+    await tick(lab, item.id)
+    async with lab.factory.begin() as session:
+        output = owner(session, lab)
+        delivered, _ = await output.deliveries(item.id, limit=20, after=None)
+        failed = next(d for d in delivered if d.status == "FAILED")
+        assert failed.attempts == 1 and failed.next_attempt_at is None
+        with pytest.raises(AppError):
+            await output.replay(item.id, failed.id)
+        row = await output.lock(item.id)
+        await output.test(item.id)
+        lease = await worker._claim(session, row)
+        await session.execute(text("UPDATE integration_deliveries SET lease_until=now() WHERE id=:id"),
+                              {"id": lease["id"]})
+        assert await worker._claim(session, row) is None
+        result = await session.execute(text("SELECT status,envelope FROM integration_deliveries WHERE id=:id"),
+                                       {"id": lease["id"]})
+        assert result.one() == ("FAILED", None)

@@ -31,7 +31,8 @@ Một bản tin Live có thể đại diện cho nhiều lần đọc. Dùng l�
 
 ## Cấu hình phía nhận
 
-- **MQTT qua TLS** dùng QoS 1, không bật retain. PUBACK xác nhận broker đã nhận. Kiểm tra thêm bằng subscriber và chống xử lý trùng tại nơi tiêu thụ.
+- **MQTT qua TLS** mặc định dùng QoS 1 và luôn tắt retain. PUBACK xác nhận broker đã nhận. Kiểm tra thêm bằng subscriber và chống xử lý trùng tại nơi tiêu thụ. Khi gửi Latest, có thể chọn QoS 0. Trạng thái BEST_EFFORT chỉ xác nhận gửi cục bộ, không có PUBACK. Lần gửi lỗi hoặc mất xác nhận không được tự thử lại hay phát lại thủ công.
+- **Ngưỡng thay đổi** áp dụng cho cả MQTT và webhook khi chọn gửi theo thay đổi. Với ngưỡng 2 °C, mẫu 82 °C sau lần gửi thành công 80 °C chưa vượt ngưỡng. Mẫu 83 °C được gửi. Thay đổi chất lượng, độ mới, kiểu giá trị và đơn vị vẫn kích hoạt gửi ngay ở kỳ lấy mẫu tiếp theo.
 - **Webhook HTTPS** gửi JSON. Dùng khóa riêng của đích và so sánh chữ ký theo thời gian hằng. Chuỗi ký gồm byte ASCII của `X-Factorix-Timestamp`, một byte dấu chấm và nguyên văn body. Tính HMAC-SHA256 với khóa UTF-8, đối chiếu `X-Factorix-Signature` dạng `v1=<hex>` trước khi giải mã JSON. Áp dụng cửa sổ thời gian phù hợp và lưu ID sự kiện đã xử lý. Ghi riêng ID lần giao và ID lần thử để đối soát.
 - Chỉ trả 2xx sau khi đã tiếp nhận an toàn. 408, 429 và 5xx có thể được gửi lại. Ví dụ, khi hệ thống bận, trả 429 kèm `Retry-After` tính bằng giây. Giữ nguyên khóa chống trùng dù số lần thử thay đổi.
 - Nếu gặp 401, kiểm tra máy, khóa, hạn và trạng thái ứng dụng. Với 403 hoặc 404, kiểm tra cả quyền ứng dụng và phạm vi của Edge. Với 413, chia nhỏ lô hoặc khoảng lịch sử. Với 429 hoặc 503, giảm song song và lùi thời điểm thử lại. Giữ ID yêu cầu và thời gian UTC để đối soát.

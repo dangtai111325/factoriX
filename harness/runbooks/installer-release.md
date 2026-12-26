@@ -10,7 +10,7 @@ Dòng bộ cài online có Agent hỗ trợ OTA trên Linux và Windows x64. Đ�
 
 ## 2. Build và kiểm tra
 
-Bản nguồn v1.1.0 dùng Alembic head \`0039_integration_metrics\`. Đối chiếu head với \`infrastructure/distribution/clean-state-allowlist.json\` và \`release/manifest.json\`. Kiểm tra các phiên bản package và lockfile trong \`tests/distribution/test_distribution_contracts.py\`. CI kiểm hai launcher trên cùng nguồn bằng \`apps/bootstrap/Dockerfile.builder\`. Kết quả build launcher và kiểm thử Windows ACL bằng fixture là bằng chứng kỹ thuật riêng, chưa đủ điều kiện nghiệm thu bộ cài trên hai hệ điều hành.
+Bản nguồn v1.1.0 dùng Alembic head \`0040_output_policy\`. Đối chiếu head với \`infrastructure/distribution/clean-state-allowlist.json\` và \`release/manifest.json\`. Kiểm tra các phiên bản package và lockfile trong \`tests/distribution/test_distribution_contracts.py\`. CI kiểm hai launcher trên cùng nguồn bằng \`apps/bootstrap/Dockerfile.builder\`. Kết quả build launcher và kiểm thử Windows ACL bằng fixture là bằng chứng kỹ thuật riêng, chưa đủ điều kiện nghiệm thu bộ cài trên hai hệ điều hành.
 
 Bộ cài mới cần được kiểm trên instance trống. Với instance cũ có schema khác, lập kế hoạch migration và kiểm thử restore riêng trước khi cập nhật. Giữ bản ZIP gốc để Repair hoặc Resume.
 

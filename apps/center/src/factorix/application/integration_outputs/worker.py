@@ -7,6 +7,7 @@ import json
 import logging
 import random
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from time import monotonic
 from types import SimpleNamespace
 from uuid import uuid4
@@ -39,26 +40,40 @@ def retry_delay(attempt: int, minimum: int | None = None) -> float:
     return min(300.0, max(minimum or 0, base * random.uniform(0.85, 1.15)))
 
 
+_CHANGE_FIELDS = ("point_id", "origin_id", "epoch", "quality", "freshness", "usable", "reason", "value", "unit")
+
+
 def _payload(points) -> tuple[dict, str]:
     items = [item.model_dump(mode="json", exclude={"status"}) for item in points]
-    stable = [
-        {
-            key: item[key]
-            for key in (
-                "point_id",
-                "origin_id",
-                "epoch",
-                "quality",
-                "freshness",
-                "usable",
-                "reason",
-                "value",
-                "unit",
-            )
-        }
-        for item in items
-    ]
+    stable = [{key: item[key] for key in _CHANGE_FIELDS} for item in items]
     return {"event": "latest", "items": items}, hash_token(json.dumps(stable, sort_keys=True, allow_nan=False))
+
+
+def _outside_deadband(current: list[dict], baseline: list[dict], threshold: float) -> bool:
+    if len(current) != len(baseline):
+        return True
+    limit = Decimal(str(threshold))
+    for item, previous in zip(current, baseline):
+        if any(item[key] != previous[key] for key in _CHANGE_FIELDS if key != "value"):
+            return True
+        value, old = item["value"], previous["value"]
+        if type(value) is not type(old):
+            return True
+        if type(value) in (float, int):
+            if abs(Decimal(str(value)) - Decimal(str(old))) > limit:
+                return True
+        elif value != old:
+            return True
+    return False
+
+
+def _changed(output: dict, event: dict, fingerprint: str) -> bool:
+    if fingerprint == output["last_fingerprint"]:
+        return False
+    if not output.get("last_baseline"):
+        return True
+    baseline = json.loads(decrypt_secret(get_settings().data_key, output["last_baseline"]))
+    return _outside_deadband(event["items"], baseline["items"], output["deadband"])
 
 
 def _next_read_at(deadline: datetime, sampled_at: datetime, interval_ms: int) -> datetime:
@@ -83,7 +98,7 @@ async def _sample(session: AsyncSession, output: dict) -> None:
     try:
         points = await read_points(session, output)
         event, fingerprint = _payload(points)
-        if output["trigger"] == "change" and fingerprint == output["last_fingerprint"]:
+        if output["trigger"] == "change" and not _changed(output, event, fingerprint):
             return
         # MQTT Latest is a state projection. A newer sample supersedes an old retry, but
         # inherits its due time so outages do not turn the sampling interval into a retry loop.
@@ -137,7 +152,7 @@ async def _sample(session: AsyncSession, output: dict) -> None:
         await execute(
             session,
             """
-            UPDATE integration_outputs SET last_error=:reason,last_fingerprint=NULL WHERE id=:id
+            UPDATE integration_outputs SET last_error=:reason,last_fingerprint=NULL,last_baseline=NULL WHERE id=:id
         """,
             {"reason": exc.code, "id": output["id"]},
         )
@@ -155,11 +170,12 @@ async def _sample(session: AsyncSession, output: dict) -> None:
 
 async def _claim(session: AsyncSession, output: dict) -> dict | None:
     """All mutations for a destination lock the output row before touching deliveries."""
-    params = {"id": output["id"], "revision": output["revision"]}
+    params = {"id": output["id"], "revision": output["revision"], "best_effort": output.get("qos") == 0}
     await execute(
         session,
         """
-        UPDATE integration_delivery_attempts SET status='RETRY',reason='LEASE_EXPIRED',finished_at=now()
+        UPDATE integration_delivery_attempts SET status=CASE WHEN :best_effort THEN 'FAILED' ELSE 'RETRY' END,
+            reason='LEASE_EXPIRED',finished_at=now()
           WHERE id IN (SELECT lease_id FROM integration_deliveries WHERE output_id=:id
                        AND status='SENDING' AND lease_until<=now())
     """,
@@ -168,7 +184,10 @@ async def _claim(session: AsyncSession, output: dict) -> dict | None:
     await execute(
         session,
         """
-        UPDATE integration_deliveries SET status='PENDING',lease_id=NULL,lease_until=NULL,next_attempt_at=now()
+        UPDATE integration_deliveries SET status=CASE WHEN :best_effort THEN 'FAILED' ELSE 'PENDING' END,
+            lease_id=NULL,lease_until=NULL,next_attempt_at=CASE WHEN :best_effort THEN NULL ELSE now() END,
+            last_error=CASE WHEN :best_effort THEN 'LEASE_EXPIRED' ELSE last_error END,
+            envelope=CASE WHEN :best_effort THEN NULL ELSE envelope END
          WHERE output_id=:id AND status='SENDING' AND lease_until<=now()
     """,
         params,
@@ -272,13 +291,15 @@ async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None
     current = await fetch_one(
         session,
         """
-        SELECT revision FROM integration_outputs WHERE id=:id FOR UPDATE
+        SELECT revision,qos,deadband FROM integration_outputs WHERE id=:id FOR UPDATE
     """,
         params,
     )
     if not current or current["revision"] != delivery["revision"]:
         return
     state = result.status
+    if current["qos"] == 0 and state == "RETRY":
+        state = "FAILED"
     retry = None
     now = datetime.now(timezone.utc)
     if state == "RETRY":
@@ -288,6 +309,7 @@ async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None
     params.update(
         status="PENDING" if state == "RETRY" else state,
         attempt_status=state,
+        best_effort=current["qos"] == 0,
         reason=result.reason,
         next_time=retry,
         http=result.http_status,
@@ -295,8 +317,10 @@ async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None
     changed = await fetch_one(
         session,
         """
-        UPDATE integration_deliveries SET status=:status,updated_at=now(),last_error=:reason,next_attempt_at=:next_time,
-            lease_id=NULL,lease_until=NULL,envelope=CASE WHEN :status IN ('SUCCESS','CANCELLED') THEN NULL ELSE envelope END
+        UPDATE integration_deliveries SET status=:status,updated_at=now(),next_attempt_at=:next_time,
+            last_error=CASE WHEN :status='SUCCESS' THEN NULL ELSE :reason END,
+            lease_id=NULL,lease_until=NULL,
+            envelope=CASE WHEN :best_effort OR :status IN ('SUCCESS','CANCELLED') THEN NULL ELSE envelope END
          WHERE output_id=:id AND id=:delivery AND lease_id=:attempt AND status='SENDING'
         RETURNING id
     """,
@@ -312,10 +336,17 @@ async def _finish(session: AsyncSession, delivery: dict, result: Result) -> None
     """,
         params,
     )
+    # Retain only the confirmed, encrypted snapshot for change detection.
+    track = current["deadband"] is not None and not delivery["test"] and not delivery["replay"]
+    params["baseline"] = delivery["envelope"] if track and state == "SUCCESS" else None
+    params["clear_baseline"] = result.reason == "ACCESS_CHANGED"
+    params["reset"] = params["clear_baseline"] or (track and state in {"FAILED", "CANCELLED"})
     await execute(
         session,
         """
-        UPDATE integration_outputs SET last_error=:reason,
+        UPDATE integration_outputs SET last_error=CASE WHEN :status='SUCCESS' THEN NULL ELSE :reason END,
+            last_baseline=CASE WHEN :clear_baseline THEN NULL ELSE COALESCE(:baseline,last_baseline) END,
+            last_fingerprint=CASE WHEN :reset THEN NULL ELSE last_fingerprint END,
             last_success_at=CASE WHEN :status='SUCCESS' THEN now() ELSE last_success_at END
          WHERE id=:id
     """,

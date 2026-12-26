@@ -46,11 +46,12 @@ for building both indexes on large existing outboxes. Check the baseline with
 
 ## Integration and reporting migrations in 1.1.0
 
-The series starts at 0031 after the 0030 outbox migration. Apply the linear chain through `0039_integration_metrics` with the installation migration role. The normal API role needs the resulting runtime grants. Keep both roles distinct.
+The series starts at 0031 after the 0030 outbox migration. Apply the linear chain through `0040_output_policy` with the installation migration role. The normal API role needs the resulting runtime grants. Keep both roles distinct.
 
 - 0031–0033 introduce application credentials, forwarding consent and stable Model field identity.
 - 0034–0035 add outbound deliveries and consent for Model results.
 - 0036–0037 add incident transitions and delivery events.
 - 0038–0039 add report snapshots, artifacts, schedules and minute-level integration counters.
+- 0040 adds MQTT QoS, numeric change thresholds and encrypted baselines. Downgrade is blocked while a custom policy exists.
 
 Check the actual head, runtime grants, startup validation and catalog round trip on each role. Run upgrade/downgrade/re-upgrade only on disposable PostgreSQL fixtures. Existing installations with a different schema cannot take the same-schema OTA route. Follow [installer qualification](../../runbooks/installer-release.md) and the documented recovery procedure before operating a persistent deployment.

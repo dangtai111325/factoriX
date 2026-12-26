@@ -182,7 +182,7 @@ class _PinnedMQTT(mqtt.Client):
         return socket.create_connection(self._pin, timeout=self.connect_timeout)
 
 
-def _mqtt(destination: Destination, pin: str, topic: str, raw: bytes, output_id: UUID, credential: dict) -> Result:
+def _mqtt(destination: Destination, pin: str, topic: str, raw: bytes, output_id: UUID, credential: dict, qos: int = 1) -> Result:
     client = _PinnedMQTT(destination, pin, "fx-" + output_id.hex)
     if credential.get("username"):
         client.username_pw_set(credential["username"], credential["password"])
@@ -203,10 +203,13 @@ def _mqtt(destination: Destination, pin: str, topic: str, raw: bytes, output_id:
             return Result("FAILED", "BROKER_REJECTED")
         if not connected:
             return Result("RETRY", "BROKER_TIMEOUT")
-        result = client.publish(topic, raw, qos=1, retain=False)
+        result = client.publish(topic, raw, qos=qos, retain=False)
         while not result.is_published() and time.monotonic() < deadline:
             if client.loop(timeout=0.1) != mqtt.MQTT_ERR_SUCCESS:
-                return Result("RETRY", "BROKER_UNAVAILABLE")
+                return Result("FAILED" if qos == 0 else "RETRY", "BROKER_UNAVAILABLE")
+        if qos == 0:
+            # Local send completion is the only evidence available without a PUBACK.
+            return Result("SUCCESS", "BEST_EFFORT") if result.is_published() else Result("FAILED", "SEND_TIMEOUT")
         return Result("SUCCESS") if result.is_published() else Result("RETRY", "PUBACK_TIMEOUT")
     finally:
         client.disconnect()
@@ -222,7 +225,10 @@ async def deliver(output: dict, raw: bytes, credential: dict, event_id: UUID, de
             if output["kind"] == "webhook":
                 headers = webhook_headers(credential["secret"], raw, event_id, delivery_id, attempt_id, int(time.time()))
                 return await _webhook(target, pin, raw, headers)
-            return await asyncio.to_thread(_mqtt, target, pin, output["topic"], raw, output["id"], credential)
+            qos = output.get("qos", 1)
+            if qos not in (0, 1) or (qos == 0 and output.get("trigger") not in {"periodic", "change"}):
+                return Result("FAILED", "INVALID_CONFIGURATION")
+            return await asyncio.to_thread(_mqtt, target, pin, output["topic"], raw, output["id"], credential, qos)
     except AppError as exc:
         return Result("RETRY", "DNS_UNAVAILABLE") if exc.status == 503 else Result("FAILED", "ENDPOINT_DENIED")
     except (httpx.HTTPError, OSError) as exc:
