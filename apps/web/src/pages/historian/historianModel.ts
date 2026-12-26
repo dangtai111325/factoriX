@@ -530,7 +530,7 @@ export function provenanceSummary(s: Pick<Series, 'provenance' | 'readOnly' | 'f
   if (!isReplicatedSeries(s) && !isLatestOnlySeries(s)) return null;
   const parts: string[] = [];
   const origin = p?.origin_label || p?.origin_installation_id;
-  if (origin) parts.push(`Edge ${origin}`);
+  if (origin) parts.push(/^edge\b/i.test(origin) ? origin : `Edge ${origin}`);
   if (p?.link_status) parts.push(`link ${p.link_status}`);
   if (isLatestOnlySeries(s)) parts.push('replication LATEST (snapshot only; history not replicated)');
   else if (p?.effective_mode) parts.push(`replication ${p.effective_mode}`);

@@ -41,3 +41,8 @@ export function curlExample(endpoint: Pick<Endpoint, 'method' | 'path'>, origin:
     : '';
   return 'curl --fail-with-body -X ' + endpoint.method + ' -H "Authorization: Bearer $FACTORIX_API_KEY"' + body + ' ' + quoteShell(url);
 }
+
+export function modelLatestExample(modelId: string, origin: string) {
+  if (!/^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i.test(modelId)) throw new Error('Invalid model ID');
+  return curlExample({ method: 'GET', path: '/models/' + modelId + '/latest' }, origin);
+}

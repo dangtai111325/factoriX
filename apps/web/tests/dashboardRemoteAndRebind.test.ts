@@ -192,6 +192,8 @@ test('historian LATEST policy helpers explain snapshot-only replication', () => 
   };
   assert.equal(isLatestOnlySeries(s), true);
   const summary = provenanceSummary(s);
+  const edge = provenanceSummary({ ...s, provenance: { ...s.provenance, origin_label: 'Edge 02' } });
+  assert.equal(edge?.split(' · ')[0], 'Edge 02');
   assert.ok(summary && summary.includes('Plant A Edge'));
   assert.match(summary || '', /LATEST/);
   assert.match(summary || '', /history not replicated/i);

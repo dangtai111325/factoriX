@@ -166,8 +166,8 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                 <span className="inline-flex items-center gap-1">
                   <Clock className="w-3.5 h-3.5 text-slate-400" /> every {sampleLabel(info.sample_ms)}
                 </span>
-                <span>{info.field_count} fields</span>
-                <span>{info.ref_count} references</span>
+                <span>{info.field_count} {info.field_count === 1 ? 'field' : 'fields'}</span>
+                <span>{info.ref_count} {info.ref_count === 1 ? 'reference' : 'references'}</span>
                 {info.machines.length > 0 && <span>Resources: {info.machines.join(', ')}</span>}
               </div>
             </>

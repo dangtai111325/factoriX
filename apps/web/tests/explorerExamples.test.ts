@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { activeApplication } from '../src/features/integrations/explorerApi';
-import { curlExample, safeExample } from '../src/features/integrations/explorerExamples';
+import { curlExample, modelLatestExample, safeExample } from '../src/features/integrations/explorerExamples';
 
 const key = {
   id: 'key-id', prefix: 'prefix', issued_at: '2026-12-01T00:00:00Z',
@@ -40,4 +40,12 @@ test('cURL examples use placeholders and an environment variable', () => {
   const post = curlExample({ method: 'POST', path: '/points/latest' }, 'https://example.test');
   assert.match(post, /point_ids/);
   assert.match(post, /REPLACE_POINT_ID/);
+});
+
+test('model cURL uses the current serving identity and an environment variable for the key', () => {
+  const id = 'abcd0000-0000-4210-8000-0123456789ab';
+  const command = modelLatestExample(id, 'https://plant.test');
+  assert.ok(command.includes('https://plant.test/api/integration/v1/models/' + id + '/latest'));
+  assert.ok(command.includes('Bearer $FACTORIX_API_KEY'));
+  assert.throws(() => modelLatestExample('../private', 'https://plant.test'));
 });
