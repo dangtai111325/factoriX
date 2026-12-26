@@ -90,9 +90,10 @@ async def source_page(
 ):
     if not 1 <= limit <= 200:
         raise ValueError("limit must be between 1 and 200")
-    terms = [
-        unicodedata.normalize("NFD", t).replace("đ", "d") for t in re.findall(r"[^\W\d_]+[ -]+\d+\b|\S+", q.lower())
-    ]
+    # Peers can share a machine code but use "KF 301", "KF-301" or "KF_301"
+    # in display paths. Normalize search only. Keep IDs and labels intact.
+    normalized = re.sub(r"[ _–—-]+", " ", q.lower()).strip()
+    terms = [unicodedata.normalize("NFD", t).replace("đ", "d") for t in re.findall(r"[^\W\d_]+ \d+\b|\S+", normalized)]
     args = dict(
         tenant=tenant,
         node=node,
@@ -106,8 +107,8 @@ async def source_page(
         model=model,
         path=path,
         ids=ids,
-        accents=_ACCENTS,
-        ascii=_ASCII,
+        accents=_ACCENTS + "-_–—",
+        ascii=_ASCII + "    ",
     )
     visible = []
     while len(visible) <= limit:

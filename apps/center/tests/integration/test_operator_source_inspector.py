@@ -167,7 +167,11 @@ async def test_two_edges_each_450_sources_with_colliding_original_ids():
             for number in (1, 2):
                 data = {k: uuid4() for k in ("origin", "otid", "fleet", "trust", "credential", "asset", "mapped", "im")}
                 data.update(
-                    tenant=tenant, label="Edge 0" + str(number), ids=original, points=[uuid4() for _ in original]
+                    tenant=tenant,
+                    label="Edge 0" + str(number),
+                    ids=original,
+                    points=[uuid4() for _ in original],
+                    machine="Máy nghiền KF-301" if number == 1 else "Máy nghiền KF 301",
                 )
                 edge_ids.append(data["origin"])
                 for sql in (
@@ -182,7 +186,7 @@ async def test_two_edges_each_450_sources_with_colliding_original_ids():
                     """INSERT INTO replica_identity_map(id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id)
                        VALUES(:im,:tenant,:origin,:otid,'resource',:asset,:mapped)""",
                     """INSERT INTO replica_resources(center_id,tenant_id,origin_installation_id,origin_id,type_key,code,name)
-                       VALUES(:mapped,:tenant,:origin,:asset,'machine','KF-301','Máy nghiền KF-301')""",
+                       VALUES(:mapped,:tenant,:origin,:asset,'machine','KF-301',:machine)""",
                     """INSERT INTO replica_identity_map(id,tenant_id,origin_installation_id,origin_tenant_id,kind,origin_id,center_id)
                        SELECT gen_random_uuid(),:tenant,:origin,:otid,'signal',source,point
                        FROM unnest(CAST(:ids AS uuid[]),CAST(:points AS uuid[])) x(source,point)""",
@@ -212,7 +216,11 @@ async def test_two_edges_each_450_sources_with_colliding_original_ids():
             assert len({r["source_id"] for r in rows}) == 450
             for origin in edge_ids:
                 assert len(await scan(origin=origin, q="KF-301")) == 450
-            assert len(await scan(q="Edge 02 KF-301")) == 450
+            for name in ("KF-301", "KF 301", "KF_301"):
+                assert len(await scan(q=name)) == 900
+                scoped = await scan(q="Edge 02 " + name)
+                assert len(scoped) == 450
+                assert {row["origin_id"] for row in scoped} == {edge_ids[1]}
             await session.execute(
                 text(
                     "UPDATE peer_trust SET state='REVOKED',revoked_at=now() WHERE tenant_id=:tenant AND peer_installation_id=:origin"
