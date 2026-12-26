@@ -6,6 +6,8 @@ Five fixed human roles map to server-enforced route permissions. Administrators 
 
 Resolve the authenticated user, current fixed role and permission required by the route. Check server authorization as well as menu visibility. Edge and Center identify installation roles separately from user roles.
 
+The last active Administrator cannot be disabled or demoted. Look for USER_UPDATE_DENIED with LAST_ADMIN and the actor and target IDs. Successful role changes, account disablement and password reset revoke existing sessions. Verify these changes against the user audit rather than the navigation state.
+
 ## Source
 
 - [permissions.py](../../../apps/center/src/factorix/platform/permissions.py)

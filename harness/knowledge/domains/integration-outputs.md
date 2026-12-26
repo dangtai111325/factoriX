@@ -17,6 +17,8 @@ POST /api/v1/integrations/outputs accepts optional numeric fields. GET on the sa
 
 Pause an active webhook and wait for pending tests and in-flight attempts to finish. POST /api/v1/integrations/outputs/{output_id}/rotate-secret accepts the current revision as a positive integer in the JSON body. The route requires administrator access and protected transport. It is available for DRAFT and PAUSED webhooks. A stale revision, active route or busy destination returns 409. The response contains the updated output and a one-time webhook_secret. Replace the receiver key before sending a test or resuming delivery. There is no overlap period. The receiver must reject the old key. Eligible queued alarm and report events retain their IDs, attempt counts and expiry, and use the new key on the next attempt.
 
+For an MQTT Latest retry, a newer snapshot may replace the pending body while retaining the original due time. If the value returns inside the deadband after a lost acknowledgement, the worker still replaces the transient value. Event routes and attempted webhook deliveries retain their retry identity.
+
 ## Source
 
 - [integration_outputs.py](../../../apps/center/src/factorix/transport/http/routers/integration_outputs.py)
@@ -29,8 +31,9 @@ Pause an active webhook and wait for pending tests and in-flight attempts to fin
 ## Tests
 
 - [test_integration_outputs.py](../../../apps/center/tests/unit/test_integration_outputs.py)
+- [test_output_acceptance_transport.py](../../../apps/center/tests/unit/test_output_acceptance_transport.py)
 - [test_integration_metrics.py](../../../apps/center/tests/unit/test_integration_metrics.py)
-- [test_integration_outputs.py](../../../apps/center/tests/integration/test_integration_outputs.py)
+- [test_integration_outputs.py](../../../apps/center/tests/integration/test_integration_outputs.py)\n- [test_output_acceptance_delivery.py](../../../apps/center/tests/integration/test_output_acceptance_delivery.py)
 - [test_integration_metrics.py](../../../apps/center/tests/integration/test_integration_metrics.py)
 
 ## Evidence boundary

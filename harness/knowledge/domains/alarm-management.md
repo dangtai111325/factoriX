@@ -6,6 +6,8 @@ Rule authoring, preview and revision history at the owner, signal capture and ev
 
 Check the rule owner, revision, source quality, condition and timing before interpreting a transition. ACK and return to normal are separate incident events. Check exact rule scope when routing an event to a destination.
 
+The bell and Alarm summary widget use the same scoped counts. A rule remains tied to the installation, source and epoch. Verify fresh evidence after an epoch change before treating old observations as current.
+
 ## Source
 
 - [alarms.py](../../../apps/center/src/factorix/transport/http/routers/alarms.py)
@@ -18,7 +20,7 @@ Check the rule owner, revision, source quality, condition and timing before inte
 
 - [test_alarm_evaluator.py](../../../apps/center/tests/unit/test_alarm_evaluator.py)
 - [test_fleet_optional_transfer.py](../../../apps/center/tests/unit/test_fleet_optional_transfer.py)
-- [test_alarm_lifecycle.py](../../../apps/center/tests/integration/test_alarm_lifecycle.py)
+- [test_alarm_lifecycle.py](../../../apps/center/tests/integration/test_alarm_lifecycle.py)\n- [test_alarm_counts.py](../../../apps/center/tests/integration/test_alarm_counts.py)
 - [alarmRuleModel.test.ts](../../../apps/web/tests/alarmRuleModel.test.ts)
 
 ## Evidence boundary

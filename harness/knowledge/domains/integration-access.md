@@ -6,6 +6,8 @@ Each enabled application has scoped grants and revocable credentials. Edge owner
 
 Start with the application grant, then check the resource owner and origin. A replica must still belong to the paired peer, epoch and policy revision. Batch signal consent applies to at most 100 explicitly selected signals in one transaction.
 
+The one-time secret dialog is bound to the current authorized session. When connectivity drops, keep the reveal only in memory for that session. Closing the dialog or changing the user clears it. Copying requires a deliberate action. Never log, persist or reconstruct a secret from metadata.
+
 ## Source
 
 - [integrations.py](../../../apps/center/src/factorix/transport/http/routers/integrations.py)

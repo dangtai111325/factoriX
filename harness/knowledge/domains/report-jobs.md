@@ -6,6 +6,10 @@ Versioned templates and shifts, supported history-mode selection, time-window ca
 
 Resolve template revision and shift bounds, then inspect each input history mode, coverage, run state and rendered artifact. Check run access and the current grants on each input when diagnosing an external download.
 
+A ratio accepts ordered numerator and denominator pairs. The engine sums compatible totals on common evidence before dividing. Reject duplicate contributors, incompatible units and counters that would need unverified allocation across an interval boundary. A model snapshot requires an exact receipt, field, epoch and revision. Missing provenance cannot prove batch identity or a counter reset.
+
+Inspect REPORT_SCHEDULE_SKIPPED and REPORT_SCHEDULE_CAUGHT_UP in the audit log after an interruption. The worker checks disk pressure before historical reads and before publishing artifacts. At 95% it returns REPORT_STORAGE_CRITICAL. A new run is needed after space is available. The PDF renderer uses the bundled FactoriX logo. Custom company logos require separate approval and storage.
+
 ## Source
 
 - [reports.py](../../../apps/center/src/factorix/transport/http/routers/reports.py)
@@ -21,7 +25,7 @@ Resolve template revision and shift bounds, then inspect each input history mode
 - [test_report_calculations.py](../../../apps/center/tests/unit/test_report_calculations.py)
 - [test_report_render.py](../../../apps/center/tests/unit/test_report_render.py)
 - [test_external_reports.py](../../../apps/center/tests/unit/test_external_reports.py)
-- [test_reports.py](../../../apps/center/tests/integration/test_reports.py)
+- [test_reports.py](../../../apps/center/tests/integration/test_reports.py)\n- [test_report_acceptance.py](../../../apps/center/tests/integration/test_report_acceptance.py)
 - [test_external_report_download.py](../../../apps/center/tests/integration/test_external_report_download.py)
 - [reportModel.test.ts](../../../apps/web/tests/reportModel.test.ts)
 

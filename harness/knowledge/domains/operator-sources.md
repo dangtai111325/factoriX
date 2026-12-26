@@ -6,6 +6,8 @@ UUID-keyset search and save-time re-resolution, committed model evidence and per
 
 Resolve by serving UUID even when two Edges use identical source labels. Page through the chosen scope and verify it again at save. For a formula, use the committed evaluation and its recorded inputs.
 
+Model search paginates server-side. Check the selected resource scope and origin before opening a field from another consumer. On Knowledge Graph, the visible count reflects the expanded tree. A historian bucket average summarizes evidence over its interval and does not represent an individual sample.
+
 ## Source
 
 - [data_sources.py](../../../apps/center/src/factorix/application/data_sources.py)

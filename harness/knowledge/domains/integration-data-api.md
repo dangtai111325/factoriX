@@ -6,6 +6,8 @@ Public discovery and OpenAPI describe v1. Scoped reads project points, topology,
 
 Compare the point serving UUID with its origin installation and original UUID. Inspect the advertised history modes before requesting a range. Explorer selects an enabled application and invokes its scoped handlers.
 
+Batch Latest reads revalidate credentials before and after reading. A WebSocket subscription can share overlapping reads within one principal. A committed change wakes due subscriptions without skipping the configured minimum interval. Model snapshot history uses committed field outcomes and the matching evaluation receipt. An unavailable receipt is not a Latest fallback.
+
 ## Source
 
 - [__init__.py](../../../apps/center/src/factorix/transport/http/data_api_v1/__init__.py)

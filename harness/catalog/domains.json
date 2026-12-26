@@ -1053,7 +1053,7 @@
     "tests": [
       "tests/release/test_release_builder.py"
     ],
-    "summary": "Demo V1 installer-only: harness/runbooks/installer-release.md and COMMERCIALIZATION_BACKLOG.md define current build, installation, verification and deferred work. tools.release builds from exact clean committed VPS source with dedicated Buildx, official pinned dependencies and strict ZIP inventory/manifest checks. Linux acceptance promotes the canonical app-only ZIP; tools.release.owner build from native Windows transfers and verifies it, exporting two byte-identical platform names with checksums and commit metadata. Native Windows acceptance and real browser flows are independent evidence. No updater IPC, Agent, signing, GHCR or metadata required for this demo; the OTA implementation and contracts remain under the historical OTA runbook."
+    "summary": "Build the online installer from a clean VPS commit with pinned dependencies. Verify the app-only ZIP, manifest and checksum aliases. Linux installation and native Windows acceptance require separate evidence. OTA-capable media include a channel-pinned trust root and Agent. Application updates require the same schema. Follow the installer and OTA runbooks for signing, distribution and recovery. Historical installer-only packages require their original media for repair."
   },
   {
     "id": "deployment-configuration",
@@ -1181,11 +1181,13 @@
     ],
     "tests": [
       "apps/center/tests/unit/test_integration_outputs.py",
+      "apps/center/tests/unit/test_output_acceptance_transport.py",
       "apps/center/tests/unit/test_integration_metrics.py",
       "apps/center/tests/integration/test_integration_outputs.py",
+      "apps/center/tests/integration/test_output_acceptance_delivery.py",
       "apps/center/tests/integration/test_integration_metrics.py"
     ],
-    "summary": "Destination management, durable event/value work, delivery attempts and retry eligibility. Scope is checked again at delivery. Metrics measure activity and acknowledged deliveries at named boundaries.",
+    "summary": "Scoped MQTT and HTTPS delivery, durable events, best-effort telemetry, change thresholds and webhook key rotation. Distinguish unique events, delivery attempts, retries and broker acknowledgement.",
     "aliases": [
       "webhook",
       "MQTT output",
@@ -1215,9 +1217,10 @@
       "apps/center/tests/unit/test_alarm_evaluator.py",
       "apps/center/tests/unit/test_fleet_optional_transfer.py",
       "apps/center/tests/integration/test_alarm_lifecycle.py",
+      "apps/center/tests/integration/test_alarm_counts.py",
       "apps/web/tests/alarmRuleModel.test.ts"
     ],
-    "summary": "Rule authoring, preview and revision history at the owner, signal capture and evaluation, incident clear/ACK lifecycle, owner-aware replication and optional event destinations. Public alarm reads intersect the app and source grants.",
+    "summary": "Owner-side rules, source quality, epoch, ACK and clear lifecycle. Replication preserves the origin. Alarm summary counts follow the same scope in the bell and dashboard. Public reads require app and source grants.",
     "aliases": [
       "alarm rules",
       "acknowledge",
@@ -1252,10 +1255,11 @@
       "apps/center/tests/unit/test_report_render.py",
       "apps/center/tests/unit/test_external_reports.py",
       "apps/center/tests/integration/test_reports.py",
+      "apps/center/tests/integration/test_report_acceptance.py",
       "apps/center/tests/integration/test_external_report_download.py",
       "apps/web/tests/reportModel.test.ts"
     ],
-    "summary": "Versioned templates and shifts, supported history-mode selection, time-window calculations, schedules, leased runs and private rendered artifacts. External report metadata and downloads are authorized on the current run and its inputs.",
+    "summary": "Versioned templates, shifts, scoped history, combined ratios, schedules, leased runs and private artifacts. Check current grants and disk pressure before publication. External downloads require current access to the run and inputs.",
     "aliases": [
       "báo cáo",
       "ca sản xuất",

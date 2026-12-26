@@ -341,7 +341,9 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 - Schema v2 là strict: runtime cũ hơn có thể từ chối khi ghi/validate document đã dùng `custom_symbols`, `custom_symbol_id`, `display_binding_ids` hay `anchor_geometry`. Vì vậy không rollback riêng backend hoặc frontend sau khi đã có document dùng trường mới; cần giữ runtime hiểu schema mới, hoặc khôi phục revision trước tính năng qua quy trình được hỗ trợ.
 - Ở chế độ xem, chọn biến dashboard, khoảng thời gian và tốc độ làm mới; `Kiosk` dành cho màn hình giám sát. Chọn `Ad Hoc Trend`, `View data` hoặc toàn màn hình widget khi menu loại widget đó có hỗ trợ.
 
-### Từ điển đầy đủ 49 Loại Widget (8 nhóm)
+<a id="từ-điển-đầy-đủ-49-loại-widget-8-nhóm"></a>
+
+### Từ điển đầy đủ 50 loại widget (8 nhóm)
 
 | Nhóm | Mã `type` | Tên hiển thị | Mô tả chức năng chính |
 | :--- | :--- | :--- | :--- |
@@ -351,7 +353,8 @@ Vào `Dashboard` → `New dashboard`. Hộp thoại hiện có **hai điểm b�
 | | `bullet` | Bullet indicator | Thước Bullet hiển thị giá trị thực, vạch mục tiêu và dải định tính |
 | | `range_indicator` | Range & deviation | Giá trị hiện tại đặt trong dải vận hành cho phép và điểm mục tiêu |
 | | `value_grid` | Value grid | Lưới thẻ số liệu gọn nhẹ cho nhiều nguồn không đồng nhất |
-| **Status (1)** | `status` | Status | Đèn/nhãn trạng thái ánh xạ giá trị sang nhãn chữ và màu sắc |
+| **Status (2)** | `status` | Status | Đèn/nhãn trạng thái ánh xạ giá trị sang nhãn chữ và màu sắc |
+| | `alarm_summary` | Alarm summary | Đếm sự cố đang hoạt động và cần xử lý trong phạm vi được xem. Không cần gán tín hiệu. |
 | **Trend (6)** | `timeseries` | Time series | Đồ thị đường/vùng/bậc/cột tối đa 20 chuỗi từ Historian |
 | | `state_timeline` | State timeline | Dải màu trạng thái theo thời gian, mỗi chuỗi 1 hàng |
 | | `sparkline_matrix` | Sparkline matrix | Bảng gọn có đồ thị sparkline nội tuyến và giá trị mới nhất |

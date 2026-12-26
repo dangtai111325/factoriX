@@ -100,19 +100,21 @@ Khi đăng xuất, luồng dữ liệu của cùng phiên sẽ đóng ở lần 
 
 ### Tài khoản và quyền
 
-Trong Administration, mở Users & Roles để xem tài khoản và quyền của từng vai trò cố định. Quản trị viên có thể tạo tài khoản, đổi vai trò, vô hiệu hóa hoặc đặt lại mật khẩu theo các điều khiển được cấp. Kiểm tra vai trò và tài khoản đích trước khi xác nhận. Chỉ dùng kết nối HTTPS khi nhập mật khẩu. Các thao tác quản trị được kiểm tra quyền ở máy chủ và ghi audit.
+Trong Administration, mở Users & Roles để xem tài khoản và quyền của từng vai trò cố định. Quản trị viên có thể tạo tài khoản, đổi vai trò, vô hiệu hóa hoặc đặt lại mật khẩu theo các điều khiển được cấp. Kiểm tra vai trò và tài khoản đích trước khi xác nhận. Chỉ dùng kết nối HTTPS khi nhập mật khẩu. Máy chủ kiểm quyền và ghi nhật ký. Đổi vai trò, khóa hoặc đặt lại mật khẩu làm hết hiệu lực phiên cũ của tài khoản đích. Nếu chỉ còn một Administrator hoạt động, máy chủ chặn thao tác khóa hoặc hạ vai trò. Trong Audit Log, tìm `USER_UPDATE_DENIED` và mã `LAST_ADMIN` để đối chiếu người thực hiện và tài khoản đích.
 
-Audit Log hỗ trợ lọc theo thời gian và sự kiện. Chi tiết hiển thị bản tóm tắt giới hạn, tránh đưa mật khẩu, khóa truy cập và nội dung nhạy cảm vào ghi chú. Dùng System Settings để xem múi giờ của installation và thông tin hệ thống. System Health cung cấp tình trạng và bằng chứng chẩn đoán theo quyền hiện có.
+Audit Log hỗ trợ lọc theo thời gian và sự kiện. Chi tiết hiển thị bản tóm tắt giới hạn, tránh đưa mật khẩu, khóa truy cập và nội dung nhạy cảm vào ghi chú. Dùng System Settings để xem múi giờ của installation và thông tin hệ thống. Trong Administration → Health, đối chiếu phiên bản, mã build và thời gian đo. Khi không có bằng chứng, chỉ số hiển thị Unknown. Mức dùng đĩa từ 80% là cảnh báo, từ 95% là nghiêm trọng. Khi tải chẩn đoán, kiểm tra khoảng thời gian và đối chiếu request ID của tệp với sự kiện `SYSTEM_DIAGNOSTICS_DOWNLOADED`. Tệp JSON chỉ chứa metadata và số đo được phép.
 
 ### Cảnh báo
 
 Alarms hiển thị sự cố đang hoạt động và các sự cố đã hết điều kiện nhưng còn chờ ACK. Mở chi tiết để xem nguồn, chất lượng, thời điểm, diễn biến và ghi chú. ACK ghi người thực hiện và không tự xóa điều kiện cảnh báo. Rules cho phép người có quyền chỉnh quy tắc tại installation sở hữu. Dùng Preview với mẫu thử trước khi lưu và nhập lý do khi thay đổi quy tắc đang có sự cố. Lịch sử giữ thời điểm phát sinh và thời điểm nhận riêng biệt.
 
+Biểu tượng chuông và widget Alarm summary trên Dashboard cùng đếm các sự cố trong phạm vi bạn được xem. Kiểm tra máy phát sinh, ca và trạng thái ACK trong Alarms trước khi xử lý. Khi nguồn bị mất hoặc đổi thế hệ, xem bằng chứng mới trước khi diễn giải giá trị cũ.
+
 Với Signal hoặc Model field, chọn Inspect data để xem nguồn và bằng chứng hiện có. Các nguồn hệ thống và kết nối có thông tin riêng trong chi tiết cảnh báo.
 
 ### Báo cáo
 
-Reports gồm thư viện mẫu, báo cáo đã tạo và lịch chạy. Chọn nguồn có lịch sử phù hợp khi cấu hình khối. Nguồn chỉ có giá trị mới nhất không đáp ứng báo cáo lịch sử. Với KPI tỷ lệ, chọn tử số rồi mẫu số, kiểm tra đơn vị, cửa sổ và phương pháp tích phân hoặc chênh lệch bộ đếm. Preview dùng dữ liệu mẫu và không tạo tệp báo cáo. Mở Generated Reports để kiểm tra trạng thái, độ bao phủ, lỗi và tải PDF hoặc CSV khi tệp sẵn có và tài khoản có quyền. Lịch chạy và ca sản xuất dùng múi giờ đã chọn, có thể xem trước các cửa sổ trước khi lưu.
+Reports gồm thư viện mẫu, báo cáo đã tạo và lịch chạy. Chọn nguồn có lịch sử phù hợp khi cấu hình khối. Nguồn chỉ có giá trị mới nhất không đáp ứng báo cáo lịch sử. Với KPI tỷ lệ, thêm từng cặp tử số rồi mẫu số, theo thứ tự công suất và sản lượng của từng nhà máy. Kiểm tra đơn vị và chọn tích phân hoặc chênh lệch bộ đếm. Hệ thống chia tổng tử số cho tổng mẫu số trên thời gian có bằng chứng chung. Không dùng lại cùng một nguồn trong nhiều cặp. Preview dùng dữ liệu mẫu và không tạo tệp báo cáo. Mở Generated Reports để kiểm tra trạng thái, độ bao phủ, lỗi và tải PDF hoặc CSV khi tệp sẵn có và tài khoản có quyền. Lịch chạy và ca sản xuất dùng múi giờ đã chọn. Xem ba kỳ tiếp theo trước khi lưu. Nếu máy nghỉ, chọn bỏ qua hoặc bù một kỳ. Xem Audit Log để kiểm tra lý do. Nếu nhận `REPORT_STORAGE_CRITICAL`, kiểm tra dung lượng và giải phóng chỗ trước khi tạo lại báo cáo. Hệ thống không xóa telemetry để nhường chỗ cho báo cáo.
 
 ### Đo thời gian hiển thị trong đợt thử
 
