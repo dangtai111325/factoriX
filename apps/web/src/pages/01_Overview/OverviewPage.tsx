@@ -280,9 +280,9 @@ const Metric: React.FC<{ label: string; value: React.ReactNode; hint?: React.Rea
   title,
 }) => (
   <div className="p-3 bg-slate-50/70 rounded-lg border border-slate-100 min-w-0" title={title}>
-    <div className="text-[10px] leading-snug text-[#657794] uppercase font-semibold">{label}</div>
+    <div className="text-[12px] leading-snug text-fx-muted uppercase font-semibold">{label}</div>
     <div className="text-[18px] font-bold text-[#111B37] mt-1 tabular-nums truncate">{value}</div>
-    {hint ? <div className="text-[10px] text-[#657794] mt-0.5 truncate">{hint}</div> : null}
+    {hint ? <div className="text-[12px] text-fx-muted mt-0.5 [overflow-wrap:anywhere]">{hint}</div> : null}
   </div>
 );
 
@@ -1021,14 +1021,14 @@ export const OverviewPage: React.FC = () => {
                 </span>
               </div>
 
-              <p className="mt-2 text-[11px] text-[#657794]">
+              <p className="mt-2 text-[12px] text-fx-muted">
                 {measuredAt ? `History snapshot ${timeAgo(measuredAt)}${historyStale ? ' · Stale: showing the last successful measurement' : ''}` : 'History measurement unavailable'}
                 {overviewLoadFailed && stats ? ' · Showing last successful data' : ''}
               </p>
 
               {showChart && (
                 <div className="mt-4">
-                  <div className="mb-1.5 flex items-center justify-between text-[11px] text-[#657794]">
+                  <div className="mb-1.5 flex flex-wrap gap-1 items-center justify-between text-[12px] text-fx-muted">
                     <span>Data points per hour (last 24 h)</span>
                     <span className="font-mono tabular-nums">Peak {formatCount(maxHour)} pts/h</span>
                   </div>
@@ -1050,7 +1050,7 @@ export const OverviewPage: React.FC = () => {
                       </div>
                     ))}
                   </div>
-                  <div className="mt-1.5 flex justify-between text-[10px] text-[#94A3B8]">
+                  <div className="mt-1.5 flex justify-between text-[12px] text-fx-muted">
                     <span>24 h ago</span>
                     <span>now</span>
                   </div>
@@ -1183,7 +1183,7 @@ export const OverviewPage: React.FC = () => {
                       {conn.degraded > 0 ? 'Degraded connections reported; individual details unavailable.' : 'Current connection health is incomplete.'}
                     </p>
                   ) : (
-                    <div className="flex items-center gap-2 text-[12px] text-[#0DBA67] py-3">
+                    <div className="flex items-center gap-2 text-[12px] text-emerald-700 py-3">
                       <ShieldCheck className="w-4 h-4 shrink-0" aria-hidden="true" />
                       <span>No degraded connections.</span>
                     </div>
@@ -1202,7 +1202,7 @@ export const OverviewPage: React.FC = () => {
                         <div className="text-[11px] text-[#657794] truncate" title={item.last_error || undefined}>
                           {item.last_error || 'No error reported'}
                         </div>
-                        <div className="text-[10px] text-[#94A3B8] flex items-center gap-1.5 mt-0.5">
+                        <div className="text-[12px] text-fx-muted flex items-center gap-1.5 mt-0.5">
                           <Timer className="w-3 h-3" aria-hidden="true" />
                           {item.last_success_at ? `Last good ${timeAgo(item.last_success_at)}` : 'No successful read yet'}
                         </div>

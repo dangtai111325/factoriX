@@ -1331,7 +1331,7 @@ export const FactoryStructurePage: React.FC = () => {
             </div>
             <p
               id="hierarchy-tree-keys"
-              className="px-3 py-1.5 text-[10px] leading-snug text-[#94A3B8] border-t border-[#E3EAF3] bg-[#F9FAFD]"
+              className="px-3 py-1.5 text-[12px] leading-snug text-fx-muted border-t border-[#E3EAF3] bg-[#F9FAFD]"
               title="Keyboard: arrows move and expand, Home / End jump, * expands the level, a letter jumps to a name, For local resources, F2 edits, Insert adds at the nearest available parent and Delete asks to archive."
             >
               ↑↓←→ · * expand level · {selectedIsMirrored ? 'Read-only Edge branch' : 'F2 edit · Ins add · Del archive'}
@@ -1408,7 +1408,7 @@ export const FactoryStructurePage: React.FC = () => {
                               {label}
                             </span>
                             <span
-                              className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${qualityChipClass(quality)}`}
+                              className={`text-[12px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${qualityChipClass(quality)}`}
                               title={QUALITY_HINT[quality]}
                             >
                               {QUALITY_LABEL[quality]}
@@ -1421,12 +1421,12 @@ export const FactoryStructurePage: React.FC = () => {
                                 <span className="text-xs font-normal text-[#657794] ml-1">{sig.unit}</span>
                               )}
                             </span>
-                            <span className="text-[10px] text-[#94A3B8] shrink-0" title={sig.lastUpdated ? formatTimestamp(sig.lastUpdated) : undefined}>
+                            <span className="text-[12px] text-fx-muted shrink-0" title={sig.lastUpdated ? formatTimestamp(sig.lastUpdated) : undefined}>
                               {sig.lastUpdated ? timeAgo(sig.lastUpdated) : '—'}
                             </span>
                           </div>
                           {sig.key && sig.key !== label && (
-                            <div className="text-[10px] font-mono text-[#94A3B8] truncate mt-0.5">{sig.key}</div>
+                            <div className="text-[12px] font-mono text-fx-muted truncate mt-0.5">{sig.key}</div>
                           )}
                         </button>
                       );
@@ -1694,7 +1694,7 @@ export const FactoryStructurePage: React.FC = () => {
                               <span className="block truncate font-semibold text-[#111B37]">
                                 {edge.from_name || edge.from_id}
                               </span>
-                              <span className="block truncate text-[10px] font-mono text-[#657794]" title={edge.from_path || ''}>
+                              <span className="block truncate text-[12px] font-mono text-fx-muted" title={edge.from_path || ''}>
                                 {edge.from_path || edge.from_code}
                               </span>
                             </button>
@@ -1725,9 +1725,9 @@ export const FactoryStructurePage: React.FC = () => {
                             >
                               <span className="block truncate font-semibold text-[#111B37]">
                                 {edge.to_name || edge.to_id}{' '}
-                                <span className="font-mono text-[10px] text-[#657794]">{edge.to_code}</span>
+                                <span className="font-mono text-[12px] text-fx-muted">{edge.to_code}</span>
                               </span>
-                              <span className="block truncate text-[10px] font-mono text-[#657794]" title={edge.to_path || ''}>
+                              <span className="block truncate text-[12px] font-mono text-fx-muted" title={edge.to_path || ''}>
                                 {edge.to_path}
                               </span>
                             </button>
@@ -1749,7 +1749,7 @@ export const FactoryStructurePage: React.FC = () => {
               )}
               {selectedReferencePaths.length > 0 && (
                 <div className="pt-2 border-t border-[#E3EAF3] text-[11px] text-[#657794] space-y-0.5">
-                  <span className="block text-[#94A3B8] text-[10px] uppercase font-bold">All paths for {selectedResource.name}</span>
+                  <span className="block text-fx-muted text-[12px] uppercase font-bold">All paths for {selectedResource.name}</span>
                   {selectedReferencePaths.map((item) => (
                     <p key={item.relationId} className="break-all font-mono" title={item.path}>
                       {item.path}

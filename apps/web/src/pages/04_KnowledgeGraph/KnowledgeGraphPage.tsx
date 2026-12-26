@@ -799,7 +799,7 @@ export const KnowledgeGraphPage: React.FC = () => {
   if (resources.length === 0 && loadState !== 'ready') {
     return (
       <div className="space-y-3">
-        <h1 className="fx-page-title">Knowledge Graph</h1>
+        <h1 className="fx-page-title [overflow-wrap:anywhere]">Knowledge Graph</h1>
         <div className="fx-card border border-[#E3EAF3]">
           <LoadStateNotice subject="the asset model" />
         </div>
@@ -810,7 +810,7 @@ export const KnowledgeGraphPage: React.FC = () => {
   if (resources.length === 0) {
     return (
       <div className="space-y-3">
-        <h1 className="fx-page-title">Knowledge Graph</h1>
+        <h1 className="fx-page-title [overflow-wrap:anywhere]">Knowledge Graph</h1>
         <p className="fx-page-subtitle">
           The graph is drawn from the asset model. Add a top-level resource and the levels below it in Asset
           Hierarchy first.
@@ -850,7 +850,7 @@ export const KnowledgeGraphPage: React.FC = () => {
     <div className="space-y-4 animate-in fade-in duration-200 pb-8">
       <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div className="min-w-0">
-          <nav aria-label="Graph scope" className="flex flex-wrap items-center gap-1 mb-1 text-xs text-[#64748B]">
+          <nav aria-label="Graph scope" className="flex flex-wrap items-center gap-1 mb-1 text-xs text-fx-muted [overflow-wrap:anywhere]">
             {focus ? (
               <>
                 <button type="button" onClick={() => focusOn(null)} className="hover:underline">
@@ -873,7 +873,7 @@ export const KnowledgeGraphPage: React.FC = () => {
               <span>{roots.length === 1 ? roots[0].name : `${roots.length} top-level resources`}</span>
             )}
           </nav>
-          <h1 className="fx-page-title">{focus ? `Knowledge Graph: ${focus.name}` : 'Knowledge Graph'}</h1>
+          <h1 className="fx-page-title [overflow-wrap:anywhere]">{focus ? `Knowledge Graph: ${focus.name}` : 'Knowledge Graph'}</h1>
             <p className="fx-page-subtitle">
               Visible in tree · {viewResources.length} {viewResources.length === 1 ? 'resource' : 'resources'} · {groupCount}{' '}
               {groupCount === 1 ? 'resource with data' : 'resources with data'} · {signalTotal}{' '}
@@ -883,8 +883,8 @@ export const KnowledgeGraphPage: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
-          <div className="relative">
-            <Search className="w-3.5 h-3.5 absolute left-2.5 top-2.5 text-[#94A3B8]" aria-hidden="true" />
+          <div className="relative w-52 max-w-full">
+            <Search className="w-4 h-4 absolute left-3 top-2.5 text-fx-muted pointer-events-none" aria-hidden="true" />
             <input
               type="search"
               value={query}
@@ -896,20 +896,11 @@ export const KnowledgeGraphPage: React.FC = () => {
               }}
               aria-label="Find a resource in the graph by name or code"
               placeholder="Find asset or Edge…"
-              className="h-8 w-48 pl-8 pr-9 rounded-xl border border-[#CBD5E1] bg-white text-xs font-semibold text-[#0B2545] placeholder:font-normal placeholder:text-[#94A3B8] focus:outline-none focus:ring-2 focus:ring-[#2A82E7]/20 focus:border-[#2A82E7]"
+              className="fx-input !pl-9"
             />
-            {normalizedQuery && (
-              <span
-                aria-live="polite"
-                title={`${matchedIds.size} matching resource(s)`}
-                className="absolute right-2 top-1.5 px-1 rounded text-[10px] font-bold text-[#475569] bg-[#F1F5F9]"
-              >
-                {matchIndex < 0 ? matches.length : (matchIndex + 1) + '/' + matches.length}
-              </span>
-            )}
           </div>
           {normalizedQuery && (
-            <div className="flex items-center gap-1 text-xs text-slate-700">
+            <div className="flex flex-wrap items-center gap-1 text-xs text-slate-700">
               <button type="button" aria-label="Previous graph match" title="Previous (Shift+Enter)"
                 disabled={!matches.length} onClick={() => jumpToMatch(-1)}
                 className="rounded border border-slate-300 bg-white p-1.5 hover:bg-slate-100 disabled:opacity-50">
@@ -920,9 +911,16 @@ export const KnowledgeGraphPage: React.FC = () => {
                 className="rounded border border-slate-300 bg-white p-1.5 hover:bg-slate-100 disabled:opacity-50">
                 <ChevronRight size={16} />
               </button>
-              <span aria-live="polite" className="max-w-52 truncate">
-                {currentMatch ? [currentMatch.originLabel, currentMatch.name].filter(Boolean).join(' · ')
-                  : matches.length ? 'Enter to zoom' : 'No matches'}
+              <span aria-live="polite" className="flex min-w-0 items-center gap-2">
+                {matches.length > 0 && (
+                  <span className="rounded bg-[#F1F5F9] px-1 font-bold text-fx-body tabular-nums">
+                    {matchIndex < 0 ? matches.length + (matches.length === 1 ? ' match' : ' matches') : (matchIndex + 1) + '/' + matches.length}
+                  </span>
+                )}
+                <span className="max-w-52 truncate" title={currentMatch?.name}>
+                  {currentMatch ? [currentMatch.originLabel, currentMatch.name].filter(Boolean).join(' · ')
+                    : matches.length ? 'Enter to zoom' : 'No matches'}
+                </span>
               </span>
             </div>
           )}
@@ -967,7 +965,7 @@ export const KnowledgeGraphPage: React.FC = () => {
 
       <nav aria-label="Graph navigation" className="flex flex-wrap gap-2">
         <Button type="button" size="sm" variant="secondary" disabled={!back.length} onClick={goBack}>Back</Button>
-        <select className="h-8 rounded-control border border-[#D4DFEC] bg-white px-2 text-[12px] text-[#334568]" aria-label="Graph origin" value={origin} onChange={e=>{remember();setOrigin(e.target.value);setRevealId('');setOpened(new Set());setSelected(null);
+        <select className="h-8 min-w-0 max-w-full rounded-control border border-[#D4DFEC] bg-white px-2 text-[12px] text-[#334568]" aria-label="Graph origin" value={origin} onChange={e=>{remember();setOrigin(e.target.value);setRevealId('');setOpened(new Set());setSelected(null);
           setLayoutTrigger(value => value + 1);setSearchParams({}, {replace: true});}}>
           <option value="">All origins</option>{[...origins].map(([id,label])=><option key={id} value={id}>{label}</option>)}</select>
       </nav>
@@ -981,7 +979,7 @@ export const KnowledgeGraphPage: React.FC = () => {
       )}
 
       <div className="relative h-[560px] md:h-[720px] rounded-2xl border border-[#CBD5E1] bg-[#F8FAFC] shadow-sm overflow-hidden flex">
-        <div ref={canvasRef} className="flex-1 h-full relative">
+        <div ref={canvasRef} className="flex-1 min-w-0 h-full relative">
           <ReactFlow
             nodes={nodes}
             edges={edges}
@@ -1039,7 +1037,7 @@ export const KnowledgeGraphPage: React.FC = () => {
             )}
           </ReactFlow>
 
-          <div className="absolute bottom-3 left-14 right-2 w-fit bg-white/95 backdrop-blur-sm px-3 py-1.5 rounded-xl border border-[#E2E8F0] shadow-sm flex flex-wrap items-center gap-3 text-[11px] font-medium text-[#475569] pointer-events-none">
+          <div className="absolute bottom-3 left-14 right-2 w-fit max-w-[calc(100%-4rem)] bg-white/95 backdrop-blur-sm px-3 py-1.5 rounded-xl border border-[#E2E8F0] shadow-sm flex flex-wrap items-center gap-3 text-[12px] font-medium text-[#475569] pointer-events-none">
             <span className="flex items-center gap-1.5">
               <span className="w-2.5 h-2.5 rounded bg-[#64748B]" />
               Resource (contains)
@@ -1074,11 +1072,11 @@ export const KnowledgeGraphPage: React.FC = () => {
         {selected && (
           <aside
             aria-label="Details"
-            className="absolute inset-0 w-full md:relative md:inset-auto md:w-96 bg-white border-l border-[#E2E8F0] h-full flex flex-col p-4 shadow-xl z-20 animate-in slide-in-from-right duration-200 overflow-y-auto"
+            className="absolute inset-0 w-full lg:relative lg:inset-auto lg:w-96 bg-white border-l border-[#E2E8F0] h-full flex flex-col p-4 shadow-xl z-20 animate-in slide-in-from-right duration-200 overflow-y-auto"
           >
             <div className="flex items-start justify-between gap-2 pb-3 border-b border-[#E2E8F0]">
               <div className="min-w-0">
-                <span className="text-[10px] uppercase px-2 py-0.5 rounded bg-[#F1F5F9] text-[#475569] font-semibold">
+                <span className="text-[12px] uppercase px-2 py-0.5 rounded bg-[#F1F5F9] text-[#475569] font-semibold">
                   {selected.kind === 'resource' && drawerResource
                     ? resourceTypeLabel(drawerResource.type)
                     : selected.kind === 'telemetryGroup'
@@ -1099,7 +1097,7 @@ export const KnowledgeGraphPage: React.FC = () => {
                 type="button"
                 onClick={() => setSelected(null)}
                 aria-label="Close details"
-                className="p-1 rounded-md text-[#64748B] hover:text-[#0B2545] hover:bg-[#E2E8F0] transition-colors"
+                className="p-2 rounded-md text-fx-muted hover:text-[#0B2545] hover:bg-[#E2E8F0] transition-colors"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -1125,7 +1123,7 @@ export const KnowledgeGraphPage: React.FC = () => {
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[#64748B]">Origin Edge</span>
-                      <span className="font-semibold text-[#0B2545]">{selected.originLabel || selected.fleetInstallationId || '—'}</span>
+                      <span className="font-semibold text-[#0B2545] text-right [overflow-wrap:anywhere]">{selected.originLabel || selected.fleetInstallationId || '—'}</span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[#64748B]">Link status</span>
@@ -1134,7 +1132,7 @@ export const KnowledgeGraphPage: React.FC = () => {
                     {selected.originInstallationId && (
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-[#64748B]">Origin installation</span>
-                        <span className="font-mono text-[10px] text-[#0B2545] break-all text-right">{selected.originInstallationId}</span>
+                        <span className="font-mono text-[12px] text-[#0B2545] break-all text-right">{selected.originInstallationId}</span>
                       </div>
                     )}
                   </div>
@@ -1172,7 +1170,7 @@ export const KnowledgeGraphPage: React.FC = () => {
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[#64748B]">Origin Edge</span>
-                      <span className="font-semibold text-[#0B2545]">{selected.originLabel || selected.fleetInstallationId || '—'}</span>
+                      <span className="font-semibold text-[#0B2545] text-right [overflow-wrap:anywhere]">{selected.originLabel || selected.fleetInstallationId || '—'}</span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-[#64748B]">Link status</span>
@@ -1248,7 +1246,7 @@ export const KnowledgeGraphPage: React.FC = () => {
                         {drawerResource.originInstallationId && (
                           <div className="flex items-center justify-between gap-3">
                             <span className="text-[#64748B]">Origin installation</span>
-                            <span className="font-mono text-[10px] text-[#0B2545] break-all text-right">
+                            <span className="font-mono text-[12px] text-[#0B2545] break-all text-right">
                               {drawerResource.originInstallationId}
                             </span>
                           </div>
@@ -1322,7 +1320,7 @@ export const KnowledgeGraphPage: React.FC = () => {
                   <div className="flex items-center justify-between gap-2">
                     <span className="font-semibold text-[#0B2545]">Connections and data models</span>
                     {drawerExpansion ? (
-                      <button type="button" onClick={() => collapse(drawerResource.id)} className="text-[#2A82E7] hover:underline">
+                      <button type="button" onClick={() => collapse(drawerResource.id)} className="text-blue-700 hover:underline">
                         Hide
                       </button>
                     ) : (
@@ -1330,7 +1328,7 @@ export const KnowledgeGraphPage: React.FC = () => {
                         type="button"
                         onClick={() => void expand(drawerResource.id)}
                         disabled={expanding === drawerResource.id}
-                        className="inline-flex items-center gap-1 text-[#2A82E7] hover:underline disabled:opacity-60"
+                        className="inline-flex items-center gap-1 text-blue-700 hover:underline disabled:opacity-60"
                       >
                         {expanding === drawerResource.id ? (
                           <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
@@ -1341,13 +1339,13 @@ export const KnowledgeGraphPage: React.FC = () => {
                       </button>
                     )}
                   </div>
-                  <p className="text-[11px] text-[#64748B]">
+                  <p className="text-[12px] text-fx-muted">
                     {drawerExpansion
                       ? `${drawerExpansion.connections} ${drawerExpansion.connections === 1 ? 'connection' : 'connections'} and ${drawerExpansion.models} ${drawerExpansion.models === 1 ? 'data model' : 'data models'} linked to this resource and the resources around it.`
                       : 'Adds the connections that collect this data and the data models that use it.'}
                   </p>
                   {expandError && expanding === null && !drawerExpansion && (
-                    <p role="alert" className="text-[11px] text-red-600">
+                    <p role="alert" className="text-[12px] text-red-700">
                       {expandError}
                     </p>
                   )}
@@ -1373,23 +1371,23 @@ export const KnowledgeGraphPage: React.FC = () => {
                                 {label}
                               </button>
                               {sig.key && sig.key !== label && (
-                                <div className="text-[10px] text-slate-500 font-mono truncate">{sig.key}</div>
+                                <div className="text-[12px] text-fx-muted font-mono truncate">{sig.key}</div>
                               )}
                             </div>
-                            <div className="text-right shrink-0">
+                            <div className="text-right min-w-0 max-w-[55%] [overflow-wrap:anywhere]">
                               <div className="font-mono font-bold text-xs text-[#0B2545]">
                                 {formatCurrentSignalValue(sig.value, sig.quality)}
                                 {sig.unit && formatCurrentSignalValue(sig.value, sig.quality) !== '—' ? (
-                                  <span className="font-sans font-normal text-[10px] text-slate-500 ml-1">{sig.unit}</span>
+                                  <span className="font-sans font-normal text-[12px] text-fx-muted ml-1">{sig.unit}</span>
                                 ) : null}
                               </div>
                               <div
                                 title={QUALITY_HINT[quality]}
-                                className={`text-[10px] font-semibold ${
+                                className={`text-[12px] font-semibold ${
                                   quality === 'GOOD'
-                                    ? 'text-emerald-600'
+                                    ? 'text-emerald-700'
                                     : quality === 'UNCERTAIN'
-                                      ? 'text-amber-600'
+                                      ? 'text-amber-800'
                                       : quality === 'NO_DATA' ||
                                           quality === 'DISABLED' ||
                                           quality === 'PAUSED' ||

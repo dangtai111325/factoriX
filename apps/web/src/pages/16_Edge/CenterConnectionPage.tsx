@@ -95,7 +95,7 @@ export const CenterConnectionPage: React.FC = () => {
     // Sharing drafts are initialized when opening the editor, never by background requests.
     return () => setStatus(data);
   }, []);
-  const { load, loading, refreshStatus } = useStatusRefresh(
+  const { load, loading, refreshStatus, failure } = useStatusRefresh(
     read, editOpen || allowOpen || connectOpen || sharingOpen || disconnectOpen || actionPending,
   );
 
@@ -103,7 +103,7 @@ export const CenterConnectionPage: React.FC = () => {
     return (
       <div className="max-w-2xl mx-auto py-12">
         <Card className="p-6 space-y-3">
-          <h1 className="text-[18px] font-bold text-[#111B37]">Center Mode Active</h1>
+          <h1 className="fx-page-title">Center Mode Active</h1>
           <p className="text-[13px] text-[#657794]">
             This installation is configured as <strong>Center</strong>. Manage paired Edge nodes from Edge Instances.
           </p>
@@ -115,13 +115,21 @@ export const CenterConnectionPage: React.FC = () => {
     );
   }
 
+  const errorBanner = error && (
+    <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">
+      {error}
+    </div>
+  );
+
   const copyText = async (label: string, val: string) => {
+    setError(null);
+    setNotice(null);
     try {
       await navigator.clipboard.writeText(val);
       setCopiedKey(label);
       setTimeout(() => setCopiedKey(null), 2000);
     } catch {
-      setNotice(`Copy failed — select manually: ${val}`);
+      setError('Copy failed. Select the text and copy it manually.');
     }
   };
 
@@ -161,12 +169,16 @@ export const CenterConnectionPage: React.FC = () => {
 
   const handleRevokeInvite = async () => {
     setInvitePending(true);
+    setError(null);
+    setNotice(null);
     try {
       await revokeSyncPairingCode();
       notifyCatalogChanged('edge');
       setInvite(null);
       setNotice('Pairing code revoked.');
       await load();
+    } catch (err) {
+      setError(err instanceof Error ? translateApiError(err) : 'Could not revoke the pairing code.');
     } finally {
       setInvitePending(false);
     }
@@ -217,9 +229,11 @@ export const CenterConnectionPage: React.FC = () => {
   const handleTest = async () => {
     setActionPending(true);
     setError(null);
+    setNotice(null);
     try {
       const res = await testCenterConnection();
-      setNotice(res.reachable && res.tls_verified ? 'Center reachable and TLS certificate verified.' : 'Center probe failed.');
+      if (res.reachable && res.tls_verified) setNotice('Center reachable and TLS certificate verified.');
+      else setError('Center probe failed.');
     } catch (err) {
       setError(err instanceof Error ? translateApiError(err) : 'Center probe failed.');
     } finally {
@@ -279,6 +293,7 @@ export const CenterConnectionPage: React.FC = () => {
   };
 
   const preparePairingScope = () => {
+    setError(null);
     setScopeDraft(status?.export_scope ?? DEFAULT_SCOPE);
     sharingCatalog.reload();
   };
@@ -290,6 +305,7 @@ export const CenterConnectionPage: React.FC = () => {
     }
     setScopeDraft(status.export_scope);
     sharingCatalog.reload();
+    setError(null);
     setSharingOpen(true);
   };
 
@@ -311,30 +327,28 @@ export const CenterConnectionPage: React.FC = () => {
         </div>
       )}
       {refreshStatus}
-      {error && (
-        <div role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-2.5 text-[13px] text-red-700">
-          {error}
-        </div>
-      )}
+      {!editOpen && !allowOpen && !connectOpen && !sharingOpen && errorBanner}
 
       {/* Local Edge Identity Card */}
       <Card className="p-5 space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex items-center gap-2">
-              <h2 className="text-[16px] font-bold text-[#111B37]">{profile?.display_name || status?.display_name || 'Edge Installation'}</h2>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h2 className="[overflow-wrap:anywhere] text-[16px] font-bold text-[#111B37]">{profile?.display_name || status?.display_name || 'Edge Installation'}</h2>
               <Badge variant="neutral">Edge</Badge>
-              {status?.paired ? (
+              {!status || failure ? (
+                <Badge variant="neutral">{loading ? 'Checking…' : 'Unknown'}</Badge>
+              ) : status.paired ? (
                 <Badge variant={connection.variant}>{connection.label}</Badge>
               ) : (
                 <Badge variant="neutral">Unpaired</Badge>
               )}
             </div>
             <p className="mt-1 text-[12px] text-[#657794]">
-              Installation ID: <code className="font-mono text-[#111B37]">{profile?.installation_id || status?.installation_id}</code>
+              Installation ID: <code className="font-mono text-[#111B37] break-all">{profile?.installation_id || status?.installation_id}</code>
             </p>
           </div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             {rename && (
               <Button
                 variant="secondary"
@@ -342,6 +356,7 @@ export const CenterConnectionPage: React.FC = () => {
                 icon={<Edit2 className="w-3.5 h-3.5" />}
                 onClick={() => {
                   setEditName(profile?.display_name || '');
+                  setError(null);
                   setEditOpen(true);
                 }}
               >
@@ -367,7 +382,7 @@ export const CenterConnectionPage: React.FC = () => {
               <ShieldCheck className="w-4 h-4 text-[#0B2545]" aria-hidden="true" />
               SHA-256 Certificate Fingerprint (verify on Center during pairing)
             </div>
-            <code className="mt-1 block font-mono text-[11px] text-[#111B37] break-all">
+            <code className="mt-1 block font-mono text-[12px] text-[#111B37] break-all">
               {profile?.tls_fingerprint || status?.tls_fingerprint}
             </code>
           </div>
@@ -379,6 +394,8 @@ export const CenterConnectionPage: React.FC = () => {
         <Card className="p-8 flex items-center justify-center gap-2 text-[13px] text-[#657794]">
           <Loader2 className="w-4 h-4 animate-spin" /> Loading connection state…
         </Card>
+      ) : failure ? (
+        <Button variant="secondary" onClick={() => void load()}>Retry</Button>
       ) : !status?.paired ? (
         <Card className="p-6 space-y-4">
           <h3 className="text-[15px] font-bold text-[#111B37]">Not paired to a Center</h3>
@@ -386,7 +403,7 @@ export const CenterConnectionPage: React.FC = () => {
             This Edge can continue collecting, storing, and visualizing data without a Center.{manageSync && ' When ready, choose a pairing mode below.'}
           </p>
           {status?.active_invite && (
-            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] text-amber-800 flex items-center justify-between gap-2">
+            <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-[12px] text-amber-800 flex flex-wrap items-center justify-between gap-2">
               <span>An active pairing invite is open until {new Date(status.active_invite.expires_at).toLocaleTimeString()}.</span>
               {manageSync && (
                 <Button variant="secondary" size="sm" onClick={() => void handleRevokeInvite()} disabled={invitePending}>
@@ -421,7 +438,7 @@ export const CenterConnectionPage: React.FC = () => {
       ) : (
         <Card className="p-6 space-y-4">
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
+            <div className="min-w-0 [overflow-wrap:anywhere]">
               <h3 className="text-[16px] font-bold text-[#111B37]">
                 Paired Center: {status.center?.label}
               </h3>
@@ -491,9 +508,10 @@ export const CenterConnectionPage: React.FC = () => {
       {/* Rename Modal */}
       {rename && editOpen && (
         <ModalPortal>
-          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+          <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="rename-edge-title">
           <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-md shadow-xl space-y-4">
-            <h2 className="text-[17px] font-bold text-[#111B37]">Rename Installation</h2>
+            <h2 id="rename-edge-title" className="text-[17px] font-bold text-[#111B37]">Rename Installation</h2>
+            {errorBanner}
             <form onSubmit={(e) => void handleSaveProfile(e)} className="space-y-4">
               <div>
                 <label htmlFor="edge-rename" className="block text-[12px] font-semibold text-[#334568] mb-1">
@@ -508,7 +526,7 @@ export const CenterConnectionPage: React.FC = () => {
                   required
                 />
               </div>
-              <div className="flex justify-end gap-2">
+              <div className="flex flex-wrap justify-end gap-2">
                 <Button variant="secondary" type="button" onClick={() => setEditOpen(false)}>Cancel</Button>
                 <Button variant="primary" type="submit" disabled={savingProfile}>
                   {savingProfile ? 'Saving…' : 'Save'}
@@ -526,6 +544,7 @@ export const CenterConnectionPage: React.FC = () => {
           <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="allow-scope-title">
           <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-xl shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
             <h2 id="allow-scope-title" className="text-[17px] font-bold text-[#111B37]">Allow Center Pairing</h2>
+            {errorBanner}
             {!invite ? (
               <div className="space-y-4">
                 <p className="text-[13px] text-[#657794]">
@@ -533,7 +552,7 @@ export const CenterConnectionPage: React.FC = () => {
                 </p>
                 <SharingScopePicker state={sharingCatalog.state} reload={sharingCatalog.reload}
                   scope={scopeDraft} onToggle={toggleDenied} disabled={invitePending} />
-                <div className="flex justify-end gap-2">
+                <div className="flex flex-wrap justify-end gap-2">
                   <Button variant="secondary" onClick={() => setAllowOpen(false)}>Cancel</Button>
                   <Button variant="primary" onClick={() => void handleGenerateInvite()} disabled={invitePending || !scopeReady}>
                     {invitePending ? 'Generating…' : 'Generate pairing code'}
@@ -544,7 +563,7 @@ export const CenterConnectionPage: React.FC = () => {
               <div className="space-y-4">
                 <div className="rounded-xl border border-[#D4DFEC] bg-[#F8FAFC] p-4 space-y-2">
                   <div className="text-[12px] font-semibold text-[#334568]">One-time pairing code (valid 10 minutes)</div>
-                  <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
                     <code className="font-mono text-[14px] font-bold text-[#111B37] break-all">
                       {codeRevealed ? invite.pairing_code : '••••••••••••••••••••••••'}
                     </code>
@@ -560,7 +579,7 @@ export const CenterConnectionPage: React.FC = () => {
                 </div>
                 <div className="rounded-xl border border-[#E3EAF3] p-3 text-[12px]">
                   <div className="font-semibold text-[#334568]">TLS Fingerprint to confirm on Center:</div>
-                  <code className="block font-mono text-[11px] text-[#111B37] break-all mt-1">{invite.tls_fingerprint}</code>
+                  <code className="block font-mono text-[12px] text-[#111B37] break-all mt-1">{invite.tls_fingerprint}</code>
                 </div>
                 <div className="flex justify-between">
                   <Button variant="secondary" onClick={() => void handleRevokeInvite()} disabled={invitePending}>
@@ -581,10 +600,11 @@ export const CenterConnectionPage: React.FC = () => {
           <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="connect-scope-title">
           <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-xl shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
             <h2 className="text-[17px] font-bold text-[#111B37]" id="connect-scope-title">Connect to Center</h2>
+            {errorBanner}
             <form onSubmit={(e) => void handleConnect(e)} className="space-y-3">
               <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center HTTPS URL</label>
-                <input
+                <label htmlFor="center-url" className="block text-[12px] font-semibold text-[#334568] mb-1">Center HTTPS URL</label>
+                <input id="center-url"
                   value={centerUrl}
                   onChange={(e) => setCenterUrl(e.target.value)}
                   placeholder="https://center.lan:8443"
@@ -593,18 +613,18 @@ export const CenterConnectionPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Expected Center SHA-256 Fingerprint</label>
-                <input
+                <label htmlFor="center-fingerprint" className="block text-[12px] font-semibold text-[#334568] mb-1">Expected Center SHA-256 Fingerprint</label>
+                <input id="center-fingerprint"
                   value={centerFp}
                   onChange={(e) => setCenterFp(e.target.value)}
                   placeholder="64 hex characters from Center screen"
-                  className="fx-input w-full font-mono text-xs"
+                  className="fx-input w-full font-mono"
                   required
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Center Pairing Code</label>
-                <input
+                <label htmlFor="center-code" className="block text-[12px] font-semibold text-[#334568] mb-1">Center Pairing Code</label>
+                <input id="center-code"
                   type="password"
                   value={centerCode}
                   onChange={(e) => setCenterCode(e.target.value)}
@@ -615,7 +635,7 @@ export const CenterConnectionPage: React.FC = () => {
               <p className="text-[12px] text-[#657794]">Choose optional exclusions before pairing.</p>
               <SharingScopePicker state={sharingCatalog.state} reload={sharingCatalog.reload}
                 scope={scopeDraft} onToggle={toggleDenied} disabled={connectPending} />
-              <div className="flex justify-end gap-2 pt-2">
+              <div className="flex flex-wrap justify-end gap-2 pt-2">
                 <Button variant="secondary" type="button" onClick={() => setConnectOpen(false)}>Cancel</Button>
                 <Button variant="primary" type="submit" disabled={connectPending || !scopeReady}>
                   {connectPending ? 'Connecting…' : 'Connect'}
@@ -633,12 +653,13 @@ export const CenterConnectionPage: React.FC = () => {
           <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="edit-scope-title">
           <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-xl shadow-xl space-y-4 max-h-[85vh] overflow-y-auto">
             <h2 id="edit-scope-title" className="text-[17px] font-bold text-[#111B37]">Edit Sharing Scope</h2>
+            {errorBanner}
             <p className="text-[12px] text-[#657794]">
               Local exclusions immediately stop exporting denied resources or signals. Previously synchronized data at Center is governed by Center retention.
             </p>
             <SharingScopePicker state={sharingCatalog.state} reload={sharingCatalog.reload}
               scope={scopeDraft} onToggle={toggleDenied} disabled={sharingPending} />
-            <div className="flex justify-end gap-2">
+            <div className="flex flex-wrap justify-end gap-2">
               <Button variant="secondary" onClick={() => setSharingOpen(false)}>Cancel</Button>
               <Button variant="primary" onClick={() => void handleSaveSharing()} disabled={sharingPending || !scopeReady}>
                 {sharingPending ? 'Saving…' : 'Save sharing rules'}

@@ -1107,7 +1107,7 @@ export const SignalsCatalogPage: React.FC = () => {
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[1040px] text-left text-[12px]">
-                    <thead className="bg-[#F8FAFC] border-b border-[#CBD5E1] text-fx-muted font-semibold uppercase text-[10px] tracking-wider">
+                    <thead className="bg-[#F8FAFC] border-b border-[#CBD5E1] text-fx-muted font-semibold uppercase text-[12px] tracking-wide">
                       <tr>
                         {canConfigure && (
                           <th className="py-2.5 px-3 w-8">
@@ -1206,7 +1206,7 @@ export const SignalsCatalogPage: React.FC = () => {
                                 )}
                               </div>
                               {sig.displayName && sig.displayName !== (sig.key || sig.tag) && (
-                                <div className="text-[10px] text-fx-muted truncate max-w-[160px]" title={sig.displayName}>
+                                <div className="text-[12px] text-fx-muted truncate max-w-[160px]" title={sig.displayName}>
                                   {sig.displayName}
                                 </div>
                               )}
@@ -1460,7 +1460,7 @@ const DelayNote: React.FC<{ sig: SignalItem }> = ({ sig }) => {
   const label = delayLabel(sig.freshness, sig.lastAcquiredAt || sig.receivedTime, sig.deliveryLagMs);
   if (!label) return null;
   return (
-    <div className="text-[10px] font-semibold text-amber-700 font-sans" title={DELAYED_HINT}>
+    <div className="text-[12px] font-semibold text-amber-800 font-sans" title={DELAYED_HINT}>
       {label}
     </div>
   );

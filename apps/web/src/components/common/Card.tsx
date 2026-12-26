@@ -34,7 +34,7 @@ export const Card: React.FC<CardProps> = ({
             )}
             {subtitle && <p className="text-[12px] text-fx-muted mt-0.5">{subtitle}</p>}
           </div>
-          {action && <div className="flex items-center gap-2">{action}</div>}
+          {action && <div className="flex flex-wrap items-center gap-2">{action}</div>}
         </div>
       )}
       {isP0 ? children : <div className="min-w-0 p-3 md:p-5">{children}</div>}

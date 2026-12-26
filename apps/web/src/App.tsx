@@ -16,6 +16,7 @@ import { AppProvider } from './store/AppContext';
 import { AUDIT_HOME, auditOnly, sessionDestination } from './features/auth/loginDestination';
 import { AuditSidebar, Sidebar } from './components/shell/Sidebar';
 import { ConsoleHeader, Topbar } from './components/shell/Topbar';
+import { consolePageTitle } from './components/shell/routeBreadcrumbs';
 import { SearchModal } from './components/shell/SearchModal';
 import { canWriteStorage } from './pages/storage-management/access';
 import { FeaturePage } from './components/common/FeaturePage';
@@ -101,40 +102,10 @@ const LegacyCatalogRedirect: React.FC = () => {
   return <Navigate to={legacyCatalogTarget(id, location)} replace />;
 };
 
-const ROUTE_TITLES: Record<string, string> = {
-  '/overview': 'Overview',
-  '/factory/structure': 'Asset Hierarchy',
-  '/factory/graph': 'Knowledge Graph',
-  '/assets/structure': 'Asset Hierarchy',
-  '/assets/graph': 'Knowledge Graph',
-  '/collector/connections': 'Connections',
-  '/collector/add-data': 'Add Data',
-  '/collector/signals': 'Signals',
-  '/models': 'Data Models',
-  '/integrations': 'Integrations',
-  '/dashboards': 'Dashboard',
-  '/historian/storage': 'Storage Management',
-  '/historian/historian': 'Historian',
-  '/historian': 'Historian & Storage',
-  '/alarms': 'Alarms & Events',
-  '/analytics': 'Analytics',
-  '/reports': 'Reports',
-  '/administration/audit': 'Audit Log',
-  '/administration/software-updates': 'Software Updates',
-  '/administration': 'Administration',
-  '/admin': 'Administration',
-  '/edge/connection': 'Center Connection',
-  '/edge/instances': 'Edge Instances',
-  '/edge/sync': 'Synchronization',
-  '/setup': 'Initial Setup',
-};
-
 const PageTitleUpdater: React.FC = () => {
   const location = useLocation();
   React.useEffect(() => {
-    const matchedPath = Object.keys(ROUTE_TITLES).find((path) => location.pathname.startsWith(path));
-    const title = matchedPath ? ROUTE_TITLES[matchedPath] : 'Page not found';
-    document.title = `${title} · FactoriX`;
+    document.title = consolePageTitle(location.pathname);
   }, [location.pathname]);
   return null;
 };

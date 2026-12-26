@@ -101,10 +101,10 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
 
   return (
     <ModalPortal>
-      <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true">
+      <div className="fixed inset-0 z-50 bg-[#0B2545]/40 backdrop-blur-[1px] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="add-edge-title">
       <div className="bg-white rounded-2xl border border-[#E3EAF3] p-6 w-full max-w-xl shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
-        <div className="flex items-center justify-between">
-          <h2 className="text-[18px] font-bold text-[#111B37]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 id="add-edge-title" className="text-[18px] font-bold text-[#111B37]">
             Add Edge Installation · Step {step} of 3
           </h2>
           <button type="button" onClick={onClose} className="text-xs font-semibold text-[#657794] hover:text-[#111B37]">
@@ -122,8 +122,8 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
           <div className="space-y-3">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Edge address (IP:port or host)</label>
-                <input
+                <label htmlFor="edge-address" className="block text-[12px] font-semibold text-[#334568] mb-1">Edge address (IP:port or host)</label>
+                <input id="edge-address"
                   value={host}
                   onChange={(e) => {
                     setHost(e.target.value);
@@ -134,8 +134,8 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
                 />
               </div>
               <div>
-                <label className="block text-[12px] font-semibold text-[#334568] mb-1">Edge name</label>
-                <input
+                <label htmlFor="edge-name" className="block text-[12px] font-semibold text-[#334568] mb-1">Edge name</label>
+                <input id="edge-name"
                   value={label}
                   onChange={(e) => setLabel(e.target.value)}
                   placeholder="e.g. Site A"
@@ -148,6 +148,7 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
             <div>
               <button
                 type="button"
+                aria-expanded={showAdvanced}
                 onClick={() => setShowAdvanced((v) => !v)}
                 className="text-[12px] font-semibold text-[#0B2545] hover:underline"
               >
@@ -156,8 +157,8 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
               {showAdvanced && (
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2 p-3 rounded-xl border border-[#E3EAF3] bg-[#F8FAFC]">
                   <div>
-                    <label className="block text-[11px] font-semibold text-[#334568] mb-1">Discovery / TLS Port</label>
-                    <input
+                    <label htmlFor="edge-tls-port" className="block text-[12px] font-semibold text-[#334568] mb-1">Discovery / TLS Port</label>
+                    <input id="edge-tls-port"
                       type="number"
                       value={port}
                       onChange={(e) => {
@@ -170,8 +171,8 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
                     />
                   </div>
                   <div>
-                    <label className="block text-[11px] font-semibold text-[#334568] mb-1">Center reachable HTTPS URL</label>
-                    <input
+                    <label htmlFor="edge-center-url" className="block text-[12px] font-semibold text-[#334568] mb-1">Center reachable HTTPS URL</label>
+                    <input id="edge-center-url"
                       value={centerUrl}
                       onChange={(e) => setCenterUrl(e.target.value)}
                       placeholder="https://center.lan:8443"
@@ -203,12 +204,12 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
                 </ul>
                 <div className="pt-1">
                   <div className="font-semibold text-[#334568]">Observed SHA-256 Fingerprint:</div>
-                  <code className="block font-mono text-[11px] text-[#111B37] break-all">{probeResult.tls_fingerprint}</code>
+                  <code className="block font-mono text-[12px] text-[#111B37] break-all">{probeResult.tls_fingerprint}</code>
                 </div>
               </div>
             )}
 
-            <div className="flex justify-end gap-2 pt-2">
+            <div className="flex flex-wrap justify-end gap-2 pt-2">
               <Button variant="secondary" onClick={onClose}>Cancel</Button>
               <Button
                 variant="primary"
@@ -225,7 +226,7 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
           <form onSubmit={(e) => void handlePair(e)} className="space-y-4">
             <div className="rounded-xl border border-[#E3EAF3] bg-[#F8FAFC] p-3.5 text-[12px] space-y-2">
               <div className="font-semibold text-[#111B37]">Edge Fingerprint</div>
-              <code className="block font-mono text-[11px] break-all text-[#334568]">{probeResult.tls_fingerprint}</code>
+              <code className="block font-mono text-[12px] break-all text-[#334568]">{probeResult.tls_fingerprint}</code>
               <label className="flex items-center gap-2 pt-1 cursor-pointer font-medium text-[#111B37]">
                 <input
                   type="checkbox"
@@ -237,8 +238,8 @@ export const AddEdgeDialog: React.FC<AddEdgeDialogProps> = ({ open, onClose, onP
             </div>
 
             <div>
-              <label className="block text-[12px] font-semibold text-[#334568] mb-1">Pairing code from Edge</label>
-              <input
+              <label htmlFor="edge-pairing-code" className="block text-[12px] font-semibold text-[#334568] mb-1">Pairing code from Edge</label>
+              <input id="edge-pairing-code"
                 type="password"
                 value={pairingCode}
                 onChange={(e) => setPairingCode(e.target.value)}

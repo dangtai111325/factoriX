@@ -32,15 +32,15 @@ export const Badge: React.FC<BadgeProps> = ({
     neutral: { bg: 'bg-[#F1F5FA]', text: 'text-fx-muted', dotColor: 'bg-[#94A3B8]' },
     modbus: { bg: 'bg-[#EEF5FF]', text: 'text-[#1D63BD]', dotColor: 'bg-[#1D63BD]' },
     opcua: { bg: 'bg-[#F5F0FF]', text: 'text-[#7B3AE0]', dotColor: 'bg-[#7B3AE0]' },
-    mqtt: { bg: 'bg-[#EBFBF7]', text: 'text-[#149580]', dotColor: 'bg-[#149580]' },
-    http: { bg: 'bg-[#FFF5EC]', text: 'text-[#C76114]', dotColor: 'bg-[#C76114]' },
+    mqtt: { bg: 'bg-[#EBFBF7]', text: 'text-teal-800', dotColor: 'bg-[#149580]' },
+    http: { bg: 'bg-[#FFF5EC]', text: 'text-orange-800', dotColor: 'bg-[#C76114]' },
   };
 
   const style = variantStyles[variant] || variantStyles.neutral;
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-semibold tracking-wide ${style.bg} ${style.text} ${className}`}
+      className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[12px] font-semibold tracking-wide ${style.bg} ${style.text} ${className}`}
     >
       {dot && <span className={`w-1.5 h-1.5 rounded-full ${style.dotColor}`} />}
       <span>{children}</span>

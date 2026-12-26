@@ -97,18 +97,18 @@ export function ConsoleHeader({ indicator, children }: { indicator?: React.React
           <div className="flex items-center gap-2 text-[13px] text-fx-muted min-w-0">
             {breadcrumb.group && (
               <>
-                <span className="hidden md:inline font-medium text-[#475569] whitespace-nowrap">{breadcrumb.group}</span>
-                <span aria-hidden="true" className="hidden md:inline text-[#CBD5E1]">›</span>
+                <span className="hidden xl:inline font-medium text-[#475569] whitespace-nowrap">{breadcrumb.group}</span>
+                <span aria-hidden="true" className="hidden xl:inline text-[#CBD5E1]">›</span>
               </>
             )}
-            <span className="font-bold text-[#111B37] truncate">{breadcrumb.title}</span>
+            <span className="font-bold text-[#111B37] truncate" title={breadcrumb.title}>{breadcrumb.title}</span>
           </div>
 
-          <span aria-hidden="true" className="hidden md:inline text-[#CBD5E1] mx-1">|</span>
+          <span aria-hidden="true" className="hidden xl:inline text-[#CBD5E1] mx-1">|</span>
 
           {profile && (
             <span
-              className="inline-flex items-center px-2 py-0.5 rounded-full text-[11px] font-semibold tracking-wide border border-[#D4DFEC] bg-[#F8FAFC] text-[#334568] whitespace-nowrap shrink-0"
+              className="inline-flex items-center px-2 py-0.5 rounded-full text-[12px] font-semibold tracking-wide border border-[#D4DFEC] bg-[#F8FAFC] text-[#334568] whitespace-nowrap shrink-0"
               title={`${profile.display_name} (${profile.role})`}
             >
               {profile.role === 'CENTER' ? 'Center' : 'Edge'}
@@ -135,11 +135,11 @@ export function ConsoleHeader({ indicator, children }: { indicator?: React.React
               <div className="w-8 h-8 rounded-full bg-[#0B2545] text-white flex items-center justify-center text-[12px] font-bold">
                 <UserRound className="w-4 h-4" />
               </div>
-              <div className="hidden md:flex flex-col text-left">
-                <span className="text-[12px] font-bold text-[#111B37] leading-tight">
+              <div className="hidden xl:flex max-w-32 flex-col text-left">
+                <span className="text-[13px] font-bold text-[#111B37] leading-tight truncate">
                   {operatorName}
                 </span>
-                <span className="text-[10px] text-fx-muted">{operatorRole}</span>
+                <span className="text-[12px] text-fx-muted truncate">{operatorRole}</span>
               </div>
               <ChevronDown className="hidden sm:block w-3.5 h-3.5 text-[#64748B]" />
             </button>
@@ -148,7 +148,7 @@ export function ConsoleHeader({ indicator, children }: { indicator?: React.React
               <div className="absolute right-0 top-full mt-1.5 w-52 rounded-xl bg-white border border-[#D4DFEC] shadow-xl py-1.5 z-50 animate-in fade-in slide-in-from-top-1 duration-150 text-[13px]">
                 <div className="px-3 py-2 border-b border-[#F1F5F9]">
                   <p className="font-semibold text-[#111B37] truncate">{operatorName}</p>
-                  <p className="text-[11px] text-[#64748B] truncate">{operatorRole}</p>
+                  <p className="text-[12px] text-fx-muted truncate">{operatorRole}</p>
                 </div>
 
                 <div className="py-1">
@@ -350,7 +350,7 @@ export const Topbar: React.FC = () => {
         <div className="bg-fx-primary text-white text-[12px] font-semibold px-4 py-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 shadow-xs">
           <div className="flex items-center gap-2 min-w-0">
             <AlertCircle className="w-4 h-4 shrink-0" />
-            <span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">
               Data collection for{' '}
               {sites.find((s) => s.id === offlineEdge.siteId)?.name || offlineEdge.name}{' '}
               stopped
@@ -374,7 +374,7 @@ export const Topbar: React.FC = () => {
           <button
             type="button"
             onClick={() => navigate('/collector/connections')}
-            className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-[11px] font-semibold tracking-wide border border-[#D4DFEC] bg-white hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-2 sm:px-2.5 py-1 rounded-full text-[12px] font-semibold tracking-wide border border-[#D4DFEC] bg-white hover:bg-[#F8FAFC] transition-colors whitespace-nowrap shrink-0"
             title={`${collector.detail} Open Connections.`}
             aria-label={`Collector: ${collector.label}. ${collector.detail} Open Connections.`}
           >
@@ -382,8 +382,8 @@ export const Topbar: React.FC = () => {
               aria-hidden="true"
               className={`w-2 h-2 rounded-full ${pillDot[collector.state]}`}
             />
-            <span className="hidden sm:inline text-[#334568]">
-              Collector: {collector.state === 'waiting' ? 'waiting' : collector.state === 'unknown' ? 'unknown (no connection to appliance)' : collector.label.toLowerCase()}
+            <span className="hidden xl:inline text-[#334568]">
+              Collector: {collector.state === 'unknown' ? 'unknown' : collector.label.toLowerCase()}
             </span>
           </button>
       )}>
@@ -394,16 +394,15 @@ export const Topbar: React.FC = () => {
             aria-label="Search resources, signals, connections and data models (Ctrl+K)"
             aria-keyshortcuts="Control+K Meta+K"
             title="Search resources, signals, connections and data models (Ctrl+K)"
-            className="w-9 lg:w-[200px] xl:w-[260px] 2xl:w-[340px] h-[36px] px-0 lg:px-3 shrink-0 whitespace-nowrap rounded-lg border border-[#D4DFEC] bg-white flex items-center justify-center lg:justify-between gap-2 text-[13px] text-fx-placeholder hover:border-[#0B2545] hover:text-[#334568] transition-colors shadow-2xs"
+            className="w-9 xl:w-[160px] 2xl:w-[340px] h-[36px] px-0 xl:px-3 shrink-0 whitespace-nowrap rounded-lg border border-[#D4DFEC] bg-white flex items-center justify-center xl:justify-between gap-2 text-[13px] text-fx-placeholder hover:border-[#0B2545] hover:text-[#334568] transition-colors shadow-2xs"
           >
             {/* R4-UI-02: one line at every width; the label names data models too. */}
             <div className="flex items-center gap-2 min-w-0">
               <Search className="w-4 h-4 shrink-0 text-fx-muted" />
-              <span className="hidden lg:inline xl:hidden truncate">Search…</span>
-              <span className="hidden xl:inline 2xl:hidden truncate">Search signals, models…</span>
+              <span className="hidden xl:inline 2xl:hidden truncate">Search…</span>
               <span className="hidden 2xl:inline truncate">Search resources, signals, models…</span>
             </div>
-            <kbd className="hidden lg:inline shrink-0 px-1.5 py-0.5 text-[10px] font-mono bg-[#F1F5FA] border border-[#CBD5E1] rounded text-fx-muted">
+            <kbd className="hidden xl:inline shrink-0 px-1.5 py-0.5 text-[11px] font-mono bg-[#F1F5FA] border border-[#CBD5E1] rounded text-fx-muted">
               Ctrl K
             </kbd>
           </button>
@@ -428,7 +427,7 @@ export const Topbar: React.FC = () => {
             </button>
 
             {bellOpen && (
-              <div className="absolute right-0 top-full mt-1.5 w-[320px] sm:w-[360px] rounded-xl bg-white border border-[#D4DFEC] shadow-xl z-50 animate-in fade-in slide-in-from-top-1 duration-150 overflow-hidden">
+              <div className="fx-header-popover mt-1.5 w-[320px] sm:w-[360px] rounded-xl bg-white border border-[#D4DFEC] shadow-xl z-50 animate-in fade-in slide-in-from-top-1 duration-150 overflow-hidden">
                 <div className="px-3.5 py-2.5 border-b border-[#F1F5F9] flex items-center justify-between gap-2">
                   <span className="text-[12px] font-bold text-[#111B37]">Recent activity</span>
                   <button
@@ -437,7 +436,7 @@ export const Topbar: React.FC = () => {
                       setBellOpen(false);
                       navigate('/overview');
                     }}
-                    className="text-[11px] font-semibold text-[#2A82E7] hover:underline"
+                    className="text-[12px] font-semibold text-blue-700 hover:underline"
                   >
                     Overview
                   </button>

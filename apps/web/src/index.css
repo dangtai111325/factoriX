@@ -131,6 +131,24 @@ html:has([aria-modal='true']) {
   margin: 0 auto;
 }
 
+/* Bell buttons sit away from the right edge, so anchor their panels to the header on phones. */
+.fx-header-popover {
+  position: absolute;
+  right: 0;
+  top: 100%;
+  max-height: calc(100dvh - var(--fx-topbar-height) - 16px);
+  overflow-y: auto;
+}
+
+@media (max-width: 639.98px) {
+  .fx-header-popover {
+    position: fixed;
+    right: 12px;
+    top: var(--fx-topbar-height);
+    max-width: calc(100% - 24px);
+  }
+}
+
 /* Common FactoriX UI Component styles */
 .fx-card {
   background: var(--fx-surface);

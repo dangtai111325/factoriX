@@ -206,7 +206,7 @@ export const DashboardListPage: React.FC = () => {
                   Clear
                 </Button>
               )}
-              <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
+              <span className="ml-auto text-[12px] text-fx-muted" aria-live="polite">
                 {`${filtersActive ? `${filtered.length} of ${items.length}` : items.length} dashboard${items.length === 1 ? '' : 's'}`}
               </span>
               <CatalogLayoutToggle label="Dashboard view" {...catalogView} />
@@ -217,7 +217,7 @@ export const DashboardListPage: React.FC = () => {
           )}
 
           {!loaded && loading ? (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4" aria-busy="true" aria-label="Loading dashboards">
+            <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-4" aria-busy="true" aria-label="Loading dashboards">
               {Array.from({ length: 6 }).map((_, i) => (
                 <div key={i} className="bg-white border border-[#E2E8F0] rounded-xl p-4 space-y-3">
                   <Skeleton className="h-4 w-1/2" />
@@ -236,7 +236,7 @@ export const DashboardListPage: React.FC = () => {
             <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No dashboard matches the filters.</div>
           ) : (
             <div role="list" aria-label="Dashboards" className={catalogView.layout === 'grid'
-              ? 'grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4'
+              ? 'grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-4'
               : 'divide-y divide-slate-100 rounded-xl border border-fx-border bg-white'}>
               {filtered.map((d) => (
                 <DashboardCard
@@ -425,7 +425,7 @@ const RemoteDashboardsPanel: React.FC<{
       {error ? <ErrorBanner error={error} subject="the remote dashboards" onRetry={onReload} /> : null}
       <FilterBar>
         <SearchInput value={q} onChange={setQ} placeholder="Search by name or Edge" ariaLabel="Search remote dashboards" className="flex-1 min-w-[220px]" />
-        <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
+        <span className="ml-auto text-[12px] text-fx-muted" aria-live="polite">
           {`${needle ? `${filtered.length} of ${items.length}` : items.length} remote dashboard${items.length === 1 ? '' : 's'}`}
         </span>
       </FilterBar>
@@ -442,9 +442,9 @@ const RemoteDashboardsPanel: React.FC<{
       ) : (
         byEdge.map(([edge, list]) => (
           <div key={edge} className="space-y-2">
-            <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#657794]">
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px] font-bold uppercase tracking-wide text-fx-muted [overflow-wrap:anywhere]">
               <Lock className="w-3 h-3" aria-hidden="true" /> Edge: {edge}
-              <span className="font-normal normal-case tracking-normal text-[#94A3B8]">({list.length})</span>
+              <span className="font-normal normal-case tracking-normal text-fx-muted">({list.length})</span>
             </div>
             <ul className="space-y-2" aria-label={`Remote dashboards from ${edge}`}>
               {list.map((d) => {
@@ -477,11 +477,11 @@ const RemoteDashboardsPanel: React.FC<{
                           </span>
                         )}
                       </div>
-                      {d.description && <p className="text-[11px] text-[#657794] line-clamp-2 mt-0.5">{d.description}</p>}
+                      {d.description && <p className="text-[12px] text-fx-muted line-clamp-2 mt-0.5">{d.description}</p>}
                       {d.metadata_only && d.capability_message && (
                         <p className="text-[11px] text-amber-900 mt-0.5">{d.capability_message}</p>
                       )}
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[10px] text-[#657794]">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-fx-muted">
                         <span>Revision r{d.published_revision}</span>
                         <span>Permissions: read-only (no edit/publish/delete/export)</span>
                         <span
@@ -627,10 +627,10 @@ const TemplatesPanel: React.FC<{
                     >
                       {LAYOUT_LABEL[canvas ? 'canvas' : 'grid']}
                     </span>
-                    {t.category && <span className="text-[10px] font-semibold uppercase tracking-wide text-[#94A3B8]">{t.category}</span>}
+                    {t.category && <span className="text-[12px] font-semibold uppercase tracking-wide text-fx-muted">{t.category}</span>}
                   </div>
-                  {t.description && <p className="text-[11px] text-[#657794] line-clamp-2">{t.description}</p>}
-                  <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[10px] text-[#657794]">
+                  {t.description && <p className="text-[12px] text-fx-muted line-clamp-2">{t.description}</p>}
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[12px] text-fx-muted">
                     <span>
                       {count} {canvas ? 'object' : 'widget'}
                       {count === 1 ? '' : 's'}
@@ -899,7 +899,7 @@ const DashboardCard: React.FC<{
             {d.name}
           </h3>
           <p className="text-[12px] text-[#657794] line-clamp-2 min-h-[32px]" title={d.description}>
-            {d.description || <span className="text-[#94A3B8]">No description</span>}
+            {d.description || <span className="text-fx-muted">No description</span>}
           </p>
         </button>
         {actions}
@@ -907,7 +907,7 @@ const DashboardCard: React.FC<{
       <div className="px-4 mt-2">
         {status}
       </div>
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 mt-2.5 text-[11px] text-[#334568]">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 mt-2.5 text-[12px] text-[#334568]">
         <span>
           {d.widget_count > 0 ? `${d.widget_count} widget${d.widget_count === 1 ? '' : 's'}` : null}
         </span>
@@ -918,7 +918,7 @@ const DashboardCard: React.FC<{
           Updated {timeAgo(d.updated_at, now)}
         </span>
       </div>
-      <div className="mt-auto flex items-center gap-2 px-4 py-3 border-t border-[#F1F5F9] mt-3">
+      <div className="mt-auto flex flex-wrap items-center gap-2 px-4 py-3 border-t border-[#F1F5F9]">
         <Button size="sm" variant="outline" icon={<Eye className="w-3.5 h-3.5" />} onClick={onOpen} disabled={!d.published_revision} title={d.published_revision ? undefined : 'Publish the dashboard first'}>
           Open
         </Button>
@@ -928,7 +928,7 @@ const DashboardCard: React.FC<{
           </Button>
         )}
         {d.published_at && (
-          <span className="ml-auto text-[10px] text-[#94A3B8]" title={new Date(d.published_at).toLocaleString()}>
+          <span className="ml-auto text-[12px] text-fx-muted" title={new Date(d.published_at).toLocaleString()}>
             Published {timeAgo(d.published_at, now)}
           </span>
         )}

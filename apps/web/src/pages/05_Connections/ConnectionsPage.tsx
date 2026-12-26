@@ -60,13 +60,13 @@ const RowTestState: React.FC<{ queued: boolean; running: boolean; result?: Commi
 }) => {
   if (running) {
     return (
-      <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold text-[#134074]" role="status">
+      <div className="mt-1 inline-flex items-center gap-1 text-[12px] font-semibold text-[#134074]" role="status">
         <Loader2 className="w-3 h-3 animate-spin" aria-hidden="true" />
         Testing…
       </div>
     );
   }
-  if (queued) return <div className="mt-1 text-[10px] font-semibold text-[#94A3B8]">Test queued</div>;
+  if (queued) return <div className="mt-1 text-[12px] font-semibold text-fx-muted">Test queued</div>;
   if (!result) return null;
   return (
     <button
@@ -75,7 +75,7 @@ const RowTestState: React.FC<{ queued: boolean; running: boolean; result?: Commi
         event.stopPropagation();
         onOpen();
       }}
-      className={`mt-1 flex items-center gap-1 text-[10px] font-semibold hover:underline ${result.passed ? 'text-emerald-700' : 'text-red-700'}`}
+      className={`mt-1 flex items-center gap-1 text-[12px] font-semibold hover:underline ${result.passed ? 'text-emerald-700' : 'text-red-700'}`}
       title="Show the test result"
     >
       {result.passed ? <CheckCircle2 className="w-3 h-3" aria-hidden="true" /> : <XCircle className="w-3 h-3" aria-hidden="true" />}
@@ -447,7 +447,7 @@ export const ConnectionsPage: React.FC = () => {
             placeholder="Search connections…"
             value={searchTerm}
             onChange={(e) => setSearchTerm(e.target.value)}
-            className="w-full text-xs font-medium text-[#0B2545] outline-none placeholder:text-[#94A3B8]"
+            className="w-full text-xs font-medium text-[#0B2545] outline-none placeholder:text-fx-placeholder"
           />
         </div>
         {access.canOperate && (
@@ -598,7 +598,7 @@ export const ConnectionsPage: React.FC = () => {
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] font-mono text-[#64748B]">{PROTOCOL_LABEL[conn.protocol]}</div>
+                          <div className="text-[12px] font-mono text-fx-muted">{PROTOCOL_LABEL[conn.protocol]}</div>
                         </div>
                       </div>
                     </Cell>

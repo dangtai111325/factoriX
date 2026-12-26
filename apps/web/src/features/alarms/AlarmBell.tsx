@@ -40,9 +40,9 @@ export function AlarmBell() {
       aria-expanded={open} onClick={() => setOpen(v => !v)}
       className="relative flex h-9 w-9 items-center justify-center rounded-control border border-fx-border bg-white text-fx-body hover:bg-fx-bg-soft">
       <Bell size={16} />
-      {counts && counts.needs_action > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-fx-primary px-1 text-[10px] font-bold text-white">{counts.needs_action}</span>}
+      {counts && counts.needs_action > 0 && <span className="absolute -right-1 -top-1 min-w-4 rounded-full bg-fx-primary px-1 text-[11px] font-bold text-white">{counts.needs_action}</span>}
     </button>
-    {open && <div className="absolute right-0 top-full z-50 mt-2 w-[min(340px,85vw)] rounded-card border border-fx-border-strong bg-white shadow-xl">
+    {open && <div className="fx-header-popover z-50 mt-2 w-[340px] rounded-card border border-fx-border-strong bg-white shadow-xl">
       <div className="flex items-center justify-between gap-2 border-b border-fx-border p-3 text-[13px]">
         <strong>Alarms needing action</strong>
         <Link to="/alarms/active?state=needs_action" onClick={() => setOpen(false)} className="text-blue-700 underline">View all</Link>
@@ -51,7 +51,7 @@ export function AlarmBell() {
       {!items && !error && <p role="status" className="p-3 text-xs">Loading alarms…</p>}
       {items?.length === 0 && <p className="p-3 text-xs text-fx-muted">No alarms need action.</p>}
       <ul className="max-h-72 overflow-auto divide-y divide-fx-border">
-        {items?.map(item => <li key={item.id} className="p-3 text-[13px]">
+        {items?.map(item => <li key={item.id} className="p-3 text-[13px] [overflow-wrap:anywhere]">
           <strong>{item.rule_name}</strong><p className="text-xs text-fx-muted">{severityLabels[item.severity]} · {alarmStateLabel(item.state)} · {item.source_label}</p>
         </li>)}
       </ul>

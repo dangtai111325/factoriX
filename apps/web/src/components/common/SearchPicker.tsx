@@ -22,10 +22,10 @@ export function PickerResults<T>({ rows, rowKey, render, empty, page, pageCount,
       {rows.length ? rows.map(row => <React.Fragment key={rowKey(row)}>{render(row)}</React.Fragment>) :
         <p className="p-3 text-[12px] text-fx-muted">{empty}</p>}
     </div>
-    <div className="flex items-center justify-between gap-2">
+    <div className="flex flex-wrap items-center justify-between gap-2">
       <Button type="button" variant="secondary" size="sm" aria-label={'Previous ' + name + ' page'}
         disabled={page <= 0} onClick={() => onPage(page - 1)}>Previous</Button>
-      <span className="text-[11px] text-fx-muted" aria-live="polite">Page {page + 1} of {pageCount}</span>
+      <span className="text-[12px] text-fx-muted" aria-live="polite">Page {page + 1} of {pageCount}</span>
       <Button type="button" variant="secondary" size="sm" aria-label={'Next ' + name + ' page'}
         disabled={page + 1 >= pageCount} onClick={() => onPage(page + 1)}>Next</Button>
     </div>

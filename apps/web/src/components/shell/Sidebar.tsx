@@ -404,7 +404,7 @@ function Navigation({ mainNav, home }: { mainNav: NavGroup[]; home: string }) {
                         : 'text-[#334568] hover:bg-[#FFF5F5] hover:text-fx-primary'
                     }`}
                   >
-                    <div className="flex items-center gap-3.5">
+                    <div className="flex items-center gap-3.5 text-left">
                       <Icon className={`w-5 h-5 ${active ? 'text-fx-primary' : 'text-fx-muted'}`} />
                       <span>{group.label}</span>
                     </div>
@@ -441,10 +441,10 @@ function Navigation({ mainNav, home }: { mainNav: NavGroup[]; home: string }) {
                                   childActive ? 'bg-[#EF1B24]' : 'bg-transparent border border-[#CBD5E1]'
                                 }`}
                               />
-                              <span className="whitespace-nowrap">{child.label}</span>
+                              <span className="break-words">{child.label}</span>
                             </div>
                             {child.soon && (
-                              <span className="text-[9px] font-medium px-1.5 py-0.2 rounded bg-[#FEF2F2] text-fx-primary border border-[#FECACA] flex-shrink-0">
+                              <span className="text-[11px] font-medium px-1.5 py-0.5 rounded bg-[#FEF2F2] text-fx-primary border border-[#FECACA] flex-shrink-0">
                                 Soon
                               </span>
                             )}
@@ -462,8 +462,8 @@ function Navigation({ mainNav, home }: { mainNav: NavGroup[]; home: string }) {
 
         {/* Footer Actions */}
         <div className="p-3 border-t border-[#E3EAF3] bg-[#F9FAFD] shrink-0">
-          <div className="flex items-center justify-between px-1 pt-1 text-[11px] text-fx-muted">
-            <span className="font-medium text-fx-placeholder">FactoriX {profile?.release_version || "—"}</span>
+          <div className="flex flex-wrap items-center justify-between gap-2 px-1 pt-1 text-[12px] text-fx-muted">
+            <span className="font-medium text-fx-muted [overflow-wrap:anywhere]">FactoriX {profile?.release_version || "—"}</span>
             <button
               type="button"
               onClick={() => {
