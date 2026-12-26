@@ -1868,6 +1868,12 @@ async def handle_heartbeat(session: AsyncSession, peer: dict[str, Any], body: di
         "effective_paused": bool(body.get("effective_paused", False)),
         "axes": dict(body.get("axes") or {}),
     }
+    # Bind the issuer statement to the authenticated peer, independently of client-provided axes.
+    from factorix.application.replication.external_export import received_export_proof
+
+    proof = received_export_proof(summary["axes"].get("metadata_health"), peer)
+    if proof:
+        summary["external_export"] = proof
     row = await fetch_one(
         session,
         """
@@ -2098,6 +2104,9 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
     pending_streams = _optional_nonneg_int((sync_stats or {}).get("pending_streams"))
     pending_bytes = _optional_nonneg_int(trust.get("pending_outbox_bytes"))
 
+    from factorix.application.replication.external_export import owner_export_proof
+
+    export_proof = await owner_export_proof(session, local_tenant, as_uuid(profile["installation_id"]), trust)
     axes = {
         "link_health": "ONLINE",
         "runtime_health": {"acquisition_ok": acq_ok, "ingestion_ok": ing_ok},
@@ -2110,7 +2119,8 @@ async def send_edge_heartbeat_once(session: AsyncSession) -> bool:
             "quarantined": None,
             "oldest_pending_s": max(0.0, (now - oldest_pending).total_seconds()) if oldest_pending is not None else None,
         },
-        "metadata_health": {"pushed_catalog_rev": int(trust.get("last_pushed_catalog_rev") or 0)},
+        "metadata_health": {"pushed_catalog_rev": int(trust.get("last_pushed_catalog_rev") or 0),
+                            "external_export": export_proof},
         "data_freshness": {
             "good_signals": int((fresh_stats or {}).get("good_cnt") or 0),
             "stale_or_bad_signals": int((fresh_stats or {}).get("bad_cnt") or 0),

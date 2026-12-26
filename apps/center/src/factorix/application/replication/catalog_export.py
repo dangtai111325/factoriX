@@ -108,6 +108,7 @@ async def build_catalog_snapshot(
     origin_installation_id: UUID,
     export_scope: dict[str, Any] | None = None,
     chunk_size: int = 250,
+    peer_trust_id: UUID | None = None,
 ) -> dict[str, Any]:
     """Assemble consistent allowlist-only snapshot chunks without credentials, drafts, or denied items."""
     scope = export_scope or {"mode": "ALL", "resource_ids": [], "denied_resource_ids": [], "denied_signal_ids": [], "denied_field_paths": []}
@@ -260,6 +261,11 @@ async def build_catalog_snapshot(
         for s in signals
         if str(s["resource_id"]) in allowed_res and str(s["id"]) not in denied_signals
     ]
+
+    if peer_trust_id is not None:
+        from .external_export import mark_exportable_sources
+
+        await mark_exportable_sources(session, tenant_id, origin_installation_id, peer_trust_id, catalog_revision, safe_signals, safe_resources)
 
     # Models: redact private/constant spec internals; keep only schema fields minus denied field paths
     models = await fetch_all(
@@ -687,6 +693,7 @@ async def push_catalog_snapshot_from_edge(session: AsyncSession) -> dict[str, An
         tenant_id=as_uuid(trust["tenant_id"]),
         origin_installation_id=as_uuid(profile["installation_id"]),
         export_scope=dict(trust.get("export_scope_json") or {}),
+        peer_trust_id=as_uuid(trust["id"]),
     )
     last_resp: dict[str, Any] = {}
     for chunk in snapshot["chunks"]:

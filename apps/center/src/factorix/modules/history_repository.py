@@ -590,6 +590,7 @@ class TDengineHistoryRepository:
         active_epoch: int,
         cursor_tuple: tuple[int, str] | None = None,
         newest: bool = False,
+        strict_epoch: bool = False,
     ) -> list[HistoricalPoint]:
         """Rows of the window in ascending order. ``newest=True`` (no cursor) returns the most recent
         ``limit`` rows instead of the oldest ones (R1-A P1-10: a sparkline must end at "now")."""
@@ -598,7 +599,8 @@ class TDengineHistoryRepository:
         fq = quote_fq_table(db, subtable)
         start_us = to_td_timestamp_us(start)
         end_us = to_td_timestamp_us(end)
-        where = f"`ts` >= {start_us} AND `ts` < {end_us} AND `data_epoch` >= {int(active_epoch)}"
+        epoch_op = "=" if strict_epoch else ">="
+        where = f"`ts` >= {start_us} AND `ts` < {end_us} AND `data_epoch` {epoch_op} {int(active_epoch)}"
         if cursor_tuple is not None:
             where += f" AND `ts` >= {cursor_tuple[0]}"
         fetch_cap = min(limit + 8, 10_000)
@@ -637,7 +639,7 @@ class TDengineHistoryRepository:
                     value_type=value_type,
                     value=decoded_val,
                     unit=r.get("unit"),
-                    quality=str(r.get("raw_quality") or "GOOD"),
+                    quality=str(r.get("raw_quality") or ("UNCERTAIN" if strict_epoch else "GOOD")),
                     reason_code=r.get("reason_code"),
                     origin=str(r.get("origin") or "LIVE"),
                     config_revision=int(r.get("config_rev") or 1),
@@ -664,6 +666,7 @@ class TDengineHistoryRepository:
         unit: str | None = None,
         cursor_tuple: tuple[int, str] | None = None,
         newest: bool = False,
+        strict_epoch: bool = False,
     ) -> list[HistoricalPoint]:
         db = str(binding["td_database"])
         subtable = str(binding["td_subtable"])
@@ -674,7 +677,8 @@ class TDengineHistoryRepository:
         col = quote_ident(field_key, kind="column")
         start_us = to_td_timestamp_us(start)
         end_us = to_td_timestamp_us(end)
-        where = f"`ts` >= {start_us} AND `ts` < {end_us} AND `data_epoch` >= {int(active_epoch)}"
+        epoch_op = "=" if strict_epoch else ">="
+        where = f"`ts` >= {start_us} AND `ts` < {end_us} AND `data_epoch` {epoch_op} {int(active_epoch)}"
         if cursor_tuple is not None:
             where += f" AND `ts` >= {cursor_tuple[0]}"
         fetch_cap = min(limit + 8, 10_000)
@@ -714,7 +718,7 @@ class TDengineHistoryRepository:
                     value_type=vtype,
                     value=decoded_val,
                     unit=unit,
-                    quality=str(r.get("raw_quality") or "GOOD"),
+                    quality=str(r.get("raw_quality") or ("UNCERTAIN" if strict_epoch else "GOOD")),
                     reason_code=r.get("reason_code"),
                     origin="MANAGED",
                     config_revision=1,
@@ -879,6 +883,7 @@ class TDengineHistoryRepository:
         value_type: str | None = None,
         active_epoch: int | None = None,
         order: Literal["oldest", "newest"] = "oldest",
+        strict_epoch: bool = False,
     ) -> HistoricalPage:
         """``order="newest"`` (operational, first page) returns the most recent ``limit`` rows of the
         window instead of the oldest ones (R1-A P1-10); the default keeps the paging contract of
@@ -912,6 +917,7 @@ class TDengineHistoryRepository:
                 limit=bounded_limit + 1,
                 active_epoch=eff_epoch,
                 cursor_tuple=cursor_tuple,
+                strict_epoch=strict_epoch,
                 newest=order == "newest" and cursor_tuple is None,
             )
             next_cur = None
@@ -986,9 +992,13 @@ class TDengineHistoryRepository:
                 active_epoch=eff_epoch,
                 unit=unit,
                 cursor_tuple=cursor_tuple,
+                strict_epoch=strict_epoch,
+                newest=strict_epoch and order == "newest" and cursor_tuple is None,
             )
             next_cur = None
-            if len(pts) > bounded_limit:
+            if strict_epoch and order == "newest" and cursor_tuple is None:
+                pts = pts[-bounded_limit:]
+            elif len(pts) > bounded_limit:
                 last_pt = pts[bounded_limit - 1]
                 next_cur = _format_cursor(last_pt.event_time, last_pt.id)
                 pts = pts[:bounded_limit]
@@ -1611,6 +1621,8 @@ class TDengineHistoryRepository:
         start_dt: datetime,
         end_dt: datetime,
         max_points: int,
+        strict_epoch: bool = False,
+        newest: bool = False,
     ) -> tuple[list[dict[str, Any]], bool]:
         """Query Central TDengine replicated subtables (`rep_*`) for Historian/Dashboard (EDGE-004).
 
@@ -1621,6 +1633,8 @@ class TDengineHistoryRepository:
         start_us = to_td_timestamp_us(start_dt)
         end_us = to_td_timestamp_us(end_dt)
         limit_plus = max(1, int(max_points)) + 1
+        epoch_op = "=" if strict_epoch else ">="
+        direction = "DESC" if newest else "ASC"
 
         candidate_vts: list[str]
         if value_type and str(value_type).lower() in REPLICA_STABLES:
@@ -1644,9 +1658,9 @@ class TDengineHistoryRepository:
                         f"SELECT `ts`, `event_key`, `val`, `source_time`, `raw_quality`, `quality_reason`, "
                         f"`is_null`, `stream_kind` "
                         f"FROM {fq} "
-                        f"WHERE `origin_epoch` >= {max(1, int(active_epoch))} "
+                        f"WHERE `origin_epoch` {epoch_op} {max(1, int(active_epoch))} "
                         f"AND `ts` >= {start_us} AND `ts` < {end_us} "
-                        f"ORDER BY `ts` ASC, `event_key` ASC LIMIT {limit_plus}"
+                        f"ORDER BY `ts` {direction}, `event_key` {direction} LIMIT {limit_plus}"
                     )
                 except TDEngineError as exc:
                     if not _is_missing_td_object(exc):
@@ -1655,9 +1669,9 @@ class TDengineHistoryRepository:
                         raw_rows = await self._client.query_rows(
                             f"SELECT `ts`, `event_key`, `val`, `source_time`, `raw_quality`, `stream_kind` "
                             f"FROM {fq} "
-                            f"WHERE `origin_epoch` >= {max(1, int(active_epoch))} "
+                            f"WHERE `origin_epoch` {epoch_op} {max(1, int(active_epoch))} "
                             f"AND `ts` >= {start_us} AND `ts` < {end_us} "
-                            f"ORDER BY `ts` ASC, `event_key` ASC LIMIT {limit_plus}"
+                            f"ORDER BY `ts` {direction}, `event_key` {direction} LIMIT {limit_plus}"
                         )
                     except TDEngineError as inner:
                         if _is_missing_td_object(inner):
@@ -1683,4 +1697,4 @@ class TDengineHistoryRepository:
 
         collected.sort(key=lambda item: (item["event_time"], item["event_key"]))
         truncated = len(collected) > int(max_points)
-        return collected[: int(max_points)], truncated
+        return (collected[-int(max_points):] if newest else collected[:int(max_points)]), truncated

@@ -208,6 +208,7 @@ def _received_sharing(manifest: dict[str, Any]) -> dict[str, Any]:
 async def _activate_staged_snapshot(
     session: AsyncSession,
     *,
+    peer: dict[str, Any] | None = None,
     tenant_id: UUID,
     origin_installation_id: UUID,
     origin_tenant_id: UUID,
@@ -564,6 +565,13 @@ async def _activate_staged_snapshot(
         "DELETE FROM replica_catalog_staging WHERE tenant_id = :tid AND origin_installation_id = :oiid AND snapshot_id = :sid",
         {"tid": tenant_id, "oiid": origin_installation_id, "sid": UUID(str(manifest["snapshot_id"]))},
     )
+    if postgres and peer is not None:
+        from .external_export import install_export_snapshot
+
+        await install_export_snapshot(session, peer=peer, tenant=tenant_id, origin=origin_installation_id,
+                                      otid=origin_tenant_id, revision=cat_rev,
+                                      scope_revision=int(manifest.get("scope_revision") or 1),
+                                      signals=merged["signals"], assets=merged["resources"])
     return {"status": "APPLIED", "applied_revision": cat_rev, "counts": manifest.get("counts_by_kind") or {}}
 
 
@@ -670,7 +678,7 @@ async def ingest_catalog_snapshot_chunk(session: AsyncSession, *, peer: dict[str
         raise AppError(409,"MANIFEST_MISMATCH","Snapshot chunks disagree on the declared manifest.")
 
     return await _activate_staged_snapshot(
-        session,
+        session, peer=peer,
         tenant_id=tenant_id,
         origin_installation_id=origin_inst_id,
         origin_tenant_id=origin_tenant_id,

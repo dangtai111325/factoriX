@@ -20,6 +20,14 @@ def _unauthorized() -> AppError:
     return AppError(401, "INTEGRATION_UNAUTHORIZED", "Invalid or inactive application credential.")
 
 
+def token_key_id(token: str) -> UUID:
+    """Extract only the lookup identifier; authentication still requires the current credential."""
+    match = _TOKEN.fullmatch(token) if isinstance(token, str) else None
+    if match is None:
+        raise _unauthorized()
+    return UUID(hex=match[1])
+
+
 def _conflict() -> AppError:
     return AppError(409, "INTEGRATION_CONFLICT", "Application or credential changed. Reload before retrying.")
 
@@ -128,10 +136,7 @@ class IntegrationAccess:
         return app
 
     async def authenticate(self, token: str) -> Principal:
-        match = _TOKEN.fullmatch(token) if isinstance(token, str) else None
-        if match is None:
-            raise _unauthorized()
-        key_id = UUID(hex=match[1])
+        key_id = token_key_id(token)
         credential = await self.repository.get_credential(key_id)
         if credential is None or credential.id != key_id or not tokens_equal(credential.verifier, token):
             raise _unauthorized()
