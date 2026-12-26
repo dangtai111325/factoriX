@@ -9,7 +9,7 @@ Bắt đầu theo quy trình bên dưới; xem [sổ tay thao tác từng màn h
 ## Bắt đầu với 1.1.0
 
 1. Đối chiếu phiên bản, checksum và hệ điều hành theo [hướng dẫn cài](#online-install). Nếu máy đang dùng 1.0.0, giữ lại bộ cài cũ. Agent từ chối bản cập nhật khác schema. Không gắn trực tiếp dữ liệu cũ vào một lần cài mới.
-2. Chọn vai trò mỗi máy và làm theo [quy trình ghép Edge với Center](van-hanh-edge-center.md). Kiểm tra chất lượng tín hiệu tại Edge, quyền đồng bộ và nguồn hiển thị trên Center trước khi tạo báo cáo.
+2. Chọn vai trò mỗi máy và làm theo [quy trình ghép Edge với Center](#7-edge-và-center). Kiểm tra chất lượng tín hiệu tại Edge, quyền đồng bộ và nguồn hiển thị trên Center trước khi tạo báo cáo.
 3. Trong [Web Console](thao-tac-web-console.md), mở **Signals**, chọn điểm rồi bấm **View in graph**. Kiểm tra cả nhãn nguồn và tài sản nếu hai nhà máy dùng cùng tên tín hiệu. Trên Center, vào **System Health** để kiểm tra riêng dữ liệu nhận từ Edge.
 4. Để cấp dữ liệu ra bên ngoài, đọc [hướng dẫn tích hợp](tich-hop-du-lieu.md). Xác minh bằng dữ liệu thử và thu hồi quyền thử khi đã xong.
 
@@ -445,9 +445,11 @@ sequenceDiagram
 
 ### Ghép nối và chọn phạm vi
 
-1. Kiểm tra mỗi node chạy đúng vai trò. Tại Edge, mở `Center Connection` để xem trạng thái ghép và thông tin cần cho quy trình pairing. Chỉ trao đổi pairing code qua kênh quản trị được phép; không đưa code vào ảnh hay tài liệu.
-2. Tại Center, mở `Edge Instances` và `Add Edge`. Probe địa chỉ Edge: nhập host và cổng (UI mặc định `8080`, backend mặc định `8443`). Với cổng `8080`, Center đọc `/api/v1/replication/identity` qua HTTP để khám phá `advertised_endpoint`, rồi **luôn** probe HTTPS (thường `:8443`) để lấy fingerprint SHA-256 thật. Đối chiếu fingerprint qua kênh tin cậy trước khi xác nhận; không chấp nhận fingerprint khác kỳ vọng để đi tiếp.
-3. Hoàn tất yêu cầu ghép với thông tin xác thực và mount/phạm vi được duyệt. Đối chiếu đúng node trên cả hai đầu, heartbeat, catalog tài sản và nguồn mẫu ở Center. Có heartbeat không đồng nghĩa đã nhận đủ lịch sử.
+1. Đăng nhập đúng vai trò trên từng máy. Tại Edge, kiểm tra **Signals** có giá trị mới và chất lượng tốt. Mở **Center Connection → Allow pairing**, chọn các tài sản hoặc tín hiệu cần loại khỏi phạm vi chia sẻ rồi bấm **Generate pairing code**. Mã dùng một lần, có hiệu lực 10 phút. Chỉ chuyển mã qua kênh quản trị tin cậy. Không ghi mã vào ảnh hoặc biên bản.
+2. Tại Center, mở **Edge Instances → Add Edge**. Nhập địa chỉ Edge mà Center truy cập được. Mở **Advanced Settings (TLS Port & Center URL)** để kiểm tra cổng và URL HTTPS mà Edge có thể dùng để gọi về Center. Không dùng địa chỉ loopback của máy quản trị để ghép hai máy ở xa nhau.
+3. Bấm **Test Connection**. Với cổng mặc định trên giao diện là 8080, Center khám phá địa chỉ được Edge công bố qua HTTP, sau đó kiểm tra danh tính qua HTTPS, thường ở cổng 8443. Với cổng TLS tùy chỉnh, dùng cổng thực tế được công bố. Chọn **Continue to Trust Verification**, đối chiếu dấu vân tay SHA-256 với Edge qua kênh tin cậy. Dừng lại nếu có sai khác.
+4. Xác nhận dấu vân tay, nhập mã ghép rồi chọn **Connect Edge**. Xem trước vị trí gắn nhánh và dùng **Attach & Finish**. Nếu bước gắn chưa hoàn tất, kiểm tra liên kết đã tạo trong **Edge Instances** trước khi thử lại. Lặp riêng cho từng Edge với mã của chính máy đó.
+5. Mở **Signals** tại Center. Chọn đúng Edge, so tên tài sản, thời điểm thu, chất lượng và giá trị với nguồn. Dùng **View in graph** để kiểm tra nhánh khi hai máy có tên điểm giống nhau. Kiểm tra quyền chia sẻ và chính sách lưu trước khi đối chiếu lịch sử. Xem [cách gắn hai nhà máy vào cùng một khu vực](van-hanh-edge-center.md) và [phân biệt heartbeat, Live và History](kiem-tra-lien-ket-edge-center.md).
 
 ![Center Connection trên Edge chưa ghép](images/30-edge-center-connection.png)
 
