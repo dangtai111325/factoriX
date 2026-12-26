@@ -64,7 +64,17 @@ def test_lifecycle_bootstrap_is_reserved_for_exact_fresh_install_journal() -> No
 def test_dockerfile_ships_managed_database_provisioning_assets() -> None:
     dockerfile = (ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "COPY infrastructure/postgres /opt/factorix/infrastructure/postgres" in dockerfile
-    assert "COPY infrastructure/docker /opt/factorix/infrastructure/docker" in dockerfile
+    copies = [
+        line.split()[1:]
+        for line in dockerfile.replace(chr(92) + "\n", " ").splitlines()
+        if line.startswith("COPY ") and line.endswith(" /opt/factorix/infrastructure/docker/")
+    ]
+    assert copies and {item for copy in copies for item in copy[:-1]} == {
+        f"infrastructure/docker/{name}"
+        for name in ("entrypoint.sh", "backup.sh", "bootstrap_db.py", "provision_managed_db.py", "serve.py")
+    }
+    assert "COPY infrastructure/docker " not in dockerfile
+    assert "backup_appliance.ps1" not in dockerfile
     for relative in (
         "infrastructure/postgres/002_managed_roles.sql",
         "infrastructure/postgres/003_managed_grants.sql",

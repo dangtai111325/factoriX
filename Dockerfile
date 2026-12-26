@@ -34,7 +34,10 @@ COPY apps/acquisition/src /opt/factorix/apps/acquisition/src
 COPY apps/acquisition/pyproject.toml /opt/factorix/apps/acquisition/pyproject.toml
 COPY apps/shared/src /opt/factorix/apps/shared/src
 COPY infrastructure/postgres /opt/factorix/infrastructure/postgres
-COPY infrastructure/docker /opt/factorix/infrastructure/docker
+# Keep host-only utilities out even when the context is a Git archive.
+COPY infrastructure/docker/entrypoint.sh infrastructure/docker/backup.sh \
+     infrastructure/docker/bootstrap_db.py infrastructure/docker/provision_managed_db.py \
+     infrastructure/docker/serve.py /opt/factorix/infrastructure/docker/
 COPY --from=web /src/dist /opt/factorix/apps/web/dist
 RUN sed -i 's/\r$//' /opt/factorix/infrastructure/docker/entrypoint.sh /opt/factorix/infrastructure/docker/backup.sh \
     && chmod +x /opt/factorix/infrastructure/docker/entrypoint.sh /opt/factorix/infrastructure/docker/backup.sh
