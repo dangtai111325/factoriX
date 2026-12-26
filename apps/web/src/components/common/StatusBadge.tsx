@@ -13,10 +13,10 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, label, classNa
   let bgClasses = 'bg-slate-100 text-slate-700 border-slate-200';
   let defaultLabel = norm.replace(/_/g, ' ');
 
-  if (norm === 'GOOD' || norm === 'ONLINE' || norm === 'HEALTHY' || norm === 'ACTIVE' || norm === 'PUBLISHED') {
+  if (norm === 'GOOD' || norm === 'ONLINE' || norm === 'HEALTHY' || norm === 'FRESH' || norm === 'ACTIVE' || norm === 'PUBLISHED') {
     dotColor = '#0DBA67';
     bgClasses = 'bg-emerald-50 text-emerald-800 border-emerald-200';
-    if (!label) defaultLabel = norm === 'GOOD' ? 'Good' : norm === 'ONLINE' ? 'Online' : norm === 'ACTIVE' ? 'Active' : 'Published';
+    if (!label) defaultLabel = norm.charAt(0) + norm.slice(1).toLowerCase();
   } else if (norm === 'UNCERTAIN' || norm === 'DEGRADED' || norm === 'WARN' || norm === 'WARNING' || norm === 'STALE' || norm === 'PARTIAL' || norm === 'DELAYED') {
     dotColor = '#F59E0B';
     bgClasses = 'bg-amber-50 text-amber-800 border-amber-200';
@@ -24,7 +24,7 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, label, classNa
   } else if (norm === 'BAD' || norm === 'OFFLINE' || norm === 'ERROR' || norm === 'FAILED' || norm === 'CRITICAL') {
     dotColor = '#EF4444';
     bgClasses = 'bg-red-50 text-red-800 border-red-200';
-    if (!label) defaultLabel = norm === 'BAD' ? 'Bad' : norm === 'OFFLINE' ? 'Offline' : 'Error';
+    if (!label) defaultLabel = norm.charAt(0) + norm.slice(1).toLowerCase();
   } else if (norm === 'RUNNING' || norm === 'PROCESSING' || norm === 'GENERATING' || norm === 'QUEUED') {
     dotColor = '#2563EB';
     bgClasses = 'bg-blue-50 text-blue-800 border-blue-200';

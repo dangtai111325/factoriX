@@ -18,8 +18,7 @@ export function LatestReadings({ payload }: { payload: unknown }) {
           {typeof row.value === 'object' ? JSON.stringify(row.value) : String(row.value)} {row.unit}
         </span> },
         { key: 'quality', label: 'Quality', render: row => <StatusBadge status={row.quality || 'UNKNOWN'} /> },
-        { key: 'freshness', label: 'Freshness', render: row => <StatusBadge status={row.freshness || 'UNKNOWN'}
-          label={row.freshness === 'FRESH' ? 'Fresh' : undefined} /> },
+        { key: 'freshness', label: 'Freshness', render: row => <StatusBadge status={row.freshness || 'UNKNOWN'} /> },
         { key: 'age', label: 'Age', render: row => row.age_ms == null ? '—' : (row.age_ms / 1000).toLocaleString() + ' s' },
         { key: 'status', label: 'Use', render: row => row.status === 'NOT_AVAILABLE' ? 'Unavailable' :
           row.usable ? 'Usable' : 'Check reading' },
