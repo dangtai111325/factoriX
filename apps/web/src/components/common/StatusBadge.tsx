@@ -42,11 +42,11 @@ export const StatusBadge: React.FC<StatusBadgeProps> = ({ status, label, classNa
     if (!label) defaultLabel = norm === 'NO_CONNECTION' ? 'Unknown (no connection to appliance)' : 'Unknown';
   } else if (norm === 'DISABLED') {
     dotColor = '#94A3B8';
-    bgClasses = 'bg-slate-100 text-slate-500 border-slate-200';
+    bgClasses = 'bg-slate-100 text-fx-muted border-slate-200';
     if (!label) defaultLabel = 'Disabled';
   } else if (norm === 'NO_DATA') {
     dotColor = '#94A3B8';
-    bgClasses = 'bg-slate-50 text-slate-500 border-slate-200';
+    bgClasses = 'bg-slate-50 text-fx-muted border-slate-200';
     if (!label) defaultLabel = 'No data';
   } else if (norm === 'DRAFT') {
     dotColor = '#64748B';
