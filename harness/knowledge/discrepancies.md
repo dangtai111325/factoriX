@@ -107,7 +107,7 @@ Owner column: `docs` = the markdown owner (README.md / docs/README.md / apps/REA
 
 These were suspected while reading and are recorded here so they are not re-investigated:
 
-- Migration head: current source head is `0030_outbox_dispatch` (down revision `0029_signal_raw_policy`). README, apps/README, infrastructure/README and clean-state allowlist were synchronized. Historical `0024` references in old review records are historical only.
+- Historical migration head at the review snapshot was `0030_outbox_dispatch` (down revision `0029_signal_raw_policy`). README, apps/README, infrastructure/README and clean-state allowlist were synchronized. Historical `0024` references in old review records are historical only.
 - `apps/README.md:25` says `modules/` holds "31 mô-đun"; the directory holds 31 modules plus `__init__.py`.
 - `apps/README.md:58` "5 protocol" count matches `apps/web/src/lib/protocols.ts` (mqtt, modbus, opcua, http, websocket).
 - Route table: `/api/v1/edge-sync/*` is documented as permanently retired and is pinned as such by two tests (`test_route_table.py:68`, `test_removed_features.py:26`).
@@ -117,3 +117,9 @@ These were suspected while reading and are recorded here so they are not re-inve
 ## Guide coverage boundary
 
 The user manual covers workflows and the primary Console controls; a read-only Edge walkthrough does not verify backend writes, conditional Center views, every nested dialog/keyboard state or individual device behavior. Classify those as source-documented or unverified, not GUI acceptance. See the [control reference](../../wiki/thao-tac-web-console.md) and the [verification runbook](../runbooks/verification.md).
+
+## 1.1.0 verification boundaries
+
+- The [source catalog tests](domains/operator-sources.md) cover identity and pagination with two origins of 450 points each. For throughput, latency and resource limits, record the topology, interval, hardware and elapsed window in the [acceptance runbook](../runbooks/edge-center-acceptance.md).
+- [Formula inspection](domains/operator-sources.md) can expose only the input evidence retained for the committed evaluation. Legacy records can lack that evidence.
+- [Output metrics](domains/integration-outputs.md) measure delivery up to the acknowledged transport boundary. End-consumer processing needs recipient-side observations.

@@ -188,7 +188,7 @@
   },
   {
     "id": "csrf-on-mutations",
-    "title": "Every mutating call carries a session and a CSRF token",
+    "title": "Protected cookie-authenticated Console writes require CSRF",
     "domains": [
       "auth-session"
     ],
@@ -200,7 +200,7 @@
     "tests": [
       "apps/center/tests/unit/test_auth_sessions.py"
     ],
-    "rule": "Mutating routes depend on the admin guard, which resolves the session principal and then asserts the double-submit CSRF pair: the fx_csrf cookie must match the X-CSRF-Token header. The web client mirrors that rule by attaching the header on every non-GET and non-HEAD request.",
+    "rule": "The Console session dependency resolves the user and validates the CSRF token for state-changing methods. Public application routes authenticate a scoped bearer key; replication routes use their own peer credentials.",
     "verification_gap": "The server side is covered by test_auth_sessions.py. The browser half is not: no test asserts that the client adds the header, so a change to client.ts would not be caught."
   },
   {

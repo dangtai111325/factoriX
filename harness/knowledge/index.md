@@ -19,6 +19,13 @@ Bắt đầu với [START_HERE](../START_HERE.md) trên checkout chuẩn. Tách 
 | Widget, template, canvas, save/publish | [Dashboards](domains/dashboards.md) | Phân biệt draft, revision publish, trình xem, nguồn dữ liệu và scope; không publish lên live để thử |
 | Edge/Center, ghép cặp, sync, backfill | [Fleet](domains/installation-fleet.md), [replication](domains/replication-edge.md) | Danh tính, TLS, peer/scope → queue → cursor/checkpoint; phân biệt sync với OT local |
 | Dữ liệu bị xóa/đề xuất reset, migration hoặc release | [Reset](domains/telemetry-reset.md), [schema](domains/schema-migrations.md), [runtime](domains/platform-runtime.md), [release](../runbooks/installer-release.md) | Không chạy reset/purge/restore, thay cấu hình hoặc publish chỉ vì yêu cầu chưa rõ; theo đúng phạm vi, permission và [safety](../rules/safety.md) |
+| Ứng dụng, key và quyền xuất từ Edge | [Application credentials, exact grants and Edge onward consent](domains/integration-access.md) | Kiểm grant, origin/epoch, revision và xác nhận của Center |
+| Data API, Explorer, lịch sử và stream | [Public v1 Data API, Explorer, history and stream](domains/integration-data-api.md) | Kiểm point ID, quyền ứng dụng, quality và history mode |
+| MQTT, webhook và retry | [MQTT and webhook output delivery and integration metrics](domains/integration-outputs.md) | Theo destination, quyền khi gửi lại và kết quả từng lần gửi |
+| Quy tắc cảnh báo, incident và ACK | [Owner alarm rules, incidents, acknowledgements and replicated events](domains/alarm-management.md) | Theo owner, revision, chuyển trạng thái và đích sự kiện |
+| Mẫu báo cáo, ca, lịch, tải file | [Report definitions, historical computation, schedules and private artifacts](domains/report-jobs.md) | Đối chiếu kỳ, độ phủ từng nguồn, revision và quyền tải hiện tại |
+| Nguồn trùng tên, công thức, graph và dependency | [Shared operator source lookup, Data Inspector and dependency graph](domains/operator-sources.md) | Đối chiếu serving UUID, dữ liệu lần đánh giá và quyền xem nguồn |
+| Người dùng, phân quyền, audit và sức khỏe | [Role-based console, account management, audit and system health](domains/operator-administration.md) | Đối chiếu quyền route, trạng thái user và phạm vi phép đo |
 
 Ví dụ với thay đổi ở màn hình Historian:
 

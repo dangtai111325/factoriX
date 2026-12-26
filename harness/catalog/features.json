@@ -239,19 +239,28 @@
     "title": "Knowledge graph view over resources and relations",
     "domains": [
       "factory-model",
-      "web-console"
+      "web-console",
+      "operator-sources"
     ],
     "status": "implemented",
     "paths": [
       "apps/center/src/factorix/transport/http/routers/graph.py",
       "apps/center/src/factorix/modules/resources.py",
       "apps/web/src/pages/04_KnowledgeGraph/KnowledgeGraphPage.tsx",
-      "apps/web/src/pages/04_KnowledgeGraph/graphLayout.ts"
+      "apps/web/src/pages/04_KnowledgeGraph/graphLayout.ts",
+      "apps/center/src/factorix/application/data_sources.py",
+      "apps/web/src/features/dataSources/SharedSourcePicker.tsx",
+      "apps/web/src/features/dataSources/SourceInspector.tsx"
     ],
     "tests": [
-      "apps/center/tests/unit/test_graph_neighbors.py"
+      "apps/center/tests/unit/test_graph_neighbors.py",
+      "apps/center/tests/unit/test_source_evaluation_explanation.py",
+      "apps/center/tests/integration/test_operator_source_inspector.py",
+      "apps/center/tests/integration/test_data_api_model_identity.py",
+      "apps/web/tests/progressiveTree.test.ts",
+      "apps/web/tests/sourceSelection.test.ts"
     ],
-    "summary": "Neighbour expansion by depth over resource_relations, rendered with @xyflow/react plus elkjs layout. The backend query is unit-tested (including edge relationships); the layout/render layer is untested."
+    "summary": "UUID-keyset search and save-time re-resolution, committed model evidence and permission-filtered consumers. Structure pages twenty children per expansion. Data Flow and Dependencies traverse the selected point; legacy or unverifiable evidence stays explicitly unknown."
   },
   {
     "id": "data-models-v2",
@@ -415,10 +424,11 @@
   },
   {
     "id": "authentication",
-    "title": "Single-admin authentication, CSRF and password reset",
+    "title": "Account authentication, role-aware sessions, CSRF and password reset",
     "domains": [
       "auth-session",
-      "web-console"
+      "web-console",
+      "operator-administration"
     ],
     "status": "implemented",
     "paths": [
@@ -427,13 +437,15 @@
       "apps/center/src/factorix/platform/mail.py",
       "apps/center/src/factorix/transport/http/routers/auth.py",
       "apps/web/src/features/auth/context/AuthProvider.tsx",
-      "apps/web/src/features/auth/services/authClient.ts"
+      "apps/web/src/features/auth/services/authClient.ts",
+      "apps/center/src/factorix/platform/permissions.py"
     ],
     "tests": [
       "apps/center/tests/unit/test_auth_sessions.py",
       "apps/center/tests/unit/test_auth_status_boot_and_static_gzip.py",
       "apps/center/tests/unit/test_release_readiness_m2_m3.py",
-      "apps/center/tests/unit/test_safety_guards.py"
+      "apps/center/tests/unit/test_safety_guards.py",
+      "apps/center/tests/unit/test_authorization_and_audit.py"
     ],
     "summary": "Hashed passwords, session cookie with CSRF token, one-time reset codes delivered by SMTP from environment settings, and a single boot request that returns the session user. Salted hashing and cookie/SRF lifetimes are unit-tested; the React auth screens are not."
   },
@@ -462,7 +474,8 @@
     "title": "Edge fleet, pairing, synchronization and backfill",
     "domains": [
       "replication-edge",
-      "web-console"
+      "web-console",
+      "integration-access"
     ],
     "status": "implemented",
     "paths": [
@@ -485,7 +498,9 @@
       "apps/center/tests/unit/replication/test_edge_delivery_recovery.py",
       "apps/center/tests/unit/test_backfill_route.py",
       "apps/center/tests/unit/test_catalog_backfill_transactions.py",
-      "apps/web/tests/syncRequests.test.ts"
+      "apps/web/tests/syncRequests.test.ts",
+      "apps/center/tests/unit/test_integration_access.py",
+      "apps/center/tests/unit/test_integration_admin_http.py"
     ],
     "summary": "Center-side fleet registry and pairing, Edge-side durable capture with a quota guard, Center durable inbox, dual ACK, epoch transition, backfill and read-only mirrored catalogs. The earlier Edge daemon path (edge-sync M2M, factorix_edge) is retired: its routes answer 410 and collector_mode=edge is ignored. Verification is unit gates plus an isolated-PostgreSQL scenario suite; no CI job runs two nodes end to end."
   },
@@ -553,7 +568,8 @@
     "id": "audit-events",
     "title": "Audit event trail",
     "domains": [
-      "platform-runtime"
+      "platform-runtime",
+      "operator-administration"
     ],
     "status": "implemented",
     "paths": [
@@ -562,7 +578,9 @@
       "apps/center/src/factorix/application/fleet/service.py"
     ],
     "tests": [
-      "apps/center/tests/unit/test_golden_contracts.py"
+      "apps/center/tests/unit/test_golden_contracts.py",
+      "apps/center/tests/unit/test_authorization_and_audit.py",
+      "apps/center/tests/unit/test_admin_audit_search.py"
     ],
     "summary": "audit() writes tenant-scoped audit rows from collector, fleet and storage flows and GET /api/v1/audit-events reads them back; the route and its shape are pinned by the golden contract. There is no dedicated audit test, so completeness of the event vocabulary is unverified."
   },
@@ -707,17 +725,25 @@
   },
   {
     "id": "alarms-events",
-    "title": "Alarms and events",
+    "title": "Owner alarm rules, incidents, acknowledgements and replicated events",
     "domains": [
-      "web-console"
+      "alarm-management"
     ],
-    "status": "planned",
+    "status": "implemented",
     "paths": [
-      "apps/web/src/pages/FutureModules/ComingSoonPage.tsx",
-      "apps/web/src/App.tsx"
+      "apps/center/src/factorix/transport/http/routers/alarms.py",
+      "apps/center/src/factorix/application/alarms/evaluator.py",
+      "apps/center/src/factorix/application/alarms/worker.py",
+      "apps/center/src/factorix/application/alarms/replication.py",
+      "apps/web/src/features/alarms/AlarmPage.tsx"
     ],
-    "tests": [],
-    "summary": "Only a Coming Soon page and a route exist; there is no alarms table, service, worker or API in the tracked tree. The placeholder lists the intended ISA-18.2 capabilities."
+    "tests": [
+      "apps/center/tests/unit/test_alarm_evaluator.py",
+      "apps/center/tests/unit/test_fleet_optional_transfer.py",
+      "apps/center/tests/integration/test_alarm_lifecycle.py",
+      "apps/web/tests/alarmRuleModel.test.ts"
+    ],
+    "summary": "Rule authoring, preview and revision history at the owner, signal capture and evaluation, incident clear/ACK lifecycle, owner-aware replication and optional event destinations. Public alarm reads intersect the app and source grants."
   },
   {
     "id": "analytics",
@@ -735,31 +761,52 @@
   },
   {
     "id": "reports",
-    "title": "Scheduled reports",
+    "title": "Report definitions, historical computation, schedules and private artifacts",
     "domains": [
-      "web-console"
+      "report-jobs"
     ],
-    "status": "planned",
+    "status": "implemented",
     "paths": [
-      "apps/web/src/pages/FutureModules/ComingSoonPage.tsx",
-      "apps/web/src/App.tsx"
+      "apps/center/src/factorix/transport/http/routers/reports.py",
+      "apps/center/src/factorix/application/reports/catalog.py",
+      "apps/center/src/factorix/application/reports/calculations.py",
+      "apps/center/src/factorix/application/reports/engine.py",
+      "apps/center/src/factorix/application/reports/jobs.py",
+      "apps/center/src/factorix/application/reports/worker.py",
+      "apps/web/src/features/reports/ReportsPage.tsx"
     ],
-    "tests": [],
-    "summary": "Placeholder only; CSV export exists as an interim capability in Historian and the Signals catalog, but there is no report template, scheduler or delivery job."
+    "tests": [
+      "apps/center/tests/unit/test_report_calculations.py",
+      "apps/center/tests/unit/test_report_render.py",
+      "apps/center/tests/unit/test_external_reports.py",
+      "apps/center/tests/integration/test_reports.py",
+      "apps/center/tests/integration/test_external_report_download.py",
+      "apps/web/tests/reportModel.test.ts"
+    ],
+    "summary": "Versioned templates and shifts, supported history-mode selection, time-window calculations, schedules, leased runs and private rendered artifacts. External report metadata and downloads are authorized on the current run and its inputs."
   },
   {
     "id": "administration-console",
-    "title": "Administration console",
+    "title": "Role-based console, account management, audit and system health",
     "domains": [
-      "web-console"
+      "operator-administration"
     ],
-    "status": "planned",
+    "status": "implemented",
     "paths": [
-      "apps/web/src/pages/FutureModules/ComingSoonPage.tsx",
-      "apps/web/src/App.tsx"
+      "apps/center/src/factorix/platform/permissions.py",
+      "apps/center/src/factorix/transport/http/routers/auth.py",
+      "apps/center/src/factorix/transport/http/routers/audit.py",
+      "apps/center/src/factorix/transport/http/routers/system_health.py",
+      "apps/web/src/features/administration/UsersPage.tsx",
+      "apps/web/src/features/administration/SystemSettingsPage.tsx"
     ],
-    "tests": [],
-    "summary": "The generic administration landing page and unfinished children are placeholders. Software Updates has its own implemented route and administrator checks."
+    "tests": [
+      "apps/center/tests/unit/test_authorization_and_audit.py",
+      "apps/center/tests/unit/test_admin_audit_search.py",
+      "apps/center/tests/unit/test_system_health.py",
+      "apps/center/tests/unit/test_browser_trace.py"
+    ],
+    "summary": "Five fixed human roles map to server-enforced route permissions. Administrators manage users and appliance settings; audit and health pages project only authorized diagnostics. Opt-in browser tracing has explicit measurement boundaries."
   },
   {
     "id": "software-updates",
@@ -784,5 +831,102 @@
       "apps/web/tests/softwareUpdates.test.ts"
     ],
     "summary": "Administration → Software Updates shows the managed release and highlights a differing running Git revision. Check and Apply operate on this installation. Agent polling, preflight, commit and recovery remain host responsibilities."
+  },
+  {
+    "id": "application-grants",
+    "title": "Application credentials, exact grants and Edge onward consent",
+    "domains": [
+      "integration-access"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/transport/http/routers/integrations.py",
+      "apps/center/src/factorix/application/integration_access/service.py",
+      "apps/center/src/factorix/application/replication/external_export.py",
+      "apps/center/src/factorix/transport/http/routers/integrations_consent.py",
+      "apps/web/src/features/integrations/EdgeExportConsent.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_integration_access.py",
+      "apps/center/tests/unit/test_integration_admin_http.py",
+      "apps/center/tests/integration/test_integration_credentials.py",
+      "apps/center/tests/integration/test_data_api_signal_catalog.py",
+      "apps/center/tests/integration/test_data_api_model_identity.py",
+      "apps/web/tests/edgeExportBatch.test.ts"
+    ],
+    "summary": "Each enabled application has scoped grants and revocable credentials. Edge ownership, current pairing policy, epoch and model schema govern onward export at Center. Result-only consent is specific to the receiving model field and revision."
+  },
+  {
+    "id": "external-data-api",
+    "title": "Public v1 Data API, Explorer, history and stream",
+    "domains": [
+      "integration-data-api"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/transport/http/data_api_v1/__init__.py",
+      "apps/center/src/factorix/transport/http/data_api_v1/stream.py",
+      "apps/center/src/factorix/application/data_api/points.py",
+      "apps/center/src/factorix/application/data_api/history.py",
+      "apps/web/src/features/integrations/ExplorerPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_data_api_contract_http.py",
+      "apps/center/tests/unit/test_data_api_history.py",
+      "apps/center/tests/unit/test_data_api_stream.py",
+      "apps/center/tests/unit/test_data_api_admission.py",
+      "apps/center/tests/unit/test_external_reports.py",
+      "apps/center/tests/integration/test_integration_data_http.py",
+      "apps/center/tests/integration/test_external_report_download.py",
+      "apps/web/tests/explorerHistory.test.ts",
+      "apps/web/tests/explorerExamples.test.ts"
+    ],
+    "summary": "Public discovery and OpenAPI describe v1. Scoped reads project points, topology, models, dashboards, alarms, reports and monitoring. Application-bound cursors, quality, measured ages, history modes and WebSocket subscriptions preserve source identity. Console Explorer dispatches JSON reads as the selected app."
+  },
+  {
+    "id": "integration-outputs",
+    "title": "MQTT and webhook output delivery and integration metrics",
+    "domains": [
+      "integration-outputs"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/transport/http/routers/integration_outputs.py",
+      "apps/center/src/factorix/application/integration_outputs/worker.py",
+      "apps/center/src/factorix/application/integration_outputs/transport.py",
+      "apps/center/src/factorix/application/integration_outputs/events.py",
+      "apps/center/src/factorix/application/integration_metrics.py",
+      "apps/web/src/features/integrations/OutputsPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_integration_outputs.py",
+      "apps/center/tests/unit/test_integration_metrics.py",
+      "apps/center/tests/integration/test_integration_outputs.py",
+      "apps/center/tests/integration/test_integration_metrics.py"
+    ],
+    "summary": "Destination management, durable event/value work, delivery attempts and retry eligibility. Scope is checked again at delivery. Metrics measure activity and acknowledged deliveries at named boundaries."
+  },
+  {
+    "id": "shared-source-inspection",
+    "title": "Shared operator source lookup, Data Inspector and dependency graph",
+    "domains": [
+      "operator-sources"
+    ],
+    "status": "implemented",
+    "paths": [
+      "apps/center/src/factorix/application/data_sources.py",
+      "apps/center/src/factorix/transport/http/routers/graph.py",
+      "apps/web/src/features/dataSources/SharedSourcePicker.tsx",
+      "apps/web/src/features/dataSources/SourceInspector.tsx",
+      "apps/web/src/pages/04_KnowledgeGraph/KnowledgeGraphPage.tsx"
+    ],
+    "tests": [
+      "apps/center/tests/unit/test_source_evaluation_explanation.py",
+      "apps/center/tests/integration/test_operator_source_inspector.py",
+      "apps/center/tests/integration/test_data_api_model_identity.py",
+      "apps/web/tests/progressiveTree.test.ts",
+      "apps/web/tests/sourceSelection.test.ts"
+    ],
+    "summary": "UUID-keyset search and save-time re-resolution, committed model evidence and permission-filtered consumers. Structure pages twenty children per expansion. Data Flow and Dependencies traverse the selected point; legacy or unverifiable evidence stays explicitly unknown."
   }
 ]
