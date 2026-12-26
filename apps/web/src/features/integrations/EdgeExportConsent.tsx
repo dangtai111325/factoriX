@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { Checkbox as CheckboxControl, TextInput as InputControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, Search } from 'lucide-react';
@@ -110,7 +111,7 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
 
   const unavailable = loading || lost || Boolean(error);
   return (
-    <div className="border-t border-[#E3EAF3] p-5 space-y-3 text-[13px] text-[#334568]">
+    <div className="border-t border-fx-border p-5 space-y-3 text-[13px] text-fx-body">
       <p>Allow the paired Center to grant access to an individual {kind === 'model_field' ? 'published model field' : kind}. Each application needs its own grant. Asset consent excludes children and signals.</p>
       <div className="flex gap-2 flex-wrap items-center">
         <label className="relative flex-1 min-w-[12rem]">
@@ -125,12 +126,12 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
       </div>
       {loading && <p role="status">Checking export permissions…</p>}
       {notice && <p role="status" className="break-words text-[#24633F]">{notice}</p>}
-      {error && <p role="alert" className="text-red-700">{error}</p>}
-      {lost && !error && <p role="alert" className="text-red-700">Connection lost. Refresh to review current permissions.</p>}
+      {error && <InlineNotice>{error}</InlineNotice>}
+      {lost && !error && <InlineNotice>Connection lost. Refresh to review current permissions.</InlineNotice>}
       {!unavailable && !rows.length && (
         <p>{query.trim() ? 'No matching sources.' : 'No eligible sources. Check the Center connection and sharing scope.'}</p>
       )}
-      {kind==='signal' && <div className="space-y-2 rounded-lg border border-[#E3EAF3] p-3">
+      {kind==='signal' && <div className="space-y-2 rounded-control border border-fx-border p-3">
         <p>{batch.length} of {MAX_SIGNAL_EXPORTS} signals selected. Select matching current permissions for one Center.</p>
         {batch.length>0 && <><details><summary className="cursor-pointer">Review selected signals</summary>
           <ul className="max-h-40 overflow-y-auto">{batch.map(r=><li key={r.signal_id} className="py-1">
@@ -142,15 +143,15 @@ function ExportList({ profile, kind }: { profile: InstallationProfile; kind: 'si
       </div>}
       {!unavailable && rows.length === 50 && <p>Showing the first 50 matches. Refine the search to find other sources.</p>}
       {!unavailable && (
-        <ul className="divide-y divide-[#E3EAF3] max-h-96 overflow-auto">
+        <ul className="divide-y divide-fx-border max-h-96 overflow-auto">
           {rows.map(item => (
             <li key={consentId(item)} className="flex flex-wrap items-center justify-between gap-3 py-3">
               {'signal_id' in item && <CheckboxControl checked={checkedIds.has(item.signal_id)} disabled={!compatible(item)}
                 aria-label={'Select '+item.label+' · '+item.path} onChange={()=>toggle(item)}/>}
               <div className="min-w-0 flex-1 break-words">
-                <h4 className="font-semibold text-[#111B37]">{item.label}</h4>
-                <p className="text-xs text-[#526580]">{item.path}</p>
-                <p className="break-all text-xs text-[#526580]">Center {item.peer_installation_id}</p>
+                <h4 className="font-semibold text-fx-ink">{item.label}</h4>
+                <p className="text-xs text-fx-muted">{item.path}</p>
+                <p className="break-all text-xs text-fx-muted">Center {item.peer_installation_id}</p>
               </div>
               <Badge variant={item.enabled ? 'good' : 'neutral'}>{item.enabled ? 'Allowed' : 'Blocked'}</Badge>
               <Button size="sm" variant={item.enabled ? 'danger' : 'outline'}
@@ -211,8 +212,8 @@ export function EdgeExportConsent({ profile }: { profile: InstallationProfile })
         aria-expanded={opened} onClick={() => setOpened(value => !value)}>
         <ChevronDown className={opened ? 'shrink-0 rotate-180' : 'shrink-0'} size={16} aria-hidden="true" />
         <span className="min-w-0 break-words">
-          <span className="block text-[14px] font-bold text-[#111B37]">External sharing through Center</span>
-          <span className="block text-xs text-[#526580] mt-1">{profile.display_name} · Edge permissions by resource</span>
+          <span className="block text-[14px] font-bold text-fx-ink">External sharing through Center</span>
+          <span className="block text-xs text-fx-muted mt-1">{profile.display_name} · Edge permissions by resource</span>
         </span>
       </button>
       {opened && <>

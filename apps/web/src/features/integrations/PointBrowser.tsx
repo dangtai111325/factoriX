@@ -85,7 +85,7 @@ export function PointBrowser({ applicationId, assetId, canReadLatest, canHistory
             onClick={() => { if (page.next_cursor) setCursors(old => [...old, page.next_cursor]); }}>Next</Button>
         </div>}
       </>}
-      {point && <div className="mt-4 space-y-2 rounded-lg bg-[#F6F8FC] p-3 text-[13px] text-[#334568]">
+      {point && <div className="mt-4 space-y-2 rounded-control bg-fx-app-bg p-3 text-[13px] text-fx-body">
         <h3 className="font-bold">{point.name || point.code}</h3>
         <p className="break-all">Point ID · <code>{point.id}</code></p>
         <p className="break-all">Source · {point.source_type} · <code>{point.source_id}</code>{point.field_id ? ' / ' + point.field_id : ''}</p>

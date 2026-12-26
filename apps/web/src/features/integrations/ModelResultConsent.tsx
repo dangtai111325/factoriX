@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { TextArea as TextAreaControl } from '../../components/common/FormControls';
 import { Select as SelectControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
@@ -116,7 +117,7 @@ export function ModelResultConsent() {
     <button type="button" aria-expanded={opened} className="w-full p-5 text-left font-bold" onClick={() => setOpened(v => !v)}>
       Downstream model aggregate consent
     </button>
-    {opened && <div className="space-y-3 border-t border-[#E3EAF3] p-5 text-[13px] text-[#334568]">
+    {opened && <div className="space-y-3 border-t border-fx-border p-5 text-[13px] text-fx-body">
       <p>Authorize a specific Center model field revision to expose aggregate results derived from one Edge source. Raw source sharing is a separate decision.</p>
       <SelectControl aria-label="Source type" value={kind} onChange={e => {
         setKind(e.target.value as SourceKind); setSelected(null); setQuery(''); setSourcePages([null]);
@@ -124,13 +125,13 @@ export function ModelResultConsent() {
       <SearchField label="Search Edge sources" placeholder="Search source or path" value={query}
         onChange={value => { setQuery(value); setSourcePages([null]); setSelected(null); }} />
       {sourceLoading && <p role="status">Loading sources…</p>}
-      {sourceError && <p role="alert">{sourceError}</p>}
-      <div className="max-h-48 overflow-auto divide-y divide-[#E3EAF3]">
+      {sourceError && <InlineNotice>{sourceError}</InlineNotice>}
+      <div className="max-h-48 overflow-auto divide-y divide-fx-border">
         {sources.map(source => {
           const id = 'asset_id' in source ? source.asset_id : source.signal_id;
           const selectedId = selected && ('asset_id' in selected ? selected.asset_id : selected.signal_id);
           return <button key={id} type="button" aria-pressed={selectedId === id}
-            className="block w-full p-2 text-left hover:bg-[#F6F8FC]" onClick={() => { setSelected(source); setError(''); }}>
+            className="block w-full p-2 text-left hover:bg-fx-app-bg" onClick={() => { setSelected(source); setError(''); }}>
             <strong>{source.label}</strong><span className="block text-xs">{source.path}</span>
           </button>;
         })}
@@ -147,7 +148,7 @@ export function ModelResultConsent() {
       <h3 className="font-bold">Current approvals</h3>
       {loading && <p role="status">Loading approvals…</p>}
       {!loading && !approvals.length && <p>No current approvals returned.</p>}
-      <ul className="divide-y divide-[#E3EAF3]">{approvals.map(item => <li key={item.id} className="flex flex-wrap items-center gap-2 py-2">
+      <ul className="divide-y divide-fx-border">{approvals.map(item => <li key={item.id} className="flex flex-wrap items-center gap-2 py-2">
         <div className="min-w-0 flex-1 break-all">{item.source_kind} {item.source_id}<p>Model {item.model_id} · field {item.field_id} · revision {item.schema_revision}</p></div>
         <Button size="sm" variant="danger" onClick={() => { setDecision({ ...item, enabled: false }); setError(''); }}>Withdraw</Button>
       </li>)}</ul>
@@ -156,7 +157,7 @@ export function ModelResultConsent() {
         <Button size="sm" variant="outline" disabled={!next} onClick={() => { if (next) setPages(old => [...old, next]); }}>Next</Button>
         <Button size="sm" variant="ghost" onClick={() => { setPages([null]); setSourcePages([null]); setRefresh(n => n + 1); }}>Refresh</Button>
       </div>
-      {error && !decision && <p role="alert" className="text-red-700">{error}</p>}
+      {error && !decision && <InlineNotice>{error}</InlineNotice>}
       {notice && <p role="status" className="text-emerald-700">{notice}</p>}
     </div>}
     {decision && <ConfirmDialog isOpen title={decision.enabled ? 'Allow downstream aggregate?' : 'Withdraw downstream consent?'}

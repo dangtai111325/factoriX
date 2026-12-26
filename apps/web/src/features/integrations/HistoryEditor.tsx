@@ -15,8 +15,8 @@ export function historyDraft(point?: Point, mode?: HistoryMode): HistoryDraft {
 
 export function HistoryEditor({ value, onChange }: { value: HistoryDraft; onChange: (value: HistoryDraft) => void }) {
   return (
-    <fieldset className="space-y-3 rounded-lg border border-[#E3EAF3] p-3">
-      <legend className="px-1 text-[13px] font-semibold text-[#334568]">History request</legend>
+    <fieldset className="space-y-3 rounded-control border border-fx-border p-3">
+      <legend className="px-1 text-[13px] font-semibold text-fx-body">History request</legend>
       <p className="text-[12px] text-fx-muted">Enter both times in UTC. The end is exclusive.</p>
       <div className="grid gap-3 sm:grid-cols-2">
         {(['from', 'to'] as const).map(field => (

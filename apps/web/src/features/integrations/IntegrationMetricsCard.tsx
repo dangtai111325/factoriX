@@ -82,7 +82,7 @@ export function IntegrationMetricsCard({ outputId }: { outputId: string }) {
     {summary && <>
       <p className="mt-2 text-xs">{new Date(summary.window_start).toLocaleString()} – {new Date(summary.window_end ?? summary.generated_at).toLocaleString()}</p>
       <p className="mt-2">Open WSS connections on this API process · {summary.local_open_sockets ?? 'Unknown'}</p>
-      {summary.unrecorded_local > 0 && <p role="alert" className="text-red-700">Some samples were lost on this process.</p>}
+      {summary.unrecorded_local > 0 && <InlineNotice>Some samples were lost on this process.</InlineNotice>}
       {queue && queue.oldest_pending_at && <p className="mt-2">
         Selected output · {queue.pending} pending · Oldest queued at {new Date(queue.oldest_pending_at).toLocaleString()}
       </p>}

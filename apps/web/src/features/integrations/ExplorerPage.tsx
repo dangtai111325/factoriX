@@ -36,7 +36,7 @@ function message(error: unknown) {
 function Guide({ canSearch, canRead, canHistory, onBrowse }: { canSearch: boolean; canRead: boolean; canHistory: boolean; onBrowse: () => void }) {
   return (
     <Card title="Connection guide" subtitle="Data API v1">
-      <ol className="list-decimal space-y-2 pl-5 text-[13px] text-[#334568]">
+      <ol className="list-decimal space-y-2 pl-5 text-[13px] text-fx-body">
         <li>Choose an application with an active key. Its current grants determine the data returned here.</li>
         {canSearch && <li>Search data points by name or code. Check origin, asset, unit and point ID before selecting a source.</li>}
         {canRead && <li>Read the latest value and check quality, freshness, usable and age before using it.</li>}
@@ -46,7 +46,7 @@ function Guide({ canSearch, canRead, canHistory, onBrowse }: { canSearch: boolea
       </ol>
       <div className="mt-3 flex flex-wrap items-center gap-3">
         {canSearch && <Button variant="secondary" size="sm" icon={<Search size={14} />} onClick={onBrowse}>Browse points</Button>}
-        <Link className="text-[13px] font-semibold text-[#D9141D] hover:underline" to="/integrations/applications">Manage applications</Link>
+        <Link className="text-[13px] font-semibold text-fx-primary hover:underline" to="/integrations/applications">Manage applications</Link>
       </div>
       <p className="mt-3 text-[12px] text-fx-muted">Copied examples redact values and identifiers. Never paste credentials into a URL or example.</p>
     </Card>
@@ -58,7 +58,7 @@ function HistoryResult({ payload }: { payload: unknown }) {
   const series = payload.series.filter((row): row is Record<string, unknown> => !!row && typeof row === 'object');
   const samples = series.reduce((total, row) => total + (Array.isArray(row.points) ? row.points.length : 0), 0);
   const more = series.some(row => typeof row.next_cursor === 'string' && row.next_cursor.length > 0);
-  return <div className="space-y-2 p-3 text-[13px] text-[#334568]">
+  return <div className="space-y-2 p-3 text-[13px] text-fx-body">
     <p>{series.length} series · {samples} returned samples</p>
     {series.map((row, index) => {
       const gaps = row.gaps && typeof row.gaps === 'object' ? row.gaps as Record<string, unknown> : {};
@@ -410,7 +410,7 @@ export function ExplorerPage() {
                 {groups.map(([group, items]) => <section key={group}>
                   <h4 className="px-2 py-1 text-[12px] font-bold uppercase text-fx-muted">{group}</h4>
                   {items.map(endpoint => <button type="button" key={endpoint.key} onClick={() => selectEndpoint(endpoint.key)} aria-pressed={selected === endpoint.key}
-                    className={'block w-full rounded-lg border p-2 text-left text-[12px] ' + (selected === endpoint.key ? 'border-[#F5B6B9] bg-[#FEF2F2]' : 'border-transparent hover:bg-[#F1F5FA]')}>
+                    className={'block w-full rounded-control border p-2 text-left text-[12px] ' + (selected === endpoint.key ? 'border-fx-primary bg-fx-primary-tint' : 'border-transparent hover:bg-fx-bg-soft')}>
                     <span className="mr-2 font-bold">{endpoint.method}</span><code className="break-all">{endpoint.path}</code>
                   </button>)}
                 </section>)}
@@ -421,7 +421,7 @@ export function ExplorerPage() {
               {!app && <InlineNotice tone="info">Choose an application above to run a request.</InlineNotice>}
               {current && <>
                 <h3 className="break-all text-[14px] font-bold text-fx-ink">{current.method} <code>{current.path}</code></h3>
-                {current.operation.summary && <p className="text-[13px] text-[#334568]">{current.operation.summary}</p>}
+                {current.operation.summary && <p className="text-[13px] text-fx-body">{current.operation.summary}</p>}
                 {current.parameters.filter(param => current.path !== '/points/{point_id}/history' || param.in === 'path').map(param => (
                   <label key={param.in + ':' + param.name} className="fx-field-label block">
                     <span className="mb-1 block">{param.name} · {param.in}{param.required ? ' *' : ''}</span>
@@ -430,7 +430,7 @@ export function ExplorerPage() {
                     }} />
                   </label>
                 ))}
-                {current.path === '/points/{point_id}/history' && <fieldset className="space-y-2 rounded-lg border border-[#E3EAF3] p-3">
+                {current.path === '/points/{point_id}/history' && <fieldset className="space-y-2 rounded-control border border-fx-border p-3">
                   <legend className="px-1 text-[13px] font-semibold">History window</legend>
                   {(['from', 'to'] as const).map(field => <label key={field} className="fx-field-label block">
                     {field === 'from' ? 'From (UTC)' : 'To (UTC, exclusive)'}
@@ -479,8 +479,8 @@ export function ExplorerPage() {
               </>}
               {error && <InlineNotice>{error}</InlineNotice>}
               {copied && <p role="status" className="flex items-center gap-1 text-[12px] text-[#24633F]"><Check size={14} /> Copied</p>}
-              {result && <div className="rounded-lg border border-[#E3EAF3]">
-                <div className="flex items-center justify-between border-b border-[#E3EAF3] px-3 py-2 text-[13px] text-[#334568]">
+              {result && <div className="rounded-control border border-fx-border">
+                <div className="flex items-center justify-between border-b border-fx-border px-3 py-2 text-[13px] text-fx-body">
                   <span><StatusBadge status="GOOD" label="Request completed" /> · {result.ms} ms</span>
                   <Button variant="ghost" size="sm" icon={<Copy size={14} />} onClick={() => void copy('json')}>Copy redacted JSON</Button>
                 </div>

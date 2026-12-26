@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { Checkbox as CheckboxControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
@@ -77,15 +78,15 @@ export function ModelPublications() {
       <span><strong className="block text-[14px]">Model field publication</strong>
         <span className="text-xs text-fx-muted">Review the exact local schema revision before publishing.</span></span>
     </button>
-    {opened && <div className="space-y-3 border-t border-[#E3EAF3] p-5 text-[13px] text-[#334568]">
+    {opened && <div className="space-y-3 border-t border-fx-border p-5 text-[13px] text-fx-body">
       <p>Publication makes a field eligible for application grants. Sharing a replica through a Center requires separate owner consent.</p>
       <SearchField label="Search model fields for publication" placeholder="Search model or field" value={query}
         onChange={value => { setQuery(value); setCursors([null]); setNotice(''); }} />
       {loading && <p role="status">Loading fields…</p>}
-      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {error && <InlineNotice>{error}</InlineNotice>}
       {notice && <p role="status" className="text-emerald-700">{notice}</p>}
       {!loading && !error && !items.length && <p>No eligible fields match this search.</p>}
-      <ul className="divide-y divide-[#E3EAF3]">
+      <ul className="divide-y divide-fx-border">
         {items.map(item => <li key={item.model_id + ':' + item.field_id} className="flex flex-wrap items-center gap-2 py-2">
           <div className="min-w-0 flex-1 break-words">
             <strong>{item.name} · {item.field_path}</strong>

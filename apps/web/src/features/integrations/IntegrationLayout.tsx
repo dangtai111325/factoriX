@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { useLayoutEffect, useState } from 'react';
 import { flushSync } from 'react-dom';
 import { SecretReveal } from './SecretReveal';
@@ -17,7 +18,7 @@ import { canAccessIntegrations, integrationTabsFor, integrationRouteCapability }
 export function IntegrationLayout() {
   const { state } = useAuth();
   if (state.status !== 'authenticated' || !canAccessIntegrations(state.user.role)) {
-    return <Card><p role="alert">Administrator access is required for Integrations.</p></Card>;
+    return <Card><InlineNotice>Administrator access is required for Integrations.</InlineNotice></Card>;
   }
   return <IntegrationSession key={JSON.stringify([state.user.tenant_id, state.user.admin_id])} />;
 }
@@ -56,7 +57,7 @@ function IntegrationSession() {
           <span>{error}</span>
           <Button variant="outline" size="sm" icon={<RefreshCw size={14} />} onClick={retry}>Retry</Button>
         </div></Card>
-        : required && !capabilities.includes(required) ? <Card><p role="alert">This account cannot access this integration feature.</p></Card>
+        : required && !capabilities.includes(required) ? <Card><InlineNotice>This account cannot access this integration feature.</InlineNotice></Card>
         : <Outlet context={context} />}
       {secret && !forbidden && <SecretReveal secret={secret} close={session.clear} />}
     </FeaturePage>

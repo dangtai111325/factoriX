@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useState } from 'react';
 import { ApiError } from '../../api/client';
 import { Button } from '../../components/common/Button';
@@ -92,14 +93,14 @@ export function ModelBrowser({ applicationId, canReadValues, onDenied, onSchema,
     <SearchField label="Search models" placeholder="Search model name" value={query}
       onChange={value => { setQuery(value); setCursors([null]); setSelected(null); setFieldCursors([null]); setReadVersion(0); }} />
     {loading && <p role="status" className="mt-2">Loading models…</p>}
-    {error && <p role="alert" className="mt-2 text-red-700">{error}</p>}
+    {error && <InlineNotice>{error}</InlineNotice>}
     {page && <>
       {!page.items.length && <p className="mt-2 text-fx-muted">No published models match this scope.</p>}
-      <ul className="mt-2 divide-y divide-[#E3EAF3]">
+      <ul className="mt-2 divide-y divide-fx-border">
         {page.items.map(model => <li key={model.id} className="py-2">
-          <button type="button" className="text-left text-[13px] font-semibold text-[#D9141D] hover:underline"
+          <button type="button" className="text-left text-[13px] font-semibold text-fx-primary hover:underline"
             aria-pressed={selected?.id === model.id} onClick={() => select(model)}>{model.name}</button>
-          <p className="break-all text-xs text-[#526580]">{model.origin_id} · revision {model.revision} · {model.state}</p>
+          <p className="break-all text-xs text-fx-muted">{model.origin_id} · revision {model.revision} · {model.state}</p>
         </li>)}
       </ul>
       <div className="flex items-center justify-end gap-2">
@@ -110,17 +111,17 @@ export function ModelBrowser({ applicationId, canReadValues, onDenied, onSchema,
         }}>Next</Button>
       </div>
     </>}
-    {selected && <section className="mt-4 space-y-2 rounded-lg bg-[#F6F8FC] p-3 text-[13px]">
+    {selected && <section className="mt-4 space-y-2 rounded-control bg-fx-app-bg p-3 text-[13px]">
       <h3 className="font-bold">{selected.name} · fields</h3>
       <p className="break-all">Model ID · {selected.id}</p>
       {onSchema && <Button size="sm" variant="outline" onClick={() => onSchema(selected.id)}>Read schema</Button>}
       {fieldLoading && <p role="status">Loading fields…</p>}
-      {fieldError && <p role="alert" className="text-red-700">{fieldError}</p>}
+      {fieldError && <InlineNotice>{fieldError}</InlineNotice>}
       {fields && <>
         {!fields.items.length && <p>No published fields returned.</p>}
-        <ul className="divide-y divide-[#E3EAF3]">{fields.items.map(field => <li key={field.point_id} className="py-2">
+        <ul className="divide-y divide-fx-border">{fields.items.map(field => <li key={field.point_id} className="py-2">
           <strong>{field.field_path}</strong> · {field.data_type} · {field.unit || 'No unit'}
-          <p className="break-all text-xs text-[#526580]">Point {field.point_id} · schema revision {field.schema_revision}</p>
+          <p className="break-all text-xs text-fx-muted">Point {field.point_id} · schema revision {field.schema_revision}</p>
           {onPoint && <Button size="sm" variant="ghost" onClick={() => onPoint(field.point_id)}>Read field latest</Button>}
         </li>)}</ul>
         <div className="flex items-center gap-2">
@@ -133,7 +134,7 @@ export function ModelBrowser({ applicationId, canReadValues, onDenied, onSchema,
       </>}
       {canReadValues && <Button size="sm" variant="outline" disabled={reading} onClick={() => setReadVersion(n => n + 1)}>Read latest evaluation</Button>}
       {reading && <p role="status">Reading evaluation…</p>}
-      {latestError && <p role="alert" className="text-red-700">{latestError}</p>}
+      {latestError && <InlineNotice>{latestError}</InlineNotice>}
       {latest && <div className="space-y-2">
         <p>Status · {latest.status} · {latest.evaluated_at || 'No evaluation time'}</p>
         {latest.reason && <p>{latest.reason}</p>}

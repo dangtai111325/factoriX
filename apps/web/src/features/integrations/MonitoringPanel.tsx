@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { TextInput as InputControl } from '../../components/common/FormControls';
 import React, { useState } from 'react';
 import { ApiError } from '../../api/client';
@@ -40,8 +41,8 @@ export function MonitoringPanel({ applicationId, metrics, onDenied }: {
         onClick={() => void read(metric)}>Read {metric}</Button>)}
     </div>
     {pending && <p role="status">Reading {pending}…</p>}
-    {error && <p role="alert" className="mt-2 text-red-700">{error}</p>}
-    {result && <div className="mt-3 rounded-lg bg-[#F6F8FC] p-3">
+    {error && <InlineNotice>{error}</InlineNotice>}
+    {result && <div className="mt-3 rounded-control bg-fx-app-bg p-3">
       <h3 className="text-[13px] font-semibold">{result.metric} · authorized signals</h3>
       <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-all text-xs">{JSON.stringify(result.data, null, 2)}</pre>
     </div>}

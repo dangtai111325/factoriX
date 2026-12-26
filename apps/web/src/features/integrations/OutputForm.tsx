@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { Checkbox as CheckboxControl, TextInput as InputControl, Select as SelectControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { api, ApiError } from '../../api/client';
@@ -38,7 +39,7 @@ function EventSourcePicker({ kind, selected, onChange }: {
     <legend className="px-1 text-[13px] font-semibold">{kind === 'alarm' ? 'Alarm rules' : 'Report templates'} ({selected.length}/50)</legend>
     <SearchField label="Search event sources" placeholder="Search by name" value={query}
       onChange={value => { setQuery(value); setPages([null]); }} />
-    {error && <p role="alert">{error}</p>}
+    {error && <InlineNotice>{error}</InlineNotice>}
     {!page && !error && <p role="status">Loading sources…</p>}
     {page && !page.items.length && <p>No eligible sources found.</p>}
     <div className="max-h-48 overflow-auto divide-y divide-fx-border">
@@ -225,7 +226,7 @@ export function OutputForm({ triggers, onCreated, onCancel }: { triggers: Output
           <span>{item.label} · {item.origin_name}</span><Button type="button" size="sm" variant="ghost" onClick={() => toggle(item)}>Remove</Button>
         </div>)}
       </fieldset>}
-      {error && <p role="alert" className="text-red-700">{error}</p>}
+      {error && <InlineNotice>{error}</InlineNotice>}
       <div className="flex gap-2">
         <Button type="submit" icon={<Plus size={15} />} loading={busy} disabled={eventTrigger ? !events.length : !selected.length}>Create draft</Button>
         <Button type="button" variant="outline" icon={<X size={15} />} disabled={busy} onClick={onCancel}>Cancel</Button>

@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { TextInput as InputControl, Select as SelectControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { ApiError } from '../../api/client';
@@ -87,21 +88,21 @@ export function AssetBrowser({ applicationId, onSelect, onDenied }: {
           onChange={e => { setQuery(e.target.value); setParents([]); setCursors([null]); }} />
       </label>
     </div>
-    {originError && <p role="alert" className="mt-2 text-red-700">Origins: {originError}</p>}
+    {originError && <InlineNotice>Origins: {originError}</InlineNotice>}
     <div className="my-3 flex flex-wrap items-center gap-2 text-[13px]">
       <Button size="sm" variant="outline" onClick={() => navigate([])}>Roots</Button>
       {parents.map((item, index) => <Button key={item.id} size="sm" variant="outline"
         onClick={() => navigate(parents.slice(0, index + 1))}>{item.name}</Button>)}
     </div>
     {loading && <p role="status">Loading assets…</p>}
-    {error && <p role="alert" className="text-red-700">{error}</p>}
+    {error && <InlineNotice>{error}</InlineNotice>}
     {page && <>
       {!page.items.length && <p>No visible assets match this view.</p>}
-      <ul className="divide-y divide-[#E3EAF3]">
+      <ul className="divide-y divide-fx-border">
         {page.items.map(item => <li key={item.id} className="flex flex-wrap items-center gap-2 py-2 text-[13px]">
           <div className="min-w-0 flex-1 break-words"><strong>{item.name}</strong>
-            <p className="text-xs text-[#526580]">{item.code} · {item.type_key} · {origins.find(o => o.id === item.origin_id)?.name || item.origin_id}</p>
-            <p className="break-all text-xs text-[#526580]">{item.id} · version {item.version}</p>
+            <p className="text-xs text-fx-muted">{item.code} · {item.type_key} · {origins.find(o => o.id === item.origin_id)?.name || item.origin_id}</p>
+            <p className="break-all text-xs text-fx-muted">{item.id} · version {item.version}</p>
           </div>
           <Button size="sm" variant="outline" onClick={() => navigate([...parents, item])}>Children</Button>
           <Button size="sm" variant="secondary" onClick={() => onSelect(item.id, item.name)}>Filter points</Button>

@@ -86,10 +86,10 @@ export function ApplicationDialog({ action, close, update }: {
       <ModalPortal>
         <div className="fixed inset-0 z-50 bg-black/40 p-4 flex items-center justify-center">
           <div ref={ref} role="dialog" aria-modal={!discard} aria-hidden={discard || undefined} aria-labelledby={titleId} tabIndex={-1}
-            className="fx-card bg-white w-full max-w-xl max-h-[calc(100dvh-2rem)] flex flex-col text-[#334568] text-[13px] shadow-2xl outline-none">
-            <div className="flex items-center gap-2 px-5 py-4 border-b border-[#E3EAF3]">
+            className="fx-card bg-white w-full max-w-xl max-h-[calc(100dvh-2rem)] flex flex-col text-fx-body text-[13px] shadow-2xl outline-none">
+            <div className="flex items-center gap-2 px-5 py-4 border-b border-fx-border">
               <KeyRound size={18} aria-hidden="true" />
-              <h3 id={titleId} className="font-bold text-[14px] text-[#111B37] break-words min-w-0">
+              <h3 id={titleId} className="font-bold text-[14px] text-fx-ink break-words min-w-0">
                 {titles[action.type]}{app && ' · ' + app.name}
               </h3>
             </div>
@@ -102,11 +102,11 @@ export function ApplicationDialog({ action, close, update }: {
                   <>
                     <label className="fx-field-label block">Name (required)
                       <InputControl required maxLength={160} value={name} onChange={event => setName(event.target.value)}
-                        className="fx-input mt-1 font-normal" autoComplete="off" />
+                        className="mt-1 font-normal" autoComplete="off" />
                     </label>
                     <label className="fx-field-label block">Description (optional)
                       <TextAreaControl maxLength={2000} value={description} onChange={event => setDescription(event.target.value)}
-                        className="fx-input !py-2 mt-1 font-normal" rows={2} />
+                        className="mt-1 font-normal" rows={2} />
                     </label>
                   </>
                 )}
@@ -130,10 +130,10 @@ export function ApplicationDialog({ action, close, update }: {
                   </label>
                 )}
               </fieldset>
-              <div className="p-4 border-t border-[#E3EAF3]">
+              <div className="p-4 border-t border-fx-border">
                 {error && <div id={errorId} className="mb-3"><InlineNotice>{error}</InlineNotice></div>}
                 {editScope && (
-                  <p className="mb-3 text-xs text-[#526580]" aria-live="polite">
+                  <p className="mb-3 text-xs text-fx-muted" aria-live="polite">
                     {scope.grants.length} sources · {scope.permissions.length} permissions
                     {(!scope.grants.length || !scope.permissions.length) && ' · Select a source and a permission.'}
                   </p>

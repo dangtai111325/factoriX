@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useState } from 'react';
 import { ApiError } from '../../api/client';
 import { Button } from '../../components/common/Button';
@@ -68,13 +69,13 @@ export function DashboardBrowser({ applicationId, onDenied, onPoint }: {
       setQuery(value); setCursors([null]); setSelected(null);
     }} />
     {loading && <p role="status">Loading dashboards…</p>}
-    {error && <p role="alert" className="text-red-700">{error}</p>}
+    {error && <InlineNotice>{error}</InlineNotice>}
     {page && <>
       {!page.items.length && <p>No published dashboards match this scope.</p>}
-      <ul className="divide-y divide-[#E3EAF3]">{page.items.map(item => <li key={item.id} className="py-2 text-[13px]">
-        <button type="button" className="font-semibold text-[#D9141D] hover:underline" aria-pressed={selected?.id === item.id}
+      <ul className="divide-y divide-fx-border">{page.items.map(item => <li key={item.id} className="py-2 text-[13px]">
+        <button type="button" className="font-semibold text-fx-primary hover:underline" aria-pressed={selected?.id === item.id}
           onClick={() => { setSelected(item); }}>{item.name}</button>
-        <p className="break-all text-xs text-[#526580]">{item.origin_id} · revision {item.revision}</p>
+        <p className="break-all text-xs text-fx-muted">{item.origin_id} · revision {item.revision}</p>
       </li>)}</ul>
       <div className="flex items-center justify-end gap-2">
         <Button size="sm" variant="outline" disabled={cursors.length < 2} onClick={() => setCursors(old => old.slice(0, -1))}>Previous</Button>
@@ -84,15 +85,15 @@ export function DashboardBrowser({ applicationId, onDenied, onPoint }: {
         }}>Next</Button>
       </div>
     </>}
-    {selected && <section className="mt-4 space-y-2 rounded-lg bg-[#F6F8FC] p-3 text-[13px]">
+    {selected && <section className="mt-4 space-y-2 rounded-control bg-fx-app-bg p-3 text-[13px]">
       <h3 className="font-bold">{selected.name} · sources</h3>
-      {view && <a href={view} target="_blank" rel="noreferrer" className="text-[#D9141D] underline">Open dashboard{selected.requires_login ? ' (sign-in required)' : ''}</a>}
+      {view && <a href={view} target="_blank" rel="noreferrer" className="text-fx-primary underline">Open dashboard{selected.requires_login ? ' (sign-in required)' : ''}</a>}
       {sourceLoading && <p role="status">Loading sources…</p>}
-      {sourceError && <p role="alert" className="text-red-700">{sourceError}</p>}
+      {sourceError && <InlineNotice>{sourceError}</InlineNotice>}
       {sources && <>
         {!sources.items.length && <p>No direct signal sources returned.</p>}
-        <ul className="divide-y divide-[#E3EAF3]">{sources.items.map(source => <li key={source.point_id} className="py-2 break-all">
-          <p>Point {source.point_id}</p><p className="text-xs text-[#526580]">Origin {source.origin_id}</p>
+        <ul className="divide-y divide-fx-border">{sources.items.map(source => <li key={source.point_id} className="py-2 break-all">
+          <p>Point {source.point_id}</p><p className="text-xs text-fx-muted">Origin {source.origin_id}</p>
           {onPoint && <Button size="sm" variant="ghost" onClick={() => onPoint(source.point_id)}>Read latest</Button>}
         </li>)}</ul>
 

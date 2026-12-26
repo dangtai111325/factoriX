@@ -9,14 +9,14 @@ import {
 function SourceName({ grant, option }: { grant: Grant; option?: GrantOption }) {
   return (
     <span className="min-w-0 flex-1 break-words">
-      <span className="block text-[13px] font-semibold text-[#111B37]">
+      <span className="block text-[13px] font-semibold text-fx-ink">
         {option?.label || grant.field_path || grant.source_id}
       </span>
-      <span className="block text-xs text-[#526580]">
+      <span className="block text-xs text-fx-muted">
         {option?.origin_name || grant.origin_id} · {grant.source_kind.replace('_', ' ')}
         {option?.path && ' · ' + option.path}
       </span>
-      <span className="block break-all font-mono text-[12px] text-[#526580]">
+      <span className="block break-all font-mono text-[12px] text-fx-muted">
         {grant.source_id}{grant.field_path && ' / ' + grant.field_path}
       </span>
     </span>
@@ -91,15 +91,15 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
             maxLength={256} onChange={event => { setQuery(event.target.value); setCursors([null]); setNextCursor(null); }}
             onKeyDown={event => { if (event.key === 'Enter') event.preventDefault(); }} placeholder="Search by source or path" />
         </div>
-        {kind === 'dashboard' && <p className="mt-2 text-xs text-[#526580]">
+        {kind === 'dashboard' && <p className="mt-2 text-xs text-fx-muted">
           Published dashboards require matching signal grants for every direct source. Add those signals or asset descendants before saving.
         </p>}
-        {kind === 'report' && <p className="mt-2 text-xs text-[#526580]">
+        {kind === 'report' && <p className="mt-2 text-xs text-fx-muted">
           Select a completed report run. Reading or downloading it also requires current history access to every input
           and access to any scope metadata. Add those grants separately. Review the authored report text before sharing.
           Reports containing alarm journals or operational metrics are unavailable externally.
         </p>}
-        <div className="mt-2 max-h-44 overflow-y-auto rounded-control border border-[#E3EAF3] divide-y divide-[#E3EAF3]">
+        <div className="mt-2 max-h-44 overflow-y-auto rounded-control border border-fx-border divide-y divide-fx-border">
           {status === 'loading' && <p className="p-3" role="status">Finding sources…</p>}
           {status === 'error' && (
             <div className="p-3 flex gap-2 flex-wrap items-center">
@@ -111,7 +111,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
           {status === 'ready' && results.map(option => {
             const id = grantIdentity(option.grant);
             return (
-              <label key={id} className="flex items-start gap-3 p-3 hover:bg-[#F9FAFD] cursor-pointer">
+              <label key={id} className="flex items-start gap-3 p-3 hover:bg-fx-bg-soft cursor-pointer">
                 <CheckboxControl className="mt-1 h-4 w-4" checked={selected.has(id)}
                   disabled={!selected.has(id) && scope.grants.length >= 1000}
                   onChange={event => updateGrants(event.target.checked
@@ -141,7 +141,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
             const id = grantIdentity(grant);
             const option = known.get(id);
             return (
-              <div key={id} className="rounded-control bg-[#F5F8FC] p-3">
+              <div key={id} className="rounded-control bg-fx-bg-soft p-3">
                 <div className="flex gap-2 items-center">
                   <SourceName grant={grant} option={option} />
                   <Button type="button" variant="ghost" size="sm" aria-label={'Remove ' + (option?.label || grant.source_id) + ' from ' + (option?.origin_name || grant.origin_id)}
@@ -164,7 +164,7 @@ export function ApplicationScope({ scope, onChange }: { scope: Scope; onChange: 
       )}
       <fieldset>
         <legend className="font-semibold">Read permissions</legend>
-        <p className="mt-1 text-xs text-[#526580]">
+        <p className="mt-1 text-xs text-fx-muted">
           {choices.size ? 'Permissions apply to supported sources. Asset signal and value access requires descendant sharing and separate owner consent.' : 'Choose sources to see available permissions.'}
         </p>
         <div className="mt-2 grid sm:grid-cols-2 gap-2">

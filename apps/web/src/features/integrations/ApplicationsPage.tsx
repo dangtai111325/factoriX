@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import React, { useEffect, useState } from 'react';
 import { ChevronDown, KeyRound, Pencil, Plus, Power, RefreshCw, RotateCw, ShieldOff } from 'lucide-react';
 import { TableFrame, TablePagination } from '../../components/common/DataTable';
@@ -65,7 +66,7 @@ function ApplicationRow({ app, edit, confirm, now }: {
     </tr>
     {expanded && <tr><td colSpan={6} className="bg-slate-50 p-4">
         <div className="space-y-3">
-          <p className="break-all text-xs text-[#526580]">Application ID <code>{app.id}</code> · Scope revision {app.scope_revision}</p>
+          <p className="break-all text-xs text-fx-muted">Application ID <code>{app.id}</code> · Scope revision {app.scope_revision}</p>
           {app.description && <p className="whitespace-pre-wrap break-words">{app.description}</p>}
           <div className="space-y-1">
             <h4 className="font-semibold">Read permissions</h4>
@@ -194,8 +195,8 @@ function ApplicationsList() {
           </Button>
         </div>
       </header>
-      {error && <p role="alert" className="text-[13px] text-red-700">{error}</p>}
-      {!error && lost && <p role="alert" className="text-[13px] text-red-700">Connection lost. Refresh to check current access.</p>}
+      {error && <InlineNotice>{error}</InlineNotice>}
+      {!error && lost && <InlineNotice>Connection lost. Refresh to check current access.</InlineNotice>}
       {busy && <Card><RemoteLoadingState subject="applications" /></Card>}
       {!unavailable && apps?.length === 0 && <Card>
         <RemoteEmptyState title="No applications" description="Create an application and issue a key for a client to access selected sources." />

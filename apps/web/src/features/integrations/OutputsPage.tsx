@@ -1,3 +1,4 @@
+import { InlineNotice } from '../../components/common/InlineNotice';
 import { Select as SelectControl } from '../../components/common/FormControls';
 import React, { useEffect, useState } from 'react';
 import { Plus, RefreshCw } from 'lucide-react';
@@ -114,8 +115,8 @@ function OutputsContent() {
       </div>
     </header>
     {creating && <OutputForm triggers={triggers} onCreated={created} onCancel={() => setCreating(false)} />}
-    {lost && <p role="alert">Connection lost. Refresh before changing outputs.</p>}
-    {error && <p role="alert" className="text-red-700">{error}</p>}
+    {lost && <InlineNotice>Connection lost. Refresh before changing outputs.</InlineNotice>}
+    {error && <InlineNotice>{error}</InlineNotice>}
     {notice && <p role="status" className="text-emerald-700">{notice}</p>}
     {loading && <Card><RemoteLoadingState subject="outputs" /></Card>}
     {!loading && !lost && !error && (items.length ? <OutputTable items={items} select={setAction} />
@@ -170,7 +171,7 @@ function DeliveryContent() {
           <span>{selected.pending} pending · {selected.failed} failed</span>
         </div>}
       </div>
-      {(error || outputs.error) && <p role="alert" className="text-red-700">{error || outputs.error}</p>}
+      {(error || outputs.error) && <InlineNotice>{error || outputs.error}</InlineNotice>}
       {(loading || outputs.loading) && <RemoteLoadingState subject="deliveries" />}
       {!outputs.loading && !outputs.error && !selected && <p className="py-5 text-fx-muted">
         {id ? 'This output is unavailable. Select another output.' : outputs.items.length
@@ -197,7 +198,7 @@ function DeliveryContent() {
 function Authorized({ children }: { children: React.ReactNode }) {
   const { state } = useAuth();
   return state.status === 'authenticated' && canAccessIntegrations(state.user.role)
-    ? <>{children}</> : <p role="alert">Administrator access is required.</p>;
+    ? <>{children}</> : <InlineNotice>Administrator access is required.</InlineNotice>;
 }
 export function OutputsPage() { return <Authorized><OutputsContent /></Authorized>; }
 export function DeliveryMonitorPage() { return <Authorized><DeliveryContent /></Authorized>; }
