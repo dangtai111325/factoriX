@@ -43,6 +43,12 @@ from factorix.platform.settings import get_settings
 
 logger = logging.getLogger(__name__)
 
+_APPLIED_ACKS = {"APPLIED", "DUPLICATE_APPLIED"}
+_RECEIPT_ACKS = {"RECEIVED", "DUPLICATE_RECEIVED", "WAITING_METADATA"}
+_QUARANTINE_ACKS = {"IDENTITY_CONFLICT", "QUARANTINED", "REJECTED"}
+_FENCED_ACKS = {"FENCED", "POLICY_EXCLUDED"}
+_BATCH_ACK_STATUSES = _APPLIED_ACKS | _RECEIPT_ACKS | _QUARANTINE_ACKS | _FENCED_ACKS
+
 MAX_BATCH_RECORDS = 500
 MAX_BATCH_BYTES = 1_048_576  # 1 MiB
 MAX_RECORD_BYTES = 262_144
@@ -690,6 +696,35 @@ def _select_live_rows(oldest, newest, *, limit: int):
     return selected, superseded
 
 
+def _validate_batch_ack(
+    batch_id: str, chunk: list[dict[str, Any]], response: dict[str, Any],
+) -> list[tuple[dict[str, Any], dict[str, Any]]]:
+    """Validate the complete reply before any outbox or checkpoint transition."""
+    invalid = AppError(502, "INVALID_BATCH_ACK", "Center returned an invalid or incomplete batch acknowledgement.")
+    results = response.get("results")
+    if response.get("batch_id") != batch_id or not isinstance(results, list) or len(results) != len(chunk):
+        raise invalid
+
+    expected = {(item["wire"]["stream_kind"], item["wire"]["event_key"]): item for item in chunk}
+    matched = []
+    for result in results:
+        if not isinstance(result, dict) or not all(
+            isinstance(result.get(field), str) for field in ("stream_kind", "event_key", "status")
+        ):
+            raise invalid
+        item = expected.pop((result["stream_kind"], result["event_key"]), None)
+        if (
+            item is None
+            or result.get("stream_generation") != item["wire"]["stream_generation"]
+            or type(result.get("seq")) is not int
+            or result["seq"] != item["wire"]["seq"]
+            or result["status"].upper() not in _BATCH_ACK_STATUSES
+        ):
+            raise invalid
+        matched.append((item["row"], result))
+    return matched
+
+
 async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True) -> dict[str, int]:
     """Run one bounded Edge replication cycle: recover stale leases, send fair live+history, poll applied ACKs."""
     profile = await get_profile(session)
@@ -904,7 +939,6 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
     for chunk in batches:
         batch_id = str(uuid4())
         wire_events = [c["wire"] for c in chunk]
-        rows_by_key = {(c["wire"]["stream_kind"], c["wire"]["event_key"]): c["row"] for c in chunk}
         try:
             code, resp, _ = await fetch_peer_json(
                 str(trust["peer_endpoint"]),
@@ -915,6 +949,10 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                 expected_fingerprint=str(trust["peer_tls_fingerprint"]),
                 timeout_s=15.0,
             )
+            if code == 200:
+                results = _validate_batch_ack(batch_id, chunk, resp)
+            elif code not in {401, 403}:
+                raise AppError(code, f"HTTP_{code}", "Center did not acknowledge the replication batch.")
         except AppError as exc:
             # Transport failure / timeout: release lease back to READY with backoff, keep payload intact
             for c in chunk:
@@ -952,37 +990,15 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
             await session.commit()
             break
 
-        if code >= 500 or code == 429:
-            for c in chunk:
-                row = c["row"]
-                delay = min(BACKOFF_CAP_SECONDS, 2 ** min(int(row["attempt_count"]) + 1, 8))
-                await execute(
-                    session,
-                    """
-                    UPDATE replication_outbox
-                    SET state = 'READY', next_attempt_at = :next_at, error_code = :ecode,
-                        lease_token = NULL, lease_until = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
-                    """,
-                    {"id": row["id"], "ltok": lease_token, "next_at": utcnow() + timedelta(seconds=delay), "ecode": f"HTTP_{code}", "now": utcnow()},
-                )
-                requeued += 1
-            await session.commit()
-            continue
-
         await _sync_tx(session)
         sent += len(chunk)
         ts_now = utcnow()
         applied: list[dict[str, Any]] = []
         done_ids: list[Any] = []
         receipt_ids = set()
-        for res in resp.get("results") or []:
-            key = (str(res["stream_kind"]), str(res["event_key"]))
-            row = rows_by_key.get(key)
-            if row is None:
-                continue
-            st = str(res.get("status") or "").upper()
-            if st in {"APPLIED", "DUPLICATE_APPLIED"}:
+        for row, res in results:
+            st = res["status"].upper()
+            if st in _APPLIED_ACKS:
                 changed = await fetch_one(
                     session,
                     """
@@ -998,7 +1014,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                     applied.append(changed)
                     done_ids.append(row["id"])
                     acked += 1
-            elif st in {"RECEIVED", "DUPLICATE_RECEIVED", "WAITING_METADATA"}:
+            elif st in _RECEIPT_ACKS:
                 if _is_postgres(session):
                     receipt_ids.add(row["id"])
                     continue
@@ -1013,7 +1029,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                     {"id": row["id"], "ltok": lease_token, "now": ts_now},
                 )
                 receipted += 1
-            elif st in {"IDENTITY_CONFLICT", "QUARANTINED", "REJECTED"}:
+            elif st in _QUARANTINE_ACKS:
                 changed = await fetch_one(
                     session,
                     """
@@ -1028,7 +1044,7 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                 if changed is not None:
                     done_ids.append(changed["id"])
                     quarantined += 1
-            elif st in {"FENCED", "POLICY_EXCLUDED"}:
+            elif st in _FENCED_ACKS:
                 changed = await fetch_one(
                     session,
                     """
@@ -1041,17 +1057,6 @@ async def run_edge_sender_cycle(session: AsyncSession, *, poll_acks: bool = True
                 )
                 if changed is not None:
                     done_ids.append(changed["id"])
-            else:
-                await execute(
-                    session,
-                    """
-                    UPDATE replication_outbox
-                    SET state = 'READY', lease_token = NULL, lease_until = NULL, updated_at = :now
-                    WHERE id = :id AND lease_token = :ltok AND state = 'IN_FLIGHT'
-                    """,
-                    {"id": row["id"], "ltok": lease_token, "now": ts_now},
-                )
-                requeued += 1
         if receipt_ids:
             received = await fetch_all(session, """UPDATE replication_outbox
                 SET state='RECEIPTED', receipt_at=COALESCE(receipt_at,:now), lease_token=NULL,
