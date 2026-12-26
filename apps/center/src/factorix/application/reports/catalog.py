@@ -70,13 +70,14 @@ WITH RECURSIVE assets AS (
      WHERE s.tenant_id=:tenant AND s.status='ACTIVE'
     UNION ALL
     SELECT s.center_id,'signal',s.origin_installation_id,s.display_name,s.data_type,s.unit,s.version,s.expected_interval_ms,
-        e.current_epoch,true,s.mapped_resource_id,c.history_modes_json,NULL,NULL,NULL,NULL
+        e.current_epoch,true,s.mapped_resource_id,
+        CASE WHEN c.effective_mode='FULL_HISTORY' THEN c.history_modes_json ELSE '[]'::jsonb END,NULL,NULL,NULL,NULL
       FROM replica_signals s JOIN replica_source_capabilities c ON c.tenant_id=s.tenant_id AND c.mapped_source_id=s.center_id
       JOIN replica_identity_map m ON m.tenant_id=s.tenant_id AND m.center_id=s.center_id AND m.kind='signal'
            AND m.origin_installation_id=s.origin_installation_id AND m.origin_id=s.origin_id
       JOIN replica_origin_epochs e ON e.tenant_id=m.tenant_id AND e.origin_installation_id=m.origin_installation_id
            AND e.origin_tenant_id=m.origin_tenant_id
-     WHERE s.tenant_id=:tenant AND s.status='ACTIVE' AND s.accessible AND NOT c.policy_excluded AND c.effective_mode='FULL_HISTORY'
+     WHERE s.tenant_id=:tenant AND s.status='ACTIVE' AND s.accessible AND NOT c.policy_excluded AND c.effective_mode IN ('FULL_HISTORY','LATEST')
     UNION ALL
     SELECT i.point_id,'model_field',CAST(:installation AS uuid),g.display_name||' / '||i.field_path,
            i.data_type,i.unit,g.version,g.sample_ms,COALESCE(e.active_epoch,1),false,g.resource_id,
@@ -165,7 +166,7 @@ def in_scope(row, scope: Scope):
         if not ids:
             continue
         if key == "origin_ids":
-            if row["origin_id"] not in ids:
+            if row["kind"] != "alarm_journal" and row["origin_id"] not in ids:
                 return False
         elif key == "model_ids":
             if row["model_id"] not in ids:
@@ -182,6 +183,25 @@ async def resolve(session, ctx, template: Template):
     by_id = {r["id"]: r for r in items}
     if len(items) != len(ids) or len(by_id) != len(ids):
         raise unavailable()
+    # The journal is installation-local but can contain transitions from several peers.
+    if any(row["kind"] == "alarm_journal" for row in items):
+        origins = set(template.scope.origin_ids)
+        peers = origins - {ctx.installation}
+        if peers:
+            confirmed = await fetch_all(
+                session,
+                """
+                SELECT origin_installation_id FROM fleet_installations
+                WHERE tenant_id=:tenant AND enrollment_state='CONFIRMED' AND revoked_at IS NULL
+                  AND origin_installation_id=ANY(CAST(:peers AS uuid[]))
+                """,
+                {"tenant": ctx.tenant, "peers": list(peers)},
+            )
+            if peers != {r["origin_installation_id"] for r in confirmed}:
+                raise unavailable()
+        for row in items:
+            if row["kind"] == "alarm_journal":
+                row["journal_origins"] = sorted(origins) or None
     for b in bindings:
         row = by_id[b.source_id]
         if (

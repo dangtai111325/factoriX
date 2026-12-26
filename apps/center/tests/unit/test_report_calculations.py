@@ -125,5 +125,61 @@ def test_report_and_dashboard_template_ownership_are_independent():
         ("report_template_id", "report_templates", ident)
     ]
     paths = {path for _, path, _, _ in router.calls if "/templates/{" in path}
-    assert paths == {"/api/v1/reports/templates/{report_template_id}",
-                     "/api/v1/reports/templates/{report_template_id}/duplicate"}
+    assert paths == {
+        "/api/v1/reports/templates/{report_template_id}",
+        "/api/v1/reports/templates/{report_template_id}/duplicate",
+    }
+
+
+@pytest.mark.asyncio
+async def test_alarm_permissions_cannot_expand_after_queueing(monkeypatch):
+    import json
+    from types import SimpleNamespace
+    from factorix.application.reports import jobs
+    from factorix.application.reports.contracts import Template
+
+    owner, peer, journal = uuid4(), uuid4(), uuid4()
+    context = SimpleNamespace(tenant=uuid4())
+    draft = Template(
+        name="Origin filter",
+        template_kind="alarm_event",
+        timezone="UTC",
+        scope={"origin_ids": [peer]},
+        blocks=[
+            dict(
+                id=uuid4(),
+                title="Alarms",
+                kind="alarm_table",
+                severity=[],
+                bindings=[
+                    dict(
+                        source_id=journal,
+                        origin_id=owner,
+                        schema_revision=1,
+                        kind="alarm_journal",
+                        method="alarm_summary",
+                    )
+                ],
+            )
+        ],
+    )
+    first = dict(source=str(uuid4()), kind="signal", epoch=1, origin=str(peer))
+    visible = [first, dict(first, origin=str(uuid4()))]
+
+    async def sources(*args):
+        return {journal: dict(kind="alarm_journal", epoch=1, schema_revision=1, origin_id=owner, modes={})}
+
+    async def grants(*args):
+        return json.dumps(visible)
+
+    monkeypatch.setattr(jobs, "resolve", sources)
+    monkeypatch.setattr(jobs, "visible_mirrors", grants)
+    items, proof = await jobs.authorization(None, context, draft)
+    assert json.loads(items[journal]["journal_visibility"]) == [first]
+    stored = {"snapshot": dict(template=draft.payload(), proof=proof)}
+    visible.append(dict(first, source=str(uuid4())))
+    _, current = await jobs.authorize_run(None, context, stored)
+    assert json.loads(current[journal]["journal_visibility"]) == [first]
+    visible.remove(first)
+    with pytest.raises(AppError):
+        await jobs.authorize_run(None, context, stored)

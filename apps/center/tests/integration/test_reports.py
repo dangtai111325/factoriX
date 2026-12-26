@@ -46,6 +46,13 @@ async def test_report_fences_and_artifact_lifecycle():
                 template_kind="alarm_event",
                 blocks=[dict(id=uuid4(), title="Alarm", kind="alarm_table", severity=[], bindings=[binding])],
             )
+            scoped = draft.model_copy(deep=True)
+            scoped.scope.origin_ids = [node]
+            local, _ = await jobs.authorization(s, ctx, scoped)
+            assert local[journal["id"]]["journal_origins"] == [node]
+            scoped.scope.origin_ids = [uuid4()]
+            with pytest.raises(AppError):
+                await jobs.authorization(s, ctx, scoped)
             saved = await definitions.save(s, ctx, "templates", draft)
             template = await definitions.get(s, tenant, "templates", saved["id"])
             now = datetime.now(UTC)

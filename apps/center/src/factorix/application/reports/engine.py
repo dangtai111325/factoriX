@@ -6,7 +6,6 @@ from datetime import datetime, timedelta
 from math import ceil
 
 from factorix.application.alarms import views as alarm_views
-from factorix.application.alarms.replication import visible_mirrors
 from factorix.application.data_api.history import _points
 from factorix.application.data_api.history_contracts import SeriesInput
 from factorix.application.integration_metrics import _p95
@@ -76,7 +75,8 @@ async def alarms(session, ctx, block, period, source):
         "start": period.start,
         "end": period.end,
         "severities": getattr(block, "severity", []) or None,
-        "visible": await visible_mirrors(session, ctx.tenant),
+        "visible": source["journal_visibility"],
+        "origins": source["journal_origins"],
     }
     entries = await fetch_all(
         session,
@@ -85,6 +85,7 @@ async def alarms(session, ctx, block, period, source):
         """
         + alarm_views._SCOPE
         + """
+        AND (CAST(:origins AS uuid[]) IS NULL OR a.origin_id=ANY(CAST(:origins AS uuid[])))
         AND a.activated_at<:end AND (a.cleared_at IS NULL OR a.cleared_at>:start)
         AND (CAST(:severities AS text[]) IS NULL OR a.severity=ANY(CAST(:severities AS text[])))
         ORDER BY a.activated_at,a.origin_id,a.origin_incident_id LIMIT 5001""",

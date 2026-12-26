@@ -20,8 +20,18 @@ async def authorization(session, ctx, draft):
     proof = fingerprint(sources)
     if any(r["kind"] == "alarm_journal" for r in sources.values()):
         visible = json.loads(await visible_mirrors(session, ctx.tenant))
-        proof["alarm_scope"] = sorted(json.dumps(row, sort_keys=True) for row in visible)
+        origins = {str(identifier) for identifier in draft.scope.origin_ids}
+        selected = [item for item in visible if not origins or item["origin"] in origins]
+        proof["alarm_scope"] = sorted(json.dumps(row, sort_keys=True) for row in selected)
+        _pin_journal(sources, proof)
     return sources, proof
+
+
+def _pin_journal(sources, proof):
+    # A new mirror becoming visible while queued must not expand an existing artifact.
+    for row in sources.values():
+        if row["kind"] == "alarm_journal":
+            row["journal_visibility"] = json.dumps([json.loads(entry) for entry in proof.get("alarm_scope", [])])
 
 
 async def authorize_run(session, ctx, row):
@@ -34,6 +44,7 @@ async def authorize_run(session, ctx, row):
         k: v for k, v in previous.items() if k != "alarm_scope"
     }:
         raise unavailable()
+    _pin_journal(sources, previous)
     return draft, sources
 
 
