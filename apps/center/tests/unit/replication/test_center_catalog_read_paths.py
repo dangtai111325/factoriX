@@ -729,7 +729,8 @@ async def test_stream_subscription_accepts_active_mirrors_and_drops_revoked_on_r
 
     snapshot_calls: list[list[str]] = []
 
-    async def fake_latest_states(_s: Any, _tid: Any, ids: list[Any]) -> list[dict[str, Any]]:
+    async def fake_latest_states(_s: Any, _tid: Any, ids: list[Any], *, include_trace: bool) -> list[dict[str, Any]]:
+        assert include_trace is True
         snapshot_calls.append([str(item) for item in ids])
         return [
             {

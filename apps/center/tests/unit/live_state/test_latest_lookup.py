@@ -24,7 +24,8 @@ async def test_batch_resolves_missing_ids_once_in_request_order(monkeypatch):
 
     fallback = []
 
-    async def replica(session, tid, ids, *, now):
+    async def replica(session, tid, ids, *, now, include_trace):
+        assert include_trace is False
         assert tid == tenant
         fallback.append(ids)
         # Only the first ID is shared. Never fabricate the missing second row.

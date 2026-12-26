@@ -174,6 +174,6 @@ async def test_passive_mirror_keeps_only_subscriptions_and_never_falls_back_on_r
     monkeypatch.setattr(bridge, "load_replica_latest_states", mirror)
     monkeypatch.setattr(bridge.telemetry, "latest_states", local)
     await bridge._dispatch_latest_ids(str(tenant), list(filtered.signal_ids), replica=filtered.replica)
-    mirror.assert_awaited_once_with(connection, tenant, [subscribed])
+    mirror.assert_awaited_once_with(connection, tenant, [subscribed], include_trace=True)
     local.assert_not_awaited()
     assert channel.pending == 0
