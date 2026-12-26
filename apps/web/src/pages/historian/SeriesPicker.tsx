@@ -612,7 +612,7 @@ export const SeriesPicker: React.FC<{
       if (!modelGroups.length)
         return (
           <p className="px-3 py-6 text-center text-[12px] text-[#657794] leading-relaxed">
-            No Data Model with a field yet. Create one in Data Models and its fields appear here.
+            No Data Model fields are available.
           </p>
         );
       return modelGroups.map((g) => {
@@ -645,7 +645,7 @@ export const SeriesPicker: React.FC<{
     if (!databases.length)
       return (
         <p className="px-3 py-6 text-center text-[12px] text-[#657794] leading-relaxed">
-          No storage database yet. Create databases, supertables and subtables in Storage Management; their columns appear here.
+          No storage database is available.
         </p>
       );
     return renderDatabaseTree();

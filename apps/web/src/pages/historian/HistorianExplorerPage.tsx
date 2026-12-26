@@ -35,6 +35,8 @@ import { MenuButton } from '../../components/common/MenuButton';
 import { Tabs } from '../../components/common/Tabs';
 import { ActionToast, useActionToast } from '../../components/common/ActionToast';
 import { useApp } from '../../store/AppContext';
+import { useAuth } from '../../features/auth';
+import { canSaveHistoryViews } from './access';
 import { subscribeModels, subscribeSignals, serverNowMs } from '../../lib/liveStream';
 import { extractField, samePath } from '../../features/dashboard/runtime/modelPath';
 import {
@@ -148,6 +150,8 @@ interface LiveCache {
 }
 
 export const HistorianExplorerPage: React.FC = () => {
+  const { state: auth } = useAuth();
+  const writable = canSaveHistoryViews(auth.user?.permissions);
   const [params, setParams] = useSearchParams();
   const { signals, resources } = useApp();
   const { toast, show: showToast, dismiss } = useActionToast();
@@ -753,6 +757,9 @@ export const HistorianExplorerPage: React.FC = () => {
   const [viewsError, setViewsError] = useState<string | null>(null);
   const [viewsOpen, setViewsOpen] = useState(false);
   const [saveOpen, setSaveOpen] = useState(false);
+  useEffect(() => {
+    if (!writable) setSaveOpen(false);
+  }, [writable]);
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [openView, setOpenView] = useState<SavedView | null>(null);
@@ -784,6 +791,7 @@ export const HistorianExplorerPage: React.FC = () => {
   };
   const viewDirty = openView ? !sameState(stateFromSpec(openView.query_spec || { sources: [] }), { ...state, tab: stateFromSpec(openView.query_spec || { sources: [] }).tab }) : false;
   const doSave = async (name: string, description: string, asNew: boolean) => {
+    if (!writable) return;
     setSaveBusy(true);
     setSaveError(null);
     const spec = specFromState(state, labelsMap());
@@ -810,6 +818,7 @@ export const HistorianExplorerPage: React.FC = () => {
     }
   };
   const doDeleteView = async (v: SavedView) => {
+    if (!writable) return;
     try {
       await deleteView(v.id);
       if (openView?.id === v.id) setOpenView(null);
@@ -928,7 +937,7 @@ export const HistorianExplorerPage: React.FC = () => {
           {openView && (
             <span className="ml-1 text-[#334568]">
               View: <span className="font-semibold">{openView.name}</span>
-              {viewDirty && <span className="ml-1 text-amber-700 font-semibold">· unsaved changes</span>}
+              {writable && viewDirty && <span className="ml-1 text-amber-700 font-semibold">· unsaved changes</span>}
             </span>
           )}
         </>
@@ -945,9 +954,11 @@ export const HistorianExplorerPage: React.FC = () => {
               ...(openView ? [{ key: 'close', label: `Close view “${openView.name}”`, icon: <X className="w-3.5 h-3.5" />, onSelect: () => setOpenView(null) }] : []),
             ]}
           />
-          <Button variant="outline" size="md" icon={<Save className="w-4 h-4" />} disabled={!state.sources.length} onClick={() => { setSaveError(null); setSaveOpen(true); }}>
-            {openView ? 'Save view' : 'Save view…'}
-          </Button>
+          {writable && (
+            <Button variant="outline" size="md" icon={<Save className="w-4 h-4" />} disabled={!state.sources.length} onClick={() => { setSaveError(null); setSaveOpen(true); }}>
+              {openView ? 'Save view' : 'Save view…'}
+            </Button>
+          )}
           <Button variant="outline" size="md" icon={<Link2 className="w-4 h-4" />} onClick={() => void copyLink()} title="Copy a link to this exact view">
             Copy link
           </Button>
@@ -1470,8 +1481,8 @@ export const HistorianExplorerPage: React.FC = () => {
       </div>
 
       <PointInspector target={inspect} onClose={() => setInspect(null)} onZoom={(t) => { setInspect(null); zoomAround(t); }} />
-      <SaveViewDialog open={saveOpen} initialName={state.sources.length ? `${labelOf(state.sources[0])}${state.sources.length > 1 ? ` +${state.sources.length - 1}` : ''} · ${rangeLabel(state.range)}` : ''} current={openView} busy={saveBusy} error={saveError} onClose={() => setSaveOpen(false)} onSave={(n, d, asNew) => void doSave(n, d, asNew)} />
-      <ViewsDialog open={viewsOpen} views={views} loading={viewsLoading} error={viewsError} onClose={() => setViewsOpen(false)} onOpen={applyView} onDelete={(v) => void doDeleteView(v)} onReload={() => void loadViews()} currentId={openView?.id} />
+      <SaveViewDialog open={writable && saveOpen} initialName={state.sources.length ? `${labelOf(state.sources[0])}${state.sources.length > 1 ? ` +${state.sources.length - 1}` : ''} · ${rangeLabel(state.range)}` : ''} current={openView} busy={saveBusy} error={saveError} onClose={() => setSaveOpen(false)} onSave={(n, d, asNew) => void doSave(n, d, asNew)} />
+      <ViewsDialog open={viewsOpen} views={views} loading={viewsLoading} error={viewsError} onClose={() => setViewsOpen(false)} onOpen={applyView} onDelete={writable ? doDeleteView : undefined} onReload={() => void loadViews()} currentId={openView?.id} />
       <ActionToast toast={toast} onDismiss={dismiss} />
     </div>
   );

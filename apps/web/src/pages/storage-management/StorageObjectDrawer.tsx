@@ -23,6 +23,7 @@ import {
 } from './objectViews';
 
 interface StorageObjectDrawerProps {
+  writable: boolean;
   /** Canonical id: db:<name> | stable:<db>.<name> | subtable:<db>.<name>. */
   objectId: string;
   object: StorageObjectData | null;
@@ -36,12 +37,15 @@ interface StorageObjectDrawerProps {
 type DrawerTab = 'overview' | 'columns' | 'bindings' | 'ddl';
 
 /** Object details in the shared side drawer (under the top bar, Esc closes) — Connections drawer pattern. */
-export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ objectId, object, error, onRetry, onClose, onRefresh, onNotice }) => {
+export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ writable, objectId, object, error, onRetry, onClose, onRefresh, onNotice }) => {
   const navigate = useNavigate();
   const location = useLocation();
   const from = `${location.pathname}${location.search}`;
   const [tab, setTab] = useState<DrawerTab>('overview');
   const [lifecycle, setLifecycle] = useState<LifecycleTarget | null>(null);
+  useEffect(() => {
+    if (!writable) setLifecycle(null);
+  }, [writable]);
   useEffect(() => setTab('overview'), [objectId]);
 
   const kind = object?.object_type || kindOfId(objectId);
@@ -97,12 +101,12 @@ export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ object
             <Button size="sm" variant="outline" icon={<ExternalLink className="w-3.5 h-3.5" />} onClick={() => navigate(storageObjectPath(objectId), { state: { from } })}>
               Open page
             </Button>
-            {!locked && (
+            {writable && !locked && (
               <Button size="sm" variant="outline" icon={<Edit className="w-3.5 h-3.5" />} onClick={() => navigate(`/historian/storage/edit/${encodeURIComponent(objectId)}`, { state: { from } })}>
                 Edit
               </Button>
             )}
-            {!locked && kind !== 'database' && (
+            {writable && !locked && kind !== 'database' && (
               <Button size="sm" variant="outline" icon={<Settings2 className="w-3.5 h-3.5" />} onClick={() => setLifecycle(target)}>
                 Manage…
               </Button>
@@ -112,12 +116,12 @@ export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ object
                 Open in Historian
               </Button>
             )}
-            {kind === 'stable' && !locked && (
+            {writable && kind === 'stable' && !locked && (
               <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => navigate(`/historian/storage/create?kind=subtable&stable=${encodeURIComponent(ref)}`, { state: { from } })}>
                 Create subtable
               </Button>
             )}
-            {kind === 'database' && (
+            {writable && kind === 'database' && (
               <Button size="sm" variant="primary" icon={<Plus className="w-3.5 h-3.5" />} onClick={() => navigate(`/historian/storage/create?kind=stable&database=${encodeURIComponent(physicalName)}`, { state: { from } })}>
                 Create supertable
               </Button>
@@ -153,12 +157,12 @@ export const StorageObjectDrawer: React.FC<StorageObjectDrawerProps> = ({ object
               </div>
             )}
             {tab === 'columns' && subObj && <TagsTable tags={subObj.tag_values || []} withValues />}
-            {tab === 'bindings' && subObj && <BindingsList subtable={subObj} />}
+            {tab === 'bindings' && subObj && <BindingsList subtable={subObj} writable={writable} />}
             {tab === 'ddl' && <DdlBlock obj={object} />}
           </div>
         )}
       </SideDrawer>
-      {lifecycle && (
+      {writable && lifecycle && (
         <StorageLifecycleDialog
           target={lifecycle}
           onClose={() => setLifecycle(null)}
