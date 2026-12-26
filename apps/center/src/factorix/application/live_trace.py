@@ -2,7 +2,7 @@
 
 FACTORIX_LIVE_TRACE=1 writes compact records in batches of at most 32 signals.
 T2/D2 rows are [event digest, signal digest, source_time_us, last_acquired_at_us].
-Other rows contain event digests only. D2 and D5 are successful transactions
+K2/K5 rows are [client identity digest, event digest]. Other rows contain event digests only. D2 and D5 are successful transactions
 that did not advance the signal. A missing trace is never proof of a discard.
 """
 from __future__ import annotations
@@ -12,7 +12,8 @@ import json
 import os
 import sys
 import time
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
 from typing import Any, Iterable
 
 ENABLED = os.environ.get("FACTORIX_LIVE_TRACE") == "1"
@@ -71,6 +72,37 @@ def replica_event(origin_tenant: Any, origin_signal: Any, epoch: Any, received: 
         return None
 
 
+def client_key(point_id: Any, epoch: Any, sample_id: Any, *, version: Any = None,
+               acquired_at: datetime | None = None, replica: bool = False) -> str | None:
+    """Hash only the exact public sample identity, never a value or timestamp alone.
+
+    Local observation IDs are generated as UUID4. Remote source UIDs are supplied
+    by the source, so require sequence and acquisition time as well.
+    """
+    try:
+        point = str(UUID(str(point_id)))
+        if point != str(point_id) or type(epoch) is not int or epoch < 1 or not sample_id:
+            return None
+        sample = str(sample_id)
+        if len(sample) > 256:
+            return None
+        if replica:
+            if type(version) is not int or version < 0 or not isinstance(acquired_at, datetime):
+                return None
+            if acquired_at.tzinfo is None:
+                return None
+            elapsed = acquired_at.astimezone(timezone.utc) - datetime(1970, 1, 1, tzinfo=timezone.utc)
+            micros = elapsed // timedelta(microseconds=1)
+            return _digest(point, epoch, sample, version, micros)
+        # Do not treat arbitrary source identifiers as internally generated observations.
+        observation = UUID(sample)
+        if str(observation) != sample or observation.version != 4:
+            return None
+        return _digest(point, epoch, sample)
+    except (TypeError, ValueError, AttributeError, OverflowError):
+        return None
+
+
 def edge_commit(tenant: Any, rows: list[dict], changed: set) -> None:
     if not ENABLED:
         return
@@ -87,6 +119,17 @@ def edge_commit(tenant: Any, rows: list[dict], changed: set) -> None:
 
         for advanced, stage in ((True, "T2"), (False, "D2")):
             _emit(stage, tenant, at, "latest", (item(r) for r in rows if (r["signal_id"] in changed) == advanced))
+
+        def keys():
+            for row in rows:
+                if row["signal_id"] not in changed:
+                    continue
+                key = client_key(row["signal_id"], int(row["data_epoch"]), row.get("observation_id"))
+                event = local_event(tenant, row)
+                if key and event:
+                    yield [key, event]
+
+        _emit("K2", tenant, at, "latest", keys())
     except Exception:
         # Diagnostics must never change commit, broker acknowledgement or retry behavior.
         return
@@ -122,5 +165,17 @@ def center_commit(tenant: Any, authorized: list, changed: tuple, *, snapshot: bo
         for advanced, stage in ((True, "T5"), (False, "D5")):
             samples = (sample for mapped, sample, *_ in authorized if (mapped in updated) == advanced)
             _emit(stage, tenant, at, "snapshot" if snapshot else "live", _events(tenant, samples))
+
+        def keys():
+            for mapped, sample, *_ in authorized:
+                if mapped not in updated or sample.source_kind != "signal":
+                    continue
+                key = client_key(mapped, sample.source_epoch, sample.event_uid, version=sample.sample_seq,
+                                 acquired_at=sample.acquired_at, replica=True)
+                event = next(_events(tenant, [sample]), None)
+                if key and event:
+                    yield [key, event]
+
+        _emit("K5", tenant, at, "snapshot" if snapshot else "live", keys())
     except Exception:
         return

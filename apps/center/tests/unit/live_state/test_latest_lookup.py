@@ -46,3 +46,17 @@ async def test_batch_resolves_missing_ids_once_in_request_order(monkeypatch):
     assert fallback == [[second, first, second]]
     assert [row["signal_id"] for row in rows] == [*local, first]
     assert conversions <= 4 * len(request)
+
+def test_live_projection_never_reuses_a_different_pg_observation_id():
+    from types import SimpleNamespace
+    now = datetime.now(timezone.utc)
+    old_id, new_id = uuid4(), uuid4()
+    row = dict(observation_id=old_id, value="old")
+    record = SimpleNamespace(observation_id=new_id, value=12, raw_quality="GOOD", event_time=now,
+                             last_acquired_at=now, source_time=now, last_value_changed_at=now,
+                             data_epoch=2, last_good_value=12, last_good_at=now, updated_at=now)
+    latest_api._project_live_record(row, record)
+    assert row["observation_id"] == new_id and row["value"] == 12
+    record.observation_id = None
+    latest_api._project_live_record(row, record)
+    assert row["observation_id"] is None

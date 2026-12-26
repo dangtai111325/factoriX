@@ -150,6 +150,25 @@ def connection_health_payload(*, connection_id: Any, health: str, effective_heal
 _LATEST_TIME_FIELDS = ("event_time", "received_time", "source_time", "last_good_event_time", "updated_at")
 
 
+def _project_live_record(row: dict[str, Any], rec: Any) -> None:
+    """Project the selected live record and its own identity as one unit."""
+    # The live record may be newer than the PG row. Never attach
+    # the old persisted observation ID to the new value.
+    row["observation_id"] = rec.observation_id
+    row["value"] = rec.value
+    row["value_json"] = {"v": rec.value}
+    row["raw_quality"] = rec.raw_quality
+    row["event_time"] = rec.event_time
+    row["received_time"] = rec.last_acquired_at
+    row["source_time"] = rec.source_time
+    row["last_acquired_at"] = rec.last_acquired_at
+    row["last_value_changed_at"] = rec.last_value_changed_at
+    row["data_epoch"] = rec.data_epoch
+    row["last_good_value_json"] = {"v": rec.last_good_value} if rec.last_good_value is not None else None
+    row["last_good_event_time"] = rec.last_good_at
+    row["updated_at"] = rec.updated_at or rec.last_acquired_at
+
+
 async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list[UUID], *, include_trace: bool = False) -> list[dict[str, Any]]:
     if not signal_ids:
         return []
@@ -343,18 +362,7 @@ async def latest_states(session: AsyncSession, tenant_id: UUID, signal_ids: list
                 if trace_event and (entry is None or entry.record is not rec or rec.event_uid != pg_rec.event_uid
                                     or rec.data_epoch != pg_rec.data_epoch or entry.source_sequence != pg_seq):
                     trace_event = None
-                row["value"] = rec.value
-                row["value_json"] = {"v": rec.value}
-                row["raw_quality"] = rec.raw_quality
-                row["event_time"] = rec.event_time
-                row["received_time"] = rec.last_acquired_at
-                row["source_time"] = rec.source_time
-                row["last_acquired_at"] = rec.last_acquired_at
-                row["last_value_changed_at"] = rec.last_value_changed_at
-                row["data_epoch"] = rec.data_epoch
-                row["last_good_value_json"] = {"v": rec.last_good_value} if rec.last_good_value is not None else None
-                row["last_good_event_time"] = rec.last_good_at
-                row["updated_at"] = rec.updated_at or rec.last_acquired_at
+                _project_live_record(row, rec)
             else:
                 row["value"] = None
                 row["raw_quality"] = row.get("quality")
