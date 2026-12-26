@@ -277,6 +277,26 @@ def _add(permission: str, *entries: str) -> None:
         ROUTE_PERMISSIONS[key] = permission
 
 
+# Issuing an external credential or previewing its grant requires system administration.
+_add(
+    ADMIN_SYSTEM,
+    "GET /api/v1/integrations/applications",
+    "POST /api/v1/integrations/applications",
+    "PUT /api/v1/integrations/applications/{application_id}/scope",
+    "PUT /api/v1/integrations/applications/{application_id}/enabled",
+    "POST /api/v1/integrations/applications/{application_id}/keys",
+    "POST /api/v1/integrations/applications/{application_id}/keys/{key_id}/rotate",
+    "POST /api/v1/integrations/applications/{application_id}/keys/{key_id}/revoke",
+    "GET /api/v1/integrations/grants",
+    "GET /api/v1/integrations/external-exports",
+    "GET /api/v1/integrations/external-exports/assets",
+    "PUT /api/v1/integrations/external-exports/assets/{asset_id}",
+    "PUT /api/v1/integrations/external-exports/{signal_id}",
+    "GET /api/v1/integrations/explorer/info",
+    "GET /api/v1/integrations/explorer/openapi.json",
+    "POST /api/v1/integrations/explorer/query",
+)
+
 # --- self-service authentication (any authenticated role) -----------------------------------------
 _add(
     AUTH_SELF,

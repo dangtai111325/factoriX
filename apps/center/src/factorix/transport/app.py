@@ -17,6 +17,7 @@ from factorix.transport.http.routers import (
     probes as _probes_routes,
     auth as _auth_routes,
     installation as _installation_routes,
+    integrations as _integration_routes,
     fleet as _fleet_routes,
     sync as _sync_routes,
     replication as _replication_routes,
@@ -36,6 +37,7 @@ from factorix.transport.http.routers import (
     edge_legacy as _edge_legacy_routes,
     software_updates as _software_updates_routes,
 )
+from factorix.transport.http.data_api_v1 import public_api
 from factorix.transport.ws import stream as _stream_routes
 
 
@@ -231,6 +233,8 @@ def _mount_spa() -> None:
 _probes_routes.router.register(app)
 _auth_routes.router.register(app)
 _installation_routes.router.register(app)
+_integration_routes.router.register(app)
+app.mount("/api/integration/v1", public_api, name="integration_v1")
 _fleet_routes.router.register(app)
 _sync_routes.router.register(app)
 _replication_routes.router.register(app)
