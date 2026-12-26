@@ -1,8 +1,11 @@
 // Catalog of Data Models: a grid of cards with a live mini preview, search and filters.
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AlertTriangle, Boxes, Clock, Copy, CopyPlus, EllipsisVertical, Pause, Pencil, Play, Plus, RefreshCw, Search, Trash2 } from 'lucide-react';
+import { AlertTriangle, Boxes, Clock, Copy, CopyPlus, EllipsisVertical, Pause, Pencil, Play, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { Button } from '../../components/common/Button';
+import { SearchField } from '../../components/common/SearchPicker';
+import { DataTable, TablePagination, type TableColumn } from '../../components/common/DataTable';
 import { formatJsonText } from './json';
+import { modelPage } from './modelPage';
 import { useModelBody } from './hooks';
 import type { ModelListItem } from './types';
 import { Banner, IconMenu, Skeleton, StateChip, sampleLabel, timeAgo, useNow } from './ui';
@@ -173,12 +176,43 @@ const ModelCard: React.FC<{ model: ModelListItem; actions: CardActions; busy: bo
   );
 };
 
+
+function ModelTable({ models, actions, busyIds, selection, onToggle }: {
+  models: ModelListItem[]; actions: CardActions; busyIds: Set<string>; selection: Set<string>; onToggle: (id: string, shift: boolean) => void;
+}) {
+  const columns: TableColumn<ModelListItem>[] = [
+    { key: 'select', label: 'Select', render: model => <input type="checkbox" aria-label={'Select ' + model.name}
+      checked={selection.has(model.id)} onChange={() => undefined} onClick={e => onToggle(model.id, e.shiftKey)} /> },
+    { key: 'name', label: 'Model', render: model => <div className="min-w-[160px]">
+      <button type="button" className="font-bold text-[#134074] hover:underline" onClick={() => actions.open(model)}>{model.name}</button>
+      {model.description && <p className="text-[#657794]">{model.description}</p>}
+    </div> },
+    { key: 'state', label: 'State', render: model => <StateChip state={model.state} /> },
+    { key: 'resources', label: 'Resources', render: model => model.machines.join(', ') || '—' },
+    { key: 'fields', label: 'Fields', render: model => model.field_count },
+    { key: 'sample', label: 'Sampling', render: model => sampleLabel(model.sample_ms) },
+    { key: 'actions', label: 'Actions', render: model => {
+      const running = model.state === 'RUNNING';
+      return <div className="flex flex-wrap gap-1 min-w-[170px]">
+        <Button size="sm" variant="ghost" onClick={() => actions.edit(model)}>Edit</Button>
+        <Button size="sm" variant="ghost" onClick={() => actions.duplicate(model)}>Duplicate</Button>
+        <Button size="sm" variant="ghost" onClick={() => actions.duplicateToMachines(model)}>Resources</Button>
+        <Button size="sm" variant="outline" disabled={busyIds.has(model.id)} onClick={() => actions.toggleRunning(model)}>{running ? 'Pause' : 'Resume'}</Button>
+        {actions.remove && <Button size="sm" variant="danger" onClick={() => actions.remove?.(model)}>Delete</Button>}
+      </div>;
+    } },
+  ];
+  return <DataTable label="Data models" rows={models} columns={columns} rowKey={model => model.id} minWidth={650} />;
+}
+
 const selectCls = 'h-8 px-2 border border-[#D4DFEC] rounded-lg text-[12px] bg-white text-[#334568] focus:outline-none focus:border-blue-500';
 
 export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, onReload, onCreate, actions, bulk, busyIds, selection, onSelection }) => {
   const [q, setQ] = useState('');
   const [machine, setMachine] = useState('');
   const [state, setState] = useState('');
+  const [page, setPage] = useState(0);
+  const [view, setView] = useState<'table' | 'cards'>('table');
   const now = useNow(5000);
   const anchor = useRef<string | null>(null);
 
@@ -188,6 +222,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
     .filter((m) => (!state || m.state === state) && (!machine || m.machines.includes(machine)))
     .filter((m) => !needle || m.name.toLowerCase().includes(needle) || m.description.toLowerCase().includes(needle) || m.machines.some((x) => x.toLowerCase().includes(needle)))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
+  const { page: currentPage, count: pageCount, rows: visibleModels } = modelPage(filtered, page);
   const filtersActive = Boolean(q || machine || state);
   // R4-DM-09: the counter describes what is shown ("11 of 47 models · 9 running").
   const runningShown = filtered.filter((m) => m.state === 'RUNNING').length;
@@ -226,18 +261,11 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
 
       {(models.length > 0 || filtersActive) && (
         <div className="flex flex-wrap items-center gap-2 bg-white border border-[#CBD5E1] rounded-xl p-2.5">
-          <div className="relative flex-1 min-w-[220px]">
-            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <input
-              type="search"
-              value={q}
-              onChange={(e) => setQ(e.target.value)}
-              placeholder="Search by name, description or resource"
-              aria-label="Search data models"
-              className="w-full h-8 pl-8 pr-2 border border-[#D4DFEC] rounded-lg text-[12px] focus:outline-none focus:border-blue-500"
-            />
+          <div className="flex-1 min-w-[220px]">
+            <SearchField label="Search data models" placeholder="Search by name, description or resource"
+              value={q} onChange={value => { setQ(value); setPage(0); }} />
           </div>
-          <select value={machine} onChange={(e) => setMachine(e.target.value)} className={selectCls} aria-label="Filter by resource">
+          <select value={machine} onChange={(e) => { setMachine(e.target.value); setPage(0); }} className={selectCls} aria-label="Filter by resource">
             <option value="">All resources</option>
             {machineOptions.map((m) => (
               <option key={m} value={m}>
@@ -245,19 +273,23 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
               </option>
             ))}
           </select>
-          <select value={state} onChange={(e) => setState(e.target.value)} className={selectCls} aria-label="Filter by state">
+          <select value={state} onChange={(e) => { setState(e.target.value); setPage(0); }} className={selectCls} aria-label="Filter by state">
             <option value="">All states</option>
             <option value="RUNNING">Running</option>
             <option value="PAUSED">Paused</option>
           </select>
           {filtersActive && (
-            <Button size="sm" variant="ghost" onClick={() => { setQ(''); setMachine(''); setState(''); }}>
+            <Button size="sm" variant="ghost" onClick={() => { setQ(''); setMachine(''); setState(''); setPage(0); }}>
               Clear
             </Button>
           )}
           <span className="ml-auto text-[11px] text-[#657794]" aria-live="polite">
             {filtersActive ? `${filtered.length} of ${models.length}` : models.length} model{models.length === 1 ? '' : 's'} · {runningShown} running
           </span>
+          <select aria-label="Model view" className={selectCls} value={view}
+            onChange={e => { setView(e.target.value as 'table' | 'cards'); setPage(0); }}>
+            <option value="table">Table view</option><option value="cards">Card view</option>
+          </select>
           <button type="button" onClick={onReload} disabled={loading} aria-label="Reload" title="Reload" className="p-1.5 rounded text-slate-500 hover:bg-slate-100 disabled:opacity-50">
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
           </button>
@@ -279,7 +311,7 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
                 filtered.forEach((m) => (allShownSelected ? next.delete(m.id) : next.add(m.id)));
                 onSelection(next);
               }}
-              aria-label="Select all shown models"
+              aria-label="Select all matching models"
             />
             {selection.size ? `${selection.size} selected` : 'Select'}
             {hiddenSelected > 0 && <span className="font-normal text-[#657794]">({hiddenSelected} hidden by the filters)</span>}
@@ -321,10 +353,14 @@ export const ModelCatalog: React.FC<Props> = ({ models, loading, loaded, error, 
       ) : filtered.length === 0 ? (
         <div className="bg-white border border-dashed border-[#CBD5E1] rounded-xl py-12 text-center text-[13px] text-[#657794]">No data model matches the filters.</div>
       ) : (
-        <div role="list" aria-label="Data models" className="grid grid-cols-1 md:grid-cols-2 2xl:grid-cols-3 gap-4">
-          {filtered.map((m) => (
-            <ModelCard key={m.id} model={m} actions={actions} busy={busyIds.has(m.id)} now={now} selected={selection.has(m.id)} onToggle={(shift) => toggle(m.id, shift)} />
-          ))}
+        <div className="rounded-xl border border-[#CBD5E1] bg-white">
+          {view === 'table' ? <ModelTable models={visibleModels} actions={actions} busyIds={busyIds}
+            selection={selection} onToggle={toggle} /> :
+            <div role="list" aria-label="Data models" className="grid grid-cols-1 gap-4 md:grid-cols-2 2xl:grid-cols-3 p-3">
+              {visibleModels.map((m) => <ModelCard key={m.id} model={m} actions={actions} busy={busyIds.has(m.id)}
+                now={now} selected={selection.has(m.id)} onToggle={(shift) => toggle(m.id, shift)} />)}
+            </div>}
+          {pageCount > 1 && <TablePagination page={currentPage} count={pageCount} onPage={setPage} />}
         </div>
       )}
     </div>

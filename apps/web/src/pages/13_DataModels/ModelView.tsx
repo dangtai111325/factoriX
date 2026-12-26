@@ -1,3 +1,4 @@
+import { TableFrame } from '../../components/common/DataTable';
 // Model view: live full body (pretty / compact, copy, download), fields table, recent snapshots and the
 // "Outputs — coming soon" placeholder.
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -319,8 +320,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
           <h2 className="text-[14px] font-bold text-[#111B37]">Fields</h2>
           <span className="ml-2 text-[12px] text-[#657794]">{rows.filter((r) => !isContainer(r.node)).length}</span>
         </div>
-        <div className="overflow-x-auto">
-          <table className="w-full text-[12px] min-w-[720px]">
+        <TableFrame label="Model fields" minWidth={720}>
             <thead className="bg-[#F8FAFC] text-[10px] uppercase tracking-wide text-[#657794]">
               <tr>
                 <th scope="col" className="text-left font-bold px-4 py-2">Key path</th>
@@ -378,8 +378,7 @@ export const ModelView: React.FC<Props> = ({ modelId, summary, refreshToken, bus
                 );
               })}
             </tbody>
-          </table>
-        </div>
+        </TableFrame>
       </section>
 
       <section aria-label="Outputs" aria-disabled="true" className="bg-white border border-dashed border-[#CBD5E1] rounded-xl p-4 opacity-80">
