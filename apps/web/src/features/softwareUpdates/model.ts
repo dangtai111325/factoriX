@@ -285,15 +285,16 @@ export function describeUpdateStatus(status: SoftwareUpdateStatus | null): Phase
   if (status.phase === 'up_to_date') {
     return {
       ...phase,
-      label: 'Installed release up to date',
-      tone: 'neutral',
-      description: 'The Update Agent found no newer release for the installed version. The running image was not checked.',
+      label: 'Installed release differs from running version',
+      tone: 'warning',
+      description: 'The check covers only the installed release. Open FactoriX Manager on the host to review the installation before updating.',
     };
   }
   if (status.phase === 'available') {
     return {
       ...phase,
-      label: 'Update available for installed release',
+      label: 'Update blocked by version mismatch',
+      tone: 'warning',
       description: 'The Update Agent found a newer release. Installation is disabled while the running image differs.',
     };
   }
@@ -312,7 +313,9 @@ export function compactHistory(status: SoftwareUpdateStatus | null | undefined, 
   );
   return entries.slice(0, limit).map((entry, index) => {
     const phase = normalizePhase(entry.phase ?? entry.status);
-    const presentation = describePhase(phase);
+    const presentation = status.running_commit && phase === 'up_to_date'
+      ? { ...describePhase(phase), label: 'Installed release checked', tone: 'neutral' as const }
+      : describePhase(phase);
     const version = trimmedText(entry.target_version) ?? trimmedText(entry.version);
     const detail = trimmedText(entry.error) ?? trimmedText(entry.message);
     const timestamp = trimmedText(entry.updated_at) ?? trimmedText(entry.timestamp);
